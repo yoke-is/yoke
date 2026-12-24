@@ -8,7 +8,7 @@ import { publishedPages } from "../pagePublicationLogic";
 import { connectionsRunning, connectionPauseReason, onStop } from "../stopSignal";
 import type { ChatEvent } from "../thread";
 import { packLine } from "./deployPackLogic";
-import { dismissible } from "./dismiss";
+import { dismissible, leave } from "./dismiss";
 import { readSite, type DeployEntry, type SiteState } from "./sitePreview";
 import type { PageAccess } from "./pagePreview";
 
@@ -29,7 +29,7 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
     let site: SiteState | undefined, busy = false, reading = false, cancelled = false, deployed: string | null = null;
     const status = h("p", { role: "status" }, "Reading preview settings…");
     const facts = h("div");
-    const close = button("Close", () => finish(), "btn");
+    const close = button("Close", () => leave(dialog), "btn");
     const deploy = button("Deploy and share", () => void act(), "btn primary");
     const refresh = button("Refresh", () => void load(), "btn");
     const dialog = h("dialog", { class: "page-deploy-dialog", "aria-label": "Share a built preview" },

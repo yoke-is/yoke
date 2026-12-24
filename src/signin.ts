@@ -6,7 +6,7 @@ import { call, render, showNotice } from "./app";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
 import { closeX } from "./components/closeX";
-import { dismissible } from "./components/dismiss";
+import { dismissible, leave } from "./components/dismiss";
 import { lostProjects, lostWith, readLost, type Lost } from "./components/lostProjects";
 import { agreement } from "./projectExportLogic";
 import { browserGuest } from "./platform";
@@ -368,18 +368,20 @@ export function signInOverlay(): HTMLElement | null {
   if (account) return accountDialog(account);
   if (!pending) return null;
   const asked = pending;
-  const frame = (...body: (Node | null)[]) =>
-    dismissible(h(
+  const frame = (...body: (Node | null)[]) => {
+    const scrim = h(
       "div",
       { class: "whats-new-scrim" },
-      h("div", { class: "whats-new dialog signin", role: "dialog", "aria-modal": "true", "aria-label": "Sign up or log in" }, closeX(cancel), h("h2", {}, title(pending!.what)), ...body),
-    ), {
+      h("div", { class: "whats-new dialog signin", role: "dialog", "aria-modal": "true", "aria-label": "Sign up or log in" }, closeX(() => leave(scrim)), h("h2", {}, title(pending!.what)), ...body),
+    );
+    return dismissible(scrim, {
       close: cancel,
       stillOpen: () => waiting && pending === asked,
       // Coming back from the browser with a click on the window mustn't end the sign-in there.
       unsaved: () => waiting,
       question: () => ({ title: "Stop signing in?", detail: "The page open in your browser won't sign you in to Yoke.", yes: "Stop signing in" }),
     });
+  };
   // Nothing to offer but closing: a Sign in button here couldn't work.
   if (available === false) return frame(h("p", { class: "help" }, UNAVAILABLE));
   // One browser page serves both: it signs in a known email and signs up a new one. The button says which it opens on.

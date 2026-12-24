@@ -14,7 +14,71 @@ const SMALL = 440, MEDIUM = 524, LARGE = 680, FULL = 960;
 const dialogs = (fn, ...args) => (p) => p.evaluate(async ([fn, args]) => void (await import('/src/components/dialogs.ts'))[fn](...args), [fn, args]);
 const run = (path, body) => (p) => p.evaluate(`import('${path}').then((m) => { ${body} })`);
 
-// [name, how it opens, the box, its width (null: as big as what it shows), a field to type in, extra URL flags]
+const tool = (p, name) => p.locator(`.excalidraw [data-testid="toolbar-${name}"]`);
+const drawBox = async (p) => {
+  await tool(p, 'rectangle').click({ force: true });
+  const { x, y, width, height } = await p.locator('.excalidraw canvas.interactive').boundingBox();
+  await p.mouse.move(x + width / 2, y + height / 2);
+  await p.mouse.down();
+  await p.mouse.move(x + width / 2 + 60, y + height / 2 + 40, { steps: 5 });
+  await p.mouse.up();
+  await p.waitForTimeout(200);
+};
+const answer = (p, title, yes) => p.locator('dialog.confirm-dialog', { hasText: title }).locator(yes ? '.confirm-dialog-yes' : '.confirm-dialog-cancel').click();
+
+/** Escape in the real canvas: it ends a tool, a menu or text being typed there, and otherwise leaves. */
+async function canvasEscape(p, dialog, title = 'Throw this drawing away?') {
+  const stays = async (what) => {
+    await p.keyboard.press('Escape');
+    await p.waitForTimeout(200);
+    assert.deepEqual([await dialog.count(), await p.locator('dialog.confirm-dialog').count()], [1, 0], `Escape ends ${what} and nothing else`);
+  };
+  await drawBox(p);
+  await tool(p, 'ellipse').click({ force: true });
+  await stays('a tool');
+  assert.equal(await tool(p, 'selection').isChecked(), true, 'the tool ended');
+  await p.locator('.excalidraw [data-testid="main-menu-trigger"]').click();
+  await p.locator('.excalidraw [data-testid="dropdown-menu"]').waitFor();
+  await stays('the menu');
+  assert.equal(await p.locator('.excalidraw [data-testid="dropdown-menu"]').count(), 0, 'the menu closed');
+  const { x, y } = await p.locator('.excalidraw canvas.interactive').boundingBox();
+  await tool(p, 'text').click({ force: true });
+  await p.mouse.click(x + 320, y + 160);
+  await p.keyboard.type('words');
+  await stays('text being typed');
+  assert.equal(await p.locator('.excalidraw textarea.excalidraw-wysiwyg').count(), 0, 'the text was kept and its box closed');
+  await p.mouse.click(x + 300, y + 260);
+  await p.waitForTimeout(200);
+  await p.keyboard.press('Escape');
+  await answer(p, title, false);
+  await p.keyboard.press('Escape');
+  await answer(p, title, true);
+}
+
+/** Annotating a picture: Escape leaves the canvas as above, and an annotation applied with Done isn't lost unasked. */
+async function annotateEscape(p, dialog) {
+  const annotate = async () => {
+    await dialog.locator('[aria-label="Annotate"]').click();
+    await p.locator('.excalidraw canvas.interactive').waitFor();
+    await dialog.getByRole('button', { name: 'Done', exact: true }).and(p.locator(':enabled')).waitFor();
+    await p.waitForTimeout(400);
+  };
+  await annotate();
+  await canvasEscape(p, dialog, 'Discard your annotation?');
+  assert.equal(await dialog.count(), 1, 'leaving the canvas keeps the picture open');
+  await annotate();
+  await drawBox(p);
+  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+  await p.locator('.excalidraw').waitFor({ state: 'detached' });
+  await p.keyboard.press('Escape');
+  await answer(p, 'Discard your annotated image?', false);
+  assert.equal(await dialog.count(), 1);
+  await dialog.locator('[aria-label="Copy"]').click();
+  await p.locator('.viewer-note', { hasText: 'Image copied.' }).waitFor();
+  await p.keyboard.press('Escape');
+}
+
+// [name, how it opens, the box, its width (null: as big as what it shows), a field to type in, extra URL flags, more to try once it closes both ways]
 const scenes = [
   ['share', dialogs('openDialog', 'invite', P), '.whats-new.dialog', LARGE],
   ['add-agents', dialogs('openDialog', 'bots', P), '.whats-new.dialog', MEDIUM],
@@ -35,7 +99,8 @@ const scenes = [
   ['pasted', run('/src/components/pastedPill.ts', "m.showPasted('one\\ntwo', 1, () => {})"), '.paste-dialog', LARGE],
   ['picture', run('/src/components/attachmentViewer.ts', `m.openViewer({ name: 'a.png', picture: '${PNG}' })`), '.image-dialog', null],
   // Its own dialog only where there is no message box to draw above.
-  ['canvas', run('/src/app.ts', `m.setView('board'); return import('/src/components/attachments.ts').then((a) => void a.draw(m.state.projects.find((p) => p.id === '${P}')))`), '.draw-dialog', FULL],
+  ['canvas', run('/src/app.ts', `m.setView('board'); return import('/src/components/attachments.ts').then((a) => void a.draw(m.state.projects.find((p) => p.id === '${P}')))`), '.draw-dialog', FULL, null, {}, canvasEscape],
+  ['annotate', run('/src/components/attachmentViewer.ts', `const c = document.createElement('canvas'); c.width = 400; c.height = 300; m.openViewer({ name: 'a.png', picture: c.toDataURL() }, null, { copy: async () => {}, download: async () => true, chat() {} })`), '.image-dialog', null, null, {}, annotateEscape],
   ['stop', run('/src/components/emergencyStop.ts', 'm.confirmEmergencyStop(() => {})'), 'dialog.emergency-stop', SMALL],
   ['question', run('/src/components/confirmDialog.ts', "m.confirmDialog({ title: 'Forget it?', yes: 'Forget', from: null, act() {} })"), 'dialog.confirm-dialog', SMALL],
   ['join-name', run('/src/components/joinName.ts', 'void m.askJoinName(async () => null)'), 'dialog.join-name', SMALL, 'input'],
@@ -47,7 +112,7 @@ const engine = kind === 'webkit' ? webkit : chromium;
 const browser = await engine.launch({ headless: true });
 const failures = [];
 
-async function check([name, open, box, width, field, flags = {}]) {
+async function check([name, open, box, width, field, flags = {}, more]) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
@@ -83,6 +148,13 @@ async function check([name, open, box, width, field, flags = {}]) {
     await shown();
     await outside();
     if (!await gone('A click outside')) return;
+    if (more) {
+      await shown();
+      if (name === 'canvas') await page.locator('.excalidraw canvas.interactive').waitFor();
+      await page.waitForTimeout(400);
+      await more(page, dialog);
+      if (!await gone('The last answer')) return;
+    }
     if (field) {
       for (const [how, leave] of [['Escape', () => page.keyboard.press('Escape')], ['A click outside', outside]]) {
         await shown();

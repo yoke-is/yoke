@@ -94,6 +94,7 @@ describe("composer attachments", () => {
 
   describe("the Canvas", () => {
     let onChange: (s: { text: string; empty: boolean }) => void = () => {};
+    let toolActive = false;
     const destroy = vi.fn();
     const png = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])], { type: "image/png" });
     beforeEach(() => {
@@ -102,7 +103,7 @@ describe("composer attachments", () => {
         mount: (_host, initial, change) => {
           expect(initial).toBeNull();
           onChange = change;
-          return { destroy, toPng: async () => png, toScene: () => "" };
+          return { destroy, toPng: async () => png, toScene: () => "", takesEscape: () => toolActive };
         },
         preview: async () => png,
       }));
@@ -180,22 +181,26 @@ describe("composer attachments", () => {
       expect(at.messageFor("A", "This").message).toBe("This");
     });
 
-    it("drawing again takes the question back; Escape in the canvas or its popups is the canvas's", async () => {
+    it("drawing again takes the question back; Escape in the canvas is its own only while a tool or popup is open", async () => {
       icons()[2].click();
       await flush();
       onChange({ text: "{}", empty: false });
       btn("Cancel").click();
       onChange({ text: "{}", empty: false });
       expect([btn("Cancel"), dialog()!.querySelector(".draw-status")!.textContent]).toEqual([expect.anything(), ""]);
+      toolActive = true;
       const pop = document.body.appendChild(Object.assign(document.createElement("div"), { className: "excalidraw-modal-container" }));
       for (const at of [dialog()!.querySelector(".draw-host")!, pop]) {
         at.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
         at.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       }
-      expect(dialog()).not.toBeNull();
+      expect([dialog(), document.querySelector("dialog.confirm-dialog")]).toEqual([expect.anything(), null]);
       pop.remove();
-      btn("Cancel").click();
-      btn("Discard").click();
+      // With the tool ended, the same key in the same place leaves.
+      toolActive = false;
+      dialog()!.querySelector(".draw-host")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      document.querySelector<HTMLButtonElement>("dialog.confirm-dialog .confirm-dialog-yes")!.click();
+      expect(dialog()).toBeNull();
     });
 
     it("leaves the drawing alone while it is being attached, and ignores a held Escape", async () => {

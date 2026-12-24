@@ -4,7 +4,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { heldAt, placeOf } from "../threadOpen";
 import { Paperclip, SquareDashed, X } from "lucide";
-import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/adapter";
+import { canvasKeepsEscape, loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/adapter";
 import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type RemovedSketch, type SketchDraft, type SketchHistoryItem } from "./inlineSketch";
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
@@ -444,8 +444,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
     close,
     unsaved: () => drawn && !busy,
     question: () => ({ title: "Throw this drawing away?", detail: "It isn't attached to a message yet.", yes: "Discard" }),
-    // Escape inside the canvas, or in one of its own popups, belongs to the canvas (it ends a tool).
-    keepsEscape: (at) => host.contains(at) || !!at.closest(".excalidraw, .excalidraw-modal-container"),
+    keepsEscape: (at) => canvasKeepsEscape(host, editor, at),
   });
   document.body.append(scrim);
   status.textContent = "Opening the canvas…";

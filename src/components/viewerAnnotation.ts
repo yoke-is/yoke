@@ -1,5 +1,5 @@
 import { blobToBase64, PNG_URL } from "../base64";
-import { loadAdapter, type CanvasEditor } from "../canvas/adapter";
+import { canvasKeepsEscape, loadAdapter, type CanvasEditor } from "../canvas/adapter";
 import { button, h } from "../dom";
 import { annotationScene } from "../imageFeedbackLogic";
 import "./viewerAnnotation.css";
@@ -61,6 +61,8 @@ export function createViewerAnnotation(
     el,
     /** Whether the person has drawn anything. */
     changed: () => changed,
+    /** Whether Escape pressed at `at` is the canvas's. */
+    keepsEscape: (at: Element) => canvasKeepsEscape(host, editor, at),
     mount() { void load(); },
     dispose() {
       disposed = true;

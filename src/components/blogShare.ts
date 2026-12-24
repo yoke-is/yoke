@@ -45,6 +45,8 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
   let boxes: { blog: Blog; box: HTMLInputElement }[] = [];
   /** The post each blog already has a draft of, so a second press doesn't save it there twice. */
   const savedAs = new Map<string, string>();
+  /** What each draft still on a blog holds. */
+  const drafts = new Set<{ post: string; words: string; picture: string }>();
   const picked = () => boxes.filter((b) => b.box.checked).map((b) => b.blog);
 
   editor.addEventListener("input", () => {
@@ -57,6 +59,7 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
   const save = button("Save draft", () => void run(async (picture) => {
     const html = richTextHtml(editor);
     const now = post();
+    const words = plainText(editor);
     const saved: string[] = [];
     try {
       for (const blog of unsaved()) {
@@ -65,7 +68,9 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
         saved.push(blog.name);
         // A line about a deleted draft gives way; one about a draft still there keeps its Undo.
         result.querySelector(`[data-blog="${CSS.escape(blog.id)}"][data-deleted]`)?.remove();
-        result.append(draftRow(blog, drafted, now));
+        const draft = { post: now, words, picture };
+        drafts.add(draft);
+        result.append(draftRow(blog, drafted, now, () => drafts.delete(draft)));
       }
     } finally {
       sync();
@@ -75,10 +80,10 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
   save.disabled = true;
 
   const post = () => JSON.stringify([title.value, editor.innerHTML]);
-  // The caption and the post are the same words, which a saved draft keeps.
-  const kept = () => [...savedAs.values()].includes(post());
-  holdsUnsaved(captionField, () => !!caption.value.trim() && !kept());
-  holdsUnsaved(compose, () => !!title.value.trim() && !kept());
+  // A draft keeps the words it was saved with; the caption can be changed after, with no blog ticked.
+  const plain = (text: string) => text.trim().replace(/\s+/g, " ");
+  holdsUnsaved(captionField, () => !!plain(caption.value) && ![...drafts].some((d) => plain(d.words) === plain(caption.value)));
+  holdsUnsaved(compose, () => !!title.value.trim() && ![...drafts].some((d) => d.post === post()));
   const unsaved = () => picked().filter((b) => savedAs.get(b.id) !== post());
 
   function sync() {
@@ -91,8 +96,8 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
     save.disabled = !any || !title.value.trim() || unsaved().length === 0;
   }
 
-  /** A line for a saved draft; `key` is the post it holds. */
-  function draftRow(blog: Blog, drafted: Drafted, key: string): HTMLElement {
+  /** A line for a saved draft; `key` is the post it holds, and `deleted` hears when Undo deletes it. */
+  function draftRow(blog: Blog, drafted: Drafted, key: string, deleted: () => void): HTMLElement {
     const row = h("p", { "data-blog": blog.id }, `Draft on ${blog.name}.`);
     if (drafted.preview) row.append(" ", button("Open draft", () => void run(async () => {
       await (await call())("open_url", { url: drafted.preview });
@@ -106,6 +111,7 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
         } finally {
           undo.disabled = false;
         }
+        deleted();
         // Only deleting the draft of the post on screen lets that post be saved there again.
         if (savedAs.get(blog.id) === key) savedAs.delete(blog.id);
         sync();
@@ -146,5 +152,5 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
     sync();
   }
 
-  return { section, controls, load };
+  return { section, controls, load, drafted: (picture: string) => [...drafts].some((d) => d.picture === picture) };
 }

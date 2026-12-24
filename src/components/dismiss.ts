@@ -55,8 +55,9 @@ export function typedIn(layer: HTMLElement): boolean {
   });
 }
 
-/** Leave `layer`, asking first when that loses something. */
-function leave(layer: HTMLElement) {
+/** Leave `layer`, asking first when that loses something. For a close button that should ask as
+ *  Escape and a click outside do. */
+export function leave(layer: HTMLElement) {
   const way = ways.get(layer)!;
   if (!(way.unsaved ? way.unsaved() : typedIn(layer))) return way.close();
   const at = document.activeElement;
