@@ -3,7 +3,7 @@
 //! running, a task in progress or an open pull request is not, however long it has been idle, and
 //! nor is one for which any of those can't be read. The swarm's lead is told of each retirement.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -105,14 +105,26 @@ fn numbers(text: &str) -> Vec<u64> {
 }
 
 /// The pull requests `cook` has named in the project's chat since it joined, its answers to people
-/// included.
-fn named(history: &[Event], cook: &str) -> Vec<u64> {
+/// included. `moved` is the tickets that moves gave it: their messages were first sent to another agent.
+fn named(history: &[Event], cook: &str, moved: &BTreeSet<String>) -> Vec<u64> {
     let asked: HashSet<&str> = history
         .iter()
         .filter_map(|e| match e {
             Event::Sent {
-                id, cook: Some(to), ..
-            } if to == cook => Some(id.as_str()),
+                id,
+                cook: to,
+                ticket,
+                ..
+            } if to.as_deref() == Some(cook)
+                || ticket.as_ref().is_some_and(|t| moved.contains(t)) =>
+            {
+                Some(id.as_str())
+            }
+            Event::AskedAgain {
+                id,
+                ticket: Some(t),
+                ..
+            } if moved.contains(t) => Some(id.as_str()),
             _ => None,
         })
         .collect();
@@ -316,7 +328,8 @@ pub fn look(
     let named = if reviews {
         Vec::new()
     } else {
-        named(&history, cook)
+        let moved = crate::limit_move::tickets_moved_to(b.store(), &project.id, cook)?;
+        named(&history, cook, &moved)
     };
     if (open.iter()).any(|pr| names.branch(&pr.head) || named.contains(&pr.number)) {
         return Ok(Look::Waiting);
@@ -616,6 +629,78 @@ mod tests {
                 "seq": null, "is_final": true, "text": "PR #12 is up."}),
             );
             assert_eq!(s.look(WAITS[1]), look, "{cook}");
+        }
+    }
+
+    /// A move off a usage limit gives the message to another agent, whose answer it then is.
+    #[test]
+    fn a_pull_request_named_in_the_answer_to_a_message_moved_to_the_agent_keeps_it() {
+        let sent = |s: &Swarm| {
+            s.write(
+                serde_json::json!({"type": "sent", "id": "m1", "at": 1, "text": "Fix the map",
+                "to": s.project.id, "label": "eng", "cook": "eng", "ticket": "t0"}),
+            )
+        };
+        let again = |s: &Swarm| {
+            s.write(
+                serde_json::json!({"type": "asked_again", "id": "m1", "at": 2, "resent": true,
+                "ticket": "t5", "author": {"name": "Ann", "role": "host"}}),
+            )
+        };
+        /// A ticket, the one it was handed over as, and to whom.
+        type Moves = &'static [(&'static str, &'static str, &'static str)];
+        let cases: [(&str, bool, Moves, Look); 5] = [
+            ("moved", false, &[("t0", "t1", "ph-74")], Look::Waiting),
+            (
+                "moved twice",
+                false,
+                &[("t0", "t1", "eng-2"), ("t1", "t2", "ph-74")],
+                Look::Waiting,
+            ),
+            (
+                "sent again, then moved",
+                true,
+                &[("t5", "t6", "ph-74")],
+                Look::Waiting,
+            ),
+            (
+                "moved to another agent",
+                false,
+                &[("t0", "t1", "qa-ph-74")],
+                Look::Retired,
+            ),
+            (
+                "another message moved",
+                false,
+                &[("t9", "t1", "ph-74")],
+                Look::Retired,
+            ),
+        ];
+        for (case, asked_again, moves, look) in cases {
+            let s = Swarm::new(EMPTY);
+            s.open_pr(12, "fix-map");
+            sent(&s);
+            if asked_again {
+                again(&s);
+            }
+            for (from, ticket, cook) in moves {
+                let route = crate::limit_move::TicketRoute {
+                    ticket: (*ticket).into(),
+                    cook: (*cook).into(),
+                    at: 1,
+                };
+                let store = s.rig.bridge.store();
+                crate::limit_move::record_ticket_move(store, &s.project.id, from, route).unwrap();
+            }
+            s.write(
+                serde_json::json!({"type": "reply", "id": "m1", "at": 3, "file": "m1.md",
+                "seq": null, "is_final": true, "text": "PR #12 is up."}),
+            );
+            assert_eq!(
+                s.threads.load(&s.project.id).unwrap().len(),
+                2 + usize::from(asked_again)
+            );
+            assert_eq!(s.look(WAITS[1]), look, "{case}");
         }
     }
 

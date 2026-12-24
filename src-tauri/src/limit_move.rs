@@ -1339,6 +1339,24 @@ pub(crate) fn ticket_route(store: &Store, project: &str, original: &str) -> Opti
     None
 }
 
+/// The tickets that moves have handed to `cook`, including those that reached it by way of others.
+pub(crate) fn tickets_moved_to(
+    store: &Store,
+    project: &str,
+    cook: &str,
+) -> Result<BTreeSet<String>> {
+    let all: TicketRoutes = read_json(&store.dir().join(TICKET_ROUTES))?.unwrap_or_default();
+    let Some(routes) = all.get(project) else {
+        return Ok(BTreeSet::new());
+    };
+    let reaches = |original: &String| {
+        std::iter::successors(routes.get(original), |r| routes.get(&r.ticket))
+            .take(routes.len())
+            .any(|r| r.cook == cook)
+    };
+    Ok(routes.keys().filter(|t| reaches(t)).cloned().collect())
+}
+
 /// The reported ids of `project`'s tickets that moves have handed to a replacement.
 fn handed_over(store: &Store, project: &str) -> Result<BTreeSet<String>> {
     let all: TicketRoutes = read_json(&store.dir().join(TICKET_ROUTES))?.unwrap_or_default();
