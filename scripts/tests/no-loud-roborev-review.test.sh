@@ -36,7 +36,25 @@ expect block 'echo "$(roborev review "$SHA")"'
 expect block 'echo "`roborev review HEAD`"'
 expect block 'roborev \
   review HEAD'
+# A redirection can stand anywhere among the words, and its file is no option or subcommand.
+expect block 'roborev 2>review.log review HEAD'
+expect block 'roborev 2> review.log review HEAD'
+expect block 'roborev >/dev/null 2>&1 review HEAD'
+expect block 'roborev &>review.log review HEAD'
+expect block 'roborev >|review.log review HEAD'
+expect block 'roborev </dev/null review HEAD'
+expect block 'roborev <<<"some text" review HEAD'
+expect block 'roborev >"my log.txt" review HEAD'
+expect block 'roborev > >(tee review.log) review HEAD'
+expect block 'roborev >$(date +%F).log review HEAD'
+expect block '>review.log roborev review HEAD'
+expect block 'roborev review HEAD > --quiet'
+expect block 'roborev review HEAD 2>--quiet'
+expect block "roborev review HEAD > '--quiet'"
+expect block 'echo hi > $(roborev review HEAD)'
+expect block 'roborev --server $(cat addr) review HEAD'
 # A --quiet that belongs to another command doesn't count.
+expect block 'roborev review $(git fetch --quiet; git rev-parse HEAD)'
 expect block 'roborev review HEAD && git fetch --quiet origin'
 expect block 'git fetch --quiet origin; roborev review HEAD'
 expect block 'roborev review HEAD # not --quiet'
@@ -51,6 +69,11 @@ expect allow 'roborev review -q HEAD'
 expect allow "roborev review '--quiet' HEAD"
 expect allow 'cd /tmp/checkout && /Users/me/.local/bin/roborev review --quiet "$H" 2>&1 | tail -3'
 expect allow 'roborev review "$H" 2>&1 --quiet'
+expect allow 'roborev review HEAD --quiet > review.log'
+expect allow 'roborev >review.log review --quiet HEAD'
+expect allow 'roborev review HEAD >review.log --quiet'
+expect allow 'roborev review $(git rev-parse HEAD) --quiet'
+expect allow 'roborev review `git rev-parse HEAD` --quiet'
 expect allow 'echo "$(roborev review "$SHA" --quiet)"'
 expect allow 'roborev review \
   --quiet HEAD'
@@ -64,6 +87,9 @@ expect allow 'git status'
 expect allow "grep -rn 'roborev review' AGENTS.md"
 expect allow 'git commit -m "Say when roborev review is refused"'
 expect allow "git commit -m \"don't run roborev review by hand\""
+expect allow 'printf "%s\n" roborev review HEAD'
+expect allow 'echo roborev review HEAD'
+expect block 'echo asking; roborev review HEAD'
 expect allow 'git status # then roborev review HEAD'
 expect allow "cat > notes.md <<'EOF'
 roborev review HEAD
