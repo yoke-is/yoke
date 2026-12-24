@@ -67,7 +67,7 @@ pub fn forget_removed(dir: &Path, projects: &[&str]) -> io::Result<()> {
     Ok(())
 }
 
-/// One open PR as `gh pr list --json number,title,headRefOid,baseRefOid` reports it.
+/// One open PR as `gh pr list --json` with `PR_FIELDS` reports it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenPr {
@@ -76,6 +76,23 @@ pub struct OpenPr {
     pub title: String,
     pub head_ref_oid: String,
     pub base_ref_oid: String,
+    /// Whether it comes from a fork; None when GitHub's answer didn't say.
+    pub is_cross_repository: Option<bool>,
+}
+
+pub const PR_FIELDS: &str = "number,title,headRefOid,baseRefOid,isCrossRepository";
+
+impl OpenPr {
+    /// Why this PR is never reviewed here, if it isn't. The CLI has no sandbox and its agents
+    /// use the person's own sign-ins, so only a branch of the project's own repository, which
+    /// takes write access to push, is reviewed.
+    pub fn refusal(&self) -> Option<&'static str> {
+        match self.is_cross_repository {
+            Some(false) => None,
+            Some(true) => Some("This pull request comes from a fork, so Knightwatch doesn't review it on this Mac."),
+            None => Some("GitHub didn't say whether this pull request comes from a fork, so Knightwatch doesn't review it on this Mac."),
+        }
+    }
 }
 
 /// What makes two reviews the same review; a new head or base is a new job.
@@ -115,13 +132,13 @@ pub enum State {
 /// Jobs this Mac has seen, so a head is reviewed once.
 pub type Queue = BTreeMap<Job, State>;
 
-/// Queue each open PR head not seen before. Automatic mode only: On request waits for the
-/// person and Off dispatches nothing.
+/// Queue each open PR head not seen before, except a refused PR's. Automatic mode only: On
+/// request waits for the person and Off dispatches nothing.
 pub fn plan(mode: Mode, repo: &str, open: &[OpenPr], post: bool, queue: &mut Queue) {
     if mode != Mode::Automatic {
         return;
     }
-    for pr in open {
+    for pr in open.iter().filter(|pr| pr.refusal().is_none()) {
         let job = Job {
             repo: repo.into(),
             pr: pr.number,
@@ -155,6 +172,7 @@ mod tests {
             title: String::new(),
             head_ref_oid: head.into(),
             base_ref_oid: "base1".into(),
+            is_cross_repository: Some(false),
         }
     }
 
@@ -183,6 +201,18 @@ mod tests {
         plan(Mode::Automatic, "o/r", &[pr(1, "a")], false, &mut q);
         assert_eq!(next(Mode::Off, &q), None);
         assert_eq!(next(Mode::OnRequest, &q), None);
+    }
+
+    #[test]
+    fn a_fork_or_a_pr_of_unknown_origin_is_never_queued() {
+        let mut q = Queue::new();
+        let from = |number, is_cross_repository| OpenPr {
+            is_cross_repository,
+            ..pr(number, "a")
+        };
+        let open = [from(1, Some(true)), from(2, None), from(3, Some(false))];
+        plan(Mode::Automatic, "o/r", &open, false, &mut q);
+        assert_eq!(q.keys().map(|j| j.pr).collect::<Vec<_>>(), [3]);
     }
 
     #[test]
