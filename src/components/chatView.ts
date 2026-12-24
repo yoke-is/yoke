@@ -37,7 +37,7 @@ import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handle
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
-import { peopleMentions } from "../people";
+import { accountHandles, peopleMentions } from "../people";
 import { isPersonMention, mentionAuthor, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
@@ -80,6 +80,8 @@ import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
 import { firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
+import { channelsFrom } from "../attention";
+import { mentionChannels } from "./channelsPanel";
 import { admittedMembers, needsYokeUpdate, roomMembers, waitingCards } from "../room";
 import { listenButton, redrawListen } from "./listenButton";
 import { chatShown, readNewReply } from "./readAloudSwitch";
@@ -224,10 +226,15 @@ agentGroupsFrom((p) => knownMentions(p).filter((m) => isGroupMention(m) && reach
 
 // The viewer's own handles, as the chat marks them: none where an agent has the name. @all and
 // @all-people mention every person, the viewer included.
-export const ownHandles = (p: Project) => knownMentions(p).filter((m) => (isPersonMention(m) && m.person.self) || (isGroupMention(m) && reachesPeople(m.group))).map((m) => m.handle);
+export const ownHandles = (p: Project) => handlesOf(p, (m) => (isPersonMention(m) && !!m.person.self) || (isGroupMention(m) && reachesPeople(m.group)));
 /** The viewer's own name's handles alone: what makes their own message a reminder to themself. */
-export const selfHandles = (p: Project) => knownMentions(p).filter((m) => isPersonMention(m) && m.person.self).map((m) => m.handle);
+export const selfHandles = (p: Project) => handlesOf(p, (m) => isPersonMention(m) && !!m.person.self);
+function handlesOf(p: Project, own: (m: Mentionable) => boolean): string[] {
+  const known = knownMentions(p);
+  return [...known.filter(own).map((m) => m.handle), ...accountHandles(p, known.map((m) => m.handle))];
+}
 mentionHandlesFrom(ownHandles);
+channelsFrom(mentionChannels);
 showMessagesWith((project, key) => showInChat(project, key));
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by.
