@@ -1948,6 +1948,11 @@ fn session(
                     out.queue.extend(released);
                     changed();
                 }
+                let (asked, settled) = lock().settle_asked(crate::chat::now_ms(), sous);
+                out.queue.extend(asked);
+                if settled {
+                    changed();
+                }
                 ticked = Instant::now();
             }
             let seen = tasks.next(snapped.elapsed() >= SNAPSHOT_EVERY);
