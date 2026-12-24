@@ -170,8 +170,9 @@ pub fn for_window(
 /// account again. Two facts together prove an earlier account is theirs: it signed in on this Mac
 /// (every account in `owners.json` did, see `current`), and under the address Clerk says `me` has
 /// verified. A shown name proves nothing, except for an account with no saved address (see `older`).
-/// This changes whose name the agents show under, never an owner's record or what anyone may do.
-fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) -> Result<()> {
+/// This never changes an owner's record. It decides whose name agents show under ([`for_window`])
+/// and which agents the usage-limit mover may move ([`stamp_mine`]), nothing else.
+fn earlier_accounts(store: &Store, me: &Person) -> Result<BTreeSet<String>> {
     let email = if me.email_verified {
         me.email.trim()
     } else {
@@ -185,7 +186,7 @@ fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) 
         keep(&mut all);
     }
     if email.is_empty() {
-        return Ok(());
+        return Ok(BTreeSet::new());
     }
     let kept = (all.accounts.iter()).filter(|(_, address)| address.eq_ignore_ascii_case(email));
     // An account last here before addresses were kept is known only by its owner records, which
@@ -197,13 +198,47 @@ fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) 
         .filter(|o| o.who.name.trim().eq_ignore_ascii_case(email))
         .filter_map(|o| o.who.user_id.as_ref())
         .filter(|id| !all.accounts.contains_key(*id));
-    let theirs: BTreeSet<&String> = kept.map(|(id, _)| id).chain(older).collect();
+    Ok(kept
+        .map(|(id, _)| id)
+        .chain(older)
+        .filter(|id| **id != me.user_id)
+        .cloned()
+        .collect())
+}
+
+fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) -> Result<()> {
+    let theirs = earlier_accounts(store, me)?;
     for a in v["agents"].as_array_mut().into_iter().flatten() {
         let Some(id) = a["owner"]["user_id"].as_str().map(String::from) else {
             continue;
         };
-        if id != me.user_id && theirs.contains(&id) {
+        if theirs.contains(&id) {
             a["owner"]["same_as"] = me.user_id.as_str().into();
+        }
+    }
+    Ok(())
+}
+
+/// [`stamp`] for the usage-limit mover, which moves only the signed-in person's agents: one
+/// recorded under an earlier account of theirs counts as theirs now, so signing in under a new
+/// account id doesn't leave their agents stuck on a full login. Reads who is signed in from
+/// memory, so ask [`current`] first. A new agent gets no owner here.
+pub fn stamp_mine(store: &Store, project: &str, st: &mut KitchenStatus) -> Result<()> {
+    stamp(store, project, st, || None)?;
+    let Some(me) = known_person() else {
+        return Ok(());
+    };
+    let theirs = match earlier_accounts(store, &me) {
+        Ok(ids) => ids,
+        // Their agents recorded under the account signed in now still move.
+        Err(e) => {
+            eprintln!("yoke: couldn't tell which owners are the same person: {e}");
+            return Ok(());
+        }
+    };
+    for owner in st.agents.iter_mut().filter_map(|a| a.owner.as_mut()) {
+        if owner.user_id.as_ref().is_some_and(|id| theirs.contains(id)) {
+            owner.user_id = Some(me.user_id.clone());
         }
     }
     Ok(())
@@ -287,7 +322,19 @@ fn edit(store: &Store, change: impl FnOnce(&mut Owners)) -> Result<()> {
 /// (or none set up in this build) this Mac's account. `None` when sign-in
 /// can't be read right now, so a passing fault never records the wrong owner.
 pub fn current(b: &KitchenBridge) -> Option<Who> {
+    #[cfg(test)]
+    if let Some(p) = known_person() {
+        return from_sign_in(Ok(Some(p)), &b.host_author().name);
+    }
     from_sign_in(crate::auth::person(), &b.host_author().name)
+}
+
+fn known_person() -> Option<Person> {
+    #[cfg(test)]
+    if let Some(p) = tests::SIGNED_IN.with(|p| p.borrow().clone()) {
+        return Some(p);
+    }
+    crate::auth::known_person()
 }
 
 fn from_sign_in(
@@ -317,10 +364,15 @@ fn from_sign_in(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::bridge::AgentState;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        /// Who is signed in, for a test on this thread.
+        pub(crate) static SIGNED_IN: RefCell<Option<Person>> = const { RefCell::new(None) };
+    }
 
     fn store() -> (tempfile::TempDir, Store) {
         let d = tempfile::tempdir().unwrap();
@@ -571,6 +623,47 @@ mod tests {
             name: name.into(),
             user_id: Some(id.into()),
         }
+    }
+
+    /// DROdio signs in on this thread under a new account id, `user_now`, after agents were
+    /// recorded under their earlier one (`user_before`, last here before addresses were kept)
+    /// and under someone else's.
+    pub(crate) fn sign_in_again(s: &Store, project: &str, before: &str, other: &str) -> Who {
+        for (cook, name, id) in [
+            ("gone", "dro@example.com", "user_before"),
+            (before, "DROdio", "user_before"),
+            (other, "DROdio", "user_other"),
+        ] {
+            hired(s, project, cook, Some(signed_in_as(name, id))).unwrap();
+        }
+        retired(s, project, "gone").unwrap();
+        edit(s, |all| all.accounts.clear()).unwrap();
+        let me = Person {
+            user_id: "user_now".into(),
+            ..person("DROdio", "dro@example.com")
+        };
+        SIGNED_IN.with(|p| *p.borrow_mut() = Some(me));
+        signed_in_as("DROdio", "user_now")
+    }
+
+    #[test]
+    fn the_mover_sees_agents_of_an_earlier_account_as_yours_and_leaves_the_record() {
+        let (_d, s) = store();
+        sign_in_again(&s, "p", "before", "other");
+        let ids = || {
+            let mut st = status(&["before", "other", "new"]);
+            stamp_mine(&s, "p", &mut st).unwrap();
+            (st.agents.into_iter())
+                .map(|a| a.owner.and_then(|o| o.user_id))
+                .collect::<Vec<_>>()
+        };
+        let id = |s: &str| Some(s.to_string());
+        assert_eq!(ids(), [id("user_now"), id("user_other"), None]);
+        let kept = &load(&s).unwrap().projects["p"]["before"].who;
+        assert_eq!(kept.user_id.as_deref(), Some("user_before"));
+        // An address Clerk hasn't verified proves nothing.
+        SIGNED_IN.with(|p| p.borrow_mut().as_mut().unwrap().email_verified = false);
+        assert_eq!(ids(), [id("user_before"), id("user_other"), None]);
     }
 
     /// The `same_as` each of `p`'s agents gets in the window, for `me`.
