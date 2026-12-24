@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { invitedTo } from '../relay/src/sign-in-client.js';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { beginEmail, resumeParam, resumeUrl, verifyEmail, ensureOrganization, errorCode, mountEmailPage, mountExistingSession, invitedTo, passProtectCheck, fitTurnstile } from '../relay/src/sign-in-client.js';
+import { beginEmail, resumeParam, resumeUrl, verifyEmail, ensureOrganization, errorCode, mountEmailPage, mountExistingSession, passProtectCheck, fitTurnstile } from '../relay/src/sign-in-client.js';
 
 describe('hosted email sign-in', () => {
   it('sends a code for an existing account without creating another account', async () => {

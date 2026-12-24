@@ -390,7 +390,7 @@ async function check(name, browser, viewport) {
     }
     for (const refuse of [false, true]) for (const pick of ['.web-invited button', '.web-welcome > button']) {
       const when = `invite, ${pick}${refuse ? ', refused' : ''}`;
-      const { open, seen, done } = await profile(browser, viewport, null, { refuse });
+      const { open, seen, done } = await profile(browser, viewport, null, { refuse, redeem: 'used' });
       const page = await open();
       await paste(page);
       await holds(page, `${when}, signed out`);
@@ -405,8 +405,16 @@ async function check(name, browser, viewport) {
       if (!refuse) {
         await shot(page, 'invite-after-sign-in');
         assert.equal(await page.evaluate(() => Object.values(sessionStorage).some(v => v.includes('/join/'))), false, 'the link is taken from the tab once read');
-      }
-      kept(seen, when);
+        kept(seen, when);
+        // A second invite opened in the same tab, signed in from the start.
+        await page.goto(app);
+        await signedIn(page);
+        await page.goto(invite);
+        await signedIn(page);
+        await holds(page, `${when}, signed in already`);
+        assert.deepEqual(seen.redeem, [secret], `${when}: tried once, by opening it and not by signing in`);
+      } else kept(seen, when);
+      assert.ok(!seen.sent.some(text => text.includes(key)), `${when}: the key left the page`);
       await done();
     }
     // This browser has someone else's projects, and the person says no to removing them: they stay
@@ -582,7 +590,7 @@ async function check(name, browser, viewport) {
       let failed = 0;
       await context.route(url, (route) => { failed++; return answer(route); });
       await pressContinue(page);
-      await page.getByText("Sign-in didn't finish.").waitFor({ timeout: 15_000 });
+      await page.getByText(`Sign-in didn't finish. ${failure === 'refused' ? 'Try signing in again.' : "Yoke's sign-in service isn't working right now. Try again in a minute."}`).waitFor({ timeout: 15_000 });
       await waited();
       assert.equal(failed, 1, `${when}: the sign-in failed once`);
       assert.equal(await kept(page), false, `${when}: nothing waits in the tab`);

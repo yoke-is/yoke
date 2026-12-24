@@ -105,8 +105,9 @@ async function bootWeb() {
       sharedItem = invite || link ? null : item;
       client.restoreInvite(link);
     } catch (error) {
-      const e = error as { declined?: boolean; stray?: boolean; message: string };
-      notice(`Sign-in didn't finish. ${e.declined ? e.message : "Try signing in again."}`);
+      const e = error as { declined?: boolean; stray?: boolean; kind?: string; message: string };
+      const says = e.declined || e.kind === "unreachable" || e.kind === "failed";
+      notice(`Sign-in didn't finish. ${says ? e.message : "Try signing in again."}`);
       client.restoreInvite(invite ?? link);
       // Held by this page alone, for the same person's next try. A callback this tab never asked
       // for isn't theirs.

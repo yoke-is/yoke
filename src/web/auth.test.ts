@@ -63,6 +63,7 @@ async function signIn(s: ReturnType<typeof setup>, code = "code-1") {
 it.each([
   ["no network", () => { throw new TypeError("Load failed"); }, "unreachable", "Yoke's sign-in service can't be reached right now. Try again in a minute."],
   ["a failing server", () => new Response("bad gateway", { status: 502 }), "failed", "Yoke's sign-in service isn't working right now. Try again in a minute."],
+  ["a failing server that names an OAuth error", () => json(503, { error: "temporarily_unavailable" }), "failed", "Yoke's sign-in service isn't working right now. Try again in a minute."],
   ["an OAuth refusal", () => json(400, { error: "invalid_client" }), "auth", "Yoke couldn't check your sign-in. Log in again."],
 ])("says %s in plain words, keeping the sign-in", async (_what, answer, kind, message) => {
   const s = setup();

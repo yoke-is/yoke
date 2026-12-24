@@ -110,6 +110,32 @@ export function resumeParam(search) {
   return query.get('resume') ?? query.get('redirect_url');
 }
 
+/** What the address says after its #: `log-in`, `invited=NAME`, or both. */
+const marksIn = (hash) => hash.slice(1).split('&').filter(Boolean);
+
+/** The project an invite is for, as the web app's `#invited=` names it: "" when it has no name to
+ *  show, null when nobody was invited. Only words for this page: they choose nothing here. */
+export function invitedTo(hash) {
+  const mark = 'invited=', said = marksIn(hash).find((part) => part.startsWith(mark));
+  if (said === undefined) return null;
+  let name = '';
+  try { name = decodeURIComponent(said.slice(mark.length)).replace(/[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, '').trim(); } catch { /* unreadable: no name */ }
+  const letters = [...name], seen = /[^\p{C}\p{Z}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/u;
+  if (!seen.test(letters.slice(0, 60).join(''))) return ''; // nothing in it to see
+  return letters.length > 60 ? `${letters.slice(0, 60).join('')}…` : name;
+}
+
+/** Say above the form that the person was invited, and what to do about it. */
+function sayInvited(root, words) {
+  const name = invitedTo(location.hash), line = root.querySelector('.invited');
+  if (name === null || !line) return;
+  // The name is whatever the address says, so it stands apart from the page's own words.
+  const shown = root.createElement(name ? 'b' : 'span');
+  shown.textContent = name || 'a project';
+  line.replaceChildren("You're invited to ", shown, `. ${words}`);
+  line.hidden = false;
+}
+
 /** Clerk's account portal for an issuer: <app>.accounts.dev for a development instance, accounts.<domain> otherwise. */
 function accountPortal(issuer) {
   const host = new URL(issuer).hostname;
@@ -221,32 +247,6 @@ async function pickTeam(clerk, root, proceed) {
   });
   settle(root);
   return true;
-}
-
-/** What the address says after its #: `log-in`, `invited=NAME`, or both. */
-const marksIn = (hash) => hash.slice(1).split('&').filter(Boolean);
-
-/** The project an invite is for, as the web app's `#invited=` names it: "" when it has no name to
- *  show, null when nobody was invited. Only words for this page: they choose nothing here. */
-export function invitedTo(hash) {
-  const mark = 'invited=', said = marksIn(hash).find((part) => part.startsWith(mark));
-  if (said === undefined) return null;
-  let name = '';
-  try { name = decodeURIComponent(said.slice(mark.length)).replace(/[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, '').trim(); } catch { /* unreadable: no name */ }
-  const letters = [...name], seen = /[^\p{C}\p{Z}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/u;
-  if (!seen.test(letters.slice(0, 60).join(''))) return ''; // nothing in it to see
-  return letters.length > 60 ? `${letters.slice(0, 60).join('')}…` : name;
-}
-
-/** Say above the form that the person was invited, and what to do about it. */
-function sayInvited(root, words) {
-  const name = invitedTo(location.hash), line = root.querySelector('.invited');
-  if (name === null || !line) return;
-  // The name is whatever the address says, so it stands apart from the page's own words.
-  const shown = root.createElement(name ? 'b' : 'span');
-  shown.textContent = name || 'a project';
-  line.replaceChildren("You're invited to ", shown, `. ${words}`);
-  line.hidden = false;
 }
 
 /** Show the page itself again after "Signing you in…" (see sign-in.html). */

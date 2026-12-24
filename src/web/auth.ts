@@ -89,7 +89,7 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
   const listeners: ((sub: string, here: boolean) => void)[] = [];
 
   /** An OAuth endpoint's answer. A refusal says only whether the sign-in has `ended`: the body may
-   *  echo a token. An answer with no OAuth error (a 5xx, a proxy page) is a failure, never a reason
+   *  echo a token. An answer with a 5xx or no OAuth error (a proxy page) is a failure, never a reason
    *  to sign out. */
   async function oauth(path: string, form: Record<string, string>) {
     let r: Response;
@@ -100,7 +100,7 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     }
     const body = await r.json().catch(() => ({}));
     if (!r.ok) {
-      if (typeof body?.error !== "string") throw fail("failed", DOWN);
+      if (r.status >= 500 || typeof body?.error !== "string") throw fail("failed", DOWN);
       throw { ...fail("auth", "Yoke couldn't check your sign-in. Log in again."), ended: body.error === "invalid_grant" };
     }
     return body as { access_token: string; expires_in?: number; refresh_token?: string };
