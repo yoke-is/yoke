@@ -10,6 +10,7 @@ import { openViewer } from "../components/attachmentViewer";
 import { pngViewerActions } from "../components/pngViewerActions";
 import { startSelectionVideo } from "../components/selectionVideo";
 import { toast } from "../components/toast";
+import { openVideoShare } from "../components/videoShare";
 import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
 import { topLayer } from "../components/modal";
 import { h } from "../dom";
@@ -18,7 +19,7 @@ import { openPopover, type Popover } from "./popover";
 import { setAskAbout } from "./askAbout";
 import { attachQuestionImage } from "./questionImage";
 import { installTextSelection } from "./textSelection";
-import { guestHere, isGuestIn } from "../role";
+import { guestHere, isGuestIn, roleIn } from "../role";
 import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rectOf, selectionFor, startsAsk, textUnder, type Point, type Rect } from "./selection";
 
 /** In a mixed window, only panes showing the joined project can supply its context. */
@@ -238,7 +239,7 @@ export function installDragToChat(): void {
           if (popover === pop) popover = null;
         }, attachment);
         popover = pop;
-      }, block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))));
+      }, block === null, () => void startSelectionVideo(call, rect, (text) => toast(text), roleIn(p.id) === "host" ? (path) => openVideoShare(p.id, path) : undefined)));
     } catch {
       if (capture === rect && stillHere()) captureFailed(outline);
     } finally {

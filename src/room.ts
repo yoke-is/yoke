@@ -22,7 +22,9 @@ import { beadLabel } from "./boardLogic";
 import { threadLinked } from "./threadLogic";
 import { oldLinks } from "./components/oldLinks";
 import { domainShare } from "./components/domainShare";
-import { Check, ChevronDown, Globe, History, Link, Mail, Users, X } from "lucide";
+import { videoLinkRows } from "./components/videoLinks";
+import { VIDEO_LINKS_CHANGED } from "./components/videoShare";
+import { Check, ChevronDown, Globe, History, Link, Mail, Users, Video, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: below an
  *  Owner, above a Collaborator. */
@@ -279,7 +281,10 @@ const act = (p: Project, act: string, args: Record<string, unknown> = {}) =>
   run(p, async () => {
     const v = await call<RoomView | null>("room_act", { id: p.id, act, ...args });
     // Its canvases stop being shared; a room opened later starts again from the files.
-    if (act === "close") void import("./canvas/live").then((m) => m.hostClosed(p.id));
+    if (act === "close") {
+      void import("./canvas/live").then((m) => m.hostClosed(p.id));
+      window.dispatchEvent(new CustomEvent(VIDEO_LINKS_CHANGED, { detail: p.id }));
+    }
     return v;
   });
 
@@ -934,6 +939,8 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     void runSignedIn(p, retry);
   }), "link") : null;
   const retryControl = retryButton ? tag(retryButton, "Retry sharing this project") : null;
+  const videos = videoLinkRows(p);
+  const videoCard = videos && h("section", { class: "share-card" }, h("h3", {}, icon(Video), "Shared videos"), ...videos);
   const noteAttrs: Record<string, string> = retry ? { class: "room-note", role: "alert" } : { class: "room-note" };
   if (!r) {
     const start = button("Invite someone to this project", () => void prepareInvite(p), "link");
@@ -955,7 +962,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
             button("Keep it", () => (closing.delete(p.id), render()), "link"),
           )
         : button("Forget saved sharing…", () => (closing.add(p.id), render()), "link");
-    return h("div", { class: "room" }, tag(start, "Share this project so the people you invite can join it"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
+    return h("div", { class: "room" }, tag(start, "Share this project so the people you invite can join it"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null, videoCard);
   }
   // Share owns the refreshes: it reads the invites when it has none yet, or when they may have
   // changed (a failed read waits for Try again).
@@ -1035,6 +1042,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
           ),
         )
       : null,
+    videoCard,
     inviteHistory(p, r.members),
     r.held.length ? h("div", { class: "room-note" }, "Messages from the people you invited wait for your Approve before any agent starts on them. They're in your Inbox too.") : null,
     ...r.held.map((x) => {

@@ -161,6 +161,8 @@ objc2-screen-capture-kit = { version = "0.3", default-features = false, features
     "SCError",
 ] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+# A shared video's first frame (screen_video.rs).
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "objc2", "CGImage"] }
 # Natural speech requests must close when Stop or the provider preference cancels them.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
