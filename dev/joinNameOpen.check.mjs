@@ -162,6 +162,42 @@ try {
     assert.deepEqual(errors, []);
     await page.close();
   }
+  // Someone typing keeps their words: the ask neither opens over them nor takes them, whether the
+  // account is read as they type or the palette closes and they start again at once.
+  {
+    const { page, errors, dialog } = await mock([['mode', 'guest'], ['signincheck', 'late']]);
+    await page.waitForTimeout(800);
+    const box = page.locator('.composer-wrap .vc-text').first();
+    const words = () => box.evaluate((e) => e.value ?? e.textContent);
+    await box.click();
+    await page.keyboard.type('hold on, ', { delay: 60 });
+    await page.evaluate(() => { window.mockSignInReached = true; window.dispatchEvent(new Event('online')); });
+    await page.keyboard.type('my password reset is broken', { delay: 60 });
+    assert.equal(await words(), 'hold on, my password reset is broken');
+    await page.waitForTimeout(4000);
+    assert.equal(await dialog.count(), 0, 'not while the message waits in the box');
+    await page.keyboard.press('Meta+k');
+    await page.locator('.command-palette').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('.command-palette').waitFor({ state: 'detached' });
+    await box.click();
+    await page.keyboard.type(' again', { delay: 150 });
+    assert.equal(await words(), 'hold on, my password reset is broken again');
+    // Sent, the box keeps the focus, empty, and that alone doesn't hold the ask back.
+    await page.keyboard.press('Enter');
+    await dialog.waitFor();
+    await page.screenshot({ path: `${out}/${tag}-asked-after-typing.png` });
+    await page.keyboard.type('one more thing');
+    await page.keyboard.press('Enter');
+    assert.equal(await dialog.locator('input').inputValue(), '', 'letters typed as it opens are no name');
+    assert.equal(await dialog.count(), 1, 'nor does Enter answer it');
+    await dialog.locator('input').click();
+    await page.keyboard.type('Sam Rivera');
+    await page.keyboard.press('Enter');
+    await dialog.waitFor({ state: 'detached' });
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
   // A live page open in the chat isn't modal, so it doesn't hold the ask back; expanded, it does.
   {
     const { page, errors, dialog } = await mock([['mode', 'guest']]);
@@ -181,7 +217,7 @@ try {
     await dialog.waitFor();
     assert.deepEqual(errors, []);
   }
-  console.log('host never asked; guest asked at launch, Not now, asked again on open, saved; creator sees how they came in; the ask waits for What\'s new and not for a live page');
+  console.log('host never asked; guest asked at launch, Not now, asked again on open, saved; creator sees how they came in; the ask waits for What\'s new and for typing, not for a live page');
 } finally {
   await browser.close();
 }

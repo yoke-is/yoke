@@ -24,6 +24,7 @@ import { SETUP_PENDING, startSetup } from "./setup";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
 import { accountFailure, personEdited, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
+import { typingNow } from "./typing";
 import { needsName, seenByOthers } from "./joinNameLogic";
 import { ALREADY_IN, askJoinName, askingName, type NameWords } from "./components/joinName";
 import { toast } from "./components/toast";
@@ -284,7 +285,7 @@ async function redeemNamed(invite: string): Promise<GuestView | null> {
 
 /** The open project, once this open of it has asked. */
 let askedOn: string | null = null;
-/** Another look, while a dialog is in the way: some close without a redraw. */
+/** Another look, while a dialog or someone's typing is in the way: either can end without a redraw. */
 let askAgain: ReturnType<typeof setTimeout> | undefined;
 
 /** Someone whose account has no name has a project open where others know them by it: ask for one,
@@ -297,7 +298,7 @@ export async function askNameOnOpen(): Promise<void> {
   if (!id || askedOn || busy || askingName() || !person || !needsName(person)) return;
   if (!seenByOthers(state.joined, id, person.user_id)) return;
   clearTimeout(askAgain);
-  if (document.querySelector('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')) {
+  if (typingNow() || document.querySelector('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')) {
     askAgain = setTimeout(() => void askNameOnOpen(), 500);
     return;
   }

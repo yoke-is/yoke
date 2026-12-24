@@ -43,6 +43,13 @@ describe("window update safety", () => {
     chat.threads.delete("q"); expect(updateSafety().replying).toBe(true);
     chat.threads.set("q", []); chat.pollError.set("m", "offline"); expect(updateSafety().replying).toBe(true);
   });
+  it("counts words in the field with the focus as editing, and an empty one not", () => {
+    const box = document.body.appendChild(document.createElement("textarea"));
+    box.focus();
+    expect(updateSafety().editing).toBe(false);
+    box.value = "half a sentence";
+    expect(updateSafety().editing).toBe(true);
+  });
   it("checks parked drafts, memory edits, attachments and voice state", () => {
     parked = true; expect(updateSafety().draft).toBe(true); parked = false;
     memory = true; expect(updateSafety().draft).toBe(true); memory = false;

@@ -711,6 +711,37 @@ describe("opening a shared project with no name on the account", () => {
     await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull());
   });
 
+  it("waits while someone is typing, for as long as what they typed is still in the box", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    vi.useFakeTimers();
+    const box = document.body.appendChild(document.createElement("textarea"));
+    const asked = () => document.querySelector("dialog.join-name") !== null;
+    box.focus();
+    // The first key, before its letter is in the box.
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "h", bubbles: true }));
+    void askNameOnOpen();
+    expect(asked()).toBe(false);
+    box.value = "hold on";
+    vi.advanceTimersByTime(60_000);
+    expect(asked()).toBe(false);
+    // Sent: the box is empty, and the next message can follow at once.
+    box.value = "";
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    vi.advanceTimersByTime(2_500);
+    expect(asked()).toBe(false);
+    // Focus alone doesn't hold it back: the message box usually has it.
+    vi.advanceTimersByTime(1_000);
+    expect(asked()).toBe(true);
+  });
+
+  it("leaves the keyboard out of the name field, so a letter typed as it opens is no name", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    document.body.appendChild(document.createElement("textarea")).focus();
+    void askNameOnOpen();
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.join-name")!;
+    expect(document.activeElement).toBe(dialog);
+  });
+
   it("asks over a dialog that leaves the window usable, such as a live page", async () => {
     const askNameOnOpen = await signIn(nameless);
     const page = document.body.appendChild(document.createElement("dialog"));

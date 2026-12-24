@@ -13,12 +13,15 @@ export interface NameWords {
   detail: string;
   save: string;
   cancel: string;
+  /** Nobody pressed anything to open it, so the keyboard stays out of the name field: a letter
+   *  meant for a message would be part of the name, and Enter would save it. */
+  unasked?: true;
 }
 
 const SEEN_BY = "Everyone in the project sees it, and so does anyone in a project you share or join later. You can change it in Edit profile.";
 const JOINING: NameWords = { title: "Add your name to join", detail: SEEN_BY, save: "Save and join", cancel: "Cancel" };
 /** For someone already in a shared project whose account has no name. */
-export const ALREADY_IN: NameWords = { title: "Add your name", detail: `Until you do, others in this project can't tell who you are. ${SEEN_BY}`, save: "Save", cancel: "Not now" };
+export const ALREADY_IN: NameWords = { title: "Add your name", detail: `Until you do, others in this project can't tell who you are. ${SEEN_BY}`, save: "Save", cancel: "Not now", unasked: true };
 
 /** Whether the dialog is open. */
 export const askingName = () => !!closeOpen;
@@ -30,7 +33,7 @@ export function askJoinName(save: (name: string) => Promise<string | null>, word
   // One at a time: an earlier one still open answers that nothing was saved.
   closeOpen?.();
   return new Promise((resolve) => {
-    const dialog = h("dialog", { class: "join-name", "aria-labelledby": "join-name-title", "aria-describedby": "join-name-detail" });
+    const dialog = h("dialog", { class: "join-name", tabindex: "-1", "aria-labelledby": "join-name-title", "aria-describedby": "join-name-detail" });
     const name = h("input", { type: "text", name: "name", maxlength: "40", autocomplete: "name", placeholder: "Your name" });
     const error = h("p", { class: "error", role: "alert", hidden: "" });
     const cancel = button(words.cancel, () => finish(false), "join-name-cancel");
@@ -83,6 +86,6 @@ export function askJoinName(save: (name: string) => Promise<string | null>, word
     dialog.append(form);
     document.body.append(dialog);
     dialog.showModal();
-    name.focus();
+    (words.unasked ? dialog : name).focus();
   });
 }
