@@ -113,6 +113,7 @@ pub mod replacements;
 pub mod reply_review;
 pub mod report;
 pub mod request_cap;
+mod retire_finished;
 pub mod risk;
 pub mod room;
 pub mod rooms;
@@ -148,6 +149,7 @@ mod storage;
 pub mod store;
 mod streams;
 pub mod support_api;
+pub mod support_dm;
 pub mod task_changes;
 mod task_informed;
 pub mod team;
@@ -330,6 +332,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_press",
     "agent_prompts",
     "agent_retire",
+    "agent_retire_finished",
     "agent_type",
     "arci_list_set",
     "arci_lists",
@@ -528,6 +531,11 @@ const GUEST_SAFE: &[&str] = &[
     "dm_resend",
     "dm_send",
     "dm_unforget",
+    // Messages with Yoke's customer success group: the person's own account, in no project.
+    "support_dm_block",
+    "support_dm_list",
+    "support_dm_send",
+    "support_dm_team",
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "accountable_set",
     "jobs_list",
@@ -1214,6 +1222,62 @@ async fn auth_projects(expected_user: String) -> R<serde_json::Value> {
     on_auth(move || {
         let token = auth::token_of(&expected_user)?;
         yoke_account::projects(&relay::base(), &token).map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// `expected_user`'s messages with Yoke's customer success group after message `after`, or
+/// null once someone else is signed in: the token is checked to be theirs as it is read, so a
+/// switch to another account and back during a read never shows one account's to the other.
+#[tauri::command]
+async fn support_dm_list(expected_user: String, after: u64) -> R<serde_json::Value> {
+    on_auth(move || support_dm::list_as(support_dm::SITE, auth::token_of(&expected_user), after))
+        .await
+}
+
+/// Who is in Yoke's customer success group, by handle and name.
+#[tauri::command]
+async fn support_dm_team(expected_user: String) -> R<serde_json::Value> {
+    on_auth(move || {
+        let token = auth::token_of(&expected_user)?;
+        support_dm::team(support_dm::SITE, &token).map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// As `expected_user`, refused once someone else is signed in: write to a member of the group
+/// (`to`, a handle), or answer in conversation `conversation`.
+#[tauri::command]
+async fn support_dm_send(
+    expected_user: String,
+    to: Option<String>,
+    conversation: Option<u64>,
+    message: String,
+) -> R<serde_json::Value> {
+    on_auth(move || {
+        let token = auth::token_of(&expected_user)?;
+        match (conversation, to) {
+            (Some(id), _) => support_dm::reply(support_dm::SITE, &token, id, &message),
+            (None, Some(to)) => support_dm::write(support_dm::SITE, &token, &to, &message),
+            (None, None) => Err("Pick who to write to.".into()),
+        }
+        .map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// As `expected_user`, the member in `conversation`, stop or allow again the other person's
+/// messages; refused once someone else is signed in.
+#[tauri::command]
+async fn support_dm_block(
+    expected_user: String,
+    conversation: u64,
+    on: bool,
+) -> R<serde_json::Value> {
+    on_auth(move || {
+        let token = auth::token_of(&expected_user)?;
+        support_dm::block(support_dm::SITE, &token, conversation, on)
+            .map_err(auth::AuthError::Account)
     })
     .await
 }
@@ -8067,20 +8131,50 @@ async fn agent_type(
 async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bool) -> R<()> {
     blocking(&b, move |b| {
         agents::clock_out(b, &b.store().get_project(&id)?, &cook, warned)?;
-        // The cook is gone either way: a failed owner write mustn't say it isn't.
-        if let Err(e) = owners::retired(b.store(), &id, &cook) {
-            eprintln!("yoke: couldn't move {cook}'s owner to the past: {e}");
-        }
-        if let Err(e) = hired_on::retired(b.store(), &id, &cook) {
-            eprintln!("yoke: couldn't forget {cook}'s account: {e}");
-        }
-        // Its autonomy goes with it: a later agent of its name follows Settings.
-        if let Err(e) = agent_autonomy::forget(b.store().dir(), &id, &cook) {
-            eprintln!("yoke: couldn't clear {cook}'s autonomy: {e}");
-        }
+        forget_retired(b, &id, &cook);
         Ok(())
     })
     .await
+}
+
+/// Auto-retire's look at an agent whose idle time is up (`retire_finished`).
+#[tauri::command]
+async fn agent_retire_finished(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    cook: String,
+    idle: u64,
+) -> R<retire_finished::Look> {
+    let t = Arc::clone(&t);
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        let stopped = || stop.is_stopped();
+        let prs = &pull_requests::open_in;
+        let look = retire_finished::look(b, &t, &project, &cook, idle, &stopped, prs)?;
+        if look == retire_finished::Look::Retired {
+            forget_retired(b, &id, &cook);
+        }
+        Ok(look)
+    })
+    .await
+}
+
+/// Drops what Yoke kept for `cook`, which has just left the swarm.
+fn forget_retired(b: &KitchenBridge, id: &str, cook: &str) {
+    // The cook is gone either way: a failed owner write mustn't say it isn't.
+    if let Err(e) = owners::retired(b.store(), id, cook) {
+        eprintln!("yoke: couldn't move {cook}'s owner to the past: {e}");
+    }
+    if let Err(e) = hired_on::retired(b.store(), id, cook) {
+        eprintln!("yoke: couldn't forget {cook}'s account: {e}");
+    }
+    // Its autonomy goes with it: a later agent of its name follows Settings.
+    if let Err(e) = agent_autonomy::forget(b.store().dir(), id, cook) {
+        eprintln!("yoke: couldn't clear {cook}'s autonomy: {e}");
+    }
 }
 
 /// The red banner's button: move every agent paused on a usage limit to another signed-in
@@ -9927,6 +10021,10 @@ pub fn run() {
             dm_conversation,
             dm_read,
             dm_send,
+            support_dm_block,
+            support_dm_list,
+            support_dm_send,
+            support_dm_team,
             dm_resend,
             dm_forget,
             dm_unforget,
@@ -10206,6 +10304,7 @@ pub fn run() {
             agent_prompts,
             agent_answer,
             agent_retire,
+            agent_retire_finished,
             agent_hire,
             node_agent_start,
             node_macs,

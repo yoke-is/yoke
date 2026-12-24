@@ -196,6 +196,20 @@ it("drops a card's unsent post when the card closes, and keeps it while the card
   expect(box().value).toBe("");
 });
 
+it("marks a message on its way as Sending…, then gives it its pill once it has gone", async () => {
+  const waiting: DiscussionLine = { ...lines[0], sending: true };
+  let shown = [waiting];
+  const { el, ready } = open({ discussion: () => shown, discuss: async () => null });
+  await ready;
+  const line = () => el.querySelector<HTMLElement>(".drawer .discussion-line")!;
+  expect(line().querySelector('[role="status"]')?.textContent).toBe("Sending…");
+  expect(line().querySelector(".msg-pill")).toBeNull();
+  shown = [lines[0]];
+  boardView({ ...room, folder: "/work" }, vi.fn() as never, false);
+  expect(line().textContent).not.toContain("Sending…");
+  expect(line().querySelector(".msg-pill")).not.toBeNull();
+});
+
 it("marks the lines of a discussion only the host sees", async () => {
   const { chat } = await import("./chat");
   chat.threads.set(room.id, [{ type: "sent", id: MSG, at: 1, to: room.id, label: "AD", text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nwhat goes first?' }]);
@@ -203,4 +217,16 @@ it("marks the lines of a discussion only the host sees", async () => {
   await ready;
   expect([...el.querySelectorAll<HTMLElement>(".discussion-line")].map((li) => li.dataset.hostOnly)).toEqual(["", "", undefined]);
   chat.threads.delete(room.id);
+});
+
+it("marks a message on its way as the host's own when it quotes a line only the host sees", async () => {
+  const { chat } = await import("./chat");
+  chat.threads.set(room.id, [{ type: "sent", id: MSG, at: 1, to: room.id, label: "AD", text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nwhat goes first?' }]);
+  const on = (id: string, context?: string) => ({ id, at: 2, text: "And this?", channel: "", ...(context ? { context } : {}) });
+  chat.sending.set(room.id, [on("s1", `Quoting msg-${MSG}`), on("s2")]);
+  const { el, ready } = open({ discussion: () => ["s1", "s2"].map((id) => ({ ...lines[0], key: id, turn: id, sending: true as const })) });
+  await ready;
+  expect([...el.querySelectorAll<HTMLElement>(".discussion-line")].map((li) => li.dataset.hostOnly)).toEqual(["", undefined]);
+  chat.threads.delete(room.id);
+  chat.sending.delete(room.id);
 });
