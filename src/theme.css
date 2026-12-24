@@ -92,8 +92,11 @@
   :root:not([data-theme]) { --white: #181715; }
 }
 
-/* A plain field or drop-down is white by default; dark, the browser would make it grey. Any rule wins. */
+/* Dark, the browser would make a plain field or drop-down grey. Any rule wins. */
 :where(:root[data-theme="dark"]) :where(textarea, select, input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"])) { background-color: var(--white); }
+/* With a background, WebKit stops drawing the drop-down itself: its edge and its disabled look are ours. */
+:where(:root[data-theme="dark"]) :where(select) { border: 1px solid var(--line); border-radius: var(--radius-control); }
+:where(:root[data-theme="dark"]) :where(select:disabled) { opacity: 0.55; }
 
 /* Urgent's badge is --bad, too light for white words here. */
 :root[data-theme="dark"] .prio[style*="--bad"]:not(.outline) { color: var(--white); }
