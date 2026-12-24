@@ -77,6 +77,26 @@ it('sends an Owner’s Board start to the host and waits for its confirmation', 
   } finally { f.bridge.dispose(); f.store.db.close(); }
 });
 
+it('takes a Board start’s confirmation that arrives among other frames', async () => {
+  const f = await rosterBridge('owner', true);
+  f.send.mockImplementation(text => {
+    const { id, plain } = open(f.key, 'guest', 'send', f.room, JSON.parse(text).body);
+    const request = JSON.parse(new TextDecoder().decode(plain));
+    const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+    const reply = seal(parseKey(request.reply)!, 'host', 'answer', f.room, id, bytes('task_started'));
+    const beads = (seq: number, status: string) => f.frame({ type: 'beads', from: f.host, seq,
+      body: seal(f.key, 'host', 'beads', f.room, `b${seq}`, bytes({ beads: [{ id: 'demo-1', title: 'A task', status }], omitted: 0 })) });
+    beads(1, 'open');
+    f.frame({ type: 'ack', from: f.host, seq: 2, body: seal(f.key, 'host', 'ack', f.room, id,
+      bytes({ id, ack: { status: 'answered', reply } })) });
+    beads(3, 'in_progress');
+  });
+  try {
+    await expect(f.bridge.invoke('guest_start_task', { id: f.room, bead: 'demo-1' })).resolves.toBeUndefined();
+    expect(f.send).toHaveBeenCalledOnce();
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
 it.each([['viewer', true], ['collaborator', true], ['lead', true], ['owner', false]] as const)(
   'does not send a Board start for %s (admitted: %s)', async (access, admitted) => {
     const f = await rosterBridge(access, admitted);
@@ -94,6 +114,46 @@ it('an interrupted Board start says it may have gone, rather than inviting a res
   try {
     await expect(f.bridge.invoke('guest_start_task', { id: f.room, bead: 'demo-1' }))
       .rejects.toThrow('Check the task and chat before starting it again.');
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
+it('names the project’s people from its tasks, before and after the host’s own name comes with the agents', async () => {
+  const f = await rosterBridge('owner', true);
+  let seq = 0;
+  const say = (type: string, body: unknown) => f.frame({ type, from: f.host, seq: ++seq,
+    body: seal(f.key, 'host', type, f.room, `${type}${seq}`, new TextEncoder().encode(JSON.stringify(body))) });
+  const people = async () => (await f.bridge.invoke<{ people?: string[]; host: unknown }>('guest_view')).people;
+  const accountable = (choices?: unknown[]) => ({ beads: [], omitted: 0, accountable: { host: 'Dana Mac', people: ['Dana Mac', 'Kim'], choices, chosen: {} } });
+  try {
+    expect(await people()).toEqual([]);
+    // The swarm isn't open: the tasks come and the agents never do.
+    say('beads', accountable(['Dana Mac', { id: 'm1', name: 'Kim' }]));
+    await vi.waitFor(async () => expect(await people()).toEqual(['Dana Mac', 'Kim']));
+    // The host's profile name replaces their Mac's, so they are never two people.
+    say('agents', { agents: [], host: { name: 'Dana' } });
+    await vi.waitFor(async () => expect(await people()).toEqual(['Kim']));
+    // Someone else with the Mac's name is still in the project.
+    say('beads', accountable(['Dana Mac', { id: 'm2', name: 'Dana Mac' }, { id: 'm1', name: 'Kim' }]));
+    await vi.waitFor(async () => expect(await people()).toEqual(['Dana Mac', 'Kim']));
+    // In other letters too: the host's list of names merges the two.
+    say('beads', accountable(['Dana Mac', { id: 'm2', name: 'dana mac' }]));
+    await vi.waitFor(async () => expect(await people()).toEqual(['dana mac']));
+    // This person's own new name isn't someone else.
+    say('beads', accountable(['Dana Mac', { id: 'me', name: 'Owner Newname' }, { id: 'm1', name: 'Kim' }]));
+    await vi.waitFor(async () => expect(await people()).toEqual(['Kim']));
+    expect(await f.bridge.invoke('guest_view')).toMatchObject({ name: 'Owner Newname' });
+    // Without a name there, the one they joined with stays.
+    say('beads', accountable(['Dana Mac', { id: 'me', name: 'Someone with no name' }, { id: 'm3', name: 'Lee' }]));
+    await vi.waitFor(async () => expect(await people()).toEqual(['Lee']));
+    expect(await f.bridge.invoke('guest_view')).toMatchObject({ name: 'Owner' });
+    // A Yoke from before the choices sends names alone.
+    say('beads', accountable());
+    await vi.waitFor(async () => expect(await people()).toEqual(['Kim']));
+    say('beads', accountable([null, 7, {}, { id: 'm1' }] as unknown[]));
+    await vi.waitFor(async () => expect(await people()).toEqual([]));
+    // An older one still sends no one with the tasks.
+    say('beads', { beads: [], omitted: 0 });
+    await vi.waitFor(async () => expect(await people()).toEqual([]));
   } finally { f.bridge.dispose(); f.store.db.close(); }
 });
 
@@ -463,6 +523,14 @@ describe('projects on the server', () => {
     }, () => person, 'https://yoke.is', ['https://yoke.is']);
     return { bridge, net, store, as: (p: string) => { person = p; }, end: () => { bridge.dispose(); store.db.close(); } };
   }
+
+  it("passes on which of the person's own addresses can't use an invite", async () => {
+    const f = await serverBridge();
+    f.net.list = async () => ({ projects: [], invites: [], uncounted: ['alice@acme.example'] });
+    try {
+      expect(await f.bridge.invoke('web_invites', {})).toEqual({ invites: [], failed: false, uncounted: ['alice@acme.example'] });
+    } finally { f.end(); }
+  });
 
   it('opens a joined project from the answer itself, whatever an older list still says', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
