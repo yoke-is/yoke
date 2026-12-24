@@ -62,6 +62,11 @@ async function run(engine) {
     const [p, m] = [await panel.boundingBox(), await page.locator('main').boundingBox()];
     assert.ok(Math.abs(p.x + p.width - 1280) <= 1 && p.x > m.x && p.x < m.x + m.width, `laid over the right of the chat (${JSON.stringify({ p, m })})`);
     assert.equal(await panel.locator('.reply-quote').count(), 0, 'no quote of what is right above');
+    // Its link is in the message's menu, whose items take a click in WebKit too.
+    await panel.locator('[data-msg="b"]').hover();
+    await panel.locator('[data-msg="b"] .msg-menu > summary').click();
+    await panel.locator('[data-msg="b"] .message-menu-answers .msg-pill').click();
+    await panel.locator('[data-msg="a#1"].shown').waitFor();
     await box(panel).waitFor();
     await page.waitForFunction(() => !document.querySelector('.thread-panel .vc-text')?.textContent?.includes('channel'));
     assert.equal(await box(page.locator('main')).count(), 0, 'one message box, in the thread');
