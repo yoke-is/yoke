@@ -172,7 +172,7 @@ pub fn hosted_rooms(app_dir: &std::path::Path, server: &str) -> Vec<String> {
 /// Which of the app's projects each of `rooms` is, by the id its agents are started under. Only
 /// those on the app's list: while it can't be read, [`hosted_rooms`] keeps every room, but none
 /// of them is matched to a project, so no agent's output goes to one.
-fn project_ids(app_dir: &std::path::Path, rooms: &[String]) -> BTreeMap<String, String> {
+pub(crate) fn project_ids(app_dir: &std::path::Path, rooms: &[String]) -> BTreeMap<String, String> {
     let projects = crate::store::Store::new(app_dir.to_path_buf()).load_projects();
     (projects.ok().flatten().unwrap_or_default().into_iter())
         .filter_map(|p| {
