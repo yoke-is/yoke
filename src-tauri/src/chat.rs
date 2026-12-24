@@ -1914,16 +1914,17 @@ impl Threads {
         if deleting.is_some_and(|sends| replied(&events, sends)) {
             return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
         }
-        let Some((to, text, sender, to_cook, ticket)) = events.iter().find_map(|e| match e {
+        let Some((to, text, at, sender, to_cook, ticket)) = events.iter().find_map(|e| match e {
             Event::Sent {
                 id,
                 to,
                 text,
+                at,
                 author,
                 cook,
                 ticket,
                 ..
-            } if id == message => Some((to, text, author, cook.as_deref(), ticket.as_deref())),
+            } if id == message => Some((to, text, *at, author, cook.as_deref(), ticket.as_deref())),
             _ => None,
         }) else {
             return Err(BridgeError::Invalid(
@@ -1963,12 +1964,10 @@ impl Threads {
             };
             return Err(BridgeError::Invalid(why.into()));
         }
-        let route = ticket.and_then(|id| crate::limit_move::ticket_route(bridge.store(), to, id));
         let helper = front_desk::queued_helper(bridge, message)?;
-        let cook = helper
-            .as_deref()
-            .or_else(|| route.as_ref().map(|r| r.cook.as_str()))
-            .or(to_cook);
+        let sent_to = to_cook.unwrap_or("sous");
+        let replacement = crate::limit_move::replacement(bridge.store(), to, sent_to, ticket, at);
+        let cook = helper.as_deref().or(replacement.as_deref()).or(to_cook);
         let guest = (sender.role == Role::Guest).then_some(sender.name.as_str());
         bridge.cancel_to_sous(&bridge.store().get_project(to)?, message, text, cook, guest)?;
         let e = Event::Cancelled {

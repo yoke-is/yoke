@@ -20,6 +20,31 @@ const LOOK_MS: u64 = 30 * 1000;
 const NOT_PICKED_UP: &str = "not-picked-up-";
 const CUT_SHORT: &str = "cut-short-";
 const PICKED_UP: &str = "picked-up-";
+/// A cut-short note of its own, so another reason noted earlier doesn't stand in for it.
+const AGENT_LEFT: &str = "cut-short-left-";
+/// What every note that a message's agent is gone says.
+const LEFT: &str = "has left the swarm";
+
+/// Whether the person was told that the agent of `message` is gone, with
+/// nothing since to say otherwise: a pickup, or the person asking again.
+pub(super) fn told_left(events: &[Event], message: &str) -> bool {
+    // A note quotes the message after saying what became of it, and the message may say anything.
+    let says = |note: &str| note.split('“').next().is_some_and(|s| s.contains(LEFT));
+    let last = events.iter().rev().find_map(|e| match e {
+        Event::AskedAgain { id, .. } if id == message => Some(false),
+        // Yoke took the note back.
+        Event::AgentChat { id, .. } if id.strip_prefix(PICKED_UP) == Some(message) => Some(false),
+        Event::AgentChat {
+            from,
+            reply_to: Some(about),
+            text,
+            file: None,
+            ..
+        } if about == message && from.name == "Yoke" && says(text) => Some(true),
+        _ => None,
+    });
+    last.unwrap_or(false)
+}
 
 pub(super) fn can_be_taken_back(line: &str) -> bool {
     line.starts_with(NOT_PICKED_UP)
@@ -33,6 +58,8 @@ pub(super) struct Looks {
     waits: HashMap<String, Wait>,
     /// Kept waiting messages whose ticket was seen over, and since when.
     over: HashMap<String, u64>,
+    /// Those the swarm refuses because their agent is gone, and since when.
+    gone: HashMap<String, u64>,
     /// When the swarm was last asked about each ticket kept messages wait on, by project.
     asked: HashMap<(String, String), u64>,
     /// Kept messages with a ticket of their own that weren't in the thread yet at the last poll.
@@ -57,6 +84,8 @@ struct Waiting {
     id: String,
     at: u64,
     to: String,
+    /// The agent it was sent to by name, if any.
+    cook: Option<String>,
     ticket: Option<String>,
     /// The connected session it went to.
     session: Option<String>,
@@ -82,6 +111,7 @@ impl OpenIndex {
                 id: m.id.clone(),
                 at: m.at,
                 to: m.to.clone(),
+                cook: m.cook.clone(),
                 ticket: m.ticket.clone(),
                 session: m.session.clone(),
                 replacement: None,
@@ -190,7 +220,7 @@ enum Found {
 impl Found {
     fn pickup(&self, m: &Waiting, ticket: &str) -> Pickup {
         let (unread, connected) = match self {
-            Found::Swarm(record) => return record.pickup(ticket),
+            Found::Swarm(record) => return record.pickup(ticket, m.replacement.as_deref()),
             Found::Inboxes(unread, connected) => (unread, connected),
         };
         if !unread.contains(&m.id) {
@@ -209,7 +239,9 @@ impl Found {
 }
 
 impl Record {
-    fn pickup(&self, ticket: &str) -> Pickup {
+    /// Whether the agent of `ticket` has it, or `replacement`, the one that has its work now: the
+    /// agent of a ticket that ended before a move is gone, which says nothing of its replacement.
+    fn pickup(&self, ticket: &str, replacement: Option<&str>) -> Pickup {
         let unclear = |over| Pickup::Stuck {
             why: Why::Unclear,
             over,
@@ -221,7 +253,7 @@ impl Record {
             .agents
             .iter()
             .map(|v| &v.agent)
-            .find(|a| a.name == t.cook);
+            .find(|a| a.name == replacement.unwrap_or(&t.cook));
         let hindered = match agent {
             None => Some(Why::Left),
             Some(a) if a.blocked.is_some() => Some(Why::Held("blocked")),
@@ -281,7 +313,7 @@ pub(super) fn holding(bridge: &KitchenBridge, project: &Project, ticket: &str) -
             return Holding::Unknown;
         }
     };
-    let pickup = record.pickup(ticket);
+    let pickup = record.pickup(ticket, None);
     if held(&pickup) {
         return Holding::Has;
     }
@@ -427,10 +459,16 @@ impl Threads {
             let Some(mut ticket) = ticket else {
                 continue;
             };
+            let sent_to = m.cook.as_deref().unwrap_or("sous");
+            m.replacement = (m.session.is_none())
+                .then(|| {
+                    let store = bridge.store();
+                    crate::limit_move::replacement(store, &m.to, sent_to, Some(&ticket), m.at)
+                })
+                .flatten();
             if let Some(route) = crate::limit_move::ticket_route(bridge.store(), &m.to, &ticket) {
                 ticket = route.ticket;
                 m.at = m.at.max(route.at);
-                m.replacement = Some(route.cook);
             }
             let wait = looks.waits.entry(m.id.clone()).or_insert_with(|| Wait {
                 since: m.at,
@@ -490,7 +528,12 @@ impl Threads {
                         let waits_its_turn = m.unwatched
                             && !over
                             && matches!(why, Why::Held("paused") | Why::Limit(_));
-                        if again && lasting(wait.since) && !m.noted && !waits_its_turn {
+                        // Kept, it goes again shortly and is looked for there. A note now would
+                        // end that, so it's made only once sending it has failed for as long.
+                        let goes_again = matches!(why, Why::Unclear)
+                            && looks.over.get(&m.id).is_some_and(|at| !lasting(*at));
+                        let held_back = waits_its_turn || goes_again;
+                        if again && lasting(wait.since) && !m.noted && !held_back {
                             self.not_picked_up(thread, &m, now, why, over)?;
                         }
                     }
@@ -536,9 +579,19 @@ impl Threads {
         }) else {
             return;
         };
+        // A move hands the ticket a message joined to a replacement, whose copy names the same
+        // folder, so it may still be answered there. A first message's copy is only for its own
+        // agent.
+        let followed: Vec<_> = (kept.iter())
+            .map(|e| match e.first {
+                true => None,
+                false => crate::limit_move::ticket_route(bridge.store(), &e.project, &e.ticket),
+            })
+            .map(|route| route.map(|r| r.ticket))
+            .collect();
         looks.asked.retain(|(project, ticket), _| {
-            kept.iter()
-                .any(|e| e.project == *project && e.ticket == *ticket)
+            (kept.iter().zip(&followed))
+                .any(|(e, to)| e.project == *project && to.as_ref().unwrap_or(&e.ticket) == ticket)
         });
         looks.early.retain(|id| kept.iter().any(|e| e.id == *id));
         // Messages that joined one ticket share one read of it.
@@ -546,7 +599,7 @@ impl Threads {
         let note = |e: &waiting::Entry, what: &str| {
             crate::report::record(&format!("waiting message {}: {what}", e.id));
         };
-        for (e, (answered, shown)) in kept.iter().zip(answered) {
+        for ((e, to), (answered, shown)) in kept.iter().zip(&followed).zip(answered) {
             // Its project was removed from Yoke, or its Mac didn't answer this poll.
             let Ok(project) = bridge.store().get_project(&e.project) else {
                 let _ = waiting::forget(dir, e);
@@ -558,8 +611,9 @@ impl Threads {
             if unanswered.contains(&e.project) {
                 continue;
             }
+            let ticket = to.as_ref().unwrap_or(&e.ticket);
             let mut queued = false;
-            let key = (e.project.clone(), e.ticket.clone());
+            let key = (e.project.clone(), ticket.clone());
             // A message is kept just before it is in the thread, where its copy waits for it: a
             // look in between doesn't make it wait for another.
             if e.own_ticket() && !shown {
@@ -580,7 +634,7 @@ impl Threads {
                             continue;
                         }
                         looks.asked.insert(key.clone(), now);
-                        match bridge.ticket_status(&k, &e.ticket) {
+                        match bridge.ticket_status(&k, ticket) {
                             Ok(status) => statuses.entry(key.clone()).or_insert(status).clone(),
                             Err(_) => continue,
                         }
@@ -597,7 +651,7 @@ impl Threads {
             if !waiting::is_kept(dir, e) {
                 continue;
             }
-            if e.own_ticket() && queued && shown && e.copy != Copied::Yes {
+            if e.own_ticket() && to.is_none() && queued && shown && e.copy != Copied::Yes {
                 // Stop may have been pressed while its ticket was looked up.
                 if crate::remote_recovery::running(bridge).is_ok() {
                     bridge.copy_waiting(&k, e);
@@ -616,6 +670,7 @@ impl Threads {
             }
             let over_for = if live {
                 looks.over.remove(&e.id);
+                looks.gone.remove(&e.id);
                 0
             } else {
                 now.saturating_sub(*looks.over.entry(e.id.clone()).or_insert(now))
@@ -648,6 +703,20 @@ impl Threads {
                     let _ = waiting::forget(dir, e);
                 }
                 Next::Resend => {
+                    // Told that its agent is gone, the person may have sent it elsewhere.
+                    let Ok(events) = self.load(thread) else {
+                        continue;
+                    };
+                    if told_left(&events, &e.id) {
+                        if let Err(err) = bridge.delete_waiting(&k, e) {
+                            note(e, &format!("its file stays: {err}"));
+                            continue;
+                        }
+                        let _ = waiting::forget(dir, e);
+                        looks.over.remove(&e.id);
+                        looks.gone.remove(&e.id);
+                        continue;
+                    }
                     // Its file goes first, so the agent never has two copies to answer.
                     if let Err(err) = bridge.delete_waiting(&k, e) {
                         note(
@@ -656,11 +725,35 @@ impl Threads {
                         );
                         continue;
                     }
-                    let ticket = match bridge.resend_waiting(&project, e) {
+                    let replacement = crate::limit_move::replacement(
+                        bridge.store(),
+                        &e.project,
+                        &e.agent,
+                        Some(&e.ticket),
+                        e.at,
+                    );
+                    let again = (replacement.as_deref())
+                        .map_or_else(|| e.clone(), |agent| e.for_replacement(agent));
+                    let ticket = match bridge.resend_waiting(&project, &again) {
                         Ok(ticket) => ticket,
                         // Not queued: kept as it was, to go again at the next look at its ticket.
-                        Err(BridgeError::NotDelivered(err)) => {
+                        Err(err @ BridgeError::NotDelivered(_)) => {
                             note(e, &format!("not sent again yet: {err}"));
+                            // A move under way names its replacement well before this. The next
+                            // look finds the note and stops trying.
+                            if crate::bridge::unknown_cook(&err) {
+                                let since = *looks.gone.entry(e.id.clone()).or_insert(now);
+                                if now.saturating_sub(since.max(looks.stopped)) >= PICKUP_MS {
+                                    if let Err(err) = self.say_agent_left(
+                                        thread,
+                                        &e.id,
+                                        replacement.as_deref(),
+                                        now,
+                                    ) {
+                                        note(e, &format!("its person wasn't told: {err}"));
+                                    }
+                                }
+                            }
                             continue;
                         }
                         // It may have been queued, so it isn't sent a second time.
@@ -674,7 +767,7 @@ impl Threads {
                     let again = waiting::Entry {
                         ticket: ticket.unwrap_or_else(|| e.ticket.clone()),
                         resent: true,
-                        ..e.clone()
+                        ..again
                     };
                     if let Err(err) = waiting::keep(dir, again) {
                         note(e, &format!("sent again, not kept: {err}"));
@@ -682,22 +775,42 @@ impl Threads {
                 }
             }
             looks.over.remove(&e.id);
+            looks.gone.remove(&e.id);
         }
     }
 
-    /// Whether a person's message kept for `cook` of `project`'s swarm ([`crate::waiting`]) still
-    /// waits for its answer, sent from this project or another that shares the swarm. The swarm
-    /// shows no ticket for one that joined another, so an agent it calls idle can hold one. Asked
-    /// after the swarm says the agent is idle: a message joins only a queued ticket, so none can
-    /// join after that. What is kept can outlast the wait, since only a poll clears it, so the
-    /// thread says whether it is over; so does its age, once Yoke no longer looks for a reply.
+    /// Tells the person that the agent kept message `id` is for, `replacement` when it was
+    /// replaced, has left. The ticket it joined may
+    /// have ended well, so the pickup check has nothing to say about it.
+    pub(super) fn say_agent_left(
+        &self,
+        thread: &str,
+        id: &str,
+        replacement: Option<&str>,
+        now: u64,
+    ) -> Result<()> {
+        let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        // Asked again, it can lose another agent: each note is its own line.
+        let line = format!("{AGENT_LEFT}{now}-");
+        self.line_about(thread, id, replacement, now, &line, |agent, message| {
+            format!("{NEEDS_ANSWER}\n{agent} {LEFT}, so it isn't working on {message}. Send it to another agent.")
+        })
+    }
+
+    /// Whether a person's message kept for `cook` of `project`'s swarm ([`crate::waiting`]), or for
+    /// the agent it replaced, still waits for its answer, sent from this project or another that
+    /// shares the swarm. The swarm shows no ticket for one that joined another, so an agent it
+    /// calls idle can hold one. Asked after the swarm says the agent is idle: a message joins only
+    /// a queued ticket, so none can join after that. What is kept can outlast the wait, since only
+    /// a poll clears it, so the thread says whether it is over; so does its age, once Yoke no
+    /// longer looks for a reply.
     pub(crate) fn holds_message(
         &self,
         bridge: &KitchenBridge,
         project: &Project,
         cook: &str,
     ) -> bool {
-        let kept = match crate::waiting::for_agent(bridge.store().dir(), cook) {
+        let kept = match crate::waiting::all(bridge.store().dir()) {
             Ok(kept) => kept,
             Err(e) => {
                 // Every look at an idle agent comes here, so it is said once.
@@ -719,7 +832,13 @@ impl Threads {
             })
             .unwrap_or(true)
         };
-        (kept.iter()).any(|e| waits(e) && in_swarm_of(bridge, project, &e.project))
+        // Until it is sent again, one whose agent was replaced is kept under the old name.
+        let has = |e: &crate::waiting::Entry| {
+            let (store, ticket) = (bridge.store(), Some(e.ticket.as_str()));
+            crate::limit_move::replacement(store, &e.project, &e.agent, ticket, e.at)
+                .map_or(e.agent == cook, |agent| agent == cook)
+        };
+        (kept.iter()).any(|e| has(e) && waits(e) && in_swarm_of(bridge, project, &e.project))
     }
 
     /// Adds the note that message `m` isn't known to be picked up, for the person to act on.
@@ -749,7 +868,7 @@ impl Threads {
                 Why::Held(held) => format!("{label}{agent} is {held}, so it isn't working on {message}. {screen}"),
                 Why::Limit(None) => format!("{label}{agent} is paused on a usage limit, so it isn't working on {message}."),
                 Why::Limit(Some(says)) => format!("{label}{agent} is paused on a usage limit, so it isn't working on {message}. The limit says: {says}."),
-                Why::Left => format!("{label}{agent} has left the swarm, so it isn't working on {message}. Send it to another agent."),
+                Why::Left => format!("{label}{agent} {LEFT}, so it isn't working on {message}. Send it to another agent."),
                 Why::InInbox => format!("{label}{message} is still in {agent}'s inbox. {screen}"),
                 Why::Disconnected => format!("{label}{agent} was disconnected with {message} still in its inbox. Send it to another agent."),
                 Why::Unclear => format!("Can't tell whether {agent} picked up {message}. {screen}"),
@@ -774,6 +893,20 @@ impl Threads {
         if !still.iter().any(|w| w.id == m.id && w.noted == m.noted) {
             return Ok(());
         }
+        self.line_about(thread, &m.id, m.replacement.as_deref(), now, id, say)
+    }
+
+    /// Adds Yoke's line about message `about_id`, which `replacement` has if its agent was
+    /// replaced. The caller holds the write lock.
+    fn line_about(
+        &self,
+        thread: &str,
+        about_id: &str,
+        replacement: Option<&str>,
+        now: u64,
+        id: &str,
+        say: impl FnOnce(&str, &str) -> String,
+    ) -> Result<()> {
         let events = self.load(thread)?;
         let about = events.iter().find_map(|e| match e {
             Event::Sent {
@@ -782,7 +915,7 @@ impl Threads {
                 label,
                 author,
                 ..
-            } if *id == m.id => {
+            } if *id == about_id => {
                 let peer = AgentPeer {
                     name: "you".into(),
                     project: thread.into(),
@@ -799,7 +932,7 @@ impl Threads {
             }
             Event::AgentChat {
                 id, from, to, text, ..
-            } if *id == m.id => {
+            } if *id == about_id => {
                 let whose = format!("{}'s request", from.name);
                 Some((&to.name, whose, text, from.clone()))
             }
@@ -817,7 +950,7 @@ impl Threads {
         self.append(
             thread,
             &[Event::AgentChat {
-                id: format!("{id}{}", m.id),
+                id: format!("{id}{about_id}"),
                 at: now,
                 from: AgentPeer {
                     name: "Yoke".into(),
@@ -827,9 +960,9 @@ impl Threads {
                     person: false,
                 },
                 to,
-                text: say(m.replacement.as_deref().unwrap_or(agent), &message),
+                text: say(replacement.unwrap_or(agent), &message),
                 file: None,
-                reply_to: Some(m.id.clone()),
+                reply_to: Some(about_id.into()),
                 // The message still waits for its answer.
                 is_final: false,
                 request_hash: None,
@@ -2781,5 +2914,518 @@ pub(crate) mod tests {
         assert!(!read.exists());
         settle(&s, now_ms());
         assert!(read.exists() && waiting_file_of(&s, "m1").exists());
+    }
+
+    /// Messages "m1" and "m2" to the agent eng, m2 joined to m1's ticket t1. The swarm then
+    /// queues tickets as t2 and refuses one for eng, which is about to leave it.
+    fn sent_to_eng(s: &Swarm) {
+        s.says(&[("eng", idle())], &[("t1", "eng", "queued")]);
+        let author = s.rig.bridge.host_author();
+        for id in ["m1", "m2"] {
+            let sent = s
+                .rig
+                .bridge
+                .send_ticket_with_id(&s.project, "eng", id, None, &author, id)
+                .unwrap();
+            assert_eq!(sent.ticket_id().as_deref(), Some("t1"));
+        }
+        s.add(Event::Sent {
+            id: "m2".into(),
+            at: s.sent,
+            text: "Fix the login page".into(),
+            to: s.project.id.clone(),
+            label: "eng".into(),
+            cook: Some("eng".into()),
+            context: None,
+            author: Author::default(),
+            ticket: Some("t1".into()),
+            group_id: None,
+            unwatched: false,
+        });
+        s.rig.kitchen_cases(
+            r#"  ticket) case " $* " in *" -- eng "*) to_eng=1 ;; esac
+    if [ -n "$to_eng" ]; then echo "ERR_KITCHEN unknown cook eng; available: eng-2" >&2; exit 1; fi
+    echo '{"status":"queued","ticket":"t2"}' ;;"#,
+        );
+    }
+
+    /// What the move of eng to another account records: its replacement is eng-2.
+    fn eng_moved(s: &Swarm) {
+        let moved = crate::limit_move::Move {
+            project: s.project.id.clone(),
+            cook: "eng".into(),
+            from: "a".into(),
+            from_label: "a".into(),
+            to: "b".into(),
+            to_label: "b".into(),
+            active: None,
+            renamed: Some("eng-2".into()),
+            at_percent: None,
+        };
+        let store = s.rig.bridge.store();
+        crate::limit_move::log_move(store, &moved, "auto", crate::limit_move::now_secs()).unwrap();
+    }
+
+    /// The tickets sent after the first, as (agent, text).
+    fn sent_again(s: &Swarm) -> Vec<(String, String)> {
+        let calls = s.rig.calls().into_iter().filter(|c| c[0] == "ticket");
+        calls
+            .skip(1)
+            .map(|c| (c[c.len() - 2].clone(), c.last().unwrap().clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_joined_message_goes_again_once_to_the_agent_its_ticket_was_handed_to() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        crate::limit_move::record_ticket_move(
+            s.rig.bridge.store(),
+            &s.project.id,
+            "t1",
+            crate::limit_move::TicketRoute {
+                ticket: "t9".into(),
+                cook: "eng-2".into(),
+                at: now_ms(),
+            },
+        )
+        .unwrap();
+        eng_moved(&s);
+        let team = [("eng-2", idle())];
+        let now = now_ms();
+        // The replacement has the ticket it joined, so it may still answer it there.
+        s.says(
+            &team,
+            &[("t1", "eng", "interrupted"), ("t9", "eng-2", "queued")],
+        );
+        for minutes in 0..3 {
+            settle(&s, now + minutes * MINUTE);
+        }
+        assert!(sent_again(&s).is_empty());
+        // Its new ticket is looked at no more often than any other.
+        let reads = s.status_reads();
+        settle(&s, now + 2 * MINUTE + 4_000);
+        assert_eq!(s.status_reads(), reads);
+        s.says(
+            &team,
+            &[
+                ("t1", "eng", "interrupted"),
+                ("t9", "eng-2", "completed"),
+                ("t2", "eng-2", "delivered"),
+            ],
+        );
+        for minutes in 3..8 {
+            settle(&s, now + minutes * MINUTE);
+        }
+        let again = sent_again(&s);
+        assert_eq!(again.len(), 1, "{again:?}");
+        assert_eq!(again[0].0, "eng-2");
+        assert!(again[0].1.contains("~/.yoke/replies/m2.md"));
+    }
+
+    #[test]
+    fn a_joined_message_whose_ticket_ended_before_the_move_goes_to_the_replacement() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        eng_moved(&s);
+        s.says(
+            &[("eng-2", idle())],
+            &[("t1", "eng", "completed"), ("t2", "eng-2", "delivered")],
+        );
+        let now = now_ms();
+        for minutes in 0..4 {
+            settle(&s, now + minutes * MINUTE);
+        }
+        let again = sent_again(&s);
+        assert_eq!(again.len(), 1, "{again:?}");
+        assert_eq!(again[0].0, "eng-2");
+        // It is told to look in its own folder, where later messages to it are left.
+        let folder = |agent| format!("~/.yoke/waiting/{}/{agent}/", s.project.id);
+        assert!(again[0].1.contains(&folder("eng-2")), "{}", again[0].1);
+        assert!(!again[0].1.contains(&folder("eng")), "{}", again[0].1);
+        // A note that nobody took it up, and a cancel, name the agent that has it.
+        s.says(&[("eng-2", idle())], &[("t2", "eng-2", "queued")]);
+        s.looks(270, 600);
+        let notes = s.notes();
+        assert!(notes[0].contains("eng-2 isn't working"), "{notes:?}");
+        s.threads
+            .cancel(&s.rig.bridge, &s.project.id, "m2")
+            .unwrap();
+        let calls = s.rig.calls();
+        let notice = calls.last().unwrap().last().unwrap();
+        assert!(notice.contains("to your cook eng-2"), "{notice}");
+    }
+
+    #[test]
+    fn a_replacement_holds_the_message_that_waited_for_the_agent_it_replaced() {
+        let s = Swarm::on(LOCAL);
+        sent_to_eng(&s);
+        let holds = |cook| s.threads.holds_message(&s.rig.bridge, &s.project, cook);
+        assert!(holds("eng") && !holds("eng-2"));
+        eng_moved(&s);
+        assert!(holds("eng-2") && !holds("eng"));
+        // Each message holds it until answered.
+        for (id, still) in [("m1", true), ("m2", false)] {
+            s.add(Event::Reply {
+                id: id.into(),
+                at: now_ms(),
+                file: format!("{id}.md"),
+                seq: None,
+                is_final: true,
+                from: None,
+                text: "Done".into(),
+            });
+            assert_eq!(holds("eng-2"), still, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_joined_message_whose_ticket_failed_before_the_move_goes_to_a_replacement_that_is_there() {
+        for (team, there) in [("eng-2", true), ("sous", false)] {
+            let s = Swarm::on("box");
+            sent_to_eng(&s);
+            eng_moved(&s);
+            s.says(
+                &[(team, idle())],
+                &[("t1", "eng", "failed"), ("t2", "eng-2", "delivered")],
+            );
+            // Yoke starts when the message has waited for ten minutes, and polls as it does.
+            for seconds in [600, 630, 660, 690, 720] {
+                s.look(seconds);
+                settle(&s, s.sent + seconds * 1000);
+            }
+            let again: Vec<_> = sent_again(&s).into_iter().map(|(to, _)| to).collect();
+            let expected: &[&str] = if there { &["eng-2"] } else { &[] };
+            assert_eq!(again, expected, "{:?}", s.notes());
+            assert_eq!(left_notes(&s), usize::from(!there), "{:?}", s.notes());
+            assert_eq!(kept(&s).contains(&"m2".to_string()), there);
+            // Sent on without a word to the person, it is still looked for where it went.
+            if there {
+                assert_eq!(s.notes(), Vec::<String>::new());
+                s.says(&[("eng-2", idle())], &[("t2", "eng-2", "queued")]);
+                s.threads.looks.lock().unwrap().clear();
+                s.looks(750, 780);
+                let notes = s.notes();
+                assert!(notes[0].contains("eng-2 isn't working"), "{notes:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_joined_message_that_cant_be_sent_on_for_five_minutes_is_noted() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        eng_moved(&s);
+        s.rig
+            .kitchen_cases(r#"  ticket) echo "ERR_KITCHEN unknown kitchen k" >&2; exit 1 ;;"#);
+        s.says(&[("eng-2", idle())], &[("t1", "eng", "failed")]);
+        let poll = |seconds| {
+            s.look(seconds);
+            settle(&s, s.sent + seconds * 1000);
+        };
+        (600..900).step_by(30).for_each(poll);
+        assert!(sent_again(&s).len() > 1);
+        assert_eq!(s.notes(), Vec::<String>::new());
+        poll(900);
+        let notes = s.notes();
+        assert!(
+            notes.len() == 1 && notes[0].contains("Can't tell whether eng-2"),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn a_joined_message_refused_because_its_agent_is_gone_is_kept_and_tried_again() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        s.says(&[("sous", idle())], &[("t1", "eng", "completed")]);
+        let now = now_ms();
+        settle(&s, now);
+        settle(&s, now + MINUTE);
+        assert_eq!(sent_again(&s).len(), 1);
+        let dir = s.rig.bridge.store().dir();
+        assert!(!crate::waiting::kept(dir, "m2").unwrap().resent);
+        // At the next look at its ticket, not at every poll.
+        settle(&s, now + MINUTE + 4_000);
+        assert_eq!(sent_again(&s).len(), 1);
+        settle(&s, now + 2 * MINUTE);
+        assert_eq!(sent_again(&s).len(), 2);
+        // The swarm takes it once a replacement is known.
+        eng_moved(&s);
+        settle(&s, now + 3 * MINUTE);
+        let again = sent_again(&s);
+        assert_eq!(again.len(), 3);
+        assert_eq!(again[2].0, "eng-2");
+        assert!(crate::waiting::kept(dir, "m2").unwrap().resent);
+    }
+
+    /// "m2" kept for eng, which left with no replacement, and refused at `at` for the first time.
+    fn refused_since(s: &Swarm, at: u64) {
+        s.says(&[("sous", idle())], &[("t1", "eng", "completed")]);
+        settle(s, at - MINUTE);
+        settle(s, at);
+        assert_eq!(sent_again(s).len(), 1);
+    }
+
+    fn left_notes(s: &Swarm) -> usize {
+        (s.notes().iter())
+            .filter(|n| n.contains("has left the swarm") && n.contains("Send it to another agent"))
+            .count()
+    }
+
+    #[test]
+    fn a_joined_message_whose_agent_is_gone_for_five_minutes_is_left_to_the_person() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        let at = now_ms();
+        refused_since(&s, at);
+        settle(&s, at + 4 * MINUTE);
+        assert_eq!(left_notes(&s), 0);
+        // The person is told, though the ticket it joined ended well.
+        settle(&s, at + 5 * MINUTE);
+        assert_eq!(left_notes(&s), 1);
+        // They may have sent it elsewhere, so it goes to nobody after that.
+        let tries = sent_again(&s).len();
+        eng_moved(&s);
+        settle(&s, at + 6 * MINUTE);
+        settle(&s, at + 8 * MINUTE);
+        assert_eq!(sent_again(&s).len(), tries);
+        assert_eq!(left_notes(&s), 1);
+        let dir = s.rig.bridge.store().dir();
+        assert!(crate::waiting::kept(dir, "m2").is_none());
+    }
+
+    #[test]
+    fn a_joined_message_already_noted_replied_on_or_a_day_old_is_still_said_to_have_lost_its_agent()
+    {
+        let day = 24 * 60 * MINUTE;
+        for (case, wait) in [("noted", 0), ("progress", 0), ("old", day)] {
+            let s = Swarm::on("box");
+            sent_to_eng(&s);
+            if case == "noted" {
+                let waiting = s
+                    .threads
+                    .open_index(&s.project.id, |i| i.waiting(now_ms()))
+                    .unwrap();
+                let m = waiting.iter().find(|m| m.id == "m2").unwrap();
+                s.threads
+                    .not_picked_up(&s.project.id, m, now_ms(), Why::Idle, true)
+                    .unwrap();
+            } else if case == "progress" {
+                s.add(Event::Reply {
+                    id: "m2".into(),
+                    at: s.sent + MINUTE,
+                    file: "m2.md".into(),
+                    seq: Some(1),
+                    is_final: false,
+                    from: None,
+                    text: "On it".into(),
+                });
+            }
+            let at = now_ms() + wait;
+            refused_since(&s, at);
+            settle(&s, at + 5 * MINUTE);
+            assert_eq!(left_notes(&s), 1, "{case}: {:?}", s.notes());
+        }
+    }
+
+    #[test]
+    fn the_five_minutes_an_agent_is_gone_do_not_count_time_under_stop() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        let at = now_ms();
+        refused_since(&s, at);
+        let stop = s.rig.bridge.store().dir().join(crate::stop::FILE);
+        fs::write(&stop, "").unwrap();
+        let resumed = at + 60 * MINUTE;
+        s.look((resumed - s.sent) / 1000);
+        fs::remove_file(&stop).unwrap();
+        settle(&s, resumed + MINUTE);
+        assert_eq!(left_notes(&s), 0);
+        settle(&s, resumed + 6 * MINUTE);
+        assert_eq!(left_notes(&s), 1);
+    }
+
+    #[test]
+    fn a_joined_message_the_pickup_check_said_lost_its_agent_goes_to_no_replacement() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        s.says(&[("sous", idle())], &[("t1", "eng", "interrupted")]);
+        s.looks(270, 600);
+        assert_eq!(left_notes(&s), 1);
+        eng_moved(&s);
+        let now = now_ms();
+        for minutes in 0..3 {
+            settle(&s, now + minutes * MINUTE);
+        }
+        assert!(sent_again(&s).is_empty());
+        assert!(!kept(&s).contains(&"m2".to_string()));
+    }
+
+    #[test]
+    fn a_joined_message_asked_again_after_its_agent_was_said_to_be_gone_still_goes() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        s.says(&[("sous", idle())], &[("t1", "eng", "interrupted")]);
+        s.looks(270, 600);
+        assert_eq!(left_notes(&s), 1);
+        eng_moved(&s);
+        s.says(&[("eng-2", idle())], &[("t1", "eng", "interrupted")]);
+        // It joined eng-2's queued ticket, which then ends without an answer to it.
+        let dir = s.rig.bridge.store().dir();
+        s.threads
+            .ask_again(&s.rig.bridge, &s.project.id, "m2", "m2", None)
+            .unwrap();
+        let entry = crate::waiting::kept(dir, "m2").unwrap();
+        let joined = crate::waiting::Entry {
+            ticket: "t1".into(),
+            first: false,
+            ..entry
+        };
+        crate::waiting::keep(dir, joined).unwrap();
+        let before = sent_again(&s).len();
+        let now = now_ms();
+        settle(&s, now);
+        settle(&s, now + MINUTE);
+        assert_eq!(sent_again(&s).len(), before + 1);
+    }
+
+    #[test]
+    fn a_joined_message_sent_to_a_replacement_is_asked_again_there_once_that_ticket_ends() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        eng_moved(&s);
+        let team = [("eng-2", idle())];
+        let now = now_ms();
+        s.says(&team, &[("t1", "eng", "completed")]);
+        settle(&s, now);
+        settle(&s, now + MINUTE);
+        assert_eq!(sent_again(&s).len(), 1);
+        s.says(
+            &team,
+            &[("t1", "eng", "completed"), ("t2", "eng-2", "completed")],
+        );
+        for minutes in 2..5 {
+            settle(&s, now + minutes * MINUTE);
+        }
+        s.threads
+            .ask_again(&s.rig.bridge, &s.project.id, "m2", "m2", None)
+            .unwrap();
+        let again = sent_again(&s);
+        assert_eq!(again.len(), 2, "{again:?}");
+        assert_eq!(again[1].0, "eng-2");
+    }
+
+    #[test]
+    fn a_note_counts_as_told_only_for_what_yoke_says_not_for_the_words_it_quotes() {
+        let note = |text: &str| Event::AgentChat {
+            id: "cut-short-m2".into(),
+            at: 1,
+            from: AgentPeer {
+                name: "Yoke".into(),
+                project: "p".into(),
+                mac: None,
+                session: false,
+                person: false,
+            },
+            to: AgentPeer {
+                name: "you".into(),
+                project: "p".into(),
+                mac: None,
+                session: false,
+                person: false,
+            },
+            text: text.into(),
+            file: None,
+            reply_to: Some("m2".into()),
+            is_final: false,
+            request_hash: None,
+            activity: None,
+            observed: None,
+            resend_of: None,
+            thread: None,
+        };
+        let quoted = "eng isn't working on your message “Why has it said eng has left the swarm?”.";
+        assert!(!told_left(&[note(quoted)], "m2"));
+        let left = "eng has left the swarm, so it isn't working on your message “Hi”.";
+        assert!(told_left(&[note(left)], "m2"));
+        assert!(!told_left(&[note(left)], "m3"));
+        let mut taken = note("eng has now picked up your message “Hi”.");
+        if let Event::AgentChat { id, .. } = &mut taken {
+            *id = "picked-up-m2".into();
+        }
+        assert!(!told_left(&[note(left), taken], "m2"));
+    }
+
+    #[test]
+    fn the_note_that_a_replacement_left_too_names_the_replacement() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        eng_moved(&s);
+        s.rig.kitchen_cases(
+            r#"  ticket) echo "ERR_KITCHEN unknown cook eng-2; available: sous" >&2; exit 1 ;;"#,
+        );
+        let at = now_ms();
+        refused_since(&s, at);
+        settle(&s, at + 5 * MINUTE);
+        let notes = s.notes();
+        assert!(
+            notes.len() == 1 && notes[0].contains("eng-2 has left the swarm"),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn a_joined_message_whose_replacement_failed_is_retried_there_on_its_own() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        eng_moved(&s);
+        let team = [("eng-2", idle())];
+        s.says(&team, &[("t1", "eng", "completed")]);
+        s.threads.ask_again_on_its_own();
+        let retry = |at| {
+            let nobody = HashSet::new();
+            (s.threads).retry_unanswered(&s.rig.bridge, &s.project.id, &nobody, at);
+        };
+        let now = now_ms();
+        settle(&s, now);
+        settle(&s, now + MINUTE);
+        assert_eq!(sent_again(&s).len(), 1);
+        let t2 = |status| {
+            s.says(
+                &team,
+                &[("t1", "eng", "completed"), ("t2", "eng-2", status)],
+            )
+        };
+        // Not beside the ticket it has.
+        t2("queued");
+        retry(now + 2 * MINUTE);
+        assert_eq!(sent_again(&s).len(), 1);
+        t2("failed");
+        settle(&s, now + 3 * MINUTE);
+        settle(&s, now + 4 * MINUTE);
+        retry(now + 5 * MINUTE);
+        let again = sent_again(&s);
+        assert_eq!(again.len(), 2, "{again:?}");
+        assert_eq!(again[1].0, "eng-2");
+    }
+
+    #[test]
+    fn a_joined_message_whose_agent_came_back_is_sent_again_as_any_other() {
+        let s = Swarm::on("box");
+        sent_to_eng(&s);
+        s.says(&[("sous", idle())], &[("t1", "eng", "queued")]);
+        s.looks(270, 600);
+        assert_eq!(left_notes(&s), 1);
+        s.says(&[("eng", idle())], &[("t1", "eng", "delivered")]);
+        s.look(630);
+        assert!(s.notes().last().unwrap().contains("has now picked up"));
+        // Its turn ends without an answer to the message that joined it.
+        s.says(&[("eng", idle())], &[("t1", "eng", "completed")]);
+        let now = now_ms();
+        settle(&s, now);
+        settle(&s, now + MINUTE);
+        assert_eq!(sent_again(&s).len(), 1);
+        assert!(kept(&s).contains(&"m2".to_string()));
     }
 }

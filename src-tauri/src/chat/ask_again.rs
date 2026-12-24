@@ -210,6 +210,10 @@ impl Threads {
             return Ok(false);
         }
         let events = self.load(thread)?;
+        // Told that its agent is gone, the person may have sent it elsewhere.
+        if pickup::told_left(&events, message) {
+            return Ok(false);
+        }
         let Some((text, context)) = events.iter().find_map(|e| match e {
             Event::Sent {
                 id, text, context, ..
@@ -283,11 +287,11 @@ impl Threads {
         let ticket = latest_ticket(events, message).or(ticket.map(str::to_owned));
         let route = (ticket.as_deref())
             .and_then(|t| crate::limit_move::ticket_route(bridge.store(), to, t));
-        let agent = route
-            .as_ref()
-            .map(|r| r.cook.clone())
-            .or(cook.map(str::to_owned))
-            .unwrap_or_else(|| "sous".into());
+        let sent_to = cook.unwrap_or("sous");
+        let agent =
+            crate::limit_move::replacement(bridge.store(), to, sent_to, ticket.as_deref(), at)
+                .or(cook.map(str::to_owned))
+                .unwrap_or_else(|| "sous".into());
         let ticket = route.map(|r| r.ticket).or(ticket);
         // A helper the message was handed to answers it; a retry to its first agent would go
         // to one that no longer holds it.
@@ -696,6 +700,30 @@ mod tests {
             from: None,
         });
         assert_eq!(retries(&s, 40, 7200), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn telling_the_person_their_agent_is_gone_ends_them() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        failed(&s);
+        assert_eq!(retries(&s, 0, 10), vec![10]);
+        s.threads
+            .say_agent_left(&s.project.id, "m1", None, s.sent + 20_000)
+            .unwrap();
+        assert_eq!(retries(&s, 20, 7200), Vec::<u64>::new());
+        // One that loses its agent again after that has a line of its own.
+        s.threads
+            .say_agent_left(&s.project.id, "m1", None, s.sent + 7_200_000)
+            .unwrap();
+        let events = s.threads.load(&s.project.id).unwrap();
+        let ids: HashSet<_> = (events.iter())
+            .filter_map(|e| match e {
+                Event::AgentChat { id, .. } if id.starts_with("cut-short-") => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
     }
 
     #[test]

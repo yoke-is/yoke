@@ -77,6 +77,19 @@ impl Entry {
         self.first || self.resent
     }
 
+    /// This message as it goes to `agent`, which took over from its own: the folder its words
+    /// name is that agent's.
+    pub fn for_replacement(&self, agent: &str) -> Entry {
+        let folder_of = |agent| format!("{}/", folder(&self.project, agent));
+        Entry {
+            agent: agent.into(),
+            body: self
+                .body
+                .replace(&folder_of(&self.agent), &folder_of(agent)),
+            ..self.clone()
+        }
+    }
+
     fn is(&self, other: &Entry) -> bool {
         self.id == other.id
             && self.ticket == other.ticket
@@ -289,12 +302,10 @@ pub fn is_over(status: Option<&str>) -> bool {
     )
 }
 
-/// The messages kept for an agent named `agent`, in any project's swarm and any thread.
-pub fn for_agent(dir: &Path, agent: &str) -> io::Result<Vec<Entry>> {
+/// Every kept message, in any project's swarm and any thread.
+pub fn all(dir: &Path) -> io::Result<Vec<Entry>> {
     let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut entries = read(dir)?.entries;
-    entries.retain(|e| e.agent == agent);
-    Ok(entries)
+    Ok(read(dir)?.entries)
 }
 
 #[cfg(test)]

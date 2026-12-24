@@ -254,7 +254,7 @@ pub(crate) fn notice_body(text: &str) -> String {
 
 /// The swarm has no agent by the name a ticket went to, for example one clocked out since.
 pub(crate) fn unknown_cook(error: &BridgeError) -> bool {
-    matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown cook "))
+    matches!(error, BridgeError::Failed(detail) | BridgeError::NotDelivered(detail) if detail.contains("ERR_KITCHEN unknown cook "))
 }
 
 /// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
@@ -2369,7 +2369,14 @@ impl KitchenBridge {
         let k = self.kitchen_of(project)?;
         crate::remote_recovery::running(self)
             .map_err(|err| BridgeError::NotDelivered(err.to_string()))?;
-        let sent = self.queue_message(&k, &e.agent, &e.id, &e.body)?;
+        let sent = self
+            .queue_message(&k, &e.agent, &e.id, &e.body)
+            .map_err(|err| match err {
+                BridgeError::Failed(d) if refused_before_queueing(&d) => {
+                    BridgeError::NotDelivered(d)
+                }
+                err => err,
+            })?;
         let ticket = sent.ticket_id();
         if let Some(t) = &ticket {
             let _ = crate::waiting::set_last_ticket(self.store.dir(), &project.id, &e.agent, t);
