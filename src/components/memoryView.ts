@@ -602,7 +602,7 @@ export function memoryView(p: Project): HTMLElement {
     prose: (text) => (guest ? [text] : libraryRuns(p.id, text)),
     librarySource: (id) => (guest ? null : libraryPill(p.id, id)),
   };
-  const notes = guest ? h("div", { class: "mem-saved-notes" }, h("p", { class: "mem-empty mem-host-note" }, "What the host's Memory has found in this chat. Saved memories, and dismissing a find, stay on the host's Mac.")) : savedNotes(p, got, allSaved, shownItems.length > 0);
+  const notes = guest ? h("div", { class: "mem-saved-notes" }, h("p", { class: "mem-empty mem-host-note" }, "What the owner's Memory has found in this chat. Saved memories, and dismissing a find, stay on the owner's Mac.")) : savedNotes(p, got, allSaved, shownItems.length > 0);
   const empty = shownItems.length ? null : h("p", { class: "mem-note" }, emptyNote(m, guest));
   let body: HTMLElement;
   if (view === "graph") {
@@ -638,7 +638,7 @@ export function memoryViewSwitch(): HTMLElement {
 function emptyNote(m: MemoryState | "loading", guest: boolean): string {
   if (m === "loading") return "Reading the chat…";
   if (kindFilter !== null || filter !== "all") return "Nothing matches these filters.";
-  if (guest && m.state === "ready") return "The host's Memory hasn't found anything in this chat yet.";
+  if (guest && m.state === "ready") return "The owner's Memory hasn't found anything in this chat yet.";
   if (m.state === "ready") return "Nothing decided or remembered yet. As people decide things or ask to remember something in the chat, Sparkle finds it and it shows here.";
   return "Nothing decided or remembered yet.";
 }
