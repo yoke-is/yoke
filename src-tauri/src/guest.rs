@@ -12011,6 +12011,208 @@ pub(crate) mod tests {
         }
     }
 
+    /// A host with a private channel, and Sam (`m1`), Bo (`m2`) and Cy (`m3`), each with a Yoke.
+    struct Trio {
+        d: tempfile::TempDir,
+        h: HostRoom,
+        guests: Vec<(&'static str, GuestRoom, u64)>,
+        plans: String,
+    }
+
+    impl Trio {
+        fn new(people: &[&str]) -> Trio {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, sams, plans) = private_channel(d.path(), people);
+            h.room.members.push(crate::room::Member {
+                id: "m3".into(),
+                name: "Cy".into(),
+                admitted: true,
+                ..Default::default()
+            });
+            let link = secret_link(&h.room, "inv-secret");
+            let mut guests = vec![("m1", sams, 0)];
+            for m in ["m2", "m3"] {
+                let dir = d.path().join(m);
+                let relay = "https://relay.test";
+                let mut g = GuestRoom::join(&dir, &link, m, relay, &FakeRelay, &tokens()).unwrap();
+                g.j.member = m.into();
+                g.hello(true, Some("host-me"), None);
+                g.set_dm_relay(true);
+                guests.push((m, g, 0));
+            }
+            let mut t = Trio {
+                d,
+                h,
+                guests,
+                plans,
+            };
+            t.round();
+            t
+        }
+
+        fn dir(&self) -> PathBuf {
+            self.d.path().join("host")
+        }
+
+        /// Make the channel for each of `turns` in order: no one named is everyone.
+        fn make_for(&self, turns: &[&[&str]]) {
+            for people in turns {
+                let people = people.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+                let people = (!people.is_empty()).then_some(people);
+                crate::channels::set_people(&self.dir(), "P", &self.plans, people, "Dan").unwrap();
+            }
+        }
+
+        fn placed(&self, id: &str) {
+            crate::channels::place(&self.dir(), "P", id, &self.plans).unwrap();
+        }
+
+        /// `id` reaches the thread, saying its own id.
+        fn arrives(&self, id: &str) {
+            crate::chat::Threads::new(&self.dir())
+                .add_from_server("P", &[said(id, id)])
+                .unwrap();
+        }
+
+        fn round(&mut self) {
+            let all = crate::chat::Threads::new(&self.dir()).load("P").unwrap();
+            let out = self.h.broadcast(&all);
+            self.give(out);
+        }
+
+        fn give(&mut self, out: Vec<Frame>) {
+            for (m, g, seq) in &mut self.guests {
+                for f in delivered_to(out.clone(), m, seq) {
+                    g.on_frame(f, Instant::now());
+                }
+            }
+        }
+
+        fn readers(&self, text: &str) -> Vec<&'static str> {
+            (self.guests.iter())
+                .filter(|(_, g, _)| texts(g).iter().any(|t| t == text))
+                .map(|(m, ..)| *m)
+                .collect()
+        }
+
+        /// Sam's "wait" in the channel, as the host's app takes it in.
+        fn sam_writes(&mut self, sous: &FakeSous) -> String {
+            let plans = self.plans.clone();
+            let g = &mut self.guests[0].1;
+            g.queue_for("wait", None, None, None, Some(&plans)).unwrap();
+            let (id, f) = g.unacked().remove(0);
+            let f = relayed(vec![f], "m1", &mut 0).remove(0);
+            let out = self.h.on_frame(f, sous, &sam());
+            self.give(out);
+            id
+        }
+    }
+
+    #[test]
+    fn what_waited_while_a_channel_changed_hands_reaches_those_it_was_for_once_it_is_open() {
+        // Written, and in the thread before the channel changes hands, or only after.
+        for late in [false, true] {
+            let mut t = Trio::new(&["m1"]);
+            t.placed("first");
+            if !late {
+                t.arrives("first");
+            }
+            t.make_for(&[&[], &["m2"]]);
+            t.placed("second");
+            if late {
+                t.arrives("second");
+                t.arrives("first");
+            } else {
+                t.arrives("second");
+            }
+            t.make_for(&[&[]]);
+            t.placed("open");
+            t.arrives("open");
+            t.round();
+            assert_eq!(t.readers("first"), ["m1", "m2"], "late: {late}");
+            assert_eq!(t.readers("second"), ["m2"], "after Sam was taken out");
+            assert_eq!(t.readers("open"), ["m1", "m2", "m3"]);
+            t.round();
+            for (m, g, _) in &t.guests {
+                assert!(g.j.channel_keys.is_empty(), "{m} keeps no key of it");
+            }
+        }
+    }
+
+    #[test]
+    fn a_waiting_line_reaches_someone_taken_out_before_the_channel_was_opened() {
+        let mut t = Trio::new(&["m1", "m2"]);
+        t.placed("first");
+        t.arrives("first");
+        t.make_for(&[&["m2"], &[]]);
+        t.round();
+        assert_eq!(t.readers("first"), ["m1", "m2"]);
+    }
+
+    #[test]
+    fn a_line_written_after_someone_was_taken_out_is_never_theirs() {
+        let mut t = Trio::new(&["m1", "m2"]);
+        t.make_for(&[&["m2"]]);
+        t.placed("first");
+        t.arrives("first");
+        t.make_for(&[&[], &["m2", "m3"], &[]]);
+        t.round();
+        assert_eq!(t.readers("first"), ["m2", "m3"]);
+    }
+
+    #[test]
+    fn a_held_message_reaches_its_writer_though_the_channel_changed_hands_and_is_open() {
+        // The changes before it is approved, with the app started again or not, and those after.
+        let turns: [&[&str]; 2] = [&["m2"], &[]];
+        for (before, after, again) in [
+            (&turns[..], &[][..], false),
+            (&turns[..], &[][..], true),
+            (&[][..], &turns[..], false),
+        ] {
+            let mut t = Trio::new(&["m1"]);
+            let sous = FakeSous::default();
+            t.h.room.auto_approve = false;
+            let id = t.sam_writes(&sous);
+            assert_eq!(t.h.room.held.len(), 1);
+            t.make_for(before);
+            t.round();
+            if again {
+                t.h = HostRoom::load(&t.dir(), "P").unwrap().unwrap();
+                let hello = Frame {
+                    channels: Some(true),
+                    ..host_hello_as("host-me")
+                };
+                t.h.on_frame(hello, &sous, &sam());
+            }
+            let (out, sent) = t.h.approve("m1", &id, &sous);
+            sent.unwrap();
+            t.give(out);
+            let placed = crate::channels::view(&t.dir(), "P").unwrap().placed;
+            let message = placed.keys().next().unwrap();
+            t.make_for(after);
+            t.arrives(message);
+            t.round();
+            assert_eq!(t.readers(message), ["m1", "m2"], "{before:?} {after:?}");
+        }
+    }
+
+    #[test]
+    fn a_message_is_refused_unsent_while_the_channels_cant_be_read_also_before_admission() {
+        let mut t = Trio::new(&["m1"]);
+        t.h.room.members[0].admitted = false;
+        let file = t.dir().join("channels/P.json");
+        std::fs::write(&file, "not json").unwrap();
+        let sous = FakeSous::default();
+        let id = t.sam_writes(&sous);
+        assert!(t.h.room.held.is_empty(), "it can't go later either");
+        let outbox = &t.guests[0].1.j.outbox;
+        let ack = outbox.iter().find(|m| m.id == id).unwrap().ack.clone();
+        let Some(Ack::Refused { error }) = ack else {
+            panic!("its writer is told it didn't go: {ack:?}");
+        };
+        assert!(error.contains("didn't go"), "{error}");
+    }
+
     #[test]
     fn someone_taken_out_of_a_channel_sees_neither_it_nor_what_was_said_there() {
         let d = tempfile::tempdir().unwrap();
