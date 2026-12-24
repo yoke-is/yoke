@@ -108,6 +108,9 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    it scrolls. The exceptions, which the host asked for, are in `AGENTS.md` ("Honesty in
    the UI"): how Needs you and Only you can do collapse, and what stays shown; and folding
    the agents panel away, and what its Open button keeps showing.
+   The host also asked (msg-01MADQTHXVTZV6469905F58PJ6) that folding a Mac in the Agents
+   panel hides every agent on it, its Concierge too; the Mac's row, or its folded person's,
+   keeps the red count.
    A rule that clears or hides such a row on its own is replayed over the host's saved
    history first, and the PR gives both counts: the rows it rightly clears and the rows it
    would close while they are still owed. Evidence tied to the item, such as a marker
