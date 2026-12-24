@@ -63,8 +63,9 @@ folders. Source files, branches and the worktrees themselves stay.
 `build-cleanups.jsonl` in Yoke's folder has a line before each removal that names the folders it may
 take, which are the only ones it does take, with the command that brings each
 back (`npm ci` or `cargo build`), and one for each run, with the disk's own free space
-before and after. It also notes when each removal is over or was told to end. The free space is what the disk gained, other programs' writes included; it can be less than
-the folders' sizes, since copies on a Mac share their blocks. If that log can't be written, nothing is
+before and after. The difference is what the disk gained, other programs' writes included; it can be less than
+the folders' sizes, since copies on a Mac share their blocks. One more line marks a removal, by its id, as
+over or told to end; one whose Mac couldn't be reached in time has none. If that log can't be written, nothing is
 removed. The Mac it ran on keeps its own list in `~/.yoke/build-cleanup.jsonl`. If a removal is cut off there, by a crash say, the next run
 gives the folder that list names its own name back, notes that there, and checks it again like any other.
 
