@@ -11826,24 +11826,33 @@ pub(crate) mod tests {
         let g = Guest::new(d.path().join("guest"));
         *g.live.lock().unwrap() =
             Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
-        let kept = std::thread::scope(|s| {
-            let asked = s.spawn(|| g.name_thread(ROOM, "M1", "Launch", ""));
-            let id = loop {
-                let sent = g.with(ROOM, |r| r.asks.first().map(|a| a.id.clone()));
-                if let Some(id) = sent.unwrap() {
-                    break id;
-                }
-                assert!(!asked.is_finished(), "it was never asked");
-                std::thread::sleep(Duration::from_millis(5));
-            };
-            let old = Ack::Refused {
-                error: format!("{NOT_A_MESSAGE}: unknown variant `name_thread`"),
-            };
-            let frame = relayed(vec![h.ack(&id, &old)], HOST, &mut 0).remove(0);
-            g.with(ROOM, |r| r.on_frame(frame, Instant::now())).unwrap();
-            asked.join().unwrap()
-        });
-        assert_eq!(kept, Err(HOST_TOO_OLD_FOR_THREADS.into()));
+        let mut seq = 0;
+        let mut refused = |error: String| {
+            std::thread::scope(|s| {
+                let asked = s.spawn(|| g.name_thread(ROOM, "M1", "Launch", ""));
+                let id = loop {
+                    let sent = g.with(ROOM, |r| r.asks.first().map(|a| a.id.clone()));
+                    if let Some(id) = sent.unwrap() {
+                        break id;
+                    }
+                    assert!(!asked.is_finished(), "it was never asked");
+                    std::thread::sleep(Duration::from_millis(5));
+                };
+                let ack = h.ack(&id, &Ack::Refused { error });
+                let frame = relayed(vec![ack], HOST, &mut seq).remove(0);
+                g.with(ROOM, |r| r.on_frame(frame, Instant::now())).unwrap();
+                asked.join().unwrap().unwrap_err()
+            })
+        };
+        assert_eq!(
+            refused(format!("{NOT_A_MESSAGE}: unknown variant `name_thread`")),
+            "The host's Yoke needs an update before you can rename a thread."
+        );
+        // Any other refusal is said as the host's app says it.
+        assert_eq!(
+            refused("That thread is gone".into()),
+            "That thread is gone."
+        );
     }
 
     #[test]
