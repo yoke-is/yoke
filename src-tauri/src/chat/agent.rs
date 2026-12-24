@@ -129,6 +129,17 @@ fn undelivered_why(to: &str, error: &BridgeError) -> String {
     format!("Agent message was not delivered to {to}: {reason}. It was not resent automatically; check before submitting it again.")
 }
 
+/// What the sender is told when Yoke can't say whether its message reached `to`.
+fn unconfirmed_why(to: &str) -> String {
+    format!("Yoke couldn't confirm that your agent message reached {to}. It may have arrived, so it was not resent automatically: check with {to} before submitting it again.")
+}
+
+/// The file name of the note earlier versions posted in the chat about a request Yoke couldn't
+/// confirm. People see that on the request's own line (`AgentRequestState`), so nothing shows it.
+pub(crate) fn is_uncertain_file(file: &str) -> bool {
+    file.starts_with("agent-uncertain-")
+}
+
 fn invalid(message: &str) -> BridgeError {
     BridgeError::Invalid(message.into())
 }
@@ -393,16 +404,21 @@ impl Threads {
         let hash = format!("{:x}", Sha256::digest(post.text.as_bytes()));
         // A replay of the same bytes must not ticket twice. A corrected request
         // may reuse a filename; ordinary posts do not reserve agent requests.
-        if let Some(id) = events.iter().find_map(|e| match e {
+        if let Some((id, from, to, text)) = events.iter().find_map(|e| match e {
             // A thread post resumes instead: it goes on to the participants it hasn't reached.
             Event::AgentChat {
                 id,
+                from,
+                to,
+                text,
                 file: Some(file),
                 request_hash: old,
                 reply_to: None,
                 thread: None,
                 ..
-            } if file == &post.file && old.as_ref().is_none_or(|old| old == &hash) => Some(id),
+            } if file == &post.file && old.as_ref().is_none_or(|old| old == &hash) => {
+                Some((id, from, to, text))
+            }
             _ => None,
         }) {
             let result_id = format!("not-delivered-{id}");
@@ -416,7 +432,14 @@ impl Threads {
                     crate::remote_recovery::running(bridge).is_ok(),
                 )?;
             } else if !self.dispatch_confirmed(id) {
-                self.uncertain_note(&source.id, id)?;
+                tell_session(
+                    bridge,
+                    source,
+                    &from.name,
+                    (&post.file, Some(text)),
+                    &unconfirmed_why(&to.name),
+                    deliver,
+                );
             } else {
                 self.agent_note(
                     &source.id,
@@ -756,51 +779,51 @@ impl Threads {
         match transport.send(&route.project, &route.cook, &message) {
             Err(error) => {
                 eprintln!("yoke: agent request {id}: {error}");
-                if matches!(error, BridgeError::NotDelivered(_)) {
+                let why = if matches!(error, BridgeError::NotDelivered(_)) {
                     self.not_delivered_note(&source.id, &id, deliver())?;
-                    if message.from.session {
-                        let why = undelivered_why(&message.to.name, &error);
-                        // A host's resend names the file the session wrote for the original.
-                        let written = resend_of
-                            .as_ref()
-                            .and_then(|original| {
-                                events.iter().find_map(|e| match e {
-                                    Event::AgentChat {
-                                        id,
-                                        file: Some(file),
-                                        ..
-                                    } if id == original => Some(file.as_str()),
-                                    _ => None,
-                                })
-                            })
-                            .unwrap_or(&post.file);
-                        tell_session(
-                            bridge,
-                            source,
-                            &message.from.name,
-                            (written, Some(&message.text)),
-                            &why,
-                            deliver,
-                        );
-                    } else if !message.from.person && resend_of.is_none() {
-                        // A host's resend has no file of the sender's to leave this beside.
-                        tell_session(
-                            bridge,
-                            source,
-                            &message.from.name,
-                            (&post.file, None),
-                            &undelivered_why(&message.to.name, &error),
-                            deliver,
-                        );
-                    }
-                    if let Err(error) = crate::store::write_json(&self.dispatch_path(&id), &false) {
-                        crate::report::record(&format!(
-                            "not-delivered receipt could not be saved: {error}"
-                        ));
-                    }
+                    undelivered_why(&message.to.name, &error)
                 } else {
-                    self.uncertain_note(&source.id, &id)?;
-                    crate::store::write_json(&self.dispatch_path(&id), &false)?;
+                    unconfirmed_why(&message.to.name)
+                };
+                if message.from.session {
+                    // A host's resend names the file the session wrote for the original.
+                    let written = resend_of
+                        .as_ref()
+                        .and_then(|original| {
+                            events.iter().find_map(|e| match e {
+                                Event::AgentChat {
+                                    id,
+                                    file: Some(file),
+                                    ..
+                                } if id == original => Some(file.as_str()),
+                                _ => None,
+                            })
+                        })
+                        .unwrap_or(&post.file);
+                    tell_session(
+                        bridge,
+                        source,
+                        &message.from.name,
+                        (written, Some(&message.text)),
+                        &why,
+                        deliver,
+                    );
+                } else if !message.from.person && resend_of.is_none() {
+                    // A host's resend has no file of the sender's to leave this beside.
+                    tell_session(
+                        bridge,
+                        source,
+                        &message.from.name,
+                        (&post.file, None),
+                        &why,
+                        deliver,
+                    );
+                }
+                // Without a receipt the request reads as unconfirmed too.
+                if let Err(error) = crate::store::write_json(&self.dispatch_path(&id), &false) {
+                    crate::report::record(&format!(
+                        "the receipt of an agent request that failed could not be saved: {error}"
+                    ));
                 }
             }
             // The receipt names the recipient's ticket when there is one, so a later check can
@@ -1041,11 +1064,6 @@ impl Threads {
             _ => false,
         }
     }
-
-    fn uncertain_note(&self, thread: &str, id: &str) -> Result<()> {
-        let text = format!("{}Yoke could not confirm delivery of this agent request. It will not resend automatically: the other Mac may have accepted it. Check the recipient before submitting a new file.", crate::reply_review::URGENT_MARKER);
-        self.agent_note(thread, &format!("agent-uncertain-{id}.md"), &text)
-    }
 }
 
 /// How many one-shot agent requests still wait for an answer. Thread posts don't count.
@@ -1275,6 +1293,12 @@ mod tests {
         .unwrap();
     }
 
+    /// What is left beside outbox file `file` once it is read.
+    fn why(rig: &crate::bridge::tests::Rig, source: &Project, file: &str) -> String {
+        let sent = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        fs::read_to_string(sent.join(format!("sent/{file}.why"))).unwrap()
+    }
+
     fn pair(rig: &crate::bridge::tests::Rig) -> Project {
         let source = rig.project("box", "ad", "/");
         let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
@@ -1336,6 +1360,42 @@ mod tests {
         assert_eq!(notes, 2);
     }
 
+    const UNCONFIRMED: &str = "Yoke couldn't confirm that your agent message reached AP. It may have arrived, so it was not resent automatically: check with AP before submitting it again.";
+
+    #[test]
+    fn a_session_is_told_once_in_its_inbox_that_its_request_may_not_have_arrived() {
+        use crate::agent_transport::{Message, Transport};
+        struct Uncertain;
+        impl Transport for Uncertain {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                Err(BridgeError::Timeout("den-imac.local".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
+        let threads = Threads::new(rig.bridge.store().dir());
+        let post = Outgoing {
+            file: "ask.md".into(),
+            text: format!("{MARKER}\n{{\"from\":\"Dragon\",\"text\":\"@AP ping\"}}"),
+        };
+        // Read again after a crash or by a second submission, it is still one file.
+        for _ in 0..2 {
+            threads
+                .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &Uncertain)
+                .unwrap();
+        }
+        assert_eq!(
+            refusals(&rig, &source, "Dragon"),
+            [("ask.md".into(), "@AP ping".into(), UNCONFIRMED.into())]
+        );
+        let events = threads.load(&source.id).unwrap();
+        assert!(
+            matches!(&events[..], [Event::AgentChat { .. }]),
+            "{events:?}"
+        );
+    }
+
     #[test]
     fn stopped_and_uncertain_transport_dispatches_are_never_retried() {
         use crate::agent_transport::{Message, Transport};
@@ -1359,15 +1419,29 @@ mod tests {
             .unwrap());
         assert!(threads.load(&source.id).unwrap().is_empty());
         assert_eq!(transport.0.get(), 0);
+        let claimed = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        let claimed = claimed.join("claimed");
+        fs::create_dir_all(&claimed).unwrap();
+        fs::write(claimed.join("uncertain.md"), &post.text).unwrap();
         for _ in 0..2 {
             assert!(threads
                 .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &transport)
                 .unwrap());
         }
         assert_eq!(transport.0.get(), 1);
+        // Its sender is told once, beside its file. People see it only on the request's line.
+        assert_eq!(
+            fs::read_to_string(claimed.join("uncertain.md.why")).unwrap(),
+            format!("{UNCONFIRMED}\n")
+        );
         let events = threads.load(&source.id).unwrap();
         assert!(
-            matches!(&events[..], [Event::AgentChat { id, .. }, Event::Posted { text, .. }] if !threads.dispatch_confirmed(id) && text.starts_with("<!-- yoke:urgent -->\nYoke could not confirm delivery"))
+            matches!(&events[..], [Event::AgentChat { .. }]),
+            "{events:?}"
+        );
+        assert_eq!(
+            threads.agent_requests(&source.id).unwrap()[0].state,
+            "uncertain"
         );
         assert!(!rig.calls().iter().any(|call| call[0] == "ticket"));
     }
@@ -1477,9 +1551,8 @@ mod tests {
         t.append(&source.id, &[legacy]).unwrap();
         request(&rig, &source, "ask.md", "AD", "@AP ping");
         let result = t.outbox(&rig.bridge, &source.id).unwrap();
-        assert!(
-            matches!(&result.events[..], [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.contains("could not confirm delivery"))
-        );
+        assert!(matches!(&result.events[..], [Event::AgentChat { .. }]));
+        assert_eq!(why(&rig, &source, "ask.md"), format!("{UNCONFIRMED}\n"));
         assert!(!rig.calls().iter().any(|a| a[0] == "ticket"));
     }
 
@@ -1514,9 +1587,8 @@ mod tests {
         request(&rig, &source, "ask.md", "AD", "@AP hello");
         let reopened = Threads::new(rig.bridge.store().dir());
         let recovered = reopened.outbox(&rig.bridge, &source.id).unwrap();
-        assert!(
-            matches!(&recovered.events[..], [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.contains("could not confirm delivery"))
-        );
+        assert!(matches!(&recovered.events[..], [Event::AgentChat { .. }]));
+        assert_eq!(why(&rig, &source, "ask.md"), format!("{UNCONFIRMED}\n"));
         assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
     }
 

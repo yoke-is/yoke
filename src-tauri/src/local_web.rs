@@ -86,6 +86,7 @@ struct Host {
 }
 fn message(event: Event) -> Option<Value> {
     match event {
+        Event::Posted { file, .. } if crate::chat::is_uncertain_file(&file) => None,
         Event::Sent { at, text, .. } => Some(json!({"at":at,"name":"You","body":text})),
         Event::Reply { at, text, from, .. } => {
             Some(json!({"at":at,"name":from.as_deref().unwrap_or("Concierge"),"body":text}))
@@ -558,6 +559,25 @@ mod tests {
             gone("b"),
         ];
         assert!(bodies(whole).is_empty());
+    }
+
+    #[test]
+    fn the_page_leaves_out_a_saved_note_that_an_agents_request_may_not_have_arrived() {
+        let posted = |file: &str, text: &str| Event::Posted {
+            id: file.into(),
+            at: 1,
+            file: file.into(),
+            text: text.into(),
+            by_concierge: false,
+        };
+        let thread = vec![
+            posted(
+                "agent-uncertain-01REQUEST.md",
+                "<!-- yoke:urgent -->\nYoke could not confirm delivery of this agent request.",
+            ),
+            posted("c1.md", "Backup done"),
+        ];
+        assert_eq!(bodies(thread), ["Backup done"]);
     }
 
     #[test]

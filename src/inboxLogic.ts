@@ -3,7 +3,7 @@
  *  project, kept for each person on this Mac: the key of the last event seen. What comes after it in
  *  the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
  *  threads given are the backend's saved copies, which only grow. */
-import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent } from "./thread";
+import { drawnPlaces, eventKey, isQuiet, isRoomConversation, isRoutine, talkIn, waitingAsksAt, type Author, type ChatEvent } from "./thread";
 import { isSelectionBlock } from "./drag/selection";
 
 export interface InboxItem {
@@ -247,7 +247,7 @@ export function unreadIn(events: readonly ChatEvent[], cursor: Cursor | undefine
     }
     // Agent lines waiting on the viewer are counted by the Inbox, as questions; the rest belong to
     // the agents' own conversation.
-    if (e.type === "agent_chat" || writtenBy(e, viewer) || quiet(e)) continue;
+    if (e.type === "agent_chat" || writtenBy(e, viewer) || quiet(e) || isRoutine(e)) continue;
     if (e.type === "reply" && !e.is_final) continue;
     if (e.type === "bot" && e.role === "note") continue;
     n++;
