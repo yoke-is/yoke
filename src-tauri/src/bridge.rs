@@ -3409,7 +3409,7 @@ for pair; do
   [ -e "$d/$n" ] || continue
   mv -f "$d/$n" "$d/late/$n" || exit 1
   printf 'msg-%s\n' "$id" > "$d/late/$n.msg" || exit 1
-  printf 'Yoke did not show this: msg-%s already had its final answer or was cancelled. To say more, write a new file to ~/.yoke/outbox/%s/. A plain post shows in General. If the message was in another channel, use an agent-chat post with "from":"YOUR_ROSTER_NAME" and "channel":"NAME" instead.\n' "$id" "$p" > "$d/late/$n.why" || exit 1
+  printf 'Yoke did not show this: msg-%s already had its final answer or was cancelled. To say more, write a new file to ~/.yoke/outbox/%s/. A plain post shows in General. If the message was in another channel, write these two lines in the file instead:\n<!-- yoke:agent-chat -->\n{"from":"YOUR_ROSTER_NAME","channel":"NAME","text":"YOUR WORDS"}\n' "$id" "$p" > "$d/late/$n.why" || exit 1
 done
 "#;
 
@@ -4452,7 +4452,8 @@ pub(crate) mod tests {
             "{why}"
         );
         // An answer to a private channel's message must not be sent to General unawares.
-        assert!(why.contains(r#""channel":"NAME""#), "{why}");
+        let post = "\n<!-- yoke:agent-chat -->\n{\"from\":\"YOUR_ROSTER_NAME\",\"channel\":\"NAME\",\"text\":\"YOUR WORDS\"}\n";
+        assert!(why.ends_with(post), "{why}");
         assert!(!d.join("late").join(format!("{gone}.why")).exists());
     }
 
