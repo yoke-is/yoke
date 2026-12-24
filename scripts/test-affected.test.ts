@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,6 +52,7 @@ const REPO: Record<string, string> = {
   "src-tauri/src/speech.rs": "use crate::store;",
   "src-tauri/src/bin/probe.rs": "fn main() {}",
   "src-tauri-ios/src/store.rs": "use crate::chat;",
+  "src-tauri-ios/src/lib.rs": '// #[path = "../../src-tauri/src/team.rs"]\n#[path = "../../src-tauri/src/seal.rs"]\nmod seal;\nmod store;',
 };
 const read = (f: string) => REPO[f] ?? "";
 const picked = (...changed: string[]) => pick([...new Set([...Object.keys(REPO), ...changed])].sort(), read, changed);
@@ -134,6 +135,9 @@ it("tells apart the relay, the binaries and the phone", () => {
   expect(picked("hosting/gate.ts")).toMatchObject({ relay: true, untested: [] });
   expect(picked("src-tauri/src/bin/probe.rs")).toMatchObject({ rust: [], relay: false, binaries: true });
   expect(picked("src-tauri-ios/src/store.rs")).toMatchObject({ rust: [], phone: true });
+  // The phone's crate compiles this file of the Mac's too.
+  expect(picked("src-tauri/src/seal.rs")).toMatchObject({ rust: ["chat", "lib", "rooms", "seal"], phone: true });
+  expect(picked("src-tauri/src/team.rs").phone).toBe(false);
 });
 
 it("names the changed files it found no test for", () => {
@@ -238,6 +242,64 @@ describe("on a real checkout", () => {
     expect(stdout).toMatch(/UI test files: 2 of \d+: src\/colors\.test\.ts src\/shop\.test\.ts$/m);
   });
 
+  it("leaves out what merging main brought, on a branch stacked on another", () => {
+    // Two change each of these, at either end: this branch and main names.ts, its parent and main team.rs.
+    const ends = (file: string) => (top: string, end: string) => ({ [file]: `// ${top}\n\n\n\n\n// ${end}\n` });
+    const names = ends("src/names.ts"), team = ends("src-tauri/src/team.rs");
+    const dir = checkout({ ...names("top", "end"), ...team("top", "end") });
+    const commit = (message: string, files: Record<string, string>) => { write(dir, files); git(dir, "add", "-A"); git(dir, "commit", "-q", "-m", message); };
+    git(dir, "switch", "-q", "-c", "parent");
+    commit("parent", { "src/pill.ts": 'import "./pill.css"; export const pill = 2;', "docs/guide.md": "# Parent's guide", "src/pill.css": ".pill { color: red }", ...team("parent's", "end") });
+    git(dir, "switch", "-q", "-C", "work");
+    // guide.md goes back to main's words, which is this branch's work and not main's.
+    commit("own", { "docs/guide.md": REPO["docs/guide.md"], "src/shop.ts": "export const shop = 2;", ...names("own", "end") });
+    git(dir, "switch", "-q", "main");
+    commit("main moves on", { "src/price.ts": "export const price = 2;", "src-tauri/src/store.rs": "pub fn read() { }", ...names("top", "main's"), "src/pill.css": ".pill { color: blue }", ...team("top", "main's") });
+    git(dir, "update-ref", "refs/remotes/origin/main", "main");
+    git(dir, "switch", "-q", "work");
+    const before = list(dir, "parent").stdout;
+    expect(before).toContain("3 files changed since parent");
+    expect(before).not.toContain("Left out");
+    const picks = (stdout: string) => {
+      // One more than before: this branch settled the clash between its parent's pill.css and main's.
+      expect(stdout).toContain("4 files changed since parent");
+      expect(stdout).toContain("Left out 3 files that only changed by merging main in since this branch left parent.");
+      expect(stdout).toMatch(/UI test files: 4 of \d+: src\/colors\.test\.ts src\/names\.test\.ts src\/pill\.test\.ts src\/shop\.test\.ts$/m);
+      expect(stdout).toMatch(/Rust modules: 1 of \d+: links$/m);
+    };
+    // Before the merge is committed, and after.
+    expect(() => git(dir, "merge", "-q", "--no-commit", "--no-ff", "main")).toThrow();
+    write(dir, { "src/pill.css": ".pill { color: purple }" });
+    git(dir, "add", "src/pill.css");
+    picks(list(dir, "parent").stdout);
+    git(dir, "commit", "-q", "--no-edit");
+    picks(list(dir, "parent").stdout);
+    // An older commit of main's own is no parent branch: all that main changed since counts.
+    git(dir, "switch", "-q", "--detach", "main");
+    expect(list(dir, "main~1").stdout).toContain("5 files changed since main~1");
+  });
+
+  it("counts a file its parent deleted and main changed, whichever way the branch settled it", () => {
+    for (const kept of [true, false]) {
+      const dir = checkout();
+      git(dir, "switch", "-q", "-c", "parent");
+      git(dir, "rm", "-q", "src/price.ts");
+      git(dir, "commit", "-q", "-m", "parent");
+      git(dir, "switch", "-q", "main");
+      write(dir, { "src/price.ts": "export const price = 2;", "src/pill.css": ".pill { color: blue }" });
+      git(dir, "commit", "-q", "-am", "main moves on");
+      git(dir, "update-ref", "refs/remotes/origin/main", "main");
+      git(dir, "switch", "-q", "-C", "work", "parent");
+      expect(() => git(dir, "merge", "-q", "main")).toThrow();
+      git(dir, ...(kept ? ["add"] : ["rm", "-q"]), "src/price.ts");
+      git(dir, "commit", "-q", "--no-edit");
+      const { stdout } = list(dir, "parent");
+      expect(stdout).toContain("1 file changed since parent");
+      expect(stdout).toContain("Left out 1 file that only changed by merging main in since this branch left parent.");
+      expect(stdout).toMatch(/UI test files: 3 of \d+: src\/cart\.test\.ts src\/colors\.test\.ts src\/price\.test\.ts$/m);
+    }
+  });
+
   it("runs what it picked, and fails by name when a part fails or can't run", () => {
     const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\nexit "${CARGO_STATUS:-0}"\n' });
     const run = (env = {}) => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv(env) });
@@ -269,6 +331,44 @@ describe("on a real checkout", () => {
     expect(stdout).toContain(`relay/node_modules is there but isn't a folder of packages (it leads to ${helper}), so the relay tests can't load. Remove it (rm relay/node_modules)`);
     expect(stdout).toContain("Failed: UI tests, relay tests");
     expect(status).toBe(1);
+  }, 60_000);
+
+  it("runs the relay tests, and when they fail without the target that builds redact.wasm, says how to get it", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/slot.sh": '#!/bin/sh\necho "slot: $*"\nexit "${SLOT_STATUS:-0}"\n' });
+    // Rust only where rustup puts it, which this shell doesn't have on its PATH.
+    const home = `${dir}-home`, bin = join(home, ".cargo/bin"), node = join(home, "node"), other = join(home, "other");
+    made.push(home);
+    write(bin, { rustc: '#!/bin/sh\necho "$*" > "$(dirname "$0")/asked"\necho "$(dirname "$0")/wasm-libs"\n' });
+    write(other, { rustc: '#!/bin/sh\necho "$(dirname "$0")"\n' });
+    for (const at of [bin, other]) chmodSync(join(at, "rustc"), 0o755);
+    mkdirSync(node);
+    for (const tool of ["node", "npm"]) symlinkSync(realpathSync(join(dirname(process.execPath), tool)), join(node, tool));
+    for (const folder of ["node_modules", "relay/node_modules"]) mkdirSync(join(dir, folder));
+    write(dir, { "relay/src/room.ts": "export const room = 2;" });
+    /** What the run says under its verdict. The relay tests run each time. */
+    const verdict = (env = {}) => {
+      const { stdout, status } = spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv({ HOME: home, PATH: `${node}:/usr/bin:/bin`, RUSTC: "", CARGO_BUILD_RUSTC: "", ...env }) });
+      expect(stdout).toContain("\nslot: -- npm test\n");
+      return { status, said: stdout.slice(Math.max(stdout.lastIndexOf("\nFailed:"), stdout.lastIndexOf("\nEverything picked"))) };
+    };
+    const fails = { SLOT_STATUS: "1" }, plain = { status: 1, said: "\nFailed: relay tests\n" };
+    const without = verdict(fails);
+    expect(readFileSync(join(bin, "asked"), "utf8")).toContain("--target wasm32-unknown-unknown");
+    expect(without.said).toContain("\nFailed: relay tests\n");
+    expect(without.said).toContain("`rustup target add wasm32-unknown-unknown`");
+    expect(without.status).toBe(1);
+
+    // Cargo is set to use a Rust that has the target, though the usual one doesn't: the tests can pass.
+    write(home, { ".cargo/config.toml": `[build]\nrustc = "${join(other, "rustc")}"\n` });
+    expect(verdict()).toEqual({ status: 0, said: "\nEverything picked passed.\n" });
+
+    // Tests that fail for another reason get no advice about the target.
+    expect(verdict({ ...fails, RUSTC: join(other, "rustc"), CARGO_BUILD_RUSTC: join(bin, "rustc") })).toEqual(plain);
+    expect(verdict({ ...fails, CARGO_BUILD_RUSTC: join(other, "rustc") })).toEqual(plain);
+    mkdirSync(join(bin, "wasm-libs"));
+    expect(verdict(fails)).toEqual(plain);
+    write(bin, { rustc: "#!/bin/sh\nexit 1\n" });
+    expect(verdict(fails)).toEqual(plain);
   }, 60_000);
 
   it("names this repository's integration tests with the features each needs, those that share a build together", () => {

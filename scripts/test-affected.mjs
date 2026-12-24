@@ -29,7 +29,7 @@ const isShellTest = (f) => /^scripts\/tests\/[^/]+\.test\.sh$/.test(f);
 const isCheck = (f) => /^dev\/[^/]+\.check\.mjs$/.test(f);
 const isBinary = (f) => f === `${RUST}main.rs` || f.startsWith(`${RUST}bin/`);
 const isRelay = (f) => f.startsWith("relay/");
-const isPhone = (f) => f.startsWith("src-tauri-ios/");
+const inPhone = (f) => f.startsWith("src-tauri-ios/");
 const readsFolders = (text) => /readdirSync|import\.meta\.glob|ls-files|grep -r.* src-tauri |scripts\/tests\/\*/.test(text);
 const runsAllUi = (f) => /^(package(-lock)?\.json|\.nvmrc|tsconfig[^/]*\.json|vite[^/]*\.config\.ts|scripts\/vitest-slot\.mjs)$/.test(f);
 const runsAllRust = (f) => /^(src-tauri\/(Cargo\.(toml|lock)|build\.rs|tauri[^/]*\.json|capabilities\/.+)|\.cargo\/.+|rust-toolchain(\.toml)?)$/.test(f);
@@ -138,6 +138,10 @@ export function pick(files, read, changed, diff = "") {
   // These are compiled only into the voice build, so the usual one would pass without testing them.
   const voice = new Set([...read(`${RUST}lib.rs`).matchAll(/#\[cfg\(feature = "voice"\)\]\s*(?:pub )?mod (\w+);/g)].map((m) => m[1]));
   const changedHere = new Set(changed.map(moduleOf));
+  // The phone's crate also compiles files of the Mac's, which it names by path.
+  const phoneShares = new Set(files.filter((f) => inPhone(f) && f.endsWith(".rs"))
+    .flatMap((f) => [...read(f).matchAll(/^\s*#\[path\s*=\s*"([^"]+)"\]/gm)].map((m) => path.join(path.dirname(f), m[1]))));
+  const isPhone = (f) => inPhone(f) || phoneShares.has(f);
   const isTested = (f) => [...reach([f])].some((u) => isUiTest(u) || isShellTest(u) || isRelay(u) || integrationTest(u) || u.startsWith("rust:"));
   return {
     ui: changed.some(runsAllUi) ? "all" : tests(isUiTest),
@@ -189,7 +193,8 @@ export function knownFlakes(output, list) {
 /** The files that differ from where this branch left `base`, including uncommitted and deleted
  *  ones, and every file here. Null when `base` isn't a commit in this checkout. During a merge that
  *  isn't committed yet, "where it left" counts the commit being merged in, as the merge commit will:
- *  otherwise a merge of main lists everything main changed since the old fork point. */
+ *  otherwise a merge of main lists everything main changed since the old fork point. `leftOut` counts
+ *  the files left out because, on a branch stacked on `base`, they only changed by merging main in. */
 function changedSince(root, base) {
   const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"] });
   const names = (...args) => git(...args).split("\0").filter(Boolean);
@@ -197,9 +202,28 @@ function changedSince(root, base) {
   let merging = [];
   try { merging = [git("rev-parse", "-q", "--verify", "MERGE_HEAD").trim()]; } catch {}
   try { from = git("merge-base", base, "HEAD", ...merging).trim(); } catch { return null; }
-  const changed = [...names("diff", "--name-only", "--no-renames", "-z", from), ...names("ls-files", "-o", "--exclude-standard", "-z")];
-  const diff = git("diff", "-U0", "--no-renames", "--no-prefix", "--no-ext-diff", "--no-color", from, "--", "src", ":!*.test.ts");
-  return { from, changed, diff, files: [...new Set([...names("ls-files", "-co", "--exclude-standard", "-z"), ...changed])].sort() };
+  const differ = (since) => names("diff", "--name-only", "--no-renames", "-z", since);
+  // The main merged in last. When it doesn't hold `from`, `base` is a branch of its own, and this one
+  // is compared with the two merged, or merging main would count as its work. A file they conflict
+  // in counts as changed whatever became of it, since this branch had to settle it.
+  let start = from, conflicts = [];
+  try {
+    const main = git("merge-base", "origin/main", "HEAD", ...merging).trim();
+    if (git("merge-base", from, main).trim() !== from) ({ tree: start, conflicts } = mergedTree(root, from, main));
+  } catch { /* No origin/main here, or a git too old to merge without a checkout: compare with `from`. */ }
+  const own = [...new Set([...differ(start), ...conflicts])], counted = new Set(own);
+  const leftOut = start === from ? 0 : differ(from).filter((f) => !counted.has(f)).length;
+  const changed = [...own, ...names("ls-files", "-o", "--exclude-standard", "-z")];
+  const diff = git("diff", "-U0", "--no-renames", "--no-prefix", "--no-ext-diff", "--no-color", start, "--", "src", ":!*.test.ts");
+  return { from, changed, leftOut, diff, files: [...new Set([...names("ls-files", "-co", "--exclude-standard", "-z"), ...changed])].sort() };
+}
+
+/** The tree git gets by merging two commits, and the files they conflict in. */
+function mergedTree(root, ours, theirs) {
+  const { stdout, status } = spawnSync("git", ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", ours, theirs], { cwd: root, encoding: "utf8" });
+  if (status !== 0 && status !== 1) throw new Error("git merge-tree failed");
+  const [tree, ...conflicts] = stdout.split("\0").filter(Boolean);
+  return { tree, conflicts };
 }
 
 /** Whether DIR/node_modules is a folder of packages. A link to a file isn't (say, to the script that
@@ -234,6 +258,17 @@ function installAdvice(root, folder = "") {
   return `\n${missing}: run \`npm ci\` ${where}, then this again.${link("Or link")}`;
 }
 
+/** Whether Rust here seems unable to build the relay's redactor, which `npm test` in relay/ does first.
+ *  It may ask another compiler than Cargo will use, one set in a Cargo config file, so it only explains
+ *  relay tests that failed and never stops them. rustc is looked for where scripts/cargo-slot.sh looks. */
+function lacksWasmTarget(root) {
+  const env = { ...process.env, PATH: `${process.env.PATH}:${join(process.env.HOME ?? "", ".cargo/bin")}` };
+  const r = spawnSync(process.env.RUSTC || process.env.CARGO_BUILD_RUSTC || "rustc", ["--print", "target-libdir", "--target", "wasm32-unknown-unknown"], { cwd: join(root, "relay"), encoding: "utf8", env });
+  return r.status === 0 && !existsSync(r.stdout.trim());
+}
+
+const WASM_ADVICE = "\nThe relay tests need relay/src/redact.wasm, and Rust's wasm32-unknown-unknown target, which builds it, doesn't seem to be installed. If that is what failed, whoever looks after this computer runs `rustup target add wasm32-unknown-unknown` once; then run this again, which builds the file itself. Until then, CI's relay job runs these tests.";
+
 function main() {
   const { values } = parseArgs({ options: { base: { type: "string", default: "origin/main" }, list: { type: "boolean", default: false } } });
   const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
@@ -242,7 +277,8 @@ function main() {
     console.error(`${values.base} isn't a commit in this checkout, so there is nothing to compare with. Fetch it, or pass --base REF.`);
     return 2;
   }
-  const { from, changed, diff, files } = since;
+  const { from, changed, leftOut, diff, files } = since;
+  if (leftOut) console.log(`Left out ${leftOut} ${leftOut === 1 ? "file" : "files"} that only changed by merging main in since this branch left ${values.base}.`);
   if (!changed.length) {
     console.log(`Nothing changed since ${values.base} (${from.slice(0, 8)}), so there is nothing to test.`);
     return 0;
@@ -298,9 +334,10 @@ function main() {
   } else if (ui === "all") run("UI tests", "", "npm", ["--silent", "test"]);
   else if (ui.length) run("UI tests", "", "npm", ["--silent", "test", "--", ...ui]);
   for (const f of shell) run(f, "", "bash", [f]);
-  if (picked.relay && hasPackages(join(root, "relay"))) run("relay tests", "relay", "../scripts/slot.sh", ["--", "npm", "test"]);
+  if (picked.relay && !hasPackages(join(root, "relay"))) cantRun("relay tests", installAdvice(root, "relay/"));
   else if (picked.relay) {
-    cantRun("relay tests", installAdvice(root, "relay/"));
+    run("relay tests", "relay", "../scripts/slot.sh", ["--", "npm", "test"]);
+    if (failed.includes("relay tests") && lacksWasmTarget(root)) advice.push(WASM_ADVICE);
   }
   if (picked.rust === "all") cargo("Rust tests", usual);
   else {
