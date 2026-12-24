@@ -758,6 +758,7 @@ fn clean(
     group: &Group,
     now: i64,
     paused: &dyn Fn() -> bool,
+    changed: &dyn Fn() -> bool,
     lost: &mut Vec<Lost>,
 ) -> Result<Option<Run>> {
     let t = &group.target;
@@ -803,6 +804,13 @@ fn clean(
         if paused() {
             run.outcome = Outcome::Stopped;
             return Ok((n > 0).then_some(run));
+        }
+        // What the script was told of the other projects no longer holds.
+        if changed() {
+            if n == 0 {
+                return Ok(None);
+            }
+            return failed(run, "the projects in Yoke changed during the run".into());
         }
         // Only what the log names below, whatever else there has become ready to go since.
         let id = crate::store::new_id();
@@ -975,6 +983,7 @@ fn clean_due(
     if wanted.is_empty() {
         return Ok(());
     }
+    let changed = || world.projects().ok().as_ref() != Some(&saved);
     let Some(groups) = sort_out(world, &saved, paused) else {
         return Ok(());
     };
@@ -986,8 +995,12 @@ fn clean_due(
         if !group.names.iter().any(|name| wanted.contains(name)) {
             continue;
         }
+        // The next look sorts them out as they are by then.
+        if changed() {
+            return Ok(());
+        }
         let _running = Running::new(&busy.running);
-        if let Some(run) = clean(world, dir, &group, now, paused, lost)? {
+        if let Some(run) = clean(world, dir, &group, now, paused, &changed, lost)? {
             append(dir, &Line::Run(run))?;
         }
     }
@@ -1080,6 +1093,8 @@ mod tests {
         here: Option<fn(&str) -> Result<String>>,
         /// How many times a Mac was asked that.
         placed: Cell<usize>,
+        /// Another project is in Yoke once this many calls were made.
+        added_after: Cell<usize>,
     }
 
     fn saved(targets: &[Target]) -> Vec<Saved> {
@@ -1130,6 +1145,7 @@ mod tests {
             on_tell: None,
             here: None,
             placed: Cell::new(0),
+            added_after: Cell::new(usize::MAX),
         }
     }
 
@@ -1155,7 +1171,11 @@ mod tests {
 
     impl World for Fake {
         fn projects(&self) -> Result<Vec<Saved>> {
-            Ok(saved(&self.targets))
+            let mut all = saved(&self.targets);
+            if self.calls.borrow().len() >= self.added_after.get() {
+                all.extend(saved(&[target("local", "/p/sub")]));
+            }
+            Ok(all)
         }
         fn run(
             &self,
@@ -1333,6 +1353,30 @@ mod tests {
         w.pause_after.set(usize::MAX);
         w.tick(d.path(), 1002).unwrap();
         assert_eq!(w.calls()[2], "local look");
+    }
+
+    #[test]
+    fn a_project_added_during_a_run_ends_it_before_the_next_removal() {
+        for (after, calls) in [(1, vec!["local look"]), (2, vec!["local look", "local /a"])] {
+            let d = tempfile::tempdir().unwrap();
+            let mut w = fake(&["/a", "/b"]);
+            w.targets.push(target("local", "/q"));
+            w.added_after.set(after);
+            w.tick(d.path(), 1000).unwrap();
+            // Nor is the next folder looked at.
+            assert_eq!(w.calls(), calls);
+            let (saved, latest) = (w.projects().unwrap(), latest(d.path()).unwrap());
+            let last = names(&saved, &latest);
+            let runs: Vec<_> = last.iter().filter_map(|(_, run)| *run).collect();
+            if after == 1 {
+                assert!(runs.is_empty());
+                continue;
+            }
+            assert_eq!((runs.len(), runs[0].cleared.len()), (1, 1));
+            assert_eq!(runs[0].outcome, Outcome::Failed);
+            let why = "the projects in Yoke changed during the run";
+            assert_eq!(runs[0].problem.as_deref(), Some(why));
+        }
     }
 
     #[test]

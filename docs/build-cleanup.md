@@ -20,10 +20,12 @@ there, and counts those as one. If a Mac doesn't answer, a checkout that one of 
 (one with a folder at the same path, say) is left alone and tried again later; so is one that projects
 under two logins of a Mac use. If that Mac is gone for good, remove its project from Yoke. Such a folder
 that the login doing the cleanup isn't allowed to open could be a link to anywhere, so nothing on that Mac
-goes until it can be opened; `build-cleanups.jsonl` in Yoke's folder names it.
+goes until it can be opened; `build-cleanups.jsonl` in Yoke's folder names it. The same goes for the folder
+of any project or swarm on that Mac in a repo whose worktrees git can't list, since one of them may use a
+build folder there.
 The app must be open; other Macs are reached over the connection the app already uses for them. A Mac
 that was asleep, or where something couldn't be checked, is tried again after six hours, and Settings
-says it couldn't check everything. One folder or checkout that can't be checked doesn't hold up the
+says it couldn't check everything. Apart from the two cases above, one folder or checkout that can't be checked doesn't hold up the
 project's others, unless git can't list the worktrees of one that an agent on that Mac works in: a link
 from there would go unseen, so nothing goes there until it can.
 
@@ -54,8 +56,8 @@ only when all of this holds:
 - it has no uncommitted or untracked files and isn't locked;
 - no process of yours works in it or has a file in it open, no swarm open on that Mac has an agent or a
   scheduled command with its folder in it, and none of their waiting tickets or schedules names it, its branch
-  or its tasks (when its name or its branch's has an accent or another letter beyond a-z in it, they have no
-  waiting ticket or schedule at all: such a name can be written in many ways);
+  or its tasks (when its name or its branch's has an accent or another letter beyond a-z in it, or no letter
+  or digit, they have no waiting ticket or schedule at all: it can't be told which of them name it);
 - no build folder in another worktree, of any repo that a project in Yoke or a swarm on that Mac has its
   folder in, or that the agents of an open swarm work in, nor a link right inside its `node_modules`, as
   `npm link` leaves, leads to it, into it or to a folder around it, and no checkout or mounted disk is

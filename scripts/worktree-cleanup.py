@@ -365,7 +365,8 @@ def listed(folder, cwd):
     # Git follows links, so the search for its checkout does too.
     real = Path(os.path.realpath(folder))
     near = next(place for place in (real, *real.parents) if (info := there(place)) and stat.S_ISDIR(info.st_mode))
-    if not any(there(place / ".git") for place in (near, *near.parents)):
+    # A bare repo is its own .git.
+    if not any(there(place / ".git") or there(place / "HEAD") and there(place / "objects") for place in (near, *near.parents)):
         return []
     rows = worktrees(run(["git", "-C", str(near), "worktree", "list", "--porcelain", "-z"], cwd))
     if not rows:
@@ -421,9 +422,10 @@ class ProjectReader(Reader):
                 raise ValueError(f"git can't list the worktrees of an agent's folder: {folder}") from error
         # Nor need a project have a swarm open now for a link of its own to lead here.
         for folder in dict.fromkeys([*closed, *self.beside, *self.unsure]):
-            sharing.append(folder)
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                sharing += [tree["path"] for tree in listed(folder, self.root)]
+            try:
+                sharing += [folder, *(tree["path"] for tree in listed(folder, self.root))]
+            except subprocess.SubprocessError as error:
+                raise ValueError(f"git can't list the worktrees of another project's folder: {folder}") from error
         return {**seen, "agents": [*folders, *map(one_name, folders)], "waiting": waiting, "sharing": list(dict.fromkeys(sharing))}
 
     def cited(self, snapshot, tree):
@@ -469,7 +471,7 @@ class ProjectReader(Reader):
             raise Kept("a rebase is under way in it")
         # Whatever stands before it, what follows the prefix is enough.
         names = {Path(path).name, *(key.rpartition("-")[2] for key in cited), *filter(None, (tree["branch"], pr.get("headRefName")))}
-        if snapshot["waiting"] and not all(map(str.isascii, names)):
+        if snapshot["waiting"] and not all(name.isascii() and plain(name) for name in names):
             raise Kept("a waiting ticket or scheduled command may name it")  # it can be written in more ways than one
         if any(re.search(r"(?<![a-z0-9])" + plain(name) + r"(?![a-z0-9])", words) for name in names for words in snapshot["waiting"]):
             raise Kept("a waiting ticket or scheduled command names it")

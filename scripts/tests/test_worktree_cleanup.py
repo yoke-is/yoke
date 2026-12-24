@@ -1624,9 +1624,31 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(self.reasons()["done"], "would-remove")
         for told in ("beside", "elsewhere", "unsure"):
             self.assertEqual(self.reasons(cleanup.project(self.folder, **{told: [str(user)]}))["done"], "another worktree uses it", told)
-        # One git can't read, or that is gone, holds up nothing else.
+        # One git can't read may have such a link in a worktree nobody can name. One that is gone has none.
         (user / ".git" / "HEAD").unlink()
-        self.assertEqual(self.reasons(cleanup.project(self.folder, beside=[str(user), str(self.home / "gone")]))["done"], "another worktree uses it")
+        (user / "src-tauri" / "target").unlink()
+        report = cleanup.project(self.folder, beside=[str(user)])
+        self.assertEqual((report["items"], len(report["failed"])), ([], 1))
+        self.assertIn(f"git can't list the worktrees of another project's folder: {user}", report["failed"][0])
+        self.assertEqual(self.reasons(cleanup.project(self.folder, beside=[str(self.home / "gone")]))["done"], "would-remove")
+
+    def test_a_link_from_a_worktree_of_a_bare_repo_counts(self):
+        path = self.worktree("done", "app-a1b")
+        bare, later = self.home / "b.git", self.home / "later"
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.repo), str(bare)], check=True)
+        subprocess.run(["git", "-C", str(bare), "worktree", "add", "-q", "-b", "later", str(later)], check=True)
+        (later / "src-tauri").mkdir(exist_ok=True)
+        (later / "src-tauri" / "target").symlink_to(path / "src-tauri" / "target")
+        self.assertEqual(self.reasons()["done"], "would-remove")
+        self.assertEqual(self.reasons(cleanup.project(self.folder, beside=[str(bare)]))["done"], "another worktree uses it")
+        self.others = {"k1": (bare, True, {"agents": [{"agent": {"name": "b", "cwd": str(bare)}}], "tickets": []})}
+        self.assertEqual(self.reasons()["done"], "another worktree uses it")
+
+    def test_a_ticket_may_name_a_worktree_whose_name_has_no_letters(self):
+        path = self.worktree("+", "app-a1b")
+        self.assertEqual(self.reasons()[path.name], "would-remove")
+        self.waiting = [{"status": "queued", "text": "build in wt/+"}]
+        self.assertEqual(self.reasons()[path.name], "a waiting ticket or scheduled command may name it")
 
     def test_a_ticket_that_names_the_branch_of_a_detached_or_rebasing_worktree_counts(self):
         path = self.worktree("done", "app-a1b")
@@ -1657,13 +1679,16 @@ class ProjectTest(unittest.TestCase):
             self.assertEqual((report["items"], report["failed"]), ([], [f"acme/app: a project Yoke can't tell enough about has its folder in it: {place}"]))
             report = cleanup.project(self.folder, apply=True, only=str(path), manifest=self.home / "m.jsonl", unsure=[str(place)])
             self.assertNotIn("removed", [row["action"] for row in report["items"]])
-        # One git can't read holds up nothing it isn't in.
+        # One git can't read holds up all: a link from another worktree of its checkout would go unseen.
         broken = self.home / "broken"
         broken.mkdir()
         (broken / ".git").write_text("gitdir: /nowhere\n")
         self.others = {"k1": (broken, False, None)}
-        self.assertEqual(self.reasons(cleanup.project(self.folder, elsewhere=[str(broken)], unsure=[str(broken)]))["done"], "would-remove")
-        # But an agent's does: a link from another worktree of its checkout would go unseen.
+        looks = [self.look()]
+        self.others = {}
+        looks += [cleanup.project(self.folder, elsewhere=[str(broken)]), cleanup.project(self.folder, unsure=[str(broken)])]
+        for report in looks:
+            self.assertEqual((report["items"], report["failed"]), ([], [f"acme/app: git can't list the worktrees of another project's folder: {broken}"]))
         self.others = {"k1": (self.home, True, {"agents": [{"agent": {"name": "b", "cwd": str(broken)}}], "tickets": []})}
         report = self.look()
         self.assertEqual((report["items"], report["failed"]), ([], [f"acme/app: git can't list the worktrees of an agent's folder: {broken}"]))
