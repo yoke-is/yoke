@@ -116,8 +116,10 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
     // marker covers rooms the directory doesn't list; the rooms it lists are cleared now.
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user));
     await directory.markDeleted();
-    for (const { room } of await directory.rooms()) {
-      await env.ROOMS.get(env.ROOMS.idFromName(room)).closeItemShares(person.user);
+    const rooms = (await directory.rooms()).map(({ room }) => env.ROOMS.idFromName(room).toString());
+    // Their videos are deleted now even in a room the directory doesn't list: no one may ask there again.
+    for (const room of new Set([...rooms, ...await directory.videoRooms()])) {
+      await env.ROOMS.get(env.ROOMS.idFromString(room)).closeItemShares(person.user);
     }
   } catch {
     return answer("item_shares_revoke_failed", 502);

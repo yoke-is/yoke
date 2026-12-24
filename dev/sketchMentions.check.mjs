@@ -6,6 +6,7 @@
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { openReplies } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
 
@@ -15,6 +16,7 @@ async function run(name, browser) {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?media`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await openReplies(page, 'Option A');
   const media = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
   await media.waitFor();
   await media.locator('img').hover();
@@ -49,7 +51,7 @@ async function run(name, browser) {
   const pick = rows[Math.floor(rows.length / 2)];
   await page.mouse.click(pick.x, pick.y);
   await page.locator('.mentions').waitFor({ state: 'hidden', timeout: 3000 });
-  const composer = await page.locator('.composer-wrap').innerText();
+  const composer = await page.locator('.thread-panel .composer-wrap').innerText();
   assert.ok(composer.includes(pick.label), `${name}: picking "${pick.label}" puts it in the composer, got ${JSON.stringify(composer.slice(0, 200))}`);
   assert.equal(await page.locator('.inline-sketch').count(), 1, `${name}: the sketch stays open`);
 
