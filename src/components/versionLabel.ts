@@ -8,6 +8,7 @@ import { button, h } from "../dom";
 import { closeDemo, releaseNotes } from "./releaseNotes";
 import { closeX } from "./closeX";
 import { reviewAutonomyAfterUpdate } from "./autonomyReview";
+import { tellRoleAutonomyAfterUpdate } from "./roleAutonomyNotice";
 import { Check } from "lucide";
 import { icon } from "./icons";
 import { menuFocusKey } from "./menuFocus";
@@ -121,7 +122,7 @@ export async function startUpdates(safety: () => UpdateSafety = () => unavailabl
 async function showWhatsNew(again: boolean) {
   try {
     const found = await call<WhatsNew | null>("whats_new", { again });
-    if (found && !again) void reviewAutonomyAfterUpdate();
+    if (found && !again) { void reviewAutonomyAfterUpdate(); void tellRoleAutonomyAfterUpdate(); }
     updates.whatsNew = found ?? updates.whatsNew;
   } catch {
     return;

@@ -95,6 +95,20 @@ pub fn load(store: &Store) -> Result<Owners> {
     Ok(read_json(&store.dir().join(FILE))?.unwrap_or_default())
 }
 
+/// Whose agent `cook` is, from the files in `dir`. One with no owner recorded yet is `host`'s,
+/// as someone not signed in: every policy saved on this Mac then binds it.
+pub fn of(dir: &std::path::Path, project: &str, cook: &str, host: &str) -> std::io::Result<Who> {
+    let all: Owners = read_json(&dir.join(FILE))?.unwrap_or_default();
+    let recorded = all.projects.get(project).and_then(|p| p.get(cook));
+    Ok(recorded.map_or_else(
+        || Who {
+            name: host.into(),
+            user_id: None,
+        },
+        |o| o.who.clone(),
+    ))
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -294,7 +294,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const autonomySlider = h("input", { type: "range", class: "autonomy-slider", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?", "aria-describedby": "autonomy-level-help" });
   const actionThreshold = h("select", { "aria-label": "Ask before other actions at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   const automaticDeploys = h("input", { type: "checkbox", "aria-label": "Automatic deploys" });
-  const ownerMerges = h("input", { type: "checkbox", "aria-label": "Merge what Admins ask for without asking me", "aria-describedby": "owner-merges-help" });
+  const invitedMerges = h("input", { type: "checkbox", "aria-label": "Merge what invited people ask for without asking me", "aria-describedby": "invited-merges-help" });
   const autonomyTitle = h("strong", { class: "autonomy-title" });
   const autonomyDescription = h("p", { class: "help", id: "autonomy-level-help" });
   const overrides = h("ul", { class: "autonomy-overrides", "aria-label": "Autonomy overrides" });
@@ -330,12 +330,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     drawInstructions();
   }, "autonomy-instructions-default");
   let autonomyLoaded = false;
-  // Only YOLO lets an Owner's request merge, so below it there is nothing to choose.
-  const drawOwnerMerges = () => { ownerMerges.disabled = risksSaving || !data?.risk_levels || !!data.risk_levels_error || shownLevel().code !== "yolo"; };
   const updateAutonomy = () => {
     const index = Number(autonomySlider.value), profile = AUTONOMY_LEVELS[index];
-    const custom = autonomyOverrides(index, mergeThreshold.value as RiskCode, actionThreshold.value as RiskCode, automaticDeploys.checked, ownerMerges.checked);
-    drawOwnerMerges();
+    const custom = autonomyOverrides(index, mergeThreshold.value as RiskCode, actionThreshold.value as RiskCode, automaticDeploys.checked, invitedMerges.checked);
     const label = profile.name + (custom.length ? "-ish" : "");
     autonomyTitle.textContent = label;
     autonomyDescription.textContent = (custom.length ? `${profile.name} defaults: ` : "") + profile.description;
@@ -351,20 +348,18 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     mergeThreshold.value = profile.merge;
     actionThreshold.value = profile.act;
     automaticDeploys.checked = profile.deploy;
-    ownerMerges.checked = profile.code === "yolo";
     updateAutonomy();
   });
-  for (const input of [mergeThreshold, actionThreshold, automaticDeploys, ownerMerges]) input.addEventListener("change", updateAutonomy);
+  for (const input of [mergeThreshold, actionThreshold, automaticDeploys, invitedMerges]) input.addEventListener("change", updateAutonomy);
   const setRiskSaving = (busy: boolean) => {
     risksSaving = busy;
-    for (const input of [autonomySlider, mergeThreshold, actionThreshold, automaticDeploys]) input.disabled = busy || !data?.risk_levels || !!data.risk_levels_error;
-    drawOwnerMerges();
+    for (const input of [autonomySlider, mergeThreshold, actionThreshold, automaticDeploys, invitedMerges]) input.disabled = busy || !data?.risk_levels || !!data.risk_levels_error;
     levelInstructions.disabled = busy || !data?.risk_levels || !!data.risk_levels_error || !shownSaved();
     for (const button of el.querySelectorAll<HTMLButtonElement>(".save-risk-levels, .save-autonomy")) button.disabled = busy || (button.classList.contains("save-autonomy") && (!data?.risk_levels || !!data.risk_levels_error));
   };
   const autonomySave = btn("Save autonomy", async () => {
     if (risksSaving || !data?.risk_levels || data.risk_levels_error) return;
-    const definitions = { ...data.risk_levels, autonomy: AUTONOMY_LEVELS[Number(autonomySlider.value)].code, ask_before_merging_at: mergeThreshold.value, ask_before_acting_at: actionThreshold.value, automatic_deploys: automaticDeploys.checked, owner_merges: shownLevel().code === "yolo" && !ownerMerges.checked ? false : null };
+    const definitions = { ...data.risk_levels, autonomy: AUTONOMY_LEVELS[Number(autonomySlider.value)].code, ask_before_merging_at: mergeThreshold.value, ask_before_acting_at: actionThreshold.value, automatic_deploys: automaticDeploys.checked, owner_merges: invitedMerges.checked ? null : false };
     // Every level with an unsaved edit, not only the one shown: the slider keeps each level's.
     const pending = AUTONOMY_LEVELS.flatMap(p => {
       const text = instructionsToSave(data?.autonomy_instructions ?? [], instructionDrafts, p.code);
@@ -404,11 +399,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       h("label", { class: "field" }, "Ask before other actions at", actionThreshold),
       h("label", { class: "check" }, automaticDeploys, "Automatic deploys"),
       h("p", { class: "help" }, "Risk thresholds still apply to automatic deploys. Overrides replace this level’s defaults."),
-      h("label", { class: "check" }, ownerMerges, "Merge what Admins ask for without asking me"),
-      h("p", { class: "help", id: "owner-merges-help" }, "Only at YOLO, and only for people let in to the project as an Admin, whether by you or by another Admin. Their PRs merge below your merge threshold, after checks and review. At or above it, they wait for you.")),
+      h("label", { class: "check" }, invitedMerges, "Merge what invited people ask for without asking me"),
+      h("p", { class: "help", id: "invited-merges-help" }, "Their PRs merge after checks and review, below the merge threshold for their role, which is never above yours. At or above it, they wait for you. Turned off, every PR they ask for waits for you.")),
     h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
     settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
-    h("p", { class: "help" }, "YOLO stays off until you save it, and saving another level turns it off. At YOLO, requests from people in your projects go to your agents without your Approve, including ones already waiting, except agents you set to another level. PRs an Admin asked for merge below your merge threshold without asking you; Fine-tune this level turns that off. You answer for what your agents do, whoever asked. ", docsLink, docsNote),
+    h("p", { class: "help" }, "YOLO stays off until you save it, and saving another level turns it off. At YOLO, requests from Admins you let in go to your agents without your Approve, including ones already waiting, except agents you set to another level. Team leads' and Collaborators' requests wait for your Approve at every level, unless you let them through. For what an invited person asks, your agents work at your level at most: Admins at yours, Team leads at Senior or below, Collaborators at Teammate or below. You answer for what your agents do, whoever asked. ", docsLink, docsNote),
     h("div", { class: "row" }, autonomySave));
   let guidelinesLoaded = false;
   autonomySection.append(limits.element);
@@ -515,7 +510,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       mergeThreshold.value = saved.merge;
       actionThreshold.value = saved.act;
       automaticDeploys.checked = saved.deploy;
-      ownerMerges.checked = saved.owners;
+      invitedMerges.checked = saved.invited;
       autonomyLoaded = true;
       updateAutonomy();
     }

@@ -40,6 +40,9 @@ const PRESENCE_EVERY: Duration = Duration::from_secs(15);
 const PRESENCE_ANSWER_GAP: Duration = Duration::from_secs(1);
 /// How often the host's app reads the requests to join, while the room is connected.
 const JOIN_REQUESTS_EVERY: Duration = Duration::from_secs(60);
+/// How often the member list is read again while someone's place in the project is uncertain
+/// (`HostRoom::list_due`), since their requests wait until it is read.
+const MEMBERS_AGAIN: Duration = Duration::from_secs(10);
 /// How often a room's key change that stopped is tried again while its socket stays up.
 const KEY_CHANGE_EVERY: Duration = Duration::from_secs(60);
 /// The longest one read of the requests to join may hold up the room's connection.
@@ -1575,6 +1578,7 @@ fn keep_connected(
 ) {
     let mut out = Outgoing::default();
     let mut backoff = Duration::from_secs(1);
+    (room.lock().unwrap_or_else(|e| e.into_inner())).went_offline();
     while !stop.load(Ordering::Relaxed) {
         let (greeted, r) = session(
             room, sous, reads, members, token, url, outbox, stop, online, changed, &mut out,
@@ -1585,7 +1589,7 @@ fn keep_connected(
         }
         let ended = {
             let mut h = room.lock().unwrap_or_else(|e| e.into_inner());
-            h.lost_track();
+            h.went_offline();
             h.is_closed() || h.is_cut_off()
         };
         if online.swap(false, Ordering::Relaxed) || ended {
@@ -1687,6 +1691,16 @@ pub(crate) fn poll_requests(room: &Mutex<HostRoom>, members: &dyn Members, chang
                 eprintln!("yoke: reading the requests to join failed twice in a row: {e}");
             }
         }
+    }
+}
+
+/// Read the relay's member list into the room, without the room locked, as it can be slow.
+fn read_members(room: &Mutex<HostRoom>, members: &dyn Members) {
+    let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
+    let before = lock().changes();
+    match members.list() {
+        Ok(list) => lock().merge_read(list, before),
+        Err(e) => eprintln!("yoke: listing room members: {e}"),
     }
 }
 
@@ -1895,6 +1909,7 @@ fn session(
     let presence = || Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default());
     let mut resnapped = Instant::now() - RESNAPSHOT_EVERY;
     let mut polled = Instant::now() - JOIN_REQUESTS_EVERY;
+    let mut listed = Instant::now() - MEMBERS_AGAIN;
     let mut rekeyed = Instant::now();
     let end = |greeted: bool, r: Result<(), String>| (greeted, r);
     loop {
@@ -1912,6 +1927,18 @@ fn session(
             beat.sent(Instant::now());
             if let Err(e) = ws.send(presence()) {
                 return end(greeted, Err(e.to_string()));
+            }
+        }
+        if greeted && listed.elapsed() >= MEMBERS_AGAIN && lock().list_due() {
+            listed = Instant::now();
+            read_members(room, members);
+            // Everything may have been stopped while it was read.
+            if !stop.load(Ordering::Relaxed) {
+                let released = lock().release_passing(sous);
+                if !released.is_empty() || !lock().list_due() {
+                    changed();
+                }
+                out.queue.extend(released);
             }
         }
         if greeted && polled.elapsed() >= JOIN_REQUESTS_EVERY {
@@ -1992,12 +2019,8 @@ fn session(
                             online.store(true, Ordering::Relaxed);
                             changed();
                             // Invites outlive the backlog: catch anyone whose `member` frame
-                            // aged out. Read without the room locked, as it can be slow.
-                            let before = lock().changes();
-                            match members.list() {
-                                Ok(list) => lock().merge_read(list, before),
-                                Err(e) => eprintln!("yoke: listing room members: {e}"),
-                            }
+                            // aged out.
+                            read_members(room, members);
                             changed();
                         }
                         Ok(f) if f.kind == "member" => {
@@ -3534,12 +3557,159 @@ mod tests {
         assert!(seen.contains(&(1, false)), "{seen:?}");
     }
 
+    /// Sam's relay, whose first member list doesn't arrive; `stops` is set as the second does.
+    struct LateList<'a> {
+        asked: std::cell::Cell<bool>,
+        stops: Option<&'a AtomicBool>,
+    }
+
+    impl Members for LateList<'_> {
+        fn list(&self) -> Result<Vec<crate::room::Member>, String> {
+            if !self.asked.replace(true) {
+                return Err("relay down".into());
+            }
+            if let Some(stop) = self.stops {
+                stop.store(true, Ordering::Relaxed);
+            }
+            sam().list()
+        }
+        fn admit(&self, member: &str) -> Result<(), String> {
+            sam().admit(member)
+        }
+        fn revoke(&self, member: &str) -> Result<bool, String> {
+            sam().revoke(member)
+        }
+        fn drop_invite(&self, id: &str) -> Result<bool, String> {
+            sam().drop_invite(id)
+        }
+        fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
+            sam().invite(role)
+        }
+    }
+
+    /// Connects a room with a request of Sam's held since its last connection, over a
+    /// [`LateList`], everything stopped as the list arrives if `stopping`. How many requests went.
+    fn sent_after_a_late_list(stopping: bool) -> usize {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        h.lost_track();
+        let hi = serde_json::json!({"text": "hi"});
+        let down = crate::room::tests::FakeMembers(vec![]);
+        h.on_frame(send(&h, 101, "m1", "c1", hi), &sous, &down);
+        assert_eq!(h.room.held.len(), 1);
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let members = LateList {
+            asked: Default::default(),
+            stops: stopping.then_some(&stop),
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                // Stopped, no ack comes and the stand-in fails; what went is what counts.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    serve(&l, "host-1", 101, &[], 1)
+                }));
+                stop.store(true, Ordering::Relaxed);
+            });
+            run(
+                &room,
+                &sous,
+                None,
+                &members,
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+        });
+        assert!(members.asked.get());
+        let sent = sous.sent.borrow().len();
+        sent
+    }
+
+    #[test]
+    fn a_member_list_that_couldnt_be_read_on_connecting_is_read_again_and_waiting_requests_go() {
+        assert_eq!(sent_after_a_late_list(false), 1);
+    }
+
+    #[test]
+    fn a_waiting_request_doesnt_go_once_everything_is_stopped_while_the_list_is_read() {
+        assert_eq!(sent_after_a_late_list(true), 0);
+    }
+
+    #[test]
+    fn no_role_counts_before_the_relay_says_hello_or_after_the_connection_drops() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        h.refresh(&sam()).unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        // As Share does when it opens: reads the member list whatever the connection.
+        let role_once_read = || {
+            let mut h = room.lock().unwrap();
+            h.refresh(&sam()).unwrap();
+            crate::autonomy_policy::Roster::role_now(&*h, "P", "m1")
+        };
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                // Connected, with no hello yet.
+                let (tcp, _) = l.accept().unwrap();
+                let before = role_once_read();
+                drop(tcp);
+                let (tcp, _) = l.accept().unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                ws.read().unwrap();
+                let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 0});
+                ws.send(Message::text(hello.to_string())).unwrap();
+                let up = Instant::now();
+                while role_once_read().is_none() && up.elapsed() < Duration::from_secs(60) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let during = role_once_read();
+                stop.store(true, Ordering::Relaxed);
+                drop(ws);
+                assert_eq!(before, None);
+                assert!(during.is_some());
+            });
+            run(
+                &room,
+                &sous,
+                None,
+                &sam(),
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+        });
+        assert_eq!(role_once_read(), None);
+    }
+
     #[test]
     fn a_waiting_guest_let_in_by_the_hosts_link_hears_their_message_went() {
         use crate::room::tests::FakeLinks;
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let relay = FakeLinks::default();
+        *relay.listed.borrow_mut() = Some(Vec::new());
         let mut h = host_room(d.path());
         let (link, _) = h.link(crate::room::RoomRole::Collaborator, &relay).unwrap();
         let member = |seq: u64, admitted: bool| {

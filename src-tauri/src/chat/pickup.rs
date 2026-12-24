@@ -13,6 +13,9 @@ const PICKUP_MS: u64 = 5 * 60 * 1000;
 /// polls in between ask the swarm nothing: each look is a `kitchen` process, and polls run every
 /// few seconds.
 const LOOK_MS: u64 = 30 * 1000;
+/// How long an invited person's message due to go again waits for their role in the project to be
+/// read. After that it goes for an answer only, so it is never kept back for good.
+const ROLE_WAIT_MS: u64 = 10 * 60 * 1000;
 
 /// What the ids of Yoke's lines about a message start with; the message's id follows. A note whose
 /// ticket is over stands until the message is answered: nothing the swarm says later can show that
@@ -37,6 +40,24 @@ pub(super) struct Looks {
     asked: HashMap<(String, String), u64>,
     /// Kept messages with a ticket of their own that weren't in the thread yet at the last poll.
     early: HashSet<String>,
+    /// Invited people's messages held while their sender's role is unread: since when, and when
+    /// that was last looked at.
+    role: HashMap<String, (u64, u64)>,
+}
+
+impl Looks {
+    /// Whether message `id`, whose sender's role is unread at `now`, may still wait for it
+    /// ([`ROLE_WAIT_MS`]). Time in which it couldn't have been read doesn't count: everything
+    /// was stopped, or there was no look for a while because the Mac slept.
+    fn may_wait(&mut self, id: &str, now: u64) -> bool {
+        let (since, last) = self.role.entry(id.into()).or_insert((now, now));
+        if now.saturating_sub(*last) > 4 * LOOK_MS {
+            *since = now;
+        }
+        *since = (*since).max(self.stopped);
+        *last = now;
+        now.saturating_sub(*since) < ROLE_WAIT_MS
+    }
 }
 
 #[derive(Default)]
@@ -541,6 +562,7 @@ impl Threads {
                 .any(|e| e.project == *project && e.ticket == *ticket)
         });
         looks.early.retain(|id| kept.iter().any(|e| e.id == *id));
+        looks.role.retain(|id, _| kept.iter().any(|e| e.id == *id));
         // Messages that joined one ticket share one read of it.
         let mut statuses: HashMap<(String, String), Option<String>> = HashMap::new();
         let note = |e: &waiting::Entry, what: &str| {
@@ -656,7 +678,20 @@ impl Threads {
                         );
                         continue;
                     }
-                    let ticket = match bridge.resend_waiting(&project, e) {
+                    if !bridge.sender_unread(&project, e) {
+                        looks.role.remove(&e.id);
+                    } else if looks.may_wait(&e.id, now) {
+                        note(e, "not sent again yet: its sender's role isn't read");
+                        continue;
+                    }
+                    let sending = match bridge.waiting_now(&project, e) {
+                        Ok(sending) => sending,
+                        Err(err) => {
+                            note(e, &format!("not sent again yet: {err}"));
+                            continue;
+                        }
+                    };
+                    let ticket = match bridge.resend_waiting(&project, &sending) {
                         Ok(ticket) => ticket,
                         // Not queued: kept as it was, to go again at the next look at its ticket.
                         Err(BridgeError::NotDelivered(err)) => {
@@ -674,7 +709,7 @@ impl Threads {
                     let again = waiting::Entry {
                         ticket: ticket.unwrap_or_else(|| e.ticket.clone()),
                         resent: true,
-                        ..e.clone()
+                        ..sending
                     };
                     if let Err(err) = waiting::keep(dir, again) {
                         note(e, &format!("sent again, not kept: {err}"));
@@ -2383,6 +2418,153 @@ pub(crate) mod tests {
         settle(&s, now_ms());
         assert!(!waiting_file_of(&s, "m1").exists());
         assert!(kept(&s).is_empty());
+    }
+
+    /// Ana, an Admin at the host's YOLO, wrote `m2`, which joined a ticket that ended without
+    /// answering it. Her project's open room.
+    fn anas_message_is_left(s: &Swarm) -> crate::room::HostRoom {
+        use crate::room::{HostRoom, Member, RoomRole};
+        let dir = s.rig.bridge.store().dir().to_path_buf();
+        let yolo = crate::risk::Definitions {
+            autonomy: Some(crate::risk::Autonomy::Yolo),
+            ask_before_merging_at: crate::risk::Level::VeryHigh,
+            ..Default::default()
+        };
+        crate::risk::save(&dir, &yolo).unwrap();
+        let mut room =
+            crate::room::new_room(&s.project.id, "https://relay.invalid", "r1", "org", 0);
+        room.members.push(Member {
+            id: "ana".into(),
+            name: "Ana".into(),
+            admitted: true,
+            role: RoomRole::Owner,
+            ..Default::default()
+        });
+        let mut room = HostRoom::new(&dir, room).unwrap();
+        let listed = room.room.members.clone();
+        room.merge(listed);
+        s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+        let (bridge, host) = (&s.rig.bridge, s.rig.bridge.host_author());
+        bridge
+            .send_to_sous_with(&s.project, "first", None, &host)
+            .unwrap();
+        let ana = Author::guest("ana", "Ana");
+        bridge
+            .send_ticket_with_id(&s.project, "sous", "second", None, &ana, "m2")
+            .unwrap();
+        s.message("m2", "t1");
+        s.rig
+            .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#);
+        s.says(&[("sous", idle())], &[("t1", "sous", "completed")]);
+        room
+    }
+
+    #[test]
+    fn the_wait_for_a_senders_role_isnt_spent_while_it_can_be_read() {
+        let s = Swarm::on("box");
+        let mut room = anas_message_is_left(&s);
+        let (now, nobody) = (now_ms(), HashSet::new());
+        let settle = |minutes: std::ops::RangeInclusive<u64>| {
+            for at in minutes {
+                let at = now + at * MINUTE;
+                (s.threads).settle_waiting(&s.rig.bridge, &s.project.id, &nobody, at);
+            }
+            tickets_sent(&s).len()
+        };
+        let risks = s.rig.bridge.store().dir().join("risk-levels.json");
+        let saved = fs::read(&risks).unwrap();
+        // Her role is known, and nothing can go for another reason.
+        fs::write(&risks, "{").unwrap();
+        assert_eq!(settle(0..=14), 1);
+        // That time doesn't count once her role can't be read.
+        fs::write(&risks, &saved).unwrap();
+        let listed = room.room.members.clone();
+        room.lost_track();
+        assert_eq!(settle(15..=23), 1);
+        // Nor does this, once it was read again.
+        fs::write(&risks, "{").unwrap();
+        room.merge(listed);
+        assert_eq!(settle(24..=24), 1);
+        fs::write(&risks, &saved).unwrap();
+        room.lost_track();
+        assert_eq!(settle(25..=33), 1);
+        assert_eq!(settle(34..=36), 2);
+    }
+
+    #[test]
+    fn an_invited_persons_message_sent_again_says_what_their_role_allows_then() {
+        use crate::room::RoomRole;
+        for comes_back in [true, false] {
+            let s = Swarm::on("box");
+            let dir = s.rig.bridge.store().dir().to_path_buf();
+            let bridge = &s.rig.bridge;
+            let mut room = anas_message_is_left(&s);
+            let (now, nobody) = (now_ms(), HashSet::new());
+            let settle = |minutes: u64| {
+                let at = now + minutes * MINUTE;
+                s.threads.settle_waiting(bridge, &s.project.id, &nobody, at);
+            };
+            // While their role can't be read it stays kept.
+            room.lost_track();
+            settle(0);
+            settle(2);
+            assert_eq!(tickets_sent(&s).len(), 1);
+            // Its older words are out of the agent's folder meanwhile.
+            assert!(!waiting_file(&s).exists());
+            if !comes_back {
+                // It never can be: after a while it goes for an answer only.
+                settle(30);
+                // Tries stopped meanwhile, as when everything is: the wait starts again.
+                assert_eq!(tickets_sent(&s).len(), 1);
+                for minutes in [32, 34, 36, 38] {
+                    settle(minutes);
+                }
+                assert_eq!(tickets_sent(&s).len(), 1);
+                settle(40);
+                let sent = tickets_sent(&s);
+                assert_eq!(sent.len(), 2);
+                assert!(sent[1].contains("Yoke can't tell now that this person's role"));
+                continue;
+            }
+            // A Collaborator by the time it can be.
+            let mut listed = room.room.members.clone();
+            listed[0].role = RoomRole::Collaborator;
+            room.merge(listed);
+            settle(4);
+            settle(6);
+            let sent = tickets_sent(&s);
+            assert_eq!(sent.len(), 2);
+            let (again, first) = sent[1]
+                .split_once("The ticket as it was first written:")
+                .unwrap();
+            assert!(first.contains("Ask before merging at: Very high."));
+            assert!(again.contains("Ask before merging at: Medium."), "{again}");
+            assert!(!again.contains("Yoke can't tell"), "{again}");
+            // What is kept, and copied to the agent's folder while that ticket waits, says the same.
+            let kept = crate::waiting::in_thread(&dir, &s.project.id);
+            let kept = kept.iter().find(|e| e.id == "m2").unwrap();
+            assert!(kept.resent && sent[1].contains(again) && kept.body.contains(again));
+            // The line that names the message still comes first.
+            assert!(again.lines().next().unwrap().contains("m2"), "{again}");
+        }
+    }
+
+    #[test]
+    fn a_wait_for_a_senders_role_counts_only_time_it_could_have_been_read() {
+        let mut looks = Looks::default();
+        let mut waits = |minute: u64, stopped: Option<u64>| {
+            if let Some(at) = stopped {
+                looks.stopped = at * MINUTE;
+            }
+            looks.may_wait("m1", minute * MINUTE)
+        };
+        assert!((0..10).all(|at| waits(at, None)));
+        // Stopped for a minute, just short of the end.
+        assert!(waits(11, Some(10)));
+        assert!((12..20).all(|at| waits(at, None)));
+        // Asleep for a while.
+        assert!((50..60).all(|at| waits(at, None)));
+        assert!(!waits(60, None));
     }
 
     #[test]

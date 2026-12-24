@@ -19,7 +19,9 @@
 //! `autonomy-instructions.json`), read each time so a change there still counts, and its first save
 //! starts from a copy of it.
 //!
-//! Nothing asks this module yet: the request gate and the preamble still read the one setting.
+//! The request gate (`HostRoom::passes`) asks whether a request reaches its agent without the
+//! owner's Approve ([`Area::Reach`]), and what the agent is told of the request
+//! ([`crate::preamble`], [`crate::chat::guest_mark`]) is the requester's [`Standing`].
 
 use std::collections::BTreeMap;
 use std::io::{self, Write as _};
@@ -139,19 +141,28 @@ impl Policy {
     }
 
     /// The one setting for every project as a policy: the owner's own requests go as they did.
+    /// An owner who turned off merging what Admins ask for keeps that, for every role: no one
+    /// invited merges what an Admin can't.
     fn from_setting(d: Definitions, instructions: BTreeMap<Autonomy, String>) -> Self {
+        let own = Rule {
+            level: d.profile(),
+            inferred: d.autonomy.is_none(),
+            ask_before_merging_at: Some(d.ask_before_merging_at),
+            ask_before_acting_at: d.ask_before_acting_at,
+            automatic_deploys: d.automatic_deploys,
+            instructions,
+        };
+        let merges_ask = d.owner_merges == Some(false);
+        let role = |rule: Rule| Rule {
+            ask_before_merging_at: merges_ask.then_some(Level::Low),
+            instructions: BTreeMap::new(),
+            ..rule
+        };
         Self {
-            own: Rule {
-                level: d.profile(),
-                inferred: d.autonomy.is_none(),
-                ask_before_merging_at: Some(d.ask_before_merging_at),
-                ask_before_acting_at: d.ask_before_acting_at,
-                automatic_deploys: d.automatic_deploys,
-                instructions,
-            },
-            admins: None,
-            leads: Rule::at(Autonomy::Senior),
-            collaborators: Rule::at(Autonomy::Teammate),
+            admins: merges_ask.then(|| role(own.clone())),
+            own,
+            leads: role(Rule::at(Autonomy::Senior)),
+            collaborators: role(Rule::at(Autonomy::Teammate)),
             risks: Risks {
                 low: d.low,
                 medium: d.medium,
@@ -176,11 +187,24 @@ impl Policy {
 
 /// A level and where it asks, once every rule that applies has lowered it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Limits {
-    level: Autonomy,
-    merge: Level,
-    act: Level,
-    deploys: bool,
+pub struct Limits {
+    pub level: Autonomy,
+    /// A merge at this risk or higher asks.
+    pub merge: Level,
+    /// Any other change at this risk or higher asks.
+    pub act: Level,
+    /// Whether a deployment below `act` goes without asking.
+    pub deploys: bool,
+}
+
+/// What an agent may do for one requester now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// Answers and nothing done: a Viewer, or someone whose role can't be told now.
+    AnswerOnly,
+    /// The policy can't be read, so everything asks the agent's owner.
+    AsksAll,
+    Works(Limits),
 }
 
 impl Limits {
@@ -198,6 +222,7 @@ impl Limits {
             Area::Merge => risk < self.merge,
             Area::Deploy => self.deploys && risk < self.act,
             Area::Act => risk < self.act,
+            Area::Reach => self.level == Autonomy::Yolo,
             Area::Reserved => false,
         }
     }
@@ -356,6 +381,9 @@ pub enum Area {
     Deploy,
     /// Anything else that changes something.
     Act,
+    /// Taking up a request at all without the owner's Approve, whatever its risk: nobody has
+    /// rated a message yet, so only YOLO allows it.
+    Reach,
     /// Always the owner's: spending money, a sign-in, acting as them with outsiders, or
     /// destroying what can't be recovered.
     Reserved,
@@ -395,29 +423,66 @@ pub struct Decision {
 
 /// Whether `r.agent` may do this for whoever asked, now.
 pub fn decide(dir: &Path, roster: &dyn Roster, r: &Request) -> Decision {
-    let role = match r.asker {
-        Asker::AgentOwner => None,
-        Asker::Member(id) => match roster.role_now(r.project, id) {
-            Some(role) => Some(role),
-            None => return undecided(r, Verdict::AnswerOnly, "unknown"),
-        },
-        Asker::Unknown => return undecided(r, Verdict::AnswerOnly, "unknown"),
+    let (standing, revision) = settle(dir, roster, r.project, r.owner, r.agent, r.asker);
+    let (verdict, level) = match standing {
+        Standing::AnswerOnly => (Verdict::AnswerOnly, None),
+        Standing::AsksAll => (Verdict::NeedsApproval, None),
+        Standing::Works(limits) if limits.allows(r.area, r.risk) => {
+            (Verdict::Allowed, Some(limits.level))
+        }
+        Standing::Works(limits) => (Verdict::NeedsApproval, Some(limits.level)),
     };
-    if role == Some(RoomRole::Viewer) {
-        return undecided(r, Verdict::AnswerOnly, "viewer");
+    Decision {
+        verdict,
+        level,
+        approver: r.owner.clone(),
+        revision,
     }
-    let read = binding(dir, r.project, r.owner)
+}
+
+/// What `owner`'s `agent` may do for `asker` now: all of what [`decide`] would say, for telling
+/// the agent.
+pub fn standing(
+    dir: &Path,
+    roster: &dyn Roster,
+    project: &str,
+    owner: &Who,
+    agent: &str,
+    asker: Asker,
+) -> Standing {
+    settle(dir, roster, project, owner, agent, asker).0
+}
+
+/// The standing, and the revision it was worked out from.
+fn settle(
+    dir: &Path,
+    roster: &dyn Roster,
+    project: &str,
+    owner: &Who,
+    agent: &str,
+    asker: Asker,
+) -> (Standing, String) {
+    let role = match asker {
+        Asker::AgentOwner => None,
+        Asker::Member(id) => match roster.role_now(project, id) {
+            Some(RoomRole::Viewer) => return (Standing::AnswerOnly, revision(&"viewer")),
+            Some(role) => Some(role),
+            None => return (Standing::AnswerOnly, revision(&"unknown")),
+        },
+        Asker::Unknown => return (Standing::AnswerOnly, revision(&"unknown")),
+    };
+    let read = binding(dir, project, owner)
         .map_err(|e| e.to_string())
         .and_then(|policies| {
-            let own = crate::agent_autonomy::own_level(dir, r.project, r.agent)
-                .map_err(|e| e.to_string())?;
+            let own =
+                crate::agent_autonomy::own_level(dir, project, agent).map_err(|e| e.to_string())?;
             Ok((policies, own))
         });
     let (policies, agent) = match read {
         Ok(read) => read,
         Err(e) => {
             eprintln!("yoke: autonomy policy: {e}; asking the agent's owner");
-            return undecided(r, Verdict::NeedsApproval, "unreadable");
+            return (Standing::AsksAll, revision(&"unreadable"));
         }
     };
     let mut limits = (policies.iter())
@@ -428,25 +493,7 @@ pub fn decide(dir: &Path, roster: &dyn Roster, r: &Request) -> Decision {
     if let Some(level) = agent.filter(|a| *a < limits.level) {
         limits = limits.lowest(Rule::at(level).limits());
     }
-    Decision {
-        verdict: if limits.allows(r.area, r.risk) {
-            Verdict::Allowed
-        } else {
-            Verdict::NeedsApproval
-        },
-        level: Some(limits.level),
-        approver: r.owner.clone(),
-        revision: revision(&(policies, role, agent)),
-    }
-}
-
-fn undecided(r: &Request, verdict: Verdict, why: &str) -> Decision {
-    Decision {
-        verdict,
-        level: None,
-        approver: r.owner.clone(),
-        revision: revision(&why),
-    }
+    (Standing::Works(limits), revision(&(policies, role, agent)))
 }
 
 fn revision(of: &impl Serialize) -> String {
@@ -463,6 +510,20 @@ pub fn held_down(dir: &Path, project: &str, owner: &Who) -> crate::bridge::Resul
         .filter(|(_, level)| policies.iter().any(|p| *level > p.own.level))
         .map(|(agent, _)| agent)
         .collect())
+}
+
+/// The agents in `project` at YOLO of their own whose owner's level is below it, so other people's
+/// requests to them wait like any other. `host` owns those with no owner recorded.
+pub fn held_from_yolo(dir: &Path, project: &str, host: &str) -> crate::bridge::Result<Vec<String>> {
+    let mut held = Vec::new();
+    for (agent, level) in crate::agent_autonomy::own_levels(dir, project)? {
+        let owner = crate::owners::of(dir, project, &agent, host)?;
+        let below = |p: &Policy| p.own.limits_for_others().level < Autonomy::Yolo;
+        if level == Autonomy::Yolo && binding(dir, project, &owner)?.iter().any(below) {
+            held.push(agent);
+        }
+    }
+    Ok(held)
 }
 
 #[cfg(test)]
@@ -662,6 +723,72 @@ mod tests {
             assert_eq!(got.verdict, Verdict::AnswerOnly, "{asker:?}");
             assert_eq!(got.level, None);
         }
+    }
+
+    #[test]
+    fn only_the_owners_yolo_lets_a_request_through_unasked_and_only_an_admins() {
+        let d = tempfile::tempdir().unwrap();
+        let reach = |asker| ask(d.path(), "P", asker, Area::Reach, Level::Low).verdict;
+        let lower = [Asker::Member("lead"), Asker::Member("collab")];
+        for level in Autonomy::ALL {
+            setting(d.path(), level);
+            let want = if level == Yolo {
+                Verdict::Allowed
+            } else {
+                Verdict::NeedsApproval
+            };
+            assert_eq!(reach(ADMIN), want, "{level:?}");
+            assert_eq!(lower.map(reach), [Verdict::NeedsApproval; 2], "{level:?}");
+        }
+        // The agent's own level holds it back, and never lets anyone through.
+        cap(d.path(), "P", "eng1", Senior);
+        assert_eq!(reach(ADMIN), Verdict::NeedsApproval);
+        setting(d.path(), Senior);
+        cap(d.path(), "P", "eng1", Yolo);
+        assert_eq!(reach(ADMIN), Verdict::NeedsApproval);
+        // A YOLO worked out from an older threshold isn't the owner's pick.
+        let old = Definitions {
+            ask_before_merging_at: Level::VeryHigh,
+            ..Definitions::default()
+        };
+        crate::risk::save(d.path(), &old).unwrap();
+        assert_eq!(reach(ADMIN), Verdict::NeedsApproval);
+    }
+
+    #[test]
+    fn turning_off_invited_peoples_merges_holds_every_role_and_nothing_else() {
+        let d = tempfile::tempdir().unwrap();
+        for level in [Senior, Yolo] {
+            let on = setting(d.path(), level);
+            let act = |asker| ask(d.path(), "P", asker, Area::Act, Level::Low).verdict;
+            let merge = |asker| ask(d.path(), "P", asker, Area::Merge, Level::Low).verdict;
+            let invited = [ADMIN, Asker::Member("lead"), Asker::Member("collab")];
+            assert_eq!(invited.map(merge), [Verdict::Allowed; 3]);
+            let deploy = ask(d.path(), "P", ADMIN, Area::Deploy, Level::Low).verdict;
+            let off = Definitions {
+                owner_merges: Some(false),
+                ..on
+            };
+            crate::risk::save(d.path(), &off).unwrap();
+            assert_eq!(invited.map(merge), [Verdict::NeedsApproval; 3]);
+            assert_eq!(invited.map(act), [Verdict::Allowed; 3]);
+            let after = ask(d.path(), "P", ADMIN, Area::Deploy, Level::Low).verdict;
+            assert_eq!(after, deploy);
+            assert_eq!(merge(Asker::AgentOwner), Verdict::Allowed);
+        }
+    }
+
+    #[test]
+    fn agents_at_a_yolo_above_their_owners_level_are_named() {
+        let d = tempfile::tempdir().unwrap();
+        setting(d.path(), Senior);
+        cap(d.path(), "P", "eng1", Yolo);
+        cap(d.path(), "P", "eng2", Teammate);
+        let held = || held_from_yolo(d.path(), "P", "Dan").unwrap();
+        assert_eq!(held(), ["eng1"]);
+        assert!(held_from_yolo(d.path(), "Q", "Dan").unwrap().is_empty());
+        setting(d.path(), Yolo);
+        assert!(held().is_empty());
     }
 
     #[test]

@@ -66,6 +66,7 @@ import { installDragToChat } from "./drag/gesture";
 import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
 import { autonomyReviewCard } from "./components/autonomyReview";
+import { roleAutonomyNotice } from "./components/roleAutonomyNotice";
 import { reportModal } from "./components/reportProblem";
 import { copyLogsModal } from "./components/copyLogs";
 import { shortClipModal } from "./components/shortClip";
@@ -344,7 +345,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // Add agents opened from its Mac setup among them.
   const dialog = dialogOverlay(state.mode.kind === "settings");
   const afterDialog = [
-    allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
+    allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()) ?? roleAutonomyNotice(upgradeNoticeOpen()),
     reportModal(), copyLogsModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   // What a redraw keeps stays mounted: detaching a native select closes its menu even if focus is

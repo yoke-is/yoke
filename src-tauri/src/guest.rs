@@ -8583,21 +8583,18 @@ pub(crate) mod tests {
             Some(Err(format!("{}.", crate::room::STEER_HELD)))
         );
         assert_eq!(sous.steered.borrow().len(), 1);
-        // An agent its owner put at YOLO takes the steer as it takes their message: at once.
-        crate::agent_autonomy::set(
-            &d.path().join("host"),
-            &crate::risk::Definitions::default(),
-            &h.room.project,
-            "eng1",
-            crate::agent_autonomy::Setting {
-                level: Some(crate::risk::Autonomy::Yolo),
-                approves: vec![],
-            },
-            "host",
-            true,
-            0,
-        )
-        .unwrap();
+        // At the host's YOLO an agent takes an Owner's steer as it takes their message: at once.
+        let yolo = crate::risk::Definitions {
+            autonomy: Some(crate::risk::Autonomy::Yolo),
+            ..Default::default()
+        };
+        crate::risk::save(&d.path().join("host"), &yolo).unwrap();
+        let below = crate::agent_autonomy::Setting {
+            level: Some(crate::risk::Autonomy::Senior),
+            approves: vec![],
+        };
+        let (dir, project) = (d.path().join("host"), &h.room.project);
+        crate::agent_autonomy::set(&dir, &yolo, project, "eng2", below, "host", false, 0).unwrap();
         let (id, _) = ask_with(&mut h, &mut g, &relay, steer(), &mut seq, &sous);
         assert!(matches!(g.answer(&id), Some(Ok(Answer::Steered(_)))));
         assert_eq!(sous.steered.borrow().len(), 2);

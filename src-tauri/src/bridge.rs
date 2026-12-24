@@ -1998,7 +1998,8 @@ impl KitchenBridge {
         let person = matches!(author.role, Role::Host | Role::Guest);
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
         scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
-        scope.owner = self.asked_by_owner(project, author);
+        scope.guest =
+            (author.role == Role::Guest).then(|| self.guest_standing(project, agent, author));
         let body = preamble::render_with_risks(
             id,
             &scope,
@@ -2026,7 +2027,7 @@ impl KitchenBridge {
             })?;
         }
         let joined = person
-            .then(|| self.join_waiting(&k, project, agent, id, &body, thread))
+            .then(|| self.join_waiting(&k, project, agent, id, &body, thread, author))
             .flatten();
         let sent = match joined {
             Some(sent) => sent,
@@ -2043,7 +2044,7 @@ impl KitchenBridge {
                             "waiting messages: the last ticket wasn't kept: {e}"
                         ));
                     }
-                    self.wait_first(project, agent, id, &body, thread, &ticket);
+                    self.wait_first(project, agent, id, &body, thread, &ticket, author);
                 }
                 sent
             }
@@ -2111,18 +2112,30 @@ impl KitchenBridge {
         })
     }
 
-    /// Whether `author` is an invited person let in to `project` as an Owner, by the host or by
-    /// another Owner.
-    pub(crate) fn asked_by_owner(&self, project: &Project, author: &Author) -> bool {
-        author.role == Role::Guest
-            && crate::room::is_admitted_owner(self.store.dir(), &project.id, &author.id)
-    }
-
-    /// Whether a PR for what `author` asks of `project` merges under the host's threshold though
-    /// they are invited. Settings that can't be read say no.
-    pub(crate) fn owner_merges(&self, project: &Project, author: &Author) -> bool {
-        self.asked_by_owner(project, author)
-            && crate::risk::load(self.store.dir()).is_ok_and(|r| r.owners_merge())
+    /// What `agent` may do in `project` for `author`, an invited person, by the member list as it
+    /// is now.
+    pub(crate) fn guest_standing(
+        &self,
+        project: &Project,
+        agent: &str,
+        author: &Author,
+    ) -> crate::autonomy_policy::Standing {
+        use crate::autonomy_policy::{standing, Asker, Standing};
+        let dir = self.store.dir();
+        match crate::owners::of(dir, &project.id, agent, &self.host_author().name) {
+            Ok(owner) => standing(
+                dir,
+                &crate::room::OpenRooms(dir),
+                &project.id,
+                &owner,
+                agent,
+                Asker::Member(&author.id),
+            ),
+            Err(e) => {
+                eprintln!("yoke: whose agent {agent} is: {e}; it asks the host for everything");
+                Standing::AsksAll
+            }
+        }
     }
 
     /// Ticket the desk directly. It never runs prompt recovery or the operational preamble.
@@ -2171,6 +2184,7 @@ impl KitchenBridge {
     /// A person's message that joins their last one to `agent`, while that is still a queued
     /// ticket, in the agent's waiting folder ([`crate::waiting`]): kept here first, then written
     /// there. `None` when there is no such ticket, or anything fails: it goes as its own ticket.
+    #[allow(clippy::too_many_arguments)]
     fn join_waiting(
         &self,
         k: &KitchenRef,
@@ -2179,6 +2193,7 @@ impl KitchenBridge {
         id: &str,
         body: &str,
         thread: &str,
+        author: &Author,
     ) -> Option<Sent> {
         let dir = self.store.dir();
         let ahead = crate::waiting::last_ticket(dir, &project.id, agent)?;
@@ -2196,6 +2211,7 @@ impl KitchenBridge {
             resent: false,
             first: false,
             copy: crate::waiting::Copied::No,
+            guest: (author.role == Role::Guest).then(|| author.id.clone()),
         };
         let at = entry.at;
         crate::waiting::keep(dir, entry).ok()?;
@@ -2215,6 +2231,7 @@ impl KitchenBridge {
     /// Keeps message `id`, just sent as `ticket`, so that while it waits behind others the chat's
     /// poll puts a copy in `agent`'s waiting folder ([`Self::copy_waiting`]), which the tickets
     /// Yoke sends say to answer first.
+    #[allow(clippy::too_many_arguments)]
     fn wait_first(
         &self,
         project: &Project,
@@ -2223,6 +2240,7 @@ impl KitchenBridge {
         body: &str,
         thread: &str,
         ticket: &str,
+        author: &Author,
     ) {
         let dir = self.store.dir();
         let kept = crate::waiting::keep(
@@ -2238,6 +2256,7 @@ impl KitchenBridge {
                 resent: false,
                 first: true,
                 copy: crate::waiting::Copied::No,
+                guest: (author.role == Role::Guest).then(|| author.id.clone()),
             },
         );
         if let Err(e) = kept {
@@ -2358,6 +2377,35 @@ impl KitchenBridge {
             )));
         }
         Ok(())
+    }
+
+    /// Whether the role of `e`'s author, an invited person, is only unread for now
+    /// ([`crate::room::OpenRooms::role_unread`]).
+    pub(crate) fn sender_unread(&self, project: &Project, e: &crate::waiting::Entry) -> bool {
+        let rooms = crate::room::OpenRooms(self.store.dir());
+        (e.guest.as_ref()).is_some_and(|id| rooms.role_unread(&project.id, id))
+    }
+
+    /// `e` with the ticket text to send again: an invited person's says what their role allows
+    /// now, or to answer only while that can't be read ([`Self::sender_unread`]).
+    pub(crate) fn waiting_now(
+        &self,
+        project: &Project,
+        e: &crate::waiting::Entry,
+    ) -> Result<crate::waiting::Entry> {
+        let Some(id) = &e.guest else {
+            return Ok(e.clone());
+        };
+        let dir = self.store.dir();
+        let standing = self.guest_standing(project, &e.agent, &Author::guest(id, ""));
+        let risks = crate::risk::for_ticket(dir).map_err(BridgeError::NotDelivered)?;
+        // Under the line that names the message, which stays first.
+        let (top, rest) = e.body.split_once('\n').unwrap_or((&e.body, ""));
+        let now = preamble::sent_again(standing, &risks);
+        Ok(crate::waiting::Entry {
+            body: format!("{top}\n{now}{rest}"),
+            ..e.clone()
+        })
     }
 
     /// Sends a kept message's ticket text again as a ticket of its own, returning its ticket.
@@ -3175,7 +3223,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         asked: Vec::new(),
         waiting: None,
         hand_off: false,
-        owner: false,
+        guest: None,
         next_task_script: false,
     }
 }
