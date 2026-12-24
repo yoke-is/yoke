@@ -4,7 +4,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Directory } from "../src/mail";
 import { JOIN_REQUESTS_MAX } from "../src/room";
-import { call, clerk, gone, joinTeam, mockClerk, named, person, project, type Msg, type Someone } from "./projectFixture";
+import { addresses, call, clerk, gone, joinTeam, mockClerk, named, person, project, socket, type Msg, type Someone } from "./projectFixture";
 
 beforeEach(() => {
   mockClerk();
@@ -13,7 +13,7 @@ beforeEach(() => {
   vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
     new URL(input instanceof Request ? input.url : String(input)).origin === "https://sparkle.test" ? new Response(null, { status: 204 }) : answer(input, init));
 });
-afterEach(() => { vi.restoreAllMocks(); gone.clear(); named.clear(); });
+afterEach(() => { vi.restoreAllMocks(); gone.clear(); named.clear(); addresses.clear(); });
 
 type Project = Awaited<ReturnType<typeof project>>;
 const SHARE = "7".repeat(32);
@@ -325,6 +325,40 @@ it.each<[string, (p: Project, who: Someone) => Promise<unknown>]>([
   await deleteAccount(ann);
   expect(await held(p, ann)).toEqual([]);
   expect(await sql(p, "SELECT address FROM address_invites")).toEqual([{ address: "bo@example.com" }]);
+});
+
+it("an invite waiting for another address of a member ends with their account too", async () => {
+  const p = await team();
+  const ann = await onTeam("ann");
+  addresses.set(ann.user, [{ id: "w", email_address: "ann@work.test", verification: { status: "verified" } }]);
+  await p.join(ann, "viewer");
+  await sql(p, "UPDATE people SET checked = 0");
+  await stands(p, ann);
+  expect(await sql(p, "SELECT addresses FROM people WHERE id = ?", ann.user)).toEqual([{ addresses: "[]" }]);
+  expect((await p.invite("ann@work.test")).status).toBe(201);
+  await deleteAccount(ann);
+  expect(await sql(p, "SELECT address FROM address_invites")).toEqual([]);
+});
+
+it("a member who connects once their account is deleted is taken out, and one whose directory gives no answer isn't", async () => {
+  const p = await team();
+  const [ann, bo] = [await onTeam("ann"), await onTeam("bo")];
+  for (const who of [ann, bo]) await p.join(who, "viewer");
+  await runInDurableObject(directory(ann), async (_, ctx) => {
+    ctx.storage.sql.exec("DELETE FROM listed");
+    await ctx.storage.put("account_deleted", true);
+  });
+  expect(await (await socket(p.room, ann, 0, false)).closed).toBe(4003);
+  expect(await held(p, ann)).toEqual([]);
+
+  // As a directory on the code before this did.
+  const proto = await runInDurableObject(directory(bo), (d) => Object.getPrototypeOf(d) as { noteProject(room: string): Promise<unknown> });
+  const noted = vi.spyOn(proto, "noteProject").mockResolvedValue(undefined);
+  const s = await socket(p.room, bo, 0, false);
+  await vi.waitFor(() => expect(noted).toHaveBeenCalled());
+  await new Promise((r) => setTimeout(r, 50));
+  expect(await sql(p, "SELECT id FROM members")).toEqual([{ id: bo.user }]);
+  s.ws.close();
 });
 
 it("two asks at once are each told whether their own was taken", async () => {

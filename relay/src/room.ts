@@ -633,10 +633,11 @@ export class Room extends DurableObject<RoomEnv> {
     if (ended) await this.schedule();
   }
 
-  /** The addresses of someone the room keeps no details of, as they aren't in it, for the invites waiting
-   *  for them. Clerk is asked only when an invite waits here. Throws ClerkUnavailable. */
+  /** The addresses of someone the room keeps none of, for the invites waiting for them: they aren't in it,
+   *  or it knows only their account email, as Clerk's team list gives no others. Clerk is asked only when
+   *  an invite waits here. Throws ClerkUnavailable. */
   private async addressesOf(user: string, issuer: string | undefined): Promise<string[]> {
-    if (!this.exists() || this.sql.exec("SELECT 1 FROM people WHERE id = ?", user).toArray().length) return [];
+    if (!this.exists() || this.sql.exec("SELECT 1 FROM people WHERE id = ? AND addresses != '[]'", user).toArray().length) return [];
     if (!this.sql.exec("SELECT 1 FROM address_invites LIMIT 1").toArray().length) return [];
     const person = await profile(this.env, user, issuer);
     return person ? [person.email.toLowerCase(), ...(person.addresses ?? [])] : [];
@@ -1965,7 +1966,8 @@ export class Room extends DurableObject<RoomEnv> {
     const room = this.meta("room");
     if (!room) return true;
     try {
-      if (await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(member)).noteProject(room)) return true;
+      // Only a plain no: a directory still on older code, as a deploy rolls out, answers nothing.
+      if (await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(member)).noteProject(room) !== false) return true;
     } catch (e) {
       console.error("listing a project failed:", e);
       return true;
