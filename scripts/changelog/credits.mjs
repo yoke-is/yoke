@@ -14,6 +14,8 @@
 //   - a PR that was never merged. (Its merge commit isn't compared with the entry's: main's early history was
 //     rewritten, so for older PRs GitHub names a commit that is no longer on main.)
 //   - an account on no list: the run names it, and a person adds it here if it is someone's own.
+// A PR one person wrote alone, where the commit on main names nobody else, isn't read that closely (lookup): a
+// co-author the commit on main dropped is missed there, and commits carried from an earlier PR count.
 // The drodio account is DROdio's own, and other people's agents commit from it too. Its changes are credited to
 // DROdio all the same, work that others asked for included, unless a commit names them as well.
 // Who merged or opened the PR, who committed it and who is Accountable for the task are never evidence.

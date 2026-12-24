@@ -96,6 +96,7 @@ describe("lookup", () => {
     expect(await looks([commit(person), commit(person, [other])], null), "main's commit is gone").toEqual([2, ["gh-11", "gh-12"]]);
     expect(await looks([commit(person), commit(person, [other])], commit(person)), "main's commit dropped the co-author: missed").toEqual([1, ["gh-11"]]);
   });
+  // Each PR below also has a commit by the shared account, so it is read closely.
   const before = "2026-12-09T00:00:00Z", after = "2026-12-11T00:00:00Z";
   it("doesn't credit the squash of a PR that landed before this one", async () => {
     const from = (message) => ({ ...commit(person), message });
@@ -106,15 +107,15 @@ describe("lookup", () => {
     expect(await credited(byPr, squash, commit(person), three({ baseRefName: "ada/part-two" })), "merged into this PR's branch: it lands here").toEqual(["gh-11"]);
     expect(await credited(byPr, squash, commit(person), three({ mergedAt: null })), "never merged").toEqual(["gh-11"]);
     expect(await credited(byPr, squash), "an issue's number").toEqual(["gh-11"]);
-    expect(await credited(byPr, pull([from("Undo it\n\nSee (#3)")]), commit(person), three()), "named in the body only").toEqual(["gh-11"]);
-    expect(await credited(byPr, pull([from("Board: drag cards (#7)")]), commit(person), { 7: { number: 7, mergedAt: before, baseRefName: "main" } })).toEqual(["gh-11"]);
+    expect(await credited(byPr, pull([commit(shared), from("Undo it\n\nSee (#3)")]), commit(person), three()), "named in the body only").toEqual(["gh-11"]);
+    expect(await credited(byPr, pull([commit(shared), from("Board: drag cards (#7)")]), commit(person), { 7: { number: 7, mergedAt: before, baseRefName: "main" } })).toEqual(["gh-11"]);
   });
   it("doesn't credit a stacked PR's base commits, which landed with an earlier PR", async () => {
     const also = (mergedAt, baseRefName = "main") => ({ ...commit(person), message: "x", associatedPullRequests: { nodes: [{ number: 7, mergedAt: "2026-12-10T00:00:00Z", baseRefName: "main" }, { number: 6, mergedAt, baseRefName }] } });
     expect(await credited(byPr, pull([commit(shared), also(before)]))).toEqual([]);
-    expect(await credited(byPr, pull([also(before, "ada/part-two")]))).toEqual(["gh-11"]);
-    expect(await credited(byPr, pull([also(after)]))).toEqual(["gh-11"]);
-    expect(await credited(byPr, pull([also(null)]))).toEqual(["gh-11"]);
+    expect(await credited(byPr, pull([commit(shared), also(before, "ada/part-two")]))).toEqual(["gh-11"]);
+    expect(await credited(byPr, pull([commit(shared), also(after)]))).toEqual(["gh-11"]);
+    expect(await credited(byPr, pull([commit(shared), also(null)]))).toEqual(["gh-11"]);
   });
   it("doesn't credit a merge inside the PR", async () => {
     expect(await credited(byPr, pull([commit(shared), commit(person, [], 2)]))).toEqual([]);
@@ -134,7 +135,7 @@ describe("lookup", () => {
   });
   it("never asks about a number GitHub can't take", async () => {
     const asked = [];
-    await lookup([byPr], "t", github(commit(person), pull([{ ...commit(person), message: "Import ticket (#4294967296)" }]), asked), lists);
+    await lookup([byPr], "t", github(commit(person), pull([commit(shared), { ...commit(person), message: "Import ticket (#4294967296)" }]), asked), lists);
     const [direct] = await lookup([{ ...byPr, pr: 4294967296 }], "t", github(commit(person), null, asked), lists);
     expect(ids(...direct)).toEqual(["gh-11"]);
     expect(asked.join()).not.toContain("4294967296");
