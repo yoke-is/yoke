@@ -775,49 +775,20 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
     }
 }
 
-/// The own agent `name` of kind `runtime` on this Mac, running or ended: its id now and the
-/// project it works in. With `pinned`, the id it had when its person added it, that agent alone;
-/// with none, the only one of that name and kind. None while the node doesn't answer.
-pub fn own_run(
-    home: &Path,
-    name: &str,
-    runtime: &str,
-    pinned: Option<&str>,
-) -> Option<Result<(String, String), String>> {
+/// The own agent on this Mac that had the id `pinned` when its person added it, running or ended:
+/// its id now and the project it works in. None while the node doesn't answer.
+pub fn own_run(home: &Path, pinned: &str) -> Option<Result<(String, String), String>> {
     let body = ask(&contract::dir(home), "agent.list", json!({})).ok()?;
-    Some(own_run_of(&body["agents"], name, runtime, pinned))
+    Some(own_run_of(&body["agents"], pinned))
 }
 
-fn own_run_of(
-    agents: &Value,
-    name: &str,
-    runtime: &str,
-    pinned: Option<&str>,
-) -> Result<(String, String), String> {
-    let is = |a: &&Value| match pinned {
-        Some(id) => {
-            a["id"] == id
-                || a["was"]
-                    .as_array()
-                    .is_some_and(|w| w.iter().any(|x| x == id))
-        }
-        None => {
-            a["name"]
-                .as_str()
-                .is_some_and(|n| n.eq_ignore_ascii_case(name))
-                && a["runtime"] == runtime
-        }
-    };
-    let mut found = (agents.as_array().into_iter().flatten())
-        .filter(|a| a["role"] != "concierge")
-        .filter(is)
-        .filter_map(|a| Some((a["id"].as_str()?.into(), a["project"].as_str()?.into())));
-    match (found.next(), found.next()) {
-        (Some(one), None) => Ok(one),
-        (None, _) => Err("it's no longer on its owner's Mac.".into()),
-        // Someone else's words must never reach an agent its person didn't add.
-        _ => Err("its owner's Mac has more than one agent by that name.".into()),
-    }
+/// Never by name: someone else's words must not reach an agent its person didn't add.
+fn own_run_of(agents: &Value, pinned: &str) -> Result<(String, String), String> {
+    let was = |a: &Value| (a["was"].as_array()).is_some_and(|w| w.iter().any(|x| x == pinned));
+    (agents.as_array().into_iter().flatten())
+        .filter(|a| a["role"] != "concierge" && (a["id"] == pinned || was(a)))
+        .find_map(|a| Some((a["id"].as_str()?.into(), a["project"].as_str()?.into())))
+        .ok_or_else(|| "it's no longer on its owner's Mac.".into())
 }
 
 /// The id `a` was started with, which the node keeps however often a message wakes it.
@@ -1732,15 +1703,13 @@ mod tests {
             {"id": "d", "name": "probe", "runtime": "codex", "life": "exited", "project": "one"},
             {"id": "e", "name": "AD", "runtime": "claude", "role": "concierge", "project": "one"}
         ]);
-        let find = |name: &str, runtime: &str, pinned| own_run_of(&agents, name, runtime, pinned);
+        let find = |pinned: &str| own_run_of(&agents, pinned);
         let is = |id: &str, project: &str| Ok((id.to_string(), project.to_string()));
-        assert_eq!(find("scout", "claude", Some("a")), is("b", "one"));
-        assert_eq!(find("scout", "claude", Some("c")), is("c", "two"));
-        assert!(find("scout", "claude", Some("gone")).is_err());
-        assert!(find("scout", "claude", None).is_err(), "either could be it");
-        assert_eq!(find("Probe", "codex", None), is("d", "one"));
-        assert!(find("probe", "claude", None).is_err());
-        assert!(find("AD", "claude", Some("e")).is_err());
+        assert_eq!(find("a"), is("b", "one"));
+        assert_eq!(find("c"), is("c", "two"));
+        assert!(find("gone").is_err());
+        assert!(find("probe").is_err(), "a name isn't an id");
+        assert!(find("e").is_err());
         // It is remembered by its first id, which its node keeps.
         assert_eq!(first_id(&agents[0]).as_deref(), Some("a"));
         assert_eq!(first_id(&agents[1]).as_deref(), Some("c"));

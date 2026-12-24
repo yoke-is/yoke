@@ -3739,6 +3739,11 @@ impl Guest {
         };
         let node = id();
         self.with(room, |r| {
+            let pinned = (r.offer_at(name)).is_ok_and(|at| r.j.offers[at].node.is_some());
+            // No message could reach it.
+            if node.is_none() && !pinned {
+                return Err("That agent isn't running on this Mac.".into());
+            }
             let offers = r.offer(name, &mine)?;
             r.pin_offer(name, node);
             Ok(offers)

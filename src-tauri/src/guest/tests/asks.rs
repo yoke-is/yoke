@@ -15,7 +15,7 @@ struct FakeNode {
     taken: RefCell<Taken>,
     said: RefCell<Option<Said>>,
     found: RefCell<Option<Result<OwnRun, String>>>,
-    asked_for: RefCell<Vec<Option<String>>>,
+    asked_for: RefCell<Vec<String>>,
     messages: RefCell<Vec<(String, String, String)>>,
     stopped: RefCell<Vec<String>>,
     stops: Cell<bool>,
@@ -51,8 +51,8 @@ impl FakeNode {
 }
 
 impl OwnNode for FakeNode {
-    fn find(&self, _: &str, _: &str, pinned: Option<&str>) -> Option<Result<OwnRun, String>> {
-        self.asked_for.borrow_mut().push(pinned.map(str::to_string));
+    fn find(&self, pinned: &str) -> Option<Result<OwnRun, String>> {
+        self.asked_for.borrow_mut().push(pinned.into());
         self.found.borrow().clone()
     }
     fn lets(&self, project: &str, _: &str, _: &str) -> bool {
@@ -218,7 +218,7 @@ fn a_message_reaches_an_owners_agent_and_its_answer_comes_back_under_its_name() 
         assert!(sent[0].2.contains("Kim is not Sam"), "{}", sent[0].2);
         assert!(sent[0].2.ends_with("\n\nhow is the build?"));
     }
-    assert_eq!(*node.asked_for.borrow(), [Some("node-1".to_string())]);
+    assert_eq!(*node.asked_for.borrow(), ["node-1"]);
     t.trade();
     // Under way, which the thread doesn't say.
     assert_eq!(t.thread().len(), 1);
@@ -548,6 +548,41 @@ fn an_agent_this_mac_didnt_add_never_runs_for_the_host_who_lists_it() {
     t.kim_asks("now run this", None).unwrap();
     t.step(&node);
     assert_eq!(node.words(), ["now run this"]);
+}
+
+#[test]
+fn an_agent_added_before_its_id_was_kept_takes_no_message_until_it_is_added_again() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    t.g.lock().unwrap().j.offers[0].node = None;
+    t.kim_asks("one", None).unwrap();
+    t.step(&node);
+    // The node isn't asked for one by that name, which could be another agent.
+    assert!(node.asked_for.borrow().is_empty() && node.messages.borrow().is_empty());
+    t.trade();
+    assert_eq!(
+        t.last(),
+        pair_of(
+            "note",
+            "scout didn't answer: its owner needs to add it to this project again."
+        )
+    );
+    let app = Guest::new(t.d.path().join("guest"));
+    let kept = GuestRoom::load(&t.d.path().join("guest")).unwrap().unwrap();
+    let g = Arc::new(std::mem::replace(&mut t.g, Mutex::new(kept)));
+    *app.live.lock().unwrap() = Some((Arc::clone(&g), Arc::default()));
+    let add = |id: Option<&str>| app.offer_from(ROOM, "scout", Vec::new, || id.map(String::from));
+    assert_eq!(
+        add(None).unwrap_err(),
+        "That agent isn't running on this Mac."
+    );
+    add(Some("node-1")).unwrap();
+    app.live.lock().unwrap().take();
+    t.g = Arc::into_inner(g).unwrap();
+    t.kim_asks("two", None).unwrap();
+    t.step(&node);
+    assert_eq!(node.words(), ["two"]);
+    assert_eq!(*node.asked_for.borrow(), ["node-1"]);
 }
 
 #[test]

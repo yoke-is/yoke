@@ -113,14 +113,9 @@ pub enum Said {
 
 /// This Mac's node and this person's settings, as the messages need them.
 pub(super) trait OwnNode {
-    /// The agent `name`: the one `pinned` names, or with none the only one of that name and kind.
-    /// None while the node can't say; the error is final.
-    fn find(
-        &self,
-        name: &str,
-        runtime: &str,
-        pinned: Option<&str>,
-    ) -> Option<Result<OwnRun, String>>;
+    /// The agent that had the id `pinned` when its person added it. None while the node can't say;
+    /// the error is final.
+    fn find(&self, pinned: &str) -> Option<Result<OwnRun, String>>;
     /// Whether `sender`'s message to `name` runs without this person's Approve.
     fn lets(&self, project: &str, name: &str, sender: &str) -> bool;
     fn level(&self, project: &str, name: &str) -> Result<Autonomy, String>;
@@ -563,7 +558,13 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
             continue;
         }
         let Some(offer) = offer else { continue };
-        let found = match node.find(&offer.name, &offer.runtime, offer.node.as_deref()) {
+        // Added before Yoke kept which agent it was: by name it could be another one now.
+        let Some(pinned) = &offer.node else {
+            let why = "its owner needs to add it to this project again.";
+            to(Step::failed(why), "refuse", Some(why));
+            continue;
+        };
+        let found = match node.find(pinned) {
             None => {
                 done.troubled = true;
                 continue;
@@ -633,14 +634,9 @@ pub(super) struct ThisMac {
 }
 
 impl OwnNode for ThisMac {
-    fn find(
-        &self,
-        name: &str,
-        runtime: &str,
-        pinned: Option<&str>,
-    ) -> Option<Result<OwnRun, String>> {
+    fn find(&self, pinned: &str) -> Option<Result<OwnRun, String>> {
         let home = crate::store::home();
-        let ask = || crate::node_local::own_run(&home, name, runtime, pinned);
+        let ask = || crate::node_local::own_run(&home, pinned);
         // A node that isn't running is started, as for a message.
         let found = ask().or_else(|| crate::node_local::ready(&home).then(ask).flatten())?;
         Some(found.map(|(id, project)| OwnRun { id, project }))
