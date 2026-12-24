@@ -201,33 +201,32 @@ try {
   assert.equal(await box.inputValue(), 'I need support for sign-in');
   await page.screenshot({ path: `${out}/ticket-7-failed${tag}.png` });
 
-  // A ticket whose link was replaced on yoke.is: the panel says so and what to do, keeps the
-  // conversation it has, and keeps an answer that couldn't go.
-  await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&update=none&support=replaced`);
-  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });
-  await page.evaluate(async () => {
-    const app = await import('/src/app.ts');
-    app.setMode({ kind: 'view' });
-    app.setView('chat');
-    (await import('/src/supportTicket.ts')).startTicket(app.selectedProject(), 'My agents stopped');
-  });
-  await panel.waitFor();
-  await panel.getByRole('button', { name: 'Create ticket' }).click();
-  await pill.waitFor();
+  // A ticket whose link was replaced on yoke.is: the panel says so and what to do, whether an answer
+  // or only the next read is refused, and keeps the conversation and an answer that couldn't go.
+  const replaced = async () => {
+    await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&update=none&support=replaced`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });
+    await page.evaluate(async () => {
+      const app = await import('/src/app.ts');
+      app.setMode({ kind: 'view' });
+      app.setView('chat');
+      (await import('/src/supportTicket.ts')).startTicket(app.selectedProject(), 'My agents stopped');
+    });
+    await panel.waitFor();
+    await panel.getByRole('button', { name: 'Create ticket' }).click();
+    await pill.waitFor();
+    assert.equal(await panel.locator('.ticket-error').isVisible(), false);
+  };
   const dead = panel.locator('.ticket-error').filter({ hasText: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." });
-  // The answer first: nothing has failed yet, so the words can only be about it.
-  assert.equal(await panel.locator('.ticket-error').isVisible(), false);
+  await replaced();
+  await page.evaluate(async () => (await import('/src/supportTicket.ts')).refreshTicket());
+  await dead.waitFor();
+  assert.equal(await panel.locator('.ticket-line').count(), 1, 'the conversation stays');
+  await replaced();
   await box.fill('Any news?');
   await box.press('Enter');
   await dead.waitFor();
   assert.equal(await box.inputValue(), 'Any news?');
-  const readError = await page.evaluate(async () => {
-    const t = await import('/src/supportTicket.ts');
-    await t.refreshTicket();
-    return t.openTicket().readError;
-  });
-  assert.match(readError, /^This ticket's link no longer works\./);
-  assert.equal(await panel.locator('.ticket-line').count(), 1, 'the conversation stays');
   await page.screenshot({ path: `${out}/ticket-9-link-replaced${tag}.png` });
   assert.deepEqual(errors, []);
   console.log('ok', { out });

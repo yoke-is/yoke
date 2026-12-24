@@ -97,14 +97,21 @@ pub fn answer(r: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Valu
         // What the server said is never read: only its status picks the words.
         Err(ureq::Error::Status(status, _)) => Err(match status {
             401 => SIGN_IN_AGAIN,
-            404 => LINK_DEAD,
             413 => TOO_LONG,
             429 => TOO_MANY,
-            503 => UNAVAILABLE,
+            404 | 503 => UNAVAILABLE,
             _ => FAILED,
         }
         .into()),
         Err(ureq::Error::Transport(_)) => Err(UNREACHABLE.into()),
+    }
+}
+
+/// [`answer`] for a request made with a ticket's link, where a 404 is about that link.
+fn link_answer(r: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Value, String> {
+    match r {
+        Err(ureq::Error::Status(404, _)) => Err(LINK_DEAD.into()),
+        r => answer(r),
     }
 }
 
@@ -227,7 +234,7 @@ fn find(dir: &Path, number: u64) -> Result<Kept, String> {
 }
 
 fn read_kept(base: &str, k: &Kept) -> Result<Ticket, String> {
-    let v = answer(
+    let v = link_answer(
         request(base, "GET", "/api/tickets/thread", None)
             .set("x-ticket-token", &k.token)
             .call(),
@@ -257,7 +264,7 @@ pub fn read(base: &str, dir: &Path, number: u64) -> Result<Ticket, String> {
 pub fn send(base: &str, dir: &Path, number: u64, message: &str) -> Result<Option<Ticket>, String> {
     let k = find(dir, number)?;
     let message = checked(message)?;
-    answer(
+    link_answer(
         request(base, "POST", "/api/tickets/thread", None)
             .set("x-ticket-token", &k.token)
             .send_json(serde_json::json!({ "message": message })),
@@ -485,6 +492,15 @@ mod tests {
                     Your tickets on yoke.is.";
         assert_eq!(read(&base, dir.path(), 7).unwrap_err(), said);
         assert_eq!(send(&base, dir.path(), 7, "x").unwrap_err(), said);
+    }
+
+    #[test]
+    fn a_404_without_a_ticket_says_nothing_of_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, _asked) = site(vec![(404, "{}"), (404, "{}")]);
+        let made = create(&base, dir.path(), Some("t"), "hi", "0.1.30", 1);
+        assert_eq!(made.unwrap_err(), UNAVAILABLE);
+        assert_eq!(team(&base, Some("t")).unwrap_err(), UNAVAILABLE);
     }
 
     #[test]
