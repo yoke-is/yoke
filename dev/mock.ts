@@ -307,11 +307,19 @@ function supportAsked(a: Record<string, unknown> | undefined) {
 /** Messages with the Yoke team (support_dm_*): DROdio is the one member. */
 const mockSupport: {
   ids: number;
+  /** Your handle while you're on the team. */
+  member: string | null;
   members: { handle: string; name: string }[];
   conversations: { id: number; as: "user" | "member"; with: { handle?: string; name: string }; blocked?: boolean; messages: { id: number; from: "me" | "them"; body: string; created_at: string }[] }[];
-} = { ids: 0, members: [{ handle: "cs_00000000000000d1", name: "DROdio" }], conversations: [] };
+} = { ids: 0, member: null, members: [{ handle: "cs_00000000000000d1", name: "DROdio" }], conversations: [] };
 if (params.get("supportdm") === "blocked") {
   mockSupport.ids = 1;
+  mockSupport.member = mockSupport.members[0].handle;
+  // window.__leaveSupportTeam(): you're taken off the team, so yoke.is lists none of its conversations.
+  (window as unknown as { __leaveSupportTeam: () => void }).__leaveSupportTeam = () => {
+    mockSupport.member = null;
+    mockSupport.conversations = mockSupport.conversations.filter((c) => c.as !== "member");
+  };
   mockSupport.conversations.push(
     { id: 1, as: "member", with: { name: "Bob Reyes" }, blocked: true, messages: [{ id: 1, from: "them", body: "Buy my course on agents!", created_at: new Date(Date.now() - 3600e3).toISOString() }] },
     { id: 2, as: "member", with: { name: "Eve Larsen" }, blocked: true, messages: [] },
@@ -2768,7 +2776,7 @@ mockIPC(async (cmd, args) => {
         .map((c) => ({ ...c, messages: c.messages.filter((m) => m.id > after) }))
         .filter((c) => c.messages.length || (after === 0 && c.blocked));
       const last = Math.max(after, ...conversations.flatMap((c) => c.messages.map((m) => m.id)));
-      return { ok: true, member: params.get("supportdm") === "blocked" ? mockSupport.members[0].handle : null, conversations, last, next: null };
+      return { ok: true, member: mockSupport.member, conversations, last, next: null };
     }
     case "support_dm_send": {
       supportAsked(a);

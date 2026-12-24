@@ -900,3 +900,24 @@ it("lists each person a Yoke team member blocked, read or emptied, to open and u
     s.supportOpen();
   }
 });
+
+it("stops listing the people someone blocked once they are off the Yoke team", async () => {
+  const s = await import("../supportDm");
+  const { inboxView } = await import("./inboxView");
+  const list = () => inboxView().querySelector("section[aria-label='People you blocked']");
+  const bob = { id: 14, as: "member", with: { name: "Bob" }, blocked: true, messages: [{ id: 11, from: "them", body: "Hi from Bob", created_at: "2026-12-21T10:00:00.000Z" }] };
+  s.setSupportAccount(() => "user_cy");
+  try {
+    app.call.mockResolvedValueOnce({ ok: true, member: "cs_00000000000000aa", last: 11, next: null, conversations: [bob] } as never);
+    expect(await s.refreshSupport()).toBeNull();
+    expect(list()!.textContent).toContain("Hi from Bob");
+    // The same account, no longer a member: the read brings no conversations to replace the old ones.
+    app.call.mockResolvedValueOnce({ ok: true, member: null, last: 11, next: null, conversations: [] } as never);
+    expect(await s.refreshSupport()).toBeNull();
+    expect(list()).toBeNull();
+  } finally {
+    s.closeSupport();
+    s.setSupportAccount(() => null);
+    s.supportOpen();
+  }
+});

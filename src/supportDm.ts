@@ -94,10 +94,11 @@ export function unreadSupportMessages(): SupportInboxItem[] {
   return unreadSupport(conversations, reads());
 }
 
-/** The people this member of the group blocked. */
+/** The people this member of the group blocked; no one once they have left it, though what was read
+ *  before is still in memory. */
 export function blockedSupport(): BlockedPerson[] {
   sameAccount();
-  return blockedPeople(conversations);
+  return member ? blockedPeople(conversations) : [];
 }
 
 /** Mark conversation `id` read up to its newest message. */
