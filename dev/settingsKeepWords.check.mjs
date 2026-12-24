@@ -64,6 +64,17 @@ for (const engine of [chromium, webkit]) {
     await page.getByText('Saved guidelines.').waitFor();
     check('saved guidelines said to be unsaved', await guidelines.locator('.unsaved:visible').count(), 0);
 
+    // Pressed from the cell just typed in: leaving a cell saves its row, and Discard mustn't.
+    const table = page.locator('.settings-content > section', { has: page.locator('.replacements') });
+    await table.getByRole('button', { name: 'Add replacement' }).click();
+    await page.locator('.replacements tr:last-child input').first().pressSequentially('Yolk');
+    const discard = table.getByRole('button', { name: 'Discard' });
+    if (await discard.count()) await discard.click();
+    await page.waitForTimeout(300);
+    await chat();
+    await settings();
+    check('discarded replacements', await page.locator('.replacements input').evaluateAll((all) => all.filter((i) => i.value === 'Yolk').length), 0);
+
     const open = async () => {
       const host = page.locator('section.autonomy .help-ask-host').first();
       await host.hover();

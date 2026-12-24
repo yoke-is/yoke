@@ -33,7 +33,7 @@ const COMPOSER_ROOM = 84;
 /** How long the opening question waits, so Esc right after the drag still sends nothing. */
 export const OPENING_GRACE_MS = 1500;
 
-/** The words left unsent when a window closed, by project and what it was about. They come back when
+/** The words left unsent when a window closed, by project, channel and what it was about. They come back when
  *  it is opened on the same thing again, until Yoke quits. */
 const unsent = new Map<string, string>();
 
@@ -46,12 +46,13 @@ export interface Popover {
 /** `onClosed` runs once, however it closes. */
 export function openPopover(p: Project, sel: Rect, block: string, onClosed: () => void, prepareOpening?: (text: string) => Promise<string>, subject: "selection" | "screenshot" = "selection"): Popover {
   const label = chiefLabel(p);
-  const about = JSON.stringify([p.id, block]);
+  // Opened over the chat, it asks in the channel on screen then, whose words the selection may hold.
+  let channel: string | false = state.view === "chat" ? currentChannel(p.id) : false;
+  // The channel counts: words meant for a private one mustn't come back over another.
+  const about = JSON.stringify([p.id, block, channel]);
   const keep = (words: string) => {
     if (words.trim()) unsent.set(about, [unsent.get(about), words].filter(Boolean).join(" "));
   };
-  // Opened over the chat, it asks in the channel on screen then, whose words the selection may hold.
-  let channel: string | false = state.view === "chat" ? currentChannel(p.id) : false;
   const gone = () => (channel && channelGone(p.id, channel) ? channel : null);
   const thread = h("div", { class: "yk-pop-thread" });
   const where = h("div", { class: "words-for-slot" });
@@ -188,7 +189,11 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       send: async (text) => {
         const to = channel;
         await openingQuestion();
-        if (!closed) return ask(text, to);
+        if (!closed) return ask(text, to).catch((e) => {
+          // Closed meanwhile: no box is left to put the unsent words back in.
+          if (closed) keep(text);
+          throw e;
+        });
         // Closing (Esc, ×) means send nothing: what it flushes is kept.
         keep(text);
       },

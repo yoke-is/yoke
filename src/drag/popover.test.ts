@@ -327,6 +327,49 @@ describe("selection popover", () => {
     await again.close();
   });
 
+  it("keeps words whose send fails after the window closed", async () => {
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    vi.useFakeTimers();
+    const open = async () => {
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] failing", () => {});
+      await vi.advanceTimersByTimeAsync(0);
+      return pop;
+    };
+    const first = await open();
+    let fail!: (went: boolean) => void;
+    sent.mockResolvedValueOnce(true).mockImplementationOnce(() => new Promise<boolean>((r) => (fail = r)));
+    const sending = Promise.resolve(composerSend!("Is it safe?")).catch((e) => e);
+    await vi.advanceTimersByTimeAsync(0);
+    await first.close();
+    fail(false);
+    expect(await sending).toMatchObject({ kind: "send" });
+    await (await open()).close();
+    expect(putBack.mock.calls).toEqual([["Is it safe?"]]);
+  });
+
+  it("gives words kept from one channel to no other", async () => {
+    const { openPopover } = await import("./popover");
+    const { choose } = await import("../components/channelsPanel");
+    app.state.projects = [p];
+    Object.assign(app.state, { view: "chat" });
+    const visit = async (channel: string, leaves = "") => {
+      choose("p", channel);
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] private", () => {});
+      await new Promise((r) => setTimeout(r, 0));
+      unsentAtClose = leaves;
+      await pop.close();
+      unsentAtClose = "";
+    };
+    await visit("secret", "Only for us");
+    await visit("general");
+    expect(putBack).not.toHaveBeenCalled();
+    await visit("secret");
+    expect(putBack.mock.calls).toEqual([["Only for us"]]);
+    choose("p", "general");
+    Object.assign(app.state, { view: undefined });
+  });
+
   it("waits for a screenshot attachment and sends nothing if closed during preparation", async () => {
     const { openPopover, OPENING_GRACE_MS } = await import("./popover");
     app.state.projects = [p];

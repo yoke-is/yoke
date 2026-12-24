@@ -37,6 +37,8 @@ export function unsavedNote(discard: () => void): { el: HTMLElement; show: (what
   button.type = "button";
   button.className = "link";
   button.textContent = "Discard";
+  // The box keeps the focus while this is pressed: one that saves when left would save what is discarded.
+  button.addEventListener("mousedown", (e) => e.preventDefault());
   button.addEventListener("click", discard);
   const el = document.createElement("p");
   el.className = "help unsaved";

@@ -162,6 +162,30 @@ it("Discard brings back what is saved, an emptied box included", async () => {
   expect([back.notes(), store.has("yoke.settings-drafts")]).toEqual([[], false]);
 });
 
+it("a level typed back to what is saved keeps nothing, so a later wording shows", async () => {
+  const s = await open();
+  s.type("autonomy-instructions", "Mine");
+  s.type("autonomy-instructions", "At teammate");
+  expect(store.has("yoke.settings-drafts")).toBe(false);
+  await leave();
+  (data.autonomy_instructions as Data[])[2].text = "Newer";
+  const back = await open(true);
+  expect([back.box("autonomy-instructions").value, back.notes()]).toEqual(["Newer", []]);
+});
+
+it("levels that can't be read keep their unsaved wording through a save", async () => {
+  const s = await open();
+  s.type("autonomy-instructions", "Mine");
+  await leave();
+  const levels = data.autonomy_instructions;
+  data.autonomy_instructions = [];
+  await (await open(true)).press("Save autonomy");
+  expect(call).toHaveBeenCalledWith("set_risk_levels", expect.anything());
+  await leave();
+  data.autonomy_instructions = levels;
+  expect((await open(true)).box("autonomy-instructions").value).toBe("Mine");
+});
+
 it("a replacement without its Heard words says what it needs, and isn't lost", async () => {
   const s = await open();
   await s.press("Add replacement");

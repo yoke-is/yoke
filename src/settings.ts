@@ -341,7 +341,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   };
   const setInstructionDrafts = (to: InstructionDrafts) => {
     instructionDrafts = to;
-    for (const { code } of AUTONOMY_LEVELS) keepSettingsDraft(`autonomy-${code}`, to[code] ?? null);
+    const levels = data?.autonomy_instructions ?? [];
+    for (const { code } of AUTONOMY_LEVELS) keepSettingsDraft(`autonomy-${code}`, instructionsToSave(levels, to, code) === null ? null : to[code] ?? null);
     drawLevelsNote();
   };
   const shownLevel = () => AUTONOMY_LEVELS[Number(autonomySlider.value)];
@@ -420,7 +421,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
           const { [one.level]: _, ...rest } = instructionDrafts;
           setInstructionDrafts(rest);
         }
-        setInstructionDrafts({});
+        // Levels that couldn't be read weren't saved either: what is kept for them stays.
+        if (data?.autonomy_instructions?.length) setInstructionDrafts({});
       }, "Saved autonomy.", drawInstructions);
     }
     finally { setRiskSaving(false); }
