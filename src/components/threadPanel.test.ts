@@ -112,6 +112,43 @@ describe("the thread panel", () => {
     expect(target(birch, answer("a", 2, "This one."), asks, { ...post, id: "g", at: 7 }), "past what came after it").toBe("posted|f");
   });
 
+  it("sends what is written under a post to the agent the thread is with, before it has answered", async () => {
+    const { chat, draw, to } = await start();
+    const now = Date.now();
+    const own = (name: string) => ({ cook: name, label: name });
+    app.state.status.set("p", { agents: ["birch", "hazel"].map((name) => ({ name, role: "eng", state: "idle", backend: "claude" })) });
+    const post = { type: "posted", id: "f", at: now - 6000, file: "f.md", text: "It is live.", answers: "a" };
+    // Hazel's question is the newest thing in the project, so a message in the channel would answer it.
+    const elsewhere = [sent("h", now - 7000, "Fix it", own("hazel")), answer("h", now - 5000, "Which branch?")];
+    const goes = async (...root: object[]) => {
+      call.mockClear();
+      chat.threads.set("p", [...root, post, ...elsewhere] as never);
+      await to(null);
+      await to("a");
+      draw();
+      write("Use the blue one.");
+      const said = document.querySelector<HTMLElement>(".composer-to")?.textContent ?? "";
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await flush();
+      expect(sends()).toHaveLength(1);
+      return [(sends()[0] as { cook?: string }).cook ?? null, said, decodeReply(sends()[0].context)?.source];
+    };
+    expect(await goes(sent("a", now - 9000, "Which logo?", own("birch")))).toEqual(["birch", "Goes to birch", "message|a"]);
+    expect(await goes(sent("a", now - 9000, "Which logo?", own("birch")), { ...answer("a", now - 8000, "Looking."), is_final: false })).toEqual(["birch", "Goes to birch", "message|a"]);
+    expect(await goes(sent("a", now - 9000, "Which logo?"))).toEqual([null, "", "posted|f"]);
+    const { replyTo } = await import("./composer");
+    call.mockClear();
+    chat.threads.set("p", [sent("a", now - 9000, "Which logo?", own("birch")), answer("a", now - 8000, "This one."), post, ...elsewhere] as never);
+    draw();
+    replyTo(p as never, { id: "a", source: "message|a", from: "Owner", text: "Which logo?" });
+    await flush();
+    write("I meant the blue one.");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(sends().map((s) => [(s as { cook?: string }).cook, decodeReply(s.context)?.source]), "a Reply picked in the thread").toEqual([["birch", "message|a"]]);
+    app.state.status.clear();
+  });
+
   it("sends the answer to a question posted in an agent's thread to the Concierge, past another agent's newer one", async () => {
     const { chat, to } = await start();
     const now = Date.now();

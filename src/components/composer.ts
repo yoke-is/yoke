@@ -561,7 +561,7 @@ function showTo(b: Built) {
   showWhere(b);
   const reply = p ? answering(p) : null;
   const text = b.text.value;
-  const names = p ? draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text) : [];
+  const names = p ? draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text, !!placeOf(p.id)) : [];
   const said = names.length ? `Goes to ${andList(names)}` : "";
   if (b.to.textContent !== said) b.to.textContent = said;
   b.to.hidden = !said;
@@ -1015,7 +1015,7 @@ function build(): Built {
       const messageId = retry?.same === same && Date.now() - retry.at < RETRY_MS ? retry.id : newMessageId();
       try {
         const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
-        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true, messageId);
+        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true, messageId, !!place);
       } catch (error) {
         failed = { error };
       }
