@@ -667,11 +667,13 @@ export const ANSWER_WINDOW_MS = 10 * 60_000;
  * newest thing in the thread and answers a message `viewer` sent it. None for a Reply to what the
  * Concierge said: it goes to the Concierge, whoever asked something since. A message written
  * `inThread` that quotes a person's own words, as it does until something there is answered, stays
- * with whoever those were sent to.
+ * with the agent those were sent to, if it was one.
  */
 export function answeredCook(thread: Turn[], here: string, viewer: Author, reply: { id: string; source: string } | null | undefined, now: number, inThread = false): string | undefined {
   if (reply && (inThread || !reply.source.startsWith("message|"))) {
     const quoted = thread.find((t) => t.id === reply.id);
+    // Words sent to several at once are no one agent's to go on with.
+    if (quoted?.groupId && reply.source.startsWith("message|") && thread.some((t) => t !== quoted && t.groupId === quoted.groupId)) return undefined;
     return quoted?.to === here ? quoted.cook : undefined;
   }
   let last: Turn | undefined;
