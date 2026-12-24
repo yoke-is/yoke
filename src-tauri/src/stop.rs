@@ -1101,7 +1101,6 @@ pub const REFUSED: &[(&str, &str)] = &[
         "set_front_desk",
         "Choose a front desk after resuming the swarm.",
     ),
-    ("start_concierge", "start the Concierge"),
     // Read in the background as people are drawn; until Resume they show as their initials.
     ("agent_answer", "send to an agent"),
     ("agent_hire", "hire an agent"),

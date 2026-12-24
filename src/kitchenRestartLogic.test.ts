@@ -11,7 +11,7 @@ describe("restartOf", () => {
       .toEqual({ state: "failed", details: "command failed: kitchen open on local: Claude is not logged in" });
   });
 
-  it("reads agents that stay down until the person starts them", () => {
+  it("reads agents that aren't running", () => {
     expect(restartOf({ kind: "not_running", message: "kitchen chef is not open" })).toEqual({ state: "off" });
   });
 

@@ -283,7 +283,6 @@ const HOST_ONLY: &[&str] = &[
     "worker_trust",
     // The host's own project kitchens.
     "retry_kitchen_restart",
-    "start_concierge",
     "stop_retry_reopen",
     "stop_suspended_kitchens",
     // The host's window keeps the room's canvases and their files.
@@ -2913,8 +2912,8 @@ async fn kitchen_status(
 }
 
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
-/// starting its agents again (`restarting`), or that it couldn't (`restart_failed`), or that the
-/// person can start them (`not_running`), both with kitchen's words as the message, which the
+/// starting its agents again (`restarting`), or that it couldn't (`restart_failed`), or that they
+/// aren't running (`not_running`), both with kitchen's words as the message, which the
 /// window keeps out of its own.
 fn revive_error(down: kitchen_revive::Down) -> UiError {
     match down {
@@ -2945,27 +2944,6 @@ async fn retry_kitchen_restart(
     blocking(&b, move |b| {
         let kitchen = b.store().get_project(&id)?.kitchen;
         Ok(kitchen_revive::retry(&bridge, &stop, &kitchen).err())
-    })
-    .await
-}
-
-/// Start a project's Concierge that isn't running, and its agents that stopped with it: kitchen's
-/// words for why it didn't, or nothing.
-#[tauri::command]
-async fn start_concierge(
-    b: State<'_, Bridge>,
-    s: State<'_, Arc<stop::Stop>>,
-    id: String,
-) -> R<Option<String>> {
-    let stop = Arc::clone(s.inner());
-    blocking(&b, move |b| {
-        match kitchen_revive::start(b, &stop, &b.store().get_project(&id)?) {
-            Some(started) => Ok(started.err().map(|e| e.to_string())),
-            None => Err(UiError {
-                kind: "stopped".into(),
-                message: "Everything is stopped. Press Resume to start the agents again.".into(),
-            }),
-        }
     })
     .await
 }
@@ -10274,7 +10252,6 @@ pub fn run() {
             list_kitchens,
             kitchen_status,
             retry_kitchen_restart,
-            start_concierge,
             has_beads,
             bd_init,
             kitchens_overview,

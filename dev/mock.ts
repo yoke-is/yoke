@@ -192,8 +192,7 @@
 //                       Yoke is starting its agents again, or couldn't; Try again then brings them back;
 //                       mac-starting|mac-failed: the same for the other Mac's agents
 //   restart=off|exited  the local project's kitchen isn't running, or only its Concierge has exited;
-//                       Start the Concierge brings it back after a second; mac-off|mac-exited: the other Mac's
-//   startfails          with restart=off|exited: Start the Concierge fails
+//                       mac-off|mac-exited: the other Mac's
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
@@ -1878,11 +1877,6 @@ mockIPC(async (cmd, args) => {
       });
     case "retry_kitchen_restart":
       if (!mockRestart?.endsWith("failed")) return "These agents are already starting again.";
-      mockRestart = null;
-      return null;
-    case "start_concierge":
-      await new Promise((done) => setTimeout(done, 1000));
-      if (params.has("startfails")) return "Claude is not logged in";
       mockRestart = null;
       return null;
     case "stop_retry_reopen":

@@ -2,8 +2,8 @@ import "../agents.css";
 import { render, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
-import { restartNote, startConcierge } from "./kitchenRestart";
-import { conciergeOff, exitedConcierge, restartOf } from "../kitchenRestartLogic";
+import { restartNote } from "./kitchenRestart";
+import { restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
 import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
@@ -11,6 +11,7 @@ import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../cha
 import { elapsed, oldestWaiting } from "../thread";
 import { resumeBox } from "./pausedThread";
 import { connectionsRunning } from "../stopSignal";
+import { conciergeOff, exitedConcierge } from "../kitchenRestartLogic";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
@@ -329,7 +330,7 @@ function macFold(p: Project, personShut: boolean, person?: string): MacFold {
 }
 
 /** Whether an agent's row needs its person (a red mark: held, or its question or task waits on them) or is
- *  a Concierge that exited, which only they can start, so a folded person still shows it. `remote` and `panel` as for `row`. */
+ *  a Concierge that exited, so a folded person still shows it. `remote` and `panel` as for `row`. */
 function needsPerson(p: Project, a: AgentState, remote = false, panel: string | null = null): boolean {
   return (exitedConcierge(a) && !isGuestIn(p.id)) || agentMark(p, a, rowTaskOf(p, a, remote, panel).task).color === "red";
 }
@@ -439,7 +440,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
   const box = sous ? resumeBox(p) : null;
   const paused = box ? h("span", { class: "now thread-paused" }, `Agents' thread paused. To resume it, write in ${box}.`) : null;
-  const off = exitedConcierge(a) && !guest && connectionsRunning() ? h("span", { class: "not-running" }, h("span", {}, "Not running"), startConcierge(p)) : null;
+  const off = exitedConcierge(a) && !guest && connectionsRunning() ? h("span", { class: "not-running" }, "Not running") : null;
   const tone = heldTone(a, tip);
   const roleLine = (opened ? [r.role, model] : closedPill ? [] : [r.role]).filter(Boolean).join(" · ");
   // A closed row on a task is its mark, arrow and pill alone: the mark's colour says its state.

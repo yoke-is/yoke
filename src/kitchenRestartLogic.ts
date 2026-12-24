@@ -1,8 +1,8 @@
 import type { AgentState, KitchenStatus, UiError } from "./logic";
 
 /** What the window says about a project's agents while Yoke starts their kitchen again after it went
- *  down on its own (a Mac restart ends every kitchen): starting, or it couldn't; or that it stays down
- *  until the person starts it. Kitchen's own error is the failure's message, shown only in its details. */
+ *  down on its own (a Mac restart ends every kitchen): starting, or it couldn't; or that it stays
+ *  down. Kitchen's own error is the failure's message, shown only in its details. */
 export type Restart = { state: "starting" } | { state: "failed"; details: string } | { state: "off" };
 
 export function restartOf(st: KitchenStatus | UiError | "loading" | undefined): Restart | null {
@@ -14,10 +14,10 @@ export function restartOf(st: KitchenStatus | UiError | "loading" | undefined): 
 }
 
 /** A project's Concierge whose process ended while its kitchen stayed up, as closing the terminal it
- *  ran in does: messages to it are refused until it is started. */
+ *  ran in does: messages to it are refused. */
 export const exitedConcierge = (a: AgentState): boolean => a.role === "sous" && a.state === "exited";
 
-/** Whether the panel offers to start a project's Concierge, from its status. */
+/** Whether a project's Concierge isn't running, from its status. */
 export const conciergeOff = (st: KitchenStatus | UiError | "loading" | undefined): boolean =>
   restartOf(st)?.state === "off" || (!!st && st !== "loading" && !("kind" in st) && st.agents.some(exitedConcierge));
 

@@ -1135,96 +1135,47 @@ describe("remote agents", () => {
     await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("retry_kitchen_restart", { id: "ph" }));
   });
 
-  describe.each([
-    { whose: "a project's own", id: "p", at: "", who: "the Concierge", says: "This project's agents aren't running." },
-    { whose: "another Mac's", id: "ph", at: ".remote-cooks ", who: "AP", says: "Agents on imac aren't running." },
-  ])("$whose agents that aren't running", ({ id, at, who, says }) => {
-    const off = () => app.state.status.set(id, { kind: "not_running", message: "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume" });
-    const draw = async () => (await import("./agentsPanel")).agentsPanel(p as never);
-    const startButton = (panel: HTMLElement) => panel.querySelector<HTMLButtonElement>(`${at}.concierge-start`);
-    beforeEach(async () => (await import("../stopSignal")).observeStop(false));
-
-    it("says so in plain words and starts that Mac's Concierge once, however often it is pressed", async () => {
-      off();
-      let answer!: (why: string | null) => void;
-      app.call.mockImplementation((async (cmd: string) => cmd === "start_concierge" ? new Promise((done) => { answer = done; }) : undefined) as never);
-      const panel = await draw();
-      expect(panel.querySelector(`${at}.restart-off p`)!.textContent).toBe(says);
-      expect(panel.textContent).not.toMatch(/ERR_KITCHEN|No Concierge in swarm|Couldn't read agents/);
-      expect(startButton(panel)!.textContent).toBe(`Start ${who}`);
-      click(startButton(panel));
-      // Drawn again by a poll while kitchen still works on it.
-      const again = startButton(await draw())!;
-      expect([again.textContent, again.getAttribute("aria-disabled")]).toEqual([`Starting ${who}…`, "true"]);
-      click(again);
-      expect(app.call.mock.calls.filter(([cmd]) => (cmd as string) === "start_concierge")).toEqual([["start_concierge", { id }]]);
-      app.refreshProject.mockClear();
-      answer(null);
-      await vi.waitFor(() => expect(app.refreshProject).toHaveBeenCalledWith(id));
-      await vi.waitFor(async () => expect(startButton(await draw())!.hasAttribute("aria-disabled")).toBe(false));
-      expect(app.showNotice).not.toHaveBeenCalled();
-    });
-
-    it("offers no start while everything is stopped, and offers it again on Resume, before its status is read again", async () => {
-      const { observeStop } = await import("../stopSignal");
-      off();
-      const drawn = async (stopped: boolean) => {
-        observeStop(stopped);
-        const panel = await draw();
-        return [panel.querySelector(`${at}.restart-off p`)!.textContent, startButton(panel)?.textContent];
-      };
-      expect(await drawn(false)).toEqual([says, `Start ${who}`]);
-      expect(await drawn(true)).toEqual([says, undefined]);
-      expect(await drawn(false)).toEqual([says, `Start ${who}`]);
-    });
-
-    it("says why it couldn't start, and offers it again", async () => {
-      off();
-      app.call.mockImplementation((async (cmd: string) => cmd === "start_concierge" ? "Claude is not logged in" : undefined) as never);
-      click(startButton(await draw()));
-      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith(`Yoke couldn't start ${who}.`));
-      await vi.waitFor(async () => expect(startButton(await draw())!.textContent).toBe(`Start ${who}`));
-      // Kitchen's own words only under Details, folded, until it runs.
-      const details = (await draw()).querySelector<HTMLDetailsElement>(`${at}.restart-off .restart-details`)!;
-      expect([details.open, details.querySelector("p")!.textContent]).toEqual([false, "Claude is not logged in"]);
-      const { announceRestarts } = await import("./kitchenRestart");
-      // Its Mac can't be reached for a while: that says nothing of whether it runs, so they stay.
-      app.state.status.set(id, { kind: "timeout", message: "timed out" });
-      announceRestarts(document);
-      off();
-      expect((await draw()).querySelector(`${at}.restart-details p`)!.textContent).toBe("Claude is not logged in");
-      app.state.status.set(id, { agents: [] });
-      announceRestarts(document);
-      off();
-      expect((await draw()).querySelector(`${at}.restart-details`)).toBeNull();
-    });
-  });
-
-  it("offers to start a Concierge that exited while its agents still run, only to the host and only while nothing is stopped", async () => {
+  it.each([
+    { whose: "a project's own", id: "p", at: "", says: "This project's agents aren't running." },
+    { whose: "another Mac's", id: "ph", at: ".remote-cooks ", says: "Agents on imac aren't running." },
+  ])("says $whose agents aren't running in plain words, stopped or not, with nothing to press", async ({ id, at, says }) => {
     const { observeStop } = await import("../stopSignal");
     const { agentsPanel } = await import("./agentsPanel");
-    const offered = (state: string) => {
+    app.state.status.set(id, { kind: "not_running", message: "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume" });
+    for (const stopped of [false, true, false]) {
+      observeStop(stopped);
+      const panel = agentsPanel(p as never);
+      expect(panel.querySelector(`${at}.restart-off`)!.textContent).toBe(says);
+      expect(panel.textContent).not.toMatch(/ERR_KITCHEN|No Concierge in swarm|Couldn't read agents/);
+      expect([...panel.querySelectorAll("button")].map((b) => b.textContent).filter((t) => /^(Start|Try again)/.test(t!))).toEqual([]);
+    }
+  });
+
+  it("says a Concierge that exited while its agents still run isn't running, only while nothing is stopped", async () => {
+    const { observeStop } = await import("../stopSignal");
+    const { agentsPanel } = await import("./agentsPanel");
+    const marked = (state: string) => {
       app.state.status.set("p", { agents: [{ name: "sous", role: "sous", state, active: null }, { name: "fern", role: "eng", state: "exited", active: null }] });
-      return agentsPanel(p as never).querySelectorAll(".agent .concierge-start").length;
+      return agentsPanel(p as never).querySelectorAll(".agent .not-running").length;
     };
     observeStop(false);
-    expect(["exited", "idle", "busy", "starting", "stopped"].map(offered)).toEqual([1, 0, 0, 0, 0]);
+    expect(["exited", "idle", "busy", "starting", "stopped"].map(marked)).toEqual([1, 0, 0, 0, 0]);
     observeStop(true);
-    expect(offered("exited")).toBe(0);
+    expect(marked("exited")).toBe(0);
     observeStop(false);
     // Folded away, the panel's button is marked as for anything else that waits for the person.
     const { agentsPanelOpener } = await import("./agentsPanel");
     app.state.status.delete("ph");
-    offered("exited");
+    marked("exited");
     const folded = agentsPanelOpener(p as never);
     expect(folded.querySelector(".agents-unread-mark")).not.toBeNull();
     expect(folded.getAttribute("aria-label")).toMatch(/; Concierge isn't running$/);
-    offered("idle");
+    marked("idle");
     app.state.status.set("ph", { agents: [{ name: "sous", role: "sous", state: "exited", active: null }] });
     const other = agentsPanelOpener(p as never);
     expect([other.querySelector(".agents-unread-mark") !== null, other.getAttribute("aria-label")!.split("; ").at(-1)]).toEqual([true, "AP on imac isn't running"]);
     app.state.status.delete("ph");
-    offered("idle");
+    marked("idle");
     expect(agentsPanelOpener(p as never).querySelector(".agents-unread-mark")).toBeNull();
   });
 
@@ -1640,13 +1591,13 @@ describe("remote agents", () => {
     // A Mac whose connection has a problem keeps its row while the person is folded.
     app.state.status.set("ph", { kind: "unreachable", message: "ssh: connect to host imac: timed out" } as never);
     expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "eng1", "@ Pool House iMac"]);
-    // A Concierge that exited waits for the person to start it, so it stays too, with its button.
+    // A Concierge that exited needs the person, so it stays too.
     (await import("../stopSignal")).observeStop(false);
     const running = app.state.status.get("p") as { agents: { role: string }[] };
     app.state.status.set("p", { ...running, agents: running.agents.map((a) => (a.role === "sous" ? { ...a, state: "exited" } : a)) });
     panel = agentsPanel(p as never);
     expect(lines(panel).slice(0, 4)).toEqual(["# DROdio", "@ This Mac", "Concierge", "  eng1"]);
-    expect(panel.querySelector(".concierge-start")?.textContent).toBe("Start the Concierge");
+    expect(panel.querySelector(".not-running")?.textContent).toBe("Not running");
     app.state.status.set("p", running);
     // The choice is kept, as after a restart.
     const { isFolded, reloadOpen } = await import("../agentOpen");
