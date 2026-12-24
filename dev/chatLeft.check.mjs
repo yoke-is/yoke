@@ -75,6 +75,36 @@ const noticeFits = (page, scope, key) => page.locator(`${scope} [data-msg="${key
   return got;
 }, scope);
 
+/** Which messages' More menu and reaction picker leave `scope`, with a full name and a very short
+ *  one. The host's own message takes the name as Edit profile changes it. */
+async function popupsSpill(page, view, scope) {
+  const rows = page.locator(`${scope} .msg.spoken`).filter({ visible: true });
+  const spill = [];
+  for (const full of view === 'host' ? ['Al', 'Alexandra Johnson-Fitzgerald', 'Ana Lee'] : [null]) {
+    if (full) {
+      await page.evaluate(async (full) => {
+        const s = await import('/src/signin.ts');
+        s.personEdited({ ...s.signedInPerson(), name: full });
+        (await import('/src/app.ts')).render();
+      }, full);
+      await page.locator(`${scope} .msg.spoken.me .who > b`).getByText(full, { exact: true }).waitFor();
+    }
+    for (const row of await rows.all()) for (const [opener, popup] of [['.msg-menu > summary', '.msg-menu .items'], ['.reaction-add > summary', '.reaction-picker']]) {
+      // The viewer's own message takes no reaction.
+      if (!(await row.locator(opener).count())) continue;
+      await row.hover();
+      await row.locator(opener).click();
+      const box = await row.locator(popup).evaluate((el, scope) => {
+        const r = el.getBoundingClientRect(), list = el.closest(scope).getBoundingClientRect();
+        return [r.left - list.left, list.right - r.right].map(Math.round);
+      }, scope);
+      if (Math.min(...box) < 0) spill.push([await row.locator('.who b').first().textContent(), popup, box]);
+      await page.keyboard.press('Escape');
+    }
+  }
+  return spill;
+}
+
 async function run(engine, view, width, theme) {
   const name = `${engine.name()}-${view}-${width}-${theme}`;
   const browser = await engine.launch({ headless: true });
@@ -113,6 +143,7 @@ async function run(engine, view, width, theme) {
       assert.equal(covered, false, `${name}: the actions leave the name clear`);
       assert.deepEqual(await noticeFits(page, '.thread', 'note2#0'), { over: 0, clear: true }, `${name}: the read-aloud notice fits over the time and the words`);
     }
+    if (channel) assert.deepEqual(await popupsSpill(page, view, '.thread'), [], `${name}: each message's menu and reactions stay in the channel, whatever the length of the name`);
     await page.locator('.thread .thread-bar[data-thread="stop"]').click();
     await page.locator('.thread-list [data-msg^="stop#"]').waitFor();
     await page.waitForTimeout(300);
@@ -120,6 +151,7 @@ async function run(engine, view, width, theme) {
     if (!channel) return;
     const thread = await measure(page, '.thread-list');
     assert.deepEqual(await noticeFits(page, '.thread-list', thread.rows[1].key), { over: 0, clear: true }, `${name}: the notice fits in the thread too`);
+    assert.deepEqual(await popupsSpill(page, view, '.thread-list'), [], `${name}: each message's menu and reactions stay in the thread, whatever the length of the name`);
     console.log(`${name}: ${JSON.stringify(channel.rows.map((r) => [r.key, r.name, r.you, r.photo]))}`);
     const mine = view === 'host' ? ['stop'] : ['build'];
     assert.deepEqual(channel.rows.map((r) => r.key.replace(/#.*/, '')), ['pause', 'stop', 'note1', 'note2', 'build'], `${name}: every message in the channel`);
@@ -145,5 +177,5 @@ async function run(engine, view, width, theme) {
   }
 }
 
-await Promise.all([[chromium, 'host', 1280, 'light'], [chromium, 'host', 1280, 'dark'], [webkit, 'host', 560, 'light'], [webkit, 'guest', 1280, 'light'], [chromium, 'guest', 560, 'dark']].map((c) => run(...c)));
+await Promise.all([[chromium, 'host', 1280, 'light'], [chromium, 'host', 1280, 'dark'], [chromium, 'host', 1080, 'light'], [webkit, 'host', 560, 'light'], [webkit, 'guest', 1280, 'light'], [chromium, 'guest', 560, 'dark']].map((c) => run(...c)));
 console.log('every message starts at the left: check passed');

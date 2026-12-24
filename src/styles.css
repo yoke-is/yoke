@@ -699,12 +699,15 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .msg.spoken > .who > b, .msg.spoken > .who > .person-pill b { font-weight: 700; }
 .msg.spoken > .who > :is(b, .person-pill) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg .who-tools { flex: none; display: flex; align-items: center; gap: 8px; }
+/* After a long name they are near the right edge, so their menus open leftwards. */
+.msg.spoken .who-tools :is(.items, .reaction-picker) { left: auto; right: 0; }
 /* A narrow chat has no room for a name and its actions in one row: there they sit in the gap above
-   it, clear of the name, and their menus open from the right. */
+   it, clear of the name. */
 main.chat.narrow .msg.spoken .who-tools { position: absolute; top: -20px; right: 0; padding: 0 0 0 4px; border-radius: var(--radius-control); }
 main.chat.narrow .msg.spoken:hover > .who > .who-tools, main.chat.narrow .msg.spoken .who-tools:focus-within { background: var(--white); }
 main.chat.narrow .msg.spoken .who-tools > :is(.msg-menu, .reaction-add) { position: static; }
-main.chat.narrow .msg.spoken .who-tools :is(.items, .reaction-picker) { left: auto; right: 0; }
+/* As wide as the narrowest chat, so it takes some of the margin. */
+main.chat.narrow .msg.spoken .who-tools .reaction-picker { right: -8px; }
 /* Why a message can't be read aloud is a sentence beside its button: the row grows to hold it. */
 .msg.spoken > .who:has(.listen-notice) { height: auto; min-height: var(--face); flex-wrap: wrap; }
 .msg.spoken > .who > .who-tools:has(.listen-notice) { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; }
