@@ -123,13 +123,14 @@ describe("talking in the phone's chat", () => {
     const events = [
       old,
       { type: "sent", id: "m1", at: 2, text: "From the Mac", to: "p1", label: "yoke" },
+      { type: "reply", id: "m0", at: 2, file: "m0.1.md", seq: 1, is_final: true, text: "An older question's answer." },
       { type: "posted", id: "o2", at: 3, file: "b.md", text: "See [the PR](https://example.com/1).\n\nDone." },
     ];
     chat.update(base({ events }));
     await flush();
     chat.update(base({ events }));
     await flush();
-    expect(deps.voice.speak.mock.calls.map(([t]) => t)).toEqual(["See the PR.", "Done."]);
+    expect(deps.voice.speak.mock.calls.map(([t]) => t)).toEqual(["An older question's answer.", "See the PR.", "Done."]);
     vi.useFakeTimers();
     type("@eng1");
     deps.voice.stop.mockResolvedValueOnce({ text: "ship it", interrupted: false });
