@@ -339,22 +339,36 @@ fn one_list(lists: &[PathBuf], dir: &Path) -> Result<Option<PathBuf>> {
     match compact[..] {
         [] => {}
         [list] => {
-            std::fs::copy(list, &one).map_err(|_| list_unread(list))?;
+            // Not `fs::copy`, which keeps a read-only mode: ssh-keygen writes to this file.
+            let bytes = std::fs::read(list).map_err(|_| list_unread(list))?;
+            std::fs::write(&one, bytes)?;
             args.push("-u".into());
         }
         // ssh-keygen adds keys to a compact list, and can't join two.
-        [..] => return Err(failed("Your ssh config names two lists of revoked keys (RevokedHostKeys) for that Mac that Yoke can't check together, so it won't use your password there. Choose I'll set up the key myself.")),
+        [..] => return Err(failed(super::PASSWORD_LISTS)),
     }
     args.extend(["-f".into(), path_arg(&one)]);
     args.extend(plain.iter().map(|list| path_arg(list)));
     if !run(KEYGEN, &args, None)?.success() {
-        return Err(list_unread(plain[0]));
+        return Err(failed(super::PASSWORD_LISTS));
     }
     Ok(Some(one))
 }
 
+/// Whether `lists` of revoked keys can't be made one for the login: more than one is compact.
+pub(super) fn cant_join(lists: &[PathBuf]) -> Result<bool> {
+    if lists.len() < 2 {
+        return Ok(false);
+    }
+    let mut compact = 0;
+    for list in lists {
+        compact += usize::from(is_compact(list)?);
+    }
+    Ok(compact > 1)
+}
+
 fn list_unread(list: &Path) -> BridgeError {
-    failed(&format!("Your ssh config names a list of revoked keys (RevokedHostKeys) that Yoke can't read, {}. ssh refuses every Mac while it can't read that list. Fix the list or the config, then check again.", list.display()))
+    failed(&format!("Your ssh config names a list of revoked keys (RevokedHostKeys) that Yoke can't read, {}, so it can't tell whether that Mac's key was revoked. Fix the list or the config, then check again.", list.display()))
 }
 
 /// Whether `list` is in the compact form `ssh-keygen -k` makes.
@@ -364,8 +378,8 @@ fn is_compact(list: &Path) -> Result<bool> {
 }
 
 /// Whether ssh's list of revoked keys `list` (public keys, one a line, or the compact form
-/// `ssh-keygen -k` makes) holds the key in `line`. ssh refuses every Mac while it can't read the
-/// list, so then this says to fix it.
+/// `ssh-keygen -k` makes) holds the key in `line`. An error that says to fix the list when it can't
+/// be read, since it might hold the key.
 fn in_revoked_list(list: &Path, line: &str) -> Result<bool> {
     let unread = || list_unread(list);
     let dir = tempfile::Builder::new().prefix("yoke-revoked").tempdir()?;
@@ -1011,6 +1025,47 @@ mod tests {
     }
 
     #[test]
+    fn a_live_look_asks_the_config_about_the_macs_other_names_too() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = |n: &str| dir.path().join(n);
+        std::fs::write(
+            path("config"),
+            "Host mini\n RevokedHostKeys /u/mini-list\nHost studio\n RevokedHostKeys /u/studio-list\n",
+        )
+        .unwrap();
+        let script = format!(
+            "#!/bin/sh\nexec /usr/bin/ssh -F '{}' \"$@\"\n",
+            path("config").display()
+        );
+        std::fs::write(path("ssh"), script).unwrap();
+        std::fs::set_permissions(path("ssh"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let tool = Some(path_arg(&path("ssh")));
+        let config = crate::store::Config {
+            tools: crate::store::ToolPaths {
+                kitchen: tool.clone(),
+                bd: tool.clone(),
+                plow: tool.clone(),
+                ssh: tool,
+            },
+            ..Default::default()
+        };
+        let store = crate::store::Store::new(path("support"));
+        let live = Live {
+            bridge: Arc::new(KitchenBridge::with_config(store, config, path("control"))),
+            stop: Arc::new(Stop::load(dir.path())),
+        };
+        let reach = WorkerReach {
+            address: "mini.local".into(),
+            ..at(Some("studio"))
+        };
+        assert_eq!(
+            live.target("mini", &reach).unwrap().revoked_lists,
+            [PathBuf::from("/u/mini-list"), "/u/studio-list".into()]
+        );
+    }
+
+    #[test]
     fn a_known_hosts_path_with_a_space_before_a_slash_or_at_its_end_is_still_read() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("a ")).unwrap();
@@ -1063,6 +1118,24 @@ mod tests {
         std::fs::copy(path("krl a"), path("krl b")).unwrap();
         assert!(one_list(&[path("krl a"), path("krl b")], dir.path()).is_err());
         assert!(one_list(&[path("plain a"), path("gone")], dir.path()).is_err());
+        // A list the person keeps read-only is joined too.
+        use std::os::unix::fs::PermissionsExt;
+        let read_only = std::fs::Permissions::from_mode(0o444);
+        std::fs::set_permissions(path("krl b"), read_only).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let one = one_list(&[path("krl b"), path("plain b")], out.path())
+            .unwrap()
+            .unwrap();
+        for key in &keys[..2] {
+            assert!(in_revoked_list(&one, &format!("m {key}")).unwrap());
+        }
+        // A list that can't be joined isn't blamed on another that can.
+        std::fs::write(path("junk"), "not a key\n").unwrap();
+        let e = one_list(&[path("plain a"), path("junk")], out.path()).unwrap_err();
+        assert!(
+            matches!(e, BridgeError::Refused(ref m) if m.contains("RevokedHostKeys") && !m.contains("plain a")),
+            "{e:?}"
+        );
         assert_eq!(one_list(&[], dir.path()).unwrap(), None);
         assert_eq!(
             one_list(&[path("gone")], dir.path()).unwrap(),

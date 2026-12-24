@@ -49,6 +49,8 @@ pub enum NoPassword {
     NotOwnKey,
     /// This known_hosts file can't be read, so it might revoke the Mac's key.
     CantCheck(PathBuf),
+    /// The ssh config names several compact lists of revoked keys, and the login takes one.
+    ListsApart,
 }
 
 impl NoPassword {
@@ -57,6 +59,7 @@ impl NoPassword {
             NoPassword::Proxied => PASSWORD_PROXIED,
             NoPassword::NotOwnKey => PASSWORD_NOT_OWN_KEY,
             NoPassword::CantCheck(file) => return refused(&cant_check(&file)),
+            NoPassword::ListsApart => PASSWORD_LISTS,
         })
     }
 }
@@ -72,6 +75,9 @@ fn no_password(
     }
     if let Err(file) = revocations(&target.revoking_files()) {
         return Ok(Some(NoPassword::CantCheck(file)));
+    }
+    if live::cant_join(&target.revoked_lists)? {
+        return Ok(Some(NoPassword::ListsApart));
     }
     Ok((!saved_by_person(link, reach, target)?).then_some(NoPassword::NotOwnKey))
 }
@@ -763,6 +769,10 @@ const CANT_READ: &str = "Yoke can't read";
 /// Why the password isn't used for a Mac the ssh config reaches through another machine: the login
 /// follows no proxy from that config, so it would dial some other machine or none.
 pub(crate) const PASSWORD_PROXIED: &str = "Your ssh config reaches that Mac through another machine, so Yoke won't use your password there. Choose I'll set up the key myself.";
+
+/// Why the password isn't used when the ssh config names lists of revoked keys that can't be made
+/// the one the login takes.
+pub(crate) const PASSWORD_LISTS: &str = "Your ssh config names several lists of revoked keys (RevokedHostKeys) for that Mac that Yoke can't check together, so it won't use your password there. Choose I'll set up the key myself.";
 
 /// Why the password isn't used for a Mac whose host key only the shared list, or some other
 /// source in the ssh config, vouches for: the login checks the person's own files alone.

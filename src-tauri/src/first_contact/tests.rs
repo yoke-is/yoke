@@ -33,6 +33,8 @@ struct Fake {
     revoked: Cell<bool>,
     /// The keys in the ssh config's list of revoked keys.
     revoked_list: RefCell<Option<Vec<&'static str>>>,
+    /// More such lists, as files.
+    more_lists: RefCell<Vec<PathBuf>>,
     /// Files the config names for the Mac's other names.
     revoking_too: RefCell<Vec<PathBuf>>,
     /// The person's known_hosts files, as their ssh config names them.
@@ -71,6 +73,7 @@ impl Fake {
             silent: Cell::new(false),
             revoked: Cell::new(false),
             revoked_list: RefCell::default(),
+            more_lists: RefCell::default(),
             revoking_too: RefCell::default(),
         }
     }
@@ -111,6 +114,7 @@ impl Link for Fake {
             revoking_too: self.revoking_too.borrow().clone(),
             revoked_lists: (self.revoked_list.borrow().iter())
                 .map(|_| "/revoked".into())
+                .chain(self.more_lists.borrow().iter().cloned())
                 .collect(),
         })
     }
@@ -1298,6 +1302,34 @@ fn a_revocation_kept_for_another_of_the_macs_names_counts() {
     assert_eq!(c.no_password, Some(NoPassword::CantCheck(other)));
     assert!(authorize(&f, "Mini.local", "hunter2").is_err());
     assert!(f.authorized.borrow().is_empty());
+}
+
+#[test]
+fn lists_of_revoked_keys_the_login_cant_take_together_stop_the_password_step() {
+    let f = Fake::new(ReachStep::Login);
+    let lists = ["krl a", "krl b", "plain"].map(|n| f.dir.path().join(n));
+    f.write("krl a", "SSHKRL\n\0a");
+    f.write("krl b", "SSHKRL\n\0b");
+    f.write("plain", "# none\n");
+    // One compact list can take the plain one's keys.
+    *f.more_lists.borrow_mut() = vec![lists[0].clone(), lists[2].clone()];
+    assert_eq!(look(&f, "Mini.local").unwrap().step, "login");
+    *f.more_lists.borrow_mut() = lists.to_vec();
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!(c.step, "own_key");
+    assert_eq!(
+        serde_json::to_value(&c).unwrap()["no_password"],
+        "lists_apart",
+        "the window reads the reason by this name"
+    );
+    f.made_key.set(true);
+    let e = authorize(&f, "Mini.local", "hunter2").unwrap_err();
+    assert!(
+        matches!(e, BridgeError::Refused(ref m) if m == PASSWORD_LISTS),
+        "{e:?}"
+    );
+    assert!(f.authorized.borrow().is_empty());
+    assert_eq!(f.log_text(), "", "no key was made for it");
 }
 
 #[test]
