@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => {
   const state = { projects: [{ id: "p", kitchen: { host: "imac" } }], status: new Map<string, unknown>() };
-  return { call: vi.fn(), render: vi.fn(), state, statusWriter: (id: string) => (st: unknown) => state.status.set(id, st) };
+  return { call: vi.fn(), render: vi.fn(), state, swarmPreparing: () => false, statusWriter: (id: string) => (st: unknown) => state.status.set(id, st) };
 });
 vi.mock("./app", () => app);
 const room = vi.hoisted(() => ({ waitingToJoin: vi.fn((): { name: string }[] => []), askingToJoin: vi.fn((): string[] => []) }));
