@@ -59,7 +59,7 @@ describe("@help in chat", () => {
     app.state.status = new Map([["p", sous]]);
   });
 
-  it("the account menu's Help posts @help as the user and Help answers 'How can I help?'", async () => {
+  it("the sidebar's Help posts @help as the user and Help answers 'How can I help?'", async () => {
     const m = await load();
     m.chat.threads.set("p", []);
     const { openHelp } = await import("./helpCard");

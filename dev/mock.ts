@@ -184,6 +184,7 @@
 //   remotecooks         the remote project shows AP and four agents
 //   macs                with signedin: the first project's agents are DROdio's, recorded under his sign-in and
 //                       under this Mac's account, plus two of Mark's; the remote project shows AP and four agents
+//   namesake            with macs: one more agent, of another account with DROdio's shown name
 //   researchers         the lead's two researchers: researcher 1 working on a question, researcher 2 idle
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
@@ -433,8 +434,8 @@ function autonomyInstructions() {
     const at = order[Math.min(order.indexOf(p.merge), order.indexOf(p.act))];
     const deploys = p.deploy ? "" : " a deployment (automatic deploys are off),";
     const fallback = at === "low"
-      ? `- Autonomy is ${p.name}. Ask the host before you change anything: read, research and propose freely, recommend one option, then wait for a go-ahead before acting or merging.\n`
-      : `- Autonomy is ${p.name}. Act on everything below ${names[at]} risk without asking the host: pick the option you'd recommend, do it, and say what you chose in your reply. Ask only for work at ${names[at]} risk or higher,${deploys} spending money, acting as the host with people outside the project, or a step only a person can do (a sign-in, a password, a device in their hands). Below that, never end with "Approve?" or "Shall I…?".\n`;
+      ? `- Autonomy is ${p.name}. Ask the owner before you change anything: read, research and propose freely, recommend one option, then wait for a go-ahead before acting or merging.\n`
+      : `- Autonomy is ${p.name}. Act on everything below ${names[at]} risk without asking the owner: pick the option you'd recommend, do it, and say what you chose in your reply. Ask only for work at ${names[at]} risk or higher,${deploys} spending money, acting as the owner with people outside the project, or a step only a person can do (a sign-in, a password, a device in their hands). Below that, never end with "Approve?" or "Shall I…?".\n`;
     return { level: p.code, text: own[p.code] ?? fallback, default: fallback, custom: p.code in own };
   });
 }
@@ -1031,12 +1032,16 @@ const remoteSample = (id: string) => (params.has("remotecooks") || params.has("m
 /** `?macs`: one person's agents on two Macs, recorded under two names, and a guest's. */
 const macsMe = { name: "DROdio", this_mac: true };
 const macsSignedIn = { name: "ana@example.com", user_id: "user_mock", this_mac: false };
+/** An earlier account of the same person's, as the core marks it, and someone else with their shown name. */
+const macsEarlier = { name: "ana@example.com", user_id: "user_before", this_mac: false, same_as: "user_mock" };
+const macsNamesake = { name: "DROdio", user_id: "user_namesake", this_mac: false };
 const macsGuest = { name: "Mark Ku", user_id: "user_mark", this_mac: false };
 const macsAgents: KitchenStatus["agents"] = [
   { name: "sous", role: "sous", state: "idle", active: null, backend: "claude", owner: macsMe },
   { name: "hazel", role: "eng", state: "busy", active: "424d9c61", backend: "claude", owner: macsSignedIn },
-  { name: "maple", role: "eng", state: "busy", active: "a0ec9e61", backend: "codex", owner: macsSignedIn },
+  { name: "maple", role: "eng", state: "busy", active: "a0ec9e61", backend: "codex", owner: macsEarlier },
   { name: "otter", role: "reviewer", state: "idle", active: null, backend: "claude", owner: macsMe },
+  ...(params.has("namesake") ? [{ name: "twin", role: "eng", state: "idle", active: null, backend: "claude", owner: macsNamesake }] : []),
   { name: "mark-1", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", owner: macsGuest },
   { name: "mark-2", role: "eng", state: "idle", active: null, backend: "codex", owner: macsGuest },
 ];
@@ -1728,7 +1733,6 @@ mockIPC(async (cmd, args) => {
         : !limitPaused && !["idle", "busy"].includes(x.state) ? "not_running"
         : keptPaused().some((k) => k.project === project && k.cook === x.name) ? "kept"
         : movedBack ? "held"
-        : limitPaused || !switchAt() || (x.state === "idle" && !x.active && !x.queued) ? "in_place"
         : "replaced";
       return { project, cook: x.name, account: x.account ?? `${backend}-default`, how };
     });
@@ -1892,7 +1896,7 @@ mockIPC(async (cmd, args) => {
     case "guest_join": {
       await new Promise((r) => setTimeout(r, 400));
       const code = params.get("joinerror");
-      if (code) throw { kind: "failed", message: JOIN_ERRORS[code] ?? "Yoke couldn't join this project just now. Try again, or ask the host for a new link." };
+      if (code) throw { kind: "failed", message: JOIN_ERRORS[code] ?? "Yoke couldn't join this project just now. Try again, or ask the owner for a new link." };
       joined = true;
       rejoined = true;
       fillInvited();
@@ -1922,7 +1926,7 @@ mockIPC(async (cmd, args) => {
       save(p);
       // A guest's window lists only the room, shaped as guest.rs GuestRoom::project draws it.
       // ?project=NAME names it. Other commands still find the first seeded project by this id.
-      const shared = (id: string) => ({ id, name: params.get("project") ?? "Shared project", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: p[0].chief ?? "", subtitle: "", improving: false });
+      const shared = (id: string) => ({ id, name: params.get("project") ?? "Shared project", folder: "", kitchen: { host: "the owner's Mac", name: "kitchen" }, chief: p[0].chief ?? "", subtitle: "", improving: false });
       if (params.get("mode") === "guest") return [shared(p[0].id), ...(hostsToo ? p.filter((q) => added(q.id)) : [])];
       if (joined && firstRun) return [shared(p[0].id)];
       return joined ? [...p, shared(INVITED)] : p;
@@ -2222,11 +2226,11 @@ mockIPC(async (cmd, args) => {
         // Owner that only Owners steer, and an Owner that the host approves each request first,
         // unless the agent is at YOLO (or lets Sam's requests through).
         if (guestIn(a.id) && cutOff) throw CUT_OFF;
-        if (guestIn(a.id) && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can steer an agent." };
+        if (guestIn(a.id) && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Admin who has been let in can steer an agent." };
         if (!cook || cook === "sous") throw { kind: "invalid", message: "Steer goes to one agent: start the message with its @name." };
         if (guestIn(a.id)) {
           const own = (await agentMock("agent_autonomy", { id: a.id, cook })) as { level: string; approves: { id: string }[] };
-          if (own.level !== "yolo" && !own.approves.some((x) => x.id === "user_sam")) throw { kind: "invalid", message: "The host approves each request to their agents first, so a steer can't go. Send it as a message instead." };
+          if (own.level !== "yolo" && !own.approves.some((x) => x.id === "user_sam")) throw { kind: "invalid", message: "The owner approves each request to their agents first, so a steer can't go. Send it as a message instead." };
         }
         const agent = status.agents.find((x) => x.name === cook);
         if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message.` };
@@ -2318,7 +2322,7 @@ mockIPC(async (cmd, args) => {
       // In a joined project the host's app cancels only the asker's own message, for an Owner or Collaborator.
       if (guestIn(a.id)) {
         if (cutOff) throw CUT_OFF;
-        if (params.get("access") === "viewer") throw { kind: "invalid", message: "Only an Owner or Collaborator can cancel a message." };
+        if (params.get("access") === "viewer") throw { kind: "invalid", message: "Only an Admin or Collaborator can cancel a message." };
         const waiting = guestOutbox.findIndex((x) => x.id === message);
         if (waiting >= 0) {
           guestOutbox.splice(waiting, 1);
@@ -2361,7 +2365,7 @@ mockIPC(async (cmd, args) => {
       return agentSnapshot("chat_outbox", a.id, asRead(a.id, thread(a.id)), (args as { since?: unknown }).since);
     // As the core does: one copy for each agent the post's leading @mentions name, from the host.
     case "agent_thread_post": {
-      if (guestIn(a.id)) throw { kind: "invalid", message: "Only the host can post to the agents' thread." };
+      if (guestIn(a.id)) throw { kind: "invalid", message: "Only the owner can post to the agents' thread." };
       const text = String((args as { text?: unknown }).text ?? "").trim();
       const names: string[] = [];
       let rest = text;
@@ -2997,7 +3001,7 @@ mockIPC(async (cmd, args) => {
     // An Owner's new agent: the mock host's app starts it, as its own Add agents would.
     case "guest_hire": {
       await new Promise((r) => setTimeout(r, 600));
-      if (params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can add agents." };
+      if (params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Admin who has been let in can add agents." };
       if (cutOff) throw CUT_OFF;
       const project = find(a.id);
       if (!project) throw { kind: "invalid", message: "That project is no longer here." };
@@ -3364,9 +3368,9 @@ mockIPC(async (cmd, args) => {
     // Memory found, without the ones it dismissed or which Library item a find came from.
     case "room_memory": {
       if (!guestIn(a.id)) throw { kind: "invalid", message: "This project's Memory is on this Mac." };
-      if (params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner the host let in can open the project's Memory." };
+      if (params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Admin the owner let in can open the project's Memory." };
       await new Promise((r) => setTimeout(r, 200));
-      if (params.get("memory") === "off") throw { kind: "invalid", message: "The host hasn't turned on Memory for this project." };
+      if (params.get("memory") === "off") throw { kind: "invalid", message: "The owner hasn't turned on Memory for this project." };
       const dismissed = dismissedFinds(a.id);
       const moments = foundMoments(a.id).filter((m) => !dismissed.some((d) => d.moment === m.id)).map((m) => ({ ...m, library_item: undefined }));
       return { state: "ready", moments, feedback: [], missing: [] };
@@ -3628,6 +3632,18 @@ mockIPC(async (cmd, args) => {
     }
     case "own_agents_here":
       return mockNodeAgents.filter((n) => n.life === "running").map((n) => [n.name, n.runtime]);
+    case "message_timing_read":
+      return {
+        messages: 72,
+        stages: [
+          { stage: "received", count: 72, median_ms: 640, p95_ms: 4_200 },
+          { stage: "first_words", count: 66, median_ms: 146_000, p95_ms: 3_156_000 },
+          { stage: "picked_up", count: 61, median_ms: 95_000, p95_ms: 2_900_000 },
+          { stage: "answered", count: 58, median_ms: 344_000, p95_ms: 5_460_000 },
+        ],
+        stand_in: 0,
+        raced: 0,
+      };
     case "guest_own_agents":
     case "node_agents":
       return mockNodeAgents.filter((n) => n.project === a.id).map((n) => ({ ...n }));
@@ -3814,7 +3830,7 @@ mockIPC(async (cmd, args) => {
     }
     case "site_access_set": previewAccess.set(String(a.id), String(a.access)); return null;
     case "site_preview_open":
-      ((window as unknown as { __opened?: string[] }).__opened ??= []).push(`as the host: ${a.id}`);
+      ((window as unknown as { __opened?: string[] }).__opened ??= []).push(`as the owner: ${a.id}`);
       return null;
     // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: waiting for credits; `?site=several`: the project and its dashboard;
     // `?site=unlisted`: the relay has a product up that this Mac never logged; `?site=worker`: the project deploys as its own Worker;

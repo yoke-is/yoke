@@ -109,7 +109,7 @@ it("leaves its next read alone once the page is gone, as after a test file's env
 
 it.each(["owner", "collaborator", "viewer"])("lists and stops the agents a person started for a project they joined, while they are its %s", async (access) => {
   const { nodeAgents } = await import("./nodeAgents");
-  const joined = { ...(p as object), kitchen: { host: "the host's Mac", name: "kitchen" } } as never;
+  const joined = { ...(p as object), kitchen: { host: "the owner's Mac", name: "kitchen" } } as never;
   app.state.joined = { access };
   listed.agents = [{ id: "a1", name: "Atlas", life: "running", at: 1 }];
   nodeAgents(joined);
