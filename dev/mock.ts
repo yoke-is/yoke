@@ -87,6 +87,7 @@
 //   erases              with signedin: Delete account lists three projects on the server that go with the account
 //   kwmode=MODE         a project's Knightwatch mode (default automatic)
 //   kwsetup             Knightwatch isn't installed yet
+//   kwfork=N            pull request N comes from a fork, so Knightwatch refuses it
 //   leads               Marketing and Engineering jobs are on, one with a refusal and one with an exception
 //   library=demo        the Library starts with demo items
 //   lifecycle           history from a short-lived agent that is gone
@@ -104,6 +105,8 @@
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
 //   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
+//   nodepaired=yes|unknown|stuck  this Mac's node keeps a pairing, Yoke can't tell, or keeps one
+//                       whose Unpair fails because the node isn't running: Sign out and Remove this Mac ask first
 //   members=N           the first room is open with N admitted people and one waiting; the app
 //                       bar's member circles, room reads and the Share dialog also need relay=up
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
@@ -112,6 +115,7 @@
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
 //   mode=fresh          a first run: no projects until Host setup opens one
 //   mode=guest          this Mac is a guest in every project
+//   movedproject        every project is on its project server: a private channel can't be opened again
 //   movefail            moving a limit-paused agent to another account fails
 //   moved[=handoff]     Yoke moved an agent to another account a minute ago; =handoff: and the
 //                       handover of its tickets to the replacement failed
@@ -199,11 +203,13 @@
 //   slowswarm           each Mac takes 4 s to get its projects' swarms ready
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
+//   support=fail        Help's Create ticket fails: yoke.is support can't be reached
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
 //   stopsharing=lost    Stop sharing gets no answer, and doesn't go through
 //   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
 //                       node: this Mac's node hasn't confirmed Stop)
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
+//   supportdm           one unread message from the Yoke team (DROdio) in the Inbox: Yoke team messages
 //   streamwho=lost      the answer to a live stream's first change of who can watch never arrives
 //   syncfail            GitHub sync on the Board stops with bd's reason (a missing token)
 //   tasknews            the Inbox has news that task-7k2.7, a needs-you task you're Accountable for, is blocked
@@ -265,6 +271,8 @@ let mockDeployNote: string | null = null;
 const params = new URLSearchParams(location.search);
 /** Settings → Macs' pairings, by host, once the page has read or changed one. */
 let mockMachines: Map<string, Record<string, unknown>> | null = null;
+/** This Mac's node's pairing (`?nodepaired=`): true, false, or null when it can't be read. */
+let mockNodePaired: boolean | null = params.get("nodepaired") === "unknown" ? null : ["yes", "stuck"].includes(params.get("nodepaired") ?? "");
 // `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
@@ -273,6 +281,7 @@ const previewAccess = new Map<string, string>();
 const previewOnline = new Map<string, boolean>();
 const namedPreviews = new Map<string, { id: string; name: string; folder: string }>();
 const siteMode = params.get("site");
+let mockTicket: { number: number; subject: string; url: string; status: string; messages: { role: string; body: string; created_at: string }[] } | null = null;
 const demoPreview = (project: string) => `${project}.786b15ecd0f3da6e`;
 const previewUrl = (id: string) => `https://ydp-${id.includes(".") ? id.toLowerCase().replace(".", "-") : "3f2a9c41d07be5a1c8e2"}.yoke-is.workers.dev`;
 function namedProducts(project: string) {
@@ -294,6 +303,24 @@ const mockLive = (l: { expires: number | null }) => l.expires === null || l.expi
 // (as a Viewer with `&waiting=viewer`, or let in before and asking again with `&waiting=again`).
 // The app reads the room only while the relay is up, so add `&relay=up` to see them.
 // `?photos`: every other person has a photo.
+/** The core reads only with the token of the account the window asks as. */
+function supportAsked(a: Record<string, unknown> | undefined) {
+  if (!a?.expectedUser) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
+}
+
+/** Messages with the Yoke team (support_dm_*): DROdio is the one member. */
+const mockSupport: {
+  ids: number;
+  members: { handle: string; name: string }[];
+  conversations: { id: number; as: "user" | "member"; with: { handle?: string; name: string }; messages: { id: number; from: "me" | "them"; body: string; created_at: string }[] }[];
+} = { ids: 0, members: [{ handle: "cs_00000000000000d1", name: "DROdio" }], conversations: [] };
+if (params.has("supportdm")) {
+  mockSupport.ids = 2;
+  mockSupport.conversations.push({ id: 1, as: "user", with: mockSupport.members[0], messages: [
+    { id: 1, from: "me", body: "Hey @DROdio, I wanted to share this with you: the Board feels great.", created_at: new Date(Date.now() - 3600e3).toISOString() },
+    { id: 2, from: "them", body: "Thanks! Glad it helps. What would you change first?", created_at: new Date(Date.now() - 600e3).toISOString() },
+  ] });
+}
 const photoOf = (i: number) => (params.has("photos") && i % 2 === 0 ? { photo: `https://img.clerk.com/mock-${i}` } : {});
 if (params.has("members")) {
   const names = ["Sam Ortiz", params.has("namesakes") ? "Sam Ortiz" : "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
@@ -769,7 +796,7 @@ const mockChannels = (project: string) => {
 };
 const channelsView = (project: string) => {
   const saved = mockChannels(project);
-  return { channels: [{ id: "general", name: "General", at: 0 }, ...saved.channels], placed: { ...saved.placed } };
+  return { channels: [{ id: "general", name: "General", at: 0 }, ...saved.channels], placed: { ...saved.placed }, ...(params.has("movedproject") ? { moved: true } : {}) };
 };
 /** The channels the host's app shares with an invited person (`shared_with` in channels.rs): never one they aren't in. */
 const channelsForGuest = (project: string) => {
@@ -1084,12 +1111,15 @@ const record = (id: string, e: ChatEvent) => {
   const held = heldThreads.get(id);
   if (held) held.push(e);
   else localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
-  if (!params.has("nopush")) void emit("thread-changed", id);
+  // Nothing answers an event until mockIPC below, and a line seeded before it is in the app's first read.
+  if (!params.has("nopush") && "__TAURI_INTERNALS__" in window) void emit("thread-changed", id);
 };
-// window.__agentMentions(project, text): Sam asks something and the agent Dragon answers with
-// `text`, which can @-mention the host, as a check of mention banners needs.
-(window as unknown as { __agentMentions?: (project: string, text: string) => string }).__agentMentions = (project, text) => {
+// window.__agentMentions(project, text, channel?): Sam asks something and the agent Dragon answers with
+// `text`, which can @-mention the host, as a check of mention banners needs. With `channel`, both
+// are in it.
+(window as unknown as { __agentMentions?: (project: string, text: string, channel?: string) => string }).__agentMentions = (project, text, channel) => {
   const id = `01MENTION${Date.now()}`;
+  if (channel) placeInChannel(project, id, channel);
   record(project, { type: "sent", id, at: Date.now(), text: "Who should check the launch copy?", to: project, label: "Dragon", cook: "Dragon", author: { id: "user_sam", name: "Sam", role: "guest" } });
   record(project, { type: "reply", id, at: Date.now() + 1, file: `${id}.md`, seq: null, is_final: true, from: "Dragon", text });
   return id;
@@ -1147,6 +1177,10 @@ function headerSize(data: string): string {
   }
   return "";
 }
+/** Where an event is in the thread, for an image's reference: its index, or the `line` it was
+ *  seeded with. The app's own thread file only grows, so a place there never changes; a check that
+ *  puts an event in the middle seeds each with its line. */
+const lineOf = (e: ChatEvent, at: number) => (e as { line?: number }).line ?? at;
 /** The events at `from` on in thread `id` as the window gets them: each image a reference
  *  (`yoke-image:<thread>.<index>.<n>.<length>[.<width>.<height>]`), as chat.rs's
  *  `refer_images` sends them. */
@@ -1155,7 +1189,7 @@ function referImages(id: string, events: ChatEvent[], from = 0): ChatEvent[] {
     let n = 0;
     const refer = (text: string) => text.split("\n").map((line) => {
       const m = IMAGE_LINE.exec(line.trim());
-      return m ? `![${m[1]}](yoke-image:${id}.${from + i}.${n++}.${m[2].length}${headerSize(m[2])})` : line;
+      return m ? `![${m[1]}](yoke-image:${id}.${lineOf(e, from + i)}.${n++}.${m[2].length}${headerSize(m[2])})` : line;
     }).join("\n");
     const x = { ...e } as ChatEvent & { text?: string; context?: string };
     if (typeof x.text === "string") x.text = refer(x.text);
@@ -1166,7 +1200,7 @@ function referImages(id: string, events: ChatEvent[], from = 0): ChatEvent[] {
 /** The data URL a reference stands for. */
 function referredImage(reference: string): string {
   const [id, at, n] = reference.replace(/^yoke-image:/, "").split(".");
-  const e = thread(id)[Number(at)] as (ChatEvent & { text?: string; context?: string }) | undefined;
+  const e = thread(id).find((e, i) => lineOf(e, i) === Number(at)) as (ChatEvent & { text?: string; context?: string }) | undefined;
   const images = [e?.text, e?.context].flatMap((t) => (t ?? "").split("\n").map((l) => IMAGE_LINE.exec(l.trim())?.[2]).filter((d): d is string => !!d));
   const data = images[Number(n)];
   if (!data) throw { kind: "not_found", message: "That image is no longer in this thread." };
@@ -1283,7 +1317,7 @@ if (params.has("agentpaused") && !thread(seed[0].id).some((e) => e.id === "01AGE
   const ap = { name: "AP", project: seed[1].id };
   const said = ["@AP can you take the relay check?", "@AD yes, after the build.", "@AP the build is green.", "@AD relay looks slow on the iMac.", "@AP try the staging relay.", "@AD staging is slow too."];
   said.forEach((text, n) => record(project, { type: "agent_chat", id: `01AGENTLOOP${n}`, at: at + n * 60_000, from: n % 2 ? ap : ad, to: n % 2 ? ad : ap, text }));
-  record(project, { type: "posted", id: "01AGENTPAUSED", at: at + 7 * 60_000, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.** They have posted 6 times in a row in their thread with no word from you. Write in this chat and Yoke sends their next post." });
+  record(project, { type: "posted", id: "01AGENTPAUSED", at: at + 7 * 60_000, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.** They have posted 6 times in a row in their thread with no word from you. Write in the message box at the bottom of Chat and Yoke sends their next post." });
 }
 // `?agentnames`: one naming pool across runtimes, visible in chat and agent terminals.
 if (params.has("agentnames") && !thread(seed[0].id).some((e) => e.id === "01NAMEDATLAS")) {
@@ -1698,6 +1732,8 @@ mockIPC(async (cmd, args) => {
     retired.add(a.cook);
     return null;
   }
+  // The sample's idle agents stay on screen however long the page is open.
+  if (cmd === "agent_retire_finished") return { state: "waiting" };
   if (cmd === "agent_brief" && remoteSample(a.id)) return remoteBrief;
   if ((cmd.startsWith("agent_") && cmd !== "agent_hire" && cmd !== "agent_models" && cmd !== "agent_thread_post") || cmd === "set_agent_alias") return agentMock(cmd, a);
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
@@ -1751,6 +1787,7 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 1000));
       return (person = MOCK_PERSON);
     case "auth_sign_out":
+      if (a.expectedUser && a.expectedUser !== person?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
       return (person = null);
     case "auth_remove_mac":
     case "auth_delete_account":
@@ -1758,6 +1795,14 @@ mockIPC(async (cmd, args) => {
       if (a.expectedUser !== person?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
       return (person = null);
     case "auth_cancel_sign_in":
+      return null;
+    case "node_paired":
+      return mockNodePaired;
+    case "node_unpair":
+      await new Promise((r) => setTimeout(r, 600));
+      if (params.get("nodepaired") === "stuck") throw { kind: "refused", message: "This Mac's Yoke node isn't running." };
+      if (!mockNodePaired) throw { kind: "invalid", message: "This Mac isn't paired." };
+      mockNodePaired = false;
       return null;
     // `?erases`: deleting the account takes projects on the server with it.
     case "auth_projects":
@@ -2636,6 +2681,35 @@ mockIPC(async (cmd, args) => {
     case "report_send":
       await new Promise((r) => setTimeout(r, 600));
       return "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
+    // Support on yoke.is: a ticket's number, link and conversation, and the customer success group.
+    // Each answer of yours gets support's reply on the next read.
+    case "support_ticket_create": {
+      await new Promise((r) => setTimeout(r, 400));
+      if (params.get("support") === "fail") throw { kind: "support", message: "Support on yoke.is can't be reached right now. Try again in a few minutes." };
+      const message = String(a.message).trim();
+      mockTicket = {
+        number: 42,
+        subject: message.split("\n")[0].slice(0, 80),
+        url: "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef",
+        status: "awaiting_support",
+        messages: [{ role: "user", body: message, created_at: new Date().toISOString() }],
+      };
+      return mockTicket;
+    }
+    case "support_ticket_read":
+      if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "That ticket isn't on yoke.is any more." };
+      if (mockTicket.messages.at(-1)?.role === "user") {
+        mockTicket.messages.push({ role: "admin", body: "Thanks, we're looking into it. Which version of Yoke are you on?", created_at: new Date().toISOString() });
+        mockTicket.status = "awaiting_user";
+      }
+      return mockTicket;
+    case "support_ticket_send":
+      if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "That ticket isn't on yoke.is any more." };
+      mockTicket.messages.push({ role: "user", body: String(a.message).trim(), created_at: new Date().toISOString() });
+      mockTicket.status = "awaiting_support";
+      return mockTicket;
+    case "support_team":
+      return [{ handle: "cs_0011223344556677", name: "Ada Park" }, { handle: "cs_8899aabbccddeeff", name: "Sam Ortiz" }];
     case "whats_new":
       if (params.get("release") === releasedNotes.version) {
         const seen = localStorage.getItem("yoke-mock-release-seen");
@@ -2692,6 +2766,36 @@ mockIPC(async (cmd, args) => {
       return { domain: had.domain, removed: had.joined };
     }
     // Direct messages: the host is host-me, a guest user_sam (dm.rs keeps them per project).
+    case "support_dm_team":
+      supportAsked(a);
+      return { ok: true, members: mockSupport.members };
+    case "support_dm_list": {
+      supportAsked(a);
+      const after = Number(a?.after ?? 0);
+      const conversations = mockSupport.conversations
+        .map((c) => ({ ...c, messages: c.messages.filter((m) => m.id > after) }))
+        .filter((c) => c.messages.length);
+      const last = Math.max(after, ...conversations.flatMap((c) => c.messages.map((m) => m.id)));
+      return { ok: true, member: null, conversations, last, next: null };
+    }
+    case "support_dm_send": {
+      supportAsked(a);
+      const message = String(a?.message ?? "").trim();
+      if (!message) throw { kind: "invalid", message: "Write a message first." };
+      let c = a?.conversation != null ? mockSupport.conversations.find((x) => x.id === Number(a.conversation)) : mockSupport.conversations.find((x) => x.with.handle === a?.to);
+      if (!c) {
+        const to = mockSupport.members.find((m) => m.handle === a?.to);
+        if (!to) throw { kind: "invalid", message: "That person can't be reached here any more." };
+        c = { id: mockSupport.conversations.length + 1, as: "user", with: to, messages: [] };
+        mockSupport.conversations.push(c);
+      }
+      const id = ++mockSupport.ids;
+      c.messages.push({ id, from: "me", body: message, created_at: new Date().toISOString() });
+      return { ok: true, conversation: c.id, message: id };
+    }
+    case "support_dm_block":
+      supportAsked(a);
+      return { ok: true, blocked: Boolean(a?.on) };
     case "dm_conversations":
     case "dm_conversation":
     case "dm_read":
@@ -3581,13 +3685,33 @@ mockIPC(async (cmd, args) => {
       const key = `yoke-mock-sketches-${a.id}`;
       const keep = a.keep as unknown as { id: string | null; name: string; kind: string; scene: string };
       const list = JSON.parse(localStorage.getItem(key) ?? "[]") as { id: string; kind: string }[];
-      const id = keep.id && !list.some((e) => e.id === keep.id && e.kind === "attached") ? keep.id : `01MOCK${String(Date.now()).padStart(20, "0")}`;
+      // As the core does, an attached or a removed entry isn't written over: Undo still needs a removed one.
+      const gone = JSON.parse(localStorage.getItem(`yoke-mock-sketches-removed-${a.id}`) ?? "[]") as { id: string }[];
+      const fixed = list.some((e) => e.id === keep.id && e.kind === "attached") || gone.some((e) => e.id === keep.id);
+      const id = keep.id && !fixed ? keep.id : `01MOCK${String(Date.now()).padStart(20, "0")}`;
       const entry = { id, name: keep.name.trim(), kind: keep.kind, at: Date.now() };
       localStorage.setItem(key, JSON.stringify([{ ...entry, scene: keep.scene, thumb: `data:image/png;base64,${a.thumb}` }, ...list.filter((e) => e.id !== id)]));
       return entry;
     }
+    // Removed sketches wait beside the list for Undo; the app deletes them after a day.
+    case "sketch_history_removed":
+      return JSON.parse(localStorage.getItem(`yoke-mock-sketches-removed-${a.id}`) ?? "[]").map(({ scene: _, thumb: __, ...item }: { scene: string; thumb: string }) => item);
+    case "sketch_history_remove":
+    case "sketch_history_restore": {
+      const kept = `yoke-mock-sketches-${a.id}`, gone = `yoke-mock-sketches-removed-${a.id}`;
+      const [from, to] = cmd === "sketch_history_remove" ? [kept, gone] : [gone, kept];
+      const read = (key: string) => JSON.parse(localStorage.getItem(key) ?? "[]") as { id: string; at: number }[];
+      const entry = read(from).find((e) => e.id === a.entry);
+      if (!entry) throw { kind: "invalid", message: cmd === "sketch_history_remove" ? "That sketch isn't in this project's history." : "That sketch can't be brought back any more." };
+      localStorage.setItem(from, JSON.stringify(read(from).filter((e) => e.id !== a.entry)));
+      const list = [entry, ...read(to)];
+      localStorage.setItem(to, JSON.stringify(to === kept ? list.sort((x, y) => y.at - x.at) : list));
+      return null;
+    }
     case "sketch_history_scene": {
-      const found = (JSON.parse(localStorage.getItem(`yoke-mock-sketches-${a.id}`) ?? "[]") as { id: string; scene: string }[]).find((e) => e.id === a.entry);
+      // A removed one's drawing is still there for its day, as in the app.
+      const read = (list: string) => JSON.parse(localStorage.getItem(`yoke-mock-${list}-${a.id}`) ?? "[]") as { id: string; scene: string }[];
+      const found = [...read("sketches"), ...read("sketches-removed")].find((e) => e.id === a.entry);
       if (!found) throw { kind: "invalid", message: "That sketch's drawing isn't on this Mac." };
       return found.scene;
     }
@@ -3739,6 +3863,7 @@ mockIPC(async (cmd, args) => {
     case "knightwatch_pulls":
       return { mode: params.get("kwmode") ?? "automatic", pulls: mockOpenPulls.map(({ number, title, head }) => ({
         number, title, head, review: Date.now() - (mockReviews.get(number) ?? 0) < 20_000 ? "running" : null,
+        refused: params.get("kwfork") === String(number) ? "This pull request comes from a fork, so Knightwatch doesn't review it on this Mac." : null,
       })) };
     case "knightwatch_review":
       mockReviews.set(Number(a.pr), Date.now());

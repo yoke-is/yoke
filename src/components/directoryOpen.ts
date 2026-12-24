@@ -1,9 +1,12 @@
 import { select, setMode, setView, state } from "../app";
 import { setOpen } from "../agentOpen";
+import { setAgentsPanelCollapsed } from "./panes";
 
 /** Go to an agent: its project's chat, with the agent's row open in the agents panel. */
 export function openAgent(project: string, name: string) {
   setOpen(project, name, true);
+  // The row it opens is in the agents panel: a folded panel opens with it.
+  setAgentsPanelCollapsed(false);
   setMode({ kind: "view" });
   select(project);
   setView("chat");

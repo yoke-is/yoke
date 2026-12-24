@@ -237,7 +237,7 @@ function turnEl(p: Project, t: Turn): HTMLElement {
       h(
         "div",
         { class: `msg${r.isFinal ? "" : " progress"}` },
-        h("div", { class: "who" }, h("b", {}, r.from || label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.text, r.review)),
+        h("div", { class: "who" }, h("b", {}, r.from || label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.review)),
         ...markdown(withoutTicket(stripMarkers(r.text)), undefined, undefined, `popover:${t.id}#${t.replies.indexOf(r)}`, undefined, p.id, undefined, /* agent */ true),
       ),
     );
