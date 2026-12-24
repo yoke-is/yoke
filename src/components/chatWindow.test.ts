@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openThread } from "../threadOpen";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../thread";
 
 const p = { id: "w", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
@@ -12,6 +13,10 @@ const thread = (n: number) => Array.from({ length: n }, (_, i) => [
   { type: "sent" as const, id: `t${i}`, at: i * 10 + 1, to: "w", label: "AD", text: `Question **${i}**` },
   { type: "reply" as const, id: `t${i}`, at: i * 10 + 2, file: `t${i}.md`, seq: null, is_final: true, text: `Answer ${i}` },
 ]).flat();
+
+/** The first draw asks for the project's channels, and a jump from elsewhere waits for that read:
+ *  the mocked call answers at once, so the read is done once the next task runs. */
+const channelsRead = () => new Promise((done) => setTimeout(done, 0));
 
 const turnIds = (view: HTMLElement) => [...new Set([...view.querySelectorAll<HTMLElement>("[data-msg]")].map((n) => n.dataset.msg!.split("#")[0]))];
 
@@ -36,8 +41,10 @@ it("marks exactly the saved Inbox questions and jumps to the newest marked reply
   const ticks = [...view.querySelectorAll<HTMLButtonElement>(".rail-answer")];
   expect(currentInbox().answer.map((item) => item.key)).toEqual(["agent", "post", "t0"]);
   expect(ticks).toHaveLength(3);
+  expect([...view.querySelectorAll<HTMLElement>(".thread-bar:has(.thread-waiting)")].map((bar) => bar.dataset.thread)).toEqual(["t0"]);
   ticks.find((tick) => tick.getAttribute("aria-label")?.includes("Which account?"))!.click();
-  expect(chatView(p as never).querySelector('[data-msg="t0#2"].shown')?.textContent).toContain("Which account?");
+  expect(chatView(p as never).querySelector('[data-msg="t0"].shown')).not.toBeNull();
+  expect(openThread(p.id)).toMatchObject({ root: "t0", show: "t0#2" });
   replaceThread(p.id, [...events, { type: "sent", id: "answer", at: 1, to: p.id, label: "AD", text: "Here are the choices." }]);
   expect(currentInbox().answer).toHaveLength(0);
   expect(chatView(p as never).querySelectorAll(".rail-answer")).toHaveLength(0);
@@ -117,9 +124,11 @@ it("reaches back to an old message shown from elsewhere", async () => {
   dropScrollers(new Set());
   chat.threads.set("w", thread(500));
   chatView(p as never);
+  await channelsRead();
   showInChat("w", "t3#0");
   const view = chatView(p as never);
-  expect(view.querySelector('[data-msg="t3#0"]')?.classList.contains("shown")).toBe(true);
+  expect(view.querySelector('[data-msg="t3"]')?.classList.contains("shown")).toBe(true);
+  expect(openThread("w")).toMatchObject({ root: "t3", show: "t3#0" });
   // A page around it, not every message from it to the end.
   const { CHAT_PAGE } = await import("./chatView");
   expect(turnIds(view)[0]).toBe("t0");
@@ -134,15 +143,15 @@ it("takes a shown message's highlight away after two seconds, and does nothing o
   chat.threads.set("w", thread(3));
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    const highlit = () => chatView(p as never).querySelector('[data-msg="t1#0"]')!.classList.contains("shown");
+    const highlit = () => chatView(p as never).querySelector('[data-msg="t1"]')!.classList.contains("shown");
     chatView(p as never);
     // A message is shown only once the project's channels are read.
     for (let i = 0; i < 5; i++) await Promise.resolve();
-    showInChat("w", "t1#0");
+    showInChat("w", "t1");
     expect(highlit()).toBe(true);
     vi.advanceTimersByTime(2000);
     expect(highlit()).toBe(false);
-    showInChat("w", "t1#0");
+    showInChat("w", "t1");
     expect(highlit()).toBe(true);
     // As a test file's environment is torn down: what was scheduled still runs, with no page to look at.
     vi.stubGlobal("document", undefined);
@@ -166,15 +175,17 @@ it("keeps grouped recipients together at the page edge and follows each recipien
   const atEdge = chatView(p as never);
   expect(atEdge.querySelector('.msg.me[data-msg="handoff-first"]')).not.toBeNull();
   expect(atEdge.querySelector('.msg.me[data-msg="handoff-second"]')).toBeNull();
-  expect(atEdge.querySelector('[data-msg="handoff-second#0"]')).not.toBeNull();
+  expect(atEdge.querySelector('.thread-bar[data-thread="handoff-first"]')?.textContent).toContain("1 reply");
   expect(atEdge.querySelector(".chat-earlier")).toBeNull();
 
   chat.threads.set("w", [first, second, reply, ...thread(500)]);
   chatView(p as never);
+  await channelsRead();
   showInChat("w", second.id);
   expect(chatView(p as never).querySelector('[data-msg="handoff-first"].shown')).not.toBeNull();
   showInChat("w", `${second.id}#0`);
-  expect(chatView(p as never).querySelector('[data-msg="handoff-second#0"].shown')).not.toBeNull();
+  expect(chatView(p as never).querySelector('[data-msg="handoff-first"].shown')).not.toBeNull();
+  expect(openThread("w")).toMatchObject({ root: "handoff-first", show: "handoff-second#0" });
 });
 
 it("grows a window around an old message downward, and offers the newest when the person sends", async () => {
@@ -183,6 +194,7 @@ it("grows a window around an old message downward, and offers the newest when th
   dropScrollers(new Set());
   chat.threads.set("w", thread(500));
   chatView(p as never);
+  await channelsRead();
   showInChat("w", "t200");
   let view = chatView(p as never);
   expect(turnIds(view)).toEqual(Array.from({ length: CHAT_PAGE }, (_, i) => `t${195 + i}`));
@@ -660,7 +672,7 @@ describe("while the reader scrolls", () => {
     dropScrollers(new Set());
     chat.threads.set("w", thread(n));
     document.body.replaceChildren(chatView(p as never));
-    await Promise.resolve();
+    await channelsRead();
     const box = document.querySelector<HTMLElement>(".thread")!;
     const size = { height: 1000 };
     Object.defineProperty(box, "scrollHeight", { get: () => size.height });
@@ -946,7 +958,7 @@ describe("after a slow redraw", () => {
     await Promise.resolve();
     pass(100);
     expect(lands()).toBe(true);
-    expect(box.querySelector(`[data-msg^="${kept}#"]`)).toBeNull();
+    expect(box.querySelector(`[data-msg="${kept}"]`)).toBeNull();
     pass(200);
     picture = 200;
     box.dispatchEvent(new Event("load"));
@@ -968,8 +980,8 @@ describe("after a slow redraw", () => {
     chatView(p as never);
     await Promise.resolve();
     pass(100);
-    expect(box.querySelector(`[data-msg^="${kept}#"]`)).toBeNull();
-    expect(box.querySelector('[data-msg^="t0#"]')).not.toBeNull();
+    expect(box.querySelector(`[data-msg="${kept}"]`)).toBeNull();
+    expect(box.querySelector('[data-msg="t0"]')).not.toBeNull();
     expect(box.scrollTop).toBe(2400);
   });
 
@@ -1111,9 +1123,8 @@ describe("after a slow redraw", () => {
       const { chatView } = await import("./chatView");
       const notice = () => box.querySelector('[data-msg="new#0"] .listen-button + .listen-notice')?.textContent;
       // Still changing, so every redraw makes its Listen button anew.
-      const reply = { type: "reply" as const, id: "new", at: 90_001, file: "new.md", seq: null, is_final: true, text: "Answer" };
       const draw = async (text: string) => {
-        chat.threads.set("w", [...thread(5), { type: "sent", id: "new", at: 90_000, to: "w", label: "AD", text }, reply]);
+        chat.threads.set("w", [...thread(5), { type: "posted", id: "new", at: 90_000, file: "new.md", text }]);
         chatView(p as never);
         await Promise.resolve();
         pass(50);
@@ -1135,6 +1146,10 @@ describe("after a slow redraw", () => {
   });
 
   it("keeps the project's details whole until the new ones are on the page", async () => {
+    // The details read who is Accountable as they are first drawn, and show what that read found
+    // from the next draw: draw them once and let the read answer, so both draws below agree.
+    (await import("./chatView")).chatView(p as never);
+    for (let i = 0; i < 5; i++) await Promise.resolve();
     const { box, redraw } = await shown();
     const fields = () => box.querySelector(".project-facts")!.querySelectorAll("*").length;
     const was = fields();
@@ -1186,4 +1201,61 @@ it("keeps the reader's place after Show earlier once pictures above finish decod
   } finally {
     decode.mockRestore();
   }
+});
+
+describe("the message box taking room from the chat", () => {
+  const setup = async () => {
+    const watched = new Map<Element, () => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      on = new Set<Element>();
+      constructor(private cb: () => void) {}
+      observe(el: Element) { this.on.add(el); watched.set(el, this.cb); }
+      disconnect() { for (const el of this.on) watched.delete(el); this.on.clear(); }
+    });
+    const { chat } = await import("../chat");
+    const { chatView, dropScrollers } = await import("./chatView");
+    dropScrollers(new Set());
+    chat.threads.set("w", thread(5));
+    const draw = () => document.body.replaceChildren(chatView(p as never));
+    draw();
+    const box = document.querySelector<HTMLElement>(".thread")!;
+    const size = { view: 500 };
+    Object.defineProperty(box, "scrollHeight", { get: () => 2000 });
+    Object.defineProperty(box, "clientHeight", { get: () => size.view });
+    draw();
+    await Promise.resolve();
+    expect(box.scrollTop).toBe(1500);
+    return { box, draw, shrink: (by: number) => { size.view -= by; watched.get(box)?.(); } };
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps the newest message in view, and a reader further up where they are", async () => {
+    const { box, shrink } = await setup();
+    shrink(21);
+    expect(box.scrollTop).toBe(1521);
+    box.scrollTop = 900;
+    box.dispatchEvent(new Event("scroll"));
+    shrink(21);
+    expect(box.scrollTop).toBe(900);
+  });
+
+  it("puts back a reader whom the redraw's own layout moved up, but not one who is scrolling", async () => {
+    const { STILL } = await import("../scrollStill");
+    const { box, draw } = await setup();
+    const ms = STILL.ms;
+    STILL.ms = 50;
+    try {
+      draw();
+      box.scrollTop = 1422;
+      await Promise.resolve();
+      expect(box.scrollTop).toBe(1500);
+      box.dispatchEvent(new Event("wheel"));
+      draw();
+      box.scrollTop = 1422;
+      await Promise.resolve();
+      expect(box.scrollTop).toBe(1422);
+    } finally {
+      STILL.ms = ms;
+    }
+  });
 });
