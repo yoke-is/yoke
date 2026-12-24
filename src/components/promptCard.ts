@@ -16,8 +16,14 @@ import { isGuestIn } from "../role";
 export function promptCards(p: Project, beforeOpenLive?: () => void): HTMLElement[] {
   if (isGuestIn(p.id)) return [];
   const closed = prompts.closed.get(p.id) ?? [];
-  const note = prompts.note.get(p.id) ?? prompts.pressed.get(p.id)?.text;
-  const cards = inOrder([...(prompts.open.get(p.id) ?? []), ...closed]).map((ask) => (closed.includes(ask) ? closedCard(p, ask) : card(p, ask, beforeOpenLive)));
+  const said = prompts.note.get(p.id);
+  const late = prompts.tooLate.has(p.id) ? said : undefined;
+  const note = (late ? undefined : said) ?? prompts.pressed.get(p.id)?.text;
+  const cards = inOrder([...(prompts.open.get(p.id) ?? []), ...closed]).map((ask) => {
+    const el = closed.includes(ask) ? closedCard(p, ask) : card(p, ask, beforeOpenLive);
+    if (late && prompts.about.get(p.id)?.includes(ask.agent)) el.title = late;
+    return el;
+  });
   return note ? [...cards, h("p", { class: "prompt-note", role: "status" }, note)] : cards;
 }
 

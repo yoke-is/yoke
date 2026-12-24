@@ -27,6 +27,7 @@ beforeEach(async () => {
   prompts.open.clear();
   prompts.note.clear();
   prompts.about.clear();
+  prompts.tooLate?.clear();
   prompts.pressed.clear();
   prompts.late.clear();
   prompts.answered.clear();
@@ -99,7 +100,7 @@ describe("an agent waiting at a prompt", () => {
     closeLive();
   });
 
-  it("says so when the prompt had already gone, and never shows to a guest", async () => {
+  it("closes the card, with why as its detail, when the prompt had already gone, and never shows to a guest", async () => {
     const { prompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");
     prompts.open.set("p", [ask]);
@@ -107,8 +108,9 @@ describe("an agent waiting at a prompt", () => {
     promptCards(p as never)[0].querySelector("button")!.click();
     await settle();
     const shown = promptCards(p as never);
-    expect(shown.map((e) => e.className)).toEqual(["agent-prompt closed", "prompt-note"]);
-    expect(shown[1].textContent).toBe("Nothing was pressed: Concierge's question had changed or left its screen before the answer reached it.");
+    expect(shown.map((e) => e.className)).toEqual(["agent-prompt closed"]);
+    expect(shown[0].textContent).not.toContain("Nothing was pressed");
+    expect(shown[0].title).toBe("Nothing was pressed: Concierge's question had changed or left its screen before the answer reached it.");
     prompts.open.set("p", [ask]);
     app.state.role = "guest";
     expect(promptCards(p as never)).toEqual([]);
@@ -130,7 +132,7 @@ describe("an agent waiting at a prompt", () => {
     app.call.mockImplementation(async () => "gone");
     card.querySelectorAll("button")[1].click();
     await settle();
-    expect(promptCards(p as never).filter((e) => e.className === "prompt-note").map((e) => e.textContent)).toEqual([
+    expect(promptCards(p as never).map((e) => e.title)).toEqual([
       "Nothing was pressed: Concierge's question had changed or left its screen before the answer reached it.",
     ]);
   });
@@ -144,7 +146,7 @@ describe("an agent waiting at a prompt", () => {
     });
     promptCards(p as never)[0].querySelector("button")!.click();
     await settle();
-    expect(promptCards(p as never).map((e) => e.textContent).at(-1)).toBe(
+    expect(promptCards(p as never).map((e) => e.title).at(-1)).toBe(
       "Nothing was pressed: Concierge's question had changed or left its screen before the answer reached it.",
     );
   });
@@ -569,10 +571,45 @@ describe("a press that finds its prompt gone", () => {
   const world = (answer: () => unknown, screen: unknown[]) => app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? screen : answer()));
   const answers = () => app.call.mock.calls.filter((c) => c[0] === "agent_answer");
 
+  it.each([["late first", true], ["late last", false]])("still says what another agent's answer pressed (%s)", async (_when, lateFirst) => {
+    const { prompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    const bea = { ...ask, id: "pbea", agent: "bea" };
+    prompts.open.set("p", [ask, bea]);
+    const settleOf = new Map<string, (v: unknown) => void>();
+    app.call.mockImplementation((async (cmd: string, args: { ask: string }) => (cmd === "agent_prompts" ? [] : new Promise((r) => settleOf.set(args.ask, r)))) as never);
+    for (const card of promptCards(p as never)) card.querySelector("button")!.click();
+    for (const [id, how] of lateFirst ? [["pabc", "gone"], ["pbea", "pressed"]] : [["pbea", "pressed"], ["pabc", "gone"]]) {
+      settleOf.get(id)!(how);
+      await settle();
+    }
+    const shown = promptCards(p as never);
+    expect(shown.find((e) => e.dataset.ask === "pabc")!.title).toBe(missed);
+    expect(shown.at(-1)!.textContent).toBe("Pressed \u201cYes\u201d on bea's terminal.");
+  });
+
+  it("marks only its own agent's card, and a press that failed for another reason after it is still said", async () => {
+    const { prompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    const bea = { ...ask, id: "pbea", agent: "bea" };
+    prompts.open.set("p", [ask, bea]);
+    world(() => "gone", [bea]);
+    const cardOf = (id: string) => promptCards(p as never).find((e) => e.dataset.ask === id)!;
+    cardOf("pabc").querySelector("button")!.click();
+    await settle();
+    expect([promptCards(p as never).length, cardOf("pabc").title, cardOf("pbea").title]).toEqual([2, missed, ""]);
+    world(() => { throw { kind: "timeout", message: "timed out" }; }, [bea]);
+    cardOf("pbea").querySelector("button")!.click();
+    await settle();
+    const shown = promptCards(p as never);
+    expect(shown.at(-1)!.textContent).toBe("The answer may have gone through. Check bea before answering again.");
+    expect(shown.map((e) => e.title).filter(Boolean)).toEqual([]);
+  });
+
   it.each([
     ["before the press", () => "gone"],
     ["at the press", () => { throw { kind: "failed", message: "command failed: kitchen press: expected text not found" }; }],
-  ])("puts up what the screen asks now, says nothing was pressed, and presses nothing there (%s)", async (_when, answer) => {
+  ])("puts up what the screen asks now, with that nothing was pressed as its detail, and presses nothing there (%s)", async (_when, answer) => {
     const { prompts, readPrompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");
     prompts.open.set("p", [ask]);
@@ -581,7 +618,7 @@ describe("a press that finds its prompt gone", () => {
     await settle();
     expect(prompts.open.get("p")!.map((x) => x.id)).toEqual(["pnext"]);
     const shown = promptCards(p as never);
-    expect(shown.map((e) => e.querySelector(".question")?.textContent ?? e.textContent)).toEqual(["Do you want to make this edit?", missed]);
+    expect(shown.map((e) => [e.querySelector(".question")?.textContent, e.title])).toEqual([["Do you want to make this edit?", missed]]);
     expect(answers().length).toBe(1);
     // The note stays until the prompts change again.
     await readPrompts(p as never, busySous as never);
@@ -596,7 +633,7 @@ describe("a press that finds its prompt gone", () => {
   it.each([
     ["before the press", () => "gone"],
     ["at the press", () => { throw { kind: "failed", message: "kitchen press: expected text not found" }; }],
-  ])("closes the card in its place, where the Inbox keeps showing the note, when that agent asks nothing more (%s)", async (_when, answer) => {
+  ])("closes the card in its place, where the Inbox keeps showing it with the note as its detail, when that agent asks nothing more (%s)", async (_when, answer) => {
     const { prompts, readPrompts, listsPrompts, realPrompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");
     prompts.open.set("p", [ask]);
@@ -606,8 +643,8 @@ describe("a press that finds its prompt gone", () => {
     await readPrompts(p as never, busySous as never);
     expect(realPrompts("p")).toEqual([]);
     expect(listsPrompts("p")).toBe(true);
-    const [card, note, ...rest] = promptCards(p as never);
-    expect([card.className, card.querySelectorAll("button").length, note.textContent, rest.length]).toEqual(["agent-prompt closed", 0, missed, 0]);
+    const [card, ...rest] = promptCards(p as never);
+    expect([card.className, card.querySelectorAll("button").length, card.title, rest.length]).toEqual(["agent-prompt closed", 0, missed, 0]);
   });
 
   it.each([
@@ -771,7 +808,7 @@ describe("a press that finds its prompt gone", () => {
   });
 });
 
-it("leaves only the note when a press on an optional tip comes too late", async () => {
+it("leaves nothing in the chat when a press on an optional tip comes too late", async () => {
   const { prompts } = await import("../agentPrompts");
   const { promptCards } = await import("./promptCard");
   prompts.open.set("p", [{ ...ask, optional: true, options: ["Yes", "Not now"] } as never]);
@@ -779,7 +816,7 @@ it("leaves only the note when a press on an optional tip comes too late", async 
   promptCards(p as never)[0].querySelector("button")!.click();
   await settle();
   expect(prompts.closed.has("p")).toBe(false);
-  expect(promptCards(p as never).map((e) => e.className)).toEqual(["prompt-note"]);
+  expect(promptCards(p as never).map((e) => e.className)).toEqual([]);
 });
 
 it("takes a card that a late press closed away after a minute", async () => {

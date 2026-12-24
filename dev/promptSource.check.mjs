@@ -1,5 +1,5 @@
 // Headless check that a waiting-on-you card says the agent's terminal asks it, and that a press
-// arriving after the prompt changed or left names the agent.
+// arriving after the prompt changed or left closes it, with why as the card's detail.
 //   python3 scripts/check-ui.py --base origin/main -- node dev/promptSource.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -22,13 +22,13 @@ try {
   // The prompt leaves the agent's screen before the person's press reaches it.
   await page.evaluate(() => window.__promptLeaves());
   await card.locator('.options .btn').first().click();
-  const note = page.locator('.prompt-note');
-  await note.waitFor();
-  await note.scrollIntoViewIfNeeded();
-  await note.screenshot({ path: `${out}/prompt-note-${tag}.png` });
-  console.log('note:', JSON.stringify(await note.textContent()));
+  const closed = page.locator('.agent-prompt.closed');
+  await closed.waitFor();
+  await closed.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${out}/prompt-late-${tag}.png` });
   assert.equal(source, "Asked on AD's terminal. Pick an answer here and Yoke presses it there.");
-  assert.equal(await note.textContent(), "Nothing was pressed: AD's question had changed or left its screen before the answer reached it.");
+  assert.equal(await page.locator('.prompt-note').count(), 0, 'The chat has no line about the press');
+  assert.equal(await closed.getAttribute('title'), "Nothing was pressed: AD's question had changed or left its screen before the answer reached it.");
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {
