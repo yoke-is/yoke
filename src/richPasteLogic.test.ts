@@ -55,6 +55,7 @@ describe("pastedWords", () => {
   });
   it("is the plain words where the HTML was cut off", () => {
     expect(pastedWords("Owner: Sam and Lee", '<b>Owner:</b> Sam <a href="and Lee', "", 0)).toBe("Owner: Sam and Lee");
+    expect(pastedWords("docs then read the guide", '<p><a href="https://example.com/a/very/long/path">docs</a> then <a href="read the guide', "", 0)).toBe("docs then read the guide");
   });
   it("is the plain words where they are Markdown already", () => {
     expect(pastedWords("## A\n**b**", "<p><b>## A</b></p><p><b>**b**</b></p>", "", 0)).toBe("## A\n**b**");

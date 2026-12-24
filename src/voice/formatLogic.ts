@@ -153,35 +153,39 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
   const on = parts.map((p) => holding(spans, f, p, false));
   if (parts.length && on.every(Boolean)) return asEdit(text, [...new Set(on as FormatSpan[])].flatMap(takeOff), sel);
   const off = parts.filter((_, i) => !on[i]);
-  for (const marker of f === "code" ? ["`"] : MARKERS[f]) {
-    const edit = asEdit(text, put(text, spans, off, f, marker), sel);
-    // Words with stray marks of their own can keep any marker from formatting: then nothing goes in.
-    if (edit && formatsAt(text.slice(0, edit.start) + edit.insert + text.slice(edit.end), edit.from, edit.to).has(f)) return edit;
-  }
-  return null;
+  const formats = (changes: Change[], on: Line): DraftEdit | null => {
+    const edit = asEdit(text, changes, on);
+    return edit && formatsAt(text.slice(0, edit.start) + edit.insert + text.slice(edit.end), edit.from, edit.to).has(f) ? edit : null;
+  };
+  // Each part takes the first markers that format it. Words with stray marks of their own can keep
+  // any from doing so: then nothing goes in.
+  const changes = off.flatMap((p) => {
+    const markers = f === "code" ? ["`"] : MARKERS[f];
+    const works = markers.find((m) => formats(put(text, spans, p, f, m), p)) ?? markers[0];
+    return put(text, spans, p, f, works);
+  });
+  return formats(changes, sel);
 }
 
-/** The changes that put `marker` around each of `parts`. */
-function put(text: string, spans: readonly FormatSpan[], parts: Line[], f: InlineFormat, marker: string): Change[] {
-  return parts.flatMap((p) => {
-    // The same format on part of it goes: one pair of markers holds it all.
-    const within = spans.filter((s) => s.kind === f && covers(p, s));
-    const words = text.slice(p.start, p.end);
-    let mark = marker;
-    let pad = "";
-    if (f === "code" && words.includes("`") && !within.length) {
-      mark = "`".repeat(Math.max(...[...words.matchAll(/`+/g)].map((m) => m[0].length)) + 1);
-      pad = " ";
-    }
-    const cuts = within.flatMap(takeOff);
-    const first = cuts.find((c) => c.at === p.start);
-    const last = cuts.find((c) => c.at + c.remove === p.end);
-    if (first) first.insert = mark + pad;
-    else cuts.push({ at: p.start, remove: 0, insert: mark + pad });
-    if (last) last.insert = pad + mark;
-    else cuts.push({ at: p.end, remove: 0, insert: pad + mark });
-    return cuts;
-  });
+/** The changes that put `marker` around `p`. */
+function put(text: string, spans: readonly FormatSpan[], p: Line, f: InlineFormat, marker: string): Change[] {
+  // The same format on part of it goes: one pair of markers holds it all.
+  const within = spans.filter((s) => s.kind === f && covers(p, s));
+  const words = text.slice(p.start, p.end);
+  let mark = marker;
+  let pad = "";
+  if (f === "code" && words.includes("`") && !within.length) {
+    mark = "`".repeat(Math.max(...[...words.matchAll(/`+/g)].map((m) => m[0].length)) + 1);
+    pad = " ";
+  }
+  const cuts = within.flatMap(takeOff);
+  const first = cuts.find((c) => c.at === p.start);
+  const last = cuts.find((c) => c.at + c.remove === p.end);
+  if (first) first.insert = mark + pad;
+  else cuts.push({ at: p.start, remove: 0, insert: mark + pad });
+  if (last) last.insert = pad + mark;
+  else cuts.push({ at: p.end, remove: 0, insert: pad + mark });
+  return cuts;
 }
 
 function toggleList(text: string, start: number, end: number, f: "ol" | "ul"): DraftEdit | null {

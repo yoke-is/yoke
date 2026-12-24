@@ -66,6 +66,8 @@ describe("inline formats", () => {
     expect(press("[**Owner:** Sam]", "em")).toBe("_[**Owner:** Sam]_");
     expect(press("_[**Owner:** Sam]_", "em")).toBe("[**Owner:** Sam]");
     expect(press("[a*b]", "strong")).toBe("__[a*b]__");
+    // Each line takes its own.
+    expect(press("[a*b\nmy_var]", "strong")).toBe("__[a*b__\n**my_var]**");
     // None would format these.
     expect(press("[a~~b]", "del")).toBeNull();
   });
