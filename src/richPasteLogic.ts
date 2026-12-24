@@ -22,8 +22,24 @@ const unescape = (words: string) => words.replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6
   return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : all;
 });
 
-const TAG = /<(\/?)([a-z][a-z0-9:-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/iy;
-const ATTR = /([^\s=/"']+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+))/g;
+const TAG = /<(\/?)([a-z][a-z0-9:-]{0,40})/iy;
+// Each length is bounded, so words that only start like an attribute are passed in one look.
+const ATTR = /([^\s=/"']{1,40})(?:\s{0,8}=\s{0,8}(?:"([^"]*)"|'([^']*)'|([^\s"']{1,4096})))?/g;
+
+/** Where the tag whose name ends at `at` closes, past the quoted `>`s: -1 when it never does, or null
+ *  when a `<` comes first, so it was no tag. */
+function tagEnd(html: string, at: number): number | null {
+  for (let i = at; i < html.length; i++) {
+    const c = html[i];
+    if (c === ">") return i;
+    if (c === "<") return null;
+    if (c === '"' || c === "'") {
+      i = html.indexOf(c, i + 1);
+      if (i === -1) return -1;
+    }
+  }
+  return -1;
+}
 
 /** Tags nested past this are read as part of the one they are in. */
 const DEEPEST = 200;
@@ -47,24 +63,28 @@ function parse(html: string): Tag {
     }
     TAG.lastIndex = next;
     const m = TAG.exec(html);
-    if (!m) {
+    const end = m && tagEnd(html, TAG.lastIndex);
+    // A tag that never closes was cut off: nothing after it can be told from its attributes.
+    if (end === -1) break;
+    if (!m || end === null) {
       add("<");
       at = next + 1;
       continue;
     }
-    at = TAG.lastIndex;
+    const inTag = html.slice(TAG.lastIndex, end);
+    at = end + 1;
     const name = m[2].toUpperCase();
     if (m[1]) {
       const n = open.map((t) => t.name).lastIndexOf(name);
       if (n > 0) open.length = n;
       continue;
     }
-    const tag: Tag = { name, attrs: new Map([...m[3].matchAll(ATTR)].map((a) => [a[1].toLowerCase(), unescape(a[2] ?? a[3] ?? a[4] ?? "")])), inside: [] };
+    const tag: Tag = { name, attrs: new Map([...inTag.matchAll(ATTR)].map((a) => [a[1].toLowerCase(), unescape(a[2] ?? a[3] ?? a[4] ?? "")])), inside: [] };
     open[open.length - 1].inside.push(tag);
     if (RAW.has(name)) {
       const end = lower.indexOf(`</${name.toLowerCase()}`, at);
       at = end === -1 ? html.length : end;
-    } else if (!VOID.has(name) && !m[3].endsWith("/") && open.length < DEEPEST) open.push(tag);
+    } else if (!VOID.has(name) && !inTag.endsWith("/") && open.length < DEEPEST) open.push(tag);
   }
   // A whole page, as some apps copy, holds its words in its body.
   const page = root.inside.find((p): p is Tag => typeof p !== "string" && p.name === "HTML");
@@ -102,17 +122,26 @@ function codeSpan(words: string): string {
   return longest ? `${mark} ${w} ${mark}` : `${mark}${w}${mark}`;
 }
 
-/** What `node` holds as Markdown. A line break stands as "\n" and a new block as "\n\n". */
-function read(node: Tag, on: readonly string[], depth: number): string {
+/** Whether `t`'s own line breaks show, as its style or the one around it (`were`) says. */
+function keepsBreaks(t: Tag, were: boolean): boolean {
+  const said = `${styleOf(t, "white-space")} ${styleOf(t, "white-space-collapse")}`.trim();
+  return said ? /^(?:pre|break-spaces)/.test(said) : were;
+}
+
+/** What `node` holds as Markdown. A line break stands as "\n" and a new block as "\n\n". `breaks`:
+ *  its words' own line breaks show, as in a chat's messages. */
+function read(node: Tag, on: readonly string[], depth: number, broken = false): string {
+  const breaks = keepsBreaks(node, broken);
   let out = "";
   for (const e of node.inside) {
     if (typeof e === "string") {
-      out += e.replace(/[\s\u00a0]+/g, " ");
+      out += e.replace(/\r\n?/g, "\n").replace(breaks ? /[^\S\n]+/g : /\s+/g, " ");
       continue;
     }
     const tag = e.name;
     if (DROP.has(tag)) continue;
     if (tag === "BR") out += "\n";
+    else if (tag === "INPUT") out += e.attrs.get("type") === "checkbox" ? (e.attrs.has("checked") ? "[x]" : "[ ]") : "";
     else if (tag === "PRE") {
       const words = wordsIn(e).replace(/\r\n?/g, "\n").replace(/\n+$/, "");
       const mark = "`".repeat(Math.max(2, ...[...words.matchAll(/`+/g)].map((m) => m[0].length)) + 1);
@@ -120,16 +149,16 @@ function read(node: Tag, on: readonly string[], depth: number): string {
     } else if (/^(CODE|KBD|SAMP|TT)$/.test(tag)) out += codeSpan(wordsIn(e));
     else if (/^H[1-6]$/.test(tag)) {
       // A heading is bold already.
-      const words = tidy(read(e, [...on, "**"], depth)).replace(/\s*\n\s*/g, " ");
+      const words = tidy(read(e, [...on, "**"], depth, breaks)).replace(/\s*\n\s*/g, " ");
       if (words) out += `\n\n${"#".repeat(Number(tag[1]))} ${words}\n\n`;
-    } else if (tag === "UL" || tag === "OL") out += `${depth ? "\n" : "\n\n"}${list(e, on, depth)}${depth ? "\n" : "\n\n"}`;
+    } else if (tag === "UL" || tag === "OL") out += `${depth ? "\n" : "\n\n"}${list(e, on, depth, breaks)}${depth ? "\n" : "\n\n"}`;
     else if (tag === "BLOCKQUOTE") {
-      const words = tidy(read(e, on, depth));
+      const words = tidy(read(e, on, depth, breaks));
       if (words) out += `\n\n${words.split("\n").map((l) => (l ? `> ${l}` : ">")).join("\n")}\n\n`;
-    } else if (tag === "TR") out += `\n${tagsIn(e).map((cell) => tidy(read(cell, on, depth)).replace(/\s*\n\s*/g, " ")).join(" | ")}\n`;
+    } else if (tag === "TR") out += `\n${tagsIn(e).map((cell) => tidy(read(cell, on, depth, breaks)).replace(/\s*\n\s*/g, " ")).join(" | ")}\n`;
     else {
       const looks = looksOf(e).filter((l) => !on.includes(l));
-      let words = read(e, [...on, ...looks], depth);
+      let words = read(e, [...on, ...looks], depth, breaks);
       const href = tag === "A" ? safeHref(e.attrs.get("href") ?? "") : null;
       const label = words.trim();
       // An address written as itself is a link already, and a label can't hold a bracket or a line break.
@@ -144,20 +173,32 @@ function read(node: Tag, on: readonly string[], depth: number): string {
 
 const sameAddress = (label: string, href: string) => [href, href.replace(/\/$/, "")].some((h) => h === label || h.replace(/^https?:\/\//, "") === label);
 
-function list(e: Tag, on: readonly string[], depth: number): string {
+function list(e: Tag, on: readonly string[], depth: number, broken: boolean): string {
+  const breaks = keepsBreaks(e, broken);
   const numbered = e.name === "OL";
   let n = Number(e.attrs.get("start") ?? 1) || 1;
   const rows: string[] = [];
   for (const li of tagsIn(e)) {
     const tag = li.name;
     // Some editors put a nested list beside its item, not in it.
-    if (tag === "UL" || tag === "OL") rows.push(list(li, on, depth + 1));
+    if (tag === "UL" || tag === "OL") rows.push(list(li, on, depth + 1, breaks));
     if (tag !== "LI") continue;
-    const words = tidy(read(li, on, depth + 1)).replace(/\n{2,}/g, "\n");
+    const words = tidy(read(li, on, depth + 1, breaks));
     if (!words) continue;
-    const [first, ...rest] = words.split("\n");
     const indent = "  ".repeat(depth);
-    rows.push([`${indent}${numbered ? `${n++}.` : "-"} ${first}`, ...rest.map((l) => (/^\s/.test(l) ? l : `${indent}  ${l}`))].join("\n"));
+    const marker = `${indent}${numbered ? `${n++}.` : "-"} `;
+    let fence = "";
+    let first = true;
+    for (const l of words.split("\n")) {
+      const mark = /^`{3,}$/.exec(l)?.[0];
+      // A code block draws only from a line's start, and its own lines stay as they are.
+      if (fence || mark) {
+        rows.push(l);
+        fence = !fence ? mark! : mark === fence ? "" : fence;
+      } else if (l) rows.push(first ? marker + l : /^\s/.test(l) ? l : `${indent}  ${l}`);
+      else continue;
+      first = false;
+    }
   }
   return rows.join("\n");
 }
@@ -200,8 +241,11 @@ export function pastedWords(plain: string, html: string, draft: string, at: numb
   if (only && (only.name === "PRE" || styleOf(only, "white-space").startsWith("pre") && /mono|menlo|consolas|courier/.test(styleOf(only, "font-family")))) return plain;
   const words = htmlToMarkdown(html);
   const says = formatSpans(words).length > 0 || /\]\(https?:/.test(words) || /^> /m.test(words);
-  return says ? words : plain;
+  // Nothing that was copied goes missing, however its HTML was written.
+  return says && letters(words) >= letters(plain) ? words : plain;
 }
+
+const letters = (words: string) => words.match(/[\p{L}\p{N}]/gu)?.length ?? 0;
 
 const STARTS_LINE = /^\s*(?:#{1,6}\s|[-*+]\s|\d{1,9}[.)]\s|>|`{3})/;
 

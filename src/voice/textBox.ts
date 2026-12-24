@@ -27,6 +27,9 @@ export interface TextBox extends HTMLDivElement {
   placeholder: string;
   setSelectionRange(start: number, end: number): void;
   setRangeText(words: string, start?: number, end?: number, select?: "select" | "start" | "end" | "preserve"): void;
+  /** Put `insert` in place of characters `start` to `end` and select `from` to `to`, as one step
+   *  whose Undo brings back the selection there was, and whose Redo this one. */
+  put(edit: { start: number; end: number; insert: string; from: number; to: number }): void;
   /** Draw the words again, after what `marks` returns for them changed. */
   redraw(): void;
 }
@@ -153,7 +156,7 @@ const clamp = (n: number, max: number) => Math.max(0, Math.min(Number.isFinite(n
 const UNDO_JOIN_MS = 1000;
 
 /** A Mac's keys for Undo and Redo, or another system's. */
-const onMac = () => /Mac|iPhone|iPad/.test(navigator.userAgent);
+export const onMac = () => /Mac|iPhone|iPad/.test(navigator.userAgent);
 
 export function textBox(opts: { label: string; className?: string; marks?: (words: string) => Run[]; icon?: AgentIcon; mac?: boolean }): TextBox {
   const box = document.createElement("div") as unknown as TextBox;
@@ -292,14 +295,15 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     return true;
   };
   /** Put `insert` in place of characters `start` to `end`, as an edit Undo can take back. */
-  const edit = (insert: string, start: number, end: number, inputType: string, caret: "start" | "end" | "select" | "preserve" = "end") => {
+  const edit = (insert: string, start: number, end: number, inputType: string, caret: "start" | "end" | "select" | "preserve" | { start: number; end: number } = "end") => {
     takeComposition();
     const a = clamp(Math.min(start, end), words.length);
     const b = clamp(Math.max(start, end), words.length);
     const before = sel;
     words = words.slice(0, a) + insert + words.slice(b);
     const shift = (n: number) => (n <= a ? n : n >= b ? n + insert.length - (b - a) : a + insert.length);
-    sel = caret === "start" ? { start: a, end: a }
+    sel = typeof caret === "object" ? caret
+      : caret === "start" ? { start: a, end: a }
       : caret === "select" ? { start: a, end: a + insert.length }
       : caret === "preserve" ? { start: shift(before.start), end: shift(before.end) }
       : { start: a + insert.length, end: a + insert.length };
@@ -492,6 +496,13 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     takeComposition();
     syncSelection();
     edit(insert, start ?? sel.start, end ?? sel.end, "insertReplacementText", select === "preserve" ? "preserve" : select);
+  };
+  box.put = ({ start, end, insert, from, to }) => {
+    takeComposition();
+    syncSelection();
+    const last = undo[undo.length - 1];
+    if (last.words === words) undo[undo.length - 1] = { ...last, ...sel };
+    edit(insert, start, end, "insertReplacementText", { start: from, end: to });
   };
   box.redraw = settle;
   draw();

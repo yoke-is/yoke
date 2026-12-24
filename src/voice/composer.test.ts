@@ -745,3 +745,45 @@ describe("Push to talk names its key as a pill", () => {
     expect(hint.textContent).toBe("Fn to talk");
   });
 });
+
+describe("the format buttons", () => {
+  const mountRow = async () => {
+    const backend = { status: async () => ({ available: false }), onEvent: async () => () => {} } as unknown as VoiceBackend;
+    const vc = createVoiceComposer({ send: () => {}, backend, format: true, prefs: { get: () => null, set: () => {} } });
+    document.body.append(vc.el);
+    await flush();
+    return { vc, buttons: () => [...vc.el.querySelectorAll<HTMLButtonElement>(".vc-format button")] };
+  };
+
+  it("are off with the box", async () => {
+    const { vc, buttons } = await mountRow();
+    expect(buttons().map((b) => b.disabled)).toEqual(Array(7).fill(false));
+    vc.setDisabled(true);
+    expect(buttons().map((b) => b.disabled)).toEqual(Array(7).fill(true));
+  });
+
+  it("hold the send countdown on every press, one that changes nothing too", async () => {
+    const { vc, buttons } = await mountRow();
+    const held = vi.spyOn(vc.controller, "gesture");
+    const box = vc.el.querySelector<TextBox>(".vc-text")!;
+    box.focus();
+    box.value = "`code`";
+    box.setSelectionRange(2, 4);
+    buttons()[0].click();
+    expect(box.value).toBe("`code`");
+    expect(held).toHaveBeenCalledTimes(1);
+  });
+
+  it("stop following the caret once the composer is gone", async () => {
+    const off = vi.spyOn(document, "removeEventListener");
+    const on = vi.spyOn(document, "addEventListener");
+    const { vc } = await mountRow();
+    const added = on.mock.calls.filter(([type]) => type === "selectionchange").map(([, heard]) => heard);
+    vc.destroy();
+    expect(added.length).toBeGreaterThan(0);
+    const gone = off.mock.calls.filter(([type]) => type === "selectionchange").map(([, heard]) => heard);
+    for (const heard of added) expect(gone).toContain(heard);
+    on.mockRestore();
+    off.mockRestore();
+  });
+});

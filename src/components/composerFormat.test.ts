@@ -2,6 +2,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { TextBox } from "../voice/textBox";
 
+Object.defineProperty(navigator, "userAgent", { value: "Macintosh; Intel Mac OS X", configurable: true });
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> =>
   cmd === "chat_send" ? { type: "sent", id: "m1", at: Date.now(), text: a!.text, to: "p", label: "AD" } : null);
@@ -93,9 +94,11 @@ it.each([
   expect(key({ ...init, metaKey: true })).toBe(true);
   expect(box().value).toBe(now);
   expect(button(name).title).toContain("⌘");
-  key({ key: "z", metaKey: true, ctrlKey: false });
-  key({ key: "z", metaKey: false, ctrlKey: true });
-  expect(box().value).toBe("hello");
+  const picked = [box().selectionStart, box().selectionEnd];
+  key({ key: "z", metaKey: true });
+  expect([box().value, box().selectionStart, box().selectionEnd]).toEqual(["hello", 0, 5]);
+  key({ key: "z", metaKey: true, shiftKey: true });
+  expect([box().value, box().selectionStart, box().selectionEnd]).toEqual([now, ...picked]);
 });
 
 it("leaves cut and other keys to the box", () => {
@@ -103,7 +106,41 @@ it("leaves cut and other keys to the box", () => {
   expect(key({ code: "KeyX", key: "x", metaKey: true })).toBe(false);
   expect(key({ code: "KeyB", key: "b", metaKey: true, shiftKey: true })).toBe(false);
   expect(key({ code: "KeyE", key: "e", ctrlKey: true, altKey: true, metaKey: true })).toBe(false);
+  // Control's keys move the caret on a Mac.
+  for (const [code, k] of [["KeyE", "e"], ["KeyB", "b"], ["KeyI", "i"]]) expect(key({ code, key: k, ctrlKey: true })).toBe(false);
+  // Copy and Cut on Dvorak sit where I and B do on a US keyboard.
+  expect(key({ code: "KeyI", key: "c", metaKey: true })).toBe(false);
+  expect(key({ code: "KeyB", key: "x", metaKey: true })).toBe(false);
   expect(box().value).toBe("hello");
+  // And Bold is the key labelled B there.
+  expect(key({ code: "KeyN", key: "b", metaKey: true })).toBe(true);
+  expect(box().value).toBe("**hello**");
+});
+
+it("is one Tab stop, with the arrow keys going along the row", () => {
+  const stops = () => [...document.querySelectorAll<HTMLButtonElement>(".vc-format button")].filter((b) => b.tabIndex === 0).map((b) => b.getAttribute("aria-label"));
+  const go = (k: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+  expect(stops()).toEqual(["Bold"]);
+  button("Bold").focus();
+  go("ArrowRight");
+  expect(document.activeElement).toBe(button("Italic"));
+  expect(stops()).toEqual(["Italic"]);
+  go("End");
+  go("ArrowRight");
+  expect(document.activeElement).toBe(button("Bold"));
+});
+
+it("works out a long formatted draft in time that grows with its length", async () => {
+  const { draftMarks } = await import("./composer");
+  const time = (lines: number) => {
+    const words = "- **Owner:** *Sam* and ~~Lee~~ `x`\n".repeat(lines);
+    const start = process.cpuUsage().user;
+    expect(draftMarks(words, []).map((r) => r.text).join("")).toBe(words);
+    return process.cpuUsage().user - start;
+  };
+  time(200);
+  // Eight times the lines: about 8 times as long, where every piece checking every format took 64.
+  expect(time(4000)).toBeLessThan(24 * Math.max(time(500), 5_000));
 });
 
 it("starts a list's next item on Shift+Return, and still sends on Return", async () => {

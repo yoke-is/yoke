@@ -19,7 +19,8 @@ import { bindPushToTalk } from "./pushToTalk";
 import { withSettingsLinks } from "../settingsLink";
 import { bridgeFnKey, holdFnFor, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
 import { formatsAt, nextItem, toggleFormat, type DraftEdit, type Format } from "./formatLogic";
-import { runNodes, textBox, type AgentIcon, type Run } from "./textBox";
+import { glyphs, sameKey } from "../shortcutsLogic";
+import { onMac, runNodes, textBox, type AgentIcon, type Run } from "./textBox";
 
 const activeControllers = new Set<VoiceController>();
 const shortcutRoots = new Set<HTMLElement>();
@@ -88,14 +89,14 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", attrs: Reco
 /** A press on the Push to talk button shorter than this is a click, not talk. */
 const MIN_HOLD_MS = 300;
 
-/** The format buttons in order, a gap before each new group, and the key each has with Command. */
-const FORMATS: { format: Format; name: string; glyph: IconNode; code?: string; shift?: boolean; keys?: string; gap?: boolean }[] = [
-  { format: "strong", name: "Bold", glyph: Bold, code: "KeyB", keys: "⌘B" },
-  { format: "em", name: "Italic", glyph: Italic, code: "KeyI", keys: "⌘I" },
-  { format: "del", name: "Strikethrough", glyph: Strikethrough, code: "KeyX", shift: true, keys: "⇧⌘X" },
-  { format: "ol", name: "Numbered list", glyph: ListOrdered, code: "Digit7", shift: true, keys: "⇧⌘7", gap: true },
-  { format: "ul", name: "Bulleted list", glyph: List, code: "Digit8", shift: true, keys: "⇧⌘8" },
-  { format: "code", name: "Code", glyph: Code, code: "KeyE", keys: "⌘E", gap: true },
+/** The format buttons in order, a gap before each new group, and the keys each has. */
+const FORMATS: { format: Format; name: string; glyph: IconNode; accel?: string; gap?: boolean }[] = [
+  { format: "strong", name: "Bold", glyph: Bold, accel: "Cmd+B" },
+  { format: "em", name: "Italic", glyph: Italic, accel: "Cmd+I" },
+  { format: "del", name: "Strikethrough", glyph: Strikethrough, accel: "Cmd+Shift+X" },
+  { format: "ol", name: "Numbered list", glyph: ListOrdered, accel: "Cmd+Shift+7", gap: true },
+  { format: "ul", name: "Bulleted list", glyph: List, accel: "Cmd+Shift+8" },
+  { format: "code", name: "Code", glyph: Code, accel: "Cmd+E", gap: true },
   { format: "fence", name: "Code block", glyph: SquareCode },
 ];
 
@@ -197,9 +198,12 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const liveEl = ghost.appendChild(el("span", "vc-interim"));
   field.append(text, ghost);
   const formatRow = el("div", "vc-format", { role: "toolbar", "aria-label": "Formatting" });
+  const mac = onMac();
   const formatBtns = FORMATS.map((f) => {
     const b = el("button", f.gap ? "vc-tool vc-gap" : "vc-tool", { type: "button", "aria-label": f.name, "aria-pressed": "false" });
-    b.title = f.keys ? `${f.name} (${f.keys})` : f.name;
+    b.title = f.accel ? `${f.name} (${mac ? glyphs(f.accel) : f.accel.replace("Cmd", "Ctrl")})` : f.name;
+    // One Tab stop for the row; the arrow keys go along it.
+    b.tabIndex = f === FORMATS[0] ? 0 : -1;
     b.append(createIcon(f.glyph, { width: 15, height: 15, "aria-hidden": "true" }));
     // The box keeps its caret and selection.
     b.addEventListener("mousedown", (e) => e.preventDefault());
@@ -207,6 +211,15 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     return b;
   });
   formatRow.append(...formatBtns);
+  formatRow.addEventListener("keydown", (e) => {
+    const at = formatBtns.indexOf(e.target as HTMLButtonElement);
+    const last = formatBtns.length - 1;
+    const to = e.key === "ArrowRight" ? (at === last ? 0 : at + 1) : e.key === "ArrowLeft" ? (at === 0 ? last : at - 1) : e.key === "Home" ? 0 : e.key === "End" ? last : -1;
+    if (at < 0 || to < 0 || e.metaKey || e.ctrlKey || e.altKey) return;
+    e.preventDefault();
+    formatBtns.forEach((b, i) => (b.tabIndex = i === to ? 0 : -1));
+    formatBtns[to].focus();
+  });
   box.append(...(opts.format ? [formatRow] : []), ...(opts.above ? [opts.above] : []), field, row);
   const replyNotice = replyAudioNotice();
   root.append(listen, bannerEl, heldEl, replyNotice.el, box);
@@ -237,12 +250,13 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   };
 
   const apply = (edit: DraftEdit) => {
-    text.setRangeText(edit.insert, edit.start, edit.end, "end");
-    text.setSelectionRange(edit.from, edit.to);
+    text.put(edit);
     showFormats();
   };
   const format = (f: Format) => {
     if (disabled) return;
+    // Like a key in the box, it holds the send countdown even where it changes nothing.
+    controller.gesture();
     text.focus();
     const edit = toggleFormat(text.value, text.selectionStart, text.selectionEnd, f);
     if (edit) apply(edit);
@@ -423,8 +437,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       e.preventDefault();
       return;
     }
-    if (opts.format && !e.isComposing && e.metaKey !== e.ctrlKey && !e.altKey) {
-      const f = FORMATS.find((x) => x.code === e.code && !!x.shift === e.shiftKey);
+    // On a Mac, Control's keys move the caret (⌃E, ⌃B).
+    if (opts.format && !e.isComposing && !e.altKey && (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) {
+      const f = FORMATS.find((x) => x.accel && sameKey(x.accel, e));
       if (f) {
         e.preventDefault();
         format(f.format);

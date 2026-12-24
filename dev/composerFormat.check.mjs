@@ -88,6 +88,14 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       await page.keyboard.press(`${mod}+z`);
       await page.keyboard.press(`${mod}+z`);
       assert.equal(await value(), 'ship it today', 'each press is one step of Undo');
+      assert.deepEqual(await selection(), [5, 7], 'and Undo brings the selection back');
+      if (process.platform === 'darwin') {
+        // Control's own keys still move the caret: ⌃E to the line's end, ⌃B back one.
+        await page.keyboard.press('Control+e');
+        assert.deepEqual([await value(), ...await selection()], ['ship it today', 13, 13]);
+        await page.keyboard.press('Control+b');
+        assert.deepEqual([await value(), ...await selection()], ['ship it today', 12, 12]);
+      }
 
       // Pressed at a caret, what is typed next takes the format, and moving out turns it off.
       await clear();

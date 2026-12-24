@@ -62,6 +62,14 @@ describe("inline formats", () => {
     expect(press("[a **b** c]", "strong")).toBe("**[a b c]**");
   });
 
+  it("uses other markers where its own would read as part of the words'", () => {
+    expect(press("[**Owner:** Sam]", "em")).toBe("_[**Owner:** Sam]_");
+    expect(press("_[**Owner:** Sam]_", "em")).toBe("[**Owner:** Sam]");
+    expect(press("[a*b]", "strong")).toBe("__[a*b]__");
+    // None would format these.
+    expect(press("[a~~b]", "del")).toBeNull();
+  });
+
   it("does nothing in code, where markers would show as words", () => {
     expect(press("`a [b] c`", "strong")).toBeNull();
     expect(press("```\n[a]\n```", "strong")).toBeNull();

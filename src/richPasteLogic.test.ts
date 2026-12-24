@@ -13,11 +13,15 @@ describe("htmlToMarkdown", () => {
     ["links, but not an address written out", '<p><a href="https://yoke.is/docs">docs</a> <a href="https://yoke.is/">https://yoke.is</a></p>', "[docs](https://yoke.is/docs) https://yoke.is"],
     ["Google Docs, whose bold is a style inside a <b> that isn't", '<b style="font-weight:normal"><p><span style="font-weight:700">Label:</span><span style="font-weight:400"> words</span></p></b>', "**Label:** words"],
     ["line breaks", "<div>a<br>b</div><div>c</div>", "a\nb\n\nc"],
+    ["a list's code blocks as written, from a line's start", "<ol><li>Run:<pre>if x:\n  y\n\nz</pre>then</li><li><pre>a</pre></li><li>end</li></ol>", "1. Run:\n```\nif x:\n  y\n\nz\n```\n  then\n```\na\n```\n3. end"],
+    ["line breaks that show, as in a chat's messages", '<p style="white-space: pre-wrap;"><strong>Owner:</strong> Sam\n<strong>Due:</strong> Friday</p>', "**Owner:** Sam\n**Due:** Friday"],
+    ["line breaks that don't", '<div style="white-space: pre-wrap"><p style="white-space: normal">a\n<b>b</b></p></div>', "a **b**"],
+    ["a task list's ticks", '<ul><li><input type="checkbox" checked disabled> a</li><li><input type="checkbox"> b</li></ul>', "- [x] a\n- [ ] b"],
     ["bold across lines, on each", "<b>a<br>b</b>", "**a**\n**b**"],
   ])("%s", (_, html, words) => expect(htmlToMarkdown(html)).toBe(words));
 
   it("takes no script, style, picture or unsafe address", () => {
-    expect(htmlToMarkdown('<style>p{}</style><script>x()</script><p><img src="https://a.is/x.png" alt="pic">a <a href="javascript:x()">b</a></p>')).toBe("a b");
+    expect(htmlToMarkdown('<style>p{}</style><script>x()</script><p><img src="https://a.is/x.png" alt="pic">a <a href="javascript:x">b</a> <a href="data:text/html,x">c</a></p>')).toBe("a b c");
   });
 });
 
@@ -28,15 +32,16 @@ describe("the clipboard's HTML", () => {
     ["characters written as entities", "<p>a &lt;b&gt; &amp;amp; c&nbsp;d &#8212; &#x2019; &bogus; &#0;</p>", "a <b> &amp; c d — ’ &bogus; &#0;"],
     ["a > inside an attribute", '<p title="a > b"><b data-x=\'"\'>c</b></p>', "**c**"],
     ["a lone <", "<p>1 < 2 and <b>x</b></p>", "1 < 2 and **x**"],
+    ["a < that only looks like a tag's", "<p>x <b and <i>y</i></p>", "x <b and *y*"],
     ["tags left open or closed twice", "<p><b>a</p></b></i><p>b", "**a**\n\nb"],
     ["Word's own tags", '<p class=MsoNormal><b>a</b><o:p></o:p></p>', "**a**"],
   ])("%s", (_, html, words) => expect(htmlToMarkdown(html)).toBe(words));
 
   it("is read in time that grows with its length", () => {
-    for (const bad of ["<", "<a ", "<b>", '<a x="', "<!--", "</b>", "&#", "<script>", "<b style="]) {
+    for (const bad of ["<", "a<", "<a ", "<b>", '<a x="', "<!--", "</b>", "&#", "<script>", "<b style=", "<b aaaa", "<b a   ", "a='"]) {
       const start = process.cpuUsage().user;
-      htmlToMarkdown(bad.repeat(5_000));
-      expect((process.cpuUsage().user - start) / 1000, bad).toBeLessThan(1500);
+      htmlToMarkdown(bad.repeat(Math.ceil(300_000 / bad.length)));
+      expect((process.cpuUsage().user - start) / 1000, bad).toBeLessThan(2000);
     }
   });
 });
@@ -47,6 +52,9 @@ describe("pastedWords", () => {
     expect(pastedWords("Owner: Sam", html, "", 0)).toBe("**Owner:** Sam");
     expect(pastedWords("Owner: Sam", "<p>Owner: Sam</p>", "", 0)).toBe("Owner: Sam");
     expect(pastedWords("Owner: Sam", "", "", 0)).toBe("Owner: Sam");
+  });
+  it("is the plain words where the HTML was cut off", () => {
+    expect(pastedWords("Owner: Sam and Lee", '<b>Owner:</b> Sam <a href="and Lee', "", 0)).toBe("Owner: Sam and Lee");
   });
   it("is the plain words where they are Markdown already", () => {
     expect(pastedWords("## A\n**b**", "<p><b>## A</b></p><p><b>**b**</b></p>", "", 0)).toBe("## A\n**b**");

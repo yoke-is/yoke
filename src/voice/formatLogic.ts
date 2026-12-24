@@ -10,6 +10,8 @@ type InlineFormat = "strong" | "em" | "del" | "code";
 export type DraftEdit = { start: number; end: number; insert: string; from: number; to: number };
 
 const MARKER: Record<Exclude<InlineFormat, "code">, string> = { strong: "**", em: "*", del: "~~" };
+/** Markers to try in turn: beside a `*` of the words' own, one kind can read as part of it. */
+const MARKERS: Record<Exclude<InlineFormat, "code">, string[]> = { strong: ["**", "__"], em: ["*", "_"], del: ["~~"] };
 const isInline = (f: string): f is InlineFormat => f === "strong" || f === "em" || f === "del" || f === "code";
 
 /** A quote's `>` markers and the indent at a line's start. */
@@ -33,8 +35,9 @@ function linesAt(text: string, start: number, end: number): Line[] {
   }
 }
 
+type Change = { at: number; remove: number; insert: string };
 /** Changes to a draft, none overlapping, as one edit that keeps `sel` on the words it was on. */
-function asEdit(text: string, changes: { at: number; remove: number; insert: string }[], sel: Line): DraftEdit | null {
+function asEdit(text: string, changes: Change[], sel: Line): DraftEdit | null {
   if (!changes.length) return null;
   const sorted = [...changes].sort((a, b) => a.at - b.at);
   const start = sorted[0].at;
@@ -61,9 +64,11 @@ const covers = (s: Line, p: Line) => s.start <= p.start && p.end <= s.end;
 /** The words of `s`, without its markers. */
 const inside = (s: FormatSpan): Line => ({ start: s.start + s.open, end: s.end - s.close });
 
+const takeOff = (s: FormatSpan): Change[] => [{ at: s.start, remove: s.open, insert: "" }, { at: s.end - s.close, remove: s.close, insert: "" }];
+
 /** The parts of the selection an inline format goes on: on each line, the words without the line's
  *  bullet, number or `#`, the spaces around them, or half of a format they cut through. */
-function pieces(text: string, start: number, end: number, spans: FormatSpan[]): Line[] {
+function pieces(text: string, start: number, end: number, spans: readonly FormatSpan[]): Line[] {
   const out: Line[] = [];
   for (const line of linesAt(text, start, end)) {
     const words = text.slice(line.start, line.end);
@@ -120,7 +125,7 @@ export function formatsAt(text: string, start: number, end: number): Set<Format>
 
 /** The span of format `f` that holds `p`. A caret counts just past the markers too, where a person
  *  who finished the words has it, but not outside them. */
-const holding = (spans: FormatSpan[], f: Format, p: Line, caret: boolean) =>
+const holding = (spans: readonly FormatSpan[], f: Format, p: Line, caret: boolean) =>
   spans.find((s) => s.kind === f && (caret ? s.start < p.start && p.start < s.end : covers(s, p)));
 
 /** What pressing format `f` does to the draft with `start` to `end` selected, or null for nothing. */
@@ -138,7 +143,6 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
   // Code shows its words as written: another format's markers would show there too.
   if (spans.some((s) => s.kind === "fence" && s.start < Math.max(end, start + 1) && start < s.end)) return null;
   if (f !== "code" && spans.some((s) => s.kind === "code" && covers(inside(s), sel))) return null;
-  const takeOff = (s: FormatSpan) => [{ at: s.start, remove: s.open, insert: "" }, { at: s.end - s.close, remove: s.close, insert: "" }];
   if (start === end) {
     const on = holding(spans, f, sel, true);
     if (on) return asEdit(text, takeOff(on), sel);
@@ -148,11 +152,22 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
   const parts = pieces(text, start, end, spans);
   const on = parts.map((p) => holding(spans, f, p, false));
   if (parts.length && on.every(Boolean)) return asEdit(text, [...new Set(on as FormatSpan[])].flatMap(takeOff), sel);
-  const changes = parts.filter((_, i) => !on[i]).flatMap((p) => {
+  const off = parts.filter((_, i) => !on[i]);
+  for (const marker of f === "code" ? ["`"] : MARKERS[f]) {
+    const edit = asEdit(text, put(text, spans, off, f, marker), sel);
+    // Words with stray marks of their own can keep any marker from formatting: then nothing goes in.
+    if (edit && formatsAt(text.slice(0, edit.start) + edit.insert + text.slice(edit.end), edit.from, edit.to).has(f)) return edit;
+  }
+  return null;
+}
+
+/** The changes that put `marker` around each of `parts`. */
+function put(text: string, spans: readonly FormatSpan[], parts: Line[], f: InlineFormat, marker: string): Change[] {
+  return parts.flatMap((p) => {
     // The same format on part of it goes: one pair of markers holds it all.
     const within = spans.filter((s) => s.kind === f && covers(p, s));
     const words = text.slice(p.start, p.end);
-    let mark = f === "code" ? "`" : MARKER[f];
+    let mark = marker;
     let pad = "";
     if (f === "code" && words.includes("`") && !within.length) {
       mark = "`".repeat(Math.max(...[...words.matchAll(/`+/g)].map((m) => m[0].length)) + 1);
@@ -167,7 +182,6 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
     else cuts.push({ at: p.end, remove: 0, insert: pad + mark });
     return cuts;
   });
-  return asEdit(text, changes, sel);
 }
 
 function toggleList(text: string, start: number, end: number, f: "ol" | "ul"): DraftEdit | null {

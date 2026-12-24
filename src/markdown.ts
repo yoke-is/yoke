@@ -297,7 +297,9 @@ export type FormatSpan = { kind: "strong" | "em" | "del" | "code" | "heading" | 
  * Where `text`'s formatting is, in order, found in each paragraph, list item, table cell and quote
  * the way {@link parseMarkdown} finds it, so a draft can show what its message will.
  */
-export function formatSpans(text: string): FormatSpan[] {
+export function formatSpans(text: string): readonly FormatSpan[] {
+  // A key press asks several times about the same draft.
+  if (lastSpans?.text === text) return lastSpans.spans;
   const out: FormatSpan[] = [];
   let at = 0;
   const lines = text.split("\n").map((words) => {
@@ -306,8 +308,11 @@ export function formatSpans(text: string): FormatSpan[] {
     return line;
   });
   blockSpans(lines, 0, out);
-  return out.sort((a, b) => a.start - b.start || b.end - a.end);
+  out.sort((a, b) => a.start - b.start || b.end - a.end);
+  lastSpans = { text, spans: out };
+  return out;
 }
+let lastSpans: { text: string; spans: readonly FormatSpan[] } | null = null;
 
 type DraftLine = { words: string; at: number };
 

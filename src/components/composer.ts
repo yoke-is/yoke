@@ -846,7 +846,7 @@ export function draftMarks(draft: string, mentions: { text: string; mention: boo
 
 /** `runs` cut where a format or its markers start or end, each piece with the looks it shows in. A
  *  pill stays whole and keeps its own. */
-export function formatted(runs: Run[], spans: FormatSpan[]): Run[] {
+export function formatted(runs: Run[], spans: readonly FormatSpan[]): Run[] {
   const looks: { start: number; end: number; look: Look }[] = [];
   for (const s of spans) {
     if (s.kind === "strong" || s.kind === "em" || s.kind === "del" || s.kind === "heading") {
@@ -856,17 +856,25 @@ export function formatted(runs: Run[], spans: FormatSpan[]): Run[] {
   }
   if (!looks.length) return runs;
   const cuts = [...new Set(looks.flatMap((l) => [l.start, l.end]))].sort((a, b) => a - b);
+  looks.sort((a, b) => a.start - b.start);
   const out: Run[] = [];
   let at = 0;
+  let cut = 0;
+  let next = 0;
+  let open: typeof looks = [];
   for (const r of runs) {
     const end = at + r.text.length;
-    let from = at;
-    for (const cut of r.mark && r.mark !== "code" ? [end] : [...cuts.filter((c) => c > at && c < end), end]) {
-      const piece: Run = { ...r, text: r.text.slice(from - at, cut - at) };
-      const on = r.mark && r.mark !== "code" ? [] : [...new Set(looks.filter((l) => l.start <= from && cut <= l.end).map((l) => l.look))];
+    const whole = !!r.mark && r.mark !== "code";
+    for (let from = at; from < end; ) {
+      while (cut < cuts.length && cuts[cut] <= from) cut++;
+      const to = whole ? end : Math.min(cuts[cut] ?? end, end);
+      while (next < looks.length && looks[next].start <= from) open.push(looks[next++]);
+      open = open.filter((l) => l.end > from);
+      const piece: Run = { ...r, text: r.text.slice(from - at, to - at) };
+      const on = whole ? [] : [...new Set(open.map((l) => l.look))];
       if (on.length) piece.looks = on;
       out.push(piece);
-      from = cut;
+      from = to;
     }
     at = end;
   }
