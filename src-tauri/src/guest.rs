@@ -928,6 +928,7 @@ impl GuestRoom {
                     held: quiet,
                     quiet,
                     hire: None,
+                    too_old: HOST_TOO_OLD,
                 })
             })
             .collect();
