@@ -3,3 +3,4 @@
 :root[data-cmd-return-sends] .return-sends, :root:not([data-cmd-return-sends]) .cmd-return-sends { display: none; }
 .vc > .send-key-hint { margin: 4px 4px 0; }
 .card-chat > .send-key-hint { margin-top: 4px; }
+.thread-panel .vc > .send-key-hint { margin: 4px 12px 8px; }
