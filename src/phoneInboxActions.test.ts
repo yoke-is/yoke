@@ -106,6 +106,16 @@ it.each(["sent", "bot"] as const)("a phone comment on a %s mention uses the chat
   expect(sourceAnchor(events, quoted)).toBe(kind === "sent" ? "q1" : "q1#0");
 });
 
+it("comments on an agent-log mention through its source Inbox discussion", async () => {
+  const source: import("./thread").ChatEvent = { type: "agent_chat", id: "q1", at: 1, from: { name: "Fern", project: "p" }, to: { name: "AP", project: "p" }, text: "@Sam: which planting date?" };
+  chat.savedThread.mockReturnValue([source]);
+  const { phoneChat } = await import("./phoneInboxActions");
+  await phoneChat({ ...item, text: source.text, agent: true }, "Mentions").actions.find((a) => a.id === "comment")!.run("Use Tuesday.");
+  expect(chat.sendToLead).toHaveBeenCalledWith(app.state.projects[0], "Use Tuesday.", expect.any(String), "private");
+  expect(decodeCardChat(chat.sendToLead.mock.calls[0][2] as string)).toEqual({ card: "ask:p:q1", about: "Fern asks: @Sam: which planting date?" });
+  expect(chat.sendMessage).not.toHaveBeenCalled();
+});
+
 it("names embedded images before shortening message and DM preview titles", async () => {
   const { phoneChat, phoneDm } = await import("./phoneInboxActions");
   const text = `![The plan](data:image/png;base64,${"AQID".repeat(100)})`;

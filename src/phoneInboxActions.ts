@@ -155,7 +155,8 @@ export function phoneChat(item: InboxItem, section: string, discussion: CardChat
     const channel = await channelOfMessage(p.id, item.key);
     if (channel === null) throw new Error("The message's channel couldn't be read. Nothing was sent.");
     let ok: boolean;
-    if (!approve && section === "Needs you") {
+    // Agent-log lines have no chat quote row; keep their comments in the source discussion.
+    if (!approve && (section === "Needs you" || origin?.type === "agent_chat")) {
       const context = encodeCardChat(conversation);
       ok = await sendToLead(p, text, context, channel && !forChosenPeople(p.id, channel) ? false : channel);
     } else {
