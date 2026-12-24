@@ -61,7 +61,7 @@ it("reads the selected project's room once, then lists each person with their ro
   await vi.waitFor(() => expect([...directoryView().querySelectorAll("h2 .member-avatar")].map((a) => a.querySelector("img")?.getAttribute("src") ?? a.textContent)).toEqual(["data:me", "data:ana", "data:another"]));
   expect(people[0].textContent).toContain("Away");
   expect(people[0].querySelector(".dir-roles")!.textContent).toBe("Owner in Yoke: manages the project and approves what ships");
-  expect(people[1].textContent).toContain("Owner in Yoke: invites people, sets the project's jobs and edits the Library");
+  expect(people[1].textContent).toContain("Admin in Yoke: invites people, sets the project's jobs and edits the Library");
   expect(people[2].textContent).toContain("Viewer in Yoke: can look, not act");
   // The list shows the person: an agent keeps its row only when it needs a person; the rest are a count
   // that opens their page.
@@ -145,7 +145,7 @@ it("lists an admitted Owner's joined project from the host's member list: the ho
     expect([...el.querySelectorAll(".dir-roles li")].map((r) => r.textContent)).toEqual([
       "Owner in Site: manages the project and approves what ships",
       "Collaborator in Site: messages the agents and adds to the Library",
-      "Owner in Site: invites people, sets the project's jobs and edits the Library",
+      "Admin in Site: invites people, sets the project's jobs and edits the Library",
     ]);
     expect(el.querySelector('section[aria-label="Sam"] h2')!.textContent).toContain("(you)");
     expect(el.querySelector('section[aria-label="DROdio"] h2')!.textContent).not.toContain("(you)");
