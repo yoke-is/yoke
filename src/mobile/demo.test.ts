@@ -110,4 +110,24 @@ describe("the demo", () => {
     expect(text()).toContain("Connecting to imac");
     expect(text()).not.toContain("Demo.");
   });
+
+  it("gives way to a scan started just before it, which needs its Cancel in view", async () => {
+    const camera = await import("@tauri-apps/plugin-barcode-scanner");
+    let allow = (_: "granted") => {};
+    vi.mocked(camera.checkPermissions).mockReturnValueOnce(new Promise((r) => { allow = r; }));
+    let stop = (_: Error) => {};
+    vi.mocked(camera.scan).mockReturnValueOnce(new Promise((_, reject) => { stop = reject; }));
+    await launch();
+    tap("Scan the code");
+    tap("Try a demo");
+    expect(text()).toContain("Demo.");
+    allow("granted");
+    await settle();
+    expect(text()).toContain("Point the camera at the code on your Mac.");
+    expect(buttons().map((b) => b.textContent)).toEqual(["Cancel"]);
+    stop(new Error("cancelled"));
+    await settle();
+    expect(text()).toContain("Pair with your Mac");
+    expect(text()).not.toContain("Demo.");
+  });
 });

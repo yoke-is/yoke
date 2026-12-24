@@ -28,7 +28,8 @@ try {
   await msg.hover();
   await msg.locator('.msg-menu > summary').last().click();
   const items = msg.locator('.msg-menu[open] .items');
-  await items.waitFor();
+  // The menu fills in just after it opens, all at once: its label says it has.
+  await items.locator('.draft-label').waitFor();
   const labels = await items.locator('button.item:visible').allTextContents();
   assert.deepEqual(labels.slice(0, 2), ['Add to Library', 'Delete'], labels.join(' | '));
   const b = await items.boundingBox();
@@ -47,9 +48,17 @@ try {
   await answered.waitFor();
   await page.locator('main.chat .thread .msg.me:has-text("Check the release notes.") + .thread-bar').waitFor({ timeout: 15000 });
   await answered.hover();
-  await answered.locator('.msg-menu > summary').last().click();
-  await answered.locator('.msg-menu[open] .items button.item').first().waitFor();
-  assert.equal(await answered.locator('.msg-menu[open] button.delete-message').isVisible(), false, 'Delete is hidden once an agent replied');
+  // A reply redraws the message a few times, and each closes its menu: open it until one stays open
+  // and filled in, and read Delete from it at that moment.
+  let offered = null;
+  for (const until = Date.now() + 15000; offered === null && Date.now() < until; await page.waitForTimeout(50)) {
+    if (!(await answered.locator('.msg-menu[open]').count())) await answered.locator('.msg-menu > summary').last().click();
+    offered = await answered.evaluate((el) => {
+      const items = el.querySelector('.msg-menu[open] .items');
+      return items?.querySelector('.draft-label') ? !!items.querySelector('button.delete-message')?.checkVisibility() : null;
+    });
+  }
+  assert.equal(offered, false, offered ? 'Delete is hidden once an agent replied' : 'the menu opened');
   assert.deepEqual(errors, []);
   console.log('ok: Delete sits below Add to Library, removes the message, and is gone once an agent replied');
 } finally {

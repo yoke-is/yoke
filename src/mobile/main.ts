@@ -19,6 +19,7 @@ import { createPushRegistration } from "./pushLogic";
 import { followControl, type Mirror } from "./controlLogic";
 import { afterLink, afterState, afterWait, REPORT_WAIT_MS, type CommandState, type Stop, type StopAction } from "./stopLogic";
 import type { Link, Tab } from "./shellLogic";
+import "../theme.css";
 import "./mobile.css";
 
 /** A pairing step is under way: a second tap waits for it. */
@@ -44,7 +45,8 @@ let demo: HTMLElement | null = null;
 
 function render() {
   // The demo is for a phone with no Mac: one that turns out to be paired shows its own projects.
-  if (state.link.kind !== "unpaired") demo = null;
+  // A scan takes its place too: the camera shows through the page, with Cancel on it.
+  if (state.link.kind !== "unpaired" || state.scanning) demo = null;
   if (demo) return;
   document.documentElement.classList.toggle("scanning", state.scanning);
   const root = document.getElementById("app")!;
