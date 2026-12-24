@@ -655,10 +655,10 @@ describe("an invited person's Channels panel", () => {
       drawGuest();
       let h = held(), back = host(h.answer, null);
       join()!.click();
-      h.fail({ kind: "invalid", message: "The host's Yoke didn't answer." });
+      h.fail({ kind: "invalid", message: "The owner's Yoke didn't answer." });
       await flush();
       drawGuest();
-      expect(document.querySelector(".channel-error")!.textContent).toBe("engineering: The host's Yoke didn't answer.");
+      expect(document.querySelector(".channel-error")!.textContent).toBe("engineering: The owner's Yoke didn't answer.");
       expect(join()!.disabled).toBe(false);
       back();
       h = held();

@@ -114,7 +114,7 @@ it.each([['before', false], ['while', true]])('joins a channel when another tab 
 });
 
 it.each([
-  ['owner', 'guest_members', { act: 'list' }, 'before an Owner can do this.'],
+  ['owner', 'guest_members', { act: 'list' }, 'before an Admin can do this.'],
   ['collaborator', 'guest_channel_join', { channel: 'c-eng', join: true }, 'before you can join or leave a channel.'],
 ])('says what an outdated host needs updating for: %s, %s', async (access, command, args, said) => {
   const f = await rosterBridge(access, true);
@@ -124,7 +124,7 @@ it.each([
     f.frame({ type: 'ack', from: f.host, seq: 1, body: seal(f.key, 'host', 'ack', f.room, id, bytes({ id, ack: { status: 'refused', error: 'not a message: unknown field `ask`' } })) });
   });
   try {
-    await expect(f.bridge.invoke(command, { id: f.room, ...args })).rejects.toThrow(`The host's Yoke needs an update ${said}`);
+    await expect(f.bridge.invoke(command, { id: f.room, ...args })).rejects.toThrow(`The owner's Yoke needs an update ${said}`);
   } finally { f.bridge.dispose(); f.store.db.close(); }
 });
 
@@ -180,7 +180,7 @@ it('refuses a roster that names a role this browser doesn’t know', async () =>
   });
   try {
     await expect(f.bridge.invoke('guest_members', { id: f.room, act: 'list' }))
-      .rejects.toThrow("The host's Yoke didn't send a readable member list. Try again.");
+      .rejects.toThrow("The owner's Yoke didn't send a readable member list. Try again.");
   } finally { f.bridge.dispose(); f.store.db.close(); }
 });
 
@@ -189,7 +189,7 @@ it.each([['viewer', true], ['collaborator', true], ['owner', false]] as const)(
     const f = await rosterBridge(access, admitted);
     try {
       await expect(f.bridge.invoke('guest_members', { id: f.room, act: 'list' }))
-        .rejects.toThrow(admitted ? 'Only an Owner' : 'Wait for the host');
+        .rejects.toThrow(admitted ? 'Only an Admin' : 'Wait for the owner');
       expect(f.send).not.toHaveBeenCalled();
     } finally { f.bridge.dispose(); f.store.db.close(); }
   },
