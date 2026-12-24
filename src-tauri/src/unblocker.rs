@@ -227,6 +227,10 @@ line is one plain sentence of at most 200 characters, shown to the host: for set
 it; for decided, what you decided; for person, what to do. Yoke takes settled and decided items
 off the list with that line and an Undo.
 
+Post no \"Unblocked\" message for a checklist item or a question: everyone in the project reads those.
+One that may be private is yours to decide only if you can record the decision without saying what
+it was about; otherwise it stays for the host.
+
 Each question is a message of yours: its id and how it starts. If it is settled, or you may decide
 it, record any decision as described above, then post one ordinary outbox message, even when nothing
 was decided. It holds <!-- yoke:resolved msg-<id> --> on a line of its own for each, then only:
@@ -525,12 +529,20 @@ struct Live {
     threads: Arc<crate::chat::Threads>,
     guest: Arc<guest::Guest>,
     stop: Arc<stop::Stop>,
+    /// Held for a whole pass, which can wait on a Mac that doesn't answer.
     state: Mutex<State>,
+    /// `state` as last saved or read, for `may_hand_off`: held only to copy it.
+    saved: Mutex<State>,
     loaded: AtomicBool,
     path: PathBuf,
     halted: AtomicBool,
     generation: AtomicU64,
     wake: (Mutex<()>, Condvar),
+}
+impl Live {
+    fn note_saved(&self, state: &State) {
+        *self.saved.lock().unwrap_or_else(|e| e.into_inner()) = state.clone();
+    }
 }
 struct LivePort<'a> {
     live: &'a Live,
@@ -659,7 +671,9 @@ impl Port for LivePort<'_> {
         self.live.bridge.cancel_background_review(p, id)
     }
     fn save(&self, state: &State) -> Result<()> {
-        store::write_json(&self.live.path, state).map_err(Into::into)
+        store::write_json(&self.live.path, state)?;
+        self.live.note_saved(state);
+        Ok(())
     }
 }
 
@@ -687,6 +701,7 @@ impl Controller {
                 threads,
                 guest,
                 stop,
+                saved: Mutex::new(state.clone()),
                 state: Mutex::new(state),
                 loaded: AtomicBool::new(host),
                 path,
@@ -717,7 +732,7 @@ impl Controller {
             generation: live.generation.load(Ordering::SeqCst),
         };
         let Some(review) = live
-            .state
+            .saved
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .projects
@@ -777,6 +792,7 @@ impl stop::Halt for Controller {
                                 match store::read_json(&live.path) {
                                     Ok(saved) => {
                                         *state = saved.unwrap_or_default();
+                                        live.note_saved(&state);
                                         live.loaded.store(true, Ordering::SeqCst);
                                         true
                                     }
@@ -986,6 +1002,9 @@ mod tests {
             .contains(r#""questions":[{"id":"A","text":"Ship it?"},{"id":"B""#));
         // Its answer goes to everyone, and a question may have come from a private channel.
         assert!(port.sent.borrow()[0].1.contains("so add nothing\nabout it"));
+        assert!(port.sent.borrow()[0]
+            .1
+            .contains("Post no \"Unblocked\" message for"));
 
         // One settling since isn't news; the rest are rechecked at the usual interval.
         *port.asks.borrow_mut() = questions(&["B"]).into_inner();
@@ -2106,16 +2125,84 @@ mod roundtrip_tests {
         let live = &controller.live;
         let generation = live.generation.load(Ordering::SeqCst);
         let policy = digest(&LivePort { live, generation }.policy().unwrap());
-        live.state.lock().unwrap().projects.insert(
-            project.into(),
-            Review {
+        saved(controller, project, |review| {
+            *review = Review {
                 pending: Some(store::new_id()),
                 at: crate::chat::now_ms(),
                 policy,
                 generation: Some(generation),
                 ..Default::default()
-            },
-        );
+            }
+        });
+    }
+
+    /// Changes `project`'s review and saves it, as the loop does.
+    fn saved(controller: &Controller, project: &str, change: impl FnOnce(&mut Review)) {
+        let live = &controller.live;
+        let mut state = live.state.lock().unwrap();
+        change(state.projects.entry(project.into()).or_default());
+        let generation = live.generation.load(Ordering::SeqCst);
+        LivePort { live, generation }.save(&state).unwrap();
+    }
+
+    #[test]
+    fn a_mac_that_never_answers_doesnt_hold_up_another_projects_handoffs() {
+        let rig = crate::bridge::tests::Rig::new();
+        rig.project("slow", "chef", "/work/chef");
+        let bridge = Arc::new(rig.bridge);
+        let (_dir, controller) = (rig.dir, host_reviews(&bridge));
+        stop::Halt::resume(&controller);
+        let reading = || controller.live.state.try_lock().is_err();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !reading() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let asked = std::time::Instant::now();
+        assert!(controller.may_hand_off("other"));
+        let took = asked.elapsed();
+        assert!(reading(), "the pass is still waiting on the slow Mac");
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        stop::Halt::halt(&controller);
+    }
+
+    #[test]
+    fn a_review_saved_before_a_relaunch_still_holds_handoffs() {
+        let rig = crate::bridge::tests::Rig::new();
+        // Before there is a project, which would make this Mac a host.
+        let guest = Arc::new(guest::Guest::new(rig.bridge.store().dir().to_path_buf()));
+        rig.project("down", "chef", "/work/chef");
+        let bridge = Arc::new(rig.bridge);
+        let _dir = rig.dir;
+        let launch = || {
+            Controller::new(
+                Arc::clone(&bridge),
+                Arc::new(crate::chat::Threads::new(bridge.store().dir())),
+                Arc::clone(&guest),
+                Arc::new(stop::Stop::load(bridge.store().dir())),
+            )
+            .unwrap()
+        };
+        let joined = launch();
+        saved(&joined, "concierge", |review| {
+            review.retired = vec![Retired {
+                id: store::new_id(),
+                expires: u64::MAX,
+                poll_at: u64::MAX,
+                cancelled: true,
+            }]
+        });
+        // Launched outside host mode, it reads the file once this Mac hosts.
+        let later = launch();
+        assert!(later.may_hand_off("concierge"));
+        guest.choose_host().unwrap();
+        assert!(!launch().may_hand_off("concierge"));
+        stop::Halt::resume(&later);
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while later.may_hand_off("concierge") && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!later.may_hand_off("concierge"));
+        stop::Halt::halt(&later);
     }
 
     #[test]
@@ -2135,19 +2222,23 @@ mod roundtrip_tests {
 
     fn host_controller() -> (tempfile::TempDir, Controller) {
         let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
-        let bridge = Arc::new(bridge);
+        let controller = host_reviews(&Arc::new(bridge));
+        stop::Halt::resume(&controller);
+        (dir, controller)
+    }
+
+    /// The reviews on a Mac that hosts, not started yet.
+    fn host_reviews(bridge: &Arc<KitchenBridge>) -> Controller {
         std::fs::create_dir_all(bridge.store().dir()).unwrap();
         let guest = Arc::new(guest::Guest::new(bridge.store().dir().to_path_buf()));
         guest.choose_host().unwrap();
-        let controller = Controller::new(
-            Arc::clone(&bridge),
+        Controller::new(
+            Arc::clone(bridge),
             Arc::new(crate::chat::Threads::new(bridge.store().dir())),
             guest,
             Arc::new(stop::Stop::load(bridge.store().dir())),
         )
-        .unwrap();
-        stop::Halt::resume(&controller);
-        (dir, controller)
+        .unwrap()
     }
 
     #[test]
@@ -2158,15 +2249,7 @@ mod roundtrip_tests {
         stop::Halt::halt(&controller);
         assert!(!controller.may_hand_off("concierge"));
         assert!(controller.may_hand_off("other"));
-        controller
-            .live
-            .state
-            .lock()
-            .unwrap()
-            .projects
-            .get_mut("concierge")
-            .unwrap()
-            .at = 0;
+        saved(&controller, "concierge", |review| review.at = 0);
         assert!(controller.may_hand_off("concierge"));
     }
 
@@ -2185,29 +2268,18 @@ mod roundtrip_tests {
     #[test]
     fn a_cancelled_review_holds_handoffs_until_its_reply_window_closes() {
         let (_rig, controller) = host_controller();
-        controller.live.state.lock().unwrap().projects.insert(
-            "concierge".into(),
-            Review {
-                retired: vec![Retired {
-                    id: store::new_id(),
-                    expires: u64::MAX,
-                    poll_at: u64::MAX,
-                    cancelled: true,
-                }],
-                ..Default::default()
-            },
-        );
+        saved(&controller, "concierge", |review| {
+            review.retired = vec![Retired {
+                id: store::new_id(),
+                expires: u64::MAX,
+                poll_at: u64::MAX,
+                cancelled: true,
+            }]
+        });
         assert!(!controller.may_hand_off("concierge"));
-        controller
-            .live
-            .state
-            .lock()
-            .unwrap()
-            .projects
-            .get_mut("concierge")
-            .unwrap()
-            .retired[0]
-            .expires = 0;
+        saved(&controller, "concierge", |review| {
+            review.retired[0].expires = 0
+        });
         assert!(controller.may_hand_off("concierge"));
         stop::Halt::halt(&controller);
     }
