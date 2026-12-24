@@ -29,7 +29,7 @@ try {
   await page.keyboard.press('Escape');
 
   await open('Launch');
-  await page.locator('header.app-bar button[aria-label="Add agents"]').click();
+  await page.locator('aside.panel .panel-add-agent').click();
   const dialog = page.locator('.dialog[aria-label="Add agents to Yoke"]');
   // Their own Mac comes first; the host's is in a fold under it.
   const onHost = dialog.locator('details', { hasText: 'Add one on the Mac that runs Launch instead' });
