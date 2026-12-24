@@ -1,5 +1,5 @@
-.command-scrim { position: fixed; inset: 0; z-index: 100; background: #15140f38; display: flex; justify-content: center; align-items: flex-start; padding: min(14vh, 120px) 20px 20px; }
-.command-palette { width: 600px; max-width: 100%; max-height: 76vh; display: flex; flex-direction: column; background: var(--white); color: var(--ink); border: 1px solid var(--rule); border-radius: 6px; box-shadow: 0 16px 48px #15140f26; overflow: hidden; }
+.command-scrim { position: fixed; inset: 0; z-index: 100; background: rgb(var(--shade) / 0.22); display: flex; justify-content: center; align-items: flex-start; padding: min(14vh, 120px) 20px 20px; }
+.command-palette { width: 600px; max-width: 100%; max-height: 76vh; display: flex; flex-direction: column; background: var(--white); color: var(--ink); border: 1px solid var(--rule); border-radius: 6px; box-shadow: 0 16px 48px rgb(var(--shade) / 0.15); overflow: hidden; }
 .command-search { display: flex; align-items: center; gap: 12px; padding: 16px; border-bottom: 1px solid var(--rule); }
 .command-search input { flex: 1; min-width: 0; border: 0; border-radius: 4px; padding: 2px; box-shadow: none; font: 16px var(--text); outline-offset: 3px; }
 .command-palette kbd, .command-launch kbd { flex: none; border: 1px solid var(--rule); border-radius: 4px; padding: 2px 5px; font-size: 11px; color: var(--muted); }

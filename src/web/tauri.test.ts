@@ -58,6 +58,76 @@ it('lists an admitted browser Owner’s roster through the host’s sealed reply
   } finally { f.bridge.dispose(); f.store.db.close(); }
 });
 
+it('joins and leaves a public channel in the browser through the host’s sealed answer, but not for a Viewer', async () => {
+  const f = await rosterBridge('collaborator', true);
+  const bytes = (data: unknown) => new TextEncoder().encode(JSON.stringify(data));
+  let seq = 1;
+  f.frame({ type: 'dm', from: f.host, seq: seq++, body: seal(f.key, 'host', 'dm', f.room, 'dk-1', bytes({ kind: 'channels', from: f.host, to: 'me', keys: {},
+    shared: { channels: [{ id: 'c-eng', name: 'engineering', at: 1, joined: [] }], names: {}, placed: {} } })) });
+  const joined = async () => (await f.bridge.invoke<any>('guest_view')).channels?.channels[1]?.joined;
+  await vi.waitFor(async () => expect(await joined()).toEqual([]));
+  const asked: unknown[] = [];
+  let ack = (channel: string, done: boolean): unknown => ({ channel: { channel, joined: done } });
+  f.send.mockImplementation(text => {
+    const { id, plain } = open(f.key, 'guest', 'send', f.room, JSON.parse(text).body);
+    const request = JSON.parse(new TextDecoder().decode(plain));
+    asked.push(request.ask);
+    const reply = seal(parseKey(request.reply)!, 'host', 'answer', f.room, id, bytes(ack(request.ask.channel, request.ask.do === 'join_channel')));
+    f.frame({ type: 'ack', from: f.host, seq: seq++, body: seal(f.key, 'host', 'ack', f.room, id, bytes({ id, ack: { status: 'answered', reply } })) });
+  });
+  const change = (join: boolean) => f.bridge.invoke('guest_channel_join', { id: f.room, channel: 'c-eng', join });
+  try {
+    await change(true);
+    expect(await joined()).toEqual(['me']);
+    await change(false);
+    expect(await joined()).toEqual([]);
+    expect(asked).toEqual([{ do: 'join_channel', channel: 'c-eng' }, { do: 'leave_channel', channel: 'c-eng' }]);
+    f.frame({ type: 'hello', host: f.host, member: 'me', admitted: true, access: 'viewer' });
+    await vi.waitFor(async () => expect(await f.bridge.invoke('guest_view')).toMatchObject({ access: 'viewer' }));
+    await expect(change(true)).rejects.toThrow('A Viewer can read');
+    expect(asked).toHaveLength(2);
+    f.frame({ type: 'hello', host: f.host, member: 'me', admitted: true, access: 'collaborator' });
+    await vi.waitFor(async () => expect(await f.bridge.invoke('guest_view')).toMatchObject({ access: 'collaborator' }));
+    // An answer about another channel changes nothing.
+    ack = () => ({ channel: { channel: 'c-other', joined: true } });
+    await expect(change(true)).rejects.toThrow('something else');
+    expect(await joined()).toEqual([]);
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
+it.each([['before', false], ['while', true]])('joins a channel when another tab stored the host’s answer %s this tab took it', async (_when, during) => {
+  const f = await rosterBridge('collaborator', true);
+  const bytes = (data: unknown) => new TextEncoder().encode(JSON.stringify(data));
+  const stored = () => f.store.rooms(f.person).then(([saved]) => f.store.updateRoom(f.person, saved, record => { record.last_seq = 5; }));
+  f.send.mockImplementation(async text => {
+    const { id, plain } = open(f.key, 'guest', 'send', f.room, JSON.parse(text).body);
+    const { ask, reply } = JSON.parse(new TextDecoder().decode(plain));
+    const answer = seal(parseKey(reply)!, 'host', 'answer', f.room, id, bytes({ channel: { channel: ask.channel, joined: true } }));
+    await stored();
+    // This tab has read the other's row before the frame comes, or reads it only as it saves the frame.
+    if (!during) f.frame({ type: 'hello', host: f.host, member: 'me', admitted: true, access: 'collaborator' });
+    f.frame({ type: 'ack', from: f.host, seq: 5, body: seal(f.key, 'host', 'ack', f.room, id, bytes({ id, ack: { status: 'answered', reply: answer } })) });
+  });
+  try {
+    await expect(f.bridge.invoke('guest_channel_join', { id: f.room, channel: 'c-eng', join: true })).resolves.toBeNull();
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
+it.each([
+  ['owner', 'guest_members', { act: 'list' }, 'before an Admin can do this.'],
+  ['collaborator', 'guest_channel_join', { channel: 'c-eng', join: true }, 'before you can join or leave a channel.'],
+])('says what an outdated host needs updating for: %s, %s', async (access, command, args, said) => {
+  const f = await rosterBridge(access, true);
+  const bytes = (data: unknown) => new TextEncoder().encode(JSON.stringify(data));
+  f.send.mockImplementation(text => {
+    const { id } = open(f.key, 'guest', 'send', f.room, JSON.parse(text).body);
+    f.frame({ type: 'ack', from: f.host, seq: 1, body: seal(f.key, 'host', 'ack', f.room, id, bytes({ id, ack: { status: 'refused', error: 'not a message: unknown field `ask`' } })) });
+  });
+  try {
+    await expect(f.bridge.invoke(command, { id: f.room, ...args })).rejects.toThrow(`The owner's Yoke needs an update ${said}`);
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
 it('sends an Owner’s Board start to the host and waits for its confirmation', async () => {
   const f = await rosterBridge('owner', true);
   f.send.mockImplementation(text => {
@@ -117,6 +187,41 @@ it('an interrupted Board start says it may have gone, rather than inviting a res
   } finally { f.bridge.dispose(); f.store.db.close(); }
 });
 
+it('keeps a permitted channel join alive when loss of Admin access interrupts Start', async () => {
+  const f = await rosterBridge('owner', true);
+  const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+  f.frame({ type: 'dm', from: f.host, seq: 1, body: seal(f.key, 'host', 'dm', f.room, 'channels', bytes({
+    kind: 'channels', from: f.host, to: 'me', keys: {},
+    shared: { channels: [{ id: 'c-eng', name: 'engineering', at: 1, joined: [] }], names: {}, placed: {} },
+  })) });
+  const joined = async () => (await f.bridge.invoke<any>('guest_view')).channels?.channels.find((c: any) => c.id === 'c-eng')?.joined;
+  await vi.waitFor(async () => expect(await joined()).toEqual([]));
+  const requests = new Map<string, { id: string; reply: string }>();
+  f.send.mockImplementation(text => {
+    const frame = JSON.parse(text);
+    if (frame.type !== 'send') return;
+    const { id, plain } = open(f.key, 'guest', 'send', f.room, frame.body);
+    const request = JSON.parse(new TextDecoder().decode(plain));
+    requests.set(request.ask.do, { id, reply: request.reply });
+  });
+  try {
+    const started = f.bridge.invoke('guest_start_task', { id: f.room, bead: 'demo-1' }).then(() => null, error => error);
+    const joining = f.bridge.invoke('guest_channel_join', { id: f.room, channel: 'c-eng', join: true })
+      .then(value => ({ value }), error => ({ error }));
+    await vi.waitFor(() => expect([...requests.keys()].sort()).toEqual(['join_channel', 'start_task']));
+    f.frame({ type: 'hello', host: f.host, member: 'me', admitted: true, access: 'collaborator' });
+    expect((await started)?.message).toContain('Check the task and chat before starting it again.');
+    const request = requests.get('join_channel')!;
+    const reply = seal(parseKey(request.reply)!, 'host', 'answer', f.room, request.id,
+      bytes({ channel: { channel: 'c-eng', joined: true } }));
+    f.frame({ type: 'ack', from: f.host, seq: 2, body: seal(f.key, 'host', 'ack', f.room, request.id,
+      bytes({ id: request.id, ack: { status: 'answered', reply } })) });
+    await expect(joining).resolves.toEqual({ value: null });
+    expect(await joined()).toEqual(['me']);
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
+
 it('names the project’s people from its tasks, before and after the host’s own name comes with the agents', async () => {
   const f = await rosterBridge('owner', true);
   let seq = 0;
@@ -169,7 +274,7 @@ it('refuses a roster that names a role this browser doesn’t know', async () =>
   });
   try {
     await expect(f.bridge.invoke('guest_members', { id: f.room, act: 'list' }))
-      .rejects.toThrow("The host's Yoke didn't send a readable member list. Try again.");
+      .rejects.toThrow("The owner's Yoke didn't send a readable member list. Try again.");
   } finally { f.bridge.dispose(); f.store.db.close(); }
 });
 
@@ -178,7 +283,7 @@ it.each([['viewer', true], ['collaborator', true], ['owner', false]] as const)(
     const f = await rosterBridge(access, admitted);
     try {
       await expect(f.bridge.invoke('guest_members', { id: f.room, act: 'list' }))
-        .rejects.toThrow(admitted ? 'Only an Owner' : 'Wait for the host');
+        .rejects.toThrow(admitted ? 'Only an Admin' : 'Wait for the owner');
       expect(f.send).not.toHaveBeenCalled();
     } finally { f.bridge.dispose(); f.store.db.close(); }
   },

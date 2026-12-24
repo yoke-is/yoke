@@ -29,5 +29,5 @@ try {
       await shot().catch(shot).catch(shot);
     } finally { await context.close(); }
   }
-  console.log('PASS: Owner requests Start; Collaborator and Viewer remain read-only; no early In progress.');
+  console.log('PASS: Admin requests Start; Collaborator and Viewer remain read-only; no early In progress.');
 } finally { await browser.close(); }

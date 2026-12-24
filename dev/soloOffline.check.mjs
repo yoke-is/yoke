@@ -10,7 +10,8 @@
 // features that need one). A solo step that calls a SERVER command fails, and so does one that calls
 // a command in neither list: say which it is, after reading its Rust, before adding it. Launch may
 // call SERVER commands, for the features that show their own state on the screen, as long as no
-// solo flow waits on them.
+// solo flow waits on them. An event the mock itself emits is left out: there it stands in for Rust,
+// which tells the window directly. One the app's page emits is a command like any other.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/soloOffline.check.mjs [OUT_DIR]
 // SOLO_LIST=1 prints the commands each step called.
 import assert from 'node:assert/strict';
@@ -56,8 +57,8 @@ const LOCAL = new Set(`
   bead_activity bead_blocked_comments beads_list channels_list chat_history chat_outbox chat_poll
   chat_send claude_pointer_offer dm_conversations ensure_project_swarms front_desks get_settings
   hands_list hands_refresh has_beads host_name item_shares_made_before jobs_list jobs_status
-  kitchen_status last_project_action library_list list_projects memories_list node_agents
-  plugin:event|listen plugin:event|unlisten presence_state project_accountable request_cap
+  kitchen_status last_project_action library_list list_projects memories_list message_timing_read node_agents
+  plugin:event|listen plugin:event|unlisten presence_state project_accountable
   session_members set_allocation set_badge set_title stop_state take_join_link team_shared_choice
   update_schedule voice_status voice_talk_key
 `.split(/\s+/).filter(Boolean));
@@ -77,12 +78,17 @@ try {
       const reach = new Set(names);
       window.__solo = { step: 'launch', calls: [] };
       let inner;
+      // Who called emit: the first frame past this script's own and Tauri's API (Vite's bundled deps).
+      const fromMock = () => {
+        const frames = new Error().stack.split('\n').filter((l) => /https?:/.test(l) && !l.includes('/.vite/deps/'));
+        return !!frames[0]?.includes('/dev/mock.ts');
+      };
       const internals = {};
       Object.defineProperty(internals, 'invoke', {
         configurable: true,
         set: (f) => { inner = f; },
         get: () => inner && ((cmd, args, options) => {
-          window.__solo.calls.push([window.__solo.step, cmd]);
+          if (cmd !== 'plugin:event|emit' || !fromMock()) window.__solo.calls.push([window.__solo.step, cmd]);
           if (!reach.has(cmd)) return inner(cmd, args, options);
           return server === 'hang' ? new Promise(() => {}) : Promise.reject({ kind: 'failed', message: "Couldn't reach the server." });
         }),

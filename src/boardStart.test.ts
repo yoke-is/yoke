@@ -105,7 +105,7 @@ it("explains that only the host can start a shared task", async () => {
   app.state.joined.access = "viewer";
   const { start, el } = await setup({}, false, true);
   expect(start().disabled).toBe(true);
-  expect(el.textContent).toContain("Only an Owner can start this task");
+  expect(el.textContent).toContain("Only an Admin can start this task");
 });
 
 it.each([null, "eng1"])("an invited Owner starts a shared task through the host (Responsible: %s)", async (assignee) => {
