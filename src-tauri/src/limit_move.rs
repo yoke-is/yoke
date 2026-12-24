@@ -450,7 +450,7 @@ impl StayWhy {
             }
             StayWhy::NoRoom(each) => format!("no other account can take it: {}", each.join("; ")),
             StayWhy::CantSwitch(host) => format!(
-                "an agent on {host} keeps its account, as its conversation can't follow it to another one. It works again once its limit resets"
+                "an agent on {host} keeps its account, as its conversation can't follow it to another one. It waits there for its limit to reset"
             ),
             StayWhy::ResetsSoon(secs) => {
                 let minutes = (secs + 59).max(60) / 60;

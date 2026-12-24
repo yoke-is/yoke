@@ -3,8 +3,8 @@
 //! own login. How full each one is comes from what that Kitchen's agents report. No agent there
 //! moves: switched to another account in place, its conversation resumes there and Claude Code
 //! stops at "This session belongs to another account", a prompt Yoke never answers. Each one
-//! paused on a limit stays on its own account, the move log says why, and it is resumed there
-//! once its limit resets.
+//! paused on a limit waits on its own account for the limit to reset, and the move log says why.
+//! It stays paused if no pass ran in the last minutes before the reset ([`super::RESETS_SOON`]).
 
 use super::{cook_of, failed, is_limit_pause, Applied, Cook, Live, Move, Mover, Stay, StayWhy};
 use crate::accounts::{self, Account, AccountView, SignIn};
@@ -416,7 +416,7 @@ mod tests {
                 &"cant_switch".into(),
                 &p.id.as_str().into(),
                 &"eng1 stayed paused on box: work: an agent on box keeps its account, as its \
-                   conversation can't follow it to another one. It works again once its limit resets."
+                   conversation can't follow it to another one. It waits there for its limit to reset."
                     .into()
             )
         );
