@@ -84,6 +84,17 @@ async function run(engine, width, mode) {
     }, [ID, ['ask', 'note']]);
     await page.waitForTimeout(700);
     await look('channel', '.thread', ['note']);
+    // An open sketch may take more room than the messages have, never less, but for the few pixels
+    // its own margins take in a narrow window.
+    const boxWidth = () => page.locator('main.chat .composer-wrap .vc-row').evaluate((row) => row.getBoundingClientRect().width);
+    const closed = await boxWidth();
+    await page.locator('main.chat [aria-label="Draw on a canvas"]').click();
+    await page.locator('main.chat .composer-wrap.sketching .inline-sketch').waitFor();
+    const open = await boxWidth();
+    if (out) await page.screenshot({ path: `${out}/sketch-${name}${tag}.png` });
+    if (process.env.SHOT_TAG !== 'before') assert.ok(open >= closed - 8, `${name}: opening a sketch narrows the message box from ${closed}px to ${open}px`);
+    await page.locator('main.chat .inline-sketch').getByRole('button', { name: 'Keep draft' }).click();
+    await page.locator('main.chat .composer-wrap.sketching').waitFor({ state: 'detached' });
     await page.locator('.thread .thread-bar[data-thread="ask"]').click();
     await page.locator('.thread-panel .msg .code-block').first().waitFor();
     await look('thread', '.thread-list', ['ask']);
