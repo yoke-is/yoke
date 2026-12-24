@@ -34,7 +34,7 @@ it("says where the chat of someone who joined begins, above its messages, and on
   const { chatView } = await import("./chatView");
   const { chat } = await import("../chat");
   const line = () => chatView(p as never).querySelector<HTMLElement>(".history-start");
-  const words = "Chat here starts at most a day before this device first connected. Anything earlier stays with the host.";
+  const words = "Chat here starts at most a day before this device first connected. Anything earlier stays with the owner.";
   expect(line()?.textContent).toBe(words);
   chat.threads.set("r1", [{ type: "sent", id: "01M9MAJBPEPKKS6V7RJBGMYF46", at: 1, text: "Hello", to: "r1", label: "Concierge" }]);
   const view = chatView(p as never);
