@@ -463,18 +463,37 @@ fn freeze(
 /// parent can't exit by itself and take that link with it (a signal can still kill it). Only what no
 /// longer leads back to the agent is killed at once, since a later call couldn't find it.
 pub fn end(root: i32, tag: Option<&str>, grace: Duration) -> bool {
+    // What a caller finds by its tag runs, so a root that doesn't is the agent's own.
+    end_from(&listed, root, tag, grace, !running(root))
+}
+
+/// [`end`], for a `root` that is the agent's own process, the one saved with it: a later Stop
+/// starts from its session even once it has ended.
+pub fn end_own(root: i32, tag: Option<&str>, grace: Duration) -> bool {
     end_in(&listed, root, tag, grace)
 }
 
-/// [`end`], walking the processes `procs` lists.
+/// [`end_own`], walking the processes `procs` lists.
 fn end_in(
     procs: &dyn Fn() -> Option<Vec<Proc>>,
     root: i32,
     tag: Option<&str>,
     grace: Duration,
 ) -> bool {
+    end_from(procs, root, tag, grace, true)
+}
+
+/// [`end`] and [`end_own`]: `own` is whether `root` is the agent's own process.
+fn end_from(
+    procs: &dyn Fn() -> Option<Vec<Proc>>,
+    root: i32,
+    tag: Option<&str>,
+    grace: Duration,
+    own: bool,
+) -> bool {
     let (tree, listed) = freeze(procs, root, tag, &BTreeSet::new());
     if !listed {
+        kill_unled(tree, root, tag, own);
         return false;
     }
     signal(&tree, libc::SIGTERM);
@@ -485,8 +504,7 @@ fn end_in(
     }
     let (mut left, after) = freeze(procs, root, tag, &tree);
     if !after {
-        left.retain(|&p| !leads_back(p, root, tag));
-        signal(&left, libc::SIGKILL);
+        kill_unled(left, root, tag, own);
         return false;
     }
     for _ in 0..50 {
@@ -504,10 +522,18 @@ fn end_in(
     false
 }
 
-/// Whether a later walk from `root` and `tag` would find `pid`, by what it descends from now. It
-/// reads each process on its own, so it can tell while processes can't be listed.
-fn leads_back(pid: i32, root: i32, tag: Option<&str>) -> bool {
-    descends(&info, pid, &[root]) || tag.is_some() && tag_of(pid).as_deref() == tag
+/// SIGKILL those of the frozen `tree` that a later Stop wouldn't find, by what each is now: none
+/// carries `tag`, descends from one that does, or is in `root`'s session or descends from one that
+/// is, where that Stop starts from there. It reads each process on its own, so it can tell while
+/// processes can't be listed, and leaves one it can't read.
+fn kill_unled(mut tree: BTreeSet<i32>, root: i32, tag: Option<&str>, own: bool) {
+    let by_session = own || running(root);
+    tree.retain(|&pid| {
+        !reaches(&info, pid, &|p| {
+            by_session && p.sid == root || tag.is_some() && tag_of(p.pid).as_deref() == tag
+        })
+    });
+    signal(&tree, libc::SIGKILL);
 }
 
 /// Whether `pid` has exited and waits only to be reaped.
@@ -545,13 +571,19 @@ fn descends(info: &dyn Fn(i32) -> Option<Proc>, pid: i32, roots: &[i32]) -> bool
     if roots.is_empty() {
         return false;
     }
+    reaches(info, pid, &|p| roots.contains(&p.sid))
+}
+
+/// Whether `pid`, or a process it descends from, is one `found` tells, with each process read by
+/// `info`. True too when one of them can't be read.
+fn reaches(info: &dyn Fn(i32) -> Option<Proc>, pid: i32, found: &dyn Fn(&Proc) -> bool) -> bool {
     let mut at = pid;
     // A chain this long is no real one: a pid given out again meanwhile closed a loop.
     for _ in 0..1000 {
         let Some(p) = info(at) else {
             return true;
         };
-        if roots.contains(&p.sid) {
+        if found(&p) {
             return true;
         }
         if p.pid <= 1 || p.ppid <= 0 {
@@ -987,45 +1019,86 @@ int main(int argc, char **argv) {
         );
     }
 
-    #[test]
-    fn a_stop_that_couldnt_list_keeps_what_an_ended_agent_left_for_the_next_one() {
-        let mut f = Family::start();
-        f.root.kill().unwrap();
-        f.root.wait().unwrap();
-        // Listed once, as carrying the agent's tag, and then the listings fail.
-        let calls = std::cell::Cell::new(0);
-        let procs = || {
-            let n = calls.replace(calls.get() + 1);
-            (n == 0).then(|| vec![Proc::tagged(f.child, 1, f.child, 0, Some("a1.t1"))])
-        };
-        assert!(!end_in(&procs, f.root(), Some("a1.t1"), Duration::ZERO));
-        assert!(frozen(f.child));
+    /// A process that carries `tag` and leads a session, and one in that session that shows no tag
+    /// and goes on when asked to end. The first does too when `both` do.
+    #[cfg(target_os = "macos")]
+    fn tagged_and_untagged(
+        dir: &std::path::Path,
+        tag: &str,
+        both: bool,
+    ) -> (std::process::Child, i32) {
+        let run = format!(
+            "trap '' TERM; /bin/sleep 60 & echo $! > '{}'; {} exec '{}' 60",
+            dir.join("pid").display(),
+            if both { "" } else { "trap - TERM;" },
+            own_sleep(dir).display()
+        );
+        let leader = tagged_child("/bin/sh".as_ref(), tag, &["-c", &run]);
+        let until = Instant::now() + Duration::from_secs(10);
+        while tag_of(leader.id() as i32).is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        (leader, pid_written(&dir.join("pid")))
     }
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_stop_that_couldnt_list_before_the_kill_keeps_what_the_tag_still_leads_to() {
-        let dir = tempfile::tempdir().unwrap();
-        let tag = own_id("t-kept");
-        // It goes on when asked to end, and may have started something no listing showed.
-        let run = format!(
-            "trap '' TERM; exec '{}' 60",
-            own_sleep(dir.path()).display()
-        );
-        let mut left = tagged_child("/bin/sh".as_ref(), &tag, &["-c", &run]);
-        let pid = left.id() as i32;
-        let until = Instant::now() + Duration::from_secs(10);
-        while tag_of(pid).is_none() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
+    fn a_stop_that_couldnt_list_keeps_what_the_tag_still_leads_to_for_the_next_one() {
+        // The listings fail before anything is asked to end, or before the kill.
+        for fails in [1..6, 2..7] {
+            let dir = tempfile::tempdir().unwrap();
+            let tag = own_id("t-kept");
+            let (mut leader, member) = tagged_and_untagged(dir.path(), &tag, true);
+            let procs = failing(|n| fails.contains(&n));
+            let grace = Duration::from_millis(300);
+            let ended = end_in(&procs, GONE, Some(&tag), grace);
+            let kept = frozen(leader.id() as i32) && frozen(member);
+            let ended_next = end_in(&listed, GONE, Some(&tag), Duration::ZERO);
+            let left = running(leader.id() as i32) || running(member);
+            let _ = leader.kill();
+            let _ = leader.wait();
+            signal(&[member].into(), libc::SIGKILL);
+            assert!(!ended && kept, "{fails:?}: what it left can be lost");
+            assert!(ended_next && !left, "{fails:?}: the next Stop missed it");
         }
-        let procs = failing(|n| (2..7).contains(&n));
-        let ended = end_in(&procs, GONE, Some(&tag), Duration::from_millis(300));
-        let kept = frozen(pid);
-        let ended_next = end_in(&listed, GONE, Some(&tag), Duration::ZERO);
-        let _ = left.kill();
-        let _ = left.wait();
-        assert!(!ended && kept, "what it started can no longer be found");
-        assert!(ended_next);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_stop_that_couldnt_list_keeps_a_session_only_where_the_next_one_starts_from_it() {
+        // The agent's own session is one the next Stop starts from. One led by something it
+        // started isn't, once its leader has ended and taken the tag with it.
+        for own in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let tag = own_id("t-session");
+            let (mut leader, member) = tagged_and_untagged(dir.path(), &tag, false);
+            let procs = failing(|n| (2..7).contains(&n));
+            let root = leader.id() as i32;
+            let grace = Duration::from_millis(500);
+            let ended = end_from(&procs, root, Some(&tag), grace, own);
+            let kept = frozen(member);
+            let gone = !own && ends(member);
+            let _ = leader.kill();
+            let _ = leader.wait();
+            signal(&[member].into(), libc::SIGKILL);
+            assert!(!ended);
+            assert_eq!((kept, gone), (own, !own), "own session: {own}");
+        }
+    }
+
+    #[test]
+    fn a_stop_that_couldnt_list_ends_an_orphan_nothing_leads_to_any_more() {
+        let mut f = Family::start();
+        f.root.kill().unwrap();
+        f.root.wait().unwrap();
+        // Its parent ended just after the one listing that worked.
+        let calls = std::cell::Cell::new(0);
+        let procs = || {
+            let n = calls.replace(calls.get() + 1);
+            (n == 0).then(|| vec![Proc::tagged(f.child, f.root(), f.child, 0, None)])
+        };
+        assert!(!end_in(&procs, f.root(), None, Duration::ZERO));
+        assert!(ends(f.child), "it stays frozen, and no Stop finds it");
     }
 
     #[test]

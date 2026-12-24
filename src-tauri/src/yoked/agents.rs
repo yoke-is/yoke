@@ -1180,7 +1180,7 @@ pub(super) fn stop_listing(
     // empty one failed too.
     let procs = listed().filter(|p| !p.is_empty()).ok_or(UNLISTED)?;
     if a.life == Life::Running && a.leads(&procs) {
-        return Ok((Outcome::Cancelled, tree::end(pid, Some(a.tag()), grace)));
+        return Ok((Outcome::Cancelled, tree::end_own(pid, Some(a.tag()), grace)));
     }
     // The kernel never gives out a pid still in use as a session's id, so while anything of
     // the session runs it is still this agent's; a pid given out since is told by its start.
@@ -1255,7 +1255,7 @@ fn stop_unconfirmed(
             return Ok((Outcome::Cancelled, false));
         }
         all_ended &= tree::end(root, Some(tag), grace);
-        // Something carried the tag, so a listing that fails now can't say nothing of it is left.
+        // Something was ended, so a listing that fails now can't say nothing of it is left.
         match listed().filter(|p| !p.is_empty()) {
             Some(next) => procs = next,
             None => return Ok((Outcome::Cancelled, false)),
