@@ -172,10 +172,10 @@ describe("the thread panel", () => {
   });
 
   it("never makes a post the target in a channel the Concierge isn't in", async () => {
-    const view = { channels: [{ id: "general", name: "General", at: 0 }, { id: "bugs", name: "Bugs", at: 1, agents: ["birch"] }], placed: { a: "bugs", f: "bugs" } };
+    const view = { channels: [{ id: "general", name: "General", at: 0 }, { id: "bugs", name: "Bugs", at: 1, agents: ["hazel", "birch"] }], placed: { a: "bugs", f: "bugs" } };
     const usual = call.getMockImplementation()!;
     call.mockImplementation(async (cmd, a) => cmd === "channels_list" ? view : usual(cmd, a));
-    const { chat } = await start();
+    const { chat, to } = await start();
     await flush();
     call.mockImplementation(usual);
     const { choose } = await import("./channelsPanel");
@@ -186,6 +186,14 @@ describe("the thread panel", () => {
     ] as never);
     choose("p", "bugs");
     expect(threadReply(p as never, "a")!.source).toBe("reply|a|a.md");
+    app.state.status.set("p", { agents: ["birch", "hazel"].map((name) => ({ name, role: "eng", state: "idle", backend: "claude" })) });
+    await to("a");
+    write("yes");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    app.state.status.clear();
+    choose("p", "general");
+    expect(sends().map((s) => (s as { cook?: string }).cook)).toEqual(["birch"]);
   });
 
   it("names the Concierge on a post's face before the agents are read", async () => {
