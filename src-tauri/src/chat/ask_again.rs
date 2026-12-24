@@ -1221,7 +1221,8 @@ mod tests {
             s.says(&[("sous", agent)], &tickets);
         };
         twice(idle(), &[]);
-        assert_eq!(went(&s, [85]), Vec::<u64>::new());
+        assert_eq!(went(&s, [100]), vec![100]);
+        // The swarm here calls every reminder t1; this one is t2.
         s.add(Event::AskedAgain {
             id: "m1".into(),
             at: s.sent + 100_000,
