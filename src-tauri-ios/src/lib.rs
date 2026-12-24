@@ -174,16 +174,19 @@ fn stop_mac(s: tauri::State<'_, Pairing>, w: tauri::State<'_, Wire>) -> Result<S
 /// The longest message, in bytes, that goes from the phone. The relay refuses a frame over 256 KB,
 /// and a refused command would go again on every connection.
 const MESSAGE_MAX: usize = 64 * 1024;
+/// The longest command, in bytes of JSON: sealed, it grows by a third.
+const COMMAND_MAX: usize = 160 * 1024;
 
 fn message(project: &str, text: &str) -> Result<serde_json::Value, String> {
     let text = text.trim();
     if text.is_empty() {
         return Err("There's nothing to send.".into());
     }
-    if text.len() > MESSAGE_MAX {
+    let op = serde_json::json!({"op": "send", "project": project, "text": text});
+    if text.len() > MESSAGE_MAX || op.to_string().len() > COMMAND_MAX {
         return Err("It's too long to send from the phone. Shorten it or send it in parts.".into());
     }
-    Ok(serde_json::json!({"op": "send", "project": project, "text": text}))
+    Ok(op)
 }
 
 /// Send a chat message to one of the paired Mac's projects, as its owner. Returns the
@@ -598,6 +601,9 @@ mod tests {
         assert!(message("p1", " \n").is_err());
         assert!(message("p1", &"é".repeat(MESSAGE_MAX / 2)).is_ok());
         assert!(message("p1", &"é".repeat(MESSAGE_MAX / 2 + 1)).is_err());
+        // Quotes and new lines take two bytes on the way, control characters six.
+        assert!(message("p1", &"\"".repeat(MESSAGE_MAX)).is_ok());
+        assert!(message("p1", &"\u{1}".repeat(MESSAGE_MAX)).is_err());
     }
 
     #[test]
