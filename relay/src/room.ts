@@ -612,7 +612,11 @@ export class Room extends DurableObject<RoomEnv> {
    *  out, and their name leaves the log's member events. What they wrote stays, as the project's
    *  record. Never its creator: their own rooms go by `closeItemShares`. Throws ClerkUnavailable. */
   async forgetJoined(user: string, issuer?: string): Promise<void> {
-    const theirs = await this.addressesOf(user, issuer);
+    await this.forget(user, await this.addressesOf(user, issuer));
+  }
+
+  /** `forgetJoined`, with the addresses the room may not know are theirs. */
+  private async forget(user: string, theirs: string[]): Promise<void> {
     // A room with an owner always has its other tables: `init` makes them all in the statement that
     // makes `meta` and sets the owner after, nothing drops `members`, and deleting a room forgets
     // `made`. So a throw from here is a storage failure, which the Worker answers with a retry.
@@ -1972,7 +1976,13 @@ export class Room extends DurableObject<RoomEnv> {
       console.error("listing a project failed:", e);
       return true;
     }
-    await this.forgetJoined(member);
+    // Out even when Clerk can't say what other addresses they have: nothing would try again.
+    const issuer = this.sql.exec<{ issuer: string }>("SELECT issuer FROM people WHERE id = ?", member).toArray()[0]?.issuer;
+    const theirs = await this.addressesOf(member, issuer || undefined).catch((e) => {
+      if (e instanceof ClerkUnavailable) return [];
+      throw e;
+    });
+    await this.forget(member, theirs);
     return false;
   }
 

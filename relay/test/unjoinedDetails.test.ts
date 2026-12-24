@@ -344,12 +344,20 @@ it("a member who connects once their account is deleted is taken out, and one wh
   const p = await team();
   const [ann, bo] = [await onTeam("ann"), await onTeam("bo")];
   for (const who of [ann, bo]) await p.join(who, "viewer");
+  // Even when Clerk, asked for their addresses as an invite waits here, can't answer.
+  await sql(p, "UPDATE people SET addresses = '[]' WHERE id = ?", ann.user);
+  for (const address of [`${ann.user}@example.com`, "cy@example.com"]) expect((await p.invite(address)).status).toBe(201);
+  const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  const down = vi.fn(async () => new Response(null, { status: 503 }));
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => (String(input instanceof Request ? input.url : input).includes(`/v1/users/${ann.user}`) ? down() : answer(input, init)));
   await runInDurableObject(directory(ann), async (_, ctx) => {
     ctx.storage.sql.exec("DELETE FROM listed");
     await ctx.storage.put("account_deleted", true);
   });
   expect(await (await socket(p.room, ann, 0, false)).closed).toBe(4003);
+  expect(down).toHaveBeenCalled();
   expect(await held(p, ann)).toEqual([]);
+  expect(await sql(p, "SELECT address FROM address_invites")).toEqual([{ address: "cy@example.com" }]);
 
   // As a directory on the code before this did.
   const proto = await runInDurableObject(directory(bo), (d) => Object.getPrototypeOf(d) as { noteProject(room: string): Promise<unknown> });
