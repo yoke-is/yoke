@@ -3,8 +3,9 @@
 const USED = "This invite was already used, or isn't valid. Ask the host for a new link.";
 export const JOIN_ERRORS: Record<string, string> = {
   bad_name: "That name can't be used. Use 1–40 characters, on one line, without brackets.",
-  unauthorized: "Yoke's relay didn't accept your sign-in. Sign out and log in again.",
+  unauthorized: "Yoke's server didn't accept your sign-in. Sign out and log in again.",
   not_member: "This link can't let your Yoke account in. Ask the host to share the project again and send you the new link.",
+  name_needed: "Add your name to your account before you join: people in the project see it.",
   is_host: "This is your own project: open it from your projects instead.",
   identity_unavailable: "Yoke's sign-in service can't be reached right now. Try again in a minute.",
   invite_used_or_unknown: USED,

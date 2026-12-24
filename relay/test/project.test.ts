@@ -1,7 +1,7 @@
 import { SELF, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PAGE_CHARS, PAGE_EVENTS, days } from "../src/projectLog";
-import { BASE, call, clerk, gone, mockClerk, person, project, requestId, socket, type Msg } from "./projectFixture";
+import { BASE, call, clerk, gone, joinTeam, mockClerk, person, project, requestId, socket, type Msg } from "./projectFixture";
 
 beforeEach(mockClerk);
 afterEach(() => vi.restoreAllMocks());
@@ -109,6 +109,17 @@ describe("tasks on the server", () => {
     // It happens once.
     for (const path of ["/import", "/import/finish"]) expect((await p.api(p.host, "POST", path, { tasks: [] })).body).toEqual({ error: "tasks_on_server" });
     expect((await p.api(p.host, "GET", "/tasks")).body.tasks).toHaveLength(2);
+  });
+
+  it("says in its creator's list of rooms that a project is kept on the server, until it is erased", async () => {
+    const p = await project({ moved: false });
+    const mine = async () => ((await call(p.host, "GET", "/api/rooms")).body.rooms as Record<string, unknown>[]).find((r) => r.room === p.room);
+    expect(await mine()).not.toHaveProperty("on_server");
+    await p.move([{ id: "a", title: "Only copy" }]);
+    await runInDurableObject(p.stub, (_, ctx) => { ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('name', 'Launch plan')"); });
+    expect(await mine()).toMatchObject({ kind: "project", on_server: true, name: "Launch plan" });
+    expect((await p.rooms("DELETE", "?erase=project")).status).toBe(204);
+    expect(await mine()).toBeUndefined();
   });
 
   it("won't delete a room that holds a moved project unless the request says it means to", async () => {
@@ -504,13 +515,23 @@ describe("who may read and write", () => {
 
   it("has no log for a phone's control room, or a project that is gone", async () => {
     const host = await person("host");
-    const { body: { room } } = await call(host, "POST", "/api/rooms", { org: "org_t", kind: "control" });
+    joinTeam("org_t", host);
+    const { status, body: { room } } = await call(host, "POST", "/api/rooms", { org: "org_t", kind: "control" });
+    expect(status).toBe(201);
     expect((await call(host, "GET", `/api/projects/${room}/tasks`)).status).toBe(404);
     const p = await project();
     await p.api(p.host, "POST", "/tasks", { title: "T" });
     expect((await p.rooms("DELETE", "?erase=project")).status).toBe(204);
     expect((await p.api(p.host, "GET", "/tasks")).body).toEqual({ error: "no_room" });
     expect(await (await socket(p.room, p.host)).closed).toBe(4005);
+  });
+
+  it("lets only someone on the team make a room in it", async () => {
+    const eve = await person("eve");
+    const make = () => call(eve, "POST", "/api/rooms", { org: "org_t", guest_scope: "project" });
+    expect(await make()).toMatchObject({ status: 403, body: { error: "not_member" } });
+    joinTeam("org_t", eve);
+    expect((await make()).status).toBe(201);
   });
 });
 

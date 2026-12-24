@@ -38,7 +38,7 @@ async function appShots() {
   await shooter.getByRole("textbox", { name: "Message", exact: true }).waitFor();
   await shooter.waitForTimeout(500);
   const shots = [await shooter.screenshot()];
-  await shooter.locator(".build-views button", { hasText: "Board" }).click();
+  await shooter.locator('.view-toggle button[aria-label^="Build"]').click();
   await shooter.locator("main.board").waitFor();
   await shooter.waitForTimeout(500);
   shots.push(await shooter.screenshot());

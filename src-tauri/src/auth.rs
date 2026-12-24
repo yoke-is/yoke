@@ -39,6 +39,16 @@ pub enum LocalUser {
 
 /// What a saved session that no longer works reads as; the window asks the person to sign in again.
 pub const SIGNED_OUT: &str = "signed out; sign in again";
+/// How `Failed` begins when Clerk didn't answer, or answered with a failure of its own.
+const CLERK_UNREACHABLE: &str = "couldn't reach Clerk";
+const CLERK_ANSWERED: &str = "Clerk answered";
+
+/// Whether `error`, an `AuthError` in words, says Clerk was down: the saved sign-in may be fine.
+pub fn clerk_down(error: &str) -> bool {
+    [CLERK_UNREACHABLE, CLERK_ANSWERED]
+        .iter()
+        .any(|why| error.starts_with(&AuthError::Failed(why.to_string()).to_string()))
+}
 /// Sign out when the Keychain won't let go of the saved sign-in.
 pub const SIGN_OUT_KEPT: &str =
     "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Sign out again.";
@@ -77,9 +87,10 @@ pub struct Config {
 }
 
 impl Config {
-    /// `YOKE_CLERK_ISSUER` and `YOKE_CLERK_CLIENT_ID`, else `clerk.json` in the
-    /// installed app's data folder (a dev build shares this public config), else
-    /// the values this build was compiled with (release builds get them from CI).
+    /// `YOKE_CLERK_ISSUER` and `YOKE_CLERK_CLIENT_ID`, else the values this build was
+    /// compiled with (release builds get them from CI), else `clerk.json` in the
+    /// installed app's data folder, which only a dev build reads: a file left from
+    /// testing would otherwise keep a release on another Clerk instance.
     pub fn load() -> Result<Config, AuthError> {
         let file = crate::store::Store::app_dir().join("clerk.json");
         Config::from_sources(|k| std::env::var(k).ok(), &file, built_in())
@@ -97,8 +108,8 @@ impl Config {
                     "set both YOKE_CLERK_ISSUER and YOKE_CLERK_CLIENT_ID, or neither".into(),
                 ))
             }
-            (_, _, Some(built)) if !file.exists() => built,
-            _ => {
+            (_, _, Some(built)) => built,
+            (None, None, None) => {
                 let text = std::fs::read_to_string(file).map_err(|_| {
                     AuthError::NotConfigured(format!(
                         "set YOKE_CLERK_ISSUER and YOKE_CLERK_CLIENT_ID, or write {}",
@@ -180,6 +191,9 @@ pub struct Person {
     pub user_id: String,
     pub name: String,
     pub email: String,
+    /// Clerk says this account proved it holds `email`.
+    #[serde(skip)]
+    pub email_verified: bool,
     /// Where their photo is: `None` without one, or until `read_profile` has asked.
     pub photo: Option<String>,
     /// The `org_…` id of the org picked at consent: what rooms are created under.
@@ -347,6 +361,7 @@ impl Auth {
                 given_name: Option<String>,
                 family_name: Option<String>,
                 email: Option<String>,
+                email_verified: Option<bool>,
                 preferred_username: Option<String>,
             }
             let url = format!("{}/oauth/userinfo", self.cfg.issuer);
@@ -374,6 +389,7 @@ impl Auth {
                 user_id: info.sub,
                 name,
                 email: info.email.unwrap_or_default(),
+                email_verified: info.email_verified == Some(true),
                 photo: None,
                 org,
                 org_name,
@@ -496,6 +512,15 @@ impl Auth {
         self.edited(&before.user_id, kept)
     }
 
+    /// [`Auth::sign_out`], only while `expected` is who this Mac knows is signed in, so someone
+    /// who signed in after a confirmation opened isn't signed out by it. Asks Clerk nothing.
+    pub fn sign_out_as(&mut self, expected: &str) -> Result<(), AuthError> {
+        if self.local_user()? != LocalUser::Known(expected.into()) {
+            return Err(AuthError::Account(ACCOUNT_CHANGED.into()));
+        }
+        self.sign_out()
+    }
+
     /// Forget the saved sign-in here, then revoke it at Clerk; Clerk being unreachable doesn't
     /// keep anyone signed in. While the Keychain keeps the saved sign-in, nothing changes: the
     /// session is still whole, so it isn't revoked either and "still signed in" stays true.
@@ -579,11 +604,11 @@ fn why(e: ureq::Error) -> AuthError {
             });
             match err {
                 Some(e) if code < 500 => AuthError::Refused(e),
-                _ => AuthError::Failed(format!("Clerk answered {code}")),
+                _ => AuthError::Failed(format!("{CLERK_ANSWERED} {code}")),
             }
         }
         ureq::Error::Transport(t) => {
-            AuthError::Failed(format!("couldn't reach Clerk ({})", t.kind()))
+            AuthError::Failed(format!("{CLERK_UNREACHABLE} ({})", t.kind()))
         }
     }
 }
@@ -1031,18 +1056,16 @@ pub fn configured() -> Result<(), AuthError> {
 }
 
 /// Sign in through the system browser; the lock is not held while the browser is open.
-/// Browser sign-in. With `prepare_organization` it goes through the relay's sign-in page,
-/// which gives an account without a project organization its first one before OAuth consent
-/// fixes the token's grants; Clerk's own consent would return a token without one every time.
+/// Browser sign-in, always through the relay's sign-in page: it gives an account without a
+/// project organization its first one, and asks a person in several teams which one to use, before
+/// resuming the authorization. Clerk's own authorize URL would skip both for someone already
+/// signed in there once a client's consent screen is off.
 /// With `log_in` the sign-in page opens on Log in rather than Sign up.
-pub fn sign_in(prepare_organization: bool, log_in: bool) -> Result<Person, AuthError> {
-    let hosted = prepare_organization.then(crate::relay::base);
+pub fn sign_in(log_in: bool) -> Result<Person, AuthError> {
+    let relay = crate::relay::base();
     let grant = browser_grant(
         || with(|a| Ok(a.cfg.clone())),
-        |u| {
-            crate::links::open(&sign_in_page(hosted.as_deref(), u, log_in))
-                .map_err(|e| e.to_string())
-        },
+        |u| crate::links::open(&sign_in_page(&relay, u, log_in)).map_err(|e| e.to_string()),
         SIGN_IN_WAIT,
     )?;
     with(|a| a.exchange(grant))
@@ -1054,15 +1077,12 @@ pub fn sign_in(prepare_organization: bool, log_in: bool) -> Result<Person, AuthE
 /// own authorize URL before the page renders, which skips the organization step.
 /// The page opens on Log in when its address ends in `#log-in`, which a browser keeps through
 /// Clerk's redirect to it.
-fn sign_in_page(relay: Option<&str>, authorize_url: &str, log_in: bool) -> String {
-    let page = match relay {
-        Some(relay) => format!(
-            "{}/sign-in?resume={}",
-            relay.trim_end_matches('/'),
-            enc(authorize_url)
-        ),
-        None => authorize_url.to_string(),
-    };
+fn sign_in_page(relay: &str, authorize_url: &str, log_in: bool) -> String {
+    let page = format!(
+        "{}/sign-in?resume={}",
+        relay.trim_end_matches('/'),
+        enc(authorize_url)
+    );
     page + if log_in { "#log-in" } else { "" }
 }
 
@@ -1084,12 +1104,21 @@ pub fn access_token() -> Result<String, AuthError> {
     with(|a| a.access_token())
 }
 
+pub fn sign_out_as(expected: &str) -> Result<(), AuthError> {
+    with(|a| a.sign_out_as(expected))
+}
+
 pub fn person() -> Result<Option<Person>, AuthError> {
     with(|a| a.person())
 }
 
 pub fn sign_out() -> Result<(), AuthError> {
     with(|a| a.sign_out())
+}
+
+/// The signed-in person as this launch last read them, never asking Clerk: `None` until it has.
+pub fn known_person() -> Option<Person> {
+    with(|a| Ok(a.person.clone())).ok().flatten()
 }
 
 /// Who is signed in, without a network call; see `Auth::local_user`. A build without
@@ -1189,6 +1218,7 @@ pub(crate) mod tests {
             user_id: sub_claim(token).unwrap(),
             name: name.into(),
             email: String::new(),
+            email_verified: false,
             photo: None,
             org: org_claim(token),
             org_name: None,
@@ -1198,15 +1228,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_sign_in_for_project_access_resumes_through_the_relays_sign_in_page() {
+    fn every_sign_in_resumes_through_the_relays_sign_in_page() {
         let authorize = "https://clerk.example/oauth/authorize?response_type=code&client_id=c1&redirect_uri=http%3A%2F%2F127.0.0.1%3A9%2Fcallback&state=s";
-        assert_eq!(sign_in_page(None, authorize, false), authorize);
-        let relay = Some("https://relay-staging.yoke.is/");
+        let relay = "https://relay-staging.yoke.is/";
         let page = sign_in_page(relay, authorize, false);
-        assert_eq!(
-            sign_in_page(None, authorize, true),
-            format!("{authorize}#log-in")
-        );
         assert_eq!(
             sign_in_page(relay, authorize, true),
             format!("{page}#log-in")
@@ -1282,7 +1307,7 @@ pub(crate) mod tests {
             match path {
             "/oauth/token" if body.contains("grant_type=authorization_code") => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-1"}}"#)),
             "/oauth/token" => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-2"}}"#)),
-            "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@example.com"}"#.into()),
+            "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@example.com","email_verified":true}"#.into()),
             _ => (200, "{}".into()),
         }
         }
@@ -1357,6 +1382,10 @@ pub(crate) mod tests {
             err.contains("couldn't reach Clerk (Connection Failed)"),
             "{err}"
         );
+        assert!(clerk_down(&err));
+        assert!(clerk_down("sign-in failed: Clerk answered 502"));
+        assert!(!clerk_down("sign-in failed: Keychain read failed (-25300)"));
+        assert!(!clerk_down(SIGNED_OUT));
         assert_eq!(*waits.lock().unwrap(), CLERK_RETRY_WAITS);
     }
 
@@ -1625,6 +1654,7 @@ pub(crate) mod tests {
                 user_id: "user_1".into(),
                 name: "Jane Doe".into(),
                 email: "jane@example.com".into(),
+                email_verified: true,
                 photo: None,
                 org: Some("org_9".into()),
                 org_name: None,
@@ -1975,6 +2005,22 @@ pub(crate) mod tests {
         );
         auth.forget().unwrap();
         assert_eq!(auth.local_user(), Ok(LocalUser::SignedOut));
+    }
+
+    #[test]
+    fn a_sign_out_for_one_person_leaves_another_signed_in() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        auth.person().unwrap();
+        assert_eq!(
+            auth.sign_out_as("user_other"),
+            Err(AuthError::Account(ACCOUNT_CHANGED.into()))
+        );
+        assert!(vault.get().unwrap().is_some());
+        auth.sign_out_as("user_1").unwrap();
+        assert!(vault.get().unwrap().is_none());
     }
 
     #[test]
@@ -2376,7 +2422,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_release_build_uses_its_compiled_in_config_unless_env_or_file_say_otherwise() {
+    fn a_release_build_uses_its_compiled_in_config_unless_env_says_otherwise() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("clerk.json");
         let built = || {
@@ -2412,12 +2458,15 @@ pub(crate) mod tests {
                 Err(AuthError::NotConfigured(_))
             ));
         }
+        // A clerk.json left from testing names another instance: a release ignores it, or that
+        // Mac would sign in there and lose the rooms it hosts under the built-in one.
         std::fs::write(
             &file,
             r#"{"issuer":"https://x.clerk.accounts.dev","client_id":"from_file"}"#,
         )
         .unwrap();
-        assert_eq!(id(&none), "from_file");
+        assert_eq!(id(&none), "built_in");
+        assert_eq!(id(&env), "from_env");
     }
 
     #[test]

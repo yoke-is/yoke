@@ -20,7 +20,7 @@ it("shows each redeem error with the core's own text", () => {
     expect(status, code).toBeDefined();
     expect(coreText(core, status!, code), code).toBe(text);
   }
-  // Every code the relay's redeem answers with, so ?joinerror= can show each.
+  // Every code the relay's redeem answers this app with, so ?joinerror= can show each.
   const redeem = relay.slice(relay.indexOf("private async redeem("), relay.indexOf("private", relay.indexOf("private async redeem(") + 1));
   const codes = [...redeem.matchAll(/error\("(\w+)", \d+\)/g)].map((m) => m[1]).filter((c) => c !== "bad_invite");
   expect(codes.length).toBeGreaterThan(5);
