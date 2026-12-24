@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, heldTone, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf, guestWorkingLine, rowTask, claimNames, macClaim, taskGap, waitingOnYouLine } from "./agentLogic";
+import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, heldTone, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf, guestWorkingLine, rowTask, waitingOnYouLine } from "./agentLogic";
 import { readFileSync } from "node:fs";
 import type { AgentState } from "./logic";
 
@@ -505,6 +505,8 @@ describe("rowTask", () => {
     expect(rowTask(null, "yoke-7k2.4: Detect", "imac", null, panelIds)).toBeNull();
   });
 });
+
+import { claimNames, macClaim, taskGap } from "./agentLogic";
 
 describe("another Mac's agent's claim on the panel's board", () => {
   const imac = { host: "imac", name: "Pool House iMac" };
