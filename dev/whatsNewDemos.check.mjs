@@ -119,6 +119,14 @@ try {
   await narrow.page.waitForTimeout(300);
   await shot(narrow.page, 'whats-new-narrow');
   assert.ok(await narrow.page.locator('.release-notes').evaluate((el) => el.scrollWidth <= el.clientWidth), 'nothing is cut off in a narrow window');
+  await narrow.page.close();
+
+  // The captures are light screenshots in both themes, so what is drawn on them stays dark.
+  const dark = await open({ colorScheme: 'dark' });
+  assert.equal(await dark.page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+  await shot(dark.page, 'whats-new-dark');
+  const marks = await dark.item(0).locator('.demo-stage').evaluate((el) => [getComputedStyle(el.querySelector('.demo-step-line path')).stroke, getComputedStyle(el.querySelector('.demo-target')).borderTopColor]);
+  assert.deepEqual(marks, ['rgb(21, 20, 15)', 'rgb(21, 20, 15)'], 'the line and ring show on a light picture in the dark theme');
   console.log(`What's new: demos above their items, ${small}px wide; step cards play once in view (${round.join(', ')})`);
 } finally {
   await browser.close();
