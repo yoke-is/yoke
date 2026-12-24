@@ -359,13 +359,13 @@ describe("selection popover", () => {
     // Opened again before its send failed, that window's own words join them.
     putBack.mockClear();
     const second = await open();
-    sent.mockImplementationOnce(() => new Promise<boolean>((r) => (fail = r)));
+    sent.mockResolvedValueOnce(true).mockImplementationOnce(() => new Promise<boolean>((r) => (fail = r)));
     const slow = Promise.resolve(composerSend!("Who wrote it?")).catch((e) => e);
     await vi.advanceTimersByTimeAsync(0);
     await second.close();
     const third = await open();
     fail(false);
-    await slow;
+    expect(await slow).toMatchObject({ kind: "send" });
     unsentAtClose = "And when?";
     await third.close();
     unsentAtClose = "";
