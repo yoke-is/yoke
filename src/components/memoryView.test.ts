@@ -1820,4 +1820,350 @@ describe("Memory left open while the account changes", () => {
     document.body.replaceChildren(el);
     expect(el.textContent).not.toContain("Ana's private find");
   });
+
+  describe("the Undo of a delete across a sign-out", () => {
+    const undoText = (q = p) => memoryView(q).querySelector(".mem-deleted")?.textContent ?? null;
+    const deleteIn = async (key: string, q = p) => {
+      memoryView(q).querySelector<HTMLButtonElement>(`[aria-label="Delete mem:${key}"]`)!.click();
+      await flush(); await flush();
+    };
+    const pressUndo = (q = p) => [...memoryView(q).querySelectorAll<HTMLButtonElement>(".mem-deleted button")].find((b) => b.textContent === "Undo")!.click();
+    const held = () => {
+      let release!: () => void;
+      holdForget = new Promise<void>((done) => { release = done; });
+      return () => release();
+    };
+    let before: typeof saved;
+    const keep = () => { before = saved; memory = { state: "no_key" }; };
+    afterEach(() => { saved = before; });
+
+    it.each([
+      ["she signs in again", "ana", "Deleted mem:crawl-cap. Undo"],
+      ["Ben signs in", "ben", null],
+    ])("comes back only when %s", async (_when, next, shown) => {
+      keep();
+      await drawn();
+      await deleteIn("crawl-cap");
+      account = null;
+      await drawn();
+      expect(undoText()).toBeNull();
+      account = next;
+      await drawn();
+      expect(undoText()).toBe(shown);
+    });
+
+    it("is there when Ana's delete lands while she is signed out", async () => {
+      keep();
+      await drawn();
+      const land = held();
+      memoryView(p).querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
+      account = null;
+      await drawn();
+      land();
+      await flush(); await flush();
+      expect(undoText()).toBeNull();
+      account = "ana";
+      await drawn();
+      expect(undoText()).toBe("Deleted mem:crawl-cap. Undo");
+    });
+
+    it("is gone once Ana's Undo, pressed before she signed out, puts the memory back", async () => {
+      keep();
+      await drawn();
+      await deleteIn("crawl-cap");
+      const land = held();
+      pressUndo();
+      account = null;
+      await drawn();
+      land();
+      await flush(); await flush(); await flush();
+      account = "ana";
+      const el = await drawn();
+      expect(undoText()).toBeNull();
+      expect(el.querySelector('.mem-history [data-id="mem:crawl-cap"]')).not.toBeNull();
+    });
+
+    it("stays, with its error, when Ana's Undo fails while she is signed out", async () => {
+      keep();
+      await drawn();
+      await deleteIn("crawl-cap");
+      const land = held();
+      restoreFails = true;
+      pressUndo();
+      account = null;
+      await drawn();
+      land();
+      await flush(); await flush();
+      expect(memoryView(p).textContent).not.toContain("bd is locked");
+      account = "ana";
+      await drawn();
+      expect(undoText()).toContain("Deleted mem:crawl-cap.");
+      expect(memoryView(p).textContent).toContain("bd is locked");
+    });
+
+    it("stays when its Undo had failed before she signed out", async () => {
+      keep();
+      await drawn();
+      await deleteIn("crawl-cap");
+      restoreFails = true;
+      pressUndo();
+      await flush(); await flush();
+      account = null;
+      await drawn();
+      account = "ana";
+      await drawn();
+      expect(undoText()).toContain("Deleted mem:crawl-cap.");
+    });
+
+    it("is dropped when the project's storage is switched while Ana is signed out", async () => {
+      keep();
+      await drawn();
+      await deleteIn("crawl-cap");
+      account = null;
+      const el = await drawn();
+      [...el.querySelectorAll("button")].find((b) => b.textContent === "Connect Memory Stack")!.click();
+      const dialog = document.querySelector("dialog.project-registry")!;
+      dialog.querySelector("input")!.value = "fixture";
+      dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
+      await flush(); await flush();
+      dialog.remove();
+      expect(calls.filter(([c]) => c === "change_memory_provider")).toHaveLength(1);
+      account = "ana";
+      await drawn();
+      expect(undoText()).toBeNull();
+    });
+
+    it("comes back in each project Ana had one in, after two sign-outs", async () => {
+      const q: Project = { ...p, id: "p2", name: "Crawl" };
+      keep();
+      await drawn();
+      await deleteIn("crawl-cap");
+      memoryView(q);
+      await flush(); await flush();
+      await deleteIn("never-idle", q);
+      account = null; memoryView(p); await flush();
+      account = "ana"; memoryView(p); await flush(); await flush();
+      account = null; memoryView(p); await flush();
+      account = "ana";
+      memoryView(q);
+      await flush(); await flush();
+      expect(undoText(q)).toBe("Deleted mem:never-idle. Undo");
+      memoryView(p);
+      await flush(); await flush();
+      expect(undoText(p)).toBe("Deleted mem:crawl-cap. Undo");
+    });
+
+    it("is not handed on from one time signed out to the next", async () => {
+      keep();
+      account = null;
+      await drawn();
+      await deleteIn("crawl-cap");
+      expect(undoText()).toBe("Deleted mem:crawl-cap. Undo");
+      account = "ana";
+      await drawn();
+      account = null;
+      await drawn();
+      expect(undoText()).toBeNull();
+    });
+  });
+
+  it("takes Ana's memory off Ben's list once her delete, which Ben's read came before, goes through", async () => {
+    const before = saved;
+    memory = { state: "no_key" };
+    try {
+      const el = await drawn();
+      let release!: () => void;
+      holdForget = new Promise<void>((done) => { release = done; });
+      el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
+      account = "ben";
+      await drawn();
+      expect(memoryView(p).querySelector('.mem-history [data-id="mem:crawl-cap"]')).not.toBeNull();
+      release();
+      await flush(); await flush();
+      expect(memoryView(p).querySelector('.mem-history [data-id="mem:crawl-cap"]')).toBeNull();
+    } finally { saved = before; }
+  });
+
+  describe("a delete's reload that lands after another person's read", () => {
+    let before: typeof saved;
+    const row = (key: string) => memoryView(p).querySelector(`.mem-history [data-id="mem:${key}"]`);
+    const note = "couldn't reload the list";
+    const answer = async (n: number, fails = false) => { heldLists![n](fails); await flush(); await flush(); };
+    /** Ana has the list on screen and deletes mem:crawl-cap; the reload after it is held as list 0. */
+    const anaDeletes = async () => {
+      before = saved;
+      memory = { state: "no_key" };
+      const el = await drawn();
+      heldLists = [];
+      el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
+      await flush(); await flush();
+      expect(heldLists).toHaveLength(1);
+    };
+    const signIn = async (who: string) => { account = who; memoryView(p); await flush(); };
+    afterEach(() => { saved = before; heldLists = null; });
+
+    it("leaves Ben's newer list and still updates Ana's older one", async () => {
+      await anaDeletes();
+      saved = [...saved, { key: "brand-new", text: "Just saved by an agent", priority: null, said: null }];
+      await signIn("ben");
+      await answer(1);
+      expect(row("brand-new")).not.toBeNull();
+      await answer(0);
+      expect(row("brand-new")).not.toBeNull();
+      // Ana's own new read is still held, so this is the copy she had.
+      await signIn("ana");
+      expect(row("never-idle")).not.toBeNull();
+      expect(row("crawl-cap")).toBeNull();
+    });
+
+    it("tells Ana, whose list is older, when it fails, and not Ben", async () => {
+      await anaDeletes();
+      await signIn("ben");
+      await answer(1);
+      await answer(0, true);
+      expect(memoryView(p).textContent).not.toContain(note);
+      await signIn("ana");
+      expect(row("crawl-cap")).not.toBeNull();
+      expect(memoryView(p).textContent).toContain(note);
+      await answer(2);
+      expect(row("crawl-cap")).toBeNull();
+      expect(memoryView(p).textContent).not.toContain(note);
+    });
+
+    it("updates Ben's older list though Ana's own is newer", async () => {
+      before = saved;
+      memory = { state: "no_key" };
+      account = "ben";
+      await drawn();
+      account = "ana";
+      await anaDeletes();
+      leaveMemory();
+      await signIn("ana");
+      await answer(1);
+      await answer(0);
+      await signIn("ben");
+      expect(row("never-idle")).not.toBeNull();
+      expect(row("crawl-cap")).toBeNull();
+    });
+  });
+
+  it("shows Ana, back after signing out, the save of hers that failed meanwhile", async () => {
+    memory = { state: "no_key" };
+    await typeUnsaved("Cap at 3x");
+    const el = memoryView(p);
+    let land!: () => void;
+    holdSave = new Promise((r) => (land = r));
+    saveFails = true;
+    [...el.querySelectorAll<HTMLButtonElement>(".mem-edit button")].find((b) => b.textContent === "Save")!.click();
+    account = null;
+    memoryView(p);
+    await flush();
+    land();
+    await flush(); await flush();
+    expect(memoryView(p).textContent).not.toContain("Couldn't save mem:crawl-cap");
+    account = "ana";
+    await drawn();
+    expect(memoryView(p).querySelector(".mem-history")!.textContent).toContain(`Couldn't save mem:crawl-cap ("Cap at 3x"): bd is locked`);
+  });
+
+  it("shows Ana, back after signing out, why a delete of hers failed meanwhile", async () => {
+    const why = "Couldn't delete mem:crawl-cap: bd is locked";
+    memory = { state: "no_key" };
+    const el = await drawn();
+    let land!: () => void;
+    holdForget = new Promise((r) => (land = r));
+    forgetFails = true;
+    el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
+    account = null;
+    await drawn();
+    land();
+    await flush(); await flush();
+    expect(memoryView(p).textContent).not.toContain(why);
+    account = "ana";
+    memoryView(p);
+    expect(memoryView(p).textContent).toContain(why);
+    await flush();
+    expect(memoryView(p).textContent).toContain(why);
+  });
+
+  it("shows Ana, back after signing out, why her agent-conversations switch failed", async () => {
+    const ask = { state: "ready", moments: [], ask_agents: true };
+    byAccount.set("ana", ask);
+    const el = await drawn();
+    allowFails = true;
+    [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Send agent conversations too")!.click();
+    await flush(); await flush();
+    expect(memoryView(p).textContent).toContain("Couldn't save Settings");
+    account = null;
+    await drawn();
+    expect(memoryView(p).textContent).not.toContain("Couldn't save Settings");
+    account = "ana";
+    await drawn();
+    expect(memoryView(p).textContent).toContain("Couldn't save Settings");
+  });
+
+  it("drops the error of a failed agent-conversations switch once a second try goes through", async () => {
+    byAccount.set("ana", { state: "ready", moments: [], ask_agents: true });
+    const press = () => [...memoryView(p).querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Send agent conversations too")!.click();
+    await drawn();
+    allowFails = true;
+    press();
+    await flush(); await flush();
+    expect(memoryView(p).textContent).toContain("Couldn't save Settings");
+    allowFails = false;
+    press();
+    await flush(); await flush();
+    expect(memoryView(p).textContent).not.toContain("Couldn't save Settings");
+  });
+
+  it("drops the error of a failed dismissal once a second try goes through", async () => {
+    byAccount.set("ana", { ...anas, feedback: [] });
+    const dismiss = () => [...memoryView(p).querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Dismiss find")!.click();
+    await drawn();
+    feedbackFails = true;
+    dismiss();
+    await flush(); await flush();
+    expect(memoryView(p).textContent).toContain("Could not keep feedback");
+    feedbackFails = false;
+    dismiss();
+    await flush(); await flush();
+    expect(memoryView(p).textContent).not.toContain("Could not keep feedback");
+  });
+
+  it("shows Ben why his agent-conversations switch failed after Ana used Memory in between", async () => {
+    const ask = { state: "ready", moments: [], ask_agents: true };
+    byAccount.set("ana", ask);
+    byAccount.set("ben", ask);
+    account = "ben";
+    const el = await drawn();
+    allowFails = true;
+    [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Send agent conversations too")!.click();
+    await flush(); await flush();
+    account = null;
+    await drawn();
+    account = "ana";
+    await drawn();
+    expect(memoryView(p).textContent).not.toContain("Couldn't save Settings");
+    account = "ben";
+    await drawn();
+    expect(memoryView(p).textContent).toContain("Couldn't save Settings");
+  });
+
+  it("shows Ana, back after signing out, why her agent-conversations switch failed while she was out", async () => {
+    const ask = { state: "ready", moments: [], ask_agents: true };
+    byAccount.set("ana", ask);
+    const el = await drawn();
+    let release!: () => void;
+    holdForget = new Promise<void>((done) => { release = done; });
+    allowFails = true;
+    [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Send agent conversations too")!.click();
+    account = null;
+    await drawn();
+    release();
+    await flush(); await flush();
+    expect(memoryView(p).textContent).not.toContain("Couldn't save Settings");
+    account = "ana";
+    await drawn();
+    expect(memoryView(p).textContent).toContain("Couldn't save Settings");
+  });
 });
