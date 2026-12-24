@@ -111,7 +111,7 @@ const beadsAsked = new Set<string>();
  *  prepared would be refused, so it is left for the draw that follows once the swarm is ready. */
 function readBeads(onlyNew: boolean) {
   for (const p of state.projects) {
-    if ((state.role === "guest" && isRemoteAgent(p)) || (onlyNew && beadsAsked.has(p.id)) || swarmPreparing(p.id)) continue;
+    if (p.on_mac || (state.role === "guest" && isRemoteAgent(p)) || (onlyNew && beadsAsked.has(p.id)) || swarmPreparing(p.id)) continue;
     beadsAsked.add(p.id);
     void loadBeadIds(p.id);
   }

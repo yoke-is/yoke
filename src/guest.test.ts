@@ -121,6 +121,16 @@ describe("the web app's window once signed in", () => {
     expect(app.select).not.toHaveBeenCalled();
   });
 
+  it("lists the projects when only the window's first read of them failed", async () => {
+    const { loadInvitations } = await import("./guest");
+    app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [], failed: false } : cmd === "list_projects" ? [onMac] : null);
+    app.render.mockClear();
+    await loadInvitations();
+    expect(app.state.projects).toEqual([onMac]);
+    expect(app.state.selected).toBe("mac");
+    expect(app.render).toHaveBeenCalled();
+  });
+
   it("lists the projects, not an empty start, once a list that couldn't be read can be", async () => {
     const { loadInvitations, noneListed, webStartShown } = await import("./guest");
     let failed = true;

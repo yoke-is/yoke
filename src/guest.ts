@@ -191,23 +191,22 @@ let acceptError: { project: string; message: string } | null = null;
 
 export async function loadInvitations() {
   const got = await call<{ invites: Invitation[]; failed: boolean; uncounted?: string[] }>("web_invites").catch(() => null);
-  const was = JSON.stringify([waitingInvites, listFailed, uncounted]);
+  const drawn = () => JSON.stringify([waitingInvites, listFailed, uncounted, state.projects.map((p) => [p.id, p.name, p.on_mac])]);
+  const was = drawn();
   const failed = !got || got.failed;
-  // The projects come from the same answer, so once it can be read they are taken again first.
-  if (listFailed && !failed) {
-    if (state.role === "fresh") {
-      const projects = await call<Project[]>("list_projects").catch(() => null);
-      if (!projects) return;
-      if (state.role === "fresh") {
-        state.projects = projects;
-        if (!state.selected) landInBrowser();
-      }
-    } else void loadProjects();
-  }
+  // The projects come from the same answer. With none open nothing else reads them again, and the
+  // read the window started with may have failed.
+  if (!failed && browserGuest && state.role === "fresh") {
+    const projects = await call<Project[]>("list_projects").catch(() => null);
+    if (projects && state.role === "fresh") {
+      state.projects = projects;
+      if (!state.selected) landInBrowser();
+    }
+  } else if (!failed && listFailed) void loadProjects();
   waitingInvites = got?.invites ?? [];
   listFailed = failed;
   uncounted = got?.uncounted ?? [];
-  if (JSON.stringify([waitingInvites, listFailed, uncounted]) !== was) render();
+  if (drawn() !== was) render();
 }
 
 /** Each invite waiting for this person, and which of their addresses can't use one, above whatever

@@ -116,6 +116,15 @@ const margosProjects = page => page.evaluate(() => new Promise((resolve, reject)
     tx.oncomplete = () => { opened.result.close(); resolve(); };
   };
 }));
+/** Where an element is. A redraw replaces it, and one asked about just then has no box, so ask again. */
+const boxOf = async (locator) => {
+  for (let i = 0; i < 50; i++) {
+    const box = await locator.boundingBox();
+    if (box) return box;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  return assert.fail('the element never stayed on the page');
+};
 const pressContinue = page => page.getByRole('button', { name: 'Continue', exact: true }).click({ timeout: 15_000 });
 
 async function check(name, browser, viewport) {
@@ -132,7 +141,7 @@ async function check(name, browser, viewport) {
     await note.waitFor();
     assert.match(await note.innerText(), /signed in as Sam Rivera/i);
     assert.match(await note.innerText(), /Coming: see and use the projects on your Mac right here\./);
-    const box = await note.boundingBox();
+    const box = await boxOf(note);
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the explanation fits the window');
     await page.screenshot({ path: `${out}/${name}-${size}-signed-in-no-projects.png` });
     await settled(page);
@@ -177,7 +186,7 @@ async function check(name, browser, viewport) {
     const says = page.locator('main').getByText("This project is still on Sam Rivera's Mac. It opens fully here once it moves to Yoke's server.");
     await says.waitFor();
     assert.equal(await page.locator('.web-welcome').count(), 0, 'no start page when something is listed');
-    const box = await says.boundingBox();
+    const box = await boxOf(says);
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the line fits the window');
     await page.screenshot({ path: `${out}/${name}-${size}-signed-in-mac-project.png` });
     await openSidebar(page);
@@ -209,7 +218,7 @@ async function check(name, browser, viewport) {
     await offer.waitFor();
     assert.match(await offer.innerText(), /Hana Ito opened Garden to everyone at acme\.example\. Join as a Collaborator\./);
     await offer.getByRole('button', { name: 'Join Garden' }).waitFor();
-    const box = await offer.boundingBox();
+    const box = await boxOf(offer);
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the offer fits the window');
     await page.screenshot({ path: `${out}/${name}-${size}-signed-in-domain-offer.png` });
     await done();
@@ -247,7 +256,7 @@ async function check(name, browser, viewport) {
       const value = await box(page).inputValue();
       assert.ok(value.includes('/join/' + 'a'.repeat(32)) && value.includes(key) && value.includes(secret), `${when}: the link is in the box`);
       assert.ok(!page.url().includes(key) && !page.url().includes(secret), `${when}: the address bar has no secret`);
-      const bounds = await box(page).boundingBox();
+      const bounds = await boxOf(box(page));
       assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= viewport.width, `${when}: the box fits the window`);
     };
     // A picture may be shared, so it never shows a key or a secret, not even a made-up one.
