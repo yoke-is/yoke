@@ -137,6 +137,23 @@ describe("inline formats", () => {
     expect(press("~|~x~~", "em")).toBeNull();
   });
 
+  it("takes marks in code or inside a word as written, not as an empty pair", () => {
+    for (const s of ["my_|_var", "```\n_|_init__\n```", "```\n2*|*3\n```", "`my_|_var`"]) {
+      expect(on(s)).not.toContain("em");
+      expect(press(s, "em")).toBe(s === "my_|_var" ? "my_*|*_var" : null);
+    }
+  });
+
+  it("puts one pair in another in either order, and takes each off", () => {
+    for (const [a, b] of [["em", "strong"], ["strong", "em"], ["del", "strong"], ["em", "del"]] as const) {
+      const both = press(press("say | now", a)!, b)!;
+      expect(on(both)).toEqual([a, b].sort());
+      expect(on(press(both, a)!)).toEqual([b]);
+      expect(on(press(both, b)!)).toEqual([a]);
+      expect(press(press(both, a)!, b)).toBe("say | now");
+    }
+  });
+
   it("puts a pair at the caret only where words in it would format, and takes it off again", () => {
     expect(press("*i* |", "strong")).toBe("*i* **|**");
     expect(press("*i*|", "strong")).toBe("*i*__|__");
