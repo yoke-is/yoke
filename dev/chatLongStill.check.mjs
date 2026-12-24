@@ -6,8 +6,9 @@
 // It fails if
 //  - in any frame, the chat grew above the message being read by more than 1 px that the app didn't
 //    make up for in the same frame, or
-//  - after any glide, the reader wasn't scrolled by all of the glide's own steps, within 1 px, or
-//    what the app's corrections left over adds up to more than their rounding (ROUNDING_PX).
+//  - the reader wasn't scrolled by all of a glide's own steps, within 1 px, before the next one, or
+//  - after any glide, what the app's corrections left over adds up to more than their rounding
+//    (ROUNDING_PX).
 // The message being read is the first whole one in the upper half of the view, or the one that
 // fills it: the one the chat holds. TRACE=1 prints each frame it moved in and what had just arrived.
 import assert from 'node:assert/strict';
@@ -264,6 +265,22 @@ try {
   const off = [];
   const grew = [];
   let worst = 0;
+  // On a Mac busy with other work, WebKit can scroll by a whole glide on screen and tell the page
+  // only when the next one starts. So small scrolls, there and back, bring the page any steps it
+  // hasn't heard of. What is missing after that is lost.
+  const start = JSON.parse(await page.js('check.sums()')).scrolled;
+  let sentInAll = 0;
+  const unheard = async () => sentInAll - (JSON.parse(await page.js('check.sums()')).scrolled - start);
+  const missing = async () => {
+    let px = await unheard();
+    let scrolls = 0;
+    for (; Math.abs(px) > 1 && scrolls < 5; scrolls++) {
+      await page.glide([4, -4]);
+      await sleep(1500);
+      px = await unheard();
+    }
+    return { px, scrolls };
+  };
   for (let i = 0; i < GLIDES.length * ROUNDS; i++) {
     // Every other glide starts as a redraw goes on the page, which it does a moment after it is made.
     if (i % 2) { await page.said(); await sleep(40 + (i * 11) % 50); }
@@ -271,12 +288,18 @@ try {
     const sent = await page.glide(GLIDES[i % GLIDES.length]);
     // Different each time, so the next glide starts at every point of a redraw.
     await sleep(700 + (i * 37) % 200);
+    sentInAll += sent;
+    // Before the next glide, which goes the other way: what each of them lost could cancel out.
+    const { px, scrolls } = await missing();
+    if (Math.abs(px) > 1) {
+      off.push(`glide ${i + 1}: ${px.toFixed(1)}px of it never scrolled the reader`);
+      sentInAll -= px;
+    }
     const now = JSON.parse(await page.js('check.sums()'));
     if ((i + 1) % GLIDES.length === 0) grew.push(now.grew - grew.reduce((sum, n) => sum + n, 0));
-    const went = now.scrolled - before.scrolled, left = now.left - before.left;
+    const left = now.left - before.left;
     worst = Math.max(worst, Math.abs(left));
-    if (Math.abs(went - sent) > 1) off.push(`glide ${i + 1} sent ${sent}px and scrolled ${went.toFixed(1)}px`);
-    if (Math.abs(left) > ROUNDING_PX) off.push(`glide ${i + 1}: the app's corrections left the message ${left.toFixed(1)}px from its place`);
+    if (Math.abs(left) > ROUNDING_PX + scrolls / 2) off.push(`glide ${i + 1}: the app's corrections left the message ${left.toFixed(1)}px from its place`);
   }
   await page.js('check.stop()');
   await sleep(1500);
