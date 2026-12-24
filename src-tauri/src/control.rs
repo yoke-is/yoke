@@ -8,6 +8,7 @@
 
 use crate::asks::{self, Ask, Kind};
 use crate::bridge::{AgentState, BridgeError, KitchenBridge};
+use crate::channels::{self, View};
 use crate::chat::{Event, Role, Threads};
 use crate::mention::{handles, mention_key};
 use crate::seal::{valid_id, RoomKey, Sender};
@@ -63,6 +64,8 @@ pub trait Host {
     /// The tasks as they are now, for a command that decides a write from one.
     fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String>;
     fn thread(&self, project: &str) -> Result<Vec<Event>, String>;
+    /// The project's channels, and which one each message is in.
+    fn channels(&self, project: &str) -> Result<View, String>;
     /// A message from the host to the project's Concierge.
     fn send(&self, project: &str, text: &str) -> Result<(), String>;
     /// The desktop board's move: status, a comment, and a ticket to the Concierge.
@@ -227,7 +230,9 @@ struct ProjectLook {
     agents: Result<Vec<AgentState>, String>,
     prompts: Vec<Ask>,
     beads: Result<Vec<crate::beads::Bead>, String>,
-    thread: Option<Vec<Event>>,
+    /// The thread, and the channels that say which of it is private: none when either couldn't be
+    /// read, so its new events wait for a look that can tell.
+    thread: Option<(Vec<Event>, View)>,
     /// Some of its asks couldn't be read, so it keeps the ones it had.
     unread: bool,
 }
@@ -267,7 +272,9 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             }
             let beads = host.beads(&id);
             unread |= beads.is_err();
-            let thread = host.thread(&id).ok();
+            // The thread first: a message is placed in its channel before it is written there.
+            let thread =
+                (host.thread(&id).ok()).and_then(|events| Some((events, host.channels(&id).ok()?)));
             ProjectLook {
                 id,
                 name,
@@ -399,6 +406,15 @@ fn phone_event(e: &Event) -> Event {
         | Event::AskedAgain { .. } => {}
     }
     e
+}
+
+/// Whether `e` is in a private channel, or was sent in a channel the list no longer has, which may
+/// have been one.
+fn maybe_private(view: &View, e: &Event) -> bool {
+    match channels::added_of(view, e) {
+        Some(c) => c.people.is_some(),
+        None => channels::message_of(e).is_some_and(|m| view.placed.contains_key(m)),
+    }
 }
 
 /// A value as it goes to the phone: each text in it through `phone_text`, since kitchen's
@@ -974,8 +990,8 @@ impl Control {
                 fitted["project"] = p.id.clone().into();
                 out.extend(self.snapshot("beads", format!("beads:{}", p.id), fitted));
             }
-            if let Some(events) = &p.thread {
-                out.extend(self.events(&p.id, events, &look.me));
+            if let Some((events, view)) = &p.thread {
+                out.extend(self.events(&p.id, events, view, &look.me));
             }
         }
         out.extend(self.reconcile(found, &unread));
@@ -995,8 +1011,10 @@ impl Control {
 
     /// New thread events as `event` frames. The first look at a project sends
     /// only its recent history and notifies nothing; after that, a person's
-    /// message naming the host with `@` notifies.
-    fn events(&mut self, project: &str, events: &[Event], me: &str) -> Vec<Wire> {
+    /// message naming the host with `@` notifies. A private channel's messages stay on the Mac,
+    /// since the phone's one chat can't say who else reads them; naming the host in one still
+    /// notifies, with its id and none of its words.
+    fn events(&mut self, project: &str, events: &[Event], view: &View, me: &str) -> Vec<Wire> {
         let first = !self.rec.seen.contains_key(project);
         let seen = self
             .rec
@@ -1015,11 +1033,13 @@ impl Control {
             if crate::chat::stays_on_this_mac(e) {
                 continue;
             }
-            out.push(self.out(
-                "event",
-                &fresh_id(),
-                &serde_json::json!({"project": project, "event": phone_event(e)}),
-            ));
+            if !maybe_private(view, e) {
+                out.push(self.out(
+                    "event",
+                    &fresh_id(),
+                    &serde_json::json!({"project": project, "event": phone_event(e)}),
+                ));
+            }
             if first || me.is_empty() {
                 continue;
             }
@@ -1348,6 +1368,9 @@ impl Host for AppHost {
             .poll(&self.bridge, project)
             .map(|p| p.events)
             .map_err(|e| e.to_string())
+    }
+    fn channels(&self, project: &str) -> Result<View, String> {
+        channels::view(self.bridge.store().dir(), project).map_err(|e| e.to_string())
     }
     fn send(&self, project: &str, text: &str) -> Result<(), String> {
         self.threads
@@ -2275,6 +2298,9 @@ mod tests {
         fail_move: RefCell<bool>,
         move_error: RefCell<Option<String>>,
         agents_error: RefCell<Option<String>>,
+        /// The added channels, and which one each message is in.
+        channels: RefCell<(Vec<channels::Channel>, BTreeMap<String, String>)>,
+        fail_channels: RefCell<bool>,
     }
 
     impl Fake {
@@ -2322,6 +2348,13 @@ mod tests {
         }
         fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
             Ok(self.thread.borrow().clone())
+        }
+        fn channels(&self, _: &str) -> Result<View, String> {
+            if *self.fail_channels.borrow() {
+                return Err("channels/P.json: expected value".into());
+            }
+            let (added, placed) = self.channels.borrow().clone();
+            Ok(channels::view_from(&added, placed))
         }
         fn send(&self, p: &str, text: &str) -> Result<(), String> {
             self.calls.borrow_mut().push(format!("send {p} {text}"));
@@ -2546,6 +2579,9 @@ mod tests {
         }
         fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
             Ok(Vec::new())
+        }
+        fn channels(&self, _: &str) -> Result<View, String> {
+            Err("no channels here".into())
         }
         fn send(&self, _: &str, _: &str) -> Result<(), String> {
             Ok(())
@@ -3842,6 +3878,118 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// The ids of the thread events in `out`, in order.
+    fn event_ids(c: &Control, out: &[Wire]) -> Vec<String> {
+        out.iter()
+            .filter(|f| f.kind == "event")
+            .map(|f| open(c, f)["event"]["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn channel(id: &str, people: Option<Vec<String>>) -> channels::Channel {
+        channels::Channel {
+            id: id.into(),
+            name: id.into(),
+            at: 1,
+            agents: None,
+            people,
+        }
+    }
+
+    /// A private channel's message, its answer and a post in it, one whose channel is gone, one in
+    /// a channel for everyone, and one in General.
+    fn in_channels(h: &Fake) -> Vec<Event> {
+        let ev = |v| serde_json::from_value::<Event>(v).unwrap();
+        *h.channels.borrow_mut() = (
+            vec![
+                channel("deal", Some(vec!["m1".into()])),
+                channel("launch", None),
+            ],
+            [
+                ("private", "deal"),
+                ("private-post", "deal"),
+                ("stray", "removed"),
+                ("open", "launch"),
+            ]
+            .map(|(m, c)| (m.to_string(), c.to_string()))
+            .into(),
+        );
+        vec![
+            sent("private", "The offer", Author::default()),
+            ev(
+                serde_json::json!({"type": "reply", "id": "private", "at": 2, "file": "private.1.md", "seq": 1, "is_final": true, "text": "Noted"}),
+            ),
+            ev(
+                serde_json::json!({"type": "posted", "id": "private-post", "at": 3, "file": "p.md", "text": "Signed"}),
+            ),
+            sent("stray", "Whose channel is gone", Author::default()),
+            sent("open", "In a channel for everyone", Author::default()),
+            sent("general", "In General", Author::default()),
+        ]
+    }
+
+    #[test]
+    fn a_private_channels_messages_are_not_sent_in_a_projects_history_or_as_they_come() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let events = in_channels(&h);
+        *h.thread.borrow_mut() = events.clone();
+        let out = c.tick(&h);
+        assert_eq!(event_ids(&c, &out), ["open", "general"]);
+
+        h.thread.borrow_mut().extend(events);
+        let out = c.tick(&h);
+        assert_eq!(event_ids(&c, &out), ["open", "general"]);
+    }
+
+    #[test]
+    fn new_messages_wait_while_the_channels_cant_be_read() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        c.tick(&h);
+        *h.thread.borrow_mut() = in_channels(&h);
+        *h.fail_channels.borrow_mut() = true;
+        let out = c.tick(&h);
+        assert!(event_ids(&c, &out).is_empty());
+
+        *h.fail_channels.borrow_mut() = false;
+        let out = c.tick(&h);
+        assert_eq!(event_ids(&c, &out), ["open", "general"]);
+    }
+
+    #[test]
+    fn being_named_in_a_private_channel_still_notifies_without_the_words() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        in_channels(&h);
+        c.tick(&h);
+        let guest = Author {
+            role: Role::Guest,
+            ..Author::default()
+        };
+        h.thread
+            .borrow_mut()
+            .push(sent("private", "@dan the offer", guest));
+        let out = c.tick(&h);
+        assert_eq!(kinds(&out), ["notify"]);
+        assert_eq!(
+            open(&c, &out[0]),
+            serde_json::json!({"project": "P", "mention": "private"})
+        );
+    }
+
+    #[test]
+    fn the_macs_own_channel_file_marks_a_message_private() {
+        let d = tempfile::tempdir().unwrap();
+        let people = Some(vec!["m1".into()]);
+        let (deal, _) = channels::add(d.path(), "P", "Deal", None, people, "Pat").unwrap();
+        channels::place(d.path(), "P", "private", &deal.id).unwrap();
+        let view = channels::view(d.path(), "P").unwrap();
+        let private = |id| maybe_private(&view, &sent(id, "x", Author::default()));
+        assert!(private("private"));
+        assert!(!private("general"));
     }
 
     #[test]
