@@ -246,6 +246,9 @@ pub enum Event {
         /// The id of the message it answers, whose thread and channel it is in.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answers: Option<String>,
+        /// Shown in the channel as well as in that message's thread.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        also_channel: bool,
     },
     /// One line of an @-bot exchange over Plow, recorded by the UI as it
     /// happens. `role`: "me" (the message, `id` = its own), "bot" (a reply to
@@ -1674,6 +1677,7 @@ impl Threads {
                     ),
                     by_concierge: false,
                     answers: None,
+                    also_channel: false,
                 })
             }
             Err(e) if desk.is_some() && crate::bridge::unknown_cook(&e) => {
@@ -2006,6 +2010,7 @@ impl Threads {
             text,
             by_concierge: false,
             answers: None,
+            also_channel: false,
         };
         self.append(thread, std::slice::from_ref(&event))?;
         Ok(event)
@@ -2344,7 +2349,7 @@ impl Threads {
             // The channel each post that names one goes in, and the message each that names one
             // answers, by file, and the project's channels once one does either.
             let mut named: HashMap<String, String> = HashMap::new();
-            let mut answers: HashMap<String, String> = HashMap::new();
+            let mut answers: HashMap<String, (String, bool)> = HashMap::new();
             let mut channels = None;
             // Once a memory request waits, the rest of this read's memory requests wait with it, so
             // none goes past one written before it: a read takes the outbox oldest first, by when
@@ -2436,7 +2441,7 @@ impl Threads {
                         channel_post::Goes::To(name) => {
                             channel_post::find(view, name, from.as_deref()).map(Some)
                         }
-                        channel_post::Goes::Answers(id) => match self.load(thread) {
+                        channel_post::Goes::Answers { id, .. } => match self.load(thread) {
                             Ok(events) => {
                                 channel_post::answered(view, &events, id, from.as_deref())
                             }
@@ -2445,15 +2450,15 @@ impl Threads {
                                 continue;
                             }
                         },
-                        _ => Err("Yoke can't read the channel or message it names: its first line says one of them, as <!-- yoke:channel NAME --> or <!-- yoke:answers msg-ID -->".into()),
+                        _ => Err("Yoke can't read the channel or message it names: its first line says one of them, as <!-- yoke:channel NAME --> or <!-- yoke:answers msg-ID -->, and <!-- yoke:also-channel --> goes only with the second".into()),
                     };
                     match found {
                         Ok(channel) => {
                             if let Some(channel) = channel {
                                 named.insert(post.file.clone(), channel.to_string());
                             }
-                            if let channel_post::Goes::Answers(id) = goes {
-                                answers.insert(post.file.clone(), id);
+                            if let channel_post::Goes::Answers { id, also_channel } = goes {
+                                answers.insert(post.file.clone(), (id, also_channel));
                             }
                         }
                         Err(why) => {
@@ -2491,10 +2496,15 @@ impl Threads {
                 let mut fresh = new_posts(&events, published, now_ms());
                 for event in &mut fresh {
                     if let Event::Posted {
-                        file, answers: to, ..
+                        file,
+                        answers: to,
+                        also_channel: also,
+                        ..
                     } = event
                     {
-                        *to = answers.remove(file);
+                        if let Some((id, also_channel)) = answers.remove(file) {
+                            (*to, *also) = (Some(id), also_channel);
+                        }
                     }
                 }
                 // In its channel before it is in the thread, as `send_placed` does.
@@ -3093,6 +3103,7 @@ pub fn new_posts(events: &[Event], posts: Vec<Outgoing>, now: u64) -> Vec<Event>
             text: p.text,
             by_concierge: true,
             answers: None,
+            also_channel: false,
         })
         .collect()
 }
@@ -5422,6 +5433,28 @@ exit 5
                 "{text}"
             );
         }
+        // None of those says it goes to the channel too; these do.
+        let marked = |e: &Event| matches!(e, Event::Posted { answers: Some(to), also_channel: true, .. } if to == "ASKED");
+        assert!(!t.load(&p.id).unwrap().iter().any(marked));
+        let mut both = ask("ASKED");
+        both["also_channel"] = true.into();
+        for (n, text) in [
+            "<!-- yoke:answers msg-ASKED -->\n<!-- yoke:also-channel -->\nFrom a request."
+                .to_string(),
+            "<!-- yoke:also-channel -->\n<!-- yoke:answers msg-ASKED -->\nFrom a request.".into(),
+            format!("{}\n{both}", agent::MARKER),
+        ]
+        .iter()
+        .enumerate()
+        {
+            fs::write(outbox.join(format!("both{n}.md")), text).unwrap();
+            t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+                .unwrap();
+            let last = posted(&rig, &p, &t).pop().unwrap();
+            assert_eq!(last, ("Plans".into(), "From a request.".into()), "{text}");
+            let events = t.load(&p.id).unwrap();
+            assert_eq!(events.iter().filter(|e| marked(e)).count(), n + 1, "{text}");
+        }
         // One post can answer another, by the id its sender was given for it.
         let first = fs::read_to_string(outbox.join("sent/post.md.msg")).unwrap();
         let first = first.trim();
@@ -5462,7 +5495,7 @@ exit 5
         let before = [sent("BUG", 1), sent("OPEN", 1), sent("GONE", 1), gone, help];
         t.append(&p.id, &before).unwrap();
         let unknown = |id: &str| format!("there is no message \"msg-{id}\" in this project's chat");
-        let unreadable = "Yoke can't read the channel or message it names: its first line says one of them, as <!-- yoke:channel NAME --> or <!-- yoke:answers msg-ID -->";
+        let unreadable = "Yoke can't read the channel or message it names: its first line says one of them, as <!-- yoke:channel NAME --> or <!-- yoke:answers msg-ID -->, and <!-- yoke:also-channel --> goes only with the second";
         for (first, why) in [
             ("<!-- yoke:answers msg-NONE -->", unknown("NONE")),
             ("<!-- yoke:answers msg-GONE -->", unknown("GONE")),
@@ -5474,6 +5507,15 @@ exit 5
             ("<!-- yoke:answers -->", unreadable.into()),
             ("<!-- yoke:answer msg-OPEN -->", unreadable.into()),
             ("<!--yoke:answers msg-OPEN-->", unreadable.into()),
+            ("<!-- yoke:also-channel -->", unreadable.into()),
+            (
+                "<!-- yoke:channel plans -->\n<!-- yoke:also-channel -->",
+                unreadable.into(),
+            ),
+            (
+                "<!-- yoke:answers msg-OPEN -->\n<!-- yoke:also-chanel -->",
+                unreadable.into(),
+            ),
             (
                 "<!-- yoke:channel plans -->\n<!-- yoke:answers msg-OPEN -->",
                 unreadable.into(),
@@ -5627,6 +5669,10 @@ exit 5
                 "some text",
             ),
             (
+                serde_json::json!({"from": chief, "text": "@birch Hi.", "also_channel": true}),
+                "a post for people needs",
+            ),
+            (
                 serde_json::json!({"from": "no/one", "text": "Hi.", "channel": "product"}),
                 "must be a roster name",
             ),
@@ -5654,12 +5700,13 @@ exit 5
             channel_post::plain(
                 Some("product"),
                 None,
+                false,
                 Some("birch"),
                 "<!-- yoke:needs-answer -->\nShip it?"
             ),
             "<!-- yoke:channel product -->\n<!-- yoke:needs-answer -->\n**birch:**\n\nShip it?"
         );
-        let said = channel_post::plain(Some("product"), None, Some("birch"), "Hi.");
+        let said = channel_post::plain(Some("product"), None, false, Some("birch"), "Hi.");
         assert_eq!(channel_post::split(&said).1, "**birch:**\n\nHi.");
     }
 
@@ -5940,7 +5987,7 @@ exit 5
                     id: "01PLAIN".into(),
                     at: 1,
                     file: "a.md".into(),
-                    text: "No pictures here.".into(), by_concierge: false, answers: None, },
+                    text: "No pictures here.".into(), by_concierge: false, answers: None, also_channel: false, },
                 Event::Sent {
                     ticket: None,
                     group_id: None,
@@ -6020,6 +6067,7 @@ exit 5
                     text: png.clone(),
                     by_concierge: false,
                     answers: None,
+                    also_channel: false,
                 }],
             )
             .unwrap();
@@ -6163,6 +6211,7 @@ exit 5
                 text: format!("![wide]({image})"),
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             }],
         )
         .unwrap();
@@ -6226,6 +6275,7 @@ exit 5
                 text: image,
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             }],
         )
         .unwrap();
@@ -6546,6 +6596,7 @@ exit 5
                 text: image,
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             }],
         )
         .unwrap();
@@ -6593,6 +6644,7 @@ exit 5
                 text: image,
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             }],
         )
         .unwrap();

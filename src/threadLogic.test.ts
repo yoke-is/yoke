@@ -45,6 +45,20 @@ describe("threads", () => {
     expect(["r", "s"].map(t.top)).toEqual(["r", "s"]);
   });
 
+  it("shows in the channel a reply also sent there, whoever wrote it, and keeps it in its thread", () => {
+    const also = { context: encodeReply({ id: "a", source: "message|a", from: "AD", text: "words", channel: true }) };
+    const t = threads(sent("a", 1), sent("b", 2, also), sent("c", 3, of("b")), { ...posted("p", 4, "a"), also_channel: true }, posted("q", 5, "a"));
+    expect(under(t)).toEqual({ a: ["b", "c", "p", "q"] });
+    expect(["a", "b", "c", "p", "q"].map(t.shown)).toEqual(["a", "b", "a", "p", "a"]);
+    expect(t.top("b"), "still answered in its thread").toBe("a");
+  });
+
+  it("shows every copy of a reply sent to several agents and the channel as the one message", () => {
+    const also = { context: encodeReply({ id: "a", source: "message|a", from: "AD", text: "words", channel: true }), group_id: "g" };
+    const t = threads(sent("a", 1), sent("b", 2, { ...also, cook: "x" }), sent("c", 2, { ...also, cook: "y" }));
+    expect(["b", "c"].map(t.shown)).toEqual(["b", "b"]);
+  });
+
   it("puts a post under an invited person's message even when their Mac's clock is ahead", () => {
     expect(under(threads(sent("a", 9, { author: sam }), posted("p", 3, "a")))).toEqual({ a: ["p"] });
   });

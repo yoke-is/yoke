@@ -1462,6 +1462,7 @@ fn what_the_concierge_posts_and_the_host_types_to_an_agent_go_and_yokes_notes_st
         text: text.into(),
         by_concierge,
         answers: None,
+        also_channel: false,
     };
     let steer = |id: &str, text: &str, entered, author: Author| Event::Steered {
         id: id.into(),

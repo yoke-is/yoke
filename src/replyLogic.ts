@@ -10,6 +10,8 @@ export interface ReplyReference {
   text: string;
   /** Which image of the message (from 1) the reply is about, when it is about one. */
   image?: number;
+  /** The reply was also sent to the channel, not only to its thread. */
+  channel?: true;
 }
 
 export const MAX_QUOTE = 8000;
@@ -33,6 +35,7 @@ export function decodeReply(context: string | undefined): ReplyReference | null 
       || (meta.image !== undefined && !(Number.isInteger(meta.image) && meta.image >= 1 && meta.image <= 999))) return null;
     const ref: ReplyReference = { id: meta.id, source: meta.source, from: meta.from, text: meta.text };
     if (meta.image !== undefined) ref.image = meta.image;
+    if (meta.channel === true) ref.channel = true;
     return ref;
   } catch {
     return null;

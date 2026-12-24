@@ -9,6 +9,14 @@ it("keeps the exact quote and source across a persisted context round trip", () 
   expect(decodeReply("[Selected in Yoke]\nordinary selection")).toBeNull();
   expect(decodeReply('[Quoted Yoke message {}]\nbad\n[End quoted Yoke message]')).toBeNull();
 });
+it("says a reply was also sent to the channel only when it was", () => {
+  const ref = { id: "a", source: "message|a", from: "AD", text: "Ready?" };
+  expect(decodeReply(encodeReply({ ...ref, channel: true }))).toEqual({ ...ref, channel: true });
+  expect(encodeReply(ref)).not.toContain("channel");
+  expect(decodeReply(encodeReply(ref))).toEqual(ref);
+  expect(decodeReply(encodeReply({ ...ref, channel: "yes" as never })), "anything else isn't the mark").toEqual(ref);
+});
+
 it("quotes visible text and code without duplicating embedded image bytes", () => {
   const image = `data:image/png;base64,${"A".repeat(100)}`;
   expect(quoteText(`**Done**\n\n![Screen](${image})\n\n\x60\x60\x60ts\nconst n = 1;\n\x60\x60\x60`)).toBe("Done\n\n[Image: Screen]\n\nconst n = 1;");

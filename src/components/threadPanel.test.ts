@@ -271,6 +271,296 @@ describe("the thread panel", () => {
     expect(document.querySelector(".thread-panel [data-msg='a#0']")).toBe(picture);
   });
 
+  const channelKeys = () => [...document.querySelectorAll<HTMLElement>(".thread [data-msg]")].map((m) => m.dataset.msg);
+  const links = () => [...document.querySelectorAll<HTMLElement>(".thread .replied-to-thread")];
+  const also = () => document.querySelector<HTMLInputElement>(".also-channel input")!;
+
+  it("shows a reply also sent to the channel there too, with a link that opens its thread at it", async () => {
+    const { chat, draw, openThread } = await start();
+    const mine = sent("b", 3, "Nice", { context: encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one.", channel: true }) });
+    chat.threads.set("p", [events[0], events[1], mine, events[3], events[4], { type: "posted", id: "f", at: 6, file: "f.md", text: "It is live.", answers: "a", also_channel: true }] as never);
+    draw();
+    expect(channelKeys(), "its answers stay in the thread").toEqual(["a", "b", "z", "f#0"]);
+    expect(links().map((l) => [l.textContent, (l.nextElementSibling as HTMLElement).dataset.msg])).toEqual([["Replied to a thread: Which logo?", "b"], ["Replied to a thread: Which logo?", "f#0"]]);
+    expect(document.querySelectorAll(".thread .thread-bar"), "counted once, under the message the thread hangs from").toHaveLength(1);
+    expect(document.querySelector(".thread .thread-bar")!.textContent).toContain("4 replies");
+    const kept = document.querySelector('.thread [data-msg="b"]');
+    draw();
+    expect(document.querySelector('.thread [data-msg="b"]')).toBe(kept);
+    links()[1].click();
+    await flush();
+    expect(openThread("p")).toMatchObject({ root: "a" });
+    expect(inPanel()).toEqual(["a", "a#0", "b", "b#0", "f#0"]);
+    expect(document.querySelector('.thread-panel [data-msg="f#0"]')!.classList).toContain("shown");
+  });
+
+  it("takes a link to a reply also sent to the channel to it there", async () => {
+    const { chat, draw, openThread } = await start();
+    chat.threads.set("p", [...events, { type: "posted", id: "f", at: 6, file: "f.md", text: "It is live.", answers: "a", also_channel: true }] as never);
+    const { showInChat } = await import("./chatView");
+    showInChat("p", "f");
+    draw();
+    expect(openThread("p")).toBeNull();
+    expect(document.querySelector('.thread [data-msg="f#0"]')!.classList).toContain("shown");
+  });
+
+  it("takes a link to a reply also sent to the channel to it in its thread, where that is open over the channel", async () => {
+    const { chat, draw, to, openThread } = await start();
+    chat.threads.set("p", [...events, { type: "posted", id: "f", at: 6, file: "f.md", text: "It is live.", answers: "a", also_channel: true }] as never);
+    await to("a");
+    const { showInChat } = await import("./chatView");
+    showInChat("p", "f");
+    draw();
+    expect(openThread("p")).toMatchObject({ root: "a" });
+    await flush();
+    expect(document.querySelector('.thread-panel [data-msg="f#0"]')!.classList).toContain("shown");
+  });
+
+  it("offers to also send to the channel only in a thread, for one reply at a time, each thread on its own", async () => {
+    const { to } = await start();
+    const offered = () => !document.querySelector<HTMLElement>(".also-channel")!.hidden;
+    expect(offered(), "the channel's own box").toBe(false);
+    await to("a");
+    expect(document.querySelector(".also-channel")!.textContent).toBe("Also send to channel");
+    expect([offered(), also().checked]).toEqual([true, false]);
+    also().click();
+    await to("z");
+    expect([offered(), also().checked], "another thread").toEqual([true, false]);
+    await to("a");
+    expect(also().checked, "waits with the words there").toBe(true);
+    write("For everyone.");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(also().checked, "one reply").toBe(false);
+    write("Just here.");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(sends().map((s) => [s.text, decodeReply(s.context)?.channel])).toEqual([["For everyone.", true], ["Just here.", undefined]]);
+  });
+
+  it("keeps the choice with the words of a reply that didn't go, and one made since for the next", async () => {
+    const { to } = await start();
+    await to("a");
+    let settle!: (ok: boolean) => void;
+    const was = call.getMockImplementation()!;
+    const held = () => call.mockImplementation(async (cmd, a) => {
+      if (cmd !== "chat_send") return was(cmd, a);
+      if (!await new Promise<boolean>((done) => { settle = done; })) throw new Error("no");
+      return { type: "sent", id: "n", at: Date.now(), text: a!.text, context: a!.context, to: "p", label: "AD" };
+    });
+    const press = async (words: string) => {
+      held();
+      write(words);
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await flush();
+    };
+    also().click();
+    await press("For everyone.");
+    settle(false);
+    await flush();
+    expect([box().value, also().checked]).toEqual(["For everyone.", true]);
+    also().click();
+    await press("Just here.");
+    also().click();
+    settle(true);
+    await flush();
+    expect(also().checked, "picked for the next reply").toBe(true);
+    call.mockImplementation(was);
+  });
+
+  it("can't be picked while the box still belongs to the thread before", async () => {
+    const { to } = await start();
+    await to("a");
+    let settle!: () => void;
+    const was = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => {
+      if (cmd === "chat_send") await new Promise<void>((done) => { settle = done; });
+      return was(cmd, a);
+    });
+    try {
+      write("On its way.");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await flush();
+      await to("z");
+      await vi.waitFor(() => expect(document.querySelector(".thread-panel .composer-wrap")!.textContent).toContain("Sending your last message…"));
+      expect(also().disabled).toBe(true);
+      settle();
+      await vi.waitFor(() => expect(also().disabled).toBe(false));
+    } finally {
+      call.mockImplementation(was);
+    }
+  });
+
+  it("isn't offered in a project on the server, where a reply is in the channel already", async () => {
+    Object.assign(app.state, { role: "guest", joined: { room: "p", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, outbox: [], problem: null, removed: false, omitted_beads: 0, server: { requests: {}, mine: false, people: [] } } });
+    try {
+      const { to } = await start();
+      await to("a");
+      expect(document.querySelector<HTMLElement>(".also-channel")!.hidden).toBe(true);
+    } finally {
+      Object.assign(app.state, { role: "host", joined: undefined });
+    }
+  });
+
+  it("isn't offered to the host of a project that moved to its server, and is where it hasn't", async () => {
+    const usual = call.getMockImplementation()!;
+    for (const moved of [true, false]) {
+      vi.resetModules();
+      call.mockImplementation(async (cmd, a) => cmd === "channels_list" ? { channels: [{ id: "general", name: "General", agents: null, people: null, by: "Yoke", at: 0 }], placed: {}, moved } : usual(cmd, a));
+      try {
+        const { to } = await start();
+        await flush();
+        await to("a");
+        expect(document.querySelector<HTMLElement>(".also-channel")!.hidden, `moved: ${moved}`).toBe(moved);
+      } finally {
+        call.mockImplementation(usual);
+      }
+    }
+  });
+
+  it("goes with the reply it was picked for, where one pressed after it waited and the first didn't go", async () => {
+    const { draw, to } = await start();
+    const { parkComposer, unparkComposer } = await import("./composer");
+    await to("a");
+    const ends: ((ok: boolean) => void)[] = [];
+    const usual = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => {
+      if (cmd === "chat_send" && !await new Promise<boolean>((done) => ends.push(done))) throw new Error("no");
+      return usual(cmd, a);
+    });
+    try {
+      const press = async (words: string) => {
+        write(words);
+        document.querySelector<HTMLButtonElement>(".thread-panel .vc-send")!.click();
+        await flush();
+      };
+      also().click();
+      await press("For everyone.");
+      const by = {};
+      await parkComposer(by);
+      await unparkComposer(by, async () => {});
+      draw();
+      await flush();
+      await press("Just here.");
+      ends[0](false);
+      await flush();
+      await flush();
+      ends[1]?.(true);
+      await flush();
+      const went = sends().map((s) => [s.text, decodeReply(s.context)?.channel]);
+      expect(went[0]).toEqual(["For everyone.", true]);
+      expect(went.slice(1)).not.toContainEqual(["Just here.", true]);
+      expect(box().value).toContain("For everyone.");
+      expect(also().checked).toBe(true);
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
+  it("names the thread in words where its first message is a picture, a link or an agent's post", async () => {
+    const { chat, draw } = await start();
+    for (const [text, words] of [
+      [`![Screen](${png})`, "[Image: Screen]"],
+      ["See [the plan](docs/plan.md)", "See the plan"],
+      ["**birch:**\n\nIt is live.", "birch: It is live."],
+      ["```\n```", ""],
+      ["---", ""],
+    ]) {
+      chat.threads.set("p", [{ type: "posted", id: "r", at: 1, file: "r.md", text }, { type: "posted", id: "f", at: 6, file: "f.md", text: "More.", answers: "r", also_channel: true }] as never);
+      draw();
+      expect(links().map((l) => l.textContent)).toEqual([words ? `Replied to a thread: ${words}` : "Replied to a thread"]);
+    }
+  });
+
+  it("keeps the first message, which says an answer is owed, where what asks is under a reply also sent to the channel", async () => {
+    const { draw } = await start();
+    const { replaceThread } = await import("../chat");
+    const mine = sent("b", 3, "Nice", { context: encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one.", channel: true }) });
+    const later = Array.from({ length: 60 }, (_, i) => ({ type: "posted", id: `k${i}`, at: 10 + i, file: `k${i}.md`, text: `Post ${i}` }));
+    replaceThread("p", [events[0], events[1], mine, answer("b", 4, "<!-- yoke:needs-answer -->\nWhich blue?"), ...later] as never);
+    draw();
+    expect(channelKeys().slice(0, 2)).toEqual(["a", "b"]);
+    expect(document.querySelector(".thread .thread-bar")!.textContent).toContain("Needs your answer");
+  });
+
+  it("says in the channel too that a reply also sent there was cancelled, or its question settled, once under its link", async () => {
+    const { chat, draw } = await start();
+    const mine = sent("b", 3, "Nice", { context: encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one.", channel: true }) });
+    const asks = { type: "posted", id: "f", at: 6, file: "f.md", text: "<!-- yoke:needs-answer -->\nShip it?", answers: "a", also_channel: true };
+    const settles = { type: "posted", id: "g", at: 7, file: "g.md", text: "<!-- yoke:resolved msg-f -->\nShipped." };
+    const under = () => links().map((l) => {
+      const [msg, note] = [l.nextElementSibling as HTMLElement, l.nextElementSibling!.nextElementSibling as HTMLElement | null];
+      return [msg.dataset.msg, note?.matches(".working.note") ? note.textContent!.trim().split(" ").slice(0, 2).join(" ") : ""];
+    });
+    chat.threads.set("p", [events[0], events[1], mine, asks] as never);
+    draw();
+    expect(under()).toEqual([["b", ""], ["f#0", ""]]);
+    chat.threads.set("p", [events[0], events[1], mine, { type: "cancelled", id: "b", at: 4 }, asks, settles] as never);
+    draw();
+    expect(under()).toEqual([["b", "Cancelled"], ["f#0", "Settled in"]]);
+  });
+
+  it("comes back unticked with an unticked reply that didn't go, whatever was picked since", async () => {
+    const { to } = await start();
+    await to("a");
+    let fail!: () => void;
+    const usual = call.getMockImplementation()!;
+    call.mockImplementation((cmd, a) => cmd === "chat_send" ? new Promise((_, reject) => { fail = () => reject(new Error("no")); }) : usual(cmd, a));
+    try {
+      write("Just here.");
+      document.querySelector<HTMLButtonElement>(".thread-panel .vc-send")!.click();
+      await flush();
+      also().click();
+      fail();
+      await flush();
+      expect([box().value, also().checked]).toEqual(["Just here.", false]);
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
+  it("comes back unticked with an unticked reply that waited while the chat moved, whatever was picked since", async () => {
+    const usual = call.getMockImplementation()!;
+    const channels = [{ id: "general", name: "General", at: 0 }, { id: "bugs", name: "Bugs", at: 1 }];
+    let arrive!: () => void;
+    call.mockImplementation(async (cmd, a) => {
+      if (cmd === "channels_list") return { channels, placed: {} };
+      if (cmd === "chat_send") await new Promise<void>((done) => { arrive = done; });
+      return usual(cmd, a);
+    });
+    try {
+      const { draw, to } = await start();
+      const { parkComposer, unparkComposer } = await import("./composer");
+      const { choose } = await import("./channelsPanel");
+      await flush();
+      await to("a");
+      const press = async (words: string) => {
+        write(words);
+        document.querySelector<HTMLButtonElement>(".thread-panel .vc-send")!.click();
+        await flush();
+      };
+      await press("On its way.");
+      const by = {};
+      await parkComposer(by);
+      await unparkComposer(by, async () => {});
+      draw();
+      await flush();
+      await press("Just here.");
+      also().click();
+      choose("p", "bugs");
+      draw();
+      arrive();
+      await flush();
+      choose("p", "general");
+      await to("a");
+      await vi.waitFor(() => expect(box().value).toBe("Just here."));
+      expect(sends()).toHaveLength(1);
+      expect(also().checked).toBe(false);
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
   it("holds its own words, apart from the channel's and another thread's", async () => {
     const { to } = await start();
     write("for the channel");

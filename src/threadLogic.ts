@@ -32,15 +32,21 @@ export interface Threads {
   top: (id: string) => string;
   /** The messages in each thread under its first, by that one's id. */
   under: Map<string, TurnGroup[]>;
+  /** The message the channel shows for message `id`: the thread's first, or itself when it was also
+   *  sent to the channel. */
+  shown: (id: string) => string;
   /** The thread a message with this context goes in, or null for the channel itself. */
   goesTo: (context: string | undefined) => string | null;
 }
+
+const alsoInChannel = (t: Turn): boolean => (t.posted ? !!t.alsoChannel : !!decodeReply(t.context)?.channel);
 
 /** `groups` sorted into threads. One that answers a message not among them stands on its own. */
 export function threadsIn(groups: readonly TurnGroup[], firstId: ReadonlyMap<string, string>): Threads {
   const at = new Map(groups.map(([first]) => [first.id, first]));
   const roots = new Map<string, string>();
   const under = new Map<string, TurnGroup[]>();
+  const also = new Set<string>();
   const top = (id: string) => {
     const first = firstId.get(id) ?? id;
     return roots.get(first) ?? first;
@@ -60,11 +66,16 @@ export function threadsIn(groups: readonly TurnGroup[], firstId: ReadonlyMap<str
     const root = top(above.id);
     if (root === first.id) continue;
     roots.set(first.id, root);
+    if (alsoInChannel(first)) also.add(first.id);
     const there = under.get(root);
     if (there) there.push(group);
     else under.set(root, [group]);
   }
-  return { top, under, goesTo: (context) => { const above = parentOf(context); return above ? top(above.id) : null; } };
+  const shown = (id: string) => {
+    const first = firstId.get(id) ?? id;
+    return also.has(first) ? first : top(id);
+  };
+  return { top, under, shown, goesTo: (context) => { const above = parentOf(context); return above ? top(above.id) : null; } };
 }
 
 /** Whether what answers `t` goes in its thread: not Help's, nor the one reply a posted message is. */
