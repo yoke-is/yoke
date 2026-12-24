@@ -2448,6 +2448,7 @@ impl Threads {
                         channel_post::Goes::To(name) => {
                             channel_post::find(view, name, from.as_deref())
                         }
+                        _ if !in_text => Err("its text names a channel too: name it only in the request's \"channel\"".into()),
                         _ => Err("Yoke can't read the channel it names, which goes on its first line as <!-- yoke:channel NAME -->".into()),
                     };
                     match found {
@@ -5558,6 +5559,8 @@ exit 5
             poll(ask(&id, "<!-- yoke:channel general -->\nThe secret.")),
             []
         );
+        let why = fs::read_to_string(outbox.join("sent/post.md.why")).unwrap();
+        assert!(why.contains("its text names a channel too"), "{why}");
         let there = |text: &str| (name.to_string(), text.to_string());
         assert_eq!(poll(ask(&id, "By id.")), [there("By id.")]);
         assert_eq!(

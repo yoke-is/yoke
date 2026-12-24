@@ -2641,8 +2641,9 @@ impl KitchenBridge {
                 )));
             }
             let channel = placed.get(message).map_or("", String::as_str);
-            if !channel.is_empty() {
-                check_id(channel)?;
+            // One made on the project's server is `c-` and hex, so this is wider than `check_id`.
+            if !(channel.chars()).all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                return Err(BridgeError::Invalid(format!("bad channel id: {channel:?}")));
             }
             args.push(format!("{file}:{message}:{channel}"));
         }
@@ -4457,10 +4458,12 @@ pub(crate) mod tests {
         fs::write(d.join(&secret), "The secret.").unwrap();
         let dir = rig.bridge.store().dir();
         let people = Some(vec!["m1".to_string()]);
-        let (made, _) =
-            crate::channels::add(dir, &project.id, "Finance", None, people, "Ana").unwrap();
-        let channel = made.id;
-        crate::channels::place(dir, &project.id, private, &channel).unwrap();
+        // As the project's server names one; those made on this Mac are ULIDs.
+        let channel = "c-0a1b2c3d4e";
+        let mut made = crate::channels::draft(dir, &project.id, "Finance", None, people).unwrap();
+        made.id = channel.into();
+        crate::channels::add_made(dir, &project.id, &made, "Ana").unwrap();
+        crate::channels::place(dir, &project.id, private, channel).unwrap();
         let late = [(ID, &file), (ID, &gone), (private, &secret)]
             .map(|(id, f)| (id.to_string(), f.clone(), id.to_string()));
         rig.bridge
