@@ -360,14 +360,8 @@ describe("agents panel", () => {
     }
   });
 
-  it("offers the agent-to-agent log only on the host's Mac, since the room never carries it", async () => {
-    expect((await panel()).querySelector(".panel-head .agent-log-button")).not.toBeNull();
-    app.state.role = "guest";
-    try {
-      expect((await panel()).querySelector(".panel-head .agent-log-button")).toBeNull();
-    } finally {
-      app.state.role = "host";
-    }
+  it("has no button for the agents' own chat, whose log the command palette opens", async () => {
+    expect((await panel()).querySelector('[aria-label*="gent-to-agent"]')).toBeNull();
   });
 
   /** The items in `name`'s ⋯ menu, opened. */
@@ -403,13 +397,11 @@ describe("agents panel", () => {
     expect(row(el, "ops").classList.contains("blocked")).toBe(true);
     expect(row(el, "ops").classList.contains("problem")).toBe(false);
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8") + (await import("node:fs")).readFileSync("src/styles.css", "utf8");
-    // The toolbar's Concierge mark, the rows and the live view's header share one colour per state.
+    // The rows and the live view's header share one colour per state.
     for (const [color, colour] of [["green", "--ok"], ["amber", "--warn-mark"], ["red", "--bad"]]) {
-      expect(css).toContain(`.agent.mark-${color} .kind, .live-name.mark-${color} .kind, .app-bar .concierge-mark.mark-${color} .kind { color: var(${colour}); }`);
+      expect(css).toContain(`.agent.mark-${color} .kind, .live-name.mark-${color} .kind { color: var(${colour}); }`);
     }
-    expect(css).not.toMatch(/\.concierge-mark\.(ok|problem|blocked)\b/);
     expect(css).toMatch(/\.agent \.kind \{[^}]*color: var\(--idle\)/);
-    expect(css).toMatch(/\.app-bar \.concierge-mark \.kind \{[^}]*color: var\(--idle\)/);
   });
 
   it("shows the model and effort kitchen started an agent with beside its role, and nothing for the runtime's own", async () => {
@@ -865,6 +857,7 @@ describe("agents panel", () => {
     const { readsSame } = await import("../arrivalRedraw");
     const start = Date.now();
     chat.threads.set("p", [{ type: "sent", id: "m1", at: start - 60_000, text: "m1", to: "p", label: "Concierge" }]);
+    autoRetire.projects = new Set(["p"]);
     autoRetire.idleSince.set("p:rev", { since: start - 60_000, seen: start });
     let step = 0, at = start;
     const clock = vi.spyOn(Date, "now").mockImplementation(() => (at += step));
@@ -887,6 +880,7 @@ describe("agents panel", () => {
     const list = (app.state.status.get("p") as { agents: unknown[] }).agents;
     list.push({ name: "improver", role: "eng", state: "idle", active: null });
     const since = { since: Date.now() - (autoRetire.delayMs - 5.5 * 60_000), seen: Date.now() };
+    autoRetire.projects = new Set(["p"]);
     autoRetire.idleSince.set("p:improver", { ...since });
     expect(row(agentsPanel(p as never), "improver").querySelector(".retire-line [data-retires-at]")!.textContent).toBe("5 min until retired");
     autoRetire.idleSince.set("p:improver", { ...since });
@@ -898,6 +892,8 @@ describe("agents panel", () => {
     const saved = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
     const { autoRetire } = await import("../agents");
+    autoRetire.delayMs = 2 * 3600_000;
+    autoRetire.projects = new Set(["p"]);
     // Last read by the sweep long ago: rendering the cached status is no reading, and counts nothing down.
     autoRetire.idleSince.set("p:rev", { since: Date.now() - (autoRetire.delayMs - 5.5 * 60_000), seen: Date.now() - 3 * 3600_000 });
     let el = await panel();
@@ -990,50 +986,6 @@ describe("agents panel", () => {
     expect(countdownRing(0).querySelector("svg")).toBeNull();
   });
 
-  it("heads a project with the Concierge's own icon, in its state's colour, not the Yoke logo", async () => {
-    const { toolbar } = await import("./toolbar");
-    app.state.projects = [p];
-    const status = app.state.status.get("p") as { agents: { role: string; state: string; backend?: string }[] };
-    status.agents[0].backend = "claude";
-    let mark = toolbar().querySelector(".concierge-mark")!;
-    expect(toolbar().querySelector("img")).toBeNull();
-    expect(mark.classList.contains("mark-gray")).toBe(true);
-    expect(mark.querySelector(".kind svg")).not.toBeNull();
-    expect(mark.querySelector(".kind")!.getAttribute("aria-label")).toBe("Concierge, idle");
-    status.agents[0].state = "busy";
-    mark = toolbar().querySelector(".concierge-mark")!;
-    expect(mark.classList.contains("mark-green")).toBe(true);
-    expect(mark.querySelector(".kind")!.getAttribute("title")).toBe("Concierge, working");
-    (status.agents[0] as { blocked?: unknown }).blocked = "waiting on a login";
-    mark = toolbar().querySelector(".concierge-mark")!;
-    expect([mark.classList.contains("mark-red"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, blocked"]);
-    delete (status.agents[0] as { blocked?: unknown }).blocked;
-    // Like its agents-panel row, it takes amber (blocked) or red (needs you) from its task bead too.
-    status.agents[0].state = "idle";
-    const { chat } = await import("../chat");
-    chat.beadIds.set("p", new Set(["yoke-9rp"]));
-    chat.beadClaims.set("p", new Map([[(status.agents[0] as unknown as { name: string }).name, "yoke-9rp"]]));
-    chat.beadColumns.set("p", new Map([["yoke-9rp", "blocked"]]));
-    mark = toolbar().querySelector(".concierge-mark")!;
-    expect([mark.classList.contains("mark-amber"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle, its task is blocked"]);
-    chat.beadColumns.set("p", new Map([["yoke-9rp", "backlog"]]));
-    chat.beadNeedsYou.set("p", new Set(["yoke-9rp"]));
-    mark = toolbar().querySelector(".concierge-mark")!;
-    expect([mark.classList.contains("mark-red"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle, its task needs you"]);
-    chat.beadNeedsYou.delete("p");
-    mark = toolbar().querySelector(".concierge-mark")!;
-    expect([mark.classList.contains("mark-gray"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle"]);
-    // Before its status is known, or when it can't be read: a plain gray dot.
-    for (const st of [undefined, "loading", { kind: "unreachable", message: "can't reach box" }]) {
-      if (st === undefined) app.state.status.delete("p");
-      else app.state.status.set("p", st as never);
-      mark = toolbar().querySelector(".concierge-mark")!;
-      expect(mark.classList.contains("mark-gray")).toBe(true);
-      expect(mark.querySelector(".kind")!.childElementCount).toBe(0);
-      expect(mark.querySelector(".kind")!.getAttribute("aria-label")).toBe("Concierge");
-    }
-  });
-
   it("keeps an open question to its own project when another has a cook of the same name", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     app.state.status.set("q", app.state.status.get("p"));
@@ -1097,6 +1049,16 @@ describe("remote agents", () => {
     expect(row.querySelectorAll(".remote-action")).toHaveLength(1);
     expect(row.textContent).toContain("Check that Pool House iMac is awake and online.");
     expect(agentsPanel(ph as never).querySelector(".remote-problem")?.textContent).toContain("Mac unreachable");
+  });
+
+  it("says a joined project's agents haven't come yet, not that its Mac has a problem", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    app.state.role = "guest";
+    app.state.status.set("ph", { kind: "not_ready", message: "This project hasn't sent its list of agents to this browser yet." });
+    const panel = agentsPanel(ph as never);
+    expect(panel.querySelector(".remote-problem")).toBeNull();
+    expect(panel.querySelector(".note")?.textContent).toBe("This project hasn't sent its list of agents to this browser yet.");
+    expect(panel.textContent).not.toMatch(/unavailable|Not seen yet|Check Yoke/);
   });
 
   it("names the chat to write in when another Mac's agents' thread is paused", async () => {
@@ -1610,38 +1572,19 @@ describe("remote agents", () => {
     expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "Concierge", "  eng1", "  eng2", "@ Pool House iMac"]);
   });
 
-  it("puts a speech-bubbles icon for the agent-to-agent chat log by the Agents heading, and on each of the person's other Macs that has one", async () => {
+  it("orders the Agents header, and shows no way into the agents' own chat on it, the bar or another Mac's row", async () => {
     const chat = await import("../chat");
-    const saved = vi.spyOn(chat, "savedThread");
     const { agentsPanel } = await import("./agentsPanel");
-    const logs = (heading: string) => {
-      const head = [...agentsPanel(p as never).querySelectorAll(".panel-head")].find((h) => h.querySelector("h2")?.textContent === heading)!;
-      return [...head.querySelectorAll<HTMLButtonElement>("button.agent-log-button")].map((b) => b.title);
-    };
-    const line = { type: "agent_chat", id: "x", at: 1, from: { name: "AP", project: "ph" }, to: { name: "ph-1", project: "ph" }, text: "Build it" } as const;
-    expect(logs("Agents in Yoke")).toEqual(["Agent-to-agent chat log"]);
+    // The other Mac's agents have talked, so its log has lines.
+    vi.spyOn(chat, "savedThread").mockReturnValue([{ type: "agent_chat", id: "x", at: 1, from: { name: "AP", project: "ph" }, to: { name: "ph-1", project: "ph" }, text: "Build it" }]);
     const panel = agentsPanel(p as never);
     expect([panel.classList.contains("help-ask-host"), panel.querySelector(".panel-head h2 > button.help-ask")?.getAttribute("aria-label")], "the heading's ? asks about the whole panel").toEqual([true, "Ask about the agents list"]);
-    // The header reads, in order: fold it away, its name, the log, Add agents, then the total.
-    const head = agentsPanel(p as never).querySelector(".panel-head")!;
-    expect([...head.children].flatMap((c) => (c.classList.contains("panel-title") ? [...c.children] : [c])).map((c) => c.getAttribute("aria-label") ?? c.tagName)).toEqual(["Collapse the agents panel", "H2", "Agent-to-agent chat log", "Add agents to Yoke", "1 working, 1 idle"]);
-    // Lines the agents wrote since the person last looked put no count on it.
-    const inbox = await import("./inboxView");
-    const unread = vi.spyOn(inbox, "unreadCount").mockImplementation((id, kind) => (id === "p" && kind === "agents" ? 120 : 0));
-    expect([logs("Agents in Yoke"), agentsPanel(p as never).querySelector(".panel-head .unread-badge")]).toEqual([["Agent-to-agent chat log"], null]);
-    unread.mockRestore();
-    const macLogs = () => [...agentsPanel(p as never).querySelectorAll<HTMLElement>(".remote-mac .acts button.agent-log-button")].map((b) => b.title);
-    saved.mockReturnValue([{ ...line, activity: "hired" }]);
-    expect(macLogs()).toEqual([]);
-    saved.mockReturnValue([line]);
-    expect(macLogs()).toEqual(["Agent-to-agent chat log: Pool House iMac"]);
+    // The header reads, in order: fold it away, its name, Add agents, then the total.
+    const head = panel.querySelector(".panel-head")!;
+    expect([...head.children].flatMap((c) => (c.classList.contains("panel-title") ? [...c.children] : [c])).map((c) => c.getAttribute("aria-label") ?? c.tagName)).toEqual(["Collapse the agents panel", "H2", "Add agents to Yoke", "1 working, 1 idle"]);
+    expect(panel.querySelector(".remote-mac")).not.toBeNull();
     const { toolbar } = await import("./toolbar");
-    expect(toolbar().querySelector('[title^="Agent-to-agent"]')).toBeNull();
-    // It opens that Mac's own log.
-    click(agentsPanel(p as never).querySelector(".remote-mac .agent-log-button"));
-    expect(app.select).toHaveBeenCalledWith("ph");
-    const { agentChatLogOpen } = await import("./agentChatLogPanel");
-    expect([agentChatLogOpen("ph"), agentChatLogOpen("p")]).toEqual([true, false]);
+    for (const el of [panel, toolbar()]) expect(el.querySelector('[title^="Agent-to-agent"], [aria-label^="Agent-to-agent"]')).toBeNull();
   });
 
   it("never offers to turn a project into a Mac or a Mac into a project", async () => {

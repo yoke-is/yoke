@@ -25,6 +25,7 @@ Yoke can't do it in-app.
   flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
   Informed-agent notices, which ticket only the agents the host put on a task's Informed list, one line when it becomes blocked or done (`src-tauri/src/task_informed.rs`),
   Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
+  retirement notices, which tell a project's Concierge in one line which finished agent auto-retire just retired and what it left open (`src-tauri/src/retire_finished.rs`),
   Concierge briefs, which ticket each project's Concierge its project id and how to answer in Yoke, once per swarm engine (`src-tauri/src/concierge_brief.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
   opt-in automatic staffing, and the warm researcher pool, which keeps one idle researcher per running lead even with staffing off (`docs/automatic-staffing.md`). Automatic staffing uses the existing
@@ -103,15 +104,13 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    "signed out".
 2. **A row that owes a person action is never hidden.** No cap, collapse or "+N more"
    applies to it; caps are only for rows that need nothing. If that makes a list tall,
-   it scrolls. The one exception, which the host asked for, is in `AGENTS.md` ("Honesty in
-   the UI"): how Needs you and Only you can do collapse, and what stays shown.
+   it scrolls. The exceptions, which the host asked for, are in `AGENTS.md` ("Honesty in
+   the UI"): how Needs you and Only you can do collapse, and what stays shown; and folding
+   the agents panel away, and what its Open button keeps showing.
    A rule that clears or hides such a row on its own is replayed over the host's saved
    history first, and the PR gives both counts: the rows it rightly clears and the rows it
    would close while they are still owed. Evidence tied to the item, such as a marker
    naming its id, beats inference from other activity in the chat.
-   A second exception, which the host also asked for: the whole agents panel can be folded
-   away, rows that need the person included. `AGENTS.md` says what its Open button keeps
-   showing, the red count among it.
 3. **An acknowledgement that only queues says so.** "Sent" means the other side has it.
    If a call only queued the work, its result and its UI say "queued", and there is a
    way to see whether it landed.

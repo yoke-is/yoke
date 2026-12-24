@@ -5,7 +5,7 @@ import { remoteProblemNote } from "./remoteProblem";
 import { restartNote, restartUnseen } from "./kitchenRestart";
 import { macRestartSays, restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
-import { clockKey, retireText, retiresIn } from "../autoRetire";
+import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
 import { agentName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
 import { elapsed, oldestWaiting } from "../thread";
@@ -34,14 +34,14 @@ import { ownerAgentsGroup } from "./ownerAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
+import { setAgentsPanelCollapsed } from "./panes";
 import { atTip } from "../agentPrompts";
 import type { LightColor } from "../agentLogic";
 import { limitedChannel } from "./channelsPanel";
 import { openAutonomy, openDialog, openInstructions, openSessionSetup } from "./dialogs";
 import { browserGuest } from "../platform";
-import { setAgentsPanelCollapsed } from "./panes";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
-import { AGENT_CHAT_LOG_TITLE, agentChatLogButton } from "./agentChatLogPanel";
+import { withShortcut } from "../shortcuts";
 import { leadsList } from "./leadsView";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
 import { keptPaused, setKeptPaused } from "./limitBanner";
@@ -138,11 +138,10 @@ export function agentsPanel(p: Project): HTMLElement {
   // While this project's own agents can't be listed, the person's other Macs still are.
   const macsAlone = listed || only ? [] : macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false));
   if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
-  // The room never carries what agents say to each other, so a guest's log would always be empty.
-  const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE);
   const { heading, head } = panelHead(`Agents in ${only ? `#${only.name}` : p.name}`);
-  const add = canAddAgents(p) ? iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "panel-add-agent") : null;
-  head.firstElementChild!.append(...[log, add].filter((x) => x !== null));
+  const add = canAddAgents(p) ? focusKeyed(iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "panel-add-agent"), "panel-add-agent") : null;
+  if (add) withShortcut(add, "add-agent");
+  if (add) head.firstElementChild!.append(add);
   const total = agentsTotal(p);
   const counts = total ? countsBadge(total) : null;
   if (counts) head.append(counts);
@@ -278,7 +277,7 @@ function serverAgents(p: Project): HTMLElement {
       : h("p", { class: "note" }, "An agent shows here once it has written in the chat."));
 }
 
-/** Whether this window may open Add agents for `p`: the toolbar's Add agents asks the same. */
+/** Whether this window may open Add agents for `p`. */
 function canAddAgents(p: Project): boolean {
   return featuresIn(p.id).addAgents && !browserGuest;
 }
@@ -463,8 +462,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const left = idle ? retiresIn(autoRetire, p.id, a.name, drawnAt, !!p.improving) : null;
   const at = left !== null ? String(drawnAt + left) : "";
   const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
-  // Staffing may retire an agent it added without a countdown on screen, so Keep is offered then too.
-  const keepable = left !== null || (idle && !kept && !!autoRetire.staffed?.has(clockKey(p.id, a.name)));
+  // Staffing, or a later look at one found waiting, may retire an agent without a countdown on screen, so Keep is offered then too.
+  const keepable = left !== null || (idle && !kept && (!!autoRetire.staffed?.has(clockKey(p.id, a.name)) || foundWaiting(autoRetire, p.id, a.name)));
   // Only Claude agents move to another account, so only they can be kept paused on a limit.
   const movesOnLimit = host && (a.backend ?? "claude") === "claude";
   const keptOnLimit = movesOnLimit && keptPaused(p.id, a.name);
@@ -494,7 +493,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
       )
     : null;
   const marked = left !== null
-    ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
+    ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / waitOf(autoRetire, clockKey(p.id, a.name))), h("span", { class: "n", "data-retires-at": at, "data-wait": String(waitOf(autoRetire, clockKey(p.id, a.name))), "data-show": "ring" }, retireText(left, true))))
     : mark;
   // The mark, the arrow and the name are one pill. Closed, all of it opens the row; open, the
   // mark and arrow close it and the name renames. Closed on a task, the mark and arrow open the row
