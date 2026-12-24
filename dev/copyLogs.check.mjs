@@ -1,6 +1,7 @@
 // Headless check: Copy logs, from the command palette, cleans the log as it opens and shows it,
 // copies exactly that on one press, keeps Tab inside the dialog, then makes a secret link of that
-// text, copies it and deletes it, at a wide and a narrow window.
+// text, copies it and deletes it, at a wide and a narrow window. While yoke.is makes no links, it
+// says so and the copy still works.
 //   python3 scripts/check-ui.py -- node dev/copyLogs.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -106,6 +107,33 @@ try {
   await dialog.locator('li.copy-logs-link').waitFor();
   await step.waitFor({ state: 'detached' });
   await context.close();
+
+  // While yoke.is makes no links: the copy works as ever, and pressing Make a secret link says why
+  // there is none, over the same copied text, signed in and after a sign-in.
+  for (const [who, query] of [['signed-in', '&signedin=1'], ['signed-out', '']]) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    const page = await context.newPage();
+    await page.goto(`${process.env.YOKE_MOCK_URL}?silent=1&update=none&loglinks=off${query}`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await page.keyboard.press('Meta+k');
+    await page.getByRole('combobox', { name: 'Search commands' }).fill('copy logs');
+    await page.getByRole('option', { name: /Copy logs/ }).waitFor();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Copy logs' });
+    await dialog.locator('button.copy-logs-copy:not(:disabled)').click();
+    await dialog.getByRole('status').filter({ hasText: 'Your Yoke logs have been copied to your clipboard.' }).waitFor();
+    const shown = await dialog.locator('pre.copy-logs-text').textContent();
+    await dialog.locator('button.copy-logs-make-link').click();
+    if (who === 'signed-out') await page.getByRole('dialog', { name: 'Sign up or log in' }).getByRole('button', { name: 'Log in' }).click();
+    await dialog.getByRole('alert').filter({ hasText: "yoke.is isn't making log links right now. You can still paste the copied logs." }).waitFor();
+    assert.equal(await dialog.locator('li.copy-logs-link').count(), 0, `${who}: no link is listed`);
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), shown, `${who}: the copy is still on the clipboard`);
+    await dialog.screenshot({ path: `${out}/copy-logs-off-${who}.png` });
+    await dialog.getByRole('button', { name: 'Copy again' }).click();
+    await dialog.getByRole('status').filter({ hasText: 'Your Yoke logs have been copied to your clipboard.' }).waitFor();
+    await context.close();
+  }
   console.log('ok: Copy logs shows the cleaned log, copies exactly it on one press and keeps Tab inside, wide and narrow', { out });
 } finally {
   await browser.close();

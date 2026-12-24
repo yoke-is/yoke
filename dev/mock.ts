@@ -2679,8 +2679,10 @@ mockIPC(async (cmd, args) => {
     case "log_links":
       return mockLogLinks;
     case "log_link_make": {
-      // What src-tauri/src/log_link.rs answers once yoke.is made the link.
+      // What src-tauri/src/log_link.rs answers once yoke.is made the link, or with `?loglinks=off`,
+      // while yoke.is makes none.
       await new Promise((r) => setTimeout(r, 300));
+      if (params.get("loglinks") === "off") throw { kind: "failed", message: "yoke.is isn't making log links right now. You can still paste the copied logs." };
       const link = { url: `https://yoke.is/logs/${"5e".repeat(24)}`, expires_at: new Date(Date.now() + 7 * 86400e3).toISOString() };
       mockLogLinks = [link, ...mockLogLinks.filter((l) => l.url !== link.url)];
       return link;
