@@ -107,6 +107,9 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    it scrolls. The exceptions, which the host asked for, are in `AGENTS.md` ("Honesty in
    the UI"): how Needs you and Only you can do collapse, and what stays shown; and folding
    the agents panel away, and what its Open button keeps showing.
+   The host also asked (msg-01MADQTHXVTZV6469905F58PJ6) that folding a Mac in the Agents
+   panel hides every agent on it, its Concierge too; the Mac's row, or its folded person's,
+   keeps the red count.
    A rule that clears or hides such a row on its own is replayed over the host's saved
    history first, and the PR gives both counts: the rows it rightly clears and the rows it
    would close while they are still owed. Evidence tied to the item, such as a marker
@@ -209,6 +212,13 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    open its mirror: the previous state lingers and stays pressable while the operation runs.
    Check what appears too early and what stays too long; hiding the control while the
    operation is in flight closes both.
+20. **What an agent may press, approve or skip is a list of what is allowed.** The code names
+   those cases and refuses everything else, so a wording nobody has seen yet is refused. A list
+   of what to refuse is never complete. #2754 lets a project's lead answer another agent's
+   permission prompt, but only that one prompt. It first refused known lasting options ("don't
+   ask again"), and each of three review rounds found one more: "Yes, and use auto mode", "Yes
+   (for this session)", "No, and block this host in the future". Naming the few answers that
+   settle one prompt (`one_off`) ended it. Its test also tries wordings the list doesn't name.
 
 ## Checks
 

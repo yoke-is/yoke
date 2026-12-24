@@ -1,3 +1,5 @@
+pub mod log_link;
+
 pub mod account_launch;
 pub mod account_signin;
 pub mod accountable;
@@ -15,9 +17,11 @@ pub mod asks;
 pub mod attention;
 pub mod audit;
 pub mod auth;
+pub mod autonomy_policy;
 mod autoscale;
 pub mod bd_mirror;
 pub mod beads;
+mod block_starts;
 mod blog_share;
 pub mod bots;
 pub mod bridge;
@@ -47,6 +51,7 @@ pub mod envrestore;
 pub mod exec;
 pub mod first_contact;
 pub mod fleet;
+pub mod front_facts;
 pub mod guest;
 pub mod hands;
 pub mod hired_on;
@@ -74,10 +79,12 @@ pub mod library_room;
 pub mod limit_move;
 pub mod links;
 mod local_web;
+pub mod log_copy;
 pub mod machines;
 mod memory_credits;
 pub mod memory_store;
 mod mention;
+mod message_timing;
 pub mod moment_noise;
 pub mod nearby;
 pub mod node_local;
@@ -218,6 +225,7 @@ const HOST_ONLY: &[&str] = &[
     "knightwatch_review",
     "knightwatch_settings",
     "knightwatch_setup",
+    "message_timing_read",
     "nearby_macs",
     "node_agent_start",
     "node_agent_stop",
@@ -356,6 +364,7 @@ const HOST_ONLY: &[&str] = &[
     "chat_ask_again",
     "chat_interrupt",
     "claude_pointer_offer",
+    "codex_accounts",
     "dismiss_project_action",
     "ensure_project_swarms",
     "front_desks",
@@ -504,6 +513,8 @@ const HOST_ONLY: &[&str] = &[
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
 /// listed is refused, so a new command is host-only until it is classified here.
 const GUEST_SAFE: &[&str] = &[
+    // Whether this Mac's own node keeps a pairing, read from its file, for Sign out to say so.
+    "node_paired",
     // A picture, screenshot or sketch from this Mac's own files and screen: a guest's travels
     // inside their message, and the host's app checks their role when it comes.
     "chat_attach",
@@ -623,6 +634,10 @@ const GUEST_SAFE: &[&str] = &[
     // This Mac's own window, settings, logs, updates and dictation.
     "app_version",
     "get_settings",
+    "log_copy_text",
+    "log_link_delete",
+    "log_link_make",
+    "log_links",
     "log_ui",
     "notify",
     "open_in_app",
@@ -636,6 +651,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_move_paused",
     "set_replacements",
     "set_switch_at",
+    "set_theme",
     "set_title",
     "update_check",
     "update_restart",
@@ -1178,10 +1194,17 @@ fn auth_cancel_sign_in() {
     auth::cancel_sign_in();
 }
 
+/// Sign out here; with `expected_user`, only while that person is the one signed in.
 #[tauri::command]
-async fn auth_sign_out(r: RoomsState<'_>) -> R<()> {
+async fn auth_sign_out(r: RoomsState<'_>, expected_user: Option<String>) -> R<()> {
     let r = Arc::clone(r.inner());
-    on_auth(move || r.signing_out(auth::sign_out)).await
+    on_auth(move || {
+        r.signing_out(|| match expected_user {
+            Some(user) => auth::sign_out_as(&user),
+            None => auth::sign_out(),
+        })
+    })
+    .await
 }
 
 /// Remove this Mac from `expected_user`'s account: their Memory cache here goes, and they are
@@ -2880,7 +2903,7 @@ async fn kitchen_status(
         if let Err(e) = hired_on::stamp(b.store(), &project, &mut st) {
             eprintln!("yoke: couldn't read which account each agent runs on: {e}");
         }
-        let mut st = serde_json::to_value(st).map_err(std::io::Error::other)?;
+        let mut st = owners::for_window(b.store(), st, auth::known_person().as_ref())?;
         let dir = b.store().dir();
         agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
         Ok(st)
@@ -3486,6 +3509,20 @@ fn is_message_id(m: &str) -> bool {
     m.len() == 26
         && m.bytes()
             .all(|c| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&c))
+}
+
+/// How long the messages people sent in project `id` in the last 24 hours waited for each stage.
+#[tauri::command]
+async fn message_timing_read(b: State<'_, Bridge>, id: String) -> R<message_timing::Summary> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        Ok(message_timing::summary(
+            b.store().dir(),
+            &id,
+            chat::now_ms(),
+        )?)
+    })
+    .await
 }
 
 /// The project's channels, General first, and the channel each message was sent in. The host's:
@@ -4269,6 +4306,66 @@ async fn idea_undo(b: State<'_, Bridge>, id: String, idea: String) -> R<()> {
 #[tauri::command]
 fn host_name(b: State<'_, Bridge>) -> String {
     b.host_author().name
+}
+
+/// Copy logs: Yoke's recent log for the clipboard, with all but what is known to be safe hidden
+/// (`log_copy`).
+#[tauri::command]
+async fn log_copy_text<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    links: State<'_, Arc<log_link::LogLinks>>,
+) -> Result<String, String> {
+    let version = app.package_info().version.to_string();
+    let links = Arc::clone(links.inner());
+    // one-shot: cleans the log for the copy the person pressed
+    tauri::async_runtime::spawn_blocking(move || {
+        links.copy(|| {
+            Ok(log_copy::text(
+                &version,
+                &report::os_line(),
+                &report::recent(),
+            ))
+        })
+    })
+    .await
+    .map_err(|_| "Couldn't clean the logs, so nothing was copied.".to_string())?
+}
+
+/// Put the text the last Copy logs showed behind a secret link on yoke.is, as the signed-in person.
+#[tauri::command]
+async fn log_link_make(
+    links: State<'_, Arc<log_link::LogLinks>>,
+    stop: State<'_, Arc<stop::Stop>>,
+) -> R<log_link::LinkView> {
+    let links = Arc::clone(links.inner());
+    let unstopped = stop.unstopped_since();
+    // one-shot: the upload the person pressed
+    tauri::async_runtime::spawn_blocking(move || links.make(auth::access_token, unstopped))
+        .await
+        .unwrap_or_else(|_| Err("Couldn't make the link. Try again.".into()))
+        .map_err(|message| UiError {
+            kind: sharing_error_kind(&message).into(),
+            message,
+        })
+}
+
+/// Delete a log link on yoke.is before its week is up.
+#[tauri::command]
+async fn log_link_delete(
+    links: State<'_, Arc<log_link::LogLinks>>,
+    url: String,
+) -> Result<log_link::Deleted, String> {
+    let links = Arc::clone(links.inner());
+    // one-shot: the delete the person pressed
+    tauri::async_runtime::spawn_blocking(move || links.delete(&url))
+        .await
+        .map_err(|_| "Couldn't delete the link. Try again.".to_string())?
+}
+
+/// This Mac's log links still within their week.
+#[tauri::command]
+fn log_links(links: State<'_, Arc<log_link::LogLinks>>) -> Result<Vec<log_link::LinkView>, String> {
+    links.list()
 }
 
 /// Change a bead from the board as the host; returns the name it was recorded under.
@@ -7145,7 +7242,7 @@ async fn room_move(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
 /// The signed-in person's project rooms on the relay, for Settings to list.
 #[tauri::command]
 async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
-    on_rooms(r, |r| r.owned()).await
+    on_rooms(r, |r| Ok(r.owned())).await
 }
 
 /// Delete one of the signed-in person's rooms on server `relay` for good (a moved project's
@@ -7160,14 +7257,19 @@ async fn room_delete(
 ) -> R<bool> {
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
     on_rooms(r, move |r| {
-        let ended = r.delete(&room, &relay)?;
-        for room in ended.rooms {
-            // The relay deleted the room's streams with it; ending them here forgets their keys.
-            end_streams(&streams, &stop, streams.end_in_room(&room));
-        }
-        Ok(ended.still_shared)
+        Ok(r.delete(&room, &relay).map(|ended| {
+            for room in ended.rooms {
+                // The relay deleted the room's streams with it; ending them here forgets their keys.
+                end_streams(&streams, &stop, streams.end_in_room(&room));
+            }
+            ended.still_shared
+        }))
     })
-    .await
+    .await?
+    .map_err(|e| UiError {
+        kind: <&str>::from(e.kind).into(),
+        message: e.message,
+    })
 }
 
 /// A single-use invite link for someone who joins as `role`, Collaborator when not given
@@ -7717,7 +7819,8 @@ fn message_preview(
 
 /// Change who can open an item's link and whether it hides sensitive data. A message's link that
 /// would be sealed at another level for anyone with it is made again, from the words the window
-/// sends, and the old one revoked: the Mac keeps no copy of a message's text.
+/// sends, and the old one revoked once the new one is published: the Mac keeps no copy of a
+/// message's text.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn item_share_visibility(
@@ -7754,13 +7857,14 @@ async fn item_share_visibility(
             .item_share_room(&id, false, &may_send)?
             .ok_or("This project’s sharing is unavailable.")?;
         let hide = hide.unwrap_or(true);
+        // A link made again earlier whose old one the relay hadn't yet confirmed revoked.
+        shares.finish_replaced(&id, &target, &room, &api)?;
         if shares.needs_new_link(&id, &target, visibility, hide, &room)? {
             if words.text.is_empty() {
                 return Err(MESSAGE_GONE.into());
             }
             let snapshot = item_share_snapshot(&bridge, &id, &target, words)?;
-            shares.revoke(&id, &target, &room, &api)?;
-            return shares.create(
+            return shares.replace(
                 &id, &target, &snapshot, visibility, hide, &room, &api, &may_send,
             );
         }
@@ -8304,6 +8408,15 @@ async fn agent_hire(
     .await
 }
 
+/// Which saved Codex accounts Add agent can offer in a project.
+#[tauri::command]
+async fn codex_accounts(b: State<'_, Bridge>, id: String) -> R<agents::CodexAccounts> {
+    blocking(&b, move |b| {
+        Ok(agents::codex_accounts(b, &b.store().get_project(&id)?)?)
+    })
+    .await
+}
+
 /// Add agent on this Mac's node: start a Claude Code agent in a local project's folder through
 /// the node, without kitchen, with the default instructions. The agent's id.
 #[tauri::command]
@@ -8422,13 +8535,18 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
     blocking(&b, move |b| {
         let _held = node_pairing_held()?;
         let signed_in = || BridgeError::Invalid(node_server::SIGN_IN_FIRST.into());
-        let person = auth::person().ok().flatten().ok_or_else(signed_in)?;
-        let token = auth::access_token().map_err(|_| signed_in())?;
+        // Signed in but offline, or the Keychain refused: signing in again wouldn't help.
+        let unchecked = |e| match e {
+            auth::AuthError::SignedOut => signed_in(),
+            _ => BridgeError::Refused(format!("{SIGN_IN_UNCHECKED} Try again.")),
+        };
+        let person = auth::person().map_err(unchecked)?.ok_or_else(signed_in)?;
+        let token = auth::access_token().map_err(unchecked)?;
         let home = store::home();
         // The node's own pairing, which it read with its signature check: server.json alone
         // could name another of the person's Macs, and Unpair would revoke that one.
         let (server, node) = node_local::paired(&yoked::contract::dir(&home))
-            .map_err(BridgeError::Failed)?
+            .map_err(BridgeError::Refused)?
             .ok_or_else(|| BridgeError::Invalid("This Mac isn't paired.".into()))?;
         // The person's sign-in goes only to a relay the app trusts, never to one a file names.
         if !relay::trusted(&server, &relay::base()) {
@@ -8437,13 +8555,20 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
             )
             .into());
         }
-        node_server::unpair(&server, &token, &home, &node).map_err(BridgeError::Failed)?;
+        node_server::unpair(&server, &token, &home, &node).map_err(BridgeError::Refused)?;
         if let Err(e) = node_server::record(b.store().dir(), "unpaired", &person.user_id, &node) {
             applog::write(&format!("unpairing not noted in node-pairing.jsonl: {e}"));
         }
         Ok(())
     })
     .await
+}
+
+/// Whether this Mac's node keeps a pairing with a server, for Sign out and Remove this Mac to say
+/// so: None when that can't be read. Read from the node's file, so the node needn't run.
+#[tauri::command]
+fn node_paired() -> Option<bool> {
+    yoked::pairing::Paired::kept(&yoked::contract::dir(&store::home()))
 }
 
 /// The signed-in person's Macs on Yoke's server, each online or not; this Mac's marked.
@@ -9507,6 +9632,7 @@ pub fn run() {
     storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
     let live_streams = Arc::new(streams::Streams::new(store_dir.clone()));
+    let link_store = Arc::new(log_link::LogLinks::new(store_dir.clone()));
     // A stop the server never confirmed before Yoke quit, or a start a crash left half made, ends
     // now; a pause owed by a Stop made while offline goes too.
     if live_streams.unfinished().is_ok_and(|left| !left.is_empty())
@@ -9640,7 +9766,8 @@ pub fn run() {
             });
         })
     };
-    // Tells the agents on a task's Informed list when it becomes blocked or done.
+    // Notes when each task's block began, and tells the agents on a task's Informed list when it
+    // becomes blocked or done.
     let informed_loop = {
         let (b, t, r) = (
             Arc::clone(&bridge),
@@ -9653,6 +9780,16 @@ pub fn run() {
             let running = || !s.is_stopped();
             if !running() {
                 return;
+            }
+            // Only this Mac's own: a remote project's list costs a `bd` run over SSH each time, so
+            // its tasks are looked at when the window reads them.
+            let read = |p: &store::Project| {
+                let here = p.is_local() && g.hosts(&p.id) && running();
+                here.then(|| beads::list_in_turn(&b, p).ok().map(ideas::without))
+                    .flatten()
+            };
+            if let Err(e) = block_starts::tick(b.store(), read) {
+                applog::write(&format!("when tasks were blocked: {e}"));
             }
             if let Err(e) = task_informed::tick(&b, &t, &r, &|id| g.hosts(id), &running) {
                 applog::write(&format!("Informed agents: {e}"));
@@ -9857,6 +9994,7 @@ pub fn run() {
         .manage(rooms)
         .manage(item_shares)
         .manage(live_streams)
+        .manage(link_store)
         .manage(controls)
         .manage(guest)
         .manage(updater::Staged::default())
@@ -9948,6 +10086,13 @@ pub fn run() {
             });
             stop.govern(Arc::clone(&item_share_refresh) as Arc<dyn stop::Halt>);
             item_share_refresh.start();
+            // Reads nothing until something watches a project.
+            let facts = front_facts::Facts::new(
+                Arc::clone(app.state::<Bridge>().inner()),
+                Arc::clone(app.state::<Arc<Threads>>().inner()),
+            );
+            stop.govern(Arc::new(front_facts::Governed(Arc::clone(&facts))) as Arc<dyn stop::Halt>);
+            app.manage(facts);
             stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
             limit_watch.start();
             stop.govern(Arc::clone(&autoscale_watch) as Arc<dyn stop::Halt>);
@@ -10081,6 +10226,7 @@ pub fn run() {
             person_photo,
             auth_cancel_sign_in,
             attention::set_badge,
+            attention::set_theme,
             attention::set_title,
             attention::notify,
             list_projects,
@@ -10167,6 +10313,7 @@ pub fn run() {
             reading_undo,
             reading_retry,
             channels_list,
+            message_timing_read,
             channel_add,
             channel_agents,
             channel_people,
@@ -10283,6 +10430,10 @@ pub fn run() {
             set_agent_sessions,
             updater::app_version,
             report::report_preview,
+            log_copy_text,
+            log_link_delete,
+            log_link_make,
+            log_links,
             report::report_send,
             support_ticket_create,
             support_ticket_read,
@@ -10311,9 +10462,11 @@ pub fn run() {
             agent_retire,
             agent_retire_finished,
             agent_hire,
+            codex_accounts,
             node_agent_start,
             node_macs,
             node_pair,
+            node_paired,
             node_unpair,
             node_agent_stop,
             node_agents,
@@ -11591,7 +11744,8 @@ mod tests {
     }
 
     fn eventually(what: &str, done: impl Fn() -> bool) {
-        let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // Long: a build starts several programs, and a loaded Mac has taken over 10 s to begin one.
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !done() {
             assert!(std::time::Instant::now() < by, "never happened: {what}");
             std::thread::sleep(std::time::Duration::from_millis(20));
