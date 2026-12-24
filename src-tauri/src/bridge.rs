@@ -3741,22 +3741,6 @@ pub(crate) fn other_names(host: &str, reach: &WorkerReach) -> Vec<String> {
         .collect()
 }
 
-/// The ways to write `name` that an ssh config may tell apart: with and without capitals and a
-/// final dot, and for a Mac's own name, short and with `.local`.
-pub(crate) fn spellings(name: &str) -> Vec<String> {
-    let bare = name.strip_suffix('.').unwrap_or(name);
-    let small = with_user(bare, &ssh_hostname(bare).to_ascii_lowercase());
-    let mut all = vec![name.to_string()];
-    for name in [bare, &small] {
-        let short = bonjour_name(name).map(|n| with_user(name, n));
-        let local = short.as_deref().and_then(mdns_address);
-        all.extend([Some(name.to_string()), short, local].into_iter().flatten());
-    }
-    let mut seen = std::collections::HashSet::new();
-    all.retain(|n| seen.insert(n.clone()));
-    all
-}
-
 /// The Bonjour name in `host` (`mini` in `mini`, `pat@mini` or `mini.local`), which may be
 /// reached over Tailscale when it doesn't resolve here; `None` for a DNS name or an address.
 fn bonjour_name(host: &str) -> Option<&str> {
@@ -3766,7 +3750,7 @@ fn bonjour_name(host: &str) -> Option<&str> {
 }
 
 /// `address` with `host`'s user, so the tailnet address logs in as the same person.
-pub(crate) fn with_user(host: &str, address: &str) -> String {
+fn with_user(host: &str, address: &str) -> String {
     match host.rsplit_once('@') {
         Some((user, _)) => format!("{user}@{address}"),
         None => address.to_string(),

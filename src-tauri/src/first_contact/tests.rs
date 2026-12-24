@@ -1,6 +1,7 @@
 use super::*;
 use std::cell::{Cell, RefCell};
 
+const P384: &str = "AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBG4";
 const KEY: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIGtestkeyabc";
 const OTHER: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIGotherkeyxyz";
 const PUBLIC: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAImine ana@laptop";
@@ -124,8 +125,9 @@ impl Link for Fake {
         if self.silent.get() {
             return Ok(vec![]);
         }
-        // An RSA key first, as keyscan may answer in any order.
+        // A type Yoke never saves, then RSA, as keyscan may answer in any order.
         Ok(vec![
+            format!("{host} ecdsa-sha2-nistp384 {P384}"),
             format!("{host} ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABrsa"),
             format!("{host} ssh-ed25519 {}", self.offers.borrow()),
         ])
@@ -1292,21 +1294,25 @@ fn the_other_names_of_a_mac_are_those_its_ssh_config_may_know_it_by() {
         ["pat@mini", "pat@studio"]
     );
     assert_eq!(names("mini", "mini.local", None), ["mini"]);
-    let spelled = |name: &str| crate::bridge::spellings(name);
-    assert_eq!(spelled("mini"), ["mini", "mini.local"]);
-    assert_eq!(
-        spelled("Pat@Mini.local."),
-        [
-            "Pat@Mini.local.",
-            "Pat@Mini.local",
-            "Pat@Mini",
-            "Pat@mini.local",
-            "Pat@mini"
-        ]
+}
+
+#[test]
+fn a_revoked_key_of_a_type_yoke_never_saves_counts_beside_a_good_one() {
+    let revoked = format!("@revoked old-mini ecdsa-sha2-nistp384 {P384}\n");
+    let f = Fake::new(ReachStep::Login);
+    assert_eq!(look(&f, "Mini.local").unwrap().step, "login");
+    f.write("etc/ssh_known_hosts", &revoked);
+    assert_eq!(look(&f, "Mini.local").unwrap().step, "revoked");
+    let e = authorize(&f, "Mini.local", "hunter2").unwrap_err();
+    assert!(
+        matches!(e, BridgeError::Refused(ref m) if m == PASSWORD_REVOKED),
+        "{e:?}"
     );
-    for alone in ["mini.example.com", "10.0.0.7", "fe80::1%en0"] {
-        assert_eq!(spelled(alone), [alone]);
-    }
+    assert!(f.authorized.borrow().is_empty());
+
+    let f = Fake::new(ReachStep::HostKey);
+    f.write("etc/ssh_known_hosts", &revoked);
+    assert_eq!(look(&f, "Mini.local").unwrap().step, "revoked");
 }
 
 #[test]

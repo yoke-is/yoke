@@ -2,9 +2,7 @@
 //! and `ssh-keygen` for keys, and a password login whose askpass helper reads a named pipe.
 
 use super::{Link, Target};
-use crate::bridge::{
-    other_names, spellings, with_user, BridgeError, KitchenBridge, Result, WorkerReach,
-};
+use crate::bridge::{other_names, BridgeError, KitchenBridge, Result, WorkerReach};
 use crate::exec::{self, Spec};
 use crate::stop::Stop;
 use std::io::ErrorKind;
@@ -110,16 +108,15 @@ impl Link for Live {
     }
 
     fn target(&self, host: &str, reach: &WorkerReach) -> Result<Target> {
-        let others = other_names(host, reach);
-        resolve(
-            &self.bridge.ssh_program(),
-            &reach.address,
-            &others,
-            &|a, own| {
-                self.bridge
-                    .resolve_args(a, reach.alias.as_deref().filter(|_| !own))
-            },
-        )
+        let asked = |name: &str, alias: Option<&str>| {
+            (name.to_string(), self.bridge.resolve_args(name, alias))
+        };
+        let others: Vec<_> = other_names(host, reach)
+            .iter()
+            .map(|n| asked(n, None))
+            .collect();
+        let reached = asked(&reach.address, reach.alias.as_deref());
+        resolve(&self.bridge.ssh_program(), reached, &others)
     }
 
     fn scan(&self, host: &str, port: u16) -> Result<Vec<String>> {
@@ -215,59 +212,28 @@ impl Link for Live {
     }
 }
 
-/// Where `ssh` connects for `address`, with what its config revokes for the Mac's `others` names,
-/// for the host name and alias it gives any of these, and for each one's other spellings. `args`
-/// are ssh's arguments to print that for a name, and with `true`, with no alias of Yoke's: the
-/// config's own alias, and the paths it names by one, show only then.
+/// Where `ssh` connects for the address in `reached`, with what its config revokes for that and
+/// for `others`. Each is a name for the Mac with ssh's arguments to print what the config sets.
 fn resolve(
     ssh: &str,
-    address: &str,
-    others: &[String],
-    args: &dyn Fn(&str, bool) -> Vec<String>,
+    reached: (String, Vec<String>),
+    others: &[(String, Vec<String>)],
 ) -> Result<Target> {
-    // What ssh was asked, and what it said.
-    let mut known: Vec<(Vec<String>, Target)> = vec![];
-    let mut ask = |name: &str| -> Result<Vec<String>> {
-        let mut said = vec![];
-        for args in [args(name, false), args(name, true)] {
-            if known.iter().any(|(a, _)| *a == args) {
-                continue;
-            }
-            let out = run(ssh, &args, None)?;
-            if !out.success() {
-                // ssh won't take such a name as a destination, so no config is kept for it. Any
-                // other failure may hide what the config revokes.
-                if out.stderr.contains("hostname contains invalid characters") {
-                    continue;
-                }
-                return Err(unread_config(name));
-            }
-            let at = parse_target(&out.stdout).ok_or_else(|| unread_config(name))?;
-            said.push(at.host.clone());
-            said.extend(at.alias.clone());
-            known.push((args, at));
+    let ask = |(name, args): &(String, Vec<String>)| {
+        let mut out = run(ssh, args, None)?;
+        if !out.success() && out.stderr.contains("Could not resolve host") {
+            // A config that canonicalizes names fails for one that isn't on this network now. What
+            // it sets for the name as written can still be read.
+            let mut args = args.clone();
+            args.splice(1..1, ["-o", "CanonicalizeHostname=no"].map(String::from));
+            out = run(ssh, &args, None)?;
         }
-        Ok(said)
+        let read = out.success().then(|| parse_target(&out.stdout)).flatten();
+        read.ok_or_else(|| unread_config(name))
     };
-    let mut names = vec![];
-    for name in [&[address.to_string()], others].concat() {
-        let said = ask(&name)?;
-        names.push(name);
-        names.extend(said.iter().map(|n| with_user(address, n)));
-    }
-    // What these say isn't followed further: a config that adds a domain to each name (`HostName
-    // %h.lan`) would go on for ever.
-    for name in names.iter().flat_map(|n| spellings(n)) {
-        ask(&name)?;
-    }
-    if known
-        .first()
-        .is_none_or(|(a, _)| *a != args(address, false))
-    {
-        return Err(unread_config(address));
-    }
-    let (_, mut target) = known.remove(0);
-    for (_, other) in known {
+    let mut target = ask(&reached)?;
+    for other in others {
+        let other = ask(other)?;
         target.known_hosts_command |= other.known_hosts_command;
         for file in other.revoking_files() {
             if !target.revoking_files().contains(&file) {
@@ -527,7 +493,11 @@ fn readings(value: &str) -> Vec<PathBuf> {
             let path = Path::new("/").join(words[first..=last].join(" "));
             let there = match std::fs::metadata(&path) {
                 Ok(m) => !m.is_dir(),
-                Err(e) => !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+                // Words too long together to be a path are several paths.
+                Err(e) => {
+                    !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+                        && e.raw_os_error() != Some(libc::ENAMETOOLONG)
+                }
             };
             if there && !found.contains(&path) {
                 found.push(path);
@@ -1049,13 +1019,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config");
         std::fs::write(&file, config).unwrap();
-        let others: Vec<String> = others.iter().map(|n| n.to_string()).collect();
-        resolve("/usr/bin/ssh", address, &others, &|name, own| {
-            let mut args = vec!["-F".to_string(), path_arg(&file)];
-            let alias = alias.filter(|_| !own);
-            args.extend(crate::bridge::resolve_args(dir.path(), name, alias));
-            args
-        })
+        let asked = |name: &str, alias: Option<&str>| {
+            let mut args = crate::bridge::resolve_args(dir.path(), name, alias);
+            args.splice(1..1, ["-F".to_string(), path_arg(&file)]);
+            (name.to_string(), args)
+        };
+        let others: Vec<_> = others.iter().map(|n| asked(n, None)).collect();
+        resolve("/usr/bin/ssh", asked(address, alias), &others)
     }
 
     #[test]
@@ -1090,78 +1060,46 @@ mod tests {
     }
 
     #[test]
-    fn what_the_config_revokes_counts_under_every_name_it_gives_the_mac() {
-        // The config, the name typed, and the one its key is saved under.
-        for (config, typed, alias) in [
-            (
-                "Host studio\n HostName mini.local\nHost mini.local\n",
-                "studio",
-                None,
-            ),
-            ("Host work\n HostKeyAlias mini\nHost mini\n", "work", None),
-            (
-                "Host work\n HostKeyAlias mini\nHost mini.local\n",
-                "work",
-                None,
-            ),
-            ("Host mini.local\n", "Mini.local", None),
-            ("Host mini\n", "pat@MINI.local", None),
-            ("Host mini.local\n", "mini.local.", None),
-            ("Host mini.local\n", "100.64.0.7", Some("mini")),
-            ("Host mini\n", "100.64.0.7", Some("mini.local")),
-            (
-                "Host work\n HostKeyAlias studio\nHost studio\n",
-                "work",
-                Some("mini"),
-            ),
-        ] {
-            let others: Vec<&str> = alias.into_iter().collect();
-            let revokes =
-                |what: &str| resolved(&format!("{config} {what}\n"), typed, &others, alias);
-            let t = revokes("RevokedHostKeys /u/list");
-            assert_eq!(t.revoked_lists, [PathBuf::from("/u/list")], "{config}");
-            let t = revokes("GlobalKnownHostsFile /u/kh");
-            assert!(t.revoking_files().contains(&"/u/kh".into()), "{config}");
-            assert!(
-                revokes("KnownHostsCommand /bin/cat /u/kh").known_hosts_command,
-                "{config}"
-            );
-            assert!(
-                !revokes("KnownHostsCommand none").known_hosts_command,
-                "{config}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_config_that_adds_to_every_name_or_gives_one_ssh_wont_dial_is_still_read() {
-        let t = resolved("HostName %h.lan\nHostKeyAlias a;b\n", "mini", &[], None);
-        assert_eq!(
-            (t.host.as_str(), t.alias.as_deref()),
-            ("mini.lan", Some("a;b"))
-        );
+    fn a_known_hosts_command_for_any_name_asked_about_is_seen() {
+        let config =
+            "Host mini\n KnownHostsCommand /bin/cat /u/kh\nHost studio\n KnownHostsCommand none\n";
+        let seen = |typed: &str| resolved(config, "mini.local", &[typed], None).known_hosts_command;
+        assert!(seen("mini"));
+        assert!(!seen("studio"));
+        assert!(resolved(config, "mini", &[], None).known_hosts_command);
     }
 
     #[test]
     fn paths_named_by_the_configs_own_alias_count_when_yoke_has_one_too() {
         let config = "Host work\n HostKeyAlias studio\nHost *\n UserKnownHostsFile /u/kh/%k\n RevokedHostKeys /u/lists/%k\n";
-        let t = resolved(config, "work", &[], Some("mini"));
+        let t = resolved(config, "work", &["work"], Some("mini"));
         assert_eq!(t.user_files, [PathBuf::from("/u/kh/mini")]);
-        assert!(t.revoking_too.contains(&"/u/kh/studio".into()), "{t:?}");
-        assert!(t.revoked_lists.contains(&"/u/lists/studio".into()), "{t:?}");
+        assert_eq!(t.revoking_too, [PathBuf::from("/u/kh/studio")]);
+        assert_eq!(
+            t.revoked_lists,
+            ["/u/lists/mini", "/u/lists/studio"].map(PathBuf::from)
+        );
     }
 
     #[test]
     fn a_setting_ssh_cant_read_for_another_of_the_macs_names_stops_the_look() {
         for list in ["~/.ssh/${YOKE_NOT_SET}", "/u/%Q"] {
             let config = format!("Host mini\n RevokedHostKeys {list}\n");
-            let e = try_resolve(&config, "mini.local", &[], None).err().unwrap();
+            let look = |typed: &str| try_resolve(&config, "mini.local", &[typed], None);
+            let e = look("mini").err().unwrap();
             assert!(
                 e.to_string().contains("your ssh config sets for mini, so"),
                 "{e}"
             );
-            assert!(try_resolve(&config, "other.local", &[], None).is_ok());
+            assert!(look("other").is_ok());
         }
+    }
+
+    #[test]
+    fn a_name_that_doesnt_resolve_here_still_has_its_settings_read() {
+        let config = "CanonicalizeHostname yes\nCanonicalDomains nowhere.invalid\nCanonicalizeFallbackLocal no\nHost mini\n RevokedHostKeys /u/list\n";
+        let t = resolved(config, "127.0.0.1", &["mini"], None);
+        assert_eq!(t.revoked_lists, [PathBuf::from("/u/list")]);
     }
 
     /// Whether the ssh here takes two lists of revoked keys, as macOS 13's may not.
@@ -1231,7 +1169,7 @@ mod tests {
         let path = |n: &str| dir.path().join(n);
         std::fs::write(
             path("config"),
-            "Host mini\n RevokedHostKeys /u/mini-list\n HostKeyAlias desk\nHost studio\n RevokedHostKeys /u/studio-list\nHost desk\n RevokedHostKeys /u/desk-list\n",
+            "Host mini\n RevokedHostKeys /u/mini-list/%k\n HostKeyAlias desk\nHost studio\n RevokedHostKeys /u/studio-list\nHost *\n RevokedHostKeys /u/all/%k\n",
         )
         .unwrap();
         let script = format!(
@@ -1261,8 +1199,23 @@ mod tests {
         };
         assert_eq!(
             live.target("mini", &reach).unwrap().revoked_lists,
-            ["/u/mini-list", "/u/studio-list", "/u/desk-list"].map(PathBuf::from)
+            ["/u/all/studio", "/u/mini-list/desk", "/u/studio-list"].map(PathBuf::from)
         );
+    }
+
+    #[test]
+    fn many_long_known_hosts_paths_are_read_as_several() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = |n: usize| dir.path().join(format!("{n}{}", "x".repeat(200)));
+        let files: Vec<PathBuf> = (0..12).map(long).collect();
+        for file in &files {
+            std::fs::write(file, "").unwrap();
+        }
+        let paths: Vec<String> = files.iter().map(|f| path_arg(f)).collect();
+        let config = format!("GlobalKnownHostsFile {}\n", paths.join(" "));
+        let t = resolved(&config, "mini.local", &[], None);
+        assert_eq!(t.global_files, files);
+        assert!(t.revoking_too.is_empty(), "{:?}", t.revoking_too);
     }
 
     #[test]
