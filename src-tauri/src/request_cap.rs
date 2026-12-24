@@ -267,7 +267,7 @@ pub fn on_subscription(backend: Option<&str>) -> bool {
 /// What the host and the sender read at the limit.
 pub fn full_note(agent: &str, host: &str, limit: u32) -> String {
     let host = if host.trim().is_empty() {
-        "the host"
+        "the owner"
     } else {
         host
     };
