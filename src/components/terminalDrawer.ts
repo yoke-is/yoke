@@ -14,6 +14,7 @@ import { isGuestIn } from "../role";
 import { afterClose, clampHeight, iconAction, isCommandBlock, pasteFor, startFolder, tabTitle, type Paste } from "../terminalLogic";
 import { icon, iconButton } from "./icons";
 import type { CodeAction } from "./markdownView";
+import { darkNow, THEME_CHANGED } from "../theme";
 import { isTalkKey } from "../voice/talkKey";
 
 type TermEvent = { kind: "output"; id: number; data: string } | { kind: "exit"; id: number; code: number | null };
@@ -82,13 +83,11 @@ function deliver(e: TermEvent) {
   }
 }
 
-const THEME = {
-  background: "#ffffff",
-  foreground: "#15140f",
-  cursor: "#15140f",
-  cursorAccent: "#ffffff",
-  selectionBackground: "#ffe3a3",
-};
+const LIGHT = { background: "#ffffff", foreground: "#15140f", cursor: "#15140f", cursorAccent: "#ffffff", selectionBackground: "#ffe3a3" };
+const DARK = { background: "#181715", foreground: "#efece4", cursor: "#efece4", cursorAccent: "#181715", selectionBackground: "#6b5520" };
+const termTheme = () => (darkNow() ? DARK : LIGHT);
+
+window.addEventListener(THEME_CHANGED, () => drawer.tabs.forEach((t) => { t.term.options.theme = termTheme(); }));
 
 function newTab(p: Project): Tab {
   const term = new Terminal({
@@ -98,7 +97,7 @@ function newTab(p: Project): Tab {
     cursorBlink: false,
     macOptionIsMeta: true,
     scrollback: 5000,
-    theme: THEME,
+    theme: termTheme(),
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
