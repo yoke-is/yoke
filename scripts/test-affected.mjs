@@ -193,7 +193,8 @@ export function knownFlakes(output, list) {
 /** The files that differ from where this branch left `base`, including uncommitted and deleted
  *  ones, and every file here. Null when `base` isn't a commit in this checkout. During a merge that
  *  isn't committed yet, "where it left" counts the commit being merged in, as the merge commit will:
- *  otherwise a merge of main lists everything main changed since the old fork point. */
+ *  otherwise a merge of main lists everything main changed since the old fork point. `leftOut` counts
+ *  the files left out because, on a branch stacked on `base`, they only changed by merging main in. */
 function changedSince(root, base) {
   const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"] });
   const names = (...args) => git(...args).split("\0").filter(Boolean);
@@ -201,9 +202,28 @@ function changedSince(root, base) {
   let merging = [];
   try { merging = [git("rev-parse", "-q", "--verify", "MERGE_HEAD").trim()]; } catch {}
   try { from = git("merge-base", base, "HEAD", ...merging).trim(); } catch { return null; }
-  const changed = [...names("diff", "--name-only", "--no-renames", "-z", from), ...names("ls-files", "-o", "--exclude-standard", "-z")];
-  const diff = git("diff", "-U0", "--no-renames", "--no-prefix", "--no-ext-diff", "--no-color", from, "--", "src", ":!*.test.ts");
-  return { from, changed, diff, files: [...new Set([...names("ls-files", "-co", "--exclude-standard", "-z"), ...changed])].sort() };
+  const differ = (since) => names("diff", "--name-only", "--no-renames", "-z", since);
+  // The main merged in last. When it doesn't hold `from`, `base` is a branch of its own, and this one
+  // is compared with the two merged, or merging main would count as its work. A file they conflict
+  // in counts as changed whatever became of it, since this branch had to settle it.
+  let start = from, conflicts = [];
+  try {
+    const main = git("merge-base", "origin/main", "HEAD", ...merging).trim();
+    if (git("merge-base", from, main).trim() !== from) ({ tree: start, conflicts } = mergedTree(root, from, main));
+  } catch { /* No origin/main here, or a git too old to merge without a checkout: compare with `from`. */ }
+  const own = [...new Set([...differ(start), ...conflicts])], counted = new Set(own);
+  const leftOut = start === from ? 0 : differ(from).filter((f) => !counted.has(f)).length;
+  const changed = [...own, ...names("ls-files", "-o", "--exclude-standard", "-z")];
+  const diff = git("diff", "-U0", "--no-renames", "--no-prefix", "--no-ext-diff", "--no-color", start, "--", "src", ":!*.test.ts");
+  return { from, changed, leftOut, diff, files: [...new Set([...names("ls-files", "-co", "--exclude-standard", "-z"), ...changed])].sort() };
+}
+
+/** The tree git gets by merging two commits, and the files they conflict in. */
+function mergedTree(root, ours, theirs) {
+  const { stdout, status } = spawnSync("git", ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", ours, theirs], { cwd: root, encoding: "utf8" });
+  if (status !== 0 && status !== 1) throw new Error("git merge-tree failed");
+  const [tree, ...conflicts] = stdout.split("\0").filter(Boolean);
+  return { tree, conflicts };
 }
 
 /** Whether DIR/node_modules is a folder of packages. A link to a file isn't (say, to the script that
@@ -257,7 +277,8 @@ function main() {
     console.error(`${values.base} isn't a commit in this checkout, so there is nothing to compare with. Fetch it, or pass --base REF.`);
     return 2;
   }
-  const { from, changed, diff, files } = since;
+  const { from, changed, leftOut, diff, files } = since;
+  if (leftOut) console.log(`Left out ${leftOut} ${leftOut === 1 ? "file" : "files"} that only changed by merging main in since this branch left ${values.base}.`);
   if (!changed.length) {
     console.log(`Nothing changed since ${values.base} (${from.slice(0, 8)}), so there is nothing to test.`);
     return 0;

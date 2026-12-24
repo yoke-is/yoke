@@ -159,6 +159,33 @@ with a test that sums `cursor.rowsRead` over a fresh object built on a full stor
 `relay/test/relay.test.ts` does in "wakes a room with a full backlog reading only a few rows",
 as well as over the handler's own path.
 
+### Staging and production share one Cloudflare account
+
+`yoke-relay-staging` and `yoke-relay` run in one account, so whatever Cloudflare counts per
+account, staging can use up for production. On 2026-12-16 a staging bug read 5.4 million rows in a
+day, past the Free plan's 5 million a day, and Cloudflare refused both relays' storage until
+midnight UTC. Three rules keep that from happening again:
+
+- **Keep the account on Workers Paid.** It has no daily cap: it includes 25 billion rows read and
+  50 million written a month, then bills for more
+  ([pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)). An account that
+  falls back to Free, after a failed payment say, gets the daily caps back.
+- **Never turn on a spending limit there** (Billing, Spend Management). It covers Workers or Durable
+  Objects across the whole account and can't be set for one Worker, so staging reaching it would
+  stop production too
+  ([spending limits](https://developers.cloudflare.com/billing/manage/spend-management/)). Use a
+  [budget alert](https://developers.cloudflare.com/billing/manage/budget-alerts/), which emails and
+  stops nothing.
+- **Keep staging cheap in its own code and settings.** The row-read tests above keep each tested
+  operation small, and `SPEECH_MONTHLY_CHARS` in `wrangler.toml` caps speech for a month. Nothing
+  caps staging's total reads. A budget alert shows a runaway loop only once it costs money, and a
+  repeat of that bug would stay inside what the plan includes, so after a change to storage compare
+  the rows read by each of `yoke-relay-staging`'s Durable Object namespaces, in Cloudflare's metrics,
+  with the days before.
+
+Workers Paid has no daily cap for staging to use up, so staging doesn't have an account of its own.
+Think again if production needs a spending limit, or if staging's use starts to cost real money.
+
 ## Identity (Clerk)
 
 Room routes use a Clerk OAuth access token, except for the public pages and shared-item reads described below. OAuth calls send it as
@@ -641,6 +668,9 @@ or take it, primary or not. It counts when it was verified by a code, a link or 
 gives the caller's own verified addresses that don't count as `uncounted`, left out when there are none and the same
 whether or not an invite waits; a secret link still lets them in. Taking it ends every invite to any address of theirs, and so does leaving or being removed. They are let in at once, with no Admit, unless the creator removed them
 before: then they wait for Admit, as with a single-use link. It stands for 30 days or until withdrawn.
+Joining another way, by a secret link or a domain, ends the invites to their addresses too, once they are let in: at
+once, or by the creator's Admit. While they wait for Admit the invite can still let them in, and an invite to someone
+already in still changes their role.
 Addresses are compared in lower case and must be plain ASCII (400 `bad_email`), so no lookalike letter passes for another.
 The room keeps the address until then. The email names the project, who invited them and the web app's address, and
 carries no secret. It counts toward the limits on emailed invite links; past them, or with no Resend key, the
