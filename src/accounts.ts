@@ -151,7 +151,7 @@ function trustRow(a: AccountView, act: (cmd: string, args: Record<string, unknow
   const stop = "stop and wait for you once in each project";
   if (a.trust_projects == null) return h("p", { class: "muted" }, `Agents on this account may ${stop}. Yoke hasn't saved your projects to it yet.`);
   const [button, line, done] = a.trust_projects
-    ? [ASK_FIRST, `Agents on this account start work in your projects without asking. Press this and they'll ${stop}, even ones they already work in.`, `Agents on ${a.label} will ${stop}, even ones they already work in.`]
+    ? [ASK_FIRST, `Agents on this account start work in your projects without asking. Press this and they'll ${stop} where you haven't answered Claude yet.`, `Agents on ${a.label} will ${stop} where you haven't answered Claude yet.`]
     : [DONT_ASK, `Agents on this account ${stop}. Press this and they'll start work without asking.`, `Agents on ${a.label} can now work in your projects without asking.`];
   return h("div", { class: "trust" }, btn(button, () => act("account_trust", { id: a.id, allow: !a.trust_projects }, done)), h("p", { class: "muted" }, line));
 }
