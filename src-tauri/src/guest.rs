@@ -9976,6 +9976,8 @@ pub(crate) mod tests {
         let taken = crate::agents::name_taken_text("app");
         for (ask, why) in [
             (hire("two words", "claude"), crate::room::AGENT_NAME),
+            (hire("help", "claude"), crate::room::AGENT_NAME_HELP),
+            (hire("Help", "claude"), crate::room::AGENT_NAME_HELP),
             (hire("eng3", "grok"), crate::room::NOT_A_RUNTIME),
             // The host's own refusal, such as a name already used there, reaches the asker.
             (hire("app", "claude"), taken.trim_end_matches('.')),
@@ -10891,6 +10893,8 @@ pub(crate) mod tests {
         };
         for (ask, why) in [
             (offer("two words", "claude"), crate::room::AGENT_NAME),
+            (offer("help", "claude"), crate::room::AGENT_NAME_HELP),
+            (offer("Help", "claude"), crate::room::AGENT_NAME_HELP),
             (offer("scout", "llama"), crate::room::NOT_AN_AGENT_KIND),
             (
                 offer("Concierge", "claude"),
@@ -10901,6 +10905,17 @@ pub(crate) mod tests {
             let (id, _) = ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
             assert_eq!(g.answer(&id), Some(Err(format!("{why}."))));
         }
+        // One in the project since before the name was kept for Help stays in.
+        h.room.owner_agents.push(crate::room::OwnerAgent {
+            member: "m1".into(),
+            name: "help".into(),
+            runtime: "claude".into(),
+            approved_at: 1,
+        });
+        let ask = offer("help", "claude");
+        let (id, _) = ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
+        assert_eq!(g.answer(&id), Some(Ok(Answer::AgentJoined("help".into()))));
+        h.room.owner_agents.clear();
         // While everything is stopped, no new offer is taken.
         let stopped = d.path().join("host").join(crate::stop::FILE);
         std::fs::write(&stopped, "{}").unwrap();
