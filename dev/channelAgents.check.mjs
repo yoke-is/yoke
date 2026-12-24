@@ -1,5 +1,5 @@
-// Changing the agents a channel holds: Agents opens the list, Save changes it, Undo sets the earlier
-// one back, and an agent retired since is marked on the channel and in the list.
+// Changing the agents a channel holds: the gear opens its settings, Save changes the list, Undo there
+// sets the earlier one back, and an agent retired since is marked on the channel and in the list.
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 
@@ -20,17 +20,18 @@ try {
   const held = (text) => row.locator(".channel-agents").filter({ hasText: new RegExp(`^${text}$`) }).waitFor();
   await held("app");
 
-  const form = panel.locator(".channel-agents-form");
-  await panel.locator(".channel-agents-edit").click();
+  const form = page.locator(".channel-settings-panel");
+  const gear = panel.locator(".channel-settings");
+  await gear.click();
   await form.locator('.channel-agent[value="reviewer"]').check();
   await shot("channel-agents-change");
   await form.getByRole("button", { name: "Save" }).click();
   await held("app, reviewer");
-  await panel.getByRole("button", { name: "Undo change" }).click();
+  await gear.click();
+  await form.getByRole("button", { name: "Undo change" }).click();
   await held("app");
 
-  // None ticked is refused, with the reason in the form.
-  await panel.locator(".channel-agents-edit").click();
+  // None ticked is refused, with the reason in the form, which Undo left open.
   await form.locator('.channel-agent[value="app"]').uncheck();
   await form.getByRole("button", { name: "Save" }).click();
   await form.getByRole("alert").filter({ hasText: "Choose at least one agent, or let every agent in." }).waitFor();
@@ -43,7 +44,7 @@ try {
   assert.equal(await gone.count(), 0);
   await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("agent_retire", { id: "01SEEDLOCAL", cook: "reviewer" }));
   await gone.filter({ hasText: "reviewer isn't in this project any more." }).waitFor();
-  await panel.locator(".channel-agents-edit").click();
+  await gear.click();
   await form.locator(".channel-pick", { hasText: "reviewer" }).getByText("not in the project").waitFor();
   await shot("channel-agents-retired");
   await form.locator('.channel-agent[value="reviewer"]').uncheck();

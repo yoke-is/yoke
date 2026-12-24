@@ -61,7 +61,8 @@ describe("the attachment viewer", () => {
     const [helpButton, bugButton] = groups[1].querySelectorAll("button");
     expect([helpButton, bugButton].map((b) => b.querySelector("svg")!.innerHTML)).toEqual([icon(LifeBuoy).innerHTML, icon(Bug).innerHTML]);
     const tab = () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })); return document.activeElement; };
-    for (let i = 0; i < 6; i++) tab();
+    const passed = Array.from({ length: 7 }, tab);
+    expect(passed).toContain(groups[0].querySelector(".camera-toggle input"));
     expect(tab()).toBe(helpButton);
     expect(tab()).toBe(bugButton);
     helpButton.click();
@@ -137,6 +138,27 @@ describe("the attachment viewer", () => {
     buttons[3].click();
     expect(video).toHaveBeenCalledOnce();
     expect(viewer.isConnected).toBe(false);
+  });
+
+  it("has a Camera checkbox beside Video that keeps the person's choice and takes Tab after it", () => {
+    localStorage.removeItem("yoke.cameraBubble");
+    const open = () => openViewer({ name: "Selection", picture: page(0) }, null, { copy: vi.fn(), download: vi.fn(), chat: vi.fn(), video: vi.fn() })!;
+    const viewer = open();
+    const box = viewer.querySelector<HTMLInputElement>(".camera-toggle input")!;
+    expect(viewer.querySelector(".viewer-video")!.nextElementSibling!.textContent).toBe("Camera");
+    expect(box.checked).toBe(true);
+    viewer.querySelector<HTMLElement>(".viewer-video")!.focus();
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(box);
+    box.click();
+    document.querySelector<HTMLElement>(".image-scrim")!.click();
+    expect(open().querySelector<HTMLInputElement>(".camera-toggle input")!.checked).toBe(false);
+    localStorage.removeItem("yoke.cameraBubble");
+  });
+
+  it("has no Camera checkbox where there is no Video", () => {
+    const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy: vi.fn(), download: vi.fn(), chat: vi.fn() })!;
+    expect(viewer.querySelector(".camera-toggle")).toBeNull();
   });
 
   it("reports image action failures and leaves the status blank when the save picker is dismissed", async () => {

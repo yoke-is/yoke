@@ -119,7 +119,7 @@ afterEach(() => void vi.useRealTimers());
 const LOSSES: [string, () => void][] = [
   ["they are taken out of it", () => (app.state.joined = view([general, other]))],
   ["it is removed, and no other is left", () => (app.state.joined = view([general]))],
-  ["the host stops sharing channels", () => (app.state.joined = view(null))],
+  ["the owner stops sharing channels", () => (app.state.joined = view(null))],
 ];
 
 describe("an invited person's words, when their channel goes", () => {
@@ -516,6 +516,32 @@ describe("words when the chat moves to another channel by itself", () => {
     expect(went()).toEqual([]);
     expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
   });
+
+  for (const how of ["the picker", "a colon name"]) {
+    it(`words given an emoji from ${how} are still for their channel`, async () => {
+      type(how === "the picker" ? "Our secret" : "Our secret :tad");
+      panel.revealChannel("p", "m9", {});
+      draw();
+      expect(asks()).toContain("for secret");
+      const press = (at: Element, key: string) => at.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      if (how === "the picker") {
+        box().setSelectionRange(10, 10);
+        document.querySelector<HTMLButtonElement>(".emoji-button")!.click();
+        const search = document.querySelector<HTMLInputElement>(".emoji-search")!;
+        search.value = "tada";
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+        press(search, "Enter");
+      } else {
+        box().setSelectionRange(15, 15);
+        box().setRangeText("a", 15, 15, "end");
+        press(box(), "Tab");
+      }
+      expect(box().value).toBe(how === "the picker" ? "Our secret🎉" : "Our secret 🎉");
+      await enter();
+      expect(went()).toEqual([]);
+      expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+    });
+  }
 
   it("a channel the person chooses takes them, as before", async () => {
     type("Hello");
@@ -1123,7 +1149,8 @@ describe("the host's words", () => {
     panel.choose("p", "general");
     await add();
     type("Our secret");
-    document.body.append(panel.channelsPanel(p as never, [], new Set()));
+    panel.openChannelSettings("p", panel.currentChannel("p"));
+    document.body.append(panel.channelSettingsPanel(p as never)!);
     document.querySelector<HTMLButtonElement>(".channel-undo")!.click();
     await flush();
     await enter();

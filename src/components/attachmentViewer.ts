@@ -3,6 +3,7 @@
 import { Bug, Copy, Download, LifeBuoy, MessageSquare, Video } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
+import { cameraToggle } from "./cameraBubble";
 import { writeClipboard } from "./copyButton";
 import { blogShare } from "./blogShare";
 import { CanvasIcon, iconButton, ShareBoxIcon } from "./icons";
@@ -212,8 +213,9 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     close();
     actions.video?.();
   }, "viewer-action viewer-video");
-  const buttons = [copy, download, annotate, ...(video ? [video] : []), ...(share ? [share] : []), chat];
-  const main = h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons);
+  const camera = video && cameraToggle();
+  const buttons: HTMLElement[] = [copy, download, annotate, ...(video && camera ? [video, camera.input] : []), ...(share ? [share] : []), chat];
+  const main = h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons.map((b) => (b === camera?.input ? camera.el : b)));
   const bar = support.length
     ? h("div", { class: "viewer-action-groups" }, main, h("div", { class: "viewer-support", role: "group", "aria-label": actions.help && actions.bug ? "Help and bugs" : "Support" }, ...support))
     : main;

@@ -145,8 +145,13 @@ impl Follow {
             .map(|(room, _)| room.as_str())
     }
 
-    /// The room `agent`'s output goes to in the pairing `to`, and from where in it.
+    /// The room `agent`'s output goes to in the pairing `to`, and from where in it. What an agent
+    /// says when a message woke it goes nowhere: the message can come from another project, whose
+    /// people alone may read the answer.
     pub fn output(&self, to: &Paired, agent: &Agent) -> Option<(&str, u64)> {
+        if !agent.was.is_empty() {
+            return None;
+        }
         let room = self
             .room(&agent.project)
             .filter(|_| self.to.as_ref() == Some(to))?;
