@@ -10,6 +10,7 @@ import { beadPriority, chat, threadTurns, writableAgents } from "../chat";
 import { openDm } from "../dm";
 import { hidePanels, onHide, putSettingsBehind, settingsInFront } from "../settingsFront";
 import { button, h } from "../dom";
+import { showsMessage } from "../context";
 import type { InboxItem } from "../inboxLogic";
 import type { Project } from "../logic";
 import { initials } from "../memberAvatarsLogic";
@@ -82,6 +83,7 @@ function needs(p: Project, who: Author, you: boolean, name: string): HTMLElement
     const by = asker(p, e);
     const item = { project: p.id, projectName: p.name, key: e.id, at: e.at, who: by, text: e.text } as InboxItem;
     const row = button([by ? h("b", {}, by) : null, h("span", {}, firstLine(e.text, 120))], () => showAnswerInChat(item), "person-row");
+    showsMessage(row, p.id, e.id);
     row.title = "Show it in the chat";
     return h("li", {}, row);
   });
@@ -106,6 +108,7 @@ function messages(p: Project, who: Author, name: string): HTMLElement {
   const now = Date.now();
   const rows = sent.slice(0, MESSAGES_SHOWN).map((t) => {
     const row = button([h("span", { class: "muted person-when" }, ago(now - t.at)), h("span", {}, t.text.trim() ? firstLine(t.text, 120) : "A message with attachments")], () => showInChat(p.id, t.id), "person-row");
+    showsMessage(row, p.id, t.id);
     row.title = "Show it in the chat";
     return h("li", {}, row);
   });

@@ -1023,6 +1023,15 @@ describe("pending turns", () => {
     expect(el.textContent).not.toContain("Selected:");
   });
 
+  it("draws a queued message's picture, not its data", () => {
+    app.state.role = "guest";
+    const src = "data:image/png;base64,cGljdHVyZQ==";
+    app.state.joined = view({ admitted: true, outbox: [{ id: "o1", at: 1, text: `Look at this\n\n![Yoke selection.png](${src})` }] });
+    const bubble = pendingTurns({ id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } } as never)[0].querySelector(".bubble")!;
+    expect(bubble.querySelector("img")!.getAttribute("src")).toBe(src);
+    expect(bubble.textContent).not.toContain("base64");
+  });
+
   it("names the channel a message was written for once that channel is gone", () => {
     app.state.role = "guest";
     const channels = (list: object[]) => ({ channels: [{ id: "general", name: "General", at: 0 }, ...list], placed: {}, names: {} });

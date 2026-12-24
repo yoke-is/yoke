@@ -48,7 +48,7 @@ async function run(engine, name, colorScheme, size, large = false) {
     if (output) await page.screenshot({ path: `${output}/${name}-panel.png` });
     await panel.getByRole("button", { name: "Send", exact: true }).click();
     const agent = picked.split(" · ")[0];
-    await page.waitForFunction((a) => document.querySelector(".viewer-note")?.textContent.startsWith(`Sent to ${a}`), agent);
+    await page.waitForFunction((a) => document.querySelector(".viewer-note")?.textContent.startsWith(`Queued for ${a}`), agent);
     if (output) await page.screenshot({ path: `${output}/${name}-sent.png` });
     const sent = await page.evaluate(() => window.__yokeTickets.filter((t) => t.body.includes("Why is Save greyed out?")));
     assert.equal(sent.length, 1);
@@ -69,7 +69,77 @@ async function run(engine, name, colorScheme, size, large = false) {
   }
 }
 
+/** Boxes `from` to `to`, sends the box to the first agent and gives the viewer's last word on it. */
+async function sendBox(page, from, to = from) {
+  // A redraw can take a row away between finding it and measuring it.
+  const box = async (el) => (await el.boundingBox()) ?? box(el);
+  const [a, b] = [await box(from), await box(to)];
+  await page.keyboard.down("Alt");
+  await page.mouse.move(a.x + 8, a.y + 4);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width - 8, b.y + b.height - 4, { steps: 5 });
+  await page.mouse.up();
+  await page.keyboard.up("Alt");
+  await page.getByRole("dialog", { name: "Selection" }).getByRole("button", { name: "Send to agent" }).click();
+  await page.locator(".viewer-send-options").getByRole("button", { name: "Send", exact: true }).click();
+  const note = page.locator(".viewer-note").filter({ hasText: /Queued|Couldn't/ });
+  const said = await note.innerText();
+  await page.keyboard.press("Escape");
+  if (said.startsWith("Couldn't")) await page.keyboard.press("Escape");
+  return said;
+}
+
+/** What a private channel says stays there from the Inbox and Threads; a guest's held picture is drawn. */
+async function channels(engine, guest) {
+  const name = `${engine.name()}-${guest ? "guest" : "private"}`;
+  const browser = await engine.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    page.setDefaultTimeout(10_000);
+    await page.goto(`${url.href}&demochannels&calm&silent&relay=up&${guest ? "mode=guest&held" : "members=3"}`);
+    await page.locator("html[data-mock-ready]").waitFor();
+    if (guest) {
+      await page.locator('[data-channel="c-launch"]').click();
+      assert.match(await sendBox(page, page.locator('[data-msg="01MSGLAUNCH1"]')), /^Queued for /);
+      const bubble = page.locator(".msg.pending .bubble");
+      await bubble.locator("img").waitFor();
+      assert.doesNotMatch(await bubble.innerText(), /base64/);
+      const [b, chat] = [await bubble.boundingBox(), await page.locator("main.chat").boundingBox()];
+      assert.ok(b.x >= chat.x && b.x + b.width <= chat.x + chat.width, "the bubble fits the chat");
+    } else {
+      const app = (f, ...args) => page.evaluate(async ([f, args]) => (await import("/src/app.ts"))[f](...args), [f, args]);
+      const id = "01SEEDLOCAL";
+      for (const [msg, text] of [["01MSGDESIGN1", "Is the round icon final?"], ["01MSGLAUNCH1", "Is Thursday final?"]])
+        await app("call", "chat_record", { id, event: { type: "reply", id: msg, at: Date.now(), file: `${msg}.md`, seq: null, is_final: true, text: `<!-- yoke:needs-answer -->\n${text}` } });
+      const sent = async () => Object.entries((await app("call", "channels_list", { id })).placed).filter(([m]) => !/^01MSG(DESIGN|LAUNCH|HIRING)/.test(m)).map(([, c]) => c);
+      await app("setMode", { kind: "inbox" });
+      const row = (text) => page.locator(".inbox-item").filter({ hasText: text });
+      await row("round icon").waitFor();
+      await row("Thursday final").waitFor();
+      // Before one goes: a question answered leaves the Inbox.
+      const rows = page.locator(".inbox-items").filter({ hasText: "round icon" }).locator(".inbox-item");
+      assert.match(await sendBox(page, rows.first(), rows.last()), /more than one channel/);
+      assert.match(await sendBox(page, row("round icon")), /^Queued for /);
+      assert.deepEqual(await sent(), ["c-design"], "from the Inbox");
+      await app("setMode", { kind: "view" });
+      await app("setView", "chat");
+      await page.locator(".threads-row").click();
+      assert.match(await sendBox(page, page.locator('.threads-item[data-thread="01MSGDESIGN1"]')), /^Queued for /);
+      assert.deepEqual(await sent(), ["c-design", "c-design"], "from Threads");
+    }
+    if (output) await page.screenshot({ path: `${output}/${name}.png` });
+    console.log(`${name} passed`);
+  } catch (e) {
+    throw new Error(`${name}: ${e.message}`);
+  } finally {
+    await browser.close();
+  }
+}
+
 const results = await Promise.allSettled([
+  channels(chromium, false),
+  channels(webkit, false),
+  channels(chromium, true),
   run(chromium, "chromium-light", "light", { width: 1280, height: 860 }),
   run(webkit, "webkit-dark", "dark", { width: 1280, height: 860 }, true),
   run(chromium, "chromium-short", "light", { width: 760, height: 520 }, true),

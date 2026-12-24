@@ -336,8 +336,8 @@ export function channelTurns<T extends { id: string }>(project: string, turns: r
 /** The channel message `key` (a message id, or a reply's `id#n`) is in, reading the channels first
  *  when they weren't yet; null when they can't be read, or its channel is gone. */
 export async function channelOfMessage(project: string, key: string): Promise<string | null> {
-  if (!views.has(project)) await loadChannels(project);
-  const view = views.get(project);
+  if (!known(project)) await loadChannels(project);
+  const view = known(project);
   const id = key.split("#")[0];
   if (!view || (view.placed[id] && channelGone(project, view.placed[id]))) return null;
   return channelOf({ id }, view);

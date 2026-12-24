@@ -42,7 +42,7 @@ Generated attachment pairs are retained so earlier messages can still open their
 
 Drag a box over any part of the Yoke window. The picture opens with its actions: choose **Send to agent**, pick a Claude, Codex or other agent of the project, or its Concierge, add a few words if you like, and press **Send**. The agent gets the picture as you see it, drawings from Annotate included, and a description of each task, message or control under the box, with anything that looks like a key hidden in the description. The picture itself is not checked for keys.
 
-The message and the answer show in the chat, in the channel the box was drawn over, or in General from anywhere else. An agent that is working takes it after its current work.
+The message and the answer show in the chat, in the channel of the messages under the box, wherever they were showing (the Inbox and Threads too), or in General when it covers none outside the chat. A box over messages from more than one channel, or over a direct message, isn’t sent, and Yoke says why. An agent that is working takes it after its current work.
 
 ## Share a screenshot
 

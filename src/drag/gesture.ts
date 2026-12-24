@@ -71,6 +71,22 @@ function visibleText(sel: Rect): string {
   return textUnder(runs, sel);
 }
 
+/** The messages the picture of `sel` shows, each as `showsMessage` marks it, or "here" for one on its
+ *  way in the chat. Whatever a dialog on top covers is left out; what shows around it isn't. */
+function messagesUnder(sel: Rect, project: string): string[] {
+  const front = [...document.querySelectorAll('[aria-modal="true"], dialog[open]')].at(-1);
+  const over = front && visibleRect(front);
+  const said = [...document.querySelectorAll<HTMLElement>("[data-said], [data-msg], .msg.pending, .dm-text")].flatMap((el) => {
+    const r = visibleRect(el);
+    if (r.right <= r.left || r.bottom <= r.top || !intersects(r, sel)) return [];
+    const inside = over && Math.max(r.left, sel.left) >= over.left && Math.min(r.right, sel.right) <= over.right && Math.max(r.top, sel.top) >= over.top && Math.min(r.bottom, sel.bottom) <= over.bottom;
+    if (inside && !front.contains(el)) return [];
+    const marked = el.closest<HTMLElement>("[data-said]");
+    return [marked ? marked.dataset.said! : el.dataset.msg ? `${project} ${el.dataset.msg}` : el.matches(".pending") ? "here" : ""];
+  });
+  return [...new Set(said)];
+}
+
 /** Show a capture error where the person drew the box, then clear it. */
 function captureFailed(box: HTMLElement) {
   box.classList.add("capture-failed");
@@ -211,7 +227,7 @@ export function installDragToChat(): void {
     const location = where();
     const block = picked.length ? contextBlock(picked, location) : null;
     // Now: the chat can show another channel by the time the picture is taken.
-    const send = selectionSender(p, "Yoke selection.png", sentBlock(picked, location));
+    const send = selectionSender(p, "Yoke selection.png", sentBlock(picked, location), messagesUnder(sel, p.id));
     const { view, mode } = state;
     const guest = isGuestIn(p.id);
     const stillHere = () => state.selected === p.id && state.view === view && state.mode.kind === mode.kind && isGuestIn(p.id) === guest;
@@ -226,7 +242,7 @@ export function installDragToChat(): void {
     if (rect.right <= rect.left || rect.bottom <= rect.top) return;
     capture = rect;
     try {
-      const picture = await call<string>("selection_capture", { rect });
+      const [picture, sendTo] = await Promise.all([call<string>("selection_capture", { rect }), send]);
       if (capture !== rect || !stillHere()) return;
       const name = "Yoke selection.png";
       openViewer({ name: "Selection", picture }, opener, { ...pngViewerActions(name, (shown) => {
@@ -241,7 +257,7 @@ export function installDragToChat(): void {
           if (popover === pop) popover = null;
         }, attachment);
         popover = pop;
-      }, block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))), send });
+      }, block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))), send: sendTo });
     } catch {
       if (capture === rect && stillHere()) captureFailed(outline);
     } finally {

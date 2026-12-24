@@ -7,10 +7,11 @@ const app = vi.hoisted(() => ({
   state: { role: "host", joined: null as unknown, selected: "p", projects: [] as unknown[], mode: { kind: "view" }, view: "board", status: new Map<string, unknown>() },
 }));
 vi.mock("../app", () => app);
-const channels = vi.hoisted(() => ({ current: "general", agents: null as string[] | null }));
+const channels = vi.hoisted(() => ({ current: "general", agents: null as string[] | null, placed: {} as Record<string, string | null> }));
 vi.mock("../components/channelsPanel", async (real) => ({
   ...(await real<typeof import("../components/channelsPanel")>()),
   currentChannel: () => channels.current,
+  channelOfMessage: async (_p: string, key: string) => channels.placed[key],
   limitedChannel: () => (channels.agents ? { name: "Design", agents: channels.agents } : null),
 }));
 
@@ -22,8 +23,8 @@ let refuse: { kind: string; message: string } | null = null;
 
 beforeEach(() => {
   refuse = null;
-  Object.assign(app.state, { role: "host", joined: null, view: "board" });
-  Object.assign(channels, { current: "general", agents: null });
+  Object.assign(app.state, { role: "host", joined: null, view: "board", mode: { kind: "view" } });
+  Object.assign(channels, { current: "general", agents: null, placed: { d1: "c-design", g1: "general", gone: null } });
   app.state.status.set("p", { agents: [agent("dragon", "claude", "idle", "sous"), agent("otter", "codex", "busy"), agent("fern", "claude")] });
   app.call.mockReset().mockImplementation(async (cmd: string, a: { text?: string }) => {
     if (cmd === "drawing_save") return "/tmp/Drawing-1.png";
@@ -36,7 +37,7 @@ beforeEach(() => {
   });
 });
 
-const sender = async () => (await import("./sendToAgent")).selectionSender(project, "Yoke selection.png", "[block]");
+const sender = async (...said: string[]) => (await import("./sendToAgent")).selectionSender(project, "Yoke selection.png", "[block]", said);
 
 describe("sending a selection to an agent", () => {
   it("offers each agent with what runs it, then the Concierge", async () => {
@@ -49,7 +50,7 @@ describe("sending a selection to an agent", () => {
 
   it("sends the words, the picture and the details to the agent picked, whoever the words name", async () => {
     const to = (await sender())!;
-    expect(await to.send(to.choices()[0], "Ask @fern about this", picture)).toBe("Sent to otter, which is working: it waits its turn. The answer comes in the chat.");
+    expect(await to.send(to.choices()[0], "Ask @fern about this", picture)).toBe("Queued for otter, which is working: it waits its turn. The answer comes in the chat.");
     expect(sends()).toEqual([{
       id: "p", to: "p", cook: "otter", context: "[block]", message: expect.stringMatching(/^[0-9A-Z]{26}$/),
       text: `@otter Ask @fern about this\n\nAttached:\n- /work/Drawing-1.png\n\n![Yoke selection.png](${picture})`,
@@ -60,12 +61,12 @@ describe("sending a selection to an agent", () => {
     app.state.status.set("p", { agents: [{ ...agent("otter", "codex", "blocked"), blocked: { reason: "permission prompt" } }, { ...agent("fern", "claude"), paused: "usage limit" }] });
     const to = (await sender())!;
     expect(to.choices().map((c) => c.now)).toEqual(["not taking work", "not taking work"]);
-    expect(await to.send(to.choices()[0], "Look", picture)).toBe("Sent to otter, which isn’t taking work now: it waits until that clears. The answer comes in the chat.");
+    expect(await to.send(to.choices()[0], "Look", picture)).toBe("Queued for otter, which isn’t taking work now: it waits until that clears. The answer comes in the chat.");
   });
 
   it("goes to the Concierge itself when that is picked, with words of its own when none are typed", async () => {
     const to = (await sender())!;
-    expect(await to.send(to.choices()[2], "  ", picture)).toBe("Sent to Dragon. The answer comes in the chat.");
+    expect(await to.send(to.choices()[2], "  ", picture)).toBe("Queued for Dragon. The answer comes in the chat.");
     expect(sends()[0]).toMatchObject({ cook: "sous", text: expect.stringMatching(/^Look at this part of Yoke\.\n\nAttached:/) });
   });
 
@@ -77,6 +78,23 @@ describe("sending a selection to an agent", () => {
     expect(to.choices().map((c) => c.label)).toEqual(["fern"]);
     await to.send(to.choices()[0], "Look", picture);
     expect(sends()[0]).toMatchObject({ cook: "fern", channel: "design" });
+  });
+
+  it.each([["the Inbox", "inbox", "board"], ["the Threads list", "view", "chat"]])("sends a private channel's message shown in %s to that channel, not General", async (_, kind, view) => {
+    Object.assign(app.state, { mode: { kind }, view });
+    const to = (await sender("p d1"))!;
+    await to.send(to.choices()[0], "Look", picture);
+    expect(sends()[0]).toMatchObject({ channel: "c-design" });
+  });
+
+  it.each([
+    [["p d1", "p g1"], /more than one channel/], [["p d1", "here"], /more than one channel/],
+    [["p gone"], /can’t tell/], [["other g1"], /outside this project/], [[""], /outside this project/],
+  ])("sends nothing, and says why, for a selection showing %j", async (said, why) => {
+    Object.assign(app.state, { view: "chat" });
+    const to = (await sender(...said))!;
+    await expect(to.send(to.choices()[0], "Look", picture)).rejects.toMatchObject({ message: expect.stringMatching(why) });
+    expect(app.call).not.toHaveBeenCalled();
   });
 
   it("says why a send failed, and sends a second press under the same id", async () => {

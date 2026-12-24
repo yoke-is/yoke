@@ -71,6 +71,13 @@ export function epicContext(e: { id: string; title: string }, done: number, tota
   return { kind: "epic", id: e.id, title: e.title, done, total, blocked };
 }
 
+/** Mark `el` as showing message `key` of `project`, so a selection over it stays in that message's
+ *  channel; without a key, as words no channel is known for, such as a direct message. */
+export function showsMessage<E extends HTMLElement>(el: E, project: string, key?: string): E {
+  el.dataset.said = key ? `${project} ${key}` : "";
+  return el;
+}
+
 /** Stamp `ctx` on `el` and return `el`, so it can wrap a constructor call. */
 export function withContext<E extends Element>(el: E, ctx: YokeContext): E {
   el.setAttribute(CONTEXT_ATTR, JSON.stringify(ctx));

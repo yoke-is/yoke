@@ -13,6 +13,7 @@ import { GENERAL } from "../channelsLogic";
 import { isGuestIn } from "../role";
 import { chiefLabel } from "../thread";
 import { button, h } from "../dom";
+import { showsMessage } from "../context";
 import { withSettingsLinks } from "../settingsLink";
 import { askCard, approvalMessage, mergePrs, taskCard, type InboxCard } from "../inboxCardLogic";
 import { isUnconfirmed, kitchenLabel, type Project, type UiError } from "../logic";
@@ -384,6 +385,7 @@ export function inboxCardOverlay(): HTMLElement | null {
   const source = open;
   if (!shown) {
     const dialog = h("div", { class: "whats-new dialog hands inbox-card", role: "dialog", "aria-modal": "true", "aria-label": "What this needs from you" }, closeX(closeInboxCard), h("div", { class: "inbox-card-body" }), h("div", { class: "inbox-card-talk" }));
+    if (source.kind === "ask") showsMessage(dialog, source.item.project, source.item.key);
     shown = h("div", { class: "whats-new-scrim" }, dialog);
     shown.addEventListener("click", (e) => e.target === shown && closeInboxCard());
     // Handled here, so the window's Escape doesn't also leave the Inbox.

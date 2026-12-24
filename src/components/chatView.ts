@@ -20,7 +20,7 @@ import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
 import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
-import { controlContext, factsContext, withContext } from "../context";
+import { controlContext, factsContext, showsMessage, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
 import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
@@ -615,6 +615,7 @@ function threadRow(p: Project, t: MyThread, answerIds: ReadonlySet<string>): HTM
       waiting ? h("span", { class: "thread-waiting" }, "Needs your answer") : null),
   ], () => openListed(p.id, channel, root.id), `threads-item${unread ? " unread" : ""}${open ? " current" : ""}`), `thread:${p.id}|${root.id}`);
   row.dataset.thread = root.id;
+  showsMessage(row, p.id, root.id);
   if (open) row.setAttribute("aria-current", "true");
   return row;
 }
