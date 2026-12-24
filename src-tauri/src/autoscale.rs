@@ -28,6 +28,12 @@ change files unless a question asks you to. When nothing is asked, stay idle.\n"
 /// every agent runs before claiming a task (`crate::preamble::ROOM_OK`), CPU under 85% busy.
 const HIRE_IDLE_CPU: f64 = 100.0 - crate::preamble::ROOM_MAX_BUSY_CPU;
 const FILE: &str = "autoscaler.json";
+
+/// Whether the person has pinned `agent` with Keep, as saved now.
+pub(crate) fn is_kept(dir: &Path, project: &str, agent: &str) -> std::io::Result<bool> {
+    let state: State = store::read_json(&dir.join(FILE))?.unwrap_or_default();
+    Ok(state.kept.contains(&format!("{project}:{agent}")))
+}
 type ReadinessCache = BTreeMap<String, (Instant, bool)>;
 static READINESS: LazyLock<Mutex<ReadinessCache>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
 fn cached_readiness(key: String, check: impl FnOnce() -> bool) -> bool {
@@ -1039,6 +1045,10 @@ impl Runner {
                 );
             }
             let hosts = world.snapshot(&state)?;
+            let mut pools = hosts.iter().flat_map(|h| &h.pools);
+            if pools.any(|p| p.project.id == c.project && p.holding.contains(&c.name)) {
+                return Err("A person's message still waits for that agent. Undo its addition once that is answered or cancelled.".into());
+            }
             let safe = hosts.iter().flat_map(|h| &h.pools).any(|p| {
                 p.project.id == c.project
                     && p.agents.iter().any(|a| {
@@ -1574,10 +1584,7 @@ impl Live<'_> {
             return Err("Staffing is paused".into());
         }
         // Keep can change while the app reads the current review queue or asks another swarm.
-        let current: State = store::read_json(&self.b.store().dir().join(FILE))
-            .map_err(|e| e.to_string())?
-            .unwrap_or_default();
-        if current.kept.contains(&format!("{}:{}", p.id, c.name)) {
+        if is_kept(self.b.store().dir(), &p.id, &c.name).map_err(|e| e.to_string())? {
             return Err("That agent is kept".into());
         }
         // Kitchen checks for active and queued work again immediately before the
@@ -2602,6 +2609,35 @@ mod tests {
         assert!(!s.enabled);
         assert!(s.last.is_some());
         assert!(w.calls.borrow().is_empty());
+    }
+    #[test]
+    fn undo_says_when_a_message_waits_for_the_agent_it_would_retire() {
+        struct Held;
+        impl World for Held {
+            fn paused(&self) -> bool {
+                false
+            }
+            fn snapshot(&self, _: &State) -> Result<Vec<Host>> {
+                let mut h = host();
+                h.pools[0].holding.insert("Atlas".into());
+                Ok(vec![h])
+            }
+            fn apply(&self, _: &Change) -> std::result::Result<Applied, ApplyError> {
+                panic!("nothing is retired")
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        let mut s = r.set(true).unwrap();
+        let c = pick(&mut State::default(), &[host()], 100).unwrap();
+        assert!(c.hire && c.name == "Atlas");
+        s.last = Some(c);
+        r.save(&s).unwrap();
+        assert_eq!(
+            r.undo(&Held, 200).err().unwrap(),
+            "A person's message still waits for that agent. Undo its addition once that is answered or cancelled."
+        );
+        assert!(r.state().unwrap().last.is_some());
     }
     #[test]
     fn moving_a_project_never_adopts_a_same_named_agent_on_another_mac() {

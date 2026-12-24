@@ -1,7 +1,8 @@
 //! Auto-retire's last look at an idle agent. The window keeps the clock (`src/autoRetire.ts`) and
 //! knows which projects opted in; this decides whether the agent is finished. One with a job still
 //! running, a task in progress, an open pull request or a person's message still waiting for it is
-//! not, however long it has been idle, and nor is one for which any of those can't be read. The swarm's lead is told of each retirement.
+//! not, however long it has been idle, and nor is one for which any of those can't be read. The
+//! swarm's lead is told of each retirement.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -262,7 +263,7 @@ fn tell_lead(b: &KitchenBridge, threads: &Threads, project: &Project, text: &str
 
 /// Retire `cook`, idle for `idle` ms, if it is finished, and tell its lead. `open_prs` reads the
 /// open pull requests of the project's repositories. Nothing is retired once `stopped`, however
-/// long the reads before it took.
+/// long the reads before it took, nor one kept (pinned) meanwhile.
 pub fn look(
     b: &KitchenBridge,
     threads: &Threads,
@@ -327,7 +328,8 @@ pub fn look(
     }
     // That may have asked another swarm, long enough for work to arrive.
     crate::agents::check_idle(b, project, cook)?;
-    if stopped() {
+    // Stop or Keep can have been pressed during those reads.
+    if stopped() || crate::autoscale::is_kept(b.store().dir(), &project.id, cook).unwrap_or(true) {
         return Ok(Look::Waiting);
     }
     crate::agents::clock_out_checked(b, project, cook)?;
@@ -800,6 +802,36 @@ mod tests {
         joined(&s, "m2", &other.id, "ph-74", 60_000);
         assert!(s.look_until(WAITS[0], &|| false).is_err());
         assert!(s.calls("clock-out").is_empty());
+    }
+
+    #[test]
+    fn a_keep_pressed_while_another_swarm_is_asked_keeps_the_agent() {
+        // Whose Keep, or a file that can't be read, and whether the agent stays.
+        for (theirs, stays) in [("ph-74", true), ("qa-ph-74", false), ("", true)] {
+            let s = Swarm::new(EMPTY);
+            let kept = s.rig.dir.path().join("kept.json");
+            let state = serde_json::json!({"enabled": false, "note": "",
+                "kept": [format!("{}:{theirs}", s.project.id)]});
+            let state = if theirs.is_empty() {
+                "not json".into()
+            } else {
+                state.to_string()
+            };
+            std::fs::write(&kept, state).unwrap();
+            s.rig.kitchen_cases(&format!(
+                r#"  status) case "$*" in
+    *other*) cp '{}' '{}'; echo '{{"kitchen_id":"i2","agents":[]}}' ;;
+    *) exit 99 ;;
+  esac ;;"#,
+                kept.display(),
+                s.rig.bridge.store().dir().join("autoscaler.json").display()
+            ));
+            let other = s.rig.project(LOCAL, "other", "");
+            joined(&s, "m2", &other.id, "ph-74", 60_000);
+            let expected = if stays { Look::Waiting } else { Look::Retired };
+            assert_eq!(s.look(WAITS[0]), expected, "{theirs}");
+            assert_eq!(s.calls("clock-out").is_empty(), stays, "{theirs}");
+        }
     }
 
     #[test]
