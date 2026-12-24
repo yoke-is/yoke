@@ -627,6 +627,10 @@ pub struct Room {
     /// (`Placed`); none until the first round of a Yoke that says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     placed_before: Option<BTreeMap<String, String>>,
+    /// How long the thread was when sharing began: what came before stays the host's. A room saved
+    /// before this was kept counts from what it had been sent when it is first set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shared_from: Option<usize>,
 }
 
 /// How many messages sent before that the room's people are told the channel of, newest first, so
@@ -1843,10 +1847,12 @@ impl HostRoom {
             return Ok(());
         }
         let previous = std::mem::replace(&mut self.room.shown, shown);
+        let previous_from = self.room.shared_from.replace(shown);
         self.room.item_shares_only = false;
         if let Err(error) = self.save() {
             self.room.item_shares_only = true;
             self.room.shown = previous;
+            self.room.shared_from = previous_from;
             return Err(error);
         }
         Ok(())
@@ -6054,7 +6060,7 @@ impl HostRoom {
         // Read after `events`: a message sent in a channel is recorded there before it is
         // written to the thread (`chat_send`), so each of `events` is placed by now.
         // Without knowing which messages are private, none is shared; the next round tries again.
-        let view = match crate::channels::view(&self.store_dir, &self.room.project) {
+        let mut view = match crate::channels::view(&self.store_dir, &self.room.project) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!(
@@ -6078,6 +6084,11 @@ impl HostRoom {
                 before.insert(message, channel);
             }
             self.room.placed_before = Some(before);
+        }
+        let since = (*self.room.shared_from.get_or_insert(from)).min(events.len());
+        if !view.threads.is_empty() {
+            let sent = sent_threads(&events[since..], &view.threads);
+            view.threads.retain(|root, _| sent.contains(root));
         }
         let mut out = self.channel_keys(&view);
         let mut shown = events.len();
@@ -6136,6 +6147,7 @@ impl HostRoom {
     pub(crate) fn sent_by_an_older_yoke_for_test(&mut self, shown: usize) {
         self.room.shown = shown;
         self.room.placed_before = None;
+        self.room.shared_from = None;
     }
 
     /// The messages `member` can't read: those in private channels they aren't in.
@@ -7227,6 +7239,25 @@ fn kind_name(runtime: &str) -> &'static str {
     }
 }
 
+/// Which of the threads `named` hang from a message among `events`, those since sharing began, that
+/// the room is sent. A reply or a cancel there of an older message doesn't count.
+fn sent_threads(events: &[Event], named: &BTreeMap<String, String>) -> BTreeSet<String> {
+    (events.iter())
+        .filter(|e| match e {
+            Event::Sent { .. } | Event::Steered { .. } | Event::Posted { .. } => true,
+            Event::Bot { role, .. } => role == "me",
+            _ => false,
+        })
+        .filter_map(|e| Some((crate::channels::message_of(e)?, e)))
+        .filter(|(id, e)| {
+            named.contains_key(*id)
+                && !crate::chat::stays_on_this_mac(e)
+                && fit_event((*e).clone()).is_some()
+        })
+        .map(|(id, _)| id.to_string())
+        .collect()
+}
+
 /// A new room's key and record. `shown`: the thread's length now; what was
 /// said before the room opened stays the host's.
 pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize) -> Room {
@@ -7282,6 +7313,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         channel_told: BTreeMap::new(),
         channel_readers: BTreeSet::new(),
         placed_before: Some(BTreeMap::new()),
+        shared_from: Some(shown),
     }
 }
 

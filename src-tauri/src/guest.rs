@@ -11814,9 +11814,10 @@ pub(crate) mod tests {
             |m: &str, n: &str| crate::channels::name_thread(&host_dir, "P", m, n, "Dan").unwrap();
         name("M1", "Checkout crash");
         name("M2", "Letting Kim go");
+        let events = [said("M1", "It crashes"), said("M2", "About Kim")];
         let mut seq = 0;
         let mut hear = |h: &mut HostRoom| {
-            for f in delivered_to(h.broadcast(&[]), "m1", &mut seq) {
+            for f in delivered_to(h.broadcast(&events), "m1", &mut seq) {
                 g.on_frame(f, Instant::now());
             }
             let shared = g.j.shared.clone().unwrap().threads;
@@ -11836,6 +11837,77 @@ pub(crate) mod tests {
         let both = Some(vec!["m1".to_string(), "m2".to_string()]);
         crate::channels::set_people(&host_dir, "P", &plans, both, "Dan").unwrap();
         assert_eq!(hear(&mut h), [named("M2", "Letting Kim go")]);
+    }
+
+    /// The names of threads Sam is handed when the host has said `events`, and what they then hold.
+    fn names_handed(h: &mut HostRoom, g: &mut GuestRoom, events: &[Event]) -> Vec<String> {
+        for f in delivered_to(h.broadcast(events), "m1", &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        let shared = g.j.shared.clone().unwrap().threads;
+        shared.into_values().collect()
+    }
+
+    #[test]
+    fn a_thread_begun_before_sharing_keeps_its_name_on_the_hosts_mac() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, _) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        for (root, name) in [
+            ("old", "Selling the company"),
+            ("new", "Launch plan"),
+            ("post", "Nightly build"),
+            ("unsaid", "Not in the thread"),
+        ] {
+            crate::channels::name_thread(&host_dir, "P", root, name, "Dan").unwrap();
+        }
+        let mut events = vec![said("old", "We have an offer")];
+        h.room.item_shares_only = true;
+        h.enable_project_sharing(events.len()).unwrap();
+        // An answer to it after sharing began doesn't share how it started.
+        events.push(Event::Reply {
+            id: "old".into(),
+            at: 2,
+            file: "old.md".into(),
+            seq: None,
+            is_final: true,
+            text: "Noted.".into(),
+            from: None,
+        });
+        assert!(names_handed(&mut h, &mut g, &events).is_empty());
+
+        events.push(said("new", "When do we launch?"));
+        events.push(Event::Posted {
+            id: "post".into(),
+            at: 3,
+            file: "post.md".into(),
+            text: "The build is green.".into(),
+            by_concierge: true,
+        });
+        let both = ["Launch plan", "Nightly build"];
+        assert_eq!(names_handed(&mut h, &mut g, &events), both);
+        // Sent by now, they are still the ones named when one of them changes, after a restart too.
+        let saved = serde_json::to_string(&h.room).unwrap();
+        h.room = serde_json::from_str(&saved).unwrap();
+        crate::channels::name_thread(&host_dir, "P", "new", "Launch day", "Dan").unwrap();
+        let both = ["Launch day", "Nightly build"];
+        assert_eq!(names_handed(&mut h, &mut g, &events), both);
+    }
+
+    #[test]
+    fn a_room_from_before_thread_names_shares_only_those_of_threads_begun_since() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, _) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        for (root, name) in [("old", "Selling the company"), ("new", "Launch plan")] {
+            crate::channels::name_thread(&host_dir, "P", root, name, "Dan").unwrap();
+        }
+        let mut events = vec![said("old", "We have an offer")];
+        h.sent_by_an_older_yoke_for_test(events.len());
+        assert!(names_handed(&mut h, &mut g, &events).is_empty());
+        events.push(said("new", "When do we launch?"));
+        assert_eq!(names_handed(&mut h, &mut g, &events), ["Launch plan"]);
+        assert_eq!(names_handed(&mut h, &mut g, &events), ["Launch plan"]);
     }
 
     #[test]

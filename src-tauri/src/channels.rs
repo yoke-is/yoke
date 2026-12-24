@@ -26,7 +26,8 @@
 //! agents or people are lines in `channels/<project>.jsonl`, deleted with the project.
 //!
 //! The names the host gave reply threads are kept here too (`name_thread`), since a thread belongs
-//! to its first message's channel: a member is handed only those of channels they can read. The name
+//! to its first message's channel: a member is handed only those of channels they can read, and only
+//! once the room was sent that message (`sent_threads` in `room.rs`). The name
 //! an agent gives a thread is a mark in its reply (`threadName` in `src/threadLogic.ts`).
 
 use std::collections::{BTreeMap, BTreeSet};
