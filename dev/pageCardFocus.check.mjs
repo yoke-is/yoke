@@ -29,8 +29,8 @@ async function each(page, place, redraw) {
   assert.deepEqual(await buttons().allTextContents(), BUTTONS, `${place}: the card's buttons`);
   const lost = [];
   for (const [i, name] of BUTTONS.entries()) {
-    const was = await buttons().nth(i).elementHandle();
-    await was.focus();
+    // Found and focused in one step: the tab also redraws by itself while its reads come in.
+    const was = await page.evaluateHandle(([sel, i]) => { const el = document.querySelectorAll(sel)[i]; el.focus(); return el; }, [`${place} .page-preview .page-tools button`, i]);
     await redraw(i);
     await page.waitForFunction((el) => !el.isConnected, was);
     await page.waitForTimeout(60);
