@@ -199,7 +199,7 @@ fn identity(e: ureq::Error) -> String {
             let body = r.into_json::<serde_json::Value>().unwrap_or_default();
             match body["error"].as_str() {
                 Some("not_member") => NOT_MEMBER.into(),
-                Some("host_only") => "Only the person who shared this project can do that.".into(),
+                Some("host_only") => HOST_ONLY.into(),
                 Some("org_refused") => "Yoke couldn't set up sharing for your account. Use Report a problem so we can fix it.".into(),
                 // The relay words this one, so its limit and advice stay in step with what it enforces.
                 Some("room_quota") => match body["message"].as_str().map(str::trim) {
@@ -226,10 +226,112 @@ fn identity(e: ureq::Error) -> String {
         ureq::Error::Status(503, r) if r.header("x-yoke-error") == Some("room_unavailable") => {
             ROOM_UNAVAILABLE.into()
         }
-        ureq::Error::Status(503, _) => {
-            "Yoke's sign-in service can't be reached right now. Try again in a minute.".into()
-        }
+        ureq::Error::Status(503, _) => SIGN_IN_SERVICE_DOWN.into(),
         e => why(e),
+    }
+}
+
+/// The relay's 403 `host_only`.
+const HOST_ONLY: &str = "Only the person who shared this project can do that.";
+
+/// The relay couldn't ask Clerk about the access token.
+const SIGN_IN_SERVICE_DOWN: &str =
+    "Yoke's sign-in service can't be reached right now. Try again in a minute.";
+
+/// Clerk couldn't renew the sign-in, so nothing was sent to the relay.
+pub const SIGN_IN_UNREACHABLE: &str =
+    "Yoke can't reach its sign-in service. Check your connection, then try again.";
+
+/// The saved sign-in couldn't be used, so nothing was sent to the relay.
+pub const SIGN_IN_UNUSABLE: &str =
+    "Yoke couldn't use your saved sign-in. Try again; if it keeps failing, use Report a problem.";
+
+/// What a failure to list or delete the host's rooms means, for the window to go by.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(into = "&'static str")]
+pub enum RoomErrorKind {
+    /// No saved sign-in; nothing was sent.
+    SignedOut,
+    /// The sign-in couldn't be renewed just now; nothing was sent.
+    SignInUnreachable,
+    /// Refused, by the relay or before it was asked: nothing was done.
+    Refused,
+    /// Stop sharing a moved project: its old room may not be deleted, and the new one is untouched.
+    OldRoomKept,
+    /// No clear answer, which may come within seconds. The relay may have acted.
+    Passing,
+    /// No clear answer. The relay may have acted.
+    Unclear,
+}
+
+/// The name the window knows it by.
+impl From<RoomErrorKind> for &'static str {
+    fn from(kind: RoomErrorKind) -> &'static str {
+        match kind {
+            RoomErrorKind::SignedOut => "signed_out",
+            RoomErrorKind::SignInUnreachable => "sign_in_unreachable",
+            RoomErrorKind::Refused => "refused",
+            RoomErrorKind::OldRoomKept => "old_room_kept",
+            RoomErrorKind::Passing => "passing",
+            RoomErrorKind::Unclear => "unclear",
+        }
+    }
+}
+
+/// Why the host's rooms couldn't be listed, or one couldn't be deleted, in words fit to show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoomError {
+    pub kind: RoomErrorKind,
+    pub message: String,
+}
+
+impl RoomError {
+    pub fn new(kind: RoomErrorKind, message: impl Into<String>) -> RoomError {
+        RoomError {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    pub fn refused(message: impl Into<String>) -> RoomError {
+        RoomError::new(RoomErrorKind::Refused, message)
+    }
+
+    /// Getting the access token failed.
+    fn before_sending(why: String) -> RoomError {
+        if why == crate::auth::SIGNED_OUT {
+            return RoomError::new(RoomErrorKind::SignedOut, why);
+        }
+        eprintln!("yoke: no sign-in for the relay: {why}");
+        if crate::auth::clerk_down(&why) {
+            RoomError::new(RoomErrorKind::SignInUnreachable, SIGN_IN_UNREACHABLE)
+        } else {
+            RoomError::refused(SIGN_IN_UNUSABLE)
+        }
+    }
+
+    /// The request was sent and failed, as `identity` says.
+    fn answered(message: String) -> RoomError {
+        let kind = match message.as_str() {
+            SIGN_IN_REFUSED | HOST_ONLY | NOT_MEMBER | SHARING_THROTTLED | KEPT_ON_SERVER => {
+                RoomErrorKind::Refused
+            }
+            UNREACHABLE | SHARING_FAILED | SIGN_IN_SERVICE_DOWN => RoomErrorKind::Passing,
+            _ => RoomErrorKind::Unclear,
+        };
+        RoomError { kind, message }
+    }
+}
+
+impl std::fmt::Display for RoomError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<RoomError> for String {
+    fn from(e: RoomError) -> String {
+        e.message
     }
 }
 
@@ -264,30 +366,40 @@ pub struct OwnedRooms {
     pub quota: u32,
 }
 
-pub fn owned_rooms(base: &str, token: &Token) -> Result<OwnedRooms, String> {
+pub fn owned_rooms(base: &str, token: &Token) -> Result<OwnedRooms, RoomError> {
     agent()
         .get(&format!("{base}/api/rooms"))
-        .set("Authorization", &bearer(token)?)
+        .set(
+            "Authorization",
+            &bearer(token).map_err(RoomError::before_sending)?,
+        )
         .call()
-        .map_err(identity)?
+        .map_err(|e| RoomError::answered(identity(e)))?
         .into_json()
-        .map_err(|e| e.to_string())
+        .map_err(|e| {
+            eprintln!("yoke: the relay's list of rooms couldn't be read ({e})");
+            RoomError::answered(SHARING_FAILED.into())
+        })
 }
 
 /// Delete one of the signed-in person's rooms for good: every socket in it closes with
 /// [`CLOSE_DELETED`] and its links stop working. One already gone is fine.
-pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
+pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), RoomError> {
     if room.len() != 32 || !room.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("that isn't a shared project's id".into());
+        return Err(RoomError::refused("that isn't a shared project's id"));
     }
     gone(
         agent()
             .delete(&format!("{base}/api/rooms/{room}"))
-            .set("Authorization", &bearer(token)?)
+            .set(
+                "Authorization",
+                &bearer(token).map_err(RoomError::before_sending)?,
+            )
             .call(),
         &["no_room"],
     )
     .map(drop)
+    .map_err(RoomError::answered)
 }
 
 /// Tell a room the signed-in guest left it, so a host who hadn't admitted them yet stops
@@ -791,10 +903,18 @@ fn stream_error(error: ureq::Error) -> String {
     let ureq::Error::Status(status, response) = error else {
         return identity(error);
     };
-    let code: serde_json::Value =
-        serde_json::from_reader(std::io::Read::take(response.into_reader(), 512))
-            .unwrap_or_default();
-    match (status, code["error"].as_str()) {
+    stream_refusal(status, stream_code(response).as_deref())
+}
+
+/// The relay's own code for a refusal. None when the answer isn't the relay's, as a proxy's page.
+fn stream_code(response: ureq::Response) -> Option<String> {
+    let said: serde_json::Value =
+        serde_json::from_reader(std::io::Read::take(response.into_reader(), 512)).ok()?;
+    Some(said["error"].as_str()?.to_string())
+}
+
+fn stream_refusal(status: u16, code: Option<&str>) -> String {
+    match (status, code) {
         (_, Some("too_many_streams")) => {
             "This project already has 3 live streams. Stop one to start another.".into()
         }
@@ -849,27 +969,19 @@ impl crate::streams::StreamApi for Api {
         &self,
         id: &str,
         visibility: crate::item_shares::Visibility,
-        change: u64,
-    ) -> Result<(), String> {
-        self.patch_stream(
-            id,
-            serde_json::json!({ "visibility": visibility, "change": change }),
-        )
+        undoes: Option<u64>,
+    ) -> Result<crate::streams::Answer, String> {
+        self.patch_stream(id, "visibility", serde_json::json!(visibility), undoes)
     }
 
-    fn set_stream_paused(&self, id: &str, paused: bool, change: u64) -> Result<bool, String> {
+    fn set_stream_paused(
+        &self,
+        id: &str,
+        paused: bool,
+        undoes: Option<u64>,
+    ) -> Result<crate::streams::Answer, String> {
         let state = if paused { "paused" } else { "live" };
-        let body = serde_json::json!({ "state": state, "change": change });
-        match self.stream_request("PATCH", id)?.send_json(body) {
-            Ok(r) if r.status() == 200 => Ok(true),
-            // Only the server's own answer counts: a proxy's 404 page says nothing about the stream.
-            Err(ureq::Error::Status(404, r)) => match r.into_json::<serde_json::Value>() {
-                Ok(v) if matches!(v["error"].as_str(), Some("not_found" | "no_room")) => Ok(false),
-                _ => Err(SHARING_FAILED.into()),
-            },
-            Ok(_) => Err(SHARING_FAILED.into()),
-            Err(error) => Err(stream_error(error)),
-        }
+        self.patch_stream(id, "state", serde_json::json!(state), undoes)
     }
 
     fn end_stream(&self, id: &str) -> Result<(), String> {
@@ -883,6 +995,10 @@ impl crate::streams::StreamApi for Api {
             Ok(_) => Err(SHARING_FAILED.into()),
             Err(error) => Err(stream_error(error)),
         }
+    }
+
+    fn sign_in(&self) -> Result<(), String> {
+        bearer(&self.token).map(|_| ())
     }
 
     fn list_streams(&self) -> Result<Vec<crate::streams::Listed>, String> {
@@ -910,10 +1026,34 @@ impl crate::streams::StreamApi for Api {
 }
 
 impl Api {
-    fn patch_stream(&self, id: &str, body: serde_json::Value) -> Result<(), String> {
+    /// Change `field` of stream `id` to `value`, naming the pause or narrowing it undoes, if any.
+    fn patch_stream(
+        &self,
+        id: &str,
+        field: &str,
+        value: serde_json::Value,
+        undoes: Option<u64>,
+    ) -> Result<crate::streams::Answer, String> {
+        use crate::streams::Answer;
+        let mut body = serde_json::json!({ field: value });
+        if let Some(n) = undoes {
+            body["undoes"] = n.into();
+        }
         match self.stream_request("PATCH", id)?.send_json(body) {
-            Ok(r) if r.status() == 200 => Ok(()),
+            Ok(r) if r.status() == 200 => r
+                .into_json::<serde_json::Value>()
+                .ok()
+                .and_then(|v| v["number"].as_u64())
+                .map(Answer::Holds)
+                .ok_or_else(|| SHARING_FAILED.into()),
             Ok(_) => Err(SHARING_FAILED.into()),
+            Err(ureq::Error::Status(status, r)) => match (status, stream_code(r).as_deref()) {
+                (409, Some("late_change")) => Ok(Answer::Late),
+                // Only the server's own answer counts: a proxy's 404 page says nothing about the stream.
+                (404, Some("not_found" | "no_room")) => Ok(Answer::Ended),
+                (404, _) => Err(SHARING_FAILED.into()),
+                (_, code) => Err(stream_refusal(status, code)),
+            },
             Err(error) => Err(stream_error(error)),
         }
     }
@@ -969,6 +1109,42 @@ fn link_answer(
     Ok((id, secret, created, lasts.and(expires)))
 }
 
+/// The relay's answer to a reusable link for `role` asked to stop at `end`. One that stops at any
+/// other time, or never, is refused: a relay from before `until` ignores it.
+fn link_until_answer(
+    r: &serde_json::Value,
+    role: crate::room::RoomRole,
+    end: u64,
+) -> Result<crate::room::NewLink, String> {
+    let (id, secret, created, _) = link_answer(r, role, None)?;
+    if r["expires"].as_u64() != Some(end) {
+        return Err(NO_LASTS.into());
+    }
+    Ok((id, secret, created, Some(end)))
+}
+
+/// What the relay sent back for a link asked to stop at a set time. None when it refused because
+/// that time has passed.
+fn until_reply(
+    r: Result<ureq::Response, ureq::Error>,
+) -> Result<Option<serde_json::Value>, String> {
+    match r {
+        Err(ureq::Error::Status(409, resp)) => {
+            let v: serde_json::Value = resp.into_json().unwrap_or_default();
+            if v["error"] == "ended" {
+                Ok(None)
+            } else {
+                Err(SHARING_FAILED.into())
+            }
+        }
+        r => r
+            .map_err(identity)?
+            .into_json()
+            .map(Some)
+            .map_err(|e| e.to_string()),
+    }
+}
+
 /// The relay's answer to changing a secret link's length: its new expiry.
 fn lasts_answer(r: Result<ureq::Response, ureq::Error>) -> Result<Option<u64>, String> {
     let code = |resp: ureq::Response| {
@@ -1020,6 +1196,26 @@ impl crate::room::Links for Api {
             .into_json()
             .map_err(|e| e.to_string())?;
         link_answer(&r, role, lasts).inspect_err(|_| {
+            // Nobody will hold this one's link: withdraw it, best effort.
+            if let Some(id) = r["id"].as_str() {
+                let _ = self.drop_invite(id);
+            }
+        })
+    }
+
+    fn create_link_until(
+        &self,
+        role: crate::room::RoomRole,
+        end: u64,
+    ) -> Result<Option<crate::room::NewLink>, String> {
+        let sent = agent()
+            .post(&format!("{}/invites", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "role": role, "reusable": true, "until": end }));
+        let Some(r) = until_reply(sent)? else {
+            return Ok(None);
+        };
+        link_until_answer(&r, role, end).map(Some).inspect_err(|_| {
             // Nobody will hold this one's link: withdraw it, best effort.
             if let Some(id) = r["id"].as_str() {
                 let _ = self.drop_invite(id);
@@ -1397,7 +1593,8 @@ fn keep_connected(
             eprintln!("yoke: room connection: {e}");
         }
         let ended = {
-            let h = room.lock().unwrap_or_else(|e| e.into_inner());
+            let mut h = room.lock().unwrap_or_else(|e| e.into_inner());
+            h.lost_track();
             h.is_closed() || h.is_cut_off()
         };
         if online.swap(false, Ordering::Relaxed) || ended {
@@ -1805,7 +2002,7 @@ fn session(
                             changed();
                             // Invites outlive the backlog: catch anyone whose `member` frame
                             // aged out. Read without the room locked, as it can be slow.
-                            let before = lock().removals();
+                            let before = lock().changes();
                             match members.list() {
                                 Ok(list) => lock().merge_read(list, before),
                                 Err(e) => eprintln!("yoke: listing room members: {e}"),
@@ -2041,6 +2238,63 @@ mod tests {
     }
 
     #[test]
+    fn a_streams_changes_name_what_they_undo_and_the_servers_answers_are_told_apart() {
+        use crate::item_shares::Visibility;
+        use crate::streams::{Answer, StreamApi};
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        let replies = [
+            json_reply("200 OK", r#"{"state":"paused","number":3}"#),
+            json_reply("200 OK", r#"{"state":"live","number":3}"#),
+            json_reply("200 OK", r#"{"visibility":"members","number":1}"#),
+            json_reply("409 Conflict", r#"{"error":"late_change"}"#),
+            json_reply("404 Not Found", r#"{"error":"not_found"}"#),
+            json_reply("404 Not Found", "a proxy's page"),
+            json_reply("200 OK", "{}"),
+        ];
+        std::thread::spawn(move || {
+            for reply in replies {
+                let (mut tcp, _) = l.accept().unwrap();
+                let _ = tx.send(read_whole(&mut tcp));
+                let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+            }
+        });
+        let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+        let api = Api::at(&base, "r1", token);
+        let id = "0123456789abcdef0123456789abcdef";
+        let sent = || -> serde_json::Value {
+            let whole = rx.recv().unwrap();
+            let line = format!("PATCH /api/rooms/r1/streams/{id} HTTP/1.1\r\n");
+            assert!(whole.starts_with(&line), "{whole}");
+            serde_json::from_str(whole.split_once("\r\n\r\n").unwrap().1).unwrap()
+        };
+        assert_eq!(api.set_stream_paused(id, true, None), Ok(Answer::Holds(3)));
+        assert_eq!(sent(), serde_json::json!({ "state": "paused" }));
+        assert_eq!(
+            api.set_stream_paused(id, false, Some(3)),
+            Ok(Answer::Holds(3))
+        );
+        assert_eq!(sent(), serde_json::json!({ "state": "live", "undoes": 3 }));
+        assert_eq!(
+            api.set_stream_visibility(id, Visibility::Members, None),
+            Ok(Answer::Holds(1))
+        );
+        assert_eq!(sent(), serde_json::json!({ "visibility": "members" }));
+        assert_eq!(
+            api.set_stream_visibility(id, Visibility::Anyone, Some(1)),
+            Ok(Answer::Late)
+        );
+        assert_eq!(
+            sent(),
+            serde_json::json!({ "visibility": "anyone", "undoes": 1 })
+        );
+        assert_eq!(api.set_stream_paused(id, true, None), Ok(Answer::Ended));
+        assert!(api.set_stream_paused(id, true, None).is_err());
+        assert!(api.set_stream_paused(id, true, None).is_err(), "no number");
+    }
+
+    #[test]
     fn the_projects_name_goes_to_its_project_route_and_a_lasting_refusal_is_told_apart() {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
@@ -2224,6 +2478,112 @@ mod tests {
         assert_eq!(link_answer(&far, Viewer, Some(day)), Err(NO_LASTS.into()));
         // Asked for no length, that far-off expiry still reads as never.
         assert_eq!(link_answer(&far, Viewer, None).unwrap().3, None);
+    }
+
+    #[test]
+    fn a_secret_link_asked_to_stop_at_a_time_is_kept_only_when_it_stops_exactly_then() {
+        use crate::room::RoomRole::*;
+        let end = 1_000_000;
+        let made = |expires: serde_json::Value| serde_json::json!({"id": "i1", "secret": "s1", "role": "viewer", "reusable": true, "created": 7, "expires": expires});
+        assert_eq!(
+            link_until_answer(&made(end.into()), Viewer, end),
+            Ok(("i1".into(), "s1".into(), 7, Some(end)))
+        );
+        // A relay from before `until` makes one that never runs out. One a moment off is no better.
+        for other in [serde_json::Value::Null, (end + 1).into(), (end - 1).into()] {
+            assert_eq!(
+                link_until_answer(&made(other.clone()), Viewer, end),
+                Err(NO_LASTS.into()),
+                "{other}"
+            );
+        }
+        assert!(link_until_answer(&made(end.into()), Owner, end).is_err());
+    }
+
+    #[test]
+    fn a_link_made_until_a_time_asks_the_relay_for_that_time_and_withdraws_any_other() {
+        use crate::room::{Links, RoomRole};
+        let end = 4_000_000_000_000u64;
+        let made = |expires: serde_json::Value| {
+            let link = serde_json::json!({"id": "0123456789abcdef", "secret": "s1", "role": "viewer", "reusable": true, "created": 7, "expires": expires});
+            json_reply("201 Created", &link.to_string())
+        };
+        let replies = vec![
+            made(end.into()),
+            json_reply("409 Conflict", r#"{"error":"ended"}"#),
+            // A relay from before `until`: a link that never runs out.
+            made(serde_json::Value::Null),
+            "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n".into(),
+        ];
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        // one-shot: a test's stand-in relay, for one request per reply
+        std::thread::spawn(move || {
+            for reply in replies {
+                let (mut tcp, _) = l.accept().unwrap();
+                let _ = tx.send(read_whole(&mut tcp));
+                let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+            }
+        });
+        let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+        let api = Api::at(&base, "r1", token);
+        let next = || {
+            rx.recv_timeout(std::time::Duration::from_secs(5))
+                .expect("a request")
+        };
+        assert_eq!(
+            api.create_link_until(RoomRole::Viewer, end),
+            Ok(Some(("0123456789abcdef".into(), "s1".into(), 7, Some(end))))
+        );
+        let asked = next();
+        let (head, body) = asked.split_once("\r\n\r\n").unwrap();
+        assert!(
+            head.starts_with("POST /api/rooms/r1/invites HTTP"),
+            "{head}"
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            serde_json::json!({"role": "viewer", "reusable": true, "until": end})
+        );
+        assert_eq!(api.create_link_until(RoomRole::Viewer, end), Ok(None));
+        next();
+        assert_eq!(
+            api.create_link_until(RoomRole::Viewer, end),
+            Err(NO_LASTS.into())
+        );
+        next();
+        let withdrawn = next();
+        assert!(
+            withdrawn.starts_with("DELETE /api/rooms/r1/invites/0123456789abcdef HTTP"),
+            "{withdrawn}"
+        );
+    }
+
+    #[test]
+    fn only_a_relay_that_says_the_time_has_passed_means_there_is_no_link_to_make() {
+        let refused = |status, body: &str| {
+            until_reply(Err(ureq::Error::Status(
+                status,
+                ureq::Response::new(status, "Refused", body).unwrap(),
+            )))
+        };
+        assert_eq!(refused(409, r#"{"error":"ended"}"#), Ok(None));
+        // Any other refusal is an error, so the link is tried again, not dropped.
+        for (status, body) in [
+            (409, r#"{"error":"control_room"}"#),
+            (409, "not json"),
+            (400, r#"{"error":"ended"}"#),
+            (400, r#"{"error":"bad_until"}"#),
+            (503, "{}"),
+        ] {
+            assert!(refused(status, body).is_err(), "{status} {body}");
+        }
+        let made = ureq::Response::new(201, "Created", r#"{"id":"i1"}"#).unwrap();
+        assert_eq!(
+            until_reply(Ok(made)),
+            Ok(Some(serde_json::json!({"id": "i1"})))
+        );
     }
 
     #[test]
