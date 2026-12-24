@@ -57,7 +57,16 @@ pub trait Host {
     fn projects(&self) -> Result<Vec<(String, String)>, String>;
     /// The host's own name, to notice a person @-mentioning them.
     fn name(&self) -> String;
+    /// The agents of the project's swarm: the ones `held_screen` and `press` can reach.
     fn agents(&self, project: &str) -> Result<Vec<AgentState>, String>;
+    /// The agents this Mac's own node may be running in each of `projects` that can have one, or
+    /// why they couldn't be read. One read answers for them all.
+    fn node_agents(
+        &self,
+        _projects: &[(String, String)],
+    ) -> BTreeMap<String, Result<Vec<AgentState>, String>> {
+        BTreeMap::new()
+    }
     /// The tasks to show: they can be `beads::LIST_GAP` behind what others changed.
     fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String>;
     /// The tasks as they are now, for a command that decides a write from one.
@@ -248,6 +257,7 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
         }
     };
     let me = host.name().trim().to_string();
+    let mut on_node = host.node_agents(&projects);
     let projects = projects
         .into_iter()
         .take_while(|_| go())
@@ -268,6 +278,12 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             let beads = host.beads(&id);
             unread |= beads.is_err();
             let thread = host.thread(&id).ok();
+            // Both lists or neither: part of them would be a wrong count. A prompt above is the
+            // swarm's alone, so a node that can't be read hides no question.
+            let agents = agents.and_then(|mut all| {
+                all.extend(on_node.remove(&id).unwrap_or_else(|| Ok(Vec::new()))?);
+                Ok(all)
+            });
             ProjectLook {
                 id,
                 name,
@@ -436,6 +452,19 @@ fn phone_agents(agents: &[AgentState]) -> Vec<AgentState> {
             ..a.clone()
         })
         .collect()
+}
+
+/// One of the node's agents as the roster lists it. Its state is the node's own word for it, such
+/// as `running` or `unconfirmed`; the node doesn't say whether it is busy.
+fn node_agent(a: &serde_json::Value) -> AgentState {
+    let word = |k: &str| a[k].as_str().unwrap_or_default().to_string();
+    AgentState {
+        name: word("name"),
+        role: word("role"),
+        state: word("life"),
+        backend: a["runtime"].as_str().map(str::to_string),
+        ..AgentState::default()
+    }
 }
 
 fn fresh_id() -> String {
@@ -1298,17 +1327,41 @@ impl Host for AppHost {
         let p = self.project(project)?;
         match self.bridge.status(&p) {
             Ok(s) => Ok(s.agents),
-            // A swarm that isn't running has no agents. The node's aren't in its status, so a
-            // project with one there is never said to have none.
+            // A swarm that isn't running has no agents.
             Err(e)
-                if (crate::kitchen_revive::not_open(&e).is_some()
-                    || crate::bridge::unknown_kitchen(&e))
-                    && !crate::node_local::may_run_any(&self.bridge.home(), &p.id) =>
+                if crate::kitchen_revive::not_open(&e).is_some()
+                    || crate::bridge::unknown_kitchen(&e) =>
             {
                 Ok(Vec::new())
             }
             Err(e) => Err(e.to_string()),
         }
+    }
+    fn node_agents(
+        &self,
+        projects: &[(String, String)],
+    ) -> BTreeMap<String, Result<Vec<AgentState>, String>> {
+        // Only a project on this Mac runs agents on its node.
+        let here: Vec<&String> = projects
+            .iter()
+            .map(|(id, _)| id)
+            .filter(|id| self.project(id).is_ok_and(|p| p.is_local()))
+            .collect();
+        if here.is_empty() {
+            return BTreeMap::new();
+        }
+        let live = crate::node_local::live_agents(&self.bridge.home());
+        here.into_iter()
+            .map(|id| {
+                let mine = live.as_ref().map_err(Clone::clone).map(|all| {
+                    all.iter()
+                        .filter(|a| a["project"] == id.as_str())
+                        .map(node_agent)
+                        .collect()
+                });
+                (id.clone(), mine)
+            })
+            .collect()
     }
     fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
         crate::beads::list(&self.bridge, &self.project(project)?).map_err(|e| e.to_string())
@@ -2218,6 +2271,7 @@ mod tests {
         fail_move: RefCell<bool>,
         move_error: RefCell<Option<String>>,
         agents_error: RefCell<Option<String>>,
+        node_error: RefCell<Option<String>>,
     }
 
     impl Fake {
@@ -2250,6 +2304,16 @@ mod tests {
                 return Err(e);
             }
             Ok(serde_json::from_value(self.agents.borrow().clone()).unwrap())
+        }
+        fn node_agents(
+            &self,
+            projects: &[(String, String)],
+        ) -> BTreeMap<String, Result<Vec<AgentState>, String>> {
+            let Some(e) = self.node_error.borrow().clone() else {
+                return BTreeMap::new();
+            };
+            let failed = projects.iter().map(|(id, _)| (id.clone(), Err(e.clone())));
+            failed.collect()
         }
         fn beads(&self, _: &str) -> Result<Vec<crate::beads::Bead>, String> {
             if *self.fail_beads.borrow() {
@@ -4468,5 +4532,28 @@ mod tests {
         );
         assert_eq!(p["agents"], serde_json::Value::Null);
         assert!(p["error"].as_str().unwrap().contains("os error 35"), "{p}");
+    }
+
+    #[test]
+    fn a_node_that_cant_be_read_neither_hides_nor_closes_an_agents_question() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        *h.node_error.borrow_mut() = Some("the node didn't answer".into());
+        h.blocked(PROMPT);
+        let asks = |c: &Control, out: &[Wire]| -> Vec<serde_json::Value> {
+            let asks = out.iter().filter(|f| f.kind == "ask");
+            asks.map(|f| open(c, f)["open"].clone()).collect()
+        };
+        let out = c.tick(&h);
+        assert_eq!(asks(&c, &out), [true]);
+        let roster = out.iter().find(|f| f.kind == "agents").expect("a roster");
+        let p = open(&c, roster)["projects"][0].clone();
+        assert_eq!(p["agents"], serde_json::Value::Null);
+        assert_eq!(p["error"], "the node didn't answer");
+        // Answered on the Mac: its close still reaches the phone.
+        *h.agents.borrow_mut() = serde_json::json!([{"name": "eng1", "state": "busy"}]);
+        *h.screen.borrow_mut() = String::new();
+        let out = c.tick(&h);
+        assert_eq!(asks(&c, &out), [false]);
     }
 }
