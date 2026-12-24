@@ -1,3 +1,5 @@
+pub mod log_link;
+
 pub mod account_launch;
 pub mod account_signin;
 pub mod accountable;
@@ -15,6 +17,7 @@ pub mod asks;
 pub mod attention;
 pub mod audit;
 pub mod auth;
+pub mod autonomy_policy;
 mod autoscale;
 pub mod bd_mirror;
 pub mod beads;
@@ -76,6 +79,7 @@ pub mod library_room;
 pub mod limit_move;
 pub mod links;
 mod local_web;
+pub mod log_copy;
 pub mod machines;
 mod memory_credits;
 pub mod memory_store;
@@ -628,6 +632,10 @@ const GUEST_SAFE: &[&str] = &[
     // This Mac's own window, settings, logs, updates and dictation.
     "app_version",
     "get_settings",
+    "log_copy_text",
+    "log_link_delete",
+    "log_link_make",
+    "log_links",
     "log_ui",
     "notify",
     "open_in_app",
@@ -641,6 +649,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_move_paused",
     "set_replacements",
     "set_switch_at",
+    "set_theme",
     "set_title",
     "update_check",
     "update_restart",
@@ -4299,6 +4308,66 @@ async fn idea_undo(b: State<'_, Bridge>, id: String, idea: String) -> R<()> {
 #[tauri::command]
 fn host_name(b: State<'_, Bridge>) -> String {
     b.host_author().name
+}
+
+/// Copy logs: Yoke's recent log for the clipboard, with all but what is known to be safe hidden
+/// (`log_copy`).
+#[tauri::command]
+async fn log_copy_text<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    links: State<'_, Arc<log_link::LogLinks>>,
+) -> Result<String, String> {
+    let version = app.package_info().version.to_string();
+    let links = Arc::clone(links.inner());
+    // one-shot: cleans the log for the copy the person pressed
+    tauri::async_runtime::spawn_blocking(move || {
+        links.copy(|| {
+            Ok(log_copy::text(
+                &version,
+                &report::os_line(),
+                &report::recent(),
+            ))
+        })
+    })
+    .await
+    .map_err(|_| "Couldn't clean the logs, so nothing was copied.".to_string())?
+}
+
+/// Put the text the last Copy logs showed behind a secret link on yoke.is, as the signed-in person.
+#[tauri::command]
+async fn log_link_make(
+    links: State<'_, Arc<log_link::LogLinks>>,
+    stop: State<'_, Arc<stop::Stop>>,
+) -> R<log_link::LinkView> {
+    let links = Arc::clone(links.inner());
+    let unstopped = stop.unstopped_since();
+    // one-shot: the upload the person pressed
+    tauri::async_runtime::spawn_blocking(move || links.make(auth::access_token, unstopped))
+        .await
+        .unwrap_or_else(|_| Err("Couldn't make the link. Try again.".into()))
+        .map_err(|message| UiError {
+            kind: sharing_error_kind(&message).into(),
+            message,
+        })
+}
+
+/// Delete a log link on yoke.is before its week is up.
+#[tauri::command]
+async fn log_link_delete(
+    links: State<'_, Arc<log_link::LogLinks>>,
+    url: String,
+) -> Result<log_link::Deleted, String> {
+    let links = Arc::clone(links.inner());
+    // one-shot: the delete the person pressed
+    tauri::async_runtime::spawn_blocking(move || links.delete(&url))
+        .await
+        .map_err(|_| "Couldn't delete the link. Try again.".to_string())?
+}
+
+/// This Mac's log links still within their week.
+#[tauri::command]
+fn log_links(links: State<'_, Arc<log_link::LogLinks>>) -> Result<Vec<log_link::LinkView>, String> {
+    links.list()
 }
 
 /// Change a bead from the board as the host; returns the name it was recorded under.
@@ -9556,6 +9625,7 @@ pub fn run() {
     storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
     let live_streams = Arc::new(streams::Streams::new(store_dir.clone()));
+    let link_store = Arc::new(log_link::LogLinks::new(store_dir.clone()));
     // A stop the server never confirmed before Yoke quit, or a start a crash left half made, ends
     // now; a pause owed by a Stop made while offline goes too.
     if live_streams.unfinished().is_ok_and(|left| !left.is_empty())
@@ -9917,6 +9987,7 @@ pub fn run() {
         .manage(rooms)
         .manage(item_shares)
         .manage(live_streams)
+        .manage(link_store)
         .manage(controls)
         .manage(guest)
         .manage(updater::Staged::default())
@@ -10148,6 +10219,7 @@ pub fn run() {
             person_photo,
             auth_cancel_sign_in,
             attention::set_badge,
+            attention::set_theme,
             attention::set_title,
             attention::notify,
             list_projects,
@@ -10351,6 +10423,10 @@ pub fn run() {
             set_agent_sessions,
             updater::app_version,
             report::report_preview,
+            log_copy_text,
+            log_link_delete,
+            log_link_make,
+            log_links,
             report::report_send,
             support_ticket_create,
             support_ticket_read,
@@ -11660,7 +11736,8 @@ mod tests {
     }
 
     fn eventually(what: &str, done: impl Fn() -> bool) {
-        let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // Long: a build starts several programs, and a loaded Mac has taken over 10 s to begin one.
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !done() {
             assert!(std::time::Instant::now() < by, "never happened: {what}");
             std::thread::sleep(std::time::Duration::from_millis(20));
