@@ -65,8 +65,8 @@ function pick(key: string): void {
   const to = groups().flatMap((g) => g.choices).find((c) => c.key === key);
   // Gone since the list was drawn: the redraw puts the list right.
   if (to) {
-    sendDmAt(key);
     to.open();
+    sendDmAt(key);
   }
   render();
   if (to) document.querySelector<HTMLTextAreaElement>(".dm-panel textarea")?.focus();
@@ -90,10 +90,13 @@ export function syncTo(panel: HTMLElement, key: string): void {
   const list = row.querySelector("select")!;
   const all = groups();
   const of = JSON.stringify([key, all]);
-  if (list.dataset.of === of) return;
-  list.dataset.of = of;
   const known = all.some((g) => g.choices.some((c) => c.key === key));
-  const nobody = h("option", { value: "", disabled: "" }, key === FINDING ? "Choose who to write to" : "Someone no longer listed");
-  list.replaceChildren(...(known ? [] : [nobody]), ...all.map((g) => h("optgroup", { label: g.label }, ...g.choices.map((c) => h("option", { value: c.key }, c.label)))));
-  list.value = known ? key : "";
+  if (list.dataset.of !== of) {
+    list.dataset.of = of;
+    const nobody = h("option", { value: "", disabled: "" }, key === FINDING ? "Choose who to write to" : "Someone no longer listed");
+    list.replaceChildren(...(known ? [] : [nobody]), ...all.map((g) => h("optgroup", { label: g.label }, ...g.choices.map((c) => h("option", { value: c.key }, c.label)))));
+  }
+  // At every draw: a panel kept while closed (the notes) still holds the pick that left it.
+  const value = known ? key : "";
+  if (list.value !== value) list.value = value;
 }

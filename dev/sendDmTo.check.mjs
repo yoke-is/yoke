@@ -64,6 +64,13 @@ try {
     await panel.getByRole('button', { name: 'Undo' }).click();
     await note.waitFor();
 
+    // To someone in the same project and back: To names whose panel it is.
+    await to.selectOption({ label: groups[1][1][1] });
+    await heading.filter({ hasText: 'Sam Ortiz' }).waitFor();
+    await to.selectOption({ label: 'Yourself' });
+    await heading.filter({ hasText: 'Yourself' }).waitFor();
+    assert.equal(await chosen(), 'Yourself');
+
     // Back to the founder: the words written for them are still there.
     await to.selectOption({ label: 'DROdio' });
     await heading.filter({ hasText: 'DROdio' }).waitFor();

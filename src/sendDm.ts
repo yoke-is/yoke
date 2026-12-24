@@ -17,7 +17,8 @@ export function startSendDm(prefill: string): void {
   words = prefill;
 }
 
-export function sendDmAt(conversation: string): void {
+/** Send DM opened `conversation`; null once one is opened another way. */
+export function sendDmAt(conversation: string | null): void {
   at = conversation;
 }
 

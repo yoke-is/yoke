@@ -193,12 +193,14 @@ export const supportTeammates = (): SupportMember[] => (sameAccount() ? team.fil
 /** Open conversation `id`; the panel marks it read once it is on screen. */
 export function openSupportConversation(id: number): void {
   closeSelf();
+  sendDmAt(null);
   open = { conversation: id, to: null, prefill: "", error: null, sending: false };
 }
 
 /** Write to `to`: their conversation with this person, or a new one. */
 export function openSupportTo(to: SupportMember, prefill: string): void {
   closeSelf();
+  sendDmAt(null);
   const had = conversations.find((c) => c.as === "user" && c.with.handle === to.handle);
   open = { conversation: had?.id ?? null, to, prefill, error: null, sending: false };
 }
@@ -206,6 +208,8 @@ export function openSupportTo(to: SupportMember, prefill: string): void {
 export function closeSupport(): void {
   open = null;
   closeSelf();
+  // Every project conversation opens through here too (openDm).
+  sendDmAt(null);
 }
 
 /** The person's notes to themselves, in place of a Yoke team conversation. */
@@ -246,8 +250,8 @@ export async function writeToFounder(prefill: string): Promise<void> {
       sendDmAt(TO_SELF);
       writeToSelf();
     } else if (to) {
-      sendDmAt(toTeam(to.handle));
       openSupportTo(to, prefill);
+      sendDmAt(toTeam(to.handle));
     } else finding.error = "No one on the Yoke team can take messages here yet. Create a ticket instead.";
   } catch (e) {
     if (open === finding) finding.error = failed(e, "Yoke couldn't reach the Yoke team.");

@@ -244,6 +244,36 @@ describe("who Send DM can write to", () => {
     expect(people()).toEqual(["Mo · Theirs"]);
   });
 
+  it("To names whose conversation is open after going from yourself to someone and back", async () => {
+    const { s, draw, pick } = await load();
+    await s.writeToFounder(HEY);
+    await pick("Yourself");
+    await pick("Sam Ortiz · Demo");
+    await pick("Yourself");
+    expect(draw().querySelector("h3")!.textContent).toBe("Yourself");
+    expect(chosen(draw())).toBe("Yourself");
+    await pick("Sam Ortiz · Demo");
+    expect(draw().querySelector("h3")!.textContent).toBe("Sam Ortiz");
+  });
+
+  it("shows no To when the conversation Send DM had open is opened again another way", async () => {
+    const { s, draw, pick } = await load();
+    const { openDm, closeDm } = await import("../dm");
+    await s.writeToFounder(HEY);
+    await pick("Sam Ortiz · Demo");
+    closeDm();
+    openDm("p", "user_sam");
+    expect(draw().querySelector("select")).toBeNull();
+    app.call.mockResolvedValueOnce({ ok: true, member: null, next: null, last: 1, conversations: [{ id: 7, as: "user", with: DRODIO, messages: [{ id: 1, from: "them", body: "hi", created_at: "2026-12-21T10:00:00.000Z" }] }] });
+    await s.refreshSupport();
+    await s.writeToFounder(HEY);
+    expect(chosen(draw())).toBe("DROdio");
+    s.closeSupport();
+    s.openSupportConversation(7);
+    expect(draw().querySelector("h3")!.textContent).toBe("DROdio");
+    expect(draw().querySelector("select")).toBeNull();
+  });
+
   it("shows no To in a conversation opened any other way, and keeps an open list across redraws", async () => {
     const { s, draw } = await load();
     await s.writeToFounder(HEY);
