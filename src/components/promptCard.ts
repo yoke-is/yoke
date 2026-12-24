@@ -18,7 +18,7 @@ export function promptCards(p: Project, beforeOpenLive?: () => void): HTMLElemen
   const closed = prompts.closed.get(p.id) ?? [];
   const said = prompts.note.get(p.id);
   const late = prompts.tooLate.has(p.id) ? said : undefined;
-  const note = late ? undefined : said ?? prompts.pressed.get(p.id)?.text;
+  const note = (late ? undefined : said) ?? prompts.pressed.get(p.id)?.text;
   const cards = inOrder([...(prompts.open.get(p.id) ?? []), ...closed]).map((ask) => {
     const el = closed.includes(ask) ? closedCard(p, ask) : card(p, ask, beforeOpenLive);
     if (late && prompts.about.get(p.id)?.includes(ask.agent)) el.title = late;

@@ -571,6 +571,23 @@ describe("a press that finds its prompt gone", () => {
   const world = (answer: () => unknown, screen: unknown[]) => app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? screen : answer()));
   const answers = () => app.call.mock.calls.filter((c) => c[0] === "agent_answer");
 
+  it.each([["late first", true], ["late last", false]])("still says what another agent's answer pressed (%s)", async (_when, lateFirst) => {
+    const { prompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    const bea = { ...ask, id: "pbea", agent: "bea" };
+    prompts.open.set("p", [ask, bea]);
+    const settleOf = new Map<string, (v: unknown) => void>();
+    app.call.mockImplementation((async (cmd: string, args: { ask: string }) => (cmd === "agent_prompts" ? [] : new Promise((r) => settleOf.set(args.ask, r)))) as never);
+    for (const card of promptCards(p as never)) card.querySelector("button")!.click();
+    for (const [id, how] of lateFirst ? [["pabc", "gone"], ["pbea", "pressed"]] : [["pbea", "pressed"], ["pabc", "gone"]]) {
+      settleOf.get(id)!(how);
+      await settle();
+    }
+    const shown = promptCards(p as never);
+    expect(shown.find((e) => e.dataset.ask === "pabc")!.title).toBe(missed);
+    expect(shown.at(-1)!.textContent).toBe("Pressed \u201cYes\u201d on bea's terminal.");
+  });
+
   it("marks only its own agent's card, and a press that failed for another reason after it is still said", async () => {
     const { prompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");
