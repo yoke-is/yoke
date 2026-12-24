@@ -73,14 +73,15 @@ describe("lookup", () => {
     const by = (author, commits, main = commit(author)) => credited(byPr, pull(commits, { author }), main);
     expect(await by(person, [commit(agent), commit(agent)])).toEqual(["gh-11"]);
     expect(await by(person, [commit(agent), commit(other)]), "beside another person's").toEqual(["gh-11", "gh-12"]);
-    expect(await by(person, [commit(agent, [other])]), "and whoever the agent names").toEqual(["gh-11", "gh-12"]);
+    expect(await by(person, [commit(agent, [other])]), "not when the agent names whose it is").toEqual(["gh-12"]);
+    expect(await by(person, [commit(agent, [agent])]), "but when it names only an agent").toEqual(["gh-11"]);
     expect(await by(person, [commit(other, [agent])]), "an agent that only helped somebody else").toEqual(["gh-12"]);
     expect(await by(person, [commit(shared), commit(agent, [], 2)]), "a merge the agent made").toEqual([]);
     expect(await by(shared, [commit(agent)]), "opened by a shared account").toEqual([]);
     expect(await by(agent, [commit(agent)]), "by the agent").toEqual([]);
     expect(await by(person, [commit(agent)], commit(agent)), "also when main's commit names only the agent").toEqual(["gh-11"]);
     const [byBot] = await lookup([byPr], "t", github(commit(agent), pull([commit(agent)], { author: {} })), lists);
-    expect(creditFor(byBot, lists), "by a bot, which GitHub gives no number").toEqual({ contributors: [], unlisted: [] });
+    expect(creditFor(byBot, lists), "by a bot, which is no User on GitHub").toEqual({ contributors: [], unlisted: [] });
     expect(await by(null, [commit(agent)]), "by an account since deleted").toEqual([]);
   });
   it("credits whoever wrote a PR's commits, also when the shared account opened it", async () => {

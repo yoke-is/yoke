@@ -10,10 +10,11 @@
 // Merges inside the PR don't count, since anyone can press Update branch, nor do commits it only carries from
 // a PR that landed on main before it (a stacked branch, or main's commits replayed). A commit pushed without a PR speaks for itself.
 // A person and the agents they bring count as one. An agent that commits from its person's account is that person
-// already; a commit by an account in AGENTS counts for whoever opened the PR it is in.
+// already; a commit by an account in AGENTS counts for the people it names as co-authors, or else for whoever opened the PR.
 // Everything else is "unknown", said openly:
 //   - SHARED accounts, which prove nothing about who wrote a change. None is listed now;
-//   - an agent's commit pushed without a PR, and commits GitHub ties to no account;
+//   - an agent's commit that names nobody, pushed without a PR or in one that no person's account opened;
+//   - commits GitHub ties to no account;
 //   - a PR that was never merged. (Its merge commit isn't compared with the entry's: main's early history was
 //     rewritten, so for older PRs GitHub names a commit that is no longer on main.)
 //   - an account on no list: the run names it, and a person adds it here if it is someone's own.
@@ -90,10 +91,10 @@ const carried = (c, pull, named) => [...(c.associatedPullRequests?.nodes ?? []),
   .some((p) => p && p.number !== pull.number && p.baseRefName === "main" && p.mergedAt && p.mergedAt < pull.mergedAt);
 
 // The commits written for a PR that was merged, each with its authors. One by an agent's own account
-// also has the PR's opener, whose agent it is.
+// that names no person is taken for the opener's agent's, and has the opener too.
 const writtenIn = (pull, agents, named = new Map()) => (pull?.mergedAt ? pull.commits.nodes.map((n) => n?.commit).filter(Boolean) : [])
   .filter((c) => c.parents.totalCount < 2 && !carried(c, pull, named)).map((c) => c.authors?.nodes ?? [c.author])
-  .map((nodes) => ({ authors: { nodes: agents.has(nodes[0]?.user?.databaseId) && pull.author?.databaseId ? [{ user: pull.author }, ...nodes] : nodes } }));
+  .map((nodes) => ({ authors: { nodes: pull.author?.databaseId && agents.has(nodes[0]?.user?.databaseId) && nodes.every((a) => !a?.user || agents.has(a.user.databaseId)) ? [{ user: pull.author }, ...nodes] : nodes } }));
 
 // The commits written for each entry ({ sha, pr }), in the order given; none when GitHub can't show any.
 export async function lookup(asked, token, fetcher = fetch, { shared, agents } = LISTS) {
