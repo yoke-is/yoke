@@ -1315,6 +1315,8 @@ mod tests {
         assert!(t.contains("It shows in this project's General channel"));
         assert!(t.contains("in a chat channel you're in, add \"channel\":\"NAME\", or"));
         assert!(t.contains("\"answers\":\"msg-<id>\" for that message's thread, no @recipient"));
+        assert!(t.contains("Keep that post to two or three sentences: the point, and any ask."));
+        assert!(t.contains("detail in a second post that answers the first, by the id below"));
         assert!(t.contains("from Pat"));
         assert!(t.contains("link it by its path from there: [Plan](docs/plan.md)"));
         assert!(t.contains("Never link another local path or a file:// address"));
