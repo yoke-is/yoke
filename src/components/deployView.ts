@@ -172,12 +172,14 @@ function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement 
 }
 /** Each project's note and Concierge reply as last drawn. */
 const bodies = new Map<string, { text: string; el: HTMLElement }>();
-/** Text drawn from Markdown. A redraw keeps the same element while the words are the same, so focus
- *  stays on a link or button in it, one that came in late (a pull request's pill) included. */
+/** Text drawn from Markdown. While focus is on a link or button in it, one that came in late (a pull
+ *  request's pill) included, a redraw with the same words keeps the element. Otherwise it is drawn
+ *  anew, which tries a failed read again. A page's card is always drawn anew: its buttons change it. */
 function noteBody(p: Project, text: string, kind: "note" | "reply"): HTMLElement {
   const key = `${kind}:${p.id}`;
   const drawn = bodies.get(key);
-  if (drawn?.text === text) {
+  const at = document.activeElement;
+  if (drawn?.text === text && at && drawn.el.contains(at) && !at.closest(".page-preview")) {
     rereadPrPills(drawn.el);
     return drawn.el;
   }
