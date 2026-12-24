@@ -111,6 +111,7 @@ function askNotes(ask: Ask): (HTMLElement | null)[] {
   ];
 }
 type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string; watching?: ReturnType<typeof setInterval>; draft?: string; saving?: boolean; saveError?: string;
+  /** Whether "Or write it yourself" is open, once it was opened or closed. */ writing?: boolean;
   /** The saved note open for editing, as typed so far. */ editing?: string; changing?: boolean; changeError?: string;
   /** The last edit or clear: the note before it, which Undo puts back, and the note it left (null when cleared). */ undo?: { was: string; left: string | null } };
 /** How often, and for how long, the tab looks for the note the Concierge was asked to write. */
@@ -154,17 +155,25 @@ function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement 
     state.saveError = undefined;
     render();
     call("deploy_note_save", { id: p.id, text }).then(
-      () => { state.draft = undefined; refresh(); },
+      () => { state.draft = state.writing = undefined; refresh(); },
       (e) => { state.saveError = plainSentence(call, e, { from: "the project's Mac", failed: "Yoke couldn't save the note." }); },
     ).finally(() => { state.saving = false; render(); });
   }, "deploy-note-save");
   focusKeyed(save, "deploy-note-save", "deploy-note-text");
   save.disabled = !!state.saving;
-  return h("details", { class: "deploy-note-write", ...(state.draft ? { open: "" } : {}) },
+  const form = h("details", { class: "deploy-note-write", ...(state.writing ?? state.draft ? { open: "" } : {}) },
     focusKeyed(h("summary", {}, "Or write it yourself"), "deploy-note-write"),
     h("p", {}, "Saved as .yoke/deploy.md in the project. Nothing is deployed."),
     box, save,
     state.saveError ? h("p", { role: "alert" }, state.saveError) : null);
+  form.addEventListener("toggle", () => (state.writing = form.open));
+  return form;
+}
+/** Text drawn from Markdown, its links and copy buttons keyed by their place in it. */
+function noteBody(p: Project, text: string, key: string, agent?: boolean): HTMLElement {
+  const body = h("div", { class: "deploy-note-body" }, ...markdown(text, undefined, undefined, "", undefined, p.id, undefined, agent));
+  body.querySelectorAll<HTMLElement>("button, a, [tabindex]").forEach((el, i) => { if (!el.dataset.focusKey) focusKeyed(el, `${key}:${i}`); });
+  return body;
 }
 /** Send `text` as the note in place of `previous`, the note shown: empty text clears it. */
 function changeNote(p: Project, state: Loaded, refresh: () => void, text: string, previous: string | null, undo: string | undefined) {
@@ -207,7 +216,7 @@ function savedNote(p: Project, note: string, state: Loaded, refresh: () => void)
   focusKeyed(clear, "deploy-note-clear");
   edit.disabled = clear.disabled = busy;
   return h("section", { class: "deploy-note" }, ...head,
-    h("div", { class: "deploy-note-body" }, ...markdown(note, undefined, undefined, "", undefined, p.id)),
+    noteBody(p, note, "deploy-note"),
     h("div", { class: "deploy-note-actions" }, edit, clear), error);
 }
 
@@ -319,7 +328,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
     reply ? h("section", { class: "deploy-note deploy-reply", "aria-label": "Concierge's reply" },
       h("h3", {}, "Concierge's reply"),
       h("p", {}, "Its final answer in Chat to the request to document deployment."),
-      h("div", { class: "deploy-note-body" }, ...markdown(reply, undefined, undefined, "", undefined, p.id, undefined, /* agent */ true))) : null,
+      noteBody(p, reply, "deploy-reply", true)) : null,
     shippingSection(p),
   );
 }

@@ -74,7 +74,7 @@ export function ciSection(s: Ci, a: Actions): HTMLElement | null {
   const command = s.error && s.command ? s.command : null;
   const alert = s.error
     ? h("div", {}, h("p", { role: "alert" }, s.error),
-      command ? h("div", { class: "deploy-ci-command" }, h("code", {}, command), copyButton(() => command, "Copy command")) : null)
+      command ? h("div", { class: "deploy-ci-command" }, h("code", {}, command), focusKeyed(copyButton(() => command, "Copy command"), "ci-copy-command")) : null)
     : null;
   if (!v) return s.error ? h("section", { class: "deploy-note deploy-ci", "aria-label": "Continuous integration" }, h("h3", {}, "Continuous integration"), alert) : null;
   const section = (...kids: (HTMLElement | string | null)[]) =>

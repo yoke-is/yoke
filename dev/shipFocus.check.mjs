@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 
-const SEL = '.deploy-view :is(button, a[href], input, select, textarea, summary)';
+const SEL = '.deploy-view :is(button, a[href], input, select, textarea, summary, [tabindex="0"])';
 const browser = await chromium.launch({ headless: true });
 const lost = [];
 const seen = new Set();
@@ -58,14 +58,19 @@ try {
       const page = await open('shipping=unknown');
       await page.locator('.deploy-note-write summary').click();
       const box = page.locator('.deploy-note-text');
+      await box.focus();
+      await page.waitForTimeout(100); // the form's toggle event has been heard
+      await page.evaluate(async () => (await import('/src/app.ts')).render());
+      assert.equal(await box.evaluate((el) => document.activeElement === el), true, 'the empty form stays open, with focus in it');
       await box.fill('It ships by hand.');
       await sweep(page, 'writing a note');
       await page.locator('.deploy-note-save').click();
       await page.locator('.deploy-note-edit:not(:disabled)').click();
       await sweep(page, 'editing the note');
-      await box.fill('It ships by hand, on Fridays.');
+      await box.fill('It ships by hand: [steps](https://example.com/steps) and [checks](https://example.com/checks).\n\n```\nmake ship\n```');
       await page.locator('.deploy-note-save').click();
       await page.locator('.deploy-note-undo:not(:disabled)').waitFor();
+      assert.ok(await page.locator('.deploy-note-body a').count() === 2, 'the note shows its links');
       await sweep(page, 'note saved');
     })(),
   ]);
