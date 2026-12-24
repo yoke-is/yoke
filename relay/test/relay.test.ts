@@ -3866,9 +3866,14 @@ describe("room keys and epochs", () => {
     const text = JSON.stringify(body ?? { rows: [row(0, r.host, device(1))] }).replace("HOST", r.host);
     const send = (close: boolean) => runInDurableObject(stub(r.room), async (room: Room) => {
       let go!: ReadableStreamDefaultController<Uint8Array>;
-      const stream = new ReadableStream<Uint8Array>({ start(c) { go = c; c.enqueue(new TextEncoder().encode(text.slice(0, 5))); } });
+      let consumed!: () => void;
+      const reading = new Promise<void>((resolve) => { consumed = resolve; });
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) { go = c; c.enqueue(new TextEncoder().encode(text.slice(0, 5))); },
+        pull() { consumed(); },
+      });
       const res = room.fetch(new Request("https://relay.test" + path, { method: "PUT", body: stream, headers: { authorization: `Bearer ${r.hostToken}`, "content-type": "application/json" } }));
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      await reading;
       if (close) await room.closeItemShares(r.host);
       go.enqueue(new TextEncoder().encode(text.slice(5))); go.close();
       const out = await res;

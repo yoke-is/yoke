@@ -258,6 +258,7 @@ describe("DELETE /api/account", () => {
       keyTables.map((table) => state.storage.sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n));
     const seedKeys = async (r: { stub: DurableObjectStub }, member = "user_me") => {
       await runInDurableObject(r.stub, (_, state) => {
+        // Optional metadata schema from PR #2786; current rooms need not have it.
         state.storage.sql.exec("CREATE TABLE IF NOT EXISTS chain_domains (member TEXT PRIMARY KEY, domain TEXT NOT NULL)");
         state.storage.sql.exec("INSERT INTO chain_domains VALUES (?, 'example.com')", member);
         state.storage.sql.exec("INSERT INTO room_keys VALUES (0, ?, 'device', 'wrapped', 'signer', 'signature', 0, 1)", member);
