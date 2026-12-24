@@ -118,13 +118,13 @@ export class GuestRoom {
     } catch (e) { if (badFrame) throw e; this.stoppedWriting(e); return false; }
   }
   /** Ends a waiting join for good, unless it has moved on by now. */
-  private async refuse(pending: RoomRecord, why: string) {
+  private async refuse(pending: RoomRecord, why: string, gone = false) {
     // Whoever finds the join gone says why, so the reason comes first.
     this.refused = why;
-    if (!await this.store.removePending(this.sub, pending).catch(() => false)) this.refused = null;
+    if (!await this.store.removePending(this.sub, pending, gone).catch(() => false)) this.refused = null;
   }
   /** Whether the relay has this person in the room, which it says with a hello; null when it can't be asked.
-   *  It takes someone in and spends their invite in one step, so this is sure once an invite is spent. */
+   *  It takes someone in and spends their invite in one step, so after "already used" the answer is final. */
   private askIfIn(token: string): Promise<boolean | null> {
     return new Promise(resolve => {
       let ws: WebSocket;
@@ -146,7 +146,7 @@ export class GuestRoom {
   async redeem() {
     const token = await this.env.token();
     // Redeeming means the relay holds no membership from the saved invite, so a newer one goes instead.
-    if (!await this.save(takeFallback)) throw new RoomChangedError();
+    if (!await this.save(record => { takeFallback(record); if (record.secret) record.tries = (record.tries ?? 0) + 1; })) throw new RoomChangedError();
     const pending = this.record;
     if (!pending.secret) return;
     const r = await this.env.fetch(`${pending.relay}/api/rooms/${pending.room}/redeem`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ invite: pending.secret, name: pending.name }) })
@@ -155,12 +155,19 @@ export class GuestRoom {
       const code = await r.json().then(v => v?.error).catch(() => '');
       const message = code === 'no_room' ? GONE : code === 'removed' ? "The host removed you, and this link can't let you back in. Ask them for a new one." : code === 'not_member' ? "This link can't let your Yoke account in. Ask the host for a new link." : r.status === 410 ? 'This invite has expired. Ask the host for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the host for a new link." : LATER;
       if (code === 'invite_used_or_unknown') {
-        // Another tab, or a try whose answer never came, may be what used it.
-        const isIn = await this.askIfIn(token);
-        if (isIn) return;
-        if (isIn === null) throw new Error(LATER);
+        // Another tab, or an earlier try whose answer never came, may be what used it. With no other
+        // try, someone who is in joined from another app, and only that one gets the project's key.
+        this.refused = message;
+        if (!await this.save()) throw new Error(message);
+        this.refused = null;
+        if (this.record.member) return;
+        if ((this.record.tries ?? 0) > 1) {
+          const isIn = await this.askIfIn(token);
+          if (isIn) return;
+          if (isIn === null) throw new Error(LATER);
+        }
       }
-      if (r.status === 403 || r.status === 410 || code === 'no_room') await this.refuse(pending, message);
+      if (r.status === 403 || r.status === 410 || code === 'no_room') await this.refuse(pending, message, code === 'no_room');
       throw new Error(message);
     }
     const reply = await r.json();
@@ -222,7 +229,7 @@ export class GuestRoom {
       return;
     }
     if (this.record.secret && code === 4005) {
-      await this.refuse(this.record, GONE);
+      await this.refuse(this.record, GONE, true);
       this.env.changed();
       if (!this.refused) this.retry();
       return;
@@ -274,7 +281,7 @@ export class GuestRoom {
           if (!pending.ack) pending.ack = { status: 'refused', error: 'Viewers can read this project but cannot send messages.' };
         }
         finishedJoin = !!record.secret;
-        delete record.secret; delete record.fallback;
+        delete record.secret; delete record.fallback; delete record.tries;
       })) return;
       if (this.record.access !== 'owner' || !this.record.admitted) this.cancelMemberRequests();
       if (finishedJoin) await this.env.persist();

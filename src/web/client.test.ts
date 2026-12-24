@@ -324,18 +324,23 @@ it('goes on when another tab used the invite first, and says when the relay is o
   second.dispose(); store.db.close();
 }, 20_000);
 
-for (const answer of ['hello', 'unauthorized', 'nothing'] as const) it(`asks whether it is in before giving up a used invite (${answer})`, async () => {
+for (const answer of ['hello', 'unauthorized', 'nothing', 'joined elsewhere'] as const) it(`asks whether it is in before giving up a used invite (${answer})`, async () => {
   const { encode } = await import('./seal');
   const room = 'c'.repeat(32), key = encode(new Uint8Array(32)), store = await BrowserStore.open(new IDBFactory(), `used-by-me-${answer}`);
   await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
   const session = new Map([['yoke.sub', 'A'], ['yoke.refresh', 'refresh']]);
   const authEnv: WebAuthEnv = { session: { getItem: k => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); }, removeItem: k => { session.delete(k); } }, channel: null, navigate: () => {}, now: () => 1000,
     fetch: (async () => new Response(JSON.stringify({ access_token: `h.${btoa(JSON.stringify({ sub: 'A' }))}.s`, refresh_token: 'refresh', expires_in: 3600 }))) as typeof fetch };
-  // The relay took this person in on another try, whose answer hasn't come: the invite is spent.
-  const transport = { fetch: (async (url: string) => url.endsWith('/redeem') ? Response.json({ error: 'invite_used_or_unknown' }, { status: 403 }) : Response.json({ projects: [], invites: [] })) as typeof fetch,
+  // Another tab tries too, and the relay took this person in on that try, whose answer hasn't come.
+  // Or they had joined with this invite in another app, and nothing else was tried here.
+  const transport = { fetch: (async (url: string) => {
+    if (!url.endsWith('/redeem')) return Response.json({ projects: [], invites: [] });
+    if (answer !== 'joined elsewhere') await store.updateRoom('A', (await store.rooms('A'))[0], record => { record.tries = (record.tries ?? 0) + 1; });
+    return Response.json({ error: 'invite_used_or_unknown' }, { status: 403 });
+  }) as typeof fetch,
     socket: () => {
       const socket = { close: () => {}, send: () => {
-        if (answer === 'hello') socket.onmessage!({ data: JSON.stringify({ type: 'hello', member: 'member-A', host: 'host', admitted: false, access: 'viewer' }) } as MessageEvent);
+        if (answer === 'hello' || answer === 'joined elsewhere') socket.onmessage!({ data: JSON.stringify({ type: 'hello', member: 'member-A', host: 'host', admitted: false, access: 'viewer' }) } as MessageEvent);
         else socket.onclose!({ code: answer === 'nothing' ? 1006 : 4001, reason: answer === 'nothing' ? '' : 'unauthorized' } as CloseEvent);
       } } as unknown as WebSocket;
       setTimeout(() => socket.onopen?.({} as Event));
@@ -346,7 +351,7 @@ for (const answer of ['hello', 'unauthorized', 'nothing'] as const) it(`asks whe
   if (answer === 'hello') {
     await joining;
     await expect.poll(async () => (await store.rooms('A'))[0]).toMatchObject({ room, key, member: 'member-A' });
-  } else if (answer === 'unauthorized') {
+  } else if (answer !== 'nothing') {
     await expect(joining).rejects.toThrow('This invite was already used');
     expect(await store.rooms('A')).toEqual([]);
   } else {
@@ -365,6 +370,9 @@ it('keeps a newer invite when the one before it is refused', async () => {
   await store.stageJoin('A', { ...link, secret: 'second' });
   expect(await store.removePending('A', record)).toBe(false);
   expect(await store.rooms('A')).toHaveLength(1);
+  // With the project itself gone, no invite to it is any use.
+  expect(await store.removePending('A', record, true)).toBe(true);
+  expect(await store.rooms('A')).toEqual([]);
   store.db.close();
 });
 

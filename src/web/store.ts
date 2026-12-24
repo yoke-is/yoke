@@ -12,6 +12,8 @@ export interface RoomRecord {
   /** A newer invite opened while this join was pending. It is redeemed only if the relay has no
    * membership from the first one. */
   fallback?: Invite;
+  /** How often this browser has asked to join with the saved invite, in any tab. */
+  tries?: number;
   /** The channels the host's app says this person can read, the keys of their private ones (oldest
    * first), private messages no key has opened yet, and when this browser last said it reads them. */
   shared?: import('./channels').SharedChannels; channel_keys?: Record<string, string[]>; sealed?: string[]; reads_said?: number;
@@ -22,6 +24,7 @@ export function takeFallback(room: RoomRecord) {
   const next = room.fallback;
   if (!next) return;
   delete room.fallback;
+  delete room.tries;
   if (!room.secret || room.member) return;
   room.secret = next.secret; room.key = next.key ?? room.key;
   delete room.key_token; delete room.key_ask; delete room.key_asked;
@@ -97,12 +100,13 @@ export class BrowserStore {
       return { record, existing: false };
     });
   }
-  /** False when the join has moved on: finished in another tab, or given a newer invite. */
-  async removePending(sub: string, pending: RoomRecord) {
+  /** False when the join has moved on: finished in another tab, or given a newer invite. `gone`: the
+   *  project itself is, so a newer invite is no use either. */
+  async removePending(sub: string, pending: RoomRecord, gone = false) {
     return this.transaction(async (r, rooms, tx) => {
       signedIn(r, sub);
       const current = rooms.find(room => sameJoin(room, pending));
-      const waits = !!current && !current.member && !current.fallback && current.secret === pending.secret;
+      const waits = !!current && !current.member && (gone || (!current.fallback && current.secret === pending.secret));
       if (waits) tx.objectStore('rooms').delete(pending.room);
       return !current || waits;
     });
@@ -130,7 +134,7 @@ export class BrowserStore {
       if (!room.secret && room.member) return;
       if (!pending.secret || room.secret !== pending.secret) throw new RoomChangedError();
       Object.assign(room, joined);
-      delete room.secret; delete room.fallback;
+      delete room.secret; delete room.fallback; delete room.tries;
     });
   }
   async signOut(sub: string, forget = false, expected?: string, beforePurge?: () => void): Promise<boolean> {
