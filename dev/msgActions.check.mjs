@@ -5,6 +5,7 @@
 // With "before", only screenshots are taken (for comparing with the code before a change).
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
+import { closeReplies } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
 const before = process.argv[3] === 'before';
@@ -20,7 +21,9 @@ try {
   await box.fill('Ship the onboarding copy today.');
   await box.press('Enter');
   await page.locator('main.chat .msg.me').last().waitFor();
-  const rows = [['reply', 'main.chat .msg:not(.progress):has(> .reply-body)'], ['mine', 'main.chat .msg.me']];
+  const rows = [['mine', 'main.chat .msg.me'], ['reply', '.thread-panel .msg:not(.progress):has(> .reply-body)']];
+  /** An agent's answer is in its question's thread. */
+  const reach = async (name) => { if (name === 'reply') await page.locator('main.chat .thread-bar').last().click(); };
   // Copy, then Reply, then the Secret link when there is one, then the ⋯ menu.
   const order = async (who, name, secret) => {
     const kids = await who.evaluate((el) => [...el.children].map((c) => c.className));
@@ -31,6 +34,7 @@ try {
     expected.forEach((re, i) => assert.match(kids[copy + 2 + i] ?? '', re, `${name}: then ${secret ? 'Secret link, then ⋯' : '⋯'} (${kids.join(' | ')})`));
   };
   for (const [name, sel] of rows) {
+    await reach(name);
     const msg = page.locator(sel).last();
     await msg.scrollIntoViewIfNeeded();
     await msg.hover();
@@ -59,10 +63,7 @@ try {
     await page.keyboard.press('Escape');
   }
   if (!before) {
-    const msg = page.locator('main.chat .msg:not(.progress):has(> .reply-body)').last();
-    await msg.hover();
-    await msg.locator(':scope > .who .message-reply').click();
-    await page.locator('.ref-slot .reply-quote').waitFor();
+    await closeReplies(page);
 
     // With no Secret link to offer (a publisher that can't share here), More follows Reply.
     await page.evaluate(async () => {
@@ -71,6 +72,7 @@ try {
     });
     await page.locator('main.chat .message-secret-link').first().waitFor({ state: 'detached' });
     for (const [name, sel] of rows) {
+      await reach(name);
       const msg = page.locator(sel).last();
       await msg.hover();
       await order(name === 'mine' ? msg.locator('.bubble') : msg.locator(':scope > .who'), `${name} without a Secret link`, false);

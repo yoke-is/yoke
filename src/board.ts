@@ -98,6 +98,7 @@ import { discussionSignature, withComments, type DiscussionLine } from "./epicDi
 import { CanvasIcon, icon } from "./components/icons";
 import type { SecretLinkTarget } from "./components/secretLinkButton";
 import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
+import { docLink } from "./components/docLink";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, plainWords, type Project, type UiError } from "./logic";
@@ -120,6 +121,7 @@ import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } 
 import { beadsRead } from "./beadsReads";
 import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
 import { termHelp } from "./components/termHelp";
+import { onItsWay } from "./components/waitingRoom";
 import { withHelpAsk } from "./components/helpAsk";
 import { liveServerMove, liveServerMoveKey } from "./room";
 
@@ -151,6 +153,10 @@ export interface ChatLinks {
   discuss?: (id: string, words: string, epic: boolean, holder: string | null) => Promise<string | null>;
   /** Whether this person may post there now: a Viewer only reads. */
   mayDiscuss?: () => boolean;
+  /** A task's or epic's Files: what was added on it, kept in the Library. Null when there's none to show. */
+  cardFiles?: (id: string, epic: boolean) => HTMLElement | null;
+  /** What that section shows, so an open card redraws when it changes. */
+  cardFilesKey?: (id: string) => string;
 }
 const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
 
@@ -344,6 +350,7 @@ class Board {
   private discussionErrors = new Map<string, string>();
   /** The discussion the open panel last drew, so a new line in the chat redraws it. */
   private drawnDiscussion = "";
+  private drawnFiles = "";
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
   /** A card dropped on Blocked, waiting for its optional reason. */
   private blocking: Bead | null = null;
@@ -375,6 +382,8 @@ class Board {
   private drawnStartReason: string | null = null;
   /** The state of the move to the live server the open task's Needs you offers, as drawn; null when it offers none. */
   private drawnMove: string | null = null;
+  /** Whether the drawn "not here yet" said its tasks were on their way. */
+  private drawnOnItsWay = false;
   private stopPillOverflow = () => {};
   private sharedItem: { id: string; kind: "task" | "epic"; onMissing: () => void } | null = null;
 
@@ -2551,6 +2560,7 @@ class Board {
         b.description ? this.taskSection("Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
 
         this.mediaSection(data),
+        this.filesSection(known),
         // The card's comments sit in its discussion with the chat's messages about it, by time.
         this.discussionSection(assignee, byId, this.server ? this.withPosted(b.id, data.comments) : this.room ? [] : fromList ? null : splitComments(this.withPosted(b.id, data.comments)).comments),
         // Each child as its task ID pill, under its status column.
@@ -2861,6 +2871,7 @@ class Board {
         link.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
         return [link];
       }
+      if (x.kind === "doc") return [docLink(x.path, [inlineText(x.children)], { call: this.call, project: this.project.id, guest: !!this.room })];
       return [h(x.kind, {}, ...inline(x.children))];
     });
     const draw = (b: Block): HTMLElement[] => {
@@ -2890,8 +2901,15 @@ class Board {
     return taskMediaGrid(images, this.project.id, { ...this.links.pageAccess?.(), scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { id: this.project.id, url }), show: key => this.links.show(key) });
   }
 
+  private filesSection(b: Bead): HTMLElement | null {
+    this.drawnFiles = this.links.cardFilesKey?.(b.id) ?? "";
+    return this.links.cardFiles?.(b.id, isEpic(b)) ?? null;
+  }
+
   /** The chat may have changed: redraw the open panel if the messages naming its card did. */
   chatChanged() {
+    // The same refusal reads differently once this person is let in, or either end connects or drops.
+    if (this.error?.kind === "not_ready" && this.drawnOnItsWay !== onItsWay(this.project)) return this.render();
     if (this.startReason() !== this.drawnStartReason) {
       this.drawnStartReason = this.startReason();
       if (this.detail) this.render();
@@ -2911,7 +2929,8 @@ class Board {
     const data = this.snapshot ? this.shared(id) : this.detail?.data;
     const media = data && !("kind" in data) ? this.mediaFor(data) : [];
     const sameMedia = media.length === this.drawnMedia.length && media.every((image, i) => Object.keys(image).length === Object.keys(this.drawnMedia[i]).length && Object.entries(image).every(([key, value]) => key === "source" ? JSON.stringify(value) === JSON.stringify(this.drawnMedia[i].source) : value === this.drawnMedia[i][key as keyof TaskMedia]));
-    if (sameMedia && discussionSignature(this.links.discussion?.(id) ?? []) === this.drawnDiscussion) return;
+    const sameFiles = (this.links.cardFilesKey?.(id) ?? "") === this.drawnFiles;
+    if (sameMedia && sameFiles && discussionSignature(this.links.discussion?.(id) ?? []) === this.drawnDiscussion) return;
     const focused = document.activeElement as HTMLElement | null;
     const onPill = focused?.closest(".discussion-list") ? focused.dataset.msg : undefined;
     this.render();
@@ -3080,6 +3099,9 @@ class Board {
     }
     const retry = h("button", { type: "button" }, "Try again");
     retry.addEventListener("click", () => this.refresh());
+    // Just let in to someone's project: its tasks are still on their way.
+    this.drawnOnItsWay = onItsWay(this.project);
+    if (e.kind === "not_ready" && this.drawnOnItsWay) return this.state("Loading tasks…", e.message);
     if (isUnreachable(e)) return this.state(`Can't reach ${this.project.kitchen.host}.`, e.message, retry);
     return this.state("Can't read this project's tasks.", e.message, retry);
   }

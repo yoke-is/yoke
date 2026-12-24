@@ -26,8 +26,34 @@ interface Drawn {
   /** What the card was built from, and the list's lines by what each was built from. */
   cardOf: string;
   lines: Map<string, HTMLElement>;
+  /** What the box started with, and whose words it holds (`unsent`'s key), set at each draw. */
+  start: string;
+  draft: string;
+  sending: boolean;
 }
 let drawn: Drawn | null = null;
+
+/** Words typed and not sent in a conversation no longer drawn, by account and person, with why
+ *  their send failed if it did: they are back in the box when it opens again. */
+const unsent = new Map<string, { words: string; error: string | null }>();
+
+/** Keep what `d`'s box holds. A send on its way keeps its own words, once it is known to have failed. */
+function keepWords(d: Drawn, error: string | null = null) {
+  if (d.sending || !d.box.value.trim() || d.box.value === d.start) return;
+  // Others may be waiting already: written since a send that only now failed, or the other way round.
+  const had = unsent.get(d.draft);
+  unsent.set(d.draft, { words: had ? `${d.box.value}\n\n${had.words}` : d.box.value, error: error ?? had?.error ?? null });
+}
+
+/** Put kept words back in `d`'s box, before any typed there since. Returns why their send failed. */
+function restoreWords(d: Drawn): string | null {
+  const kept = unsent.get(d.draft);
+  if (!kept) return null;
+  unsent.delete(d.draft);
+  const since = d.box.value === d.start ? "" : d.box.value;
+  d.box.value = since.trim() ? `${kept.words}\n\n${since}` : kept.words;
+  return kept.error;
+}
 
 function line(m: SupportMessage, name: string): HTMLElement {
   const mine = m.from === "me";
@@ -58,14 +84,21 @@ function make(key: string, prefill: string): Drawn {
   box.value = prefill;
   const error = h("p", { class: "dm-error support-dm-error", role: "alert" });
   error.hidden = true;
-  const d: Drawn = { key, panel: null as unknown as HTMLElement, card: h("div", { class: "support-dm-card" }), list: h("ol", { class: "dm-lines support-dm-lines", "aria-live": "polite" }), box, send: null as unknown as HTMLButtonElement, error, count: -1, cardOf: "", lines: new Map() };
+  const d: Drawn = { key, panel: null as unknown as HTMLElement, card: h("div", { class: "support-dm-card" }), list: h("ol", { class: "dm-lines support-dm-lines", "aria-live": "polite" }), box, send: null as unknown as HTMLButtonElement, error, count: -1, cardOf: "", lines: new Map(), start: prefill, draft: "", sending: false };
   const go = () => {
     const text = box.value.trim();
     if (!text || d.send.disabled) return;
     d.send.disabled = true;
+    d.sending = true;
     void sendSupport(text).then((e) => {
+      d.sending = false;
       // Words typed while it was on its way stay.
-      if (!e && drawn === d && box.value.trim() === text) box.value = "";
+      if (!e && box.value.trim() === text) box.value = "";
+      if (drawn !== d) {
+        // Sent as it started, a failed one is still the person's to send again.
+        if (e) d.start = "";
+        keepWords(d, e);
+      }
       render();
     });
   };
@@ -99,6 +132,7 @@ export function supportDmPanel(): HTMLElement | null {
   if (state.selected && settingsInFront(state.selected)) return null;
   const o = supportOpen();
   if (!o) {
+    if (drawn) keepWords(drawn);
     drawn = null;
     return null;
   }
@@ -112,9 +146,19 @@ export function supportDmPanel(): HTMLElement | null {
   if (drawn?.key.startsWith("null:") && supportAccount()) drawn.key = mine(drawn.key.slice("null:".length));
   const same = drawn && (drawn.key === key || drawn.key === mine("finding") && o.to !== null
     || (drawn.key === mine(`to${o.to?.handle}`) && c?.as === "user" && c.with.handle === o.to?.handle));
-  if (!same) drawn = make(key, o.prefill);
+  if (!same) {
+    if (drawn) keepWords(drawn);
+    drawn = make(key, o.prefill);
+  }
   const d = drawn!;
   d.key = key;
+  const to = c?.as === "user" ? c.with.handle : o.to?.handle;
+  d.draft = mine(to ? `to${to}` : c ? `c${c.id}` : `finding${o.conversation ?? ""}`);
+  // Not while a send from this box is out: once it goes, only its own words may leave the box.
+  if (!d.sending) {
+    const why = restoreWords(d);
+    o.error ??= why;
+  }
   const name = c?.with.name ?? o.to?.name ?? "";
   const title = d.panel.querySelector<HTMLElement>(".side-panel-head h3");
   if (title) title.textContent = name || "Finding the Yoke team…";

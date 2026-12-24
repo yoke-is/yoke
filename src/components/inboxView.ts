@@ -1,5 +1,4 @@
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
-import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
 import { button, h } from "../dom";
@@ -12,13 +11,13 @@ import { ownHandles, selfHandles, showAnswerInChat, showInChat } from "./chatVie
 import { browserStore, markOpened, mentionMarks, openedIn, withMentionMarks } from "../mentionMarksLogic";
 import { agentChatLogOpen } from "./agentChatLogPanel";
 import { isGuestIn, ownProjects, viewerIn } from "../role";
+import { markSupportRead, openSupportConversation, unreadSupportMessages } from "../supportDm";
+import { clearForSupport } from "./supportDmPanel";
+import type { SupportInboxItem } from "../supportDmLogic";
 import { landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
 import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
-import { markSupportRead, openSupportConversation, unreadSupportMessages } from "../supportDm";
-import { clearForSupport } from "./supportDmPanel";
-import type { SupportInboxItem } from "../supportDmLogic";
 import { handsCount, handsSection, handsTaskIds, markTaskHandled } from "./hands";
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { needsYouTasks } from "./needsYouTasks";
@@ -635,7 +634,6 @@ function section(title: string, all: InboxItem[], now: number, f: InboxFilter, a
         h("span", { class: "inbox-who" }, i.who),
         h("span", { class: "inbox-text" }, inboxLine(i.text, [...names(now), ...handlesIn(i.project)])),
         i.mention ? h("span", { class: "visually-hidden" }, " Mentions you, not opened yet.") : null,
-        i.agent ? agentReviewBadge(i.text) : reviewBadge(i.text),
         h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
       ], () => {
         // Said inside an Inbox card: it is answered there, as the main chat doesn't show it.
@@ -745,10 +743,11 @@ export function inboxView(): HTMLElement {
   const sections = [
     // A gone project's approval has no priority to filter by, and no project but "all" to show under.
     mergeSection(ordered(asks, f, (a) => a.project, (a) => taskPriority(a.project, a.id), (a) => a.news?.at ?? 0), f.project === null ? orphans : [], now, reviewMerge, (a) => markTaskHandled(a.project, a.id)),
+    // Someone is waiting on each of these, so they come before the tasks and questions, however many.
+    requestsSection(held, f),
     section(NEEDS_YOU_TITLE, inbox.answer, now, f, true),
     handsSection((project, task) => keeps(f, project, task ? taskPriority(project, task) : null), (project, task) => (task ? taskPriority(project, task) : null), (project) => keeps({ ...f, priorities: [] }, project, null), (project, id) => merging.has(`${project} ${id}`)),
     needsYouSection(needing.filter((t) => !isMerge(t)), newsToList().filter((n) => !isMerge(n)), now, f),
-    requestsSection(held, f),
     projectsSection(f),
     dmSection(dms, now, f),
     supportSection(supportMessages(f), now),
