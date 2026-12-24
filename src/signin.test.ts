@@ -923,11 +923,11 @@ describe("Remove this Mac and Delete account", () => {
     expect(personChip()).not.toBeNull();
     expect(buttons()).toEqual(["Close", "Cancel", "Sign out", "Unpair and sign out"]);
     // Words that weren't written to be shown aren't.
-    unpairFail = { kind: "failed", message: "command failed: os error 13" };
+    unpairFail = { kind: "refused", message: "This Mac's Yoke node refused: couldn't forget the pairing: Permission denied (os error 13)" };
     click(dialog(), "Unpair and sign out");
     await settle();
     await settle();
-    expect(dialog().querySelector("[role=alert]")!.textContent).toBe("Couldn't unpair this Mac, so Yoke didn't sign you out. Try again.");
+    expect(dialog().querySelector("[role=alert]")!.textContent).toBe("Couldn't unpair this Mac, so Yoke didn't sign you out. Try again, and use Report a problem if it keeps happening.");
   });
 
   it("an unpair that fails because the session ended says so, and offers nothing more", async () => {
