@@ -48,8 +48,10 @@ try {
   const page = await browser.newPage();
   await page.goto(`${process.env.YOKE_MOCK_URL}?restart=off&startfails`);
   await page.locator('.concierge-start').click();
-  await page.getByText("Claude is not logged in").first().waitFor();
+  await page.locator(".restart-details summary").waitFor();
   await page.locator('.concierge-start:not([aria-disabled])').waitFor();
+  assert.equal(await page.locator(".restart-details p").isVisible(), false, "kitchen's words stay folded");
+  await page.getByText("Yoke couldn't start AD.").first().waitFor();
   await page.screenshot({ path: `${out}/start-fails.png`, animations: 'disabled' });
   assert.deepEqual(errors, []);
   console.log('start the Concierge check passed');

@@ -436,16 +436,29 @@ pub fn retry(
     Ok(())
 }
 
-/// The person starts `k`'s sous, and with it any of its other agents that have stopped, whether the
-/// whole kitchen is down or only its sous has exited. One already running is left as it is. It
-/// takes Stop's kitchen turn as [`reopen_later`] does; None when everything is stopped.
+/// The person starts `p`'s sous, and with it any of its other agents that have stopped, whether the
+/// whole kitchen is down or only its sous has exited. One already running is left as it is, one
+/// opened elsewhere a moment before included. It takes Stop's kitchen turn as [`reopen_later`]
+/// does; None when everything is stopped.
 pub fn start(
     b: &KitchenBridge,
     stop: &crate::stop::Stop,
-    k: &KitchenRef,
+    p: &crate::store::Project,
 ) -> Option<Result<(), BridgeError>> {
+    let k = &p.kitchen;
     stop.unless_stopped_in_turn(k, || {
-        let started = b.reopen_kitchen(k, None);
+        let started = b.reopen_kitchen(k, None).or_else(|e| {
+            let runs = b.status(p).is_ok_and(|st| {
+                st.agents
+                    .iter()
+                    .any(|a| a.role == "sous" && a.state != "exited")
+            });
+            if runs {
+                Ok(())
+            } else {
+                Err(e)
+            }
+        });
         match &started {
             Ok(()) => eprintln!(
                 "yoke: the person started kitchen {} on {} (undo: Stop)",
@@ -606,7 +619,7 @@ mod tests {
     if [ -e "$root/closed" ]; then
       echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open in /work/chef" >&2; exit 1
     fi
-    [ -e "$root/up" ] && exit 99
+    if [ -e "$root/up" ]; then [ -e "$root/status.json" ] && cat "$root/status.json" && exit 0; exit 99; fi
     echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" >&2; exit 1 ;;
   open)
     root=$(dirname "$0")
@@ -1048,6 +1061,28 @@ mod tests {
         (f, k)
     }
 
+    fn project(f: &Fake) -> crate::store::Project {
+        let mut all = f.b.store().load_projects().unwrap().unwrap();
+        all.remove(0)
+    }
+
+    #[test]
+    fn one_opened_elsewhere_just_before_the_press_counts_as_started_only_if_its_sous_runs() {
+        for (sous, starts) in [("idle", true), ("exited", false)] {
+            let (f, _) = closed_terminal("local");
+            fs::write(f.path("already"), "").unwrap();
+            fs::write(
+                f.path("status.json"),
+                format!(
+                    r#"{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","state":"{sous}"}}]}}"#
+                ),
+            )
+            .unwrap();
+            let started = start(&f.b, &f.stop, &project(&f)).unwrap();
+            assert_eq!(started.is_ok(), starts, "{sous}: {started:?}");
+        }
+    }
+
     #[test]
     fn a_swarm_that_stays_down_with_its_agents_saved_is_the_persons_to_start() {
         for host in ["local", "box"] {
@@ -1061,7 +1096,7 @@ mod tests {
                 );
             }
             assert_eq!(f.opens(), 0, "only the person starts it: {:?}", f.calls());
-            start(&f.b, &f.stop, &k).unwrap().unwrap();
+            start(&f.b, &f.stop, &project(&f)).unwrap().unwrap();
             read(&f, &k).unwrap();
             assert_eq!(phase(&f.b, &k), Some(Phase::Running));
             let open = f.calls().into_iter().find(|c| c[0] == "open").unwrap();
@@ -1083,11 +1118,14 @@ mod tests {
     fn a_start_that_fails_gives_kitchens_words_and_can_be_pressed_again() {
         let (f, k) = closed_terminal("local");
         fs::write(f.path("open-fails"), "").unwrap();
-        let why = start(&f.b, &f.stop, &k).unwrap().unwrap_err().to_string();
+        let why = start(&f.b, &f.stop, &project(&f))
+            .unwrap()
+            .unwrap_err()
+            .to_string();
         assert!(why.contains("Claude is not logged in"), "{why}");
         assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
         fs::remove_file(f.path("open-fails")).unwrap();
-        start(&f.b, &f.stop, &k).unwrap().unwrap();
+        start(&f.b, &f.stop, &project(&f)).unwrap().unwrap();
         read(&f, &k).unwrap();
     }
 
@@ -1096,15 +1134,15 @@ mod tests {
         let (f, k) = closed_terminal("local");
         f.stop.stop_and_wait("key", Duration::from_secs(20));
         assert!(matches!(read(&f, &k), Err(Down::Error(_))));
-        assert!(start(&f.b, &f.stop, &k).is_none());
+        assert!(start(&f.b, &f.stop, &project(&f)).is_none());
         assert_eq!(f.opens(), 0, "{:?}", f.calls());
     }
 
     #[test]
     fn a_stop_pressed_while_it_starts_suspends_what_it_opened() {
-        let (f, k) = closed_terminal("local");
+        let (f, _) = closed_terminal("local");
         fs::write(f.path("open-block"), "").unwrap();
-        let (b, stop, at) = (Arc::clone(&f.b), Arc::clone(&f.stop), k.clone());
+        let (b, stop, at) = (Arc::clone(&f.b), Arc::clone(&f.stop), project(&f));
         let starting = std::thread::spawn(move || start(&b, &stop, &at));
         until("kitchen is opening", || f.path("opening").exists());
         let stop = Arc::clone(&f.stop);

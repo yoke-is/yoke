@@ -3,7 +3,7 @@ import { render, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
 import { restartNote, startConcierge } from "./kitchenRestart";
-import { restartOf } from "../kitchenRestartLogic";
+import { conciergeOff, exitedConcierge, restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
 import { agentName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
@@ -250,7 +250,7 @@ export function agentsPanelOpener(p: Project): HTMLElement {
       return n ? `${n === 1 ? "another Mac's agents" : `${n} other Macs' agents`} ${says[w]}` : null;
     }),
   ].filter(Boolean).join("; ");
-  const needs = [own, ...others].some((w) => w === "unread" || w === "failed" || w === "off");
+  const needs = [own, ...others].some((w) => w === "unread" || w === "failed" || w === "off") || macs.some((r) => !isGuestIn(r.id) && conciergeOff(state.status.get(r.id)));
   const b = focusKeyed(iconButton(PanelRightOpen, said ? `Open the agents panel: ${said}` : "Open the agents panel", () => {
     setAgentsPanelCollapsed(false);
     render();
@@ -325,10 +325,10 @@ function macFold(p: Project, personShut: boolean, person?: string): MacFold {
   };
 }
 
-/** Whether an agent's row needs its person (a red mark: held, or its question or task waits on them),
- *  so a folded person still shows it. `remote` and `panel` as for `row`. */
+/** Whether an agent's row needs its person (a red mark: held, or its question or task waits on them; or
+ *  a Concierge that exited, which only they can start), so a folded person still shows it. `remote` and `panel` as for `row`. */
 function needsPerson(p: Project, a: AgentState, remote = false, panel: string | null = null): boolean {
-  return agentMark(p, a, rowTaskOf(p, a, remote, panel).task).color === "red";
+  return (exitedConcierge(a) && !isGuestIn(p.id)) || agentMark(p, a, rowTaskOf(p, a, remote, panel).task).color === "red";
 }
 
 /** A Front desk an earlier version saved still takes the project's chat first: say so, with the way back
@@ -436,9 +436,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
   const box = sous ? resumeBox(p) : null;
   const paused = box ? h("span", { class: "now thread-paused" }, `Agents' thread paused. To resume it, write in ${box}.`) : null;
-  // Its process ended while its kitchen stayed up, as closing the terminal it ran in does: messages
-  // to it are refused until it is started.
-  const off = sous && !guest && a.state === "exited" && connectionsRunning() ? h("span", { class: "not-running" }, h("span", {}, "Not running"), startConcierge(p)) : null;
+  const off = exitedConcierge(a) && !guest && connectionsRunning() ? h("span", { class: "not-running" }, h("span", {}, "Not running"), startConcierge(p)) : null;
   const tone = heldTone(a, tip);
   const roleLine = (opened ? [r.role, model] : closedPill ? [] : [r.role]).filter(Boolean).join(" · ");
   // A closed row on a task is its mark, arrow and pill alone: the mark's colour says its state.

@@ -2959,8 +2959,7 @@ async fn start_concierge(
 ) -> R<Option<String>> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        let kitchen = b.store().get_project(&id)?.kitchen;
-        match kitchen_revive::start(b, &stop, &kitchen) {
+        match kitchen_revive::start(b, &stop, &b.store().get_project(&id)?) {
             Some(started) => Ok(started.err().map(|e| e.to_string())),
             None => Err(UiError {
                 kind: "stopped".into(),

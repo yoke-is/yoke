@@ -278,5 +278,6 @@
 /* The agents panel while Yoke starts a project's agents again, after it couldn't, or when it is the person's to. */
 .restart-failed p, .restart-off p { margin: 0 0 8px; }
 .restart-failed .restart-retry, .restart-off .concierge-start { margin-bottom: 8px; }
+.not-running .concierge-off { min-width: 0; }
 .restart-details summary { cursor: pointer; color: var(--muted); }
 .restart-details p { margin: 6px 0 0; overflow-wrap: anywhere; }
