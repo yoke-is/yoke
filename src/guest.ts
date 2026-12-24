@@ -636,13 +636,12 @@ async function refreshGuest() {
     await loadProjects();
     if (state.joined?.room !== room) return;
   }
-  if (browserGuest && state.selected !== room) {
-    if (!v.member) {
-      state.joined = v;
-      render();
-    }
+  if (browserGuest && !v.member) {
+    state.joined = v;
+    render();
     return;
   }
+  if (browserGuest && state.selected !== room) return;
   state.joined = v;
   if (leavesOnItsOwn(v)) {
     // Nothing more to tell someone who is out.

@@ -82,6 +82,7 @@ export interface GuestEnv {
   /** Hello turned this connection's pending invite into a membership. */
   joined?: (room: GuestRoom) => void;
 }
+const GONE = "This project can't be opened any more. Ask the host for a new link.";
 export class GuestRoom {
   socket: WebSocket | null = null; connected = false; host: string | null = null; hostSeen = 0;
   removed = false; deleted = false; left_org = false; problem: string | null = null;
@@ -131,8 +132,8 @@ export class GuestRoom {
       .catch(() => { throw new Error("Yoke couldn't join this project just now. Try again."); });
     if (!r.ok) {
       const code = await r.json().then(v => v?.error).catch(() => '');
-      const message = code === 'removed' ? "The host removed you, and this link can't let you back in. Ask them for a new one." : code === 'not_member' ? "This link can't let your Yoke account in. Ask the host for a new link." : r.status === 410 ? 'This invite has expired. Ask the host for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the host for a new link." : "Yoke couldn't join this project just now. Try again.";
-      if (r.status === 403 || r.status === 410) await this.refuse(pending, message);
+      const message = code === 'no_room' ? GONE : code === 'removed' ? "The host removed you, and this link can't let you back in. Ask them for a new one." : code === 'not_member' ? "This link can't let your Yoke account in. Ask the host for a new link." : r.status === 410 ? 'This invite has expired. Ask the host for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the host for a new link." : "Yoke couldn't join this project just now. Try again.";
+      if (r.status === 403 || r.status === 410 || code === 'no_room') await this.refuse(pending, message);
       throw new Error(message);
     }
     const reply = await r.json();
@@ -194,7 +195,7 @@ export class GuestRoom {
       return;
     }
     if (this.record.secret && code === 4005) {
-      await this.refuse(this.record, "This project can't be opened any more. Ask the host for a new link.");
+      await this.refuse(this.record, GONE);
       this.env.changed();
       if (!this.refused) this.retry();
       return;

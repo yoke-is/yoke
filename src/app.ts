@@ -1,6 +1,7 @@
 // App state and the actions that change it. Components read `state` and call
 // actions; every action ends by asking for a render.
 
+import { browserGuest } from "./platform";
 import { holdForPress } from "./pressHold";
 import { invoke } from "@tauri-apps/api/core";
 import { rememberRemote } from "./remoteStatus";
@@ -257,6 +258,12 @@ export function showNotice(msg: string) {
 interface SwarmReport { projects: Project[]; ready: Project[]; failed: string[]; blocked: string[]; message: string | null }
 let swarmNotice: string | null = null;
 let projectLoad = 0;
+/** Keeps the selection on a listed project. A join still finishing isn't listed yet: the window
+ *  waits on that one, not on another project. */
+function selectListed() {
+  if (browserGuest && state.joined && !state.joined.member) state.selected = state.joined.room;
+  else if (!state.projects.some((p) => p.id === state.selected)) state.selected = state.projects[0]?.id ?? null;
+}
 export async function loadProjects() {
   const generation = ++projectLoad;
   try {
@@ -264,7 +271,7 @@ export async function loadProjects() {
     if (generation !== projectLoad) return;
     state.projects = projects;
     state.loaded = true;
-    if (!projects.some(p => p.id === state.selected)) state.selected = projects[0]?.id ?? null;
+    selectListed();
     // The project this Mac joined has its swarm on the host's Mac: nothing here to check, and the
     // reports below list only this Mac's own.
     const joined = projects.filter((p) => isGuestIn(p.id));
@@ -307,7 +314,7 @@ export async function loadProjects() {
     if (generation !== projectLoad) return;
     state.projects = projects;
     state.loadError = null;
-    if (!state.projects.some((p) => p.id === state.selected)) state.selected = state.projects[0]?.id ?? null;
+    selectListed();
   } catch (e) {
     state.loadError = e as UiError;
   }

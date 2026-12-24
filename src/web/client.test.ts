@@ -304,6 +304,13 @@ it('goes on when another tab used the invite first, and says when the relay is o
   expect(await store.rooms('A')).toHaveLength(1);
   out.dispose();
 
+  // The relay says the project is gone when it is asked to join, too: there is nothing to try again.
+  await store.removePending('A', (await store.rooms('A'))[0]);
+  const early = await createWebClient(cfg, authEnv, { ...transport, fetch: (async () => Response.json({ error: 'no_room' }, { status: 404 })) as typeof fetch }, [cfg.relay], async () => true, store);
+  await expect(early.invoke('guest_join', { link: `${cfg.relay}/join/${room}#k=${encode(new Uint8Array(32))}&i=waiting`, name: 'Alice' })).rejects.toThrow("This project can't be opened any more. Ask the host for a new link.");
+  expect(await store.rooms('A')).toEqual([]);
+  early.dispose();
+
   // Another tab was refused first, and has already let the join go.
   await store.write('A', { room, relay: cfg.relay, key: encode(new Uint8Array(32)), name: 'Alice', secret: 'waiting' });
   used = async () => { await store.removePending('A', (await store.rooms('A'))[0]); };

@@ -363,6 +363,23 @@ async function check(name, browser, viewport) {
       assert.deepEqual(seen.redeem, [secret, secret], `${when}: tried twice`);
       await done();
     }
+    for (const next of ['Join', 'reload']) {
+      // Someone with a project already isn't shown that one, under words about the other, while they wait.
+      const when = `invite, with a project already, the join fails, then ${next}`;
+      const mine = { project: 'e'.repeat(32), name: 'Garden plan', role: 'collaborator', admitted: true, host: 'Hana Ito', onServer: false };
+      const { open, seen, done } = await profile(browser, viewport, 1797500000, { redeem: ['fails', 'fails', 'fails', 'ok'], projects: [mine] });
+      const page = await open();
+      await page.goto(invite);
+      await pressContinue(page);
+      await holds(page, when);
+      await page.waitForLoadState('networkidle');
+      if (next === 'Join') await page.locator('.web-start-join form button[type=submit]').click();
+      else await page.reload();
+      await page.locator('main.empty').getByText("Yoke couldn't join this project yet. Trying again…").waitFor({ timeout: 15_000 }).catch(async () => assert.fail(`${when}: it isn't said by itself: ${(await page.locator('main').first().innerText()).slice(0, 200)}`));
+      await page.locator('main.chat').getByText('Waiting to be let in').waitFor({ timeout: 20_000 }).catch(() => assert.fail(`${when}: the project isn't open`));
+      assert.equal(seen.redeem.length, 4, `${when}: tried until it joined`);
+      await done();
+    }
     for (const next of ['Join', 'reload']) for (const then of ['fails', 'used']) {
       // The second try goes wrong too: one that may still work is tried again by itself, and says
       // so; a refusal brings the form back with its reason.
