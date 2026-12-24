@@ -66,7 +66,20 @@ describe("lookup", () => {
   it("never credits whoever opened, merged or committed a PR that others wrote, or its Accountable person", async () => {
     // As GitHub gives a squash merge: the opener is the author of the commit on main.
     const opener = { author: person, mergedBy: person, body: "Accountable: ada" };
-    expect(await credited(byPr, pull([commit(shared), commit(agent)], opener), { ...commit(person), committer: { user: person } })).toEqual([]);
+    expect(await credited(byPr, pull([commit(shared), commit(other)], opener), { ...commit(person), committer: { user: person } })).toEqual(["gh-12"]);
+    expect(await credited(byPr, pull([commit(shared), commit(null)], opener), commit(person)), "nor for commits tied to no account").toEqual([]);
+  });
+  it("credits an agent's own commits to the person whose account opened the PR", async () => {
+    const by = (author, commits, main = commit(author)) => credited(byPr, pull(commits, { author }), main);
+    expect(await by(person, [commit(agent), commit(agent)])).toEqual(["gh-11"]);
+    expect(await by(person, [commit(agent), commit(other)]), "beside another person's").toEqual(["gh-11", "gh-12"]);
+    expect(await by(person, [commit(agent, [other])]), "and whoever the agent names").toEqual(["gh-11", "gh-12"]);
+    expect(await by(person, [commit(other, [agent])]), "an agent that only helped somebody else").toEqual(["gh-12"]);
+    expect(await by(person, [commit(shared), commit(agent, [], 2)]), "a merge the agent made").toEqual([]);
+    expect(await by(shared, [commit(agent)]), "opened by a shared account").toEqual([]);
+    expect(await by(agent, [commit(agent)]), "by the agent").toEqual([]);
+    expect(await by({}, [commit(agent)]), "by a bot, which GitHub gives no number").toEqual([]);
+    expect(await by(null, [commit(agent)]), "by an account since deleted").toEqual([]);
   });
   it("credits whoever wrote a PR's commits, also when the shared account opened it", async () => {
     expect(await credited(byPr, pull([commit(shared), commit(person)], { author: shared }))).toEqual(["gh-11"]);
@@ -159,6 +172,7 @@ describe("lookup", () => {
     // Whom the Co-authored-by lines name, on main's commit and the PR's.
     expect(body).toMatch(/on Commit { message /);
     expect(body).toMatch(/commit { message /);
+    expect(body, "who opened the PR, for its agents' commits").toMatch(/mergedAt author { \.\.\. on User { login databaseId } }/);
   });
   it("one number that is no PR's doesn't stop the others", async () => {
     const found = await lookup([byPr, direct], "t", answering({ c0: commit(shared), p0: null, c1: commit(person) }, { errors: [{ type: "NOT_FOUND", message: "no such PR" }] }));
