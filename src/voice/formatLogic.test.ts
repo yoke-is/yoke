@@ -128,10 +128,46 @@ describe("inline formats", () => {
     }
   });
 
+  it("puts nothing inside a marker that formats words, nor takes it for an empty pair", () => {
+    for (const s of ["**bold*|*", "*|*bold**"]) {
+      expect(on(s)).toEqual(["strong"]);
+      expect(press(s, "em")).toBeNull();
+    }
+    expect(press("**bold*|*", "strong")).toBe("bold|");
+    expect(press("~|~x~~", "em")).toBeNull();
+  });
+
+  it("puts a pair at the caret only where words in it would format, and takes it off again", () => {
+    expect(press("*i* |", "strong")).toBe("*i* **|**");
+    expect(press("*i*|", "strong")).toBe("*i*__|__");
+    expect(press("`k`|", "code")).toBeNull();
+    let seed = 11;
+    const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const bits = ["one", "**b c**", "*i*", "__u__", "~~s~~", "`k`", " ", "\n", "- ", "my_var", "> "];
+    let done = 0;
+    for (let i = 0; i < 4000; i++) {
+      const text = Array.from({ length: 1 + next(6) }, () => bits[next(bits.length)]).join("");
+      const at = next(text.length + 1);
+      for (const f of ["strong", "em", "del", "code"] as const) {
+        const e = formatsAt(text, at, at).has(f) ? null : toggleFormat(text, at, at, f);
+        // With the caret in a marker of its own, a press takes that format off.
+        if (!e || e.start !== e.end) continue;
+        done++;
+        const now = text.slice(0, e.start) + e.insert + text.slice(e.end);
+        expect(formatsAt(now, e.from, e.to).has(f), JSON.stringify([text, at, f, now])).toBe(true);
+        const back = toggleFormat(now, e.from, e.to, f)!;
+        expect(now.slice(0, back.start) + back.insert + now.slice(back.end), JSON.stringify([text, at, f, now])).toBe(text);
+      }
+    }
+    expect(done).toBeGreaterThan(5000);
+  });
+
   it("closes a code block over a quote and the words after it, and takes it off", () => {
     expect(press("[> a\nreply]", "fence")).toBe("```\n[> a\nreply]\n```");
     expect(press("```\n[> a\nreply]\n```", "fence")).toBe("[> a\nreply]");
     expect(press("[> a\n>= 5]", "fence")).toBe("```\n[> a\n>= 5]\n```");
+    expect(press("[>\n> a]", "fence")).toBe("> ```\n[>\n> a]\n> ```");
+    expect(press(">|", "fence")).toBe("> ```\n>|\n> ```");
     expect(press("[> a\n> b]", "fence")).toBe("> ```\n[> a\n> b]\n> ```");
   });
 

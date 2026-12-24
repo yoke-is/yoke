@@ -113,9 +113,19 @@ function waiting(text: string, at: number): Set<InlineFormat> {
   let n = 0;
   while (c && text[at - 1 - n] === c && text[at + n] === c) n++;
   const even = text[at - 1 - n] !== c && text[at + n] !== c;
-  if (!even) return new Set();
-  if (c === "*" && n <= 3) return new Set([...(n >= 2 ? ["strong" as const] : []), ...(n % 2 ? ["em" as const] : [])]);
+  // Without an empty pair the rest reads as well as before; without a real marker's own characters
+  // (a caret between the last two stars of bold words) the others would be left showing.
+  if (!even || !n || showing(text.slice(0, at - n) + text.slice(at + n)) > showing(text)) return new Set();
+  if ((c === "*" || c === "_") && n <= 3) return new Set([...(n >= 2 ? ["strong" as const] : []), ...(n % 2 ? ["em" as const] : [])]);
   return new Set(c === "~" && n === 2 ? ["del"] : c === "`" && n === 1 ? ["code"] : []);
+}
+
+/** How many of `text`'s marks format nothing, so the message would show them. */
+function showing(text: string): number {
+  const marker = markersIn(text, formatSpans(text));
+  let n = 0;
+  for (let i = 0; i < text.length; i++) if (!marker[i] && "*_~`".includes(text[i])) n++;
+  return n;
 }
 
 /** The formats on at the selection: every word of it has each one. */
@@ -157,8 +167,15 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
   if (start === end) {
     const on = holding(spans, f, sel, true);
     if (on) return asEdit(text, takeOff(text, on), sel);
-    const mark = f === "code" ? "`" : MARKER[f];
-    return { start, end, insert: mark + mark, from: start + mark.length, to: start + mark.length };
+    // Between the characters of a marker there is nowhere to put another.
+    if (spans.some((s) => isInline(s.kind) && ((s.start < start && start < s.start + s.open) || (s.end - s.close < start && start < s.end)))) return null;
+    // Beside another marker a pair can run into it: a word typed in it has to format, and the pair to
+    // read as empty, or the next press couldn't take it off.
+    const [before, after] = [text.slice(0, start), text.slice(end)];
+    const mark = (f === "code" ? ["`"] : MARKERS[f]).find((m) =>
+      formatSpans(`${before}${m}x${m}${after}`).some((s) => s.kind === f && s.start === start && s.end === start + 2 * m.length + 1)
+      && waiting(before + m + m + after, start + m.length).has(f));
+    return mark ? { start, end, insert: mark + mark, from: start + mark.length, to: start + mark.length } : null;
   }
   const parts = pieces(text, start, end, spans);
   const on = parts.map((p) => holding(spans, f, p, false));
@@ -291,7 +308,7 @@ function toggleFence(text: string, start: number, end: number): DraftEdit | null
   // In a quote, the fence's own lines are quoted too.
   const first = /^(?: {0,3}>(?: |$))*/m.exec(words)![0];
   const same = new RegExp(`^(?: {0,3}>(?: |$)){${first.split(">").length - 1}}`);
-  const quote = lines.every((l) => same.test(text.slice(l.start, l.end))) ? first : "";
+  const quote = first && lines.every((l) => same.test(text.slice(l.start, l.end))) ? `${first.trimEnd()} ` : "";
   const mark = "`".repeat(Math.max(2, longestTicks(words)) + 1);
   const open = `${quote}${mark}\n`;
   const at = (n: number) => open.length + n;
