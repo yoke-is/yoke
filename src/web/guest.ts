@@ -118,7 +118,8 @@ export class GuestRoom {
     if (!await this.save(takeFallback)) throw new RoomChangedError();
     const pending = this.record;
     if (!pending.secret) return;
-    const r = await this.env.fetch(`${pending.relay}/api/rooms/${pending.room}/redeem`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ invite: pending.secret, name: pending.name }) });
+    const r = await this.env.fetch(`${pending.relay}/api/rooms/${pending.room}/redeem`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ invite: pending.secret, name: pending.name }) })
+      .catch(() => { throw new Error("Yoke couldn't join this project just now. Try again."); });
     if (!r.ok) {
       if (r.status === 403 || r.status === 410) await this.store.removePending(this.sub, pending);
       const code = await r.json().then(v => v?.error).catch(() => '');

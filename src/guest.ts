@@ -85,7 +85,8 @@ function linkField(): HTMLTextAreaElement {
   return fields.link;
 }
 
-/** An invite link Yoke was opened with goes in the Join form. Joining stays the person's click. */
+/** An invite link Yoke was opened with goes in the Join form, where joining stays the person's click.
+ *  In the web app that is one that couldn't be joined as it opened (`resumeBrowserJoin`). */
 export async function takeJoinLink() {
   const link = await call<string | null>("take_join_link").catch(() => null);
   if (!link) return;
@@ -627,7 +628,15 @@ async function refreshGuest() {
   const room = state.joined?.room;
   if (!room || leavePending) return;
   const v = await call<GuestView | null>("guest_view").catch(() => null);
-  if (!v || v.room !== room || state.joined?.room !== room || leavePending || (browserGuest && state.selected !== room)) return;
+  if (!v || v.room !== room || state.joined?.room !== room || leavePending) return;
+  // A join cut short has just finished: the list had no such project until now.
+  if (browserGuest && v.member && !state.projects.some((p) => p.id === room)) {
+    becomeGuest(v);
+    state.selected = room;
+    await loadProjects();
+    if (state.joined?.room !== room) return;
+  }
+  if (browserGuest && state.selected !== room) return;
   state.joined = v;
   if (leavesOnItsOwn(v)) {
     // Nothing more to tell someone who is out.

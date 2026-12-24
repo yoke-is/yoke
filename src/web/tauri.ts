@@ -253,6 +253,9 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       }
       case 'guest_join': {
         const link = parseLink(args.link, relay, trusted, true);
+        // A saved join finishes by itself on the next load, so none is saved until the sign-in works.
+        await env.token();
+        if (person !== sub()) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
         const { record, existing } = await store.stageJoin(person, { ...link, ...(link.key_token ? { key_ask: newSecret() } : {}), name: String(args.name ?? '') });
         if (existing) {
           // A pending POST may have landed: hello recovers it before any retry of the invite.

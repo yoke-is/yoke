@@ -1,6 +1,6 @@
 import { opensInvite, startsOnArrival, staySignedOut } from "./arrival";
 import { browserEnv, type WebAuthConfig } from "./auth";
-import { createWebClient, takeSignInInvite, takeSignInLink } from "./client";
+import { createWebClient, dropSignInLinks, keepSignInLink, takeSignInInvite, takeSignInLink } from "./client";
 import { keepSharedItem, takeKeptSharedItem, takeStartupLinks } from "./sharedItemLink";
 import { installBridge } from "./tauri";
 import { showCount } from "./attention";
@@ -70,6 +70,11 @@ async function bootWeb() {
   const [entry] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
   const back = !callback && !initialInvite && !initialSharedItem && entry?.type === "back_forward";
   const returned = back ? invite ?? link : null;
+  // After Back, the sign-in page is one step ahead and still says what it joins. The link goes back
+  // in the tab only as this page is left, so going Forward and on finishes that same sign-in.
+  let ahead: { link: string; join: boolean } | null = returned ? { link: returned, join: !!invite } : null;
+  addEventListener("pagehide", () => { if (ahead) keepSignInLink(env.session, ahead.link, ahead.join); });
+  addEventListener("pageshow", e => { if (e.persisted && ahead) dropSignInLinks(env.session); });
   if (back && !returned) sharedItem = item;
   if (returned) client.restoreInvite(returned);
   else if (startsOnArrival({ ...arrival, sharedItem: !!sharedItem })) {
@@ -89,6 +94,7 @@ async function bootWeb() {
       await Promise.race([client.invoke("auth_sign_in"), back]);
       // The join waits for a press again: no other sign-in from this page carries it.
       await client.invoke("auth_cancel_sign_in");
+      ahead = { link: initialInvite, join: true };
       leaving.remove();
     } else {
       client.restoreInvite(null);
@@ -126,6 +132,7 @@ async function bootWeb() {
         return item as T;
       }
       case "auth_sign_in": {
+        ahead = null;
         takeKeptSharedItem(env.session);
         if (sharedItem) keepSharedItem(env.session, sharedItem);
         try { return await client.invoke<T>(cmd, args); }
@@ -155,6 +162,7 @@ async function bootWeb() {
         return undefined as T;
       }
       case "web_forget": {
+        ahead = null;
         const signedIn = !!env.session.getItem("yoke.sub");
         const forgotten = await client.invoke<boolean>(cmd, args);
         if (forgotten && !signedIn) {

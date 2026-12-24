@@ -172,6 +172,21 @@ it('does not resume an invite after its sign-in prompt was canceled', async () =
   s.client.dispose();
 });
 
+it('saves no join while the sign-in service is down', async () => {
+  const { encode } = await import('./seal');
+  const store = await BrowserStore.open(new IDBFactory(), 'join-while-down');
+  await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
+  const session = new Map([['yoke.sub', 'A'], ['yoke.refresh', 'refresh']]);
+  const authEnv: WebAuthEnv = { session: { getItem: k => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); }, removeItem: k => { session.delete(k); } }, channel: null, navigate: () => {}, now: () => 1000,
+    fetch: (async () => new Response('', { status: 500 })) as typeof fetch };
+  const transport = { fetch: (async () => { throw new Error('nothing is asked of the relay'); }) as typeof fetch, socket: () => { throw new Error('no socket'); }, persist: async () => {}, changed: () => {}, now: () => 1000 };
+  const client = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
+  const link = `${cfg.relay}/join/${'c'.repeat(32)}#k=${encode(new Uint8Array(32))}&i=single-use`;
+  await expect(client.invoke('guest_join', { link, name: 'someone' })).rejects.toMatchObject({ message: "Yoke's sign-in service isn't working right now. Try again in a minute." });
+  expect(await store.rooms('A')).toEqual([]);
+  client.dispose(); store.db.close();
+});
+
 for (const recovery of ['hello', 'not-member']) it(`recovers a pending join after reloading the whole client (${recovery})`, async () => {
   const { encode } = await import('./seal');
   const factory = new IDBFactory(), database = 'reload-pending';
@@ -192,7 +207,7 @@ for (const recovery of ['hello', 'not-member']) it(`recovers a pending join afte
   const room = 'c'.repeat(32), key = encode(new Uint8Array(32));
   const link = `${cfg.relay}/join/${room}#k=${key}&i=single-use`;
   const before = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
-  await expect(before.invoke('guest_join', { link, name: 'Alice' })).rejects.toThrow('response lost');
+  await expect(before.invoke('guest_join', { link, name: 'Alice' })).rejects.toThrow("Yoke couldn't join this project just now. Try again.");
   expect(redeems).toBe(1); before.dispose(); store.db.close();
   const reopened = await BrowserStore.open(factory, database);
   const after = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, reopened);

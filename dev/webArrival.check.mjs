@@ -39,7 +39,7 @@ const clerk = `window.Clerk = {
 };`;
 
 /** A browser profile whose yoke.is sign-in is `uat` old (0 is signed out, null never visited). */
-async function profile(browser, viewport, uat, { refuse = false, projects = [], invites = [], decline = false, redeem = null, nobody = false } = {}) {
+async function profile(browser, viewport, uat, { refuse = false, projects = [], invites = [], decline = false, redeem = null, down = false, nobody = false } = {}) {
   const context = await browser.newContext({ viewport });
   if (uat !== null) await context.addCookies([{ name: '__client_uat', value: String(uat), domain: '.yoke.is', path: '/', secure: true, sameSite: 'Lax' }]);
   const seen = { signIn: 0, authorize: 0, token: 0, unexpected: [], errors: [], sent: [], redeem: [], decline };
@@ -59,7 +59,8 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
     if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ headers: cors, json: { projects, invites } });
     if (redeem && url.origin === relay && url.pathname === `/api/rooms/${'a'.repeat(32)}/redeem`) {
       seen.redeem.push(JSON.parse(request.postData()).invite);
-      return redeem === 'ok'
+      if (redeem === 'fails once' && seen.redeem.length === 1) return down ? route.abort() : route.fulfill({ status: 503, headers: cors, json: {} });
+      return redeem !== 'used'
         ? route.fulfill({ headers: cors, json: { member: 'arrival-member', name: person.name, role: 'viewer', admitted: false } })
         : route.fulfill({ status: 403, headers: cors, json: { error: 'invite_used_or_unknown' } });
     }
@@ -84,7 +85,10 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
     return route.abort();
   });
   if (redeem) await context.routeWebSocket(`${relay.replace(/^http/, 'ws')}/api/rooms/${'a'.repeat(32)}/ws`, socket => socket.onMessage(message => {
-    if (JSON.parse(String(message)).type === 'auth') socket.send(JSON.stringify({ type: 'hello', member: 'arrival-member', host: 'arrival-host', admitted: false, access: 'viewer' }));
+    if (JSON.parse(String(message)).type !== 'auth') return;
+    // As the relay does, someone it never took in is turned away.
+    if (redeem === 'fails once' && seen.redeem.length < 2) return void socket.close({ code: 4003, reason: 'not a member' });
+    socket.send(JSON.stringify({ type: 'hello', member: 'arrival-member', host: 'arrival-host', admitted: false, access: 'viewer' }));
   }));
   const open = async () => {
     const page = await context.newPage();
@@ -333,6 +337,51 @@ async function check(name, browser, viewport) {
         await page.locator('main.chat').getByText('Waiting to be let in').waitFor({ timeout: 15_000 });
         assert.deepEqual(seen.redeem, [secret], `${when}: joined once`);
       }
+      await done();
+    }
+    for (const down of [false, true]) for (const next of ['Join', 'reload']) {
+      // The join's own request fails: that is said in plain words, and trying again, by pressing
+      // Join or by loading the page again, opens the project.
+      const when = `invite, the join ${down ? "can't be sent" : 'fails'}, then ${next}`;
+      const { open, seen, done, context } = await profile(browser, viewport, 1797500000, { redeem: 'fails once', down });
+      const page = await open();
+      await page.goto(invite);
+      await pressContinue(page);
+      await holds(page, when);
+      assert.equal(await page.locator('.web-start-join .error').innerText(), "Yoke couldn't join this project just now. Try again.", when);
+      await page.waitForLoadState('networkidle');
+      if (next === 'Join') await page.locator('.web-start-join form button[type=submit]').click();
+      else {
+        let answer; const slow = new Promise(resolve => { answer = resolve; });
+        await context.route('**/redeem', async route => { await slow; await route.fallback(); });
+        await page.reload();
+        await page.locator('main.empty').getByText('Opening your project…').waitFor({ timeout: 15_000 }).catch(() => assert.fail(`${when}: the wait isn't said`));
+        answer();
+      }
+      await page.locator('main.chat').getByText('Waiting to be let in').waitFor({ timeout: 15_000 }).catch(async () => assert.fail(`${when}: the project isn't open: ${(await page.locator('main').first().innerText()).slice(0, 200)}`));
+      assert.deepEqual(seen.redeem, [secret, secret], `${when}: tried twice`);
+      await done();
+    }
+    for (const pasted of [false, true]) {
+      // Back from the sign-in page, then Forward to it again: it still says what it joins, so it does.
+      const when = `invite${pasted ? ' pasted' : ''}, Back, then Forward`;
+      const { open, seen, done } = await profile(browser, viewport, null, { redeem: 'ok' });
+      const page = await open();
+      if (pasted) {
+        await paste(page);
+        await page.locator('.web-start-join form button[type=submit]').click();
+        await page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click();
+      } else await page.goto(invite);
+      await page.getByRole('heading', { name: 'Continue as Sam' }).waitFor();
+      await page.goBack();
+      await holds(page, `${when}, on the page again`);
+      await page.goForward();
+      await page.getByRole('heading', { name: 'Continue as Sam' }).waitFor();
+      assert.match(await invited(page).innerText(), /Continue to join it with this account/);
+      await pressContinue(page);
+      await page.locator('main.chat').getByText('Waiting to be let in').waitFor({ timeout: 15_000 }).catch(() => assert.fail(`${when}: the project isn't open`));
+      assert.deepEqual(seen.redeem, [secret], `${when}: joined once`);
+      assert.equal(await page.evaluate(() => Object.values(sessionStorage).some(v => v.includes('/join/'))), false, `${when}: nothing stays in the tab`);
       await done();
     }
     {
