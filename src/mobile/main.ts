@@ -50,10 +50,10 @@ function follow() {
   if (!toOpen || state.scanning) return;
   const step = nextStep(toOpen, state.link, state.control);
   state.opening = step.kind === "open" ? null : step.line;
-  if (step.kind === "wait") return;
+  // A project the Mac doesn't list yet can still be in its next list.
+  if (step.kind !== "open") return;
   const { project, message } = toOpen;
   toOpen = null;
-  if (step.kind === "missing") return;
   openProject = project;
   reveal = message;
 }
@@ -119,8 +119,11 @@ function open(project: string) {
 }
 
 function go(tab: Tab) {
-  // Settings is where a link that waits for a pairing or a sign-in sends them.
-  if (!toOpen) state.opening = null;
+  // A link that waits for a pairing or a sign-in sends them to Settings, so it goes on waiting.
+  if (toOpen && nextStep(toOpen, state.link, state.control).kind === "missing") {
+    toOpen = null;
+    state.opening = null;
+  }
   state.tab = tab;
   render();
 }

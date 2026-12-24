@@ -26,6 +26,17 @@ function core(start) {
   const emit = (event, payload) => (on[event] ?? []).forEach((id) => callbacks[id]({ event, id: 0, payload }));
   window.core = {
     tap: (to) => { link = to; emit('message-link', null); },
+    say: (text) => {
+      full.version++;
+      full.threads.p1.push({ type: 'posted', id: `o${full.version}`, at: Date.now(), file: `${full.version}.md`, text });
+      emit('control', structuredClone(full));
+    },
+    found: () => {
+      full.version++;
+      full.projects.push({ id: 'p9', name: 'Orchard', agents: [] });
+      full.threads.p9 = [{ type: 'posted', id: 'm1', at: Date.now(), file: 'm1.md', text: 'Prune in March?' }];
+      emit('control', structuredClone(full));
+    },
     answer: () => emit('control', structuredClone(full)),
   };
   const answers = {
@@ -72,6 +83,20 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   await page.evaluate(() => window.core.tap({ project: 'p9', message: 'm1' }));
   await page.getByText("That message is in a project that isn't in Yoke on studio.").waitFor();
   await shot(page, 'no-project');
+  await page.evaluate(() => window.core.found());
+  await inView(page, /Prune in March\?/);
+  await page.getByRole('button', { name: 'Projects' }).tap();
+
+  // The newest message: what comes after it is followed.
+  await page.evaluate(() => window.core.tap({ project: 'p1', message: 'm19' }));
+  await inView(page, /Bed 20 is dug\./);
+  await page.evaluate(() => { for (let i = 0; i < 6; i++) window.core.say(`Rain, day ${i + 1}.`); });
+  await page.getByText('Rain, day 6.').waitFor();
+  assert.ok(await page.locator('.chat-page').evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight) < 2, 'follows the messages after it');
+  await page.getByRole('button', { name: 'Projects' }).tap();
+
+  await page.evaluate(() => window.core.tap({ project: 'p8', message: 'm1' }));
+  await page.getByText("That message is in a project that isn't in Yoke on studio.").waitFor();
   await page.getByRole('button', { name: 'Kitchen' }).tap();
   await page.getByText('No messages yet').waitFor();
   await page.getByRole('button', { name: 'Projects' }).tap();

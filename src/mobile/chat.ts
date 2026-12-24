@@ -41,6 +41,8 @@ export interface Chat {
 
 /** How close to the end the list still follows new messages, in pixels. */
 const NEAR_END = 80;
+/** How long a linked message may take to come from the Mac before the chat says it isn't here. */
+const LOOK_MS = 5000;
 
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
@@ -49,7 +51,7 @@ export function createChat(deps: ChatDeps): Chat {
   let pending: Pending[] = [];
   let count = 0;
   const drafts = new Map<string, string>();
-  /** The message a link asked for that isn't in the list yet. */
+  /** The message a link asked for, until the list shows it, or its answer when it has none yet. */
   let wanted: string | null = null;
   /** The line the link opened, marked until the person moves on. */
   let marked: string | null = null;
@@ -58,7 +60,8 @@ export function createChat(deps: ChatDeps): Chat {
   const head = h("header", { class: "phone-head chat-head" });
   const list = h("ol", { class: "chat-lines", "aria-label": "Messages" });
   const page = h("main", { class: "phone-page chat-page" }, list);
-  const note = h("p", { class: "chat-note", role: "status", hidden: "" }, "That message isn't on this phone. It has only the latest ones, so open the link on your Mac to see it.");
+  const note = h("p", { class: "chat-note", role: "status", hidden: "" });
+  let giveUp: ReturnType<typeof setTimeout> | undefined;
   const box = h("textarea", { class: "chat-box", rows: "1", "aria-label": "Message", placeholder: "Message" });
   const sendButton = button("Send", send, "chat-send");
   // A tap on Send keeps the text box's focus, so the keyboard stays up. Not on pointerdown: WebKit then drops the tap.
@@ -145,15 +148,19 @@ export function createChat(deps: ChatDeps): Chat {
   }
 
   /** The person took over: a message that arrives late no longer moves the list under them. */
-  function moveOn() {
+  function stopLooking() {
     wanted = null;
     note.hidden = true;
+    clearTimeout(giveUp);
+  }
+  function moveOn() {
+    stopLooking();
     drawn.get(marked ?? "")?.el.classList.remove("linked");
     marked = null;
   }
-  page.addEventListener("touchmove", () => { if (wanted) moveOn(); }, { passive: true });
+  page.addEventListener("touchmove", stopLooking, { passive: true });
 
-  /** Bring the wanted message into view, or say it isn't here. */
+  /** Bring the wanted message into view, or leave the note to say it isn't here. */
   function find() {
     if (!s || !wanted) return;
     const key = lineOf(s.events, wanted);
@@ -161,12 +168,15 @@ export function createChat(deps: ChatDeps): Chat {
     const line = key ? drawn.get(key)?.el : undefined;
     // Before the chat is on the page there is nothing to scroll: `shown` looks again.
     if (!key || !line || !el.isConnected) return;
-    wanted = null;
+    if (key !== `turn|${wanted}`) stopLooking();
+    if (key === marked) return;
+    drawn.get(marked ?? "")?.el.classList.remove("linked");
     marked = key;
     line.classList.add("linked");
-    following = false;
     // Its start, for an answer taller than the screen.
     page.scrollTop += line.getBoundingClientRect().top - page.getBoundingClientRect().top - 12;
+    // The newest message can't go to the top: the list still follows what comes after it.
+    following = nearEnd();
   }
 
   /** The element for `key`, made again only when what it shows changed. */
@@ -222,6 +232,11 @@ export function createChat(deps: ChatDeps): Chat {
     reveal(id) {
       moveOn();
       wanted = id;
+      // The Mac's messages can still be coming in.
+      note.textContent = "Looking for that message…";
+      giveUp = setTimeout(() => {
+        note.textContent = "That message isn't on this phone. It has only the latest ones, so open the link on your Mac to see it.";
+      }, LOOK_MS);
       find();
     },
     command,
@@ -234,7 +249,7 @@ export function createChat(deps: ChatDeps): Chat {
       const opened = s?.project.id !== next.project.id;
       s = next;
       head.replaceChildren(
-        h("div", { class: "head-row" }, button("Projects", deps.back, "chat-back"), h("h1", {}, next.project.name), ...next.stop.button),
+        h("div", { class: "head-row" }, button("Projects", () => { moveOn(); deps.back(); }, "chat-back"), h("h1", {}, next.project.name), ...next.stop.button),
         h("p", { class: `link ${next.link.kind}` }, linkLine(next.link)),
         ...(next.stop.bar ? [next.stop.bar] : []),
       );

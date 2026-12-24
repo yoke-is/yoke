@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createChat, type ChatState } from "./chat";
 import type { CommandState } from "./stopLogic";
 import { phoneMarkdown } from "./phoneMarkdown";
@@ -118,25 +118,43 @@ describe("a tapped message link's message", () => {
     expect(linked(chat.el)).toEqual(["Say m1"]);
   });
 
-  it("says it isn't here, and shows it when the Mac sends it", () => {
+  it("is looked for, then said not to be here, and shows when the Mac sends it", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
     const { chat } = mount();
     chat.update(base({ events: events.slice(0, 1) }));
     chat.reveal("m3");
     expect(note(chat.el).hidden).toBe(false);
+    expect(note(chat.el).textContent).toBe("Looking for that message…");
+    vi.advanceTimersByTime(5000);
     expect(note(chat.el).textContent).toContain("open the link on your Mac");
     chat.update(base({ events }));
     expect(note(chat.el).hidden).toBe(true);
     expect(linked(chat.el)).toEqual(["Say m3"]);
   });
 
-  it("no longer moves the chat once the person writes, or opens another project", () => {
-    for (const leave of ["write", "switch"]) {
+  it("gives way to its answer when that comes after it", () => {
+    const { chat } = mount();
+    chat.update(base({ events }));
+    chat.reveal("m2");
+    expect(linked(chat.el)).toEqual(["Say m2"]);
+    const answer = { type: "reply", id: "m2", at: 9, file: "m2.1.md", seq: 1, is_final: true, text: "Done." };
+    chat.update(base({ events: [...events, answer] }));
+    expect(linked(chat.el)).toEqual(["Done."]);
+    // Found: a later one is news, not the message they tapped.
+    chat.update(base({ events: [...events, answer, { ...answer, at: 10, file: "m2.2.md", seq: 2, text: "And tidied." }] }));
+    expect(linked(chat.el)).toEqual(["Done."]);
+  });
+
+  it("no longer moves the chat once the person writes, goes back, or opens another project", () => {
+    for (const leave of ["write", "back", "switch"]) {
       const { chat, tap, type } = mount();
       chat.reveal("m3");
       if (leave === "write") {
         type("hi");
         tap("Send");
-      } else chat.update(base({ project: { id: "p2", name: "other" } }));
+      } else if (leave === "back") tap("Projects");
+      else chat.update(base({ project: { id: "p2", name: "other" } }));
       expect(note(chat.el).hidden).toBe(true);
       chat.update(base({ events }));
       expect(linked(chat.el)).toEqual([]);
