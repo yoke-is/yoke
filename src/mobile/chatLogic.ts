@@ -28,13 +28,21 @@ function once(events: unknown[]): ChatEvent[] {
   });
 }
 
+/** `events` with an empty message ahead of them for each answer whose own message is older than the
+ *  Mac sent: `turns` shows an answer only under its message. Who was asked went with it. */
+function withParents(events: ChatEvent[]): ChatEvent[] {
+  const parents = new Set(events.filter((e) => e.type === "sent" || (e.type === "bot" && e.role === "me")).map((e) => e.id));
+  const orphans = new Map(events.filter((e) => (e.type === "reply" || (e.type === "bot" && e.role !== "me")) && !parents.has(e.id)).map((e) => [e.id, e.at]));
+  return [...[...orphans].map(([id, at]): ChatEvent => ({ type: "sent", id, at, text: "", to: "", label: "Agent", cook: "Agent" })), ...events];
+}
+
 const agentName = (t: Turn) => (t.cook ? t.label || t.cook : t.bot ? t.label : "Concierge");
 
 /** The chat's lines, oldest first. */
 export function chatLines(events: unknown[]): Line[] {
   const out: Line[] = [];
   const groups = new Set<string>();
-  for (const t of turns(once(events))) {
+  for (const t of turns(withParents(once(events)))) {
     // A message to several agents is one turn for each: its words show once.
     const repeat = !!t.group_id && groups.has(t.group_id);
     if (t.group_id) groups.add(t.group_id);
@@ -109,7 +117,8 @@ export function stillPending(pending: Pending[], project: string, events: unknow
   };
   for (const p of mine) claim(p, (text) => text.trim() === p.text.trim());
   for (const p of mine) if (!gone.has(p)) claim(p, (text) => text.includes(HIDDEN));
-  return pending.filter((p) => !gone.has(p));
+  // A copy stands for one message, also the next time this looks.
+  return pending.filter((p) => !gone.has(p)).map((p) => (taken.size && p.project === project ? { ...p, before: new Set([...p.before, ...taken]) } : p));
 }
 
 /** What is said under a message on its way. */

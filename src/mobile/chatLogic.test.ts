@@ -25,6 +25,15 @@ describe("a project's chat lines", () => {
     expect(shown([a, b, a, reply("m1", "Fine", 2), reply("m2", "Busy", 3), reply("m1", "Fine", 2)])).toEqual([["You", "All of you: status"], ["eng1", "Fine"], ["eng2", "Busy"]]);
   });
 
+  it("keeps answers whose question is older than what the Mac sent, once each and under no one's name", () => {
+    const posts = Array.from({ length: 28 }, (_, i) => ({ type: "posted", id: `o${i}`, at: 10 + i, file: `${i}.md`, text: `Post ${i}` }));
+    const events = [reply("m1", "Halfway.", 9, { is_final: false, file: "m1.0.md" }), ...posts, reply("m1", "Done.", 50)];
+    expect(shown([...events, events[29]])).toEqual([["Agent", "Halfway."], ...posts.map((p) => ["Concierge", p.text]), ["Agent", "Done."]]);
+    expect(shown([{ type: "bot", id: "b1", at: 1, alias: "pal", role: "bot", from: "Pal", text: "Hello" }])).toEqual([["Pal", "Hello"]]);
+    // Its question is in the list, only later: the Mac sent its latest again.
+    expect(shown([reply("m2", "Fine.", 2), sent("m2", "All well?", 1)])).toEqual([["You", "All well?"], ["Concierge", "Fine."]]);
+  });
+
   it("hides Yoke's marks, room chatter and deleted messages, and marks a cancelled one", () => {
     const lines = chatLines([
       sent("m1", "One", 1),
@@ -74,7 +83,10 @@ describe("a message on its way", () => {
 
   it("the same words sent twice take one message each", () => {
     const [a, b] = [took(), { ...took(), n: 2, id: "c2" }];
-    expect(stillPending([a, b], "p1", [sent("new", "hi", 2)])).toEqual([b]);
+    const left = stillPending([a, b], "p1", [sent("new", "hi", 2)]);
+    expect(left.map((p) => p.n)).toEqual([b.n]);
+    expect(stillPending(left, "p1", [sent("new", "hi", 2)])).toHaveLength(1);
+    expect(stillPending(left, "p1", [sent("new", "hi", 2), sent("next", "hi", 3)])).toEqual([]);
   });
 
   it("goes for one whose key the Mac hid, not for other words", () => {
