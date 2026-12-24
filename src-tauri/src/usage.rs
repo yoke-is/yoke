@@ -9,7 +9,8 @@
 //! Counting needs all of these: a build with a PostHog project key (a fork has none), the
 //! installed app's own data folder (never a dev build or a copy with its own `YOKE_DATA_DIR`),
 //! the person's choice, or [`ON_BY_DEFAULT`] once the note saying what goes was on screen, and
-//! everything not stopped. Turning it off deletes the id and all that waits here.
+//! everything not stopped. Turning it off deletes the id from `usage.json` and all that waits there;
+//! the record of what was sent stays, with the id it was sent under, for the person to read.
 //!
 //! `usage.json` holds the choice and what waits; `usage-sent.jsonl` every event that left, as sent.
 
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -191,8 +193,9 @@ struct Waiting {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Day {
-    #[serde(default)]
-    setup: Setup,
+    /// None until the window has loaded what it lists, and then nothing is said of the setup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    setup: Option<Setup>,
     #[serde(default)]
     features: BTreeMap<Feature, u32>,
 }
@@ -221,6 +224,37 @@ struct Saved {
 }
 
 impl Saved {
+    /// What this version can read of a kept file. An event or a feature another version knew is
+    /// dropped by itself, so it never costs the person their choice.
+    fn read(file: &Value) -> Saved {
+        fn part<T: serde::de::DeserializeOwned>(v: &Value) -> Option<T> {
+            T::deserialize(v).ok()
+        }
+        let day = |v: &Value| Day {
+            setup: part(&v["setup"]),
+            features: (v["features"].as_object().into_iter().flatten())
+                .filter_map(|(f, n)| Some((part(&json!(f))?, part(n)?)))
+                .collect(),
+        };
+        Saved {
+            choice: match (file.is_object(), &file["choice"]) {
+                (true, Value::Null) => None,
+                // One that can't be read counts as off: never on against what was chosen.
+                (_, choice) => Some(choice.as_bool().unwrap_or(false)),
+            },
+            noted_at: part(&file["noted_at"]),
+            fresh: file["fresh"] == true,
+            version: part(&file["version"]),
+            id: part(&file["id"]),
+            days: (file["days"].as_object().into_iter().flatten())
+                .map(|(d, v)| (d.clone(), day(v)))
+                .collect(),
+            waiting: (file["waiting"].as_array().into_iter().flatten())
+                .filter_map(part)
+                .collect(),
+        }
+    }
+
     /// Nothing that was counted, and no id.
     fn forget(&mut self) {
         self.id = None;
@@ -282,7 +316,7 @@ pub struct Usage {
     version: Version,
     os: u32,
     saved: Mutex<Saved>,
-    launched: std::sync::atomic::AtomicBool,
+    launched: AtomicBool,
 }
 
 impl Usage {
@@ -302,8 +336,8 @@ impl Usage {
         let used_before = ["projects.json", "whats-new.json"]
             .iter()
             .any(|f| dir.join(f).exists());
-        let saved = match read_json::<Saved>(&dir.join(FILE)) {
-            Ok(Some(s)) => s,
+        let saved = match read_json::<Value>(&dir.join(FILE)) {
+            Ok(Some(v)) => Saved::read(&v),
             Ok(None) => Saved {
                 fresh: !used_before,
                 ..Saved::default()
@@ -321,7 +355,7 @@ impl Usage {
             version: version.to_string().try_into().unwrap_or(Version(0, 0, 0)),
             os,
             saved: Mutex::new(saved),
-            launched: std::sync::atomic::AtomicBool::new(false),
+            launched: AtomicBool::new(false),
         }
     }
 
@@ -376,10 +410,7 @@ impl Usage {
             };
             self.add(s, now.at, first);
         }
-        if !self
-            .launched
-            .swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
+        if !self.launched.swap(true, SeqCst) {
             self.add(s, now.at, What::Launched);
         }
     }
@@ -403,10 +434,14 @@ impl Usage {
         }
         let mut next = s.clone();
         next.noted_at = Some(now.at);
+        let launched = self.launched.load(SeqCst);
         if self.on(&next) && !stopped {
             self.begin(&mut next, now);
         }
-        self.keep(&next).map_err(|_| UNSAVED.to_string())?;
+        if self.keep(&next).is_err() {
+            self.launched.store(launched, SeqCst);
+            return Err(UNSAVED.into());
+        }
         *s = next;
         Ok(())
     }
@@ -420,6 +455,7 @@ impl Usage {
         let mut next = s.clone();
         next.choice = Some(on);
         next.noted_at = next.noted_at.or(Some(now.at));
+        let launched = self.launched.load(SeqCst);
         if !on {
             next.forget();
         } else if !stopped {
@@ -428,6 +464,8 @@ impl Usage {
         let kept = self.keep(&next);
         if kept.is_ok() || !on {
             *s = next;
+        } else {
+            self.launched.store(launched, SeqCst);
         }
         kept.map(|()| on).map_err(|_| {
             if on {
@@ -447,7 +485,7 @@ impl Usage {
 
     /// Yoke's window is being used, on a Mac set up like this.
     pub fn used(&self, setup: Setup, now: &Now, stopped: bool) {
-        self.today(now, stopped, |day| day.setup = setup);
+        self.today(now, stopped, |day| day.setup = Some(setup));
     }
 
     fn today(&self, now: &Now, stopped: bool, change: impl FnOnce(&mut Day)) {
@@ -470,13 +508,9 @@ impl Usage {
                 continue;
             };
             let Some(noon) = noon(&day) else { continue };
-            self.add(
-                s,
-                noon,
-                What::Day {
-                    setup: counted.setup,
-                },
-            );
+            if let Some(setup) = counted.setup {
+                self.add(s, noon, What::Day { setup });
+            }
             for (feature, times) in counted.features {
                 self.add(s, noon, What::FeatureUsed { feature, times });
             }

@@ -207,8 +207,16 @@ fn off_that_cannot_be_saved_still_holds_and_says_so() {
         "Off until you quit Yoke, but that couldn't be saved. Try again."
     );
     assert!(!u.view().on);
+    let u = open(dir.path(), false, "0.1.36");
     assert!(u.set(true, &day, false).is_err());
     assert!(!u.view().on, "on that wasn't saved isn't on");
+    std::fs::remove_dir(dir.path().join(FILE)).unwrap();
+    u.set(true, &day, false).unwrap();
+    assert_eq!(
+        send(&u, &day).unwrap(),
+        ["mac_first_counted", "mac_launched"],
+        "a launch that wasn't saved is counted once it can be"
+    );
 }
 
 #[test]
@@ -343,4 +351,62 @@ fn a_post_reads_the_answer() {
         Sent::Refused("PostHog answered 400".into())
     );
     assert_eq!(post_to(&gone, &json!({"batch": []})), Sent::Unreachable);
+}
+
+#[test]
+fn what_waits_survives_a_restart_and_an_event_of_another_version_goes_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let day = now(T, "2027-03-01");
+    let u = open(dir.path(), false, "0.1.36");
+    u.launch(&day, false);
+    u.set(true, &day, false).unwrap();
+    u.used(setup(), &day, false);
+    u.count(Feature::Board, &day, false);
+    u.count(Feature::Chat, &now(T + 86_400, "2027-03-02"), false);
+    let u = open(dir.path(), false, "0.1.37");
+    u.launch(&now(T + 86_400, "2027-03-02"), false);
+    let held = u.saved().clone();
+    assert_eq!((held.waiting.len(), held.days.len()), (6, 1));
+    assert_eq!(open(dir.path(), false, "0.1.37").saved().clone(), held);
+
+    let file = dir.path().join(FILE);
+    let text = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("\"board\"", "\"gone\"")
+        .replace("\"chat\"", "\"gone\"");
+    std::fs::write(&file, text).unwrap();
+    let u = open(dir.path(), false, "0.1.37");
+    assert!(u.view().on, "the choice stays");
+    let s = u.saved().clone();
+    assert_eq!((s.waiting.len(), s.id), (5, held.id));
+    assert_eq!(s.days["2027-03-02"].features.len(), 0);
+}
+
+#[test]
+fn a_day_whose_setup_was_never_read_says_nothing_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let u = open(dir.path(), false, "0.1.36");
+    let day = now(T, "2027-03-01");
+    u.set(true, &day, false).unwrap();
+    u.count(Feature::Board, &day, false);
+    assert_eq!(
+        send(&u, &now(T + 86_400, "2027-03-02")).unwrap(),
+        ["mac_installed", "mac_launched", "mac_feature_used"]
+    );
+}
+
+#[test]
+fn the_record_of_what_was_sent_outlives_the_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let u = open(dir.path(), false, "0.1.36");
+    let day = now(T, "2027-03-01");
+    u.set(true, &day, false).unwrap();
+    let id = u.saved().id.clone().unwrap();
+    send(&u, &day).unwrap();
+    u.set(false, &day, false).unwrap();
+    let read = |f: &str| std::fs::read_to_string(dir.path().join(f)).unwrap();
+    assert_eq!(
+        (read(FILE).contains(&id), read(SENT).contains(&id)),
+        (false, true)
+    );
 }

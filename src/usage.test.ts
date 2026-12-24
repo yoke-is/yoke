@@ -6,6 +6,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 import { call, onRender, state } from "./app";
+import { loadPerson } from "./signin";
 import { pageDrawn, resetUsage, startUsage, usageNote, usageSection } from "./usage";
 
 const flush = () => new Promise((r) => setTimeout(r));
@@ -29,6 +30,9 @@ beforeEach(() => {
   onRender(() => {});
   state.mode = { kind: "view" };
   state.view = "chat";
+  state.loaded = true;
+  state.projects = [];
+  state.status.clear();
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
 });
 afterEach(() => {
@@ -47,6 +51,7 @@ describe("counting", () => {
 
   it("names each page and feature once it is on, and never what was in them", async () => {
     mac = { ...mac, on: true, ask: false };
+    await loadPerson();
     await startUsage();
     pageDrawn();
     pageDrawn();
@@ -55,6 +60,21 @@ describe("counting", () => {
     await call("chat_send", { text: "secret" });
     expect(sent("usage_count")).toEqual([{ feature: "chat" }, { feature: "board" }, { feature: "message_sent" }]);
     expect(sent("usage_day")).toEqual([{ agents: 0, agentKinds: [], signedIn: false }]);
+  });
+
+  it("says how the Mac is set up only once every project's agents have loaded", async () => {
+    mac = { ...mac, on: true, ask: false };
+    state.projects = [{ id: "a" }, { id: "b" }] as typeof state.projects;
+    state.status.set("a", { kitchen_id: "k", agents: [{ name: "x", backend: "claude" }] } as never);
+    await loadPerson();
+    await startUsage();
+    state.status.set("b", "loading");
+    pageDrawn();
+    expect(sent("usage_day")).toEqual([]);
+    state.status.set("b", { kind: "failed", message: "x" });
+    pageDrawn();
+    pageDrawn();
+    expect(sent("usage_day")).toEqual([{ agents: 1, agentKinds: ["claude"], signedIn: false }]);
   });
 
   it("doesn't count what was refused", async () => {
@@ -131,6 +151,16 @@ describe("Settings", () => {
     expect([usageSection(), usageNote(false)]).toEqual([null, null]);
   });
 
+  it("offers what was sent once something has been, without a restart", async () => {
+    mac = { available: true, on: true, ask: false, sent: false };
+    await startUsage();
+    mac.sent = true;
+    const section = usageSection()!;
+    expect(section.textContent).not.toContain("Show what was sent");
+    await flush();
+    expect(section.textContent).toContain("Show what was sent");
+  });
+
   it("switches sharing off, and shows what the Mac holds when that fails", async () => {
     mac = { available: true, on: true, ask: false, sent: true };
     await startUsage();
@@ -146,6 +176,6 @@ describe("Settings", () => {
     box().click();
     await flush();
     expect([box().checked, sent("usage_set").at(-1)]).toEqual([false, { on: false }]);
-    expect(section.querySelector('[role="status"]')!.textContent).toBe("Saved. Yoke deleted this install's id and everything not sent yet.");
+    expect(section.querySelector('[role="status"]')!.textContent).toBe("Saved. Yoke stopped, and deleted everything not sent yet.");
   });
 });

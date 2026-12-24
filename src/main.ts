@@ -347,8 +347,9 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available,
   // Add agents opened from its Mac setup among them.
   const dialog = dialogOverlay(state.mode.kind === "settings");
+  const autonomyCard = autonomyReviewCard(upgradeNoticeOpen());
   const afterDialog = [
-    allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), usageNote(upgradeNoticeOpen()),
+    allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyCard, usageNote(upgradeNoticeOpen() || !!autonomyCard),
     reportModal(), copyLogsModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   // What a redraw keeps stays mounted: detaching a native select closes its menu even if focus is

@@ -40,7 +40,7 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
       assert.equal(await section.getByRole("checkbox").isChecked(), true);
       assert.deepEqual((await told(page, "usage_count")).map((c) => c.feature), ["settings"]);
       await section.getByRole("checkbox").click();
-      await section.getByText("Saved. Yoke deleted this install's id and everything not sent yet.").waitFor();
+      await section.getByText("Saved. Yoke stopped, and deleted everything not sent yet.").waitFor();
       await section.screenshot({ path: join(output, `${name}-settings-${width}.png`) });
     }
     const none = await open("");

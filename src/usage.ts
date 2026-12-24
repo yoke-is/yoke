@@ -4,7 +4,7 @@ import { call, render, state } from "./app";
 import { onCalled } from "./called";
 import { closeX } from "./components/closeX";
 import { button, h } from "./dom";
-import { signedInPerson } from "./signin";
+import { signedInYet } from "./signin";
 import { agentsSeen, featureOf, pageOf, type Page } from "./usageLogic";
 
 interface UsageView { available: boolean; on: boolean; ask: boolean; sent: boolean }
@@ -15,6 +15,8 @@ const IN_USE_MS = 10 * 60_000;
 let view: UsageView | null = null;
 let page: Page | null = null;
 let noted = false;
+/** The setup went to the Mac once since sharing was on. */
+let told = false;
 let saving = false;
 let problem: string | null = null;
 let built: { shows: string; el: HTMLElement } | null = null;
@@ -42,11 +44,16 @@ export async function startUsage(): Promise<void> {
 
 function inUse() {
   if (!view?.on || !document.hasFocus()) return;
-  quietly("usage_day", { ...agentsSeen(state.status.values()), signedIn: !!signedInPerson() });
+  const signedIn = signedInYet();
+  // Not before it is all known, or the day would say no agents and nobody signed in.
+  if (!state.loaded || signedIn === undefined || state.projects.some((p) => (state.status.get(p.id) ?? "loading") === "loading")) return;
+  told = true;
+  quietly("usage_day", { ...agentsSeen(state.status.values()), signedIn });
 }
 
 /** Counts a page once each time the window turns to it. Called by every draw. */
 export function pageDrawn(): void {
+  if (!told) inUse();
   const now = pageOf(state.mode, state.view);
   if (now === page || !view) return;
   page = now;
@@ -60,7 +67,7 @@ export async function setUsage(on: boolean): Promise<string | null> {
   let why: string | null = null;
   try {
     await call("usage_set", { on });
-    if (on) quietly("usage_day", { ...agentsSeen(state.status.values()), signedIn: !!signedInPerson() });
+    told = false;
   } catch (e) {
     why = (e as { message?: string } | null)?.message ?? "That couldn't be saved. Try again.";
   }
@@ -128,7 +135,7 @@ export function usageSection(): HTMLElement | null {
       const on = box.checked;
       box.disabled = true;
       void setUsage(on).then((why) => {
-        said = why ?? (on ? "Saved. Yoke shares anonymous usage from now on." : "Saved. Yoke deleted this install's id and everything not sent yet.");
+        said = why ?? (on ? "Saved. Yoke shares anonymous usage from now on." : "Saved. Yoke stopped, and deleted everything not sent yet.");
         draw();
         render();
       });
@@ -141,12 +148,17 @@ export function usageSection(): HTMLElement | null {
       h("h2", {}, "Anonymous usage"),
       h("label", { class: "check" }, box, "Share anonymous usage with the Yoke team"),
       h("p", { class: "help" }, `${USAGE_SENT} ${USAGE_NEVER}`),
-      h("p", { class: "help" }, "It goes to PostHog (posthog.com), about every hour while Yoke runs. Nothing is counted or sent while everything is stopped. Turning this off deletes the id and whatever hasn't been sent; PostHog keeps what it already has."),
+      h("p", { class: "help" }, "It goes to PostHog (posthog.com), about every hour while Yoke runs. Nothing is counted or sent while everything is stopped. Turning this off deletes whatever hasn't been sent, and sharing again starts with a new id. PostHog keeps what it already has, and this Mac keeps the record of what was sent, with the old id in it."),
       ...(v.sent ? [h("div", { class: "row" }, show)] : []),
       ...(said ? [h("p", { class: "notice", role: "status" }, said)] : []),
     );
   };
   draw();
+  // Something may have been sent since the window last asked.
+  void call<UsageView>("usage_view").then((v) => {
+    view = v;
+    draw();
+  }).catch(() => {});
   return section;
 }
 
@@ -158,7 +170,7 @@ export function resetUsage(): void {
   onCalled(null);
   view = null;
   page = null;
-  noted = saving = false;
+  noted = told = saving = false;
   problem = null;
   built = null;
 }
