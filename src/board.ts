@@ -173,12 +173,12 @@ export const AGE_TICK_MS = 5000;
 const STALE_KEY = "yoke.board.stale.";
 const KINDS_KEY = "yoke.board.kinds.";
 const FACETS_KEY = "yoke.board.facets.";
-/** The longer side of a canvas's picture above a card's comments, in px (drawn at 2x for sharpness). */
 /** How wide an open card's panel is before its properties sit beside its description: a panel at
- *  its usual half of a 1280 px window. In a window shorter than this they would leave ARCI out of view,
- *  so it keeps the narrow layout. */
+ *  its usual half of a 1280 px window. */
 const WIDE_PANEL_PX = 620;
+/** In a shorter window the properties would leave ARCI out of view, so any panel stays narrow. */
 const WIDE_WINDOW_HEIGHT_PX = 720;
+/** The longer side of a canvas's picture above a card's comments, in px (drawn at 2x for sharpness). */
 const PREVIEW_PX = 480;
 /** The rank menu's tallest (it scrolls past this) and each row's height, in px; board.css agrees. */
 const RANK_MENU_MAX = 320;
