@@ -56,7 +56,7 @@ it("below YOLO says that invited people's PRs can merge, unless that is off", as
 it("stays away, and isn't marked as shown, with no one invited, nothing to say, or an unreadable level", async () => {
   for (const [level, extra] of [
     ["yolo", { people_invited: false }],
-    ["intern", { risk_levels: { autonomy: "intern", ask_before_merging_at: "low" } }],
+    ["intern", { risk_levels: { autonomy: "intern", ask_before_merging_at: "medium" } }],
     ["yolo", { risk_levels_error: "Unreadable." }],
   ] as const) {
     saved(level, extra);

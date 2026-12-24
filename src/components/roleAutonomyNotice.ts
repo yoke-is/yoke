@@ -1,6 +1,6 @@
 // After an update, a host with invited people is told, once, how far agents go for them by role.
 import { call, render, setMode } from "../app";
-import type { RiskSettings } from "../autonomyLogic";
+import { autonomyState, type RiskSettings } from "../autonomyLogic";
 import { button, h } from "../dom";
 import { focusSettingsSection } from "../settings";
 import { closeX } from "./closeX";
@@ -22,11 +22,11 @@ export async function tellRoleAutonomyAfterUpdate() {
   try { settings = await call("get_settings"); } catch { return; }
   if (!settings?.risk_levels || settings.risk_levels_error || shownBefore()) return;
   if (!settings.people_invited) return;
-  const levels = settings.risk_levels;
+  const { merge, act, invited } = autonomyState(settings.risk_levels);
   const told = {
-    yolo: levels.autonomy === "yolo",
+    yolo: settings.risk_levels.autonomy === "yolo",
     agents: settings.agents_held_from_yolo ?? [],
-    merges: levels.owner_merges !== false && (levels.ask_before_merging_at ?? "medium") !== "low" && levels.ask_before_acting_at !== "low",
+    merges: invited && merge !== "low" && act !== "low",
   };
   if (!told.yolo && !told.agents.length && !told.merges) return;
   pending = told;

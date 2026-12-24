@@ -648,6 +648,13 @@ impl Threads {
                     let _ = waiting::forget(dir, e);
                 }
                 Next::Resend => {
+                    let sending = match bridge.waiting_now(&project, e) {
+                        Ok(sending) => sending,
+                        Err(err) => {
+                            note(e, &format!("not sent again yet: {err}"));
+                            continue;
+                        }
+                    };
                     // Its file goes first, so the agent never has two copies to answer.
                     if let Err(err) = bridge.delete_waiting(&k, e) {
                         note(
@@ -656,7 +663,7 @@ impl Threads {
                         );
                         continue;
                     }
-                    let ticket = match bridge.resend_waiting(&project, e) {
+                    let ticket = match bridge.resend_waiting(&project, &sending) {
                         Ok(ticket) => ticket,
                         // Not queued: kept as it was, to go again at the next look at its ticket.
                         Err(BridgeError::NotDelivered(err)) => {
@@ -674,7 +681,7 @@ impl Threads {
                     let again = waiting::Entry {
                         ticket: ticket.unwrap_or_else(|| e.ticket.clone()),
                         resent: true,
-                        ..e.clone()
+                        ..sending
                     };
                     if let Err(err) = waiting::keep(dir, again) {
                         note(e, &format!("sent again, not kept: {err}"));
@@ -2203,25 +2210,37 @@ pub(crate) mod tests {
             .send_ticket_with_id(&s.project, "sous", "second", None, &ana, "m2")
             .unwrap();
         s.message("m2", "t1");
-        room.lost_track();
         s.rig
             .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#);
         s.says(&[("sous", idle())], &[("t1", "sous", "completed")]);
         let (now, nobody) = (now_ms(), HashSet::new());
-        for at in [now, now + 2 * MINUTE] {
+        let settle = |minutes: u64| {
+            let at = now + minutes * MINUTE;
             s.threads.settle_waiting(bridge, &s.project.id, &nobody, at);
-        }
+        };
+        // While their role can't be read it stays kept.
+        room.lost_track();
+        settle(0);
+        settle(2);
+        assert_eq!(tickets_sent(&s).len(), 1);
+        // A Collaborator by the time it can be.
+        let mut listed = room.room.members.clone();
+        listed[0].role = RoomRole::Collaborator;
+        room.merge(listed);
+        settle(4);
+        settle(6);
         let sent = tickets_sent(&s);
         assert_eq!(sent.len(), 2);
         let (again, first) = sent[1]
             .split_once("The ticket as it was first written:")
             .unwrap();
         assert!(first.contains("Ask before merging at: Very high."));
-        assert!(
-            again.contains("Yoke can't tell now that this person's role"),
-            "{again}"
-        );
-        assert!(again.contains("Ask before merging at: Low."), "{again}");
+        assert!(again.contains("Ask before merging at: Medium."), "{again}");
+        assert!(!again.contains("Yoke can't tell"), "{again}");
+        // What is kept, and copied to the agent's folder while that ticket waits, says the same.
+        let kept = crate::waiting::in_thread(&dir, &s.project.id);
+        let kept = kept.iter().find(|e| e.id == "m2").unwrap();
+        assert!(kept.resent && sent[1].contains(again) && kept.body.contains(again));
         // The line that names the message still comes first.
         assert!(again.lines().next().unwrap().contains("m2"), "{again}");
     }

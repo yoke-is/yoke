@@ -2375,6 +2375,32 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// `e` with the ticket text to send again: an invited person's says what their role allows
+    /// now. Refused while their role can't be read, since it goes again only once.
+    pub(crate) fn waiting_now(
+        &self,
+        project: &Project,
+        e: &crate::waiting::Entry,
+    ) -> Result<crate::waiting::Entry> {
+        let Some(id) = &e.guest else {
+            return Ok(e.clone());
+        };
+        let dir = self.store.dir();
+        if crate::room::OpenRooms(dir).role_unread(&project.id, id) {
+            let why = "its sender's role in the project isn't read yet";
+            return Err(BridgeError::NotDelivered(why.into()));
+        }
+        let standing = self.guest_standing(project, &e.agent, &Author::guest(id, ""));
+        let risks = crate::risk::for_ticket(dir).map_err(BridgeError::NotDelivered)?;
+        // Under the line that names the message, which stays first.
+        let (top, rest) = e.body.split_once('\n').unwrap_or((&e.body, ""));
+        let now = preamble::sent_again(standing, &risks);
+        Ok(crate::waiting::Entry {
+            body: format!("{top}\n{now}{rest}"),
+            ..e.clone()
+        })
+    }
+
     /// Sends a kept message's ticket text again as a ticket of its own, returning its ticket.
     pub(crate) fn resend_waiting(
         &self,
@@ -2384,18 +2410,7 @@ impl KitchenBridge {
         let k = self.kitchen_of(project)?;
         crate::remote_recovery::running(self)
             .map_err(|err| BridgeError::NotDelivered(err.to_string()))?;
-        let body = match &e.guest {
-            None => e.body.clone(),
-            Some(id) => {
-                let standing = self.guest_standing(project, &e.agent, &Author::guest(id, ""));
-                let risks =
-                    crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::NotDelivered)?;
-                // Under the line that names the message, which stays first.
-                let (top, rest) = e.body.split_once('\n').unwrap_or((&e.body, ""));
-                format!("{top}\n{}{rest}", preamble::sent_again(standing, &risks))
-            }
-        };
-        let sent = self.queue_message(&k, &e.agent, &e.id, &body)?;
+        let sent = self.queue_message(&k, &e.agent, &e.id, &e.body)?;
         let ticket = sent.ticket_id();
         if let Some(t) = &ticket {
             let _ = crate::waiting::set_last_ticket(self.store.dir(), &project.id, &e.agent, t);

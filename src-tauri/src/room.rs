@@ -690,6 +690,11 @@ pub struct EpochKey {
 }
 
 impl Room {
+    /// Whether anyone let in can ask the project's agents for work: a Viewer can't.
+    pub fn has_askers(&self) -> bool {
+        (self.members.iter()).any(|m| m.admitted && m.role != RoomRole::Viewer)
+    }
+
     /// This room on `relay` as room `room` under `org`: the same key, members and records, and
     /// none of the old room's invites, which stay on its relay. `host` is the host's member id.
     pub fn moved_to(&self, relay: &str, room: &str, org: &str, host: &str, at: u64) -> Room {
@@ -1557,9 +1562,15 @@ const CANCEL_NOT_LOGGED: &str =
 /// Why a Send to agents didn't go once the window drew it.
 const CANVAS_HELD: &str =
     "Their Send to agents waits for your Approve now: what they may do here changed while it was drawn";
-/// Why Approve sends nothing yet while its sender's place in the project can't be told.
-pub const PLACE_UNREAD: &str =
-    "Yoke is checking who is in this project, so it hasn't gone yet. Press Approve again in a few seconds.";
+/// Why Approve sends nothing: the relay ended this Mac's hosting of the project.
+const HOSTING_ENDED: &str =
+    "This Mac no longer shares this project, so the request can't go. It is still waiting.";
+/// The same, while the relay's member list hasn't been read on this connection.
+const PLACE_UNREAD: &str =
+    "Yoke hasn't read who is in this project since it last connected, so the request hasn't gone. It is still waiting: approve it again once Yoke is connected.";
+/// The same, when that list left its sender out or a leave of theirs is unchecked.
+const PLACE_UNSURE: &str =
+    "Yoke can't confirm that they are still in this project, so the request hasn't gone. It is still waiting.";
 /// Why the host turns down a steer while it approves guests' messages first.
 pub const STEER_HELD: &str =
     "The host approves each request to their agents first, so a steer can't go. Send it as a message instead";
@@ -1711,6 +1722,19 @@ pub struct OpenRooms<'a>(pub &'a Path);
 impl crate::autonomy_policy::Roster for OpenRooms<'_> {
     fn role_now(&self, project: &str, member: &str) -> Option<RoomRole> {
         current(|rooms| rooms.get(&path(self.0, project))?.get(member).copied())
+    }
+}
+
+impl OpenRooms<'_> {
+    /// Whether `member`'s role is only unread: the saved room has them in at a role that can ask
+    /// for work, and the open one can't say so now.
+    pub fn role_unread(&self, project: &str, member: &str) -> bool {
+        use crate::autonomy_policy::Roster;
+        let saved = || HostRoom::load(self.0, project).ok().flatten();
+        self.role_now(project, member).is_none()
+            && saved().is_some_and(|h| {
+                h.let_in(member) && h.member(member).is_some_and(|m| m.role != RoomRole::Viewer)
+            })
     }
 }
 
@@ -4146,10 +4170,7 @@ impl HostRoom {
             (Ok(_), None) => (Vec::new(), Err("they're no longer in the project".into())),
             // What its sender may do can have changed while the window drew it.
             (Ok(_), Some(m)) if m.role != RoomRole::Viewer && !self.may_go(&h, sous) => {
-                self.refund(Some(Spent {
-                    cook: cap_cook(&h, sous),
-                    day: sous.today(),
-                }));
+                // It stays counted against the day's limit, and is counted again when it goes.
                 let mut h = h;
                 h.logged = self.enter(&h, &Approval::Pending).is_ok();
                 let ack = match m.admitted {
@@ -5798,7 +5819,12 @@ impl HostRoom {
         let message = |h: &&Held| h.hire.is_none() && h.offer.is_none();
         let asked = (self.room.held.iter()).find(|h| h.member == member && h.id == id);
         if asked.filter(message).is_some() && self.current_role(member).is_none() {
-            return (frames, Err(PLACE_UNREAD.into()));
+            let why = match &self.unlisted {
+                _ if self.closed || self.cut_off => HOSTING_ENDED,
+                None => PLACE_UNREAD,
+                Some(_) => PLACE_UNSURE,
+            };
+            return (frames, Err(why.into()));
         }
         let name = sous.host_name();
         let approved = Approval::ApprovedBy { name };
@@ -9009,6 +9035,44 @@ pub(crate) mod tests {
         h.release_passing(&sous);
         assert_eq!(h.current_role("m1"), Some(RoomRole::Owner));
         assert_eq!(sous.to_cook.borrow().len(), 1);
+    }
+
+    #[test]
+    fn approve_says_why_a_request_cant_go() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let (mut h, all) = one_of_each(d.path(), &sous);
+        let hi = serde_json::json!({"text": "hi"});
+        h.on_frame(send(&h, 1, "cal", "c1", hi), &sous, &all);
+        let why = |h: &mut HostRoom| h.approve("cal", "c1", &sous).1.unwrap_err();
+        h.lost_track();
+        assert_eq!(why(&mut h), PLACE_UNREAD);
+        // Read, and they aren't on it.
+        h.refresh(&FakeMembers(all.0[..2].to_vec())).unwrap();
+        assert_eq!(why(&mut h), PLACE_UNSURE);
+        h.cut_off();
+        assert_eq!(why(&mut h), HOSTING_ENDED);
+        assert_eq!(held_ids(&h), ["c1"]);
+        h.cut_off = false;
+        h.refresh(&all).unwrap();
+        h.approve("cal", "c1", &sous).1.unwrap();
+    }
+
+    #[test]
+    fn only_someone_let_in_above_viewer_can_ask_for_work() {
+        let has = |role, admitted| {
+            let mut room = new_room("P", "https://relay.test", "r1", "t", 0);
+            room.members.push(Member {
+                id: "m1".into(),
+                role,
+                admitted,
+                ..Default::default()
+            });
+            room.has_askers()
+        };
+        assert!(has(RoomRole::Collaborator, true));
+        assert!(!has(RoomRole::Collaborator, false));
+        assert!(!has(RoomRole::Viewer, true));
     }
 
     #[test]

@@ -4909,7 +4909,7 @@ struct SettingsView {
     autonomy_instructions_error: Option<String>,
     /// Agents set to YOLO whose owner's level is lower, each with its project's name.
     agents_held_from_yolo: Vec<String>,
-    /// Whether anyone invited is let in to a project hosted here.
+    /// Whether anyone let in to a project hosted here can ask its agents for work.
     people_invited: bool,
     replacements: Vec<replacements::Replacement>,
     /// Set when `replacements.json` couldn't be read and was moved aside to this file.
@@ -5031,7 +5031,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             people_invited |= room::HostRoom::load(b.store().dir(), &p.id)
                 .ok()
                 .flatten()
-                .is_some_and(|h| h.room.members.iter().any(|m| m.admitted));
+                .is_some_and(|h| h.room.has_askers());
         }
         Ok(SettingsView {
             bots: bots::load(b.store())?,
