@@ -189,6 +189,29 @@ describe("inline formats", () => {
     expect(done).toBeGreaterThan(700);
   });
 
+  it("shows and takes off each format of words in several, whichever is outside", () => {
+    for (const was of ["[one\ntwo]", "- [one\n- two]", "[ship it]", "[a*b\n\nmy_var]"]) {
+      for (const [a, b] of [["strong", "em"], ["em", "strong"], ["del", "em"], ["strong", "del"], ["em", "del"]] as const) {
+        const one = press(was, a) ?? was;
+        const both = press(one, b)!;
+        expect(on(both).filter((f) => f !== "ul"), both).toEqual([a, b].sort());
+        expect(on(press(both, a)!).filter((f) => f !== "ul"), both).toEqual([b]);
+        expect(on(press(both, b)!).filter((f) => f !== "ul"), both).toEqual([a]);
+      }
+    }
+    const { text } = read("[*~~**Owner:** Sam~~*]");
+    expect([...formatsAt(text, 0, text.length)].sort()).toEqual(["del", "em"]);
+    expect(press("[*~~**Owner:** Sam~~*]", "del")).toBe("[***Owner:** Sam*]");
+  });
+
+  it("takes the whole of a code block the selection cuts through into a new one", () => {
+    expect(press("a\n```\n[x\n```\nb]", "fence")).toBe("a\n````\n```\n[x\n```\nb]\n````");
+  });
+
+  it("reads lines as a list past the code block between them", () => {
+    expect(on("[- a\n```\nb\n```\n- c]")).toEqual(["ul"]);
+  });
+
   it("closes a code block over a quote and the words after it, and takes it off", () => {
     expect(press("[> a\nreply]", "fence")).toBe("```\n[> a\nreply]\n```");
     expect(press("```\n[> a\nreply]\n```", "fence")).toBe("[> a\nreply]");

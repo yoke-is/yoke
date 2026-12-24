@@ -146,9 +146,18 @@ export function formatsAt(text: string, start: number, end: number): Set<Format>
 }
 
 /** The span of format `f` that holds `p`. A caret counts just past the markers too, where a person
- *  who finished the words has it, but not outside them. */
-const holding = (spans: readonly FormatSpan[], f: Format, p: Line, caret: boolean) =>
-  spans.find((s) => s.kind === f && (caret ? s.start < p.start && p.start < s.end : covers(s, p)));
+ *  who finished the words has it, but not outside them. Words in several formats are held by each,
+ *  the ones whose markers are inside `p` with the words too. */
+function holding(spans: readonly FormatSpan[], f: Format, p: Line, caret: boolean): FormatSpan | undefined {
+  if (caret) return spans.find((s) => s.kind === f && s.start < p.start && p.start < s.end);
+  for (let held = p; ; ) {
+    const on = spans.find((s) => s.kind === f && covers(s, held));
+    if (on) return on;
+    const next = spans.find((s) => isInline(s.kind) && s.kind !== "code" && s.start === held.start && s.end === held.end);
+    if (!next) return undefined;
+    held = inside(next);
+  }
+}
 
 /** What pressing format `f` does to the draft with `start` to `end` selected, or null for nothing. */
 export function toggleFormat(text: string, start: number, end: number, f: Format): DraftEdit | null {
@@ -213,9 +222,10 @@ function markersIn(text: string, spans: readonly FormatSpan[]): Uint8Array {
 }
 
 /** How the draft reads once `changes[i]` put format `f` on each `parts[i]`. A part is bad when a
- *  marker put round it shows, when a word of it isn't in `f`, or when a character of it reads
- *  another way than it did (code shows its words as written, so not there). It is well when no part
- *  is bad and the characters outside them read as they did too. `was` is `markersIn` the draft. */
+ *  marker put round it shows, when a word of it isn't in `f` (another format's marker needn't be),
+ *  or when a character of it reads another way than it did (code shows its words as written, so not
+ *  there). It is well when no part is bad and the characters outside them read as they did too.
+ *  `was` is `markersIn` the draft. */
 function judge(text: string, was: Uint8Array, changes: Change[][], parts: Line[], f: InlineFormat): { well: boolean; bad: number[] } {
   let now = "";
   let from = 0;
@@ -249,7 +259,7 @@ function judge(text: string, was: Uint8Array, changes: Change[][], parts: Line[]
       // Code's markers can hold a space beside a backtick of its words', which doesn't show.
       for (let i = a.start; i < a.end; i++) if (!marker[i] && !(f === "code" && now[i] === " ")) return [n];
     }
-    for (let i = p.start; i < p.end; i++) if (!same(i) || (place[i] >= 0 && !inFormat[place[i]])) return [n];
+    for (let i = p.start; i < p.end; i++) if (!same(i) || (place[i] >= 0 && !was[i] && !inFormat[place[i]])) return [n];
     return [];
   });
   return { well: !bad.length && place.every((_, i) => same(i)), bad };
@@ -303,7 +313,9 @@ function toggleFence(text: string, start: number, end: number): DraftEdit | null
     const put = (n: number) => on.start + Math.max(0, Math.min(insert.length, n - first));
     return { start: on.start, end: on.end, insert, from: put(start), to: put(end) };
   }
-  const lines = linesAt(text, start, end);
+  // A block the selection cuts through goes in whole: half of its fence would close this one.
+  const cut = spans.filter((s) => s.kind === "fence" && s.start < end && start < s.end);
+  const lines = linesAt(text, Math.min(start, ...cut.map((s) => s.start)), Math.max(end, ...cut.map((s) => s.end)));
   const from = lines[0].start;
   const to = lines[lines.length - 1].end;
   const words = text.slice(from, to);
