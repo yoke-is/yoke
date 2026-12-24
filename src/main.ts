@@ -193,7 +193,8 @@ function renderWindow(came?: ReadonlySet<string>) {
   showWindowTitle(starting || inSetup() ? undefined : selectedProject());
   if (starting) {
     // The form's fields are kept between renders; so is the focus and caret in them.
-    keepingFocus(() => root.replaceChildren(...top, ...[welcome(start), signInOverlay()].filter((x) => x !== null)));
+    // The Sign in step stays on the page, or its error would be read out again on each redraw.
+    keepingFocus(() => mount(root, [...top, welcome(start), signInOverlay()]));
     return;
   }
   if (inSetup()) {

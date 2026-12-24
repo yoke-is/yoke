@@ -125,6 +125,43 @@ try {
     await context.close();
   }
 
+  // A sign-in that fails, on the first-run screen and over the project window: focus is back on the
+  // button pressed, and the reason is an alert that a redraw leaves in place, so it is read out once.
+  for (const [where, query] of [['first run', 'mode=fresh&invite=1'], ['window', '']]) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
+    const page = await context.newPage();
+    await page.goto(`${process.env.YOKE_MOCK_URL}?silent=1&update=none&yokesignin=fail&${query}`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await (where === 'window' ? page.locator('.account button.sign-in') : page.getByRole('button', { name: 'Join', exact: true })).click();
+    const step = page.locator('.signin');
+    await step.getByRole('button', { name: 'Log in' }).focus();
+    await page.keyboard.press('Enter');
+    await step.getByRole('button', { name: 'Waiting for your browser…' }).waitFor();
+    await step.getByRole('alert').waitFor();
+    assert.match(await step.ariaSnapshot(), /- alert: Sign-in didn't finish\. Try again\./, `${where}: the reason is an alert`);
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Log in', `${where}: focus is back on Log in`);
+    await page.screenshot({ path: `${out}/sign-in-failed-${where.replace(' ', '-')}.png` });
+    const moved = await page.evaluate(async () => {
+      const { render } = await import('/src/app.ts');
+      const said = document.querySelector('.signin [role="alert"]');
+      const seen = { redraws: 0, moved: 0 };
+      const watch = new MutationObserver((records) => {
+        seen.redraws++;
+        for (const r of records) for (const n of [...r.addedNodes, ...r.removedNodes]) if (n.contains(said)) seen.moved++;
+      });
+      watch.observe(document.body, { childList: true, subtree: true });
+      for (let i = 0; i < 3; i++) {
+        render();
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      watch.disconnect();
+      return seen;
+    });
+    assert.ok(moved.redraws > 0, `${where}: the window was drawn again`);
+    assert.equal(moved.moved, 0, `${where}: a redraw leaves the alert where it is`);
+    await context.close();
+  }
+
   // While yoke.is makes no links: the copy works as ever, and pressing Make a secret link says why
   // there is none, over the same copied text, signed in and after a sign-in.
   for (const [who, query] of [['signed-in', '&signedin=1'], ['signed-out', '']]) {

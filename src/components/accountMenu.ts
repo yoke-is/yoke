@@ -124,10 +124,10 @@ export function accountMenu(): HTMLElement {
   const caret = icon(ChevronDown, 16);
   let row: HTMLElement;
   if (p) {
-    const b = button([avatar(shownName(p), photo), h("span", { class: "name" }, shownName(p)), caret], () => {
+    const b = focusKeyed(button([avatar(shownName(p), photo), h("span", { class: "name" }, shownName(p)), caret], () => {
       clearWelcome();
       setOpen(!open);
-    }, "account-row");
+    }, "account-row"), "account-sign-in");
     b.setAttribute("aria-haspopup", "menu");
     b.setAttribute("aria-expanded", String(open));
     row = b;

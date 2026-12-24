@@ -200,6 +200,7 @@
 //   signincheck=fail    the saved sign-in can't be checked: the account row says Couldn't reach sign-in
 //   signedout           (with accounts) one folder login signed out, with a stale reading, and one unchecked
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
+//   yokesignin=fail     signing in to Yoke fails once the browser has been open a second
 //   nopush              no word when a line is saved: only the 4-second poll brings it
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
 //   site=live|paused|several|unlisted|worker|without-worker|unreadable  the local project's preview site
@@ -1795,6 +1796,7 @@ mockIPC(async (cmd, args) => {
       return !params.has("nosignin");
     case "auth_sign_in":
       await new Promise((r) => setTimeout(r, 1000));
+      if (params.get("yokesignin") === "fail") throw { kind: "auth", message: "Sign-in didn't finish. Try again." };
       return (person = MOCK_PERSON);
     case "auth_sign_out":
       if (a.expectedUser && a.expectedUser !== person?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };

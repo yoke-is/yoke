@@ -190,6 +190,15 @@ describe("sign-in", () => {
     await settle();
     expect(document.activeElement).toBe(side.querySelector("button.sign-in"));
     expect(document.activeElement).not.toBe(row);
+
+    // Signed in, the person's own row has taken the button's place.
+    (document.activeElement as HTMLElement).click();
+    await settle();
+    (document.activeElement as HTMLElement).click();
+    await settle();
+    expect(document.querySelector(".signin")).toBeNull();
+    expect(document.activeElement?.className).toBe("account-row");
+    expect(document.activeElement?.textContent).toContain("Ana Lee");
     side.remove();
     app.render.mockReset();
   });
