@@ -690,7 +690,9 @@ impl Server {
         }
         // One it was told it has isn't over until the node has ended its work on it.
         let has_task = self.work.agents().iter().any(|b| b.id == a.id);
-        if has_task || self.waking.contains_key(&a.id) || self.agents.may_still_run(&a.id) {
+        // Its own start may still be spawning it, though a Stop has it as stopped already.
+        let starting = self.starting.contains_key(&a.id) || self.waking.contains_key(&a.id);
+        if has_task || starting || self.agents.may_still_run(&a.id) {
             let mut m = Message::error(id, &format!("{} is still at work.", a.name));
             if let Message::Response { body, .. } = &mut m {
                 body.insert("busy".into(), true.into());

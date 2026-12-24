@@ -242,6 +242,35 @@ fn a_stop_before_a_message_has_woken_its_agent_starts_nothing() {
 }
 
 #[test]
+fn a_message_after_a_stop_waits_for_the_run_that_stop_caught_starting() {
+    let mut m = Mac::new();
+    m.start("a1", json!({}));
+    m.ended("a1");
+    // The start writes its settings here before spawning: a pipe holds it there until read.
+    let held = m.n.dir.join("agents/m1");
+    fs::create_dir_all(&held).unwrap();
+    let fifo = std::ffi::CString::new(held.join("settings.json").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let mut other = Client::connected(&m.n);
+    let said = json!({"agent": "a1", "text": "hello", "autonomy": "teammate"});
+    // one-shot: a test's message, joined below.
+    let woken = std::thread::spawn(move || other.ask("m1", "agent.message", said));
+    wait_for("m1 to be starting", &|| {
+        m.n.shared.lock().agents.get("m1").is_some()
+    });
+    let r = m.c.ask("s1", "agent.stop", json!({"agent": "a1"}));
+    assert_eq!(body(&r)["result"], "cancelled", "{r:?}");
+    let r = m.message("m2", "a1", "me too");
+    assert_eq!(r["busy"], true, "{r}");
+    drop(fs::read(held.join("settings.json")).unwrap());
+    let r = body(&woken.join().unwrap());
+    assert_eq!(r["error"], super::super::CANCELLED, "{r}");
+    let r = m.message("m2", "a1", "me too");
+    assert_eq!(r["ok"], true, "{r}");
+    m.ended("m2");
+}
+
+#[test]
 fn a_message_is_refused_with_why_when_it_can_wake_nothing() {
     let mut m = Mac::new();
     m.start("a1", json!({}));
