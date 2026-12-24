@@ -19,7 +19,7 @@ import type { Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { DRAFT_REPLACED } from "../voice/draftReplaced";
-import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, lostIn, messageFor, noteLost, sentWith, sketchPlace, swapAttachments } from "./attachments";
+import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, lostIn, lostNote, messageFor, noteLost, sentWith, sketchPlace, swapAttachments } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
@@ -543,7 +543,7 @@ export function composer(p: Project, place = ""): HTMLElement {
 /** What is attached to the message, why something couldn't be, and the open sketch. */
 function showAttached(b: Built, p: Project) {
   b.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
-  b.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
+  b.attachNote.replaceChildren(...[lostNote(p), attachmentNote(p)].filter((x) => x !== null));
   // Anyone who may write can sketch; draw() refuses a Viewer.
   const sketch = placeOf(p.id) === sketchPlace(p.id) ? inlineSketch(p.id) : null;
   b.sketch.replaceChildren(...(sketch ? [sketch] : []));

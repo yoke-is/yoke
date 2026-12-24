@@ -1720,6 +1720,44 @@ describe("unsent words, after Yoke quits and opens again", () => {
     expect(note().textContent).toBe("");
   });
 
+  it("lost files stay named through a cancelled picker, a failed attach and another channel's, until attached again", async () => {
+    const note = () => document.querySelector(".attach-note-slot")!.textContent;
+    const attach = async (paths: string[] | null) => {
+      openFiles.mockResolvedValue(paths);
+      document.querySelector<HTMLButtonElement>('[aria-label="Attach a file"]')!.click();
+      await flush();
+    };
+    store.set("yoke.box-drafts.p", '{"#c8":{"files":["old.png"]},"#c9":{"files":["shot.png"]},"#general":{"files":["plan.pdf"]}}');
+    timers.splice(0).forEach((id) => clearInterval(id));
+    await relaunch(false);
+    draw();
+    for (const name of ["old.png", "shot.png", "plan.pdf"]) expect(note()).toContain(name);
+    await attach(null);
+    call.mockRejectedValueOnce({ kind: "failed", message: "no" });
+    await attach(["/Users/dan/broken.png"]);
+    await relaunch();
+    for (const name of ["old.png", "shot.png", "plan.pdf"]) expect(note()).toContain(name);
+    await attach(["/Users/dan/shot.png"]);
+    expect(document.querySelector(".attach-strip")).not.toBeNull();
+    expect(note()).toBe("Yoke restarted, and attachments aren't kept. Attach again: old.png, plan.pdf");
+    await enter();
+    expect(note()).toBe("");
+    expect(went()).toHaveLength(1);
+  });
+
+  it("a project left before its box was drawn and joined again keeps its words again", async () => {
+    (await import("../boxDrafts")).forgetBox("q");
+    composer.dropComposers(new Set(["p"]));
+    const q = { ...p, id: "q", name: "Other" };
+    app.state.projects = [p, q];
+    document.body.replaceChildren(composer.composer(q as never));
+    await flush();
+    type("Hello again");
+    window.dispatchEvent(new Event("pagehide"));
+    app.state.projects = [p];
+    expect(store.get("yoke.box-drafts.q")).toContain("Hello again");
+  });
+
   it("a task or quote picked while the box waits on a message from another channel is for the one on screen", async () => {
     let take!: (e: unknown) => void;
     answer = () => new Promise((yes) => (take = yes));

@@ -26,10 +26,11 @@ const files = new Map<string, DraftAttachment[]>();
 interface Note {
   kind: "error" | "denied";
   text: string;
-  /** What a restart took out of the box, by name. */
-  lost?: string[];
 }
 const notes = new Map<string, Note>();
+/** What a restart took out of each box, by name: said until each is attached there again, the
+ *  message goes or the person dismisses it, whatever a note says meanwhile. */
+const lost = new Map<string, string[]>();
 const why = (e: unknown) => plainWords(call, e, { from: "the project's Mac", failed: "something went wrong." });
 const DENIED = "Turn on Screen Recording for Yoke, then reopen Yoke.";
 
@@ -48,7 +49,7 @@ const unplacedTracker = {
 /** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
 export function messageFor(id: string, text: string): Outgoing {
   const sent = attached(id);
-  return { message: withAttachments(text, sent), sent, note: notes.get(id) };
+  return { message: withAttachments(text, sent), sent, note: notes.get(id), lost: lost.get(id) };
 }
 
 /** A Viewer in a joined project only views it. */
@@ -59,10 +60,13 @@ export interface Outgoing {
   sent: DraftAttachment[];
   /** The note showing when the message was built; one raised since stays. */
   note?: Note;
+  /** What was said to be lost by then. */
+  lost?: string[];
 }
 
 /** The message went: what it carried is no longer pending; anything attached since stays. */
-export function sentWith(id: string, { sent, note }: Outgoing) {
+export function sentWith(id: string, { sent, note, lost: said }: Outgoing) {
+  if (said && lost.get(id) === said) lost.delete(id);
   if (note && notes.get(id) === note) notes.delete(id);
   const gone = new Set(sent.map(first));
   const left = attached(id).filter((f) => !gone.has(first(f)));
@@ -71,22 +75,26 @@ export function sentWith(id: string, { sent, note }: Outgoing) {
 }
 
 /** After a restart: what was attached in `id`'s box has to be attached again. */
-export function noteLost(id: string, names: string[]) {
-  notes.set(id, { kind: "error", text: `Yoke restarted, and attachments aren't kept. Attach again: ${names.join(", ")}`, lost: names });
+export const noteLost = (id: string, names: string[]) => void lost.set(id, names);
+export const lostIn = (id: string): readonly string[] => lost.get(id) ?? [];
+function attachedAgain(id: string, now: DraftAttachment[]) {
+  const left = lostIn(id).filter((name) => !now.some((f) => f.name === name));
+  if (left.length) lost.set(id, left);
+  else lost.delete(id);
 }
-/** The names it still says so of. */
-export const lostIn = (id: string): readonly string[] => notes.get(id)?.lost ?? [];
 
 /** For the message box, which has attachments of its own in each channel and thread. */
 export function swapAttachments(swap: <T>(map: Map<string, T>) => void) {
   swap(files);
   swap(notes);
+  swap(lost);
 }
 
 export function dropAttachments(keep: Set<string>) {
   dropSketches(keep);
   for (const id of files.keys()) if (!keep.has(id.split("\0")[0])) files.delete(id);
   for (const id of notes.keys()) if (!keep.has(id.split("\0")[0])) notes.delete(id);
+  for (const id of lost.keys()) if (!keep.has(id.split("\0")[0])) lost.delete(id);
 }
 
 /** The channel on screen, and the thread the box writes in, when the person asked for something:
@@ -127,6 +135,7 @@ async function keepInRoom(p: Project, a: Pick<Attachment, "image">, name: string
 function keepAttachment(p: Project, attachment: DraftAttachment, to: Spot) {
   const id = holding(p, to);
   files.set(id, adding(attached(id), attachment));
+  attachedAgain(id, [attachment]);
   notes.delete(id);
   render();
 }
@@ -208,6 +217,7 @@ async function keepRoomPictures(p: Project, added: RoomPicture[], stillInProject
     const id = holding(p, to);
     // One removed while fitting stays removed.
     files.set(id, [...attached(id).map((f) => (f.path === undefined && refit.get(f)) || f), ...taken.map((f) => refit.get(f)!)]);
+    attachedAgain(id, taken);
     notes.delete(id);
     render();
   }
@@ -361,6 +371,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         if (unknown) [image, editable].forEach((f) => unplaced.add(f));
         const id = holding(p, { ...writtenIn(), thread: sketchPlace(p.id) });
         files.set(id, adding(adding(attached(id), image), editable));
+        attachedAgain(id, [image]);
         notes.delete(id);
         render();
         if (image.sketch) keepAttachedSketch(p.id, image.sketch, image.name);
@@ -507,10 +518,7 @@ export function attachmentNote(p: Project): HTMLElement | null {
   const note = notes.get(p.id);
   if (!note) return null;
   let noteEl: HTMLElement | null = null;
-  if (note?.kind === "error") {
-    const dismiss = note.lost ? iconButton(X, "Dismiss", () => (notes.delete(p.id), render()), "attach-x") : null;
-    noteEl = h("p", { class: "attach-note error", role: "status" }, note.text, dismiss);
-  }
+  if (note?.kind === "error") noteEl = h("p", { class: "attach-note error", role: "status" }, note.text);
   if (note?.kind === "denied") {
     noteEl = h(
       "div",
@@ -523,9 +531,18 @@ export function attachmentNote(p: Project): HTMLElement | null {
   return noteEl;
 }
 
+/** What a restart took out of the box, to attach again. */
+export function lostNote(p: Project): HTMLElement | null {
+  const names = lostIn(p.id);
+  return names.length
+    ? h("p", { class: "attach-note error", role: "status" }, `Yoke restarted, and attachments aren't kept. Attach again: ${names.join(", ")}`, iconButton(X, "Dismiss", () => (lost.delete(p.id), render()), "attach-x"))
+    : null;
+}
+
 /** Test hook: forget everything attached. */
 export function resetAttachments() {
   dropSketches(new Set());
   files.clear();
   notes.clear();
+  lost.clear();
 }
