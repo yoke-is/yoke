@@ -1,5 +1,6 @@
 // Chat state and actions: each project's thread, sending, and polling for replies.
 
+import { noteBlockStarts } from "./blockedFor";
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import { noteTaskNews, tellArci } from "./arciTell";
 import { pruneAsks } from "./mergeAskStore";
@@ -18,6 +19,7 @@ import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
 import { noteThread } from "./attention";
 import { inlineImages } from "./chatImages";
+import { newMessageId } from "./messageIdLogic";
 import { hasCompactMemoryId, withMemoryKeys } from "./memoryIdLogic";
 import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
@@ -29,7 +31,7 @@ import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, le
 import { forgetList, keepList } from "./beadLists";
 import { decodeReply } from "./replyLogic";
 import { listen } from "@tauri-apps/api/event";
-import { channelName, currentChannel, limitedChannel, placeSent, sendingIn } from "./components/channelsPanel";
+import { channelName, currentChannel, limitedChannel, placeArrivals, placeSent, sendingIn } from "./components/channelsPanel";
 import { GENERAL, channelAgent } from "./channelsLogic";
 
 /** A message on its way, as the chat shows it until the thread has it. `id` is the id it is sent
@@ -219,8 +221,10 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
   try {
     const known = heldBeads.get(projectId)?.version ?? null;
     const read = beadsRead();
-    const answer = readBeadsAnswer(await call<BeadsAnswer>("beads_list", { id: projectId, known: known ?? "" }), known);
+    const came = await call<BeadsAnswer>("beads_list", { id: projectId, known: known ?? "" });
+    const answer = readBeadsAnswer(came, known);
     if (revision !== trackerRevision.get(projectId)) return;
+    noteBlockStarts(projectId, came);
     const beads = answer.beads ?? heldBeads.get(projectId)?.beads;
     if (!beads) throw new Error("The task list came back without its tasks.");
     heldBeads.set(projectId, { version: answer.version, beads });
@@ -525,7 +529,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
   if (isBotRoute(targets)) {
     const [t] = targets;
     chat.sendError.delete(p.id);
-    if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agents in the toolbar.`);
+    if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agents in the Agents panel.`);
     else if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
     // Its lines are kept in General, for everyone in the project.
     else if (inChannel !== GENERAL) chat.sendError.set(p.id, `@${t.alias} answers in General, where everyone in the project reads it. To ask it, choose General first; this was written for ${channelName(p.id, inChannel)}.`);
@@ -888,14 +892,17 @@ async function sendGroup(p: Project, recipients: SwarmTarget[], text: string, co
   chat.sendError.delete(p.id);
   const channel = channelFor(p, inChannel);
   const groupId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  const taken = showSending(p, { id: groupId, at: Date.now(), text, context, channel: channel ?? GENERAL });
+  const pressed = Date.now();
+  // Each one's id is made now, so its wait counts the sends that go before it.
+  const sends = recipients.map((recipient) => ({ recipient, id: newMessageId(pressed) }));
+  const taken = showSending(p, { id: groupId, at: pressed, text, context, channel: channel ?? GENERAL });
   const message = await withSavedKeys(p, text);
   const failures: string[] = [];
   // Record the sends in mention order. Each has its own ticket and awaits its own reply.
-  for (const recipient of recipients) {
+  for (const { recipient, id } of sends) {
     const cook = recipient.kind === "cook" ? recipient.cook : undefined;
     try {
-      await deliver(p, recipient.project, message, { context, cook, groupId, sketches, channel, taken });
+      await deliver(p, recipient.project, message, { context, cook, groupId, sketches, channel, message: id, taken });
     } catch (error) {
       const reason = (error as UiError | null)?.message;
       failures.push(`Couldn't send to ${recipient.label}${reason ? `: ${reason}` : "."}`);
@@ -1064,6 +1071,7 @@ async function readSaved(id: string) {
       savedMeanwhile.delete(id);
       const sent = held.get(id);
       const got = await call<Polled>("chat_history", { id, cursor: true, ...(sent ? { since: sent.cursor } : {}) });
+      await placeArrivals(id, got.events);
       if (!chat.threads.has(id)) return;
       const { copy } = takeLines(id, sent, got);
       if (copy) {
@@ -1096,6 +1104,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
   try {
     const sent = held.get(id);
     const polled = await call<AgentSnapshot>(cmd, sent ? { id, since: sent.cursor } : { id });
+    await placeArrivals(id, polled.events);
     // A project's activity failure travels apart from its messages' errors, under its own key.
     const activityKey = `activity:${id}`;
     const activity = polled.errors.find(([m]) => m === activityKey)?.[1];
