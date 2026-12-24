@@ -1252,6 +1252,31 @@ fn a_revocation_counts_whatever_name_it_gives_the_keys_type() {
 }
 
 #[test]
+fn the_other_names_of_a_mac_are_those_its_ssh_config_may_know_it_by() {
+    let names = |host: &str, address: &str, alias: Option<&str>| {
+        let reach = WorkerReach {
+            step: ReachStep::Login,
+            revoked: false,
+            address: address.into(),
+            alias: alias.map(str::to_string),
+        };
+        crate::bridge::other_names(host, &reach)
+    };
+    assert_eq!(
+        names("pat@mini", "pat@100.64.0.7", Some("mini")),
+        ["pat@mini", "pat@mini.local"]
+    );
+    assert_eq!(names("mini", "mini.local", Some("mini")), ["mini"]);
+    assert_eq!(
+        names("mini.local", "mini.local", Some("studio")),
+        ["mini", "studio"]
+    );
+    for alone in ["mini.example.com", "10.0.0.7"] {
+        assert_eq!(names(alone, alone, None), Vec::<String>::new());
+    }
+}
+
+#[test]
 fn a_revocation_kept_for_another_of_the_macs_names_counts() {
     let f = Fake::new(ReachStep::Login);
     let other = f.dir.path().join("other_hosts");
