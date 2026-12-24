@@ -52,7 +52,7 @@ it("shows a proposed reading whole until it is settled", async () => {
   const { chatView } = await import("./threadTestHelpers");
   noteBeads(p.id, [{ id: "yoke-7k2.4", issue_type: "task", title: "Speed", status: "open", priority: 1, labels: [], parent: null, assignee: null, dependencies: [], description: "", created_at: null, updated_at: null, closed_at: null } as Bead]);
   const READING = "01MA2R7PVQZH4EQDN36ZJBBQ8K";
-  const proposal = post(READING, 3, "<!-- yoke:one-reading bead=task-7k2.4 a=msg-01MA2R7PVQZH4EQDN36ZJBBQ8H b=msg-01M9MAJBPEPKKS6V7RJBGMYF00 -->\nTwo asks clash.\n\nProposed reading: keep both.");
+  const proposal = post(READING, 3, "<!-- yoke:one-reading bead=task-7k2.4 a=msg-01MA2R7PVQZH4EQDN36ZJBBQ8H b=msg-01M9MAJBPEPKKS6V7RJBGMYF00 -->\nTwo asks clash.\n\nProposed reading: keep both?");
   chat.threads.set(p.id, [proposal]);
   let view = chatView(p);
   expect(view.querySelector(".reading-card")).not.toBeNull();
@@ -93,8 +93,9 @@ it("shows whole what counts as seen once it is on screen: a mention of the viewe
     from("mine", 5, "@all-people thoughts?"),
     post("asks", 6, "Background.\n\nWhich one do you want me to ship?"),
     post("quotes", 7, "They wrote \"which one?\" and `ls ?`."),
+    { type: "reply", id: "plain", at: 7, file: "p.md", seq: null, is_final: true, text: "Done. Which one next?" } as never,
     post("quiet", 8, "<!-- yoke:quiet -->\nAll fine. Anything else? No."),
   ]);
   const view = chatView(p);
-  expect(["named#0", "urgent#0", "theirs", "plain", "mine", "asks#0", "quotes#0", "quiet#0"].filter((key) => more(view, key))).toEqual(["plain", "mine", "quotes#0", "quiet#0"]);
+  expect(["named#0", "urgent#0", "theirs", "plain", "plain#0", "mine", "asks#0", "quotes#0", "quiet#0"].filter((key) => more(view, key))).toEqual(["plain", "plain#0", "mine", "quotes#0", "quiet#0"]);
 });

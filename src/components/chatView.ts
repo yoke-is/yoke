@@ -32,7 +32,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiErro
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, isUrgent, isQuiet, asksUnmarked, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, isUrgent, isQuiet, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -77,7 +77,7 @@ import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promp
 import { watchMentionsRead } from "./mentionReading";
 import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
-import { firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
+import { asksUnmarked, firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
 import { channelsFrom } from "../attention";
 import { mentionChannels } from "./channelsPanel";
@@ -1490,7 +1490,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     // A question still waiting for its answer shows whole, as does a reading still to be agreed,
     // and one that needs the viewer (it @-mentions them, warns of something urgent, or is a post
     // asking something its agent didn't mark): on screen, it counts as seen.
-    const whole = isUrgent(r.text) || (t.posted && !isQuiet(r.text) && !needsAnswer(r.text) && asksUnmarked(r.text)) || (r.text.includes("@") && mentionsAny(r.text, ownHandles(p))) || (r.isFinal && needsAnswer(r.text) && settledBy === undefined) || (!!reading && !reading.closed);
+    const whole = isUrgent(r.text) || (t.posted && !reading && !isQuiet(r.text) && !needsAnswer(r.text) && asksUnmarked(r.text)) || (r.text.includes("@") && mentionsAny(r.text, ownHandles(p))) || (r.isFinal && needsAnswer(r.text) && settledBy === undefined) || (!!reading && !reading.closed);
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key },
