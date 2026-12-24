@@ -26,6 +26,7 @@ expect block 'cd /tmp/checkout; H=$(git rev-parse HEAD); /Users/me/.local/bin/ro
 expect block 'roborev review --branch --wait'
 expect block 'PATH=$HOME/.local/bin:$PATH roborev review HEAD'
 expect block '"$HOME/.local/bin/roborev" review HEAD'
+expect block "'/Users/me/.local/bin/roborev' review HEAD"
 expect block 'roborev -v review HEAD'
 expect block 'roborev --server 127.0.0.1:7373 review HEAD'
 expect block 'roborev review --quiet=false HEAD'
@@ -47,6 +48,7 @@ roborev review HEAD"
 expect allow 'roborev review --quiet 5d6258e1'
 expect allow 'roborev review 5d6258e1 --quiet'
 expect allow 'roborev review -q HEAD'
+expect allow "roborev review '--quiet' HEAD"
 expect allow 'cd /tmp/checkout && /Users/me/.local/bin/roborev review --quiet "$H" 2>&1 | tail -3'
 expect allow 'roborev review "$H" 2>&1 --quiet'
 expect allow 'echo "$(roborev review "$SHA" --quiet)"'

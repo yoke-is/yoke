@@ -4,7 +4,8 @@
 # Mac where that is one folder for every checkout, one agent's review rewrites everyone's hook.
 # Best-effort text matching, not a sandbox: heredoc bodies, comments and quoted text of more than
 # one word are dropped first, so naming the command isn't running it, while a $(...) or `...` inside
-# double quotes is still read. It doesn't see roborev run from a script, a variable or `bash -c`.
+# double quotes is still read. It doesn't see roborev run from a script, a variable, `bash -c`,
+# eval or a heredoc fed to a shell, and $'...' or an escaped quote outside quotes can confuse it.
 set -uo pipefail
 for tool in jq perl; do
   command -v $tool >/dev/null || { echo "no-loud-roborev-review: $tool not found, so roborev commands are not checked" >&2; exit 0; }
@@ -21,7 +22,7 @@ perl -0777 -e '
   /xs;
   my @inner;  # commands substituted inside double quotes, still to be read
   # What a quoted string leaves behind: itself when it is one word, such as a path.
-  sub word { $_[0] =~ /^[^\s;&|()`]+$/ ? $_[0] : "QUOTED" }
+  sub word { my $w = shift; $w =~ /^[^\s;&|()`]+$/ ? $w : "QUOTED" }
   sub double {
     my $body = substr($_[0], 1, -1);
     while ($body =~ /\$(\((?:[^()]|(?1))*\))|`([^`]*)`/g) { push @inner, $2 // substr($1, 1, -1) }
