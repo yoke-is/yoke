@@ -2741,9 +2741,16 @@ impl HostRoom {
             counted: None,
         };
         held.in_private = self.in_private(&held);
-        // With no list read on this connection, the relay's own retry reads it, not each message.
-        let unsure = self.unlisted.is_some() && self.doubted(member);
-        if self.member(member).is_none() || unsure {
+        let unchecked = self.unchecked_leaves.iter().any(|u| u == member);
+        if self.member(member).is_none() || unchecked {
+            if let Err(e) = self.refresh(members) {
+                eprintln!("yoke: listing room members: {e}");
+            }
+        }
+        // The list read on this connection left them out, and may be older than their return. With
+        // none read, the relay's own retry reads it, not each message.
+        let left_out = |ids: &Vec<String>| ids.iter().any(|id| id == member);
+        if !unchecked && self.unlisted.as_ref().is_some_and(left_out) {
             if let Err(e) = self.refresh(members) {
                 eprintln!("yoke: listing room members: {e}");
             }
