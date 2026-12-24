@@ -1,7 +1,7 @@
 //! Asking again for an answer to a message that has none. A message is never left waiting twice:
 //! while its agent still has it (its ticket is queued, being delivered, or delivered or completed,
 //! which is taken up even with no answer yet), the agent gets a short reminder that names it, not
-//! its words again. Only when its ticket failed, was interrupted, stopped with its agent paused or
+//! its words again. Only when its ticket failed, was interrupted, was cut off by a pause or
 //! is gone, its agent left, or the swarm can't be read or doesn't say, so that delivery failed or
 //! isn't known, do its words go again, under the same id.
 //!
@@ -10,11 +10,12 @@
 //! is cancelled, its agent is interrupted, or the retries run out about a day after it was sent.
 //! A person's Ask again starts the gaps over.
 //! On its own it only reminds an agent that has the message, or sends the words again when the
-//! swarm says their delivery failed to an agent that is free to take them. It sends nothing while
-//! delivery isn't known, the agent is paused, held or was interrupted, or a helper has the
-//! message; those wait for a person's Ask again. A retry whose own send fails is tried again after
-//! the gap that follows. When that send may have arrived all the same, its words say from then
-//! on that they may be a second copy (known limit: not after Yoke restarts, which forgets it).
+//! swarm says their delivery failed, or a pause cut off the turn on them, and the agent is free to
+//! take them now. It sends nothing while delivery isn't known, the agent is paused, held or was
+//! interrupted, or a helper has the message. An interrupted one waits for a person's Ask again. A
+//! retry whose own send fails is tried again after the gap that follows. Once a copy of the words
+//! arrived before a pause cut it off, or may have arrived, they say from then on that they may be a
+//! second copy (known limit: not after Yoke restarts, which forgets it).
 
 use super::*;
 
@@ -115,9 +116,9 @@ impl Threads {
         text: &str,
         context: Option<&str>,
     ) -> Result<Event> {
-        let _active = self.agent_enter(thread, message).map_err(|_| {
-            BridgeError::Invalid("that message is being asked again or cancelled".into())
-        })?;
+        let _active = self
+            .agent_enter(thread, message)
+            .map_err(|_| BridgeError::Invalid(BEING_UPDATED.into()))?;
         let events = self.load(thread)?;
         // Only Yoke's own retries are ever held back.
         let asked = self
@@ -414,7 +415,7 @@ impl Threads {
         // A reply of any kind, a progress note included, shows its agent took it up. Asked by a
         // person, a swarm that can't be read counts as not having it: the words go again rather
         // than lean on a copy nobody can show is there. On its own, Yoke sends them again only
-        // when the swarm says their delivery failed.
+        // when the swarm says their delivery failed or a pause cut them off, and the agent is free.
         let holding = if replied_to(events, message) {
             pickup::Holding::Has
         } else {
@@ -451,8 +452,8 @@ impl Threads {
         if look {
             return Ok(None);
         }
-        // Not known to have failed, the copy that went before may be with the agent.
-        if holding == pickup::Holding::Unknown {
+        // Not known to have failed, the copy that went before may be with the agent, or was.
+        if matches!(holding, pickup::Holding::Unknown | pickup::Holding::CutOff) {
             self.may_have_arrived(thread, message);
         }
         let maybe_sent = {
@@ -1164,9 +1165,41 @@ mod tests {
                 at: s.sent,
                 body: "Fix the login page".into(),
                 resent: false,
+                first: false,
+                copy: crate::waiting::Copied::No,
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_first_message_with_a_copy_waiting_is_still_asked_again() {
+        let ask = |copy: bool| {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t0");
+            failed(&s);
+            if copy {
+                crate::waiting::keep(
+                    s.rig.bridge.store().dir(),
+                    crate::waiting::Entry {
+                        id: "m1".into(),
+                        thread: s.project.id.clone(),
+                        project: s.project.id.clone(),
+                        agent: "sous".into(),
+                        ticket: "t0".into(),
+                        at: s.sent,
+                        body: "Fix the login page".into(),
+                        resent: false,
+                        first: true,
+                        copy: crate::waiting::Copied::No,
+                    },
+                )
+                .unwrap();
+            }
+            retries(&s, 0, 120)
+        };
+        assert!(!ask(false).is_empty());
+        assert_eq!(ask(true), ask(false));
     }
 
     #[test]
@@ -1324,6 +1357,12 @@ mod tests {
         failed(&s);
         ask(&s).unwrap();
         assert!(!tickets(&s)[0].contains(MAYBE_SENT));
+        // A pause cut it off: the agent had the words, though it is free now.
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        s.says(&[("sous", idle())], &[("t0", "sous", "paused")]);
+        ask(&s).unwrap();
+        assert!(tickets(&s)[0].contains(MAYBE_SENT));
         // The swarm doesn't know the ticket, so it can't say whether the words arrived.
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
@@ -1500,6 +1539,38 @@ mod tests {
             s.says(&[("sous", agent.clone())], &[("t0", "sous", status)]);
             assert_eq!(retries(&s, 0, 7200), Vec::<u64>::new(), "{status} {agent}");
         }
+    }
+
+    #[test]
+    fn a_message_a_pause_cut_off_goes_again_once_its_agent_runs_again() {
+        let limit = serde_json::json!({"paused": "rate_limit: You've hit your weekly limit"});
+        let blocked = serde_json::json!({"blocked": "waiting on a person"});
+        for held in [limit, blocked] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t0");
+            s.says(
+                &[("sous", idle()), ("basil", held)],
+                &[("t0", "basil", "paused")],
+            );
+            assert_eq!(retries(&s, 0, 600), Vec::<u64>::new());
+            // Free again: the first retry, long due, goes at the next look, with the words.
+            s.says(
+                &[("sous", idle()), ("basil", idle())],
+                &[("t0", "basil", "paused"), ("t1", "basil", "queued")],
+            );
+            assert_eq!(retries(&s, 630, 630), vec![630]);
+            let sent = tickets(&s);
+            assert!(sent[0].contains("Fix the login page"), "{}", sent[0]);
+            assert!(!sent[0].contains("Reminder:"), "{}", sent[0]);
+            // It had them once, and may have done some of the work.
+            assert!(sent[0].contains(MAYBE_SENT), "{}", sent[0]);
+            assert_eq!(retry_lines(&s), vec![1]);
+        }
+        // Its agent left the swarm: nothing shows who would take the words.
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        s.says(&[("sous", idle())], &[("t0", "basil", "paused")]);
+        assert_eq!(retries(&s, 0, 7200), Vec::<u64>::new());
     }
 
     #[test]
