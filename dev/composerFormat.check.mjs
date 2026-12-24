@@ -135,6 +135,26 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       await page.keyboard.press(`${mod}+z`);
       assert.ok(!(await value()).endsWith('Sam'), 'Undo takes back the words, not a move of the caret');
 
+      // A space typed first in the bold goes in front of it.
+      await clear();
+      await page.keyboard.type('please');
+      await page.keyboard.press(`${mod}+b`);
+      await page.keyboard.type(' check');
+      await page.keyboard.press(`${mod}+b`);
+      await page.keyboard.type(' this');
+      assert.equal(await value(), 'please **check** this');
+
+      // Bold still on, with a space last: it is sent as bold.
+      await clear();
+      await page.keyboard.press(`${mod}+b`);
+      await page.keyboard.type('sail it today ');
+      assert.deepEqual(await pressed(), ['Bold']);
+      await page.keyboard.press('Enter');
+      const sailed = page.locator('.msg.me .bubble').filter({ hasText: 'sail it today' }).last();
+      await sailed.waitFor();
+      assert.ok(!(await sailed.innerText()).includes('*'), await sailed.innerText());
+      assert.equal(await sailed.locator('strong').innerText(), 'sail it today');
+
       // A new item after bold words leaves their marks whole.
       await clear();
       await button('Bulleted list').click();

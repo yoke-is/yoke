@@ -93,6 +93,8 @@ export interface ControllerOptions {
   /** Rejecting hands the words back to the draft, unless `handOff()` ran meanwhile:
    *  then the draft is another conversation's and the words are the caller's to keep. */
   send: (text: string) => void | Promise<void>;
+  /** The draft as it is sent, when that isn't quite as it stands (spaces beside a format's marker). */
+  asSent?: (draft: string) => string;
   /** Whether Send may go with no words, because the message carries something else (an attachment). */
   canSendEmpty?: () => boolean;
   /** Whether Send has to wait for the person to say where the words go: they stay in the draft,
@@ -241,8 +243,8 @@ export function joinTranscript(draft: string, text: string): string {
 }
 
 export class VoiceController {
-  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread">> &
-    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread">;
+  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "asSent" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread">> &
+    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "asSent" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread">;
   private s: VoiceView;
   private timer: AutoSendState = initialState();
   private unlisten: (() => void) | null = null;
@@ -1002,7 +1004,7 @@ export class VoiceController {
       this.sendQueued = true;
       return;
     }
-    const text = this.s.draft.trim();
+    const text = (this.o.asSent?.(this.s.draft) ?? this.s.draft).trim();
     if (!text && !this.o.canSendEmpty?.()) return;
     if (this.o.waits?.()) {
       this.command = null;

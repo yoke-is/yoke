@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatSpans } from "../markdown";
-import { formatsAt, nextItem, toggleFormat, type DraftEdit, type Format } from "./formatLogic";
+import { formatsAt, nextItem, spaceAt, tidied, toggleFormat, type DraftEdit, type Format } from "./formatLogic";
 
 /** A draft with its selection written in it: `|` at a caret, or `[` and `]` around the selected words. */
 const read = (s: string) => {
@@ -395,13 +395,42 @@ describe("lists", () => {
   });
 });
 
+describe("spaces beside a marker", () => {
+  it("puts one typed first in an empty pair in front of it", () => {
+    const space = (s: string) => {
+      const { text, start, end } = read(s);
+      const e = spaceAt(text, start, end);
+      return e && write(text, e);
+    };
+    expect(space("please**|**")).toBe("please **|**");
+    expect(space("***|***")).toBe(" ***|***");
+    expect(space("**a|**")).toBeNull();
+    expect(space("**|a**")).toBeNull();
+    expect(space("`|`")).toBeNull();
+    expect(space("2 *|")).toBeNull();
+  });
+
+  it("sends the ones a format still on ends with after its marker", () => {
+    const sent = (s: string) => {
+      const { text, start } = read(s);
+      return tidied(text, start);
+    };
+    expect(sent("**ship it today |**")).toBe("**ship it today** ");
+    expect(sent("***a |***")).toBe("***a*** ");
+    expect(sent("**Urgent: |**@app check")).toBe("**Urgent:** @app check");
+    expect(sent("hello **|**")).toBe("hello ");
+    // Marks away from the caret are the person's own.
+    for (const as of ["rm *.ts *|", "*.ts |*.js", "2 * 3 |* 4", "**a|**", "`a |`", "```\n**a |**\n```"]) expect(sent(as), as).toBe(as.replace("|", ""));
+  });
+});
+
 describe("a message as a person writes it", () => {
   it("loses no words, shows no marks and lights the right buttons, through words, presses and new lines", () => {
     let seed = 77;
     const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
     const words = ["Owner:", "Sam", "ok.", "@app", "2", "(now)", "npm"];
     let presses = 0;
-    let shown = 0;
+    const shown: string[] = [];
     for (let i = 0; i < 3000; i++) {
       let text = next(2) ? "- " : "";
       let at = text.length;
@@ -414,8 +443,9 @@ describe("a message as a person writes it", () => {
       for (let k = 0; k < 9; k++) {
         const r = next(10);
         if (r < 4) {
-          const word = words[next(words.length)] + (next(2) ? " " : "");
-          take({ start: at, end: at, insert: word, from: at + word.length, to: at + word.length });
+          const word = (next(3) ? "" : " ") + words[next(words.length)] + (next(2) ? " " : "");
+          // Key by key, as the box takes them.
+          for (const c of word) take((c === " " && spaceAt(text, at, at)) || { start: at, end: at, insert: c, from: at + 1, to: at + 1 });
           said += word;
           did.push(word);
         } else if (r < 8) {
@@ -436,12 +466,13 @@ describe("a message as a person writes it", () => {
         }
       }
       expect(text.replace(/[*_~`\s]|^- /gm, ""), did.join("|")).toBe(said.replace(/\s/g, ""));
-      const typed = `${text.slice(0, at)}x${text.slice(at)}`;
-      if (marks(typed).some((m, n) => !m && "*_~`".includes(typed[n]))) shown++;
+      // Sent as it stands after one more word and a space.
+      take({ start: at, end: at, insert: "x ", from: at + 2, to: at + 2 });
+      const sent = tidied(text, at);
+      if (marks(sent).some((m, n) => !m && "*_~`".includes(sent[n]))) shown.push(`${did.join("|")}: ${sent}`);
     }
     expect(presses).toBeGreaterThan(8000);
-    // Code right beside code, once in many thousands.
-    expect(shown).toBeLessThan(3);
+    expect(shown).toEqual([]);
   });
 });
 

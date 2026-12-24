@@ -18,7 +18,7 @@ import { BACKGROUND, OUTPUT_PAUSED, SPEAK_TIP, banner, barHeights, barState, hel
 import { bindPushToTalk } from "./pushToTalk";
 import { withSettingsLinks } from "../settingsLink";
 import { bridgeFnKey, holdFnFor, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
-import { formatsAt, nextItem, toggleFormat, type DraftEdit, type Format } from "./formatLogic";
+import { formatsAt, nextItem, spaceAt, tidied, toggleFormat, type DraftEdit, type Format } from "./formatLogic";
 import { glyphs, sameKey } from "../shortcutsLogic";
 import { onMac, runNodes, textBox, type AgentIcon, type Run } from "./textBox";
 
@@ -297,6 +297,10 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     inFront,
     backend: opts.backend ?? tauriVoiceBackend(),
     send: opts.send,
+    asSent: (draft) => {
+      const caret = text.selectionStart;
+      return opts.format && draft === text.value && caret !== null && caret === text.selectionEnd ? tidied(draft, caret) : draft;
+    },
     thread: opts.thread,
     canSendEmpty: opts.canSendEmpty,
     waits: opts.waits,
@@ -450,6 +454,14 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     }
     if (opts.format && e.key === "Enter" && e.shiftKey && !e.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey) {
       const edit = nextItem(text.value, text.selectionStart, text.selectionEnd);
+      if (edit) {
+        e.preventDefault();
+        apply(edit);
+        return;
+      }
+    }
+    if (opts.format && e.key === " " && !e.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      const edit = spaceAt(text.value, text.selectionStart, text.selectionEnd);
       if (edit) {
         e.preventDefault();
         apply(edit);

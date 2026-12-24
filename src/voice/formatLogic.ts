@@ -151,6 +151,32 @@ function showing(text: string): number {
   return n;
 }
 
+/** A space typed first in an empty pair goes in front of it: a marker beside a space formats nothing.
+ *  Null for a plain space. */
+export function spaceAt(text: string, start: number, end: number): DraftEdit | null {
+  if (start !== end || !start || !"*_~".includes(text[start - 1])) return null;
+  const { pairs } = atCaret(text, start);
+  const pair = pairs[pairs.length - 1];
+  if (!pair) return null;
+  const insert = ` ${text.slice(pair.start, pair.end - 1)}`;
+  return { start: pair.start, end: pair.end - 1, insert, from: start + 1, to: start + 1 };
+}
+
+/** The draft to send with the caret at `at`, where a format may still be on: the last spaces of its
+ *  words go after its marker, which would show beside one, and a pair with no words goes. Marks
+ *  elsewhere are as the person left them. */
+export function tidied(text: string, at: number): string {
+  const { pairs, held } = atCaret(text, at);
+  const pair = pairs[pairs.length - 1];
+  if (pair) return text.slice(0, pair.start) + text.slice(pair.end - 1);
+  for (const s of held) {
+    // Before a word of its own the marker is likelier the word's first character (`*.ts *.js`).
+    const edit = s.kind === "code" || /^[^\s@]/.test(text.slice(s.end)) ? null : endAt(text, held, s, at);
+    if (edit?.insert) return text.slice(0, edit.start) + edit.insert + text.slice(edit.end);
+  }
+  return text;
+}
+
 /** The formats on at the selection: every word of it has each one. */
 export function formatsAt(text: string, start: number, end: number): Set<Format> {
   const caret = start === end ? atCaret(text, start) : null;
