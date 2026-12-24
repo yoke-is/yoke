@@ -200,7 +200,7 @@ describe("mentions", () => {
 });
 
 it("startCursors starts a project with a loaded thread after its last event, and leaves the rest", () => {
-  expect(startCursors([{ id: "p" }, { id: "q" }, { id: "r" }], new Map([["p", events], ["r", []]]), { q: { k: "x", n: 1 } })).toEqual({ p: { k: "agent_chat|a1", n: 6 }, r: { k: "", n: 0 } });
+  expect(startCursors([{ id: "p" }, { id: "q" }, { id: "r" }], new Map([["p", events], ["r", []]]), { q: { k: "x", n: 1 } })).toEqual({ p: { k: "agent_chat|a1", n: 6, t: 50 }, r: { k: "", n: 0 } });
   expect(startCursors([{ id: "q" }], new Map(), { q: { k: "x", n: 1 } })).toBeNull();
 });
 
@@ -302,7 +302,7 @@ describe("inboxOf in a project the viewer joined", () => {
   const me = { id: "m-ana", name: "Ana", role: "guest" as const };
   const lena = { name: "Lena", role: "host" as const };
   const raj = { id: "m-raj", name: "Raj", role: "guest" as const };
-  const quoting = (id: string) => encodeReply({ id, source: `sent|${id}`, from: "Someone", text: "Quoted" });
+  const quoting = (id: string, source = `message|${id}`) => encodeReply({ id, source, from: "Someone", text: "Quoted" });
   const sent = (id: string, at: number, text: string, author: typeof me | typeof lena | typeof raj, more = {}): ChatEvent => ({ type: "sent", id, at, text, to: "r", label: "AD", author, ...more });
   const joined = (events: ChatEvent[], from = -1) =>
     inboxOf([{ ...project("r"), joined: { viewer: me, handles: ["ana", "all"] } }], new Map([["r", events]]), HOST, ["DROdio"], { r: from < 0 ? { k: "", n: 0 } : { k: eventKey(events[from]), n: from } });
@@ -332,6 +332,31 @@ describe("inboxOf in a project the viewer joined", () => {
       sent("a2", 4, "Adding to mine", me, { context: quoting("a1") }),
     ];
     expect(keys(joined(events))).toEqual([[], [], [["l1", "Lena"]]]);
+  });
+
+  it("doesn't list a person's reply to an agent's answer, which quotes the answer and not their message", () => {
+    const events = [
+      sent("a1", 1, "Is the page live?", me),
+      { type: "reply", id: "a1", at: 2, file: "f", seq: 1, is_final: true, text: "It is." } as ChatEvent,
+      sent("l1", 3, "Thanks", lena, { context: quoting("a1", "reply|a1|f") }),
+    ];
+    expect(keys(joined(events, 1))).toEqual([[], [], []]);
+  });
+
+  it("lists every agent's answer to a message that went to several, and one whose first delivery was cancelled", () => {
+    const answer = (id: string, at: number, text: string): ChatEvent => ({ type: "reply", id, at, file: id, seq: 1, is_final: true, text });
+    const asked = [sent("a1", 1, "Status?", me, { group_id: "g" }), sent("a2", 1, "Status?", me, { group_id: "g" }), answer("a1", 2, "Green."), answer("a2", 3, "Amber.")];
+    expect(keys(joined(asked))).toEqual([[], [], [["a2", "AD"], ["a1", "AD"]]]);
+    const named = [sent("l1", 1, "@Ana look", lena, { group_id: "h" }), sent("l2", 1, "@Ana look", lena, { group_id: "h" }), { type: "cancelled", id: "l1", at: 2 } as ChatEvent];
+    expect(keys(joined(named))).toEqual([[], [["l2", "Lena"]], []]);
+  });
+
+  it("keeps what is new when a closed channel takes the last message they read, and others before it, out of the thread", () => {
+    const events = [sent("c1", 1, "One", lena), sent("c2", 2, "Two", lena), sent("g1", 3, "Seen", lena), sent("c3", 4, "Three", lena)];
+    const read = { r: seenAll(events) };
+    const left = [events[2], sent("g2", 5, "@Ana still open", lena), sent("g3", 6, "Later", lena)];
+    const found = inboxOf([{ ...project("r"), joined: { viewer: me, handles: ["ana"] } }], new Map([["r", left]]), HOST, [], read);
+    expect(found.mentions.map((i) => i.key)).toEqual(["g2"]);
   });
 
   it("leaves out what was cancelled, and lists a question still waiting on them as the reply it is", () => {

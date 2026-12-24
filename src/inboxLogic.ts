@@ -46,10 +46,12 @@ export interface InboxProject {
 }
 
 /** Where someone stopped reading a thread: the key of the last event they saw ("" when it was
- *  empty) and that event's place in the thread, in case it is later gone from it. */
+ *  empty), and that event's place in the thread and time, in case it is later gone from it. */
 export interface Cursor {
   k: string;
   n: number;
+  /** A cursor saved before this was kept has none. */
+  t?: number;
 }
 
 /** Project id → its cursor. */
@@ -97,15 +99,19 @@ export function lastKey(events: readonly ChatEvent[]): string {
 
 /** The cursor that marks all of `events` seen. */
 export function seenAll(events: readonly ChatEvent[]): Cursor {
-  return { k: lastKey(events), n: Math.max(0, events.length - 1) };
+  const last = events.at(-1);
+  return { k: lastKey(events), n: Math.max(0, events.length - 1), ...(last ? { t: last.at } : {}) };
 }
 
 /** Where new events start: just after the cursor's event. When that event is gone from the thread,
- *  new ones start where it was: one may show again, but none is hidden. */
+ *  new ones start where it was: one may show again, but none is hidden. Events before it can be gone
+ *  too (a joined project's channel closed to them), so its place counts no further than its time. */
 export function firstNew(events: readonly ChatEvent[], cursor: Cursor): number {
   if (cursor.k === "") return 0;
   for (let i = events.length - 1; i >= 0; i--) if (eventKey(events[i]) === cursor.k) return i + 1;
-  return Math.min(Math.max(0, cursor.n), events.length);
+  const place = Math.min(Math.max(0, cursor.n), events.length);
+  const later = cursor.t === undefined ? -1 : events.findIndex((e) => e.at > cursor.t!);
+  return later < 0 ? place : Math.min(place, later);
 }
 
 /** Whether `next` marks more of `events` seen than `saved`: an older copy of the thread, drawn
@@ -197,27 +203,33 @@ export function inboxOf(
     // Newest first, so of several answers to one message the latest is the one listed.
     for (let i = events.length - 1; i >= from; i--) {
       const e = events[i];
-      if (!("text" in e) || !e.text || isRoomConversation(e.text) || quiet(e) || writtenBy(e, me) || askWindow.has(e.id) || skip?.has(e.id)) continue;
+      if (!("text" in e) || !e.text || isRoomConversation(e.text) || quiet(e) || writtenBy(e, me) || askWindow.has(e.id) || (e.type === "sent" && skip?.has(e.id))) continue;
       const by = who(e);
       if (!by) continue;
       if (namesMe(e.text)) add(out.mentions, item(e, by));
       const answers = (e.type === "reply" && e.is_final) || (e.type === "bot" && e.role === "bot");
       if (answers && mine.has(e.id)) add(out.replies, item(e, e.type === "bot" ? by : mine.get(e.id)!));
-      else if (p.joined && e.type === "sent" && mine.has(decodeReply(e.context)?.id ?? "")) add(out.replies, item(e, by));
+      else if (p.joined && e.type === "sent" && answersMine(e.context, mine)) add(out.replies, item(e, by));
     }
   }
   for (const list of [out.answer, out.mentions, out.replies]) list.sort((a, b) => b.at - a.at);
   return out;
 }
 
-/** The messages that aren't there to open, or are there under another id: each one cancelled, and
- *  every delivery after the first of a message sent to several agents, which the chat draws as one. */
+/** Whether a message quotes one of the viewer's own: a quote of an agent's answer to it has its id
+ *  too, but another source (see `rowsOf` in replySources.ts). */
+function answersMine(context: string | undefined, mine: ReadonlyMap<string, string>): boolean {
+  const quote = decodeReply(context);
+  return !!quote && mine.has(quote.id) && quote.source === `message|${quote.id}`;
+}
+
+/** The sent messages that aren't there to open, or are there under another id: each one cancelled,
+ *  and every other delivery of a message sent to several agents, which the chat draws as one. */
 function notShownOnce(events: readonly ChatEvent[]): Set<string> {
-  const out = new Set<string>();
+  const out = new Set(events.flatMap((e) => (e.type === "cancelled" ? [e.id] : [])));
   const groups = new Set<string>();
   for (const e of events) {
-    if (e.type === "cancelled") out.add(e.id);
-    if (e.type !== "sent" || !e.group_id) continue;
+    if (e.type !== "sent" || !e.group_id || out.has(e.id)) continue;
     if (groups.has(e.group_id)) out.add(e.id);
     groups.add(e.group_id);
   }
