@@ -7,6 +7,8 @@ import { plainSentence } from "./logic";
 import { SOON } from "./renderSoon";
 import { isGuestIn } from "./role";
 import { roomMembers } from "./room";
+import { hidePanels, putSettingsBehind } from "./settingsFront";
+import { closeSupport } from "./supportDm";
 
 const POLL_MS = 5000;
 
@@ -38,7 +40,11 @@ export function dmDeleted(project: string, other: string): boolean {
 }
 
 export function openDm(project: string, other: string): void {
+  // One conversation beside the view at a time: a Yoke team one would otherwise stay in front.
+  closeSupport();
   open = { project, with: other };
+  putSettingsBehind(project);
+  hidePanels(project, "log", "person");
   void readThread();
   render();
 }
@@ -191,7 +197,7 @@ export function dmName(p: string, member: string): string {
     const m = roomMembers(project)?.find((x) => x.id === member);
     if (m?.name.trim()) return m.name.trim();
   }
-  if (isGuestIn(p) && state.joined?.host_id === member) return state.joined.host?.name.trim() || "The host";
+  if (isGuestIn(p) && state.joined?.host_id === member) return state.joined.host?.name.trim() || "The owner";
   // An invited person knows the others by the names on their messages.
   const events = chat.threads.get(p) ?? [];
   for (let i = events.length - 1; i >= 0; i--) {

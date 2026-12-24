@@ -180,7 +180,7 @@ impl Host {
         }
         let p = store.get_project(id)?;
         match cmd {
-            "tasks" => Ok(json!(beads::recent(b, &p, beads::READ_TIMEOUT)?)),
+            "tasks" => Ok(crate::ideas::board_list(b, &p, None)?),
             "memory" => Ok(json!(beads::memories(b, &p)?)),
             "chat" => {
                 let mut chat: Vec<_> = undeleted(self.threads.history(id)?)
@@ -242,7 +242,7 @@ fn connect(host: &Host, browsers: &mut Browsers, browser: &str, req: Request) {
         &json!({"code":code}).to_string(),
     );
     host.app.dialog().message(format!(
-        "Only allow this if your browser shows {code}.\n\nAnyone using this browser profile can view all projects hosted on this Mac, sync tasks, and read and send Plow messages. Use Forget browser in local web to disconnect."
+        "Only allow this if your browser shows {code}.\n\nAnyone using this browser profile can view all projects kept on this Mac, sync tasks, and read and send Plow messages. Use Forget browser in local web to disconnect."
     )).title("Remember this browser?").buttons(MessageDialogButtons::OkCancelCustom("Allow".into(),"Cancel".into()))
         .show(move |yes| {let _=answer.set(yes);});
 }
@@ -568,6 +568,7 @@ mod tests {
             at: 1,
             file: "c1.md".into(),
             text: "Concierge note".into(),
+            by_concierge: true,
         };
         let theirs = format!("{}abc", crate::project_chat::FROM_SERVER);
         let thread = vec![

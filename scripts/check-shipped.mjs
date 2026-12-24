@@ -69,7 +69,7 @@ try {
     assert.equal(await panel.locator('.shipped-people').count(), 0);
     assert.deepEqual(await pressed(), ['Public', 'Public', 'Private']);
     await panel.locator('.shipped-go').click();
-    assert.deepEqual(await page.evaluate(() => window.__opened), ['as the host: metrics', 'https://ydp-metrics.yoke-is.workers.dev']);
+    assert.deepEqual(await page.evaluate(() => window.__opened), ['as the owner: metrics', 'https://ydp-metrics.yoke-is.workers.dev']);
     await page.screenshot({path: `${out}/5-public-${width}.png`});
     await panel.getByRole('button', {name: 'Private'}).click();
     await access('Signed-in project members');
@@ -112,7 +112,7 @@ try {
 
   const empty = await open('&shipped=none', 1440);
   await empty.locator('.shipped-note').waitFor();
-  assert.equal(await empty.locator('.shipped-note').textContent(), 'Nothing shipped yet. Deploy puts it out.');
+  assert.equal(await empty.locator('.shipped-note').textContent(), 'Nothing shipped yet. Ship puts it out.');
   await empty.screenshot({path: `${out}/7-empty.png`});
   console.log('shipped: loading, grid, panel, switch with its question, links, and empty state checked');
 } finally { await browser.close(); }

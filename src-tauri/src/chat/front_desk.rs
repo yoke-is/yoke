@@ -353,8 +353,7 @@ pub(super) fn away_note(events: &[Event], desk: &str, shown: &str) -> Option<Eve
         at: now_ms(),
         text: format!(
             "{shown}, the front desk, has left this project's swarm. Messages go to the project lead until {shown} is back or another front desk is chosen in Agents."
-        ),
-    })
+        ), by_concierge: false, })
 }
 
 pub(super) fn ended(events: &[Event], id: &str) -> bool {
@@ -429,10 +428,17 @@ pub(super) fn desk_prompt(
 }
 
 impl Dispatch {
-    fn receipt(&self) -> String {
+    /// What the person reads in the chat. `project` names the lead as its host does.
+    fn receipt(&self, project: &Project) -> String {
         if self.lead {
             return match self.outcome {
-                Outcome::Queued { .. } => format!("@{} is on it.", self.label),
+                Outcome::Queued { .. } => {
+                    format!(
+                        "{} passed this to @{}.",
+                        super::desk_label(project),
+                        self.label
+                    )
+                }
                 Outcome::Refused if self.lead_asked => NO_RESEARCHER.into(),
                 Outcome::Refused => LEAD_UNREACHED.into(),
                 Outcome::InFlight | Outcome::Unconfirmed => format!(
@@ -517,7 +523,7 @@ impl Threads {
 
         let record = record_path(b, id, "handoff")?;
         if let Some(dispatch) = read_json::<Dispatch>(&record)? {
-            return Ok((dispatch.file == reply.file).then(|| dispatch.receipt()));
+            return Ok((dispatch.file == reply.file).then(|| dispatch.receipt(project)));
         }
         if crate::remote_recovery::running(b).is_err() {
             return Ok(None);
@@ -551,7 +557,7 @@ impl Threads {
                         lead_asked: ask_lead_to_answer(b, project, id),
                     };
                     write_json(&record, &dispatch)?;
-                    return Ok(Some(dispatch.receipt()));
+                    return Ok(Some(dispatch.receipt(project)));
                 }
             }
         } else {
@@ -579,6 +585,7 @@ impl Threads {
             folder: project.folder.clone(),
             helper_reply: Some(reply_id.clone()),
             storage: crate::storage::brief(b.store(), project)?,
+            owner: b.asked_by_owner(project, author),
             ..Scope::default()
         };
         let original = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
@@ -651,7 +658,7 @@ impl Threads {
             dispatch.lead_asked = ask_lead_to_answer(b, project, id);
         }
         write_json(&record, &dispatch)?;
-        Ok(Some(dispatch.receipt()))
+        Ok(Some(dispatch.receipt(project)))
     }
 
     /// Asks the lead for the answer it owes message `id` once the findings show, and publishes one
@@ -695,26 +702,9 @@ impl Threads {
                         file: reply.file.clone(),
                         seq: None,
                         is_final: true,
-                        text: crate::reply_review::published_text(b, &reply.text),
+                        text: crate::reply_review::without_attention_markers(&reply.text),
                         from: Some(super::lead_label(project)),
                     };
-                    let host = events.iter().any(|e| {
-                        matches!(e, Event::Sent { id: original, author, .. } if original == id && author.role == Role::Host)
-                    });
-                    if let Err(error) = super::review_queue::stage(
-                        b,
-                        thread,
-                        project,
-                        &event,
-                        &reply.text,
-                        Some(CHIEF_OF_STAFF),
-                        host,
-                    ) {
-                        // The answer still shows; only its later check is missing.
-                        crate::report::record(&format!(
-                            "couldn't save a pending reply check: {error}"
-                        ));
-                    }
                     self.append(thread, &[event])?;
                     Some(reply.file)
                 }
@@ -780,7 +770,7 @@ impl Threads {
                 file: dispatch.file.clone(),
                 seq: completion.receipt_seq,
                 is_final: false,
-                text: format!("{RECEIPT}{}", dispatch.receipt()),
+                text: format!("{RECEIPT}{}", dispatch.receipt(project)),
             };
             let mut fresh = new_replies(&events, id, vec![receipt], at);
             let known = |file: &str| {
@@ -798,22 +788,9 @@ impl Threads {
                     file,
                     seq: None,
                     is_final: !dispatch.lead,
-                    text: crate::reply_review::published_text(b, &text),
+                    text: crate::reply_review::without_attention_markers(&text),
                     from: Some(dispatch.label.clone()),
                 };
-                // Checked like any reply to the person: shown now, its review edits it in place.
-                if let Err(error) = super::review_queue::stage(
-                    b,
-                    thread,
-                    project,
-                    &answer,
-                    &crate::reply_review::without_attention_markers(&text),
-                    Some(&dispatch.helper),
-                    completion.requester.role == Role::Host,
-                ) {
-                    // The answer still shows; only its later check is missing.
-                    crate::report::record(&format!("couldn't save a pending reply check: {error}"));
-                }
                 fresh.push(answer);
             }
             self.append(thread, &fresh)?;
@@ -1606,6 +1583,7 @@ mod tests {
         ]}"#,
         );
         let p = r.project("box", "chef", "/work/chef");
+        r.bridge.store().set_chief(&p.id, "Dragon").unwrap();
         let t = Threads::new(r.bridge.store().dir());
         let started = Instant::now();
         let Event::Sent { id, cook, .. } = t
@@ -1641,7 +1619,7 @@ mod tests {
         t.poll(&r.bridge, &p.id).unwrap();
         assert_eq!(
             reply_text(&t, &p.id, &id, false),
-            [format!("{RECEIPT}@researcher-1 is on it.")]
+            [format!("{RECEIPT}Dragon passed this to @researcher-1.")]
         );
         let receipt_after = started.elapsed();
         println!("Receipt shown with the lead holding 40 reports: {receipt_after:?}");
@@ -1682,7 +1660,10 @@ mod tests {
         let findings = "A test timed out on the build Mac.";
         assert_eq!(
             reply_text(&t, &p.id, &id, false),
-            [&format!("{RECEIPT}@researcher-1 is on it."), findings]
+            [
+                &format!("{RECEIPT}Dragon passed this to @researcher-1."),
+                findings
+            ]
         );
         assert!(reply_text(&t, &p.id, &id, true).is_empty());
         assert_eq!(tickets_to(&r, "sous").len(), 1);
@@ -1720,6 +1701,29 @@ mod tests {
             .map(|e| format!("{e:?}"))
             .collect();
         assert!(!shown.to_lowercase().contains("front desk"), "{shown}");
+    }
+
+    #[test]
+    fn a_lead_with_no_name_is_called_concierge_when_it_hands_a_message_off() {
+        let r = Rig::new();
+        let mut p = r.project("box", "chef", "/work/chef");
+        let dispatch = Dispatch {
+            file: "m.1.md".into(),
+            helper: "researcher-1".into(),
+            label: "researcher-1".into(),
+            outcome: Outcome::Queued {
+                ticket: "t1".into(),
+            },
+            completion: None,
+            lead: true,
+            at: 0,
+            lead_asked: false,
+        };
+        p.chief = " ".into();
+        assert_eq!(
+            dispatch.receipt(&p),
+            "Concierge passed this to @researcher-1."
+        );
     }
 
     #[test]
@@ -1974,6 +1978,83 @@ mod tests {
     }
 
     #[test]
+    fn a_helper_handed_an_owners_message_at_yolo_is_told_their_merges_follow_the_threshold() {
+        use crate::room::RoomRole;
+        for (role, then, merges) in [
+            (RoomRole::Owner, "", true),
+            (RoomRole::Collaborator, "", false),
+            (RoomRole::Owner, "removed, unsaved", false),
+            (RoomRole::Owner, "left, unchecked", false),
+            (RoomRole::Owner, "left, unchecked, still listed", true),
+        ] {
+            let r = rig();
+            let p = r.project("box", "chef", "/work/chef");
+            let dir = r.bridge.store().dir();
+            let yolo = crate::risk::Definitions {
+                autonomy: Some(crate::risk::Autonomy::Yolo),
+                ask_before_merging_at: crate::risk::Level::VeryHigh,
+                ..Default::default()
+            };
+            crate::risk::save(dir, &yolo).unwrap();
+            let mut room = crate::room::new_room(&p.id, "https://relay.invalid", "r1", "org", 0);
+            room.members.push(crate::room::Member {
+                id: "member-a".into(),
+                name: "Fran".into(),
+                admitted: true,
+                role,
+                ..Default::default()
+            });
+            let mut room = crate::room::HostRoom::new(dir, room).unwrap();
+            let relay = crate::room::tests::FakeMembers(room.room.members.clone());
+            room.refresh(&relay).unwrap();
+            let t = Threads::new(dir);
+            r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+            let fran = Author::guest("member-a", "Fran");
+            let text = "Fix the typo and merge it.";
+            let Event::Sent { id, .. } = t
+                .send_intake_with(&r.bridge, &p.id, &p, text, None, &fran)
+                .unwrap()
+            else {
+                panic!("expected a recorded human ask")
+            };
+            if then == "removed, unsaved" {
+                // Removed while the desk has their message, and the save fails: the file still
+                // says they are a let-in Owner.
+                let blocked = crate::room::path(dir, &p.id).with_extension("tmp");
+                fs::create_dir(&blocked).unwrap();
+                room.revoke("member-a", &relay).unwrap();
+                let left = crate::room::HostRoom::load(dir, &p.id).unwrap().unwrap();
+                assert!(left.room.members[0].admitted && left.room.revoked.is_empty());
+            }
+            if then.starts_with("left") {
+                // The relay says they left, and its member list can't be read to check.
+                let down = crate::room::tests::FakeMembers(vec![]);
+                let sous = crate::room::tests::FakeSous::default();
+                for seq in [1, 2] {
+                    let member = if seq == 1 { "member-a" } else { "someone-else" };
+                    let frame = serde_json::json!({"v": 1, "seq": seq, "from": "relay",
+                        "type": "member", "body": "", "member": member, "left": true});
+                    room.on_frame(serde_json::from_value(frame).unwrap(), &sous, &down);
+                }
+                let saved = crate::room::HostRoom::load(dir, &p.id).unwrap().unwrap();
+                assert!(saved.room.last_seq == 2 && saved.room.members[0].admitted);
+                if merges {
+                    room.refresh(&relay).unwrap();
+                }
+            }
+            let reply = progress(&id);
+            write_reply(&r, &reply.file, &reply.text);
+            t.poll(&r.bridge, &p.id).unwrap();
+            let never = "never authorizes queueing or merging a PR";
+            // The desk only passes work on and has no merge policy to follow.
+            assert!(tickets_to(&r, "desk")[0].contains(never), "{role:?} {then}");
+            let handed = &tickets_to(&r, "fern")[0];
+            assert_eq!(handed.contains("They are an Admin"), merges, "{handed}");
+            assert_eq!(handed.contains(never), !merges, "{handed}");
+        }
+    }
+
+    #[test]
     fn a_helper_answers_the_original_thread_as_itself_without_another_concierge_turn() {
         let r = Rig::with_status(
             r#"{"kitchen_id":"i1","agents":[
@@ -2046,27 +2127,8 @@ mod tests {
         let answer = serde_json::to_value(&events[2]).unwrap();
         assert_eq!(answer["id"], id);
         assert_eq!(answer["from"], "Fern Helper");
-        // The helper's answer to the person is shown and checked like any other reply to them.
-        assert_eq!(
-            answer["text"],
-            "_Shown before review._\n\nThe release is ready."
-        );
+        assert_eq!(answer["text"], "The release is ready.");
         assert_eq!(answer["is_final"], true);
-        let pending: Vec<_> = fs::read_dir(
-            r.bridge
-                .store()
-                .dir()
-                .join("reply-review-pending")
-                .join(&p.id),
-        )
-        .unwrap()
-        .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
-        .collect();
-        assert_eq!(pending.len(), 1, "{pending:?}");
-        let staged: serde_json::Value = serde_json::from_str(&pending[0]).unwrap();
-        assert_eq!(staged["text"], "The release is ready.");
-        assert_eq!(staged["sender"], "fern");
-        assert_eq!(staged["owner"], true);
         assert_eq!(
             fs::read_to_string(replies.join("shown").join(format!("{file}.msg")))
                 .unwrap()

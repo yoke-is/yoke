@@ -1,3 +1,4 @@
+import { claims, decodeBase64Url, encodeBase64Url, freshSession, lastsAnother, renewFrom } from './shared-link-session.js';
 const main = document.querySelector('main');
 const status = document.querySelector('[role="status"]');
 const title = document.querySelector('h1');
@@ -6,7 +7,7 @@ const actions = document.querySelector('nav');
 const join = document.querySelector('dialog');
 const banner = document.querySelector('.banner');
 const unavailable = 'This shared item is unavailable. Ask the person who sent the link for a new one.';
-const REQUESTED = 'Requested: the owners will see it in Yoke.';
+const REQUESTED = 'Requested: the owner and Admins will see it in Yoke.';
 const WAITING = 'Waiting for the owner to let you in.';
 
 /** A signed-in reader who isn't a member: their session, where they stand with the project (`none`,
@@ -27,15 +28,6 @@ let ownId = null;
 /** A run of the item's words as the page shows them: placeholders as blurs when the item was
  *  redacted. `redactedParts` is `src/redactedText.ts`, which the relay puts before this script. */
 const shown = text => (blurred && text.includes('\uE000') ? redactedParts(text, document) : [text]);
-
-function decodeBase64Url(value) {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error();
-  return Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
-}
-
-function encodeBase64Url(bytes) {
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
 
 function itemTarget({ kind, id }) {
   if (typeof id !== 'string' || id.length > 128) return null;
@@ -185,6 +177,7 @@ const COLOR = { backlog: '#807e77', blocked: '#b05e00', in_progress: '#2a8f52', 
 const NEEDS_YOU = '#a61b1b';
 /** The app's priority chiclets (PRIORITIES in src/boardLogic.ts); P4 is outlined. */
 const PRIORITY = [['Urgent', '#a61b1b'], ['High', '#7c3aed'], ['Medium', '#2563eb'], ['Low', '#6f6d66'], ['Someday', null]];
+// Lucide's layers and message-square icons (ISC, LICENSES/ISC-lucide.txt).
 const LAYERS = ['M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z',
   'M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12', 'M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17'];
 const MESSAGE = ['M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z'];
@@ -745,8 +738,8 @@ async function requestToJoin() {
     if (read && asker.token === token) asker.standing = read.standing;
     return standingNote() || 'This account is already listed in the project. Open this item in Yoke.';
   }
-  if (error === 'is_host') return 'You host this project. Open this item in Yoke.';
-  if (error === 'requests_full') return 'The owners have too many requests waiting. Ask the person who sent you this link to add you.';
+  if (error === 'is_host') return 'This is your project. Open this item in Yoke.';
+  if (error === 'requests_full') return 'This project has too many requests waiting. Ask the person who sent you this link to add you.';
   if (error === 'rate_limited') return 'Too many requests to join from this network. Try again later.';
   if (response.status === 404) return unavailable;
   return 'Couldn\'t send the request. Try again.';
@@ -767,9 +760,6 @@ function offerApp(target) {
 }
 
 let signIn = null;
-/** The channel to the sign-in tab that brought the session. While that tab stays open it hands over
- *  a fresh session token when asked, since each one lasts only about a minute. */
-let refresher = null;
 /** The signed-in member's session, which posts their replies; none for anyone else. */
 let session = null;
 /** Set when a reply's post needed a fresh sign-in: the session it brings posts it. */
@@ -811,63 +801,11 @@ function signInHref(key) {
       const links = [...actions.querySelectorAll('a:not([data-sign-in])')]
         .map(link => ({ label: link.textContent, href: link.getAttribute('href') }));
       channel.postMessage({ done: { links, note: status.textContent, reply: !!session } });
-      refresher?.close();
-      refresher = channel;
-    });
-    channel.addEventListener('message', event => {
-      if (event.data?.gone === true && refresher === channel) {
-        refresher = null;
-        channel.close();
-      }
+      renewFrom(channel);
     });
     window.addEventListener('pagehide', () => channel.close(), { once: true });
   }
   return '/s/auth/' + signIn.id;
-}
-
-/** A session token's claims, read without checking them (the relay does), or null. */
-function claims(token) {
-  try {
-    return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-  } catch {
-    return null;
-  }
-}
-
-/** Whether a session token's own expiry is more than `seconds` away. A token that isn't a readable JWT
- *  is taken as it is: the relay's answer says whether it still holds. */
-function lastsAnother(token, seconds) {
-  const exp = claims(token)?.exp;
-  return typeof exp !== 'number' || exp * 1000 > Date.now() + seconds * 1000;
-}
-
-/** A fresh session token from the sign-in tab, or null when it is closed or doesn't answer in time. */
-function freshSession(wait = 5000) {
-  const channel = refresher;
-  if (!channel) return Promise.resolve(null);
-  const ask = encodeBase64Url(crypto.getRandomValues(new Uint8Array(12)));
-  return new Promise(resolve => {
-    const finish = token => {
-      clearTimeout(timer);
-      channel.removeEventListener('message', heard);
-      resolve(token);
-    };
-    const heard = event => {
-      if (event.data?.gone === true) finish(null);
-      else if (event.data?.ask === ask) finish(typeof event.data.fresh === 'string' && event.data.fresh ? event.data.fresh : null);
-    };
-    // No answer: the tab went without saying so, and later posts don't wait on it again. A tab only
-    // slow to answer is dropped too; its member then signs in again, as before it was kept open.
-    const timer = setTimeout(() => {
-      if (refresher === channel) {
-        refresher = null;
-        channel.close();
-      }
-      finish(null);
-    }, wait);
-    channel.addEventListener('message', heard);
-    channel.postMessage({ ask });
-  });
 }
 
 function offerSignIn(key, required) {
@@ -979,7 +917,7 @@ async function post(key) {
     }
     if (response.status === 202) {
       took(text);
-      replyNote('Sent to the project. The host\'s Yoke posts it in the chat when it\'s online.');
+      replyNote('Sent to the project. The owner\'s Yoke posts it in the chat when it\'s online.');
       return;
     }
     if (response.status === 401) {
@@ -1043,7 +981,7 @@ function askToJoin(key, signedIn) {
   if (signedIn && standingNote()) {
     why.textContent = asker.standing === 'member' ? MEMBER : standingNote() + ' Once you\'re in, open this item in Yoke to reply.';
   } else if (signedIn) {
-    why.textContent = 'This account isn\'t a member of the project. Request to join and the owners will see it in Yoke, or ask the person who sent you this link to add you.';
+    why.textContent = 'This account isn\'t a member of the project. Request to join and the owner and Admins will see it in Yoke, or ask the person who sent you this link to add you.';
     const ask = document.createElement('button');
     ask.type = 'button';
     ask.className = 'primary';

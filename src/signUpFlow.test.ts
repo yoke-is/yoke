@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { beginEmail, resumeParam, resumeUrl, verifyEmail, ensureOrganization, errorCode, mountEmailPage, mountExistingSession, passProtectCheck, fitTurnstile } from '../relay/src/sign-in-client.js';
+import { beginEmail, resumeParam, resumeUrl, verifyEmail, ensureOrganization, errorCode, mountEmailPage, mountExistingSession, passProtectCheck, fitTurnstile, usableName } from '../relay/src/sign-in-client.js';
+import { personName } from '../relay/src/text';
 
 describe('hosted email sign-in', () => {
   it('sends a code for an existing account without creating another account', async () => {
@@ -71,6 +72,15 @@ describe('hosted email sign-in', () => {
     for (const url of [ios.replace('is.yoke.ios', 'is.yoke.evil'), ios.replace('oauth%2Fcallback', 'other'), ios.replace('oauth%2Fcallback', 'evil.test%2Foauth%2Fcallback'), ios.replace('%3A%2F%2F', '%3A%2F')])
       expect(() => resumeUrl(url, issuer, 'desktop'), url).toThrow('invalid_resume');
   });
+  it("resumes the iPhone app's sign-in back to the yoke.is address only it can claim, for the client it shares alone", () => {
+    const issuer = 'https://clerk.yoke.is';
+    const at = (client: string, redirect: string) => `${issuer}/oauth/authorize?client_id=${client}&response_type=code&redirect_uri=${encodeURIComponent(redirect)}`;
+    const callback = 'https://yoke.is/signed-in/iphone';
+    expect(resumeUrl(at('desktop', callback), issuer, 'desktop', 'mac', 'web')).toBe(at('desktop', callback));
+    for (const client of ['mac', 'web']) expect(() => resumeUrl(at(client, callback), issuer, 'desktop', 'mac', 'web'), client).toThrow('invalid_resume');
+    for (const other of ['http://yoke.is/signed-in/iphone', 'https://yoke.is/signed-in', 'https://yoke.is/signed-in/iphone/x', 'https://yoke.is/signed-in/iphone?next=x', 'https://yoke.is:444/signed-in/iphone', 'https://yoke.is.evil.test/signed-in/iphone', 'https://app.yoke.is/signed-in/iphone'])
+      expect(() => resumeUrl(at('desktop', other), issuer, 'desktop', 'mac', 'web'), other).toThrow('invalid_resume');
+  });
   it("resumes the page address the iPhone app opens for every sign-in", () => {
     // The address src-tauri-ios/src/auth.rs's every_sign_in_opens_the_relays_sign_in_page_first builds.
     const page = new URL('https://yoke.is/sign-in?resume=https%3A%2F%2Fclerk.yoke.is%2Foauth%2Fauthorize%3Fresponse_type%3Dcode%26client_id%3Dabc%26redirect_uri%3Dis.yoke.ios%253A%252F%252Foauth%252Fcallback%26scope%3Dopenid%2520profile%2520email%2520offline_access%2520user%253Aorg%253Aread%26code_challenge%3DxTYRBLTDt1gS3-rw_3FBVafZ0iNg9bZYBbG8fRPvkEs%26code_challenge_method%3DS256%26state%3Dstate-1');
@@ -80,11 +90,12 @@ describe('hosted email sign-in', () => {
   it('resumes the redirect each app that shares the client id actually sends', () => {
     // Read from the apps' own source, so a changed redirect fails here instead of at sign-in.
     const source = (path: string) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', path), 'utf8');
-    const ios = /pub const REDIRECT: &str = "([^"]+)";/.exec(source('src-tauri-ios/src/auth.rs'))?.[1];
+    const phone = source('src-tauri-ios/src/auth.rs');
+    const ios = /Callback::Scheme => "([^"]+)"/.exec(phone)?.[1], claimed = /Callback::Https => "([^"]+)"/.exec(phone)?.[1];
     const desktop = /let redirect = format!\("([^"]+)"\);/.exec(source('src-tauri/src/auth.rs'))?.[1]?.replace('{port}', '50999');
-    expect([ios, desktop]).toEqual(['is.yoke.ios://oauth/callback', 'http://127.0.0.1:50999/callback']);
+    expect([ios, claimed, desktop]).toEqual(['is.yoke.ios://oauth/callback', 'https://yoke.is/signed-in/iphone', 'http://127.0.0.1:50999/callback']);
     const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
-    for (const redirect of [ios!, desktop!]) {
+    for (const redirect of [ios!, claimed!, desktop!]) {
       const url = `${issuer}/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=${encodeURIComponent(redirect)}`;
       expect(resumeUrl(url, issuer, 'desktop'), redirect).toBe(url);
     }
@@ -426,7 +437,7 @@ describe('continuing a sign-in made on this page', () => {
   const signedIn = (orgs: unknown[] = [{ organization: { id: 'org_1' } }]) => {
     const clerk: any = {
       session: { id: 'sess_1' },
-      user: { firstName: null, fullName: null, primaryEmailAddress: { emailAddress: 'new@example.test' }, getOrganizationMemberships: vi.fn().mockResolvedValue({ data: orgs }) },
+      user: { firstName: null, fullName: null, username: 'newcomer', primaryEmailAddress: { emailAddress: 'new@example.test' }, getOrganizationMemberships: vi.fn().mockResolvedValue({ data: orgs }) },
       organization: null,
       setActive: vi.fn(async ({ organization }: { organization?: string }) => { if (organization) clerk.organization = { id: organization }; }),
       createOrganization: vi.fn().mockResolvedValue({ id: 'org_new' }),
@@ -741,3 +752,142 @@ describe("signing the Mac in with its own client, which has no consent screen to
   });
 });
 
+
+describe('asking someone with no name for one', () => {
+  const config = { issuer: 'https://clerk.example.test', client: 'desktop', mac: 'mac', home: 'https://yoke.is/' };
+  const page = '<h1></h1><p role="alert"></p><form><input type="email" name="email" required value="new@example.test"><button type="submit">Sign up</button></form><a class="switch" href="#">or log in</a>';
+  const signedIn = (user: object = {}, orgs: unknown[] = [{ organization: { id: 'org_a', name: 'Acme' } }]) => {
+    const clerk: any = {
+      session: { id: 'sess_1' },
+      user: { firstName: null, lastName: null, username: null, primaryEmailAddress: { emailAddress: 'new@example.test' }, update: vi.fn().mockResolvedValue({}), getOrganizationMemberships: vi.fn().mockResolvedValue({ data: orgs }), ...user },
+      organization: null, setActive: vi.fn(), createOrganization: vi.fn(), redirectWithAuth: vi.fn(),
+    };
+    return clerk;
+  };
+  const submit = () => document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  const input = () => document.querySelector<HTMLInputElement>('input[name="name"]');
+  const alert = () => document.querySelector('[role="alert"]')!.textContent;
+  const open = async (clerk: unknown) => { document.body.innerHTML = page; mountExistingSession(clerk, config); submit(); };
+  beforeEach(() => { sessionStorage.clear(); document.body.innerHTML = page; });
+  afterEach(() => { vi.restoreAllMocks(); history.replaceState(null, '', '/'); });
+
+  it('asks once they press Continue, saves it as first and last name, then goes on', async () => {
+    const clerk = signedIn();
+    await open(clerk);
+    await vi.waitFor(() => expect(input()).not.toBeNull());
+    expect(document.querySelector('h1')!.textContent).toBe('What should we call you?');
+    expect(clerk.redirectWithAuth).not.toHaveBeenCalled();
+    input()!.value = '  Ludwig  van Beethoven ';
+    submit();
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1));
+    expect(clerk.user.update).toHaveBeenCalledWith({ firstName: 'Ludwig', lastName: 'van Beethoven' });
+  });
+
+  it('asks right after an email code too, and then which team', async () => {
+    const mac = `https://clerk.example.test/oauth/authorize?client_id=mac&response_type=code&redirect_uri=${encodeURIComponent('http://127.0.0.1:50999/callback')}`;
+    history.replaceState(null, '', '/sign-in?resume=' + encodeURIComponent(mac));
+    const clerk = signedIn({}, ['org_a', 'org_b'].map((id) => ({ organization: { id, name: id } })));
+    clerk.organization = { id: 'org_a' };
+    clerk.client = { signIn: { create: vi.fn().mockResolvedValue({ supportedFirstFactors: [{ strategy: 'email_code', emailAddressId: 'e' }], prepareFirstFactor: vi.fn(), attemptFirstFactor: vi.fn().mockResolvedValue({ status: 'complete', createdSessionId: 'sess_1' }) }) } };
+    mountEmailPage(clerk, config);
+    submit(); await vi.waitFor(() => expect(document.querySelector('input[name="code"]')).not.toBeNull());
+    document.querySelector<HTMLInputElement>('input[name="code"]')!.value = '424242';
+    submit(); await vi.waitFor(() => expect(input()).not.toBeNull());
+    input()!.value = '李小龍';
+    submit(); await vi.waitFor(() => expect(document.querySelectorAll('input[name="team"]')).toHaveLength(2));
+    expect(clerk.user.update).toHaveBeenCalledWith({ firstName: '李小龍', lastName: '' });
+    submit(); await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledWith(mac));
+  });
+
+  it.each([['a first name', { firstName: 'Sam' }], ['a username when the name holds an address', { firstName: 'sam@example.com', username: 'sam' }], ['a last name alone', { lastName: 'Sato' }], ['a username', { username: 'sam' }]])('never asks someone with %s', async (_, user) => {
+    const clerk = signedIn(user);
+    await open(clerk);
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1));
+    expect(input()).toBeNull();
+  });
+
+  it('asks when an email address in either name field hides the whole name', async () => {
+    const clerk = signedIn({ firstName: 'ada@example.com', lastName: 'Smith' });
+    await open(clerk);
+    await vi.waitFor(() => expect(input()).not.toBeNull());
+    expect(personName('ada@example.com Smith')).toBe('');
+  });
+
+  it('takes a second press while the first is being saved as one', async () => {
+    let saved = () => {};
+    const clerk = signedIn({ update: vi.fn(() => new Promise<void>((done) => { saved = done; })) });
+    await open(clerk); await vi.waitFor(() => expect(input()).not.toBeNull());
+    input()!.value = 'Ada'; submit(); submit(); saved();
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1));
+    expect(clerk.user.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('never stops an automatic continue to ask', async () => {
+    const clerk = signedIn();
+    sessionStorage.setItem('yoke-sign-in-continue', JSON.stringify({ session: 'sess_1', client: 'home:https://yoke.is/', at: Date.now() }));
+    mountExistingSession(clerk, config);
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1));
+    expect(input()).toBeNull();
+  });
+
+  it.each([['mac', 'http://127.0.0.1:50999/callback'], ['web', 'https://app.yoke.is/oauth/callback']])('asks before going on to the %s client, and not again when Clerk sends them straight back', async (client, callback) => {
+    const at = (path: string) => `https://clerk.example.test${path}?client_id=${client}&response_type=code&redirect_uri=${encodeURIComponent(callback)}`;
+    const visit = (url: string, clerk: unknown) => {
+      history.replaceState(null, '', '/sign-in?redirect_url=' + encodeURIComponent(url));
+      document.body.innerHTML = page; mountExistingSession(clerk, { ...config, web: 'web' });
+    };
+    // The name can't be saved, so the account still has none when Clerk sends them back.
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const clerk = signedIn({ update: vi.fn().mockRejectedValue(new Error('network')) });
+    visit(at('/oauth/authorize'), clerk);
+    submit(); await vi.waitFor(() => expect(input()).not.toBeNull());
+    expect(sessionStorage.getItem('yoke-sign-in-continue')).toBeNull();
+    expect(clerk.redirectWithAuth).not.toHaveBeenCalled();
+    input()!.value = 'Ada'; submit();
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1));
+
+    const back = at('/oauth/authorize/continue');
+    visit(back, clerk);
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenLastCalledWith(back));
+    expect(input()).toBeNull();
+    // A later visit is a new sign-in, so it asks again.
+    visit(at('/oauth/authorize'), clerk);
+    submit(); await vi.waitFor(() => expect(input()).not.toBeNull());
+    expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(2);
+  });
+
+  it('stays to say so for a name others could not see', async () => {
+    const clerk = signedIn();
+    await open(clerk); await vi.waitFor(() => expect(input()).not.toBeNull());
+    for (const [name, says] of [['ada@example.com', /email address/], ['\u3164', /Type a name/], ['x'.repeat(41), /40 characters/]] as const) {
+      input()!.value = name; submit();
+      await vi.waitFor(() => expect(alert()).toMatch(says));
+    }
+    expect(clerk.user.update).not.toHaveBeenCalled();
+    expect(clerk.redirectWithAuth).not.toHaveBeenCalled();
+  });
+
+  it('still signs them in when the name cannot be saved, and logs only a code', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const clerk = signedIn({ update: vi.fn().mockRejectedValue({ errors: [{ code: 'form_param_unknown', message: 'Ada' }] }) });
+    await open(clerk); await vi.waitFor(() => expect(input()).not.toBeNull());
+    input()!.value = 'Ada'; submit();
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1));
+    expect(warn.mock.calls).toEqual([['Yoke sign-in:', 'form_param_unknown']]);
+  });
+
+  it('can be sent again when going on fails', async () => {
+    const clerk = signedIn();
+    clerk.redirectWithAuth = vi.fn().mockRejectedValueOnce(new Error('network')).mockResolvedValue(undefined);
+    await open(clerk); await vi.waitFor(() => expect(input()).not.toBeNull());
+    input()!.value = 'Ada'; submit();
+    await vi.waitFor(() => expect(alert()).toBe('Could not continue. Try again.'));
+    submit();
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(2));
+  });
+
+  it('counts as a name what the server does', () => {
+    for (const name of ['Ada', 'X', '李', "O'Brien-Smith", 'می\u200cنا', '👩\u200d🚀', '', '  \u00a0\u3000', '\u200b', '\u202e\u2066', '\u3164\u115f\uffa0', '\u2800', '\u00ad', 'ada@example.com', 'Ada ada@example.com', 'a @ b'])
+      expect(usableName(name), JSON.stringify(name)).toBe(personName(name) !== '');
+  });
+});

@@ -2,17 +2,16 @@
 // reads the thread the chat already polls, so opening it starts no new polling.
 import { MessagesSquare } from "lucide";
 import { agentChatLog } from "../agentChatLogic";
-import { render, select, state } from "../app";
+import { render } from "../app";
 import { agentThreadPost, chat, writableAgents } from "../chat";
-import { controlContext, withContext } from "../context";
-import { button, focusKeyed, h } from "../dom";
+import { button, h } from "../dom";
 import { drewAllAfterPress, earlierLabel, listWindow, showEarlier, windowStart, type ListWindow } from "../listWindow";
 import type { Project } from "../logic";
 import { isGuestIn, viewerIn } from "../role";
+import { hidePanels, onHide, putSettingsBehind, settingsInFront } from "../settingsFront";
 import { waitingAsks } from "../thread";
 import { chatTaskRequest } from "./chatTaskPanel";
 import { agentLogWorld, agentMessage } from "./chatView";
-import { iconButton } from "./icons";
 import { rereadPrPills } from "./prPill";
 import { sidePanel } from "./sidePanel";
 
@@ -24,44 +23,34 @@ let openFor: string | null = null;
 let over: object | null = null;
 
 /** Whether the log has the right-hand column. A task opened after it, from one of its pills say,
- *  takes the column until it closes. */
+ *  takes the column until it closes, and so do a channel's settings. */
 export function agentChatLogOpen(project: string): boolean {
   const task = chatTaskRequest(project);
-  return openFor === project && (task === null || task === over);
+  return openFor === project && !settingsInFront(project) && (task === null || task === over);
 }
 
 /** Opens the log for `project`, leaving it open if it already is. */
 export function openAgentChatLog(project: string): void {
   if (agentChatLogOpen(project)) return;
   openFor = project;
+  putSettingsBehind(project);
+  hidePanels(project, "person");
   over = chatTaskRequest(project);
   render();
-}
-
-/** The button beside a heading that opens `p`'s log, with how many of its lines are new. */
-export function agentChatLogButton(p: Project, label = AGENT_CHAT_LOG_TITLE, unread = 0): HTMLElement {
-  const named = unread ? `${label}, ${unread} new` : label;
-  const b = iconButton(MessagesSquare, named, () => {
-    if (state.selected !== p.id) select(p.id);
-    openAgentChatLog(p.id);
-  }, "agent-log-button");
-  if (unread) b.append(h("span", { class: "unread-badge", "aria-hidden": "true" }, unread > 99 ? "99+" : String(unread)));
-  return withContext(focusKeyed(b, `agent-log:${p.id}`), controlContext("Show what the agents in this project said to each other", p));
 }
 
 /** Closes the log without drawing, for a panel that takes the column in its place. */
 export function hideAgentChatLog(): void {
   openFor = null;
 }
+onHide("log", (project) => { if (openFor === project) hideAgentChatLog(); });
 
 function closeAgentChatLog(): void {
-  const project = openFor;
   openFor = null;
   render();
-  const at = (key: string) => document.querySelector<HTMLElement>(`[data-focus-key="${key}:${project}"]`);
-  // The panel's X is gone with it: the button that opens the log takes the focus, or, in a view
-  // without the agents panel (the log opened from the command palette), the project's sidebar row.
-  (at("agent-log") ?? document.querySelector<HTMLElement>("nav.side .proj[aria-current]"))?.focus({ preventScroll: true });
+  // The panel's X is gone with it: the project in the sidebar takes the focus, on its row or, with
+  // the projects menu closed, the button that opens it.
+  document.querySelector<HTMLElement>("nav.side .proj[aria-current], nav.side .project-switch")?.focus({ preventScroll: true });
 }
 
 /** Rows drawn at first, and added by each "Show earlier" press. A long project's log holds
