@@ -97,6 +97,7 @@ async function bootWeb() {
   }
   if (callback) {
     finishing = true;
+    const signing = notice("Signing you in…", "status");
     try {
       await client.finishSignIn(callback);
       if (declined) return location.replace("/");
@@ -111,6 +112,7 @@ async function bootWeb() {
       // for isn't theirs.
       if (!invite && !link && !e.stray) sharedItem = item;
     } finally {
+      signing.remove();
       finishing = false;
     }
   }

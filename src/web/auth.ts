@@ -9,6 +9,8 @@ import type { UiError } from "../logic";
 /** Must match SCOPES in src-tauri/src/auth.rs. */
 export const SCOPES = "openid profile email offline_access user:org:read";
 const SIGNED_OUT = "signed out; sign in again";
+const UNREACHED = "Yoke's sign-in service can't be reached right now. Try again in a minute.";
+const DOWN = "Yoke's sign-in service isn't working right now. Try again in a minute.";
 const PROJECTS_CHANGED = "Your projects changed since this opened, so nothing was deleted. Look at the list again, then confirm.";
 /** The relay's refusals that left the account as it was; any other server error may have come part-way. */
 const NOT_BEGUN: unknown[] = ["account_deletion_unavailable", "projects_unavailable", "memory_purge_failed"];
@@ -86,19 +88,20 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
   let acceptsBroadcast: ((sub: string) => Promise<boolean>) | undefined;
   const listeners: ((sub: string, here: boolean) => void)[] = [];
 
-  /** An OAuth endpoint's answer, or its `error` code alone: the body may echo a token. An answer
-   *  with no OAuth error (a 5xx, a proxy page) is a failure, never a reason to sign out. */
+  /** An OAuth endpoint's answer. A refusal says only whether the sign-in has `ended`: the body may
+   *  echo a token. An answer with no OAuth error (a 5xx, a proxy page) is a failure, never a reason
+   *  to sign out. */
   async function oauth(path: string, form: Record<string, string>) {
     let r: Response;
     try {
       r = await env.fetch(`${cfg.issuer}${path}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(form).toString() });
     } catch {
-      throw fail("unreachable", "can't reach the sign-in service");
+      throw fail("unreachable", UNREACHED);
     }
     const body = await r.json().catch(() => ({}));
     if (!r.ok) {
-      if (typeof body?.error !== "string") throw fail("failed", `the sign-in service answered ${r.status}`);
-      throw fail("auth", body.error.replace(/[^A-Za-z0-9_]/g, "").slice(0, 40));
+      if (typeof body?.error !== "string") throw fail("failed", DOWN);
+      throw { ...fail("auth", "Yoke couldn't check your sign-in. Log in again."), ended: body.error === "invalid_grant" };
     }
     return body as { access_token: string; expires_in?: number; refresh_token?: string };
   }
@@ -143,7 +146,7 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
         return adopt(t);
       } catch (e) {
         // A refusal of a token signed out meanwhile says nothing about the session now in storage.
-        if ((e as UiError).message === "invalid_grant" && epoch === started) {
+        if ((e as { ended?: boolean }).ended && epoch === started) {
           forget();
           throw fail("auth", SIGNED_OUT);
         }
@@ -177,7 +180,7 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     const name = i.name?.trim() || [i.given_name, i.family_name].filter(Boolean).join(" ").trim() || i.email || "another person";
     if (epoch !== started) return null;
     const sub = claims(token)?.sub;
-    if (typeof sub !== "string") throw fail("auth", "unreadable sign-in");
+    if (typeof sub !== "string") throw fail("auth", "Yoke couldn't read your sign-in. Log in again.");
     return (person = { user_id: sub, name, email: i.email ?? "", ...org(token) });
   }
 
@@ -245,7 +248,7 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     try {
       return await env.fetch(url, init);
     } catch {
-      throw fail("unreachable", "can't reach the sign-in service");
+      throw fail("unreachable", UNREACHED);
     }
   }
 

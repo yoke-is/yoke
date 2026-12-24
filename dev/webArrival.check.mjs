@@ -298,6 +298,43 @@ async function check(name, browser, viewport) {
       assert.ok(!seen.sent.some(text => text.includes(key)), `${when}: the key left the page`);
       await done();
     }
+    for (const down of [false, true]) {
+      // Each wait on the way in says so, and no Join form shows while the join is under way. A
+      // sign-in service that fails is said in plain words, in the form with the link.
+      const when = `invite, ${down ? 'the sign-in service is down' : 'slow answers'}`;
+      const { open, seen, done, context } = await profile(browser, viewport, 1797500000, { redeem: 'ok' });
+      const page = await open();
+      const hold = async (url) => {
+        let answer; const slow = new Promise(resolve => { answer = resolve; });
+        await context.route(url, async route => { await slow; await route.fallback(); });
+        return answer;
+      };
+      const exchanged = await hold('**/oauth/token');
+      await page.goto(app);
+      await pressContinue(page);
+      await page.getByText('Signing you in…').waitFor();
+      exchanged();
+      await signedIn(page);
+      assert.equal(await page.getByText('Signing you in…').count(), 0, `${when}: the notice goes`);
+      await page.waitForLoadState('networkidle');
+      if (down) {
+        await context.route('**/oauth/token', route => route.fulfill({ status: 500, headers: { 'access-control-allow-origin': app }, body: '' }));
+        await page.goto(invite);
+        await holds(page, when);
+        assert.equal(await page.locator('.web-start-join .error').innerText(), "Yoke's sign-in service isn't working right now. Try again in a minute.");
+        assert.deepEqual(seen.redeem, [], `${when}: nothing joined`);
+      } else {
+        const joined = await hold('**/redeem');
+        await page.goto(invite);
+        await page.getByText('Opening your project…').waitFor();
+        await page.waitForTimeout(1000);
+        assert.equal(await box(page).count(), 0, `${when}: no form while it joins`);
+        joined();
+        await page.locator('main.chat').getByText('Waiting to be let in').waitFor({ timeout: 15_000 });
+        assert.deepEqual(seen.redeem, [secret], `${when}: joined once`);
+      }
+      await done();
+    }
     {
       // Nobody is signed in on yoke.is: the page says that either way in works.
       const { open, done } = await profile(browser, viewport, null, { nobody: true });
