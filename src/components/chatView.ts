@@ -282,7 +282,8 @@ function agentMentionPill(p: Project, written: string): HTMLElement | null {
 function askWindowOnly(p: Project, now = Date.now()): Set<string> {
   const asked = threadTurns(p.id).filter((t) => isSelectionBlock(t.context) && (t.answered || t.cancelled || now - t.at < SLOW_MS)).map((t) => t.id);
   if (!asked.length) return new Set();
-  const waiting = new Set(waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p), answeredIn(viewerIn(p.id), p.id)).map((e) => e.id));
+  // One marked answered stays in the chat, which is where its Undo is.
+  const waiting = new Set(waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)).map((e) => e.id));
   return new Set(asked.filter((id) => !waiting.has(id)));
 }
 
