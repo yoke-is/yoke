@@ -1056,6 +1056,7 @@ mod tests {
         let react = |text: &str, image: &str| {
             let s = Swarm::on(LOCAL);
             s.add(Event::Sent {
+                source: None,
                 id: "m1".into(),
                 at: s.sent,
                 text: text.into(),
