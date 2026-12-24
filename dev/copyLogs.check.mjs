@@ -102,11 +102,28 @@ try {
   await page.keyboard.press('Enter');
   await step.getByRole('button', { name: 'Log in' }).click();
   await step.getByRole('button', { name: 'Waiting for your browser…' }).waitFor();
-  assert.equal(await at('.signin'), true, 'focus stays in the Sign in step while the browser is open');
+  assert.equal(await at('.signin .primary'), true, 'Log in hands focus to the waiting button, not the X');
   await page.screenshot({ path: `${out}/copy-logs-waiting.png` });
   await dialog.locator('li.copy-logs-link').waitFor();
   await step.waitFor({ state: 'detached' });
   await context.close();
+
+  // From the sidebar: Escape closes the step and focus goes back to the button that opened it.
+  {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+    const page = await context.newPage();
+    await page.goto(`${process.env.YOKE_MOCK_URL}?silent=1&update=none`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await page.locator('.account button.sign-in').focus();
+    await page.keyboard.press('Enter');
+    const step = page.getByRole('dialog', { name: 'Sign up or log in' });
+    await step.waitFor();
+    assert.equal(await page.evaluate(() => !!document.activeElement?.closest('.signin .primary')), true, 'focus moves to Sign up');
+    await page.keyboard.press('Escape');
+    await step.waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => !!document.activeElement?.matches('.account button.sign-in')), true, 'focus goes back to the sidebar button');
+    await context.close();
+  }
 
   // While yoke.is makes no links: the copy works as ever, and pressing Make a secret link says why
   // there is none, over the same copied text, signed in and after a sign-in.
