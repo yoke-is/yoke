@@ -6,7 +6,7 @@ import { call, render } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { roleLabel } from "../directoryLogic";
+import { roleName } from "../roleNames";
 
 export interface OldLink {
   id: string;
@@ -47,7 +47,7 @@ async function revoke(p: Project, link: OldLink) {
   render();
   try {
     await call("room_old_link_revoke", { id: p.id, link: link.id });
-    notes.set(p.id, `Revoked the old ${roleLabel(link.role)} link.`);
+    notes.set(p.id, `Revoked the old ${roleName(link.role)} link.`);
   } catch (e) {
     notes.set(p.id, said(e, "Couldn't revoke that link."));
   } finally {
@@ -73,9 +73,9 @@ export function oldLinks(p: Project): HTMLElement | null {
     h("p", {}, "Secret links you sent before sharing moved still let people in through the test server. Revoke any you no longer want used."),
     ...list.map((l) => {
       const busy = revoking.has(`${p.id} ${l.id}`);
-      const go = withContext(button(busy ? "Revoking…" : "Revoke", () => void revoke(p, l), "link"), controlContext(`Stop the old ${roleLabel(l.role)} secret link from letting anyone in`, p));
+      const go = withContext(button(busy ? "Revoking…" : "Revoke", () => void revoke(p, l), "link"), controlContext(`Stop the old ${roleName(l.role)} secret link from letting anyone in`, p));
       (go as HTMLButtonElement).disabled = busy;
-      return h("div", { class: "share-person" }, h("span", { class: "share-person-name" }, `${roleLabel(l.role)} link`), day(l.created) ? h("span", { class: "share-person-role" }, `made ${day(l.created)}`) : null, go);
+      return h("div", { class: "share-person" }, h("span", { class: "share-person-name" }, `${roleName(l.role)} link`), day(l.created) ? h("span", { class: "share-person-role" }, `made ${day(l.created)}`) : null, go);
     }),
     note ? h("p", { role: "status" }, note) : null,
   );

@@ -81,6 +81,20 @@ describe("the thread panel", () => {
     expect(marked()).toEqual([]);
   });
 
+  it("marks a row of the threads list that shows what only the host sees", async () => {
+    const { chat } = await start();
+    const { threadsView } = await import("./chatView");
+    const { listThreads } = await import("../threadOpen");
+    chat.threads.set("p", [
+      sent("i", 1, '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook the clinic'), answer("i", 2, "Booked."),
+      ...events,
+    ] as never);
+    listThreads("p");
+    const rows = [...threadsView(p as never).querySelectorAll<HTMLElement>(".threads-item")];
+    expect(rows.map((r) => [r.dataset.thread, r.hasAttribute("data-host-only")])).toEqual([["a", false], ["i", true]]);
+    expect(rows[1].querySelector(".threads-about")!.textContent).toBe("Book the clinic");
+  });
+
   it("opens from the line under a message, with the whole thread in it and none of it in the channel", async () => {
     await start();
     const line = document.querySelector<HTMLButtonElement>(".thread .thread-bar")!;

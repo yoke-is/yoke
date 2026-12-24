@@ -85,6 +85,7 @@ pub mod machines;
 mod memory_credits;
 pub mod memory_store;
 mod mention;
+mod message_timing;
 pub mod moment_noise;
 pub mod nearby;
 pub mod node_local;
@@ -225,6 +226,7 @@ const HOST_ONLY: &[&str] = &[
     "knightwatch_review",
     "knightwatch_settings",
     "knightwatch_setup",
+    "message_timing_read",
     "nearby_macs",
     "node_agent_start",
     "node_agent_stop",
@@ -700,7 +702,7 @@ fn host_only_refusal(
 fn mode_refusal(mode: guest::Mode, cmd: &str, theirs: impl FnOnce() -> bool) -> Option<UiError> {
     (!guest_may(cmd) && (mode != guest::Mode::Host || theirs())).then(|| UiError {
         kind: "host_only".into(),
-        message: "Only the host's Mac can do that.".into(),
+        message: "Only the owner's Mac can do that.".into(),
     })
 }
 
@@ -2879,7 +2881,7 @@ async fn kitchen_status(
     if g.mode_in(&id) != guest::Mode::Host {
         return from_room(
             g.with(&id, |r| r.agents())
-                .and_then(|a| a.ok_or_else(|| "The host hasn't shared its agents yet.".into())),
+                .and_then(|a| a.ok_or_else(|| "The owner hasn't shared its agents yet.".into())),
         );
     }
     let stop = Arc::clone(s.inner());
@@ -3403,7 +3405,7 @@ async fn chat_send(
     }
     if unwatched_refusal(mode, unwatched, steer, cook.as_deref()) {
         return Err(invalid(
-            "Yoke's setup message can go only from the host, to the Concierge.",
+            "Yoke's setup message can go only from the owner, to the Concierge.",
         ));
     }
     // A guest's message waits in the outbox; the thread shows it once the host has it.
@@ -3508,6 +3510,20 @@ fn is_message_id(m: &str) -> bool {
     m.len() == 26
         && m.bytes()
             .all(|c| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&c))
+}
+
+/// How long the messages people sent in project `id` in the last 24 hours waited for each stage.
+#[tauri::command]
+async fn message_timing_read(b: State<'_, Bridge>, id: String) -> R<message_timing::Summary> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        Ok(message_timing::summary(
+            b.store().dir(),
+            &id,
+            chat::now_ms(),
+        )?)
+    })
+    .await
 }
 
 /// The project's channels, General first, and the channel each message was sent in. The host's:
@@ -3667,7 +3683,7 @@ fn steer_refusal(
     // A guest's steer goes to the host's app, which lets an admitted Owner's through.
     if mode == guest::Mode::Fresh {
         return Some(
-            "Only an Owner can steer an agent. Your message can go to the Concierge instead.",
+            "Only an Admin can steer an agent. Your message can go to the Concierge instead.",
         );
     }
     if cook.is_none_or(|c| c == "sous") {
@@ -3792,7 +3808,7 @@ fn presence_host(mode: guest::Mode) -> R<()> {
     } else {
         Err(UiError {
             kind: "invalid".into(),
-            message: "Here/Away is managed on the host Mac.".into(),
+            message: "Here/Away is managed on the owner's Mac.".into(),
         })
     }
 }
@@ -3928,7 +3944,7 @@ async fn agent_thread_post(
     if !g.hosts(&id) {
         return Err(UiError {
             kind: "invalid".into(),
-            message: "Only the host can post to the agents' thread.".into(),
+            message: "Only the owner can post to the agents' thread.".into(),
         });
     }
     let t = Arc::clone(t.inner());
@@ -5987,7 +6003,7 @@ async fn library_make_memories(
                 return Err("Everything is stopped. Resume to make memories.".into());
             }
             if !g.hosts(&id) {
-                return Err("Only the host can send Library text to Memory.".into());
+                return Err("Only the owner can send Library text to Memory.".into());
             }
             let config = b.config();
             if config.no_ai_enabled {
@@ -7664,7 +7680,7 @@ async fn stream_set_visibility(
     let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
     on_rooms(r, move |_| {
         if !guest.hosts(&id) {
-            return Err("Only the project's host can manage its live streams.".into());
+            return Err("Only the project's owner can manage its live streams.".into());
         }
         let api = stream_api(&streams, &id, &stream)?;
         streams.set_visibility(&id, &stream, visibility, &api, &|| stop.is_stopped())
@@ -7801,7 +7817,7 @@ async fn item_share_create(
     on_rooms(r, move |r| {
         let may_send = || !stop.is_stopped() && guest.hosts(&id);
         if !may_send() {
-            return Err("Resume Yoke on the host Mac to share this item.".into());
+            return Err("Resume Yoke on the owner's Mac to share this item.".into());
         }
         let snapshot = item_share_snapshot(&bridge, &id, &target, words)?;
         let (room, api) = r
@@ -7870,7 +7886,7 @@ async fn item_share_visibility(
     on_rooms(r, move |r| {
         let may_send = || !stop.is_stopped() && guest.hosts(&id);
         if !may_send() {
-            return Err("Resume Yoke on the host Mac to change link visibility.".into());
+            return Err("Resume Yoke on the owner's Mac to change link visibility.".into());
         }
         let (room, api) = r
             .item_share_room(&id, false, &may_send)?
@@ -7935,7 +7951,7 @@ pub(crate) fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError>
     match role {
         None => Ok(room::RoomRole::default()),
         Some(r) => room::RoomRole::parse(r).ok_or_else(|| {
-            BridgeError::Invalid("pick Owner, Team lead, Collaborator or Viewer".into()).into()
+            BridgeError::Invalid("pick Admin, Team lead, Collaborator or Viewer".into()).into()
         }),
     }
 }
@@ -8479,7 +8495,7 @@ async fn node_agent_start(
             &unstopped,
         )
         .map_err(BridgeError::Failed)?;
-        let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());
+        let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The owner".into());
         let mut fact = audit::Fact::new(
             yoked::log::now_secs(),
             "start",
@@ -8665,7 +8681,7 @@ async fn node_agent_stop(b: State<'_, Bridge>, id: String, agent: String) -> R<S
     blocking(&b, move |b| {
         let outcome =
             node_local::stop_agent(&store::home(), &agent).map_err(BridgeError::Failed)?;
-        let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());
+        let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The owner".into());
         let mut fact = audit::Fact::new(
             yoked::log::now_secs(),
             "stop",
@@ -8852,7 +8868,7 @@ fn request_cap_host(g: &guest::Guest, project: &str) -> Result<(), UiError> {
     }
     Err(UiError {
         kind: "invalid".into(),
-        message: "Only the host, whose agents these are, can change this limit.".into(),
+        message: "Only the owner, whose agents these are, can change this limit.".into(),
     })
 }
 
@@ -10391,6 +10407,7 @@ pub fn run() {
             reading_undo,
             reading_retry,
             channels_list,
+            message_timing_read,
             channel_add,
             channel_agents,
             channel_people,
@@ -12525,7 +12542,7 @@ mod tests {
         );
         assert!(super::steer_refusal(Mode::Fresh, true, Some("eng1"), None)
             .unwrap()
-            .starts_with("Only an Owner can steer"));
+            .starts_with("Only an Admin can steer"));
         assert!(super::steer_refusal(Mode::Guest, true, Some("sous"), None).is_some());
         // A guest's steer to no agent stops here, before it could become a queued message.
         assert_eq!(
@@ -12847,7 +12864,7 @@ mod tests {
         let why = super::request_cap_host(&g, crate::guest::tests::ROOM).unwrap_err();
         assert_eq!(
             why.message,
-            "Only the host, whose agents these are, can change this limit."
+            "Only the owner, whose agents these are, can change this limit."
         );
         let fresh = crate::guest::Guest::new(d.path().join("fresh"));
         assert!(super::request_cap_host(&fresh, "mine").is_err());

@@ -398,7 +398,7 @@ impl Chat {
         };
         let person = |a: &Author| match display_name(&a.name) {
             name if !name.trim().is_empty() => name,
-            _ if a.role == Role::Host => "The host".into(),
+            _ if a.role == Role::Host => "The owner".into(),
             _ => "Someone".into(),
         };
         let who = |a: &Author| Some((a.role, a.id.clone()));
@@ -1449,7 +1449,7 @@ mod tests {
             "- Dragon (the lead)",
             "- ada: busy, on task-1 \"Fix the login page\"",
             "- task-2 \"Write the docs\": not started",
-            "The host to Dragon: Is the login page ready?",
+            "The owner to Dragon: Is the login page ready?",
             "Dragon: It ships today",
         ] {
             assert!(text.contains(shown), "no {shown:?} in {text}");

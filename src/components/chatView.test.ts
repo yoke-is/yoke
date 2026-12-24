@@ -545,7 +545,7 @@ describe("the user's own message bubble", () => {
     const named = chatView(p as never).querySelector(".msg.me .bubble")!;
     expect([named.querySelector(":is(.mention, .agent-pill)")?.textContent, named.querySelector("em")]).toEqual(["@my_agent_name", null]);
     // The copy button still copies the text as typed.
-    expect(bubble.querySelector(":scope > .copy")).not.toBeNull();
+    expect(bubble.closest(".msg")!.querySelector(":scope > .who .copy")).not.toBeNull();
   });
 });
 
