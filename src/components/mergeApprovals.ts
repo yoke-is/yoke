@@ -88,14 +88,12 @@ export function rereadMergeAsks(project: string) {
   if (read) read.at = -Infinity;
 }
 
-/** Whether a task has asked something new since `at`: an Unblock note posted later that doesn't
- *  repeat the one before. False until its comments are read. */
-export function askedSince(project: string, id: string, at: number): boolean {
-  const notes = (reads.get(project)?.comments.get(id) ?? []).filter((c) => UNBLOCK.test(c.text.replace(/\r\n?/g, "\n")));
-  const last = notes.at(-1);
-  if (!last?.created_at || !(Date.parse(last.created_at) > at)) return false;
-  const words = (c: Comment | undefined) => c?.text.replace(/\s+/g, " ").trim();
-  return words(last) !== words(notes.filter((c) => c.created_at && Date.parse(c.created_at) <= at).at(-1));
+/** The words of a task's latest Unblock note, empty when it has none, as the backend keeps them with
+ *  a checklist item (`ask_in` in src-tauri/src/hands.rs). Undefined until its comments are read. */
+export function askOf(project: string, id: string): string | undefined {
+  const comments = reads.get(project)?.comments.get(id);
+  const note = comments && [...comments].reverse().find((c) => UNBLOCK.test(c.text.replace(/\r\n?/g, "\n")));
+  return comments && (note?.text ?? "").replace(/\s+/g, " ").trim();
 }
 
 /** The waiting tasks whose Unblock note asks for approval to merge a pull request it names, each
@@ -147,13 +145,16 @@ function fullRepo(project: string, pr: { repo: string | null; number: number }, 
 
 const named = (ask: { project: string; prs: MergeAsk["prs"] }, now: number) => ask.prs.map((pr) => ({ repo: fullRepo(ask.project, pr, now) ?? pr.repo, number: pr.number }));
 
-/** Keep what each project is asking, for when that project is gone. One whose comments haven't
- *  been read keeps what it had. */
-export function rememberMergeAsks(asks: readonly MergeAsk[], waiting: readonly Waiting[], now = Date.now()) {
+/** Keep what each project is asking, and when the person handled it (`handledAt`), for when that
+ *  project is gone. One whose comments haven't been read keeps what it had. */
+export function rememberMergeAsks(asks: readonly MergeAsk[], waiting: readonly Waiting[], handledAt: (project: string, id: string) => number | undefined, now = Date.now()) {
   for (const project of new Set(waiting.map((w) => w.project))) {
     const read = reads.get(project);
     if (!read || !waiting.every((w) => w.project !== project || read.comments.has(w.id))) continue;
-    keepAsks(project, asks.filter((a) => a.project === project).map((a) => ({ project, id: a.id, title: a.title, prs: named(a, now) })));
+    keepAsks(project, asks.filter((a) => a.project === project).map((a) => {
+      const handled = handledAt(project, a.id);
+      return { project, id: a.id, title: a.title, prs: named(a, now), ...(handled === undefined ? {} : { handled }) };
+    }));
   }
   // Nothing waits in a project whose tasks are read: it asks for nothing now.
   for (const p of state.projects) if (!waiting.some((w) => w.project === p.id) && notedBeads(p.id).length) keepAsks(p.id, []);

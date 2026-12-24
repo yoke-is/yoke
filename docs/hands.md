@@ -4,7 +4,8 @@ The host's Hands button collects human-only actions across projects. An open lis
 contains exact steps and a reversible Mark handled / Undo acknowledgement. A handled
 item leaves the list at once. Undo is offered until you leave the Inbox, and Handled,
 at the Inbox's end, keeps it with Put back. It returns by itself when its task asks
-something new, and a repeat of the same Unblock doesn't bring it back. This
+something new: its latest Unblock differs from the one the item was reviewed for. A
+repeat of the same Unblock doesn't, unless its review words the steps otherwise. This
 acknowledgement does not approve agent work, finish a task or claim the steps
 succeeded. Source task pills open the task in its project. Live agent choices use
 the existing prompt controls, including their fresh-screen and authority checks.

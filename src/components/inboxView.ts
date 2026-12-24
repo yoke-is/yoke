@@ -18,7 +18,7 @@ import { landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
 import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
-import { handledHands, handsCount, handsSection, handsTaskIds, markTaskHandled, taskHandled } from "./hands";
+import { handledHands, handsCount, handsSection, handsTaskIds, markTaskHandled, taskHandledAt } from "./hands";
 import { endHandledNote, handledNote, handledSection } from "./inboxHandled";
 import { handledOrphans, mergeAsks, mergeSection, readMergeAsks, rememberMergeAsks, rereadMergeAsks, waitingOrphans, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { blockedFor } from "../blockedFor";
@@ -236,7 +236,7 @@ export function inboxBadge(): number {
   return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + handsCount() + tasksNeedingYou().length + requests().length + waitingOrphans().length + projectsNeedingYou().length;
 }
 
-/** The blocked news the Inbox lists: not a task an unhandled Hands item already stands for. */
+/** The blocked news the Inbox lists: not a task a checklist item stands for, handled or not. */
 const newsToList = () => taskNews().filter((n) => !handsTaskIds(n.project).has(n.id));
 
 /** Every task that may ask for a merge, blocked news first: those Only you can do also stands for are
@@ -326,7 +326,7 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
  *  Hands items and tasks that need you stay out: seeing them doesn't settle them and Mark all
  *  read leaves them, so they would keep the pill red for good. */
 export function inboxUnreadCount(): number {
-  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length + supportMessages().length + requests().length;
+  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + requests().length;
 }
 
 /** The projects with something that needs the person and no row of its own here, and what it is. A
@@ -715,7 +715,7 @@ export function inboxView(): HTMLElement {
   const now = Date.now();
   const f = filterNow();
   const inbox = currentInbox(now);
-  const news = taskNews();
+  const news = newsToList();
   const dms = directMessages();
   // All of them count and are marked read; a filter for one project only leaves them unlisted.
   const support = supportMessages();
@@ -725,8 +725,9 @@ export function inboxView(): HTMLElement {
   const markRead = button(isFiltered(f) ? "Mark all read, hidden ones too" : "Mark all read", () => {
     markSeen(savedThreads());
     for (const i of inbox.mentions) if (i.mention) markOpened(browserStore(), i.project, i.mention);
-    // Done news isn't listed, but it is this Mac's news too: it goes with the rest.
-    seenTaskNews(newsHere());
+    // Done news isn't listed, but it is this Mac's news too: it goes with the rest. A blocked task
+    // a checklist item stands for, handled or not, isn't listed as news, so its news stays.
+    seenTaskNews([...newsHere().filter((n) => n.to === "done"), ...news]);
     for (const d of dms) void call("dm_read", { id: d.project, with: d.with, at: d.at }).then(() => refreshDms(), () => {});
     for (const m of support) markSupportRead(m.conversation);
     render();
@@ -740,8 +741,9 @@ export function inboxView(): HTMLElement {
   }
   const waiting = waitingTasks();
   readMergeAsks(waiting, now);
-  const asks = mergeAsks(waiting).filter((a) => !taskHandled(a.project, a.id));
-  rememberMergeAsks(asks, waiting, now);
+  const asked = mergeAsks(waiting);
+  rememberMergeAsks(asked, waiting, taskHandledAt, now);
+  const asks = asked.filter((a) => taskHandledAt(a.project, a.id) === undefined);
   const merging = new Set(asks.map((a) => `${a.project} ${a.id}`));
   const orphans = waitingOrphans(now);
   const handled = [...handledHands(), ...handledOrphans(now)];

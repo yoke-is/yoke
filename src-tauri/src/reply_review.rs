@@ -1528,7 +1528,8 @@ pub(crate) fn reviewed_text(
     }
     let has_action = verdict.human_only.is_some();
     if let Some(need) = verdict.human_only {
-        if crate::hands::collect(bridge, &hash, &project.id, source, need).is_err() {
+        let ask = crate::hands::ask_in(source, text);
+        if crate::hands::collect(bridge, &hash, &project.id, source, need, ask).is_err() {
             return Ok(Some(format!(
                 "{urgency}<!-- yoke:needs-answer -->\n{candidate}\n\n{CHECKLIST_NOT_UPDATED}"
             )));

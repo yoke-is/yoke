@@ -34,6 +34,11 @@ pub struct Item {
     /// Why Yoke marked this item handled on its own, until someone marks it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled: Option<String>,
+    /// The words of the Unblock note a task's item was reviewed for, empty when the task had none:
+    /// what tells one request from the next. None for a reply's item, and for one kept by an
+    /// earlier version until its task is next read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
     /// When a handled item was marked so, in ms. Read from the log of changes for the window,
     /// never saved here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,12 +112,33 @@ fn same_ask(a: &Item, b: &Item) -> bool {
     a.id != b.id && a.project == b.project && (linked(a, b) || linked(b, a))
 }
 
+/// The words of the latest Unblock note in a task's review text (see `task_candidate`), as the
+/// window reads it (`askOf` in `src/components/mergeApprovals.ts`): one said again, spaced or
+/// wrapped otherwise, is the same ask. None when `text` isn't a task's.
+pub(crate) fn ask_in(source: &str, text: &str) -> Option<String> {
+    use std::sync::LazyLock;
+    static UNBLOCK: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?im)^[ \t]*unblock[ \t]*:[ \t]*\n?.").expect("valid")
+    });
+    if !source.starts_with("task/") {
+        return None;
+    }
+    let task: serde_json::Value = serde_json::from_str(text).ok()?;
+    let texts = task["comments"].as_array()?.iter().rev();
+    let note = texts
+        .filter_map(|c| c["text"].as_str())
+        .find(|t| UNBLOCK.is_match(&t.replace("\r\n", "\n")));
+    let words: Vec<&str> = note.unwrap_or_default().split_whitespace().collect();
+    Some(words.join(" "))
+}
+
 pub(crate) fn collect(
     bridge: &KitchenBridge,
     id: &str,
     project: &str,
     source: &str,
     need: Need,
+    ask: Option<String>,
 ) -> Result<()> {
     if need.title.trim().is_empty()
         || need.steps.is_empty()
@@ -133,13 +159,23 @@ pub(crate) fn collect(
     }
     let _lock = bridge.store().lock();
     let mut saved = load(bridge)?;
-    if saved.items.get(id).is_some_and(|i| i.active) {
+    if let Some(item) = saved.items.get_mut(id).filter(|i| i.active) {
+        if item.ask.is_none() && ask.is_some() {
+            item.ask = ask;
+            store::write_json(&path(bridge), &saved)?;
+        }
         return Ok(());
     }
     // A superseded request that comes back is asked again: its old acknowledgement
-    // belonged to an earlier revision. Only the current revision's done state carries over.
+    // belonged to an earlier revision. Only the current revision's done state carries over, and
+    // only to the same request: two can ask for the same steps, each for its own pull request.
     let handled = saved.items.values().any(|i| {
-        i.project == project && i.source == source && i.active && i.need == need && i.done
+        i.project == project
+            && i.source == source
+            && i.active
+            && i.need == need
+            && i.ask == ask
+            && i.done
     });
     for item in saved
         .items
@@ -160,6 +196,7 @@ pub(crate) fn collect(
             active: true,
             task: None,
             settled: None,
+            ask,
             handled_at: None,
         },
     );
@@ -223,6 +260,10 @@ fn save_done(bridge: &KitchenBridge, id: &str, done: bool) -> Result<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// `super::collect` for an item that names no request.
+    fn collect(b: &KitchenBridge, id: &str, project: &str, source: &str, need: Need) -> Result<()> {
+        super::collect(b, id, project, source, need, None)
+    }
     #[test]
     fn a_list_saved_with_the_old_daily_reminder_day_still_loads() {
         let rig = crate::bridge::tests::Rig::new();
@@ -517,6 +558,7 @@ mod tests {
             active: true,
             task: None,
             settled: None,
+            ask: None,
             handled_at: None,
         };
         assert_eq!(task_of(&item("task/p/yoke-760w.1")), Some("760w.1"));
@@ -1223,6 +1265,11 @@ mod task_intake_tests {
         }
     }
 
+    /// `super::collect` for an item that names no request.
+    fn collect(b: &KitchenBridge, id: &str, project: &str, source: &str, need: Need) -> Result<()> {
+        super::collect(b, id, project, source, need, None)
+    }
+
     /// A sweep whose threads no one else writes.
     fn sync_tasks_at(
         bridge: &KitchenBridge,
@@ -1840,6 +1887,62 @@ mod task_intake_tests {
                 assert_eq!(swept.items.iter().filter(|i| i.active).count(), 1, "{what}");
             }
         }
+    }
+
+    #[test]
+    fn a_new_request_with_the_same_steps_isnt_handled_and_a_repeat_of_the_last_is() {
+        let _sweep = lock_task_sweeps();
+        let (rig, _) = sign_in_task();
+        let start = Instant::now();
+        let mut minute = 0;
+        let mut sweep = || {
+            minute += 1;
+            let at = start + Duration::from_secs(61 * minute);
+            sync_tasks_at(&rig.bridge, &|| true, at).unwrap()
+        };
+        let task = |day: u32| format!("2026-12-{day}T00:00:00Z");
+        let (first, new) = (
+            "Unblock: Approve merging PR #49.",
+            "Unblock: Approve merging PR #52.",
+        );
+        let mut handled = Vec::new();
+        for (day, comments) in [
+            (16, vec![first]),
+            (17, vec![first, "Unblock:  Approve merging PR #49.\n"]),
+            (18, vec![first, new]),
+        ] {
+            let at = task(day);
+            set_task(&rig, ("Merge it", "Ready.", &at), &["needs-you"], &comments);
+            sweep();
+            answer_task_review(
+                &rig,
+                serde_json::json!({"allow":true,"reason":"human-only","human_only":{"title":"Approve the merge","steps":["Open the task and approve it."]}}),
+            );
+            let items = sweep().items;
+            let item = items.iter().find(|i| i.active).unwrap();
+            handled.push(item.done);
+            set_done(&rig.bridge, &item.id, true).unwrap();
+        }
+        assert_eq!(handled, [false, true, false]);
+    }
+
+    #[test]
+    fn an_item_kept_before_its_request_was_learns_it_and_stays_handled() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = "task/p/yoke-human";
+        collect(&rig.bridge, "a", "p", source, need("Approve it.")).unwrap();
+        set_done(&rig.bridge, "a", true).unwrap();
+        let text = r#"{"comments":[{"text":"Unblock: first"},{"text":"unblock :\r\n Approve\r\nPR #49. "},{"text":"Log: no Unblock: here"}]}"#;
+        let ask = ask_in(source, text);
+        assert_eq!(ask.as_deref(), Some("unblock : Approve PR #49."));
+        super::collect(&rig.bridge, "a", "p", source, need("Approve it."), ask).unwrap();
+        let items = read(&rig.bridge).unwrap().items;
+        assert_eq!(
+            (items[0].done, items[0].ask.as_deref()),
+            (true, Some("unblock : Approve PR #49."))
+        );
+        assert_eq!(ask_in(source, r#"{"comments":[]}"#).as_deref(), Some(""));
+        assert_eq!(ask_in("reply/x.md", "Unblock: hello"), None);
     }
 
     /// The Board's cases (`src/boardAudit.test.ts`): a note the Board files in the audit log is

@@ -39,6 +39,8 @@ const bead = (id: string, title: string): Bead => ({ id, title, description: "",
 const HANDLED_AT = Date.parse("2026-12-24T10:00:00Z");
 const asks = (pr: number, created_at: string): Comment => ({ author: "kim", text: `Unblock:\nThe blocker: It changes what people see.\nProposed fix: Merge it.\nWhat you can do: Approve merging acme/orchard#${pr}.`, created_at });
 const item = (id: string, source: string, title: string) => ({ id, project: "p", source, need: { title, steps: ["Do it."] }, done: false, active: true });
+/** The Unblock note `asks(12, …)` posts, as the backend keeps it with the item reviewed for it. */
+const ASK_12 = "Unblock: The blocker: It changes what people see. Proposed fix: Merge it. What you can do: Approve merging acme/orchard#12.";
 
 beforeEach(() => {
   vi.resetModules();
@@ -147,7 +149,7 @@ it("Handled lists the latest first, and says why Yoke marked one itself", async 
 it("a handled merge approval leaves Merge approvals, stays gone after a restart, and returns for a new request", async () => {
   world.beads.p = [bead("t-1", "Show the total")];
   world.comments["t-1"] = [asks(12, "2026-12-24T09:00:00Z")];
-  world.items = [item("one", "task/p/t-1", "Approve the merge")];
+  world.items = [{ ...item("one", "task/p/t-1", "Approve the merge"), ask: ASK_12 }];
   let inbox = await launch();
   expect(text(".merge-ask-title")).toEqual(["Show the total"]);
   press("Mark handled", ".merge-ask");
@@ -171,7 +173,7 @@ it("a handled merge approval leaves Merge approvals, stays gone after a restart,
 it("a handled task returns under Tasks that need you when it asks something new", async () => {
   world.beads.p = [bead("t-2", "Pick a colour")];
   world.comments["t-2"] = [{ author: "kim", text: "Unblock: pick red or blue.", created_at: "2026-12-24T09:00:00Z" }];
-  world.items = [{ ...item("two", "task/p/t-2", "Pick a colour"), done: true, handled_at: HANDLED_AT }];
+  world.items = [{ ...item("two", "task/p/t-2", "Pick a colour"), ask: "Unblock: pick red or blue.", done: true, handled_at: HANDLED_AT }];
   let inbox = await launch();
   expect([text(".inbox-item"), inbox.inboxBadge()]).toEqual([[], 0]);
   world.comments["t-2"].push({ author: "kim", text: "Unblock: pick a size too.", created_at: "2026-12-24T12:00:00Z" });
@@ -194,4 +196,58 @@ it("a gone project's approval marked handled leaves, and can be put back weeks l
   await settled();
   expect([text(".merge-ask-title"), inbox.inboxBadge()]).toEqual([["Sort the list"], 1]);
   vi.restoreAllMocks();
+});
+
+it("a new merge request shows whatever this Mac's clock said when the last one was handled", async () => {
+  world.beads.p = [bead("t-1", "Show the total")];
+  world.comments["t-1"] = [asks(12, "2026-12-24T08:00:00Z"), asks(13, "2026-12-24T09:00:00Z")];
+  // Marked for #12 by a clock an hour ahead of the one that stamped #13.
+  world.items = [{ ...item("one", "task/p/t-1", "Approve the merge"), ask: ASK_12, done: true, handled_at: HANDLED_AT }];
+  const inbox = await launch();
+  expect([text(".merge-ask-title"), inbox.inboxBadge(), text(".inbox-handled")]).toEqual([["Show the total"], 1, []]);
+});
+
+it("offers no Mark handled on a merge request newer than the one its checklist item is about", async () => {
+  world.beads.p = [bead("t-1", "Show the total")];
+  world.comments["t-1"] = [asks(13, "2026-12-24T09:00:00Z")];
+  world.items = [{ ...item("one", "task/p/t-1", "Approve the merge"), ask: ASK_12 }];
+  await launch();
+  expect(text(".merge-ask-actions button")).toEqual(["Review"]);
+});
+
+it("a merge approval handled while its project was here can be put back once the project is gone", async () => {
+  world.beads.p = [bead("t-1", "Show the total")];
+  world.comments["t-1"] = [asks(12, "2026-12-24T09:00:00Z")];
+  world.items = [{ ...item("one", "task/p/t-1", "Approve the merge"), ask: ASK_12 }];
+  vi.spyOn(Date, "now").mockReturnValue(HANDLED_AT + 60_000);
+  let inbox = await launch();
+  press("Mark handled", ".merge-ask");
+  await settled();
+  app.state.projects = [];
+  inbox.draw();
+  // Listed once, before the backend's sweep has dropped the gone project's item and after.
+  expect(text(".inbox-handled-about")).toEqual(["Show the total"]);
+  world.items = [];
+  inbox = await launch();
+  expect([text(".merge-ask"), inbox.inboxBadge(), text(".inbox-handled-about")]).toEqual([[], 0, ["Show the total"]]);
+  press("Put back");
+  await settled();
+  expect([text(".merge-ask-title"), inbox.inboxBadge()]).toEqual([["Show the total"], 1]);
+  vi.restoreAllMocks();
+});
+
+it("handling the only unread task leaves nothing unread, and Mark all read keeps its news for Put back", async () => {
+  const { addTaskNews, readTaskNews } = await import("../taskNews");
+  world.beads.p = [bead("t-1", "Show the total")];
+  world.comments["t-1"] = [asks(12, "2026-12-24T09:00:00Z")];
+  world.items = [{ ...item("one", "task/p/t-1", "Approve the merge"), ask: ASK_12, done: true, handled_at: HANDLED_AT }];
+  addTaskNews("p", [{ change: { id: "t-1", title: "Show the total", to: "blocked" }, why: "accountable" }], HANDLED_AT);
+  const inbox = await launch();
+  const markRead = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!;
+  expect([inbox.inboxBadge(), inbox.inboxUnreadCount(), markRead().disabled]).toEqual([0, 0, true]);
+  addTaskNews("p", [{ change: { id: "t-9", title: "Another", to: "blocked" }, why: "accountable" }], HANDLED_AT);
+  inbox.draw();
+  expect([inbox.inboxUnreadCount(), markRead().disabled]).toEqual([1, false]);
+  markRead().click();
+  expect(readTaskNews().map((n) => n.id)).toEqual(["t-1"]);
 });
