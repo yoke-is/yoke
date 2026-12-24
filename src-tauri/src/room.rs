@@ -1635,6 +1635,9 @@ pub struct HostRoom {
     missing: Vec<(String, u64)>,
     /// The Sends to agents handed to the window, by member and message id, and when.
     offered: std::collections::HashMap<(String, String), std::time::Instant>,
+    /// Places in the day of canvases that never went, given back by the next save that works:
+    /// earlier, a quit would leave the canvas on disk, to be given back again or sent uncounted.
+    owed: std::cell::RefCell<Vec<Spent>>,
     /// The app's data folder, which holds the project's Library.
     store_dir: PathBuf,
     /// Guests' Library asks, until their last part is in.
@@ -1819,6 +1822,7 @@ impl HostRoom {
             unchecked_leaves: Vec::new(),
             missing: Vec::new(),
             offered: std::collections::HashMap::new(),
+            owed: Default::default(),
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
             library_unicast: false,
@@ -1873,6 +1877,9 @@ impl HostRoom {
             return Ok(());
         }
         write_room(&self.path, &self.room)?;
+        for spent in self.owed.take() {
+            self.refund(Some(spent));
+        }
         self.publish_owners();
         Ok(())
     }
@@ -4070,22 +4077,19 @@ impl HostRoom {
                 }
             }
         };
+        self.owed.borrow_mut().extend(spent);
         self.persist();
-        // Once it is no longer waiting on disk: a quit in between leaves it counted.
-        self.refund(spent);
         (frames, result)
     }
 
     /// Forget the canvases `member` sent that the window hasn't answered: they never go, so
-    /// each gives back its place in the day.
+    /// the next save gives back their places in the day.
     fn drop_asking(&mut self, member: &str) {
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.room.asking)
             .into_iter()
             .partition(|h| h.member == member);
         self.room.asking = kept;
-        for h in gone {
-            self.refund(h.spent);
-        }
+        (self.owed.borrow_mut()).extend(gone.into_iter().filter_map(|h| h.spent));
     }
 
     /// The host's own cursor, sealed for every guest.
@@ -5970,6 +5974,8 @@ impl HostRoom {
                     for m in &self.room.members {
                         self.withdraw_held(&m.id, Some(&by));
                     }
+                    let waiting = std::mem::take(&mut self.room.asking);
+                    (self.owed.borrow_mut()).extend(waiting.into_iter().filter_map(|h| h.spent));
                     self.room.members.clear();
                     self.room.held.clear();
                 }
@@ -10020,6 +10026,12 @@ pub(crate) mod tests {
             ]
         );
         assert!(h.is_closed() && h.room.held.is_empty());
+
+        // A canvas still with the window never goes, so it gives back its place in the day.
+        let d = tempfile::tempdir().unwrap();
+        let mut h = canvas_at_the_limit(d.path(), &FakeSous::default(), false);
+        h.shut(&Lost, false).unwrap();
+        assert_eq!(places_left(d.path()), 1);
     }
 
     /// A key-less invite made in `h`, as the host's app makes one: its token.
@@ -14071,7 +14083,10 @@ pub(crate) mod tests {
         type Drop = fn(&mut HostRoom);
         let ways: [(&str, Drop); 2] = [
             ("removed", |h| h.revoke("m1", &sam()).unwrap()),
-            ("left", |h| h.drop_member("m1")),
+            ("left", |h| {
+                h.drop_member("m1");
+                h.persist();
+            }),
         ];
         for (name, drop) in ways {
             let d = tempfile::tempdir().unwrap();
@@ -14088,6 +14103,30 @@ pub(crate) mod tests {
             // Sam's place alone.
             assert_eq!(places_left(d.path()), 1, "{name}");
         }
+    }
+
+    #[test]
+    fn a_canvas_send_gives_back_its_place_only_once_the_room_is_saved_without_it() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = canvas_at_the_limit(d.path(), &sous, false);
+        // A folder where the room's file goes: it can't be saved.
+        let (file, aside) = (path(d.path(), "P"), d.path().join("aside"));
+        std::fs::rename(&file, &aside).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        h.canvas_answered("m1", "a1", Err("no".into()), &sous)
+            .1
+            .unwrap_err();
+        assert!(crate::request_cap::full(
+            d.path(),
+            "P",
+            "sous",
+            "2026-12-20"
+        ));
+        std::fs::remove_dir(&file).unwrap();
+        h.persist();
+        h.persist();
+        assert_eq!(places_left(d.path()), 1);
     }
 
     #[test]
