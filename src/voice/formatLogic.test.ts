@@ -205,6 +205,43 @@ describe("inline formats", () => {
     expect(press("[*~~**Owner:** Sam~~*]", "del")).toBe("_[**Owner:** Sam_]");
     expect(press("*~~**v2.0 [plan]** this~~ ships*", "del")).toBe("_**v2.0 [plan]** this ships_");
     expect(press("*~~**Owner:** S|am~~*", "del")).toBe("_**Owner:** S|am_");
+    expect(press("*~~**Owner:** [my_var]~~*", "del")).toBe("*__Owner:__ [my_var]*");
+    expect(press("*a*~~*[b]*~~", "del")).toBe("_a_*[b]*");
+    expect(press("x*~~**a** [b]~~*", "del")).toBe("x*__a__ [b]*");
+  });
+
+  it("leaves every other format as it was when one comes off, whatever they hold", () => {
+    let seed = 3;
+    const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const words = ["Owner:", "Sam", "npm", "my_var", "(today)", "2", "ok."];
+    let offs = 0;
+    let refused = 0;
+    for (let i = 0; i < 2500; i++) {
+      let text = Array.from({ length: 1 + next(2) }, () => Array.from({ length: 1 + next(4) }, () => words[next(words.length)]).join(" ")).join("\n");
+      const plain = text;
+      // Each press is on other whole words.
+      for (let k = 0; k < 5; k++) {
+        const at = [...text.matchAll(/[A-Za-z0-9(][\w:().]*[A-Za-z0-9:).]|\d/g)];
+        const [a, b] = [at[next(at.length)], at[next(at.length)]];
+        const [from, to] = [Math.min(a.index!, b.index!), Math.max(a.index! + a[0].length, b.index! + b[0].length)];
+        const f = (["strong", "em", "del"] as const)[next(3)];
+        const was = formatsAt(text, from, to).has(f);
+        const e = toggleFormat(text, from, to, f);
+        const why = JSON.stringify([text, from, to, f]);
+        if (was) offs++;
+        if (!e) {
+          if (was) refused++;
+          break;
+        }
+        const stray = (t: string) => marks(t).filter((m, n) => !m && "*_~".includes(t[n])).length;
+        text = text.slice(0, e.start) + e.insert + text.slice(e.end);
+        expect(formatsAt(text, e.from, e.to).has(f), why).toBe(!was);
+        expect(stray(text), why).toBe(plain.split("my_var").length - 1);
+      }
+    }
+    expect(offs).toBeGreaterThan(1500);
+    // Now and then no markers work, and the format stays on.
+    expect(refused).toBeLessThan(offs / 100);
   });
 
   it("takes the whole of a code block the selection cuts through into a new one", () => {

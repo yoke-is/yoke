@@ -160,8 +160,8 @@ function holding(spans: readonly FormatSpan[], f: Format, p: Line, caret: boolea
 }
 
 /** The draft with the markers of `gone` off. Formats those kept apart can then run into each other
- *  (`*~~**a** b~~*` would leave `***a** b*`): one that no longer reads as it did gets its other
- *  marker, the outermost first, since the ones inside may be right once it is. */
+ *  (`*~~**a** b~~*` would leave `***a** b*`), so the ones whose markers touched them take whichever
+ *  of their markers keep every format reading as it did. Null where none do. */
 function withoutFormats(text: string, spans: readonly FormatSpan[], gone: FormatSpan[], sel: Line): DraftEdit | null {
   const off = gone.flatMap((s) => takeOff(text, s));
   const removed = new Uint8Array(text.length);
@@ -169,26 +169,35 @@ function withoutFormats(text: string, spans: readonly FormatSpan[], gone: Format
   /** Where each offset of `text` is once they are off. */
   const place = new Int32Array(text.length + 1);
   for (let i = 0; i < text.length; i++) place[i + 1] = place[i] + 1 - removed[i];
+  const edges = (s: FormatSpan) => [s.start, s.start + s.open, s.end - s.close, s.end];
+  const cut = new Set(gone.flatMap(edges));
   const left = new Set(gone);
-  const others = spans.filter((s) => (s.kind === "strong" || s.kind === "em" || s.kind === "del") && !left.has(s));
-  const swapped = new Set<FormatSpan>();
-  for (let round = 0; round < 4; round++) {
-    const changes = [...off, ...[...swapped].flatMap((s) => {
+  // Formats in one run of touching ones can upset each other, and no others. Every run tries its
+  // combinations at once, so the draft is read a few times in all, however many runs there are.
+  const runs: { end: number; keep: FormatSpan[]; swap: FormatSpan[]; done: FormatSpan[] | null }[] = [];
+  for (const s of spans) {
+    if (s.kind !== "strong" && s.kind !== "em" && s.kind !== "del") continue;
+    let run = runs[runs.length - 1];
+    if (!run || s.start > run.end) runs.push((run = { end: s.end, keep: [], swap: [], done: null }));
+    run.end = Math.max(run.end, s.end);
+    if (left.has(s)) continue;
+    run.keep.push(s);
+    if (s.kind !== "del" && run.swap.length < 5 && edges(s).some((e) => cut.has(e))) run.swap.push(s);
+  }
+  for (let combo = 0; combo < 32; combo++) {
+    const picks = runs.map((r) => r.done ?? r.swap.filter((_, i) => combo & (1 << i)));
+    const edit = asEdit(text, [...off, ...picks.flat().flatMap((s) => {
       const insert = (text[s.start] === "*" ? "_" : "*").repeat(s.open);
       return [{ at: s.start, remove: s.open, insert }, { at: s.end - s.close, remove: s.close, insert }];
-    })];
-    const edit = asEdit(text, changes, sel);
+    })], sel);
     if (!edit) return null;
     const drawn = new Set(formatSpans(text.slice(0, edit.start) + edit.insert + text.slice(edit.end)).map((s) => `${s.kind} ${s.start} ${s.end}`));
-    const lost = others.filter((s) => !drawn.has(`${s.kind} ${place[s.start]} ${place[s.end]}`));
-    if (!lost.length) return edit;
-    let end = 0;
-    for (const s of lost) {
-      if (s.start >= end && s.kind !== "del") swapped.add(s);
-      end = Math.max(end, s.end);
-    }
+    runs.forEach((r, i) => {
+      r.done = r.keep.every((s) => drawn.has(`${s.kind} ${place[s.start]} ${place[s.end]}`)) ? picks[i] : null;
+    });
+    if (runs.every((r) => r.done)) return edit;
   }
-  return asEdit(text, off, sel);
+  return null;
 }
 
 /** What pressing format `f` does to the draft with `start` to `end` selected, or null for nothing. */
