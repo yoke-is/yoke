@@ -97,9 +97,10 @@ pub fn answer(r: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Valu
         // What the server said is never read: only its status picks the words.
         Err(ureq::Error::Status(status, _)) => Err(match status {
             401 => SIGN_IN_AGAIN,
+            404 => UNAVAILABLE,
             413 => TOO_LONG,
             429 => TOO_MANY,
-            404 | 503 => UNAVAILABLE,
+            503 => UNAVAILABLE,
             _ => FAILED,
         }
         .into()),
