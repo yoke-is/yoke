@@ -154,9 +154,12 @@ describe("limitBanner", () => {
     expect(limitBanner(accounts, NOW, 95)!.plan).toBe("At 95%, move eligible agents to Work one at a time.");
     expect(limitBanner(accounts, NOW, 0)!.plan).toBe("Move eligible agents to Work if they pause on a limit.");
     const unknown = limitBanner(accounts, NOW, null)!;
+    // Moves are off, or the settings aren't read yet: no plan is made up, but there is still a step.
     expect(unknown.plan).toBeUndefined();
-    expect(unknown.action).toBeUndefined();
-    expect(announcement(unknown)).toBe(unknown.text);
+    expect(announcement(unknown)).toBe(`${unknown.text} What you can do. Choose when Yoke moves agents in Settings → Usage limits, or wait for this account’s limit to reset.`);
+    expect(unknown.resets).toBe("This account’s 5-hour limit resets in 2h.");
+    // With nowhere to move them, those settings would change nothing.
+    expect(limitBanner([accounts[0]], NOW, null)!.action).toBe("Add another Claude account in Settings → Accounts, or wait for this account’s limit to reset.");
     expect(limitBanner(accounts, NOW, 90, true)!.plan).toBe("Wait until Yoke resumes.");
   });
 

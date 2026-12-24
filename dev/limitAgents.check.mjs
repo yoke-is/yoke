@@ -46,6 +46,18 @@ try {
     assert.match(said, /^What you can do · .* This account’s \S+ limit resets in (2h|1h 5\dm)\.$/);
     assert.ok(said.startsWith(`What you can do · ${step} This account’s`), `${query}: ${said}`);
   }
+  // Neither running nor paused agents move on their own: no plan, but still a step.
+  await page.evaluate(() => { localStorage.setItem('yoke-mock-switch-at', '0'); localStorage.setItem('yoke-mock-move-paused', 'false'); });
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await open('accounts&limit=85');
+    await page.locator('.limit-bar').screenshot({ path: `${out}/5-moves-off-${scheme}${tag}.png` });
+  }
+  if (!tag || tag === '-after') {
+    const said = await page.locator('.limit-plan').allTextContents();
+    assert.equal(said.length, 1, 'moves off: there is a step');
+    assert.match(said[0], /^What you can do · Choose when Yoke moves agents in Settings → Usage limits, or wait for this account’s limit to reset\. This account’s \S+ limit resets in (2h|1h 5\dm)\.$/);
+  }
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

@@ -119,12 +119,13 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
     const add = signedIn.some((o) => o.provider === "claude") ? "Add a Claude agent" : "Add a Claude account in Settings → Accounts";
     return { ...banner, plan: "Keep Codex agents on their current accounts.", action: `${add} to keep work going, ${wait}`, resets };
   }
-  if (switchAt === null) return banner;
 
   // Use the same room cutoff as the watcher. When proactive moves are off, agents can still move
   // after they pause on a limit.
   const ceiling = switchAt ? Math.min(switchAt, 80) : 80;
   const { known, unread } = moveTargets(signedIn, a, nowSec, new Set(), ceiling);
+  // Moves are off, or not read yet: there is no plan to tell.
+  if (switchAt === null && (known.length || unread)) return { ...banner, action: `Choose when Yoke moves agents in Settings → Usage limits, ${wait}`, resets };
   const agent = mixed ? "Claude agents" : "agents";
   const room = known.length === 1 ? `1 ${account} has room` : `${known.length} ${account}s have room`;
   const timing = switchAt && w.used_percent < switchAt ? `At ${switchAt}%, ` : "";

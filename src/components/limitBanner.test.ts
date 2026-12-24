@@ -580,7 +580,7 @@ it("promises no move when neither running nor paused agents move on their own", 
   state.role = "host";
   setLimitAccounts([main, work]);
   setLimitSwitchAt(0);
-  expect(limitBar(NOW * 1000)!.querySelector(".limit-plan")).toBeNull();
+  expect(limitBar(NOW * 1000)!.querySelector(".limit-plan")!.textContent).toBe("What you can do · Choose when Yoke moves agents in Settings → Usage limits, or wait for this account’s limit to reset. This account’s 5-hour limit resets in 1h.");
   setLimitMovePaused(true);
   expect(limitBar(NOW * 1000)!.querySelector(".limit-plan")!.textContent).toContain("if they pause on a limit");
 });
