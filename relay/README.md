@@ -159,6 +159,33 @@ with a test that sums `cursor.rowsRead` over a fresh object built on a full stor
 `relay/test/relay.test.ts` does in "wakes a room with a full backlog reading only a few rows",
 as well as over the handler's own path.
 
+### Staging and production share one Cloudflare account
+
+`yoke-relay-staging` and `yoke-relay` run in one account, so whatever Cloudflare counts per
+account, staging can use up for production. On 2026-12-16 a staging bug read 5.4 million rows in a
+day, past the Free plan's 5 million a day, and Cloudflare refused both relays' storage until
+midnight UTC. Three rules keep that from happening again:
+
+- **Keep the account on Workers Paid.** It has no daily cap: it includes 25 billion rows read and
+  50 million written a month, then bills for more
+  ([pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)). An account that
+  falls back to Free, after a failed payment say, gets the daily caps back.
+- **Never turn on a spending limit there** (Billing, Spend Management). It covers Workers or Durable
+  Objects across the whole account and can't be set for one Worker, so staging reaching it would
+  stop production too
+  ([spending limits](https://developers.cloudflare.com/billing/manage/spend-management/)). Use a
+  [budget alert](https://developers.cloudflare.com/billing/manage/budget-alerts/), which emails and
+  stops nothing.
+- **Keep staging cheap in its own code and settings.** The row-read tests above keep each tested
+  operation small, and `SPEECH_MONTHLY_CHARS` in `wrangler.toml` caps speech for a month. Nothing
+  caps staging's total reads. A budget alert shows a runaway loop only once it costs money, and a
+  repeat of that bug would stay inside what the plan includes, so after a change to storage compare
+  the rows read by each of `yoke-relay-staging`'s Durable Object namespaces, in Cloudflare's metrics,
+  with the days before.
+
+Workers Paid has no daily cap for staging to use up, so staging doesn't have an account of its own.
+Think again if production needs a spending limit, or if staging's use starts to cost real money.
+
 ## Identity (Clerk)
 
 Room routes use a Clerk OAuth access token, except for the public pages and shared-item reads described below. OAuth calls send it as
@@ -221,8 +248,8 @@ reads no body; the error itself goes only to the Worker's log.
 | `PATCH /api/rooms/<room>/invites/<id>` `{lasts}` | host | 200 `{id, expires}`: the secret link now works for `lasts` from now, as above (`null` until revoked, `expires` `null`), whether it was still working or had run out. 400 `bad_lasts`; 404 `no_invite`; 409 `not_reusable` for a single-use invite. Reusable links are never cleaned up, so one that ran out can be renewed |
 | `DELETE /api/rooms/<room>/invites/<id>` | host | 204; a revoked link lets no one else in, and the members it let in stay until the host removes them |
 | `POST /api/rooms/<room>/invite-email` `{to, link, project?}` | host | 200 `{sent: true}` once Resend accepted one plain-text email to `to` from `INVITE_FROM` (default `Yoke <invites@yoke.is>`), reply-to the host's email, naming the host, `project` and the invite's role. `link` must be a join link to this room on yoke.is, relay-staging.yoke.is or this relay whose fragment is a single-use invite's exactly as the app writes it (`i=`, `relay=` for a room on a different server, `w=`, `b=`, and `c=` after a `b=`, in that order; older links can end with `r=` and `n=`; `test-fixtures/emailed-links.json`); anything else is 400 `bad_link`, above all the room key (`k=`), which neither the relay nor Resend may hold. Its `i=` must be a live single-use invite of the room; else 403 `invite_used_or_unknown`. 400 `bad_email`; 409 `control_room`; 429 `rate_limited` past 10 an hour or 30 a day for the room, or 50 a day for the host. 503 `email_unavailable` while the Worker has no `RESEND_API_KEY`, 502 `email_failed` when Resend refuses or is unreachable: the app then opens the host's mail app. The relay stores neither the address nor the link, only each send's time; Resend keeps the emails it sends for 30 days |
-| `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email, role, admitted}`; 403 used, revoked or unknown, 410 expired, 409 for the host. Any `name` or `role` sent is ignored: the member takes the invite's role, also when they were already a member. A member the host removed stays removed until the host admits them again: a reusable link refuses them (403 `removed`), and a single-use invite adds them waiting for Admit, never admitted, marked `returning` |
-| `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, photo, admitted, created, online, role, returning}]}`; `photo` is `null` for someone without one; `returning` is true for someone the host removed who redeemed an invite since and waits for Admit |
+| `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email, role, admitted}`; 403 used, revoked or unknown, 410 expired, 409 for the host. Any `name` or `role` sent is ignored: the member takes the invite's role, also when they were already a member. A member the host removed stays removed until the host admits them again: a reusable link refuses them (403 `removed`), and a single-use invite adds them waiting for Admit, never admitted, marked `returning`. With `asks_name: true`, 409 `name_needed` for someone new with no name ([below](#joining-without-a-name)) |
+| `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, photo, admitted, created, online, role, returning}]}`; `photo` is `null` for someone without one; `returning` is true for someone the host removed who redeemed an invite since and waits for Admit. Someone with no name also has [`joined`](#joining-without-a-name) |
 | `POST /api/rooms/<room>/members/<user>/admit` | host | 204. The only way a removal ends |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
 | `POST /api/rooms/<room>/leave` | the signed-in invited person | 204. A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member, or anyone else, changes nothing. Clerk isn't asked |
@@ -300,7 +327,7 @@ no item. The host answers by inviting them, so a share link never works as an in
 
 | Route | Who | Result |
 |---|---|---|
-| `POST /api/rooms/<room>/shares/<id>/join` | anyone signed in (in a team room, a member of the team); in a project room also the shared item page's browser session, sent to this relay's sign-in origin and pinned to it, as on its reads | 201 `{status: "requested"}`; 200 the same when they asked before, keeping that request's status and age. 404 when the item isn't live, 409 `is_host` or `already_member`, 429 `requests_full` when 50 requests are open, or `rate_limited` per client address |
+| `POST /api/rooms/<room>/shares/<id>/join` | anyone signed in (in a team room, a member of the team); in a project room also the shared item page's browser session, sent to this relay's sign-in origin and pinned to it, as on its reads | 201 `{status: "requested"}`; 200 the same when they asked before, keeping that request's status and age. 404 when the item isn't live, 409 `is_host` or `already_member`, 409 `name_needed` when the body has `asks_name: true` and they have [no name](#joining-without-a-name), 429 `requests_full` when 50 requests are open, or `rate_limited` per client address |
 | `GET /api/rooms/<room>/shares/<id>/join` | the same | Clerk isn't asked in a project room. `{status}`: `none`, `requested` (a dismissed request reads the same), `waiting` (a member waiting for Admit) or `member` |
 | `PUT /api/rooms/<room>/shares/<id>/full` `{sealed, half}` | host | 204. Only for a link anyone can open whose snapshot is at level `full` (Hide sensitive data on). `sealed` is the item as members see it, sealed under a key made from the link's key and `half` (32 random bytes, base64url, the link's own and never changed: a different one is 409 `half_used`), and bound to the link and its current snapshot. A new snapshot (`PUT`), a visibility change or a revoke drops it. 400 `bad_share`, 401, 403 `not_member` or `host_only`, 404 for any other link |
 | `GET /api/rooms/<room>/shares/<id>/full` | the host or an admitted member, checked on each read; a same-origin browser session will do | 200 `{sealed, half}`, `no-store`; 401, 403 `not_member`, 404 when there is none. An older relay answers 404, and the page then shows the snapshot |
@@ -585,7 +612,7 @@ deleted room (404 `no_room`).
 | `POST /tasks/<id>/allow` | `{task}`. Puts stopped work back on the board, for those who may stop it, or the project's creator once neither of them can. 409 `not_stopped` |
 | `GET /memories` | `{memories, seq}`: what agents are to remember about the project, each `{key, seq, text}` |
 | `POST /memories` | `{key, seq}`. Saves `text` (under 64 KiB, as bd takes) under `key` (at most 200 characters), in place of what it had: what `bd remember --key` does in a project not moved. A null `text` forgets it; 404 `no_memory` |
-| `GET /members` | `{host, members, seq}`: everyone let in, the creator first, each `{id, name, photo, role, admitted, online}`. An Owner also gets `email`, and who is waiting for Admit |
+| `GET /members` | `{host, members, seq}`: everyone let in, the creator first, each `{id, name, photo, role, admitted, online}`. An Owner also gets `email`, and who is waiting for Admit; the creator alone, how someone with no name [`joined`](#joining-without-a-name) |
 | `PATCH /name` | An Owner only. Takes `name`, what the project is called in everyone's list. A `project` event |
 | `GET /invites`, `POST /invites`, `DELETE /invites/<id>` | The creator only. Invites to an email address ([below](#your-projects-and-invites-to-an-address)), each `{id, email, role, created}`. `POST` takes `email` and `role`, answers 201 with `emailed`, whether the relay also emailed them, and replaces an earlier invite to that address |
 | `POST /join` | The caller takes the invite to an address of theirs. 201 `{member, name, email, role, admitted}`; 403 `not_invited` |
@@ -641,6 +668,9 @@ or take it, primary or not. It counts when it was verified by a code, a link or 
 gives the caller's own verified addresses that don't count as `uncounted`, left out when there are none and the same
 whether or not an invite waits; a secret link still lets them in. Taking it ends every invite to any address of theirs, and so does leaving or being removed. They are let in at once, with no Admit, unless the creator removed them
 before: then they wait for Admit, as with a single-use link. It stands for 30 days or until withdrawn.
+Joining another way, by a secret link or a domain, ends the invites to their addresses too, once they are let in: at
+once, or by the creator's Admit. While they wait for Admit the invite can still let them in, and an invite to someone
+already in still changes their role.
 Addresses are compared in lower case and must be plain ASCII (400 `bad_email`), so no lookalike letter passes for another.
 The room keeps the address until then. The email names the project, who invited them and the web app's address, and
 carries no secret. It counts toward the limits on emailed invite links; past them, or with no Resend key, the
@@ -667,6 +697,20 @@ multi-tenant sign-in lets a tenant claim any address) doesn't count. Only sign-i
 a domain. Clerk's reserved test addresses never count. Otherwise 403 `not_at_domain`, also for a banned
 or locked user; 403 `not_invited` for a domain the project isn't open to. Someone the creator removed waits for Admit. A
 member already in keeps their role and how they joined, and gets 200 with `already: true`.
+
+<a id="joining-without-a-name"></a>
+**Joining without a name.** A person's name is their first and last name in Clerk, or else their username. It counts when
+there is something in it to see and it holds no email address (`personName` in `src/text.ts`). An app that can ask for one
+sends `asks_name: true` when it redeems an invite, joins by email invite or domain, or asks to join from a shared item.
+Someone with no name who isn't in the project yet then gets 409 `name_needed`, before the invite is used or anything is
+recorded, and the same request works once they have a name. An app that doesn't send it lets them in as before. Nobody
+already in is refused for having no name, and Clerk not answering is 503 `identity_unavailable`, never "no name". The
+hosted sign-in page also asks for a missing name when the person continues; if Clerk won't save it, sign-in goes on.
+
+Until a member has a name, the project's creator alone is told how they came in: `joined` on `GET /members` and on `member`
+frames is `{by?, domain?, at}`, where `by` is `link` (single use), `reusable`, `address` (an invite to an address, which is
+never named) or `domain`, and is left out for someone who came in before the room kept it. It is how they first
+came in, whatever invites they open later.
 
 A member let in by a domain is checked again at each membership refresh (every 5 minutes, when they next ask): once Clerk
 no longer has a verified mailbox of theirs there, they are taken out, and the creator's app gets a `member` frame with
@@ -1155,8 +1199,8 @@ relay keeps no copy, apart from what a room knows of its members (above).
 
 | Route | Result |
 |---|---|
-| `GET /api/account` | 200 `{name, photo}`: `name` is empty when the person never set one, `photo` is `null` without one |
-| `PATCH /api/account` `{name}` | 200 `{name, photo}`. 1 to 40 characters, with something to see in each word and no invisible characters but joiners and variation selectors, in a body of at most 1 KB (400 `bad_name`). The first word is Clerk's first name and the rest its last name. The answer is the name Clerk then holds, which is another one if its settings drop part of it |
+| `GET /api/account` | 200 `{name, photo}`: `name` is empty when the person never set one, `photo` is `null` without one. `needs_name: true` when others see no name for them (below), so the app should ask |
+| `PATCH /api/account` `{name}` | 200 `{name, photo}`. 1 to 40 characters, with something to see in each word, no invisible characters but joiners and variation selectors and no email address in it, in a body of at most 1 KB (400 `bad_name`). The first word is Clerk's first name and the rest its last name. The answer is the name Clerk then holds, which is another one if its settings drop part of it |
 | `PUT /api/account/photo` | 200 `{name, photo}`. The body is the JPEG itself, at most 1 MB: 415 `bad_photo`, 413 `photo_too_large` |
 | `DELETE /api/account/photo` | 200 `{name, photo: null}` |
 
@@ -1214,6 +1258,8 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    to them, and their sockets), drops their own request to join, tells the room they left (a
    `member` frame with `left: true` and their id, as a leave sends) and deletes the name from their
    member events in the [project log](#project-server). What they wrote stays, under their user id.
+   A room they left before, which keeps their device chain until then, is reached too: their directory
+   remembers it when their project list drops it.
    A room never takes out its own creator this way. Each room leaves the list once done; if one
    fails the answer is 502 `joined_projects_failed`, nothing else goes, and a retry goes on from
    that room. Known limits: a room someone joined before rooms listed themselves (2026-12-19), and

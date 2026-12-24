@@ -19,7 +19,8 @@ pub struct Contact {
     /// `ready`, `trust` (an unsaved host key), `changed` (a saved key differs), `login`
     /// (the Mac doesn't let this Mac's key in yet), `own_key` (as `login`, on a Mac Yoke won't send
     /// the password to: `no_password` says why), `proxied` (an unsaved host key on a Mac the ssh
-    /// config reaches through another machine, which ssh itself has to confirm) or `unreachable`.
+    /// config reaches through another machine, which ssh itself has to confirm), `revoked` (a key
+    /// it offers is marked revoked here, so Yoke won't trust any of them) or `unreachable`.
     pub step: &'static str,
     /// Why the person sets up this Mac's key there themselves, at `own_key`.
     pub no_password: Option<NoPassword>,
@@ -27,6 +28,13 @@ pub struct Contact {
     /// The key the Mac offers, as `SHA256:…`, while it waits to be trusted.
     pub fingerprint: Option<String>,
     pub key_type: Option<String>,
+    /// For `trust`: the shown key is already trusted here under another name. That proves the
+    /// Mac answering is the host trusted under that name, not that it is the Mac picked, so the
+    /// person still decides.
+    pub known_key: bool,
+    /// That other name: a host name when one holds the key, else a pattern (`*.lan`); none when
+    /// only hashed entries do.
+    pub known_as: Option<String>,
     /// Steps Yoke took for this Mac that can still be undone.
     pub undo: Vec<&'static str>,
 }
@@ -265,14 +273,6 @@ fn offers(link: &dyn Link, reach: &WorkerReach) -> Result<Offers> {
     Ok((target, name, lines))
 }
 
-/// The key to show: the preferred one the Mac offers, its kind and fingerprint.
-fn offered(link: &dyn Link, reach: &WorkerReach) -> Result<(String, String, String)> {
-    let (_, _, lines) = offers(link, reach)?;
-    let (line, kind) = lines.into_iter().next().unwrap_or_default();
-    let fingerprint = link.fingerprint(&line)?;
-    Ok((line, kind, fingerprint))
-}
-
 fn valid_key(kind: &str, key: &str) -> bool {
     KINDS.contains(&kind)
         && !key.is_empty()
@@ -291,6 +291,8 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
         address: reach.address.clone(),
         fingerprint: None,
         key_type: None,
+        known_key: false,
+        known_as: None,
         undo: undoable(link, host),
     };
     match reach.step {
@@ -309,18 +311,123 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
         ReachStep::HostKey => {
             let target = link.target(&reach.address)?;
             if link.known(&known_name(&reach, &target), &target.files())? {
-                contact.step = "changed";
+                // ssh finds a revocation under the Mac's own name as it finds a saved key, so a
+                // revoked key it offers is told as revoked, not as a key that changed.
+                let files = target.files();
+                let revoked = !target.proxied
+                    && offers(link, &reach).is_ok_and(|(_, _, lines)| {
+                        lines
+                            .iter()
+                            .any(|(l, _)| saved(&files, l) == Saved::Revoked)
+                    });
+                contact.step = if revoked { "revoked" } else { "changed" };
             } else if target.proxied {
                 contact.step = "proxied";
             } else {
-                let (_, kind, fingerprint) = offered(link, &reach)?;
+                let (_, _, lines) = offers(link, &reach)?;
+                let files = target.files();
+                // A key already trusted under another name is shown first, whatever its type, so
+                // Trust saves that same key under the new name.
+                let saved: Vec<Saved> = lines.iter().map(|(l, _)| saved(&files, l)).collect();
+                if saved.contains(&Saved::Revoked) {
+                    contact.step = "revoked";
+                    return Ok(contact);
+                }
+                // A Mac with a key Yoke can't check is never called trusted: it might be revoked.
+                let doubtful = saved.contains(&Saved::Unreadable);
+                let known = lines
+                    .iter()
+                    .zip(saved)
+                    .find_map(|((line, kind), s)| match s {
+                        Saved::Trusted(name) if !doubtful => Some((line, kind, name)),
+                        _ => None,
+                    });
+                let (line, kind) = match &known {
+                    Some((line, kind, _)) => (*line, *kind),
+                    // offers() refuses a Mac that offers none.
+                    None => (&lines[0].0, &lines[0].1),
+                };
                 contact.step = "trust";
-                contact.fingerprint = Some(fingerprint);
-                contact.key_type = Some(kind);
+                contact.fingerprint = Some(link.fingerprint(line)?);
+                contact.key_type = Some(kind.clone());
+                contact.known_key = known.is_some();
+                contact.known_as = known.and_then(|(_, _, name)| name);
             }
         }
     }
     Ok(contact)
+}
+
+/// What the known_hosts files ssh reads say about one key.
+#[derive(Debug, PartialEq)]
+enum Saved {
+    /// A file that exists couldn't be read, so it might revoke the key.
+    Unreadable,
+    /// A `@revoked` line holds it. ssh applies one only to the names it lists; Yoke takes a key
+    /// revoked under any name as untrusted, which is stricter.
+    Revoked,
+    /// A plain line trusts it: under a host name when one does, else a pattern (`*.lan`), else
+    /// `None` when only hashed entries hold it.
+    Trusted(Option<String>),
+    Unknown,
+}
+
+/// What `files` say about the key in `line` (`name kind key`). A line counts only when its name
+/// list matches some host, so one of only negated names (`!old-mini`) doesn't; a
+/// `@cert-authority` line trusts keys signed by it, not the key itself.
+fn saved(files: &[PathBuf], line: &str) -> Saved {
+    let mut words = line.split_whitespace().skip(1);
+    let (Some(kind), Some(key)) = (words.next(), words.next()) else {
+        return Saved::Unknown;
+    };
+    // The best name so far, ranked host name (2), pattern (1), hashed (0).
+    let mut best: Option<(u8, Option<String>)> = None;
+    // A file that can't be read leaves the answer open, but a revocation in a later one still
+    // settles it.
+    let mut unreadable = false;
+    for file in files {
+        let bytes = match std::fs::read(file) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                unreadable = true;
+                continue;
+            }
+        };
+        for entry in String::from_utf8_lossy(&bytes).lines() {
+            let fields: Vec<&str> = entry.split_whitespace().collect();
+            let (marker, rest) = match fields.first() {
+                Some(m) if m.starts_with('@') => (Some(*m), &fields[1..]),
+                Some(f) if !f.starts_with('#') => (None, &fields[..]),
+                _ => continue,
+            };
+            if rest.len() < 3 || rest[1] != kind || rest[2] != key {
+                continue;
+            }
+            match marker {
+                Some("@revoked") => return Saved::Revoked,
+                Some(_) => {}
+                None => {
+                    for name in rest[0].split(',').filter(|n| !n.starts_with('!')) {
+                        let rank = if name.starts_with('|') {
+                            (0, None)
+                        } else if name.contains(['*', '?']) {
+                            (1, Some(name.to_string()))
+                        } else {
+                            (2, Some(name.to_string()))
+                        };
+                        if best.as_ref().is_none_or(|(b, _)| rank.0 > *b) {
+                            best = Some(rank);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if unreadable {
+        return Saved::Unreadable;
+    }
+    best.map_or(Saved::Unknown, |(_, name)| Saved::Trusted(name))
 }
 
 /// The Mac an address reaches, as the log's entries are compared for it: without the account
@@ -370,6 +477,14 @@ pub fn trust(link: &dyn Link, host: &str, fingerprint: &str) -> Result<Contact> 
     }
     let (target, name, lines) = offers(link, &reach)?;
     if link.known(&name, &target.files())? {
+        return look(link, host);
+    }
+    // Checked again here, so a window drawn before a key was revoked can't save it.
+    let files = target.files();
+    if lines
+        .iter()
+        .any(|(l, _)| saved(&files, l) == Saved::Revoked)
+    {
         return look(link, host);
     }
     let file = target.user_files.first().ok_or_else(|| {

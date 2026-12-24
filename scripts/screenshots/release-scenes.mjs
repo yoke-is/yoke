@@ -264,6 +264,48 @@ export const SCENES = {
       return { selector: '.deploy-product-form', pad: 30 };
     },
   },
+  'help-ticket': {
+    alt: 'A support ticket open beside the chat, with its number and an answer from support',
+    query: 'signedin=1',
+    steps: [
+      { text: 'Your ticket’s number. Click it to open the ticket’s page.', at: 'aside.ticket-panel .ticket-number' },
+      { text: 'Support’s answers show here, under what you wrote.', at: 'aside.ticket-panel .ticket-line:not(.mine)' },
+      { text: 'Write here to answer.', at: 'aside.ticket-panel textarea.ticket-box' },
+    ],
+    run: async ({ page }) => {
+      // The picture's own shape, so the panel's message box is in it.
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      await page.evaluate(async () => (await import('/src/chat.ts')).startHelp((await import('/src/app.ts')).selectedProject()));
+      await page.locator('.help-offers').last().getByRole('button', { name: 'Create ticket' }).click();
+      const panel = page.locator('aside.ticket-panel');
+      await panel.locator('textarea.ticket-box').fill('I need support for inviting a teammate to my project');
+      await panel.getByRole('button', { name: 'Create ticket' }).click();
+      await panel.locator('.ticket-number').waitFor();
+      await page.evaluate(async () => (await import('/src/supportTicket.ts')).refreshTicket());
+      await panel.locator('.ticket-line:not(.mine)').waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'yoke-team-messages': {
+    alt: 'A conversation with DROdio, the founder of Yoke, beside the chat',
+    query: 'signedin=1&supportdm',
+    steps: [
+      { text: 'yoke.is keeps this conversation, and your agents don’t see it.', at: '.support-dm-panel .support-dm-notice' },
+      { text: 'Answers show here, and in your Inbox.', at: '.support-dm-panel .support-dm-line:nth-last-child(1 of .support-dm-line)' },
+      { text: 'Write your message here.', at: '.support-dm-panel textarea.support-dm-box' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      await page.evaluate(async () => (await import('/src/chat.ts')).startHelp((await import('/src/app.ts')).selectedProject()));
+      await page.locator('.help-offers').last().getByRole('button', { name: 'Send DM' }).click();
+      const panel = page.locator('.support-dm-panel');
+      await panel.locator('.support-dm-line').nth(1).waitFor();
+      await panel.locator('textarea.support-dm-box').waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
   'direct-messages': {
     alt: 'A direct message conversation with one person, beside the project chat',
     query: 'relay=up&people&dms',
@@ -391,9 +433,9 @@ export const SCENES = {
       { text: 'Use lists what your projects have deployed.', at: ".app-bar .view-toggle > button[aria-label='Use']" },
     ],
     run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
       await view(page, 'chat');
-      // The whole bar, with Chat | Sketch in Discuss's bar below its left end.
-      return { selector: '.app-bar', pad: 60 };
+      return { selector: '.window', pad: 0 };
     },
   },
   'memory-sidebar': {
@@ -623,7 +665,7 @@ export const SCENES = {
   'account-menu': {
     alt: 'The account menu at the bottom of the sidebar',
     steps: [
-      { text: 'Click your name at the bottom of the sidebar for Settings, Help and What’s new.', at: ".account-menu [role=menuitem]:text-is('Settings')" },
+      { text: 'Click your name at the bottom of the sidebar for Settings and What’s new.', at: ".account-menu [role=menuitem]:text-is('Settings')" },
       { text: 'Check for updates from the same menu.', at: ".account-menu [role=menuitem]:text-is('Check for updates')" },
     ],
     run: async ({ page }) => {
@@ -1462,10 +1504,10 @@ export const SCENES = {
     },
   },
   'channel-agents': {
-    alt: 'Changing which agents a channel holds, beside the list of that channel’s agents',
+    alt: 'Changing which agents a channel holds, in the settings its gear opens',
     steps: [
-      { text: 'Tick the agents this channel holds, then Save.', at: '.channels .channel-form .channel-agent' },
-      { text: 'The panel lists only this channel’s agents.', at: 'aside.panel .agent .name' },
+      { text: 'The gear in a channel’s row opens its settings.', at: '.channels .channel-settings' },
+      { text: 'Tick the agents this channel holds, then Save.', at: '.channel-settings-panel .channel-agent' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
@@ -1477,8 +1519,8 @@ export const SCENES = {
       await panel.locator('.channel-agent[value="app"]').check();
       await panel.getByRole('button', { name: 'Add', exact: true }).click();
       await page.getByRole('heading', { name: 'Agents in #launch' }).waitFor();
-      await panel.locator('.channel-row-actions').getByRole('button', { name: 'Agents' }).click();
-      await panel.locator('.channel-form .channel-agent[value="reviewer"]').check();
+      await panel.getByRole('button', { name: 'launch settings' }).click();
+      await page.locator('.channel-settings-panel .channel-agent[value="reviewer"]').check();
       return { selector: '.window', pad: 0 };
     },
   },
