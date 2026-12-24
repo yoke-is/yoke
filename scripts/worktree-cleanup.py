@@ -280,13 +280,13 @@ def by_name(names):
 
 def on_this_mac(folder):
     """Every swarm there is on this Mac, whichever project it is of: what tells kitchen each one that is
-    open, and the folders of those that aren't, whose agents and tickets nobody can tell."""
+    open, the folders of those that aren't, whose agents and tickets nobody can tell, and every one's."""
     said = json.loads(run(["kitchen", "ls"], folder))
     rows = said.get("kitchens") if isinstance(said, dict) else None
     if not isinstance(rows, list) or any(not isinstance(row, dict) or not isinstance(row.get("id"), str) or not isinstance(row.get("cwd"), str)
                                          or not isinstance(row.get("running"), bool) for row in rows):
         raise ValueError("this Mac's swarms are unavailable")
-    return [["--kitchen-id", row["id"]] for row in rows if row["running"]], [row["cwd"] for row in rows if not row["running"]]
+    return [["--kitchen-id", row["id"]] for row in rows if row["running"]], [row["cwd"] for row in rows if not row["running"]], [row["cwd"] for row in rows]
 
 
 def tracked(folder):
@@ -310,7 +310,8 @@ def words(text):
     it undone, however often it was."""
     forms = [text]
     for form in forms:
-        undone = (unquote(form), html.unescape(form), re.sub(r"\\[abfnrtv]", " ", form))
+        undone = (unquote(form), html.unescape(form), re.sub(r"\\[abfnrtv]", " ", form),
+                  re.sub(r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2}))", lambda code: chr(int(code[1] or code[2], 16)), form))
         forms += [one for one in dict.fromkeys(undone) if one not in forms]
     return " ".join(map(plain, forms))
 
@@ -405,7 +406,7 @@ class ProjectReader(Reader):
 
     def snapshot(self):
         # Another project's agents can work in this checkout too.
-        others, closed = on_this_mac(self.root)
+        others, closed, homes = on_this_mac(self.root)
         self.swarms = [*self.own, *others]
         folders, waiting = swarm(self.root, self.swarms)
         seen = super().snapshot()
@@ -420,8 +421,8 @@ class ProjectReader(Reader):
                 sharing += [folder, *(tree["path"] for tree in listed(folder, self.root))]
             except subprocess.SubprocessError as error:
                 raise ValueError(f"git can't list the worktrees of an agent's folder: {folder}") from error
-        # Nor need a project have a swarm open now for a link of its own to lead here.
-        for folder in dict.fromkeys([*closed, *self.beside, *self.unsure]):
+        # Nor need a project have an agent, or a swarm open now, for a link of its own to lead here.
+        for folder in dict.fromkeys([*homes, *self.beside, *self.unsure]):
             try:
                 sharing += [folder, *(tree["path"] for tree in listed(folder, self.root))]
             except subprocess.SubprocessError as error:

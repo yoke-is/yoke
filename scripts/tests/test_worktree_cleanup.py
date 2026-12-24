@@ -1620,6 +1620,9 @@ class ProjectTest(unittest.TestCase):
         (user / "src-tauri" / "target").symlink_to(path / "src-tauri" / "target")
         self.others = {"k1": (user / "src-tauri", False, None)}
         self.assertEqual(self.reasons()["done"], "another worktree uses it")
+        # Nor need an open one have an agent.
+        self.others = {"k1": (user / "src-tauri", True, {"agents": [], "tickets": []})}
+        self.assertEqual(self.reasons()["done"], "another worktree uses it")
         self.others = {}
         self.assertEqual(self.reasons()["done"], "would-remove")
         for told in ("beside", "elsewhere", "unsure"):
@@ -1666,7 +1669,8 @@ class ProjectTest(unittest.TestCase):
 
     def test_a_ticket_that_names_it_in_code_or_a_link_counts(self):
         path = self.worktree("d&ne", "app-a1b")
-        for text, reason in ((r"see\nd&ne now", "names"), (r"see\\td&ne", "names"), ("wt%2Fd%2526ne", "names"), ("x/d&amp;ne", "names"), ("x%2Fd%26amp%3Bne", "names"), ("see and one", "")):
+        for text, reason in ((r"see\nd&ne now", "names"), (r"see\\td&ne", "names"), ("wt%2Fd%2526ne", "names"), ("x/d&amp;ne", "names"), ("x%2Fd%26amp%3Bne", "names"),
+                             (r"x/d\u0026ne", "names"), (r"\u003cd&ne\u003e", "names"), (r"x\x1bd&ne", "names"), ("see and one", "")):
             self.waiting = [{"status": "queued", "text": text}]
             self.assertEqual(self.reasons()[path.name], "a waiting ticket or scheduled command names it" if reason else "would-remove", text)
 

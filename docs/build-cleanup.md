@@ -21,13 +21,12 @@ there, and counts those as one. If a Mac doesn't answer, a checkout that one of 
 under two logins of a Mac use. If that Mac is gone for good, remove its project from Yoke. Such a folder
 that the login doing the cleanup isn't allowed to open could be a link to anywhere, so nothing on that Mac
 goes until it can be opened; `build-cleanups.jsonl` in Yoke's folder names it. The same goes for the folder
-of any project or swarm on that Mac in a repo whose worktrees git can't list, since one of them may use a
-build folder there.
+of any project, swarm or agent on that Mac in a repo whose worktrees git can't list, since one of them may
+use a build folder there.
 The app must be open; other Macs are reached over the connection the app already uses for them. A Mac
 that was asleep, or where something couldn't be checked, is tried again after six hours, and Settings
-says it couldn't check everything. Apart from the two cases above, one folder or checkout that can't be checked doesn't hold up the
-project's others, unless git can't list the worktrees of one that an agent on that Mac works in: a link
-from there would go unseen, so nothing goes there until it can.
+says it couldn't check everything. Apart from the two cases above, one folder or checkout that can't be
+checked doesn't hold up the project's others.
 
 Stop ends it, and so does an Autonomy level that asks. A look under way ends at once on this Mac; on
 another Mac it may finish. A look removes nothing; the only thing it can change is to undo a cut-off
