@@ -14,8 +14,8 @@ it("names the person who runs the project Owner, and the stored role 'owner' Adm
 const OLD = /["'`>][^"`<>]*(\b([Tt]he|project|project's) host\b(?! key)|\b[Aa]n Owner\b|\bOwners\b)/;
 /** A role's name made from its stored value, where an Admin would read as an Owner. */
 const CASED = /\b(role|access|r)(\[0\]|\.charAt\(0\))\.toUpperCase/;
-/** Matches the core's own error text, which never shows. */
-const MATCHED = '"only the host can update agent requests":';
+/** Matches the core's own error text, or the words an answer is sent in; neither shows. */
+const MATCHED = ['"only the host can update agent requests":', "replace(/^the host declined it/i, "];
 
 /** Rust that writes only what agents read, where the host's say is what counts, and a test rig. */
 const AGENTS = /src-tauri\/src\/(preamble|unblocker|reply_review|agent_transport|instructions|roundtrip)\.rs$|\/tests?(\/|\.rs$)|_tests?\.rs$/;
@@ -37,7 +37,7 @@ it("never shows people the word host, or the stored role's name", () => {
     .filter((f) => /\.(ts|js|mjs|html|rs)$/.test(f) && !/\.test\./.test(f) && f !== "src/roleNames.ts");
   expect(files.length).toBeGreaterThan(200);
   const found = files.filter((f) => !AGENTS.test(f)).flatMap((f) => shown(f).split("\n").flatMap((line, i) => {
-    if (/^\s*(\/\/|\/?\*)/.test(line) || line.includes(MATCHED) || (f.endsWith(".rs") && LOG_OR_AGENT.test(line))) return [];
+    if (/^\s*(\/\/|\/?\*)/.test(line) || MATCHED.some((m) => line.includes(m)) || (f.endsWith(".rs") && LOG_OR_AGENT.test(line))) return [];
     const code = line.replace(/\s\/\/ .*$/, "").replace(/\/\*.*?\*\//g, "");
     return OLD.test(code) || CASED.test(code) ? [`${f}:${i + 1}: ${code.trim().slice(0, 160)}`] : [];
   }));

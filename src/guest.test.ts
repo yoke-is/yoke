@@ -1031,6 +1031,15 @@ describe("pending turns", () => {
     expect(said).toContain("Written for secret, not for this channel. Not sent: That channel is gone.");
   });
 
+  it("says the owner declined a message, whichever words the answer came in", () => {
+    app.state.role = "guest";
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    for (const error of ["the host declined it", "the owner declined it"]) {
+      app.state.joined = view({ admitted: true, outbox: [{ id: "o1", at: 1, text: "Ship it", ack: { status: "refused", error } }] });
+      expect(pendingTurns(project as never)[0].textContent).toContain("Not sent: the owner declined it");
+    }
+  });
+
   // Held for the host's approval, a message waits on the host, not on whoever wrote last.
   it("says a message held for approval waits on the host, without blaming another person's message", async () => {
     app.state.role = "guest";

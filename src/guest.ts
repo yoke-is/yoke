@@ -919,7 +919,8 @@ function ackLine(p: Pending, v: GuestView): string {
     case "held":
       return p.ack.error ? `Waiting: ${p.ack.error}` : "Waiting for the owner's approval";
     case "refused":
-      return `Not sent: ${p.ack.error ?? "the owner refused it"}`;
+      // Sent in the words released apps look for; the Mac app rewords it before it gets here (`in_words`).
+      return `Not sent: ${p.ack.error?.replace(/^the host declined it/i, "the owner declined it") ?? "the owner refused it"}`;
     case "failed":
       return `May not have gone: ${p.ack.error ?? "it failed"}. Send it again if no answer comes.`;
     case "sent":
