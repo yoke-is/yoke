@@ -8,16 +8,22 @@
 // to an account in PEOPLE, as its author or in a Co-authored-by line. For a change that landed as a PR those
 // are the PR's own commits, up to its first 100: a squash merge names whoever opened the PR as its author, whoever wrote it.
 // Merges inside the PR don't count, since anyone can press Update branch, nor do commits it only carries from
-// a PR that landed on main before it (a stacked branch, or main's commits replayed). A commit pushed without a PR speaks for itself. Everything else is "unknown", said openly:
+// a PR that landed on main before it (a stacked branch, or main's commits replayed). A commit pushed without a PR speaks for itself.
+// A person and the agents they bring count as one. An agent that commits from its person's account is that person
+// already; a commit by an account in AGENTS counts for the people it names as co-authors, or else for whoever opened the PR.
+// A co-author GitHub ties to no account doesn't count as named: it can as well be another agent.
+// Everything else is "unknown", said openly:
 //   - SHARED accounts, which prove nothing about who wrote a change. None is listed now;
-//   - AGENTS, and commits GitHub ties to no account;
+//   - an agent's commit that names no person's account, pushed without a PR or in one that no person's account opened;
+//   - commits GitHub ties to no account;
 //   - a PR that was never merged. (Its merge commit isn't compared with the entry's: main's early history was
 //     rewritten, so for older PRs GitHub names a commit that is no longer on main.)
 //   - an account on no list: the run names it, and a person adds it here if it is someone's own.
 // A PR one person wrote alone isn't read that closely (lookup): there, commits carried from an earlier PR count.
 // The drodio account is DROdio's own, and other people's agents commit from it too. Its changes are credited to
 // DROdio all the same, work that others asked for included, unless a commit names them as well.
-// Who merged or opened the PR, who committed it and who is Accountable for the task are never evidence.
+// Who merged the PR, who committed it and who is Accountable for the task are never evidence, nor is who opened the
+// PR for what anyone but an agent wrote in it.
 //
 // yoke.is keeps each credit with the id of the rule that gave it and answers with the entries whose credit
 // came from another rule, or that have none. So the first run fills in every past release, a change to the
@@ -33,7 +39,7 @@ export const SHARED = new Map();
 export const AGENTS = new Map([[81847, "claude"]]);
 const LISTS = { people: PEOPLE, shared: SHARED, agents: AGENTS };
 // Raise this with any change to who is credited or which commits count (creditFor, lookup, writtenIn).
-const RULE = 2;
+const RULE = 3;
 const BATCH = 40;   // entries in one GitHub request; yoke.is takes at most 100 in one post
 
 export const ruleId = ({ people, shared, agents } = LISTS) =>
@@ -55,7 +61,7 @@ const USER = "user { login databaseId }";
 const ONE = `message parents { totalCount } author { ${USER} }`;
 const LANDED = "number mergedAt baseRefName";
 const ALL = `parents { totalCount } authors(first: 10) { nodes { ${USER} } } message associatedPullRequests(first: 5) { nodes { ${LANDED} } }`;
-const commitsOf = (pr, fields) => `pullRequest(number: ${pr}) { number mergedAt commits(first: 100) { nodes { commit { ${fields} } } } }`;
+const commitsOf = (pr, fields) => `pullRequest(number: ${pr}) { number mergedAt author { ... on User { login databaseId } } commits(first: 100) { nodes { commit { ${fields} } } } }`;
 
 async function ask(fields, token, fetcher) {
   const res = await fetcher("https://api.github.com/graphql", {
@@ -85,9 +91,11 @@ const squashOf = (c) => Number(c?.message?.split("\n")[0].match(/\(#(\d{1,9})\)\
 const carried = (c, pull, named) => [...(c.associatedPullRequests?.nodes ?? []), named.get(squashOf(c))]
   .some((p) => p && p.number !== pull.number && p.baseRefName === "main" && p.mergedAt && p.mergedAt < pull.mergedAt);
 
-// The commits people wrote for a PR that was merged, each with its authors.
-const writtenIn = (pull, named = new Map()) => (pull?.mergedAt ? pull.commits.nodes.map((n) => n?.commit).filter(Boolean) : [])
-  .filter((c) => c.parents.totalCount < 2 && !carried(c, pull, named)).map((c) => ({ authors: c.authors ?? { nodes: [c.author] } }));
+// The commits written for a PR that was merged, each with its authors. One by an agent's own account
+// that names no person's account is taken for the opener's agent's, and has the opener too.
+const writtenIn = (pull, agents, named = new Map()) => (pull?.mergedAt ? pull.commits.nodes.map((n) => n?.commit).filter(Boolean) : [])
+  .filter((c) => c.parents.totalCount < 2 && !carried(c, pull, named)).map((c) => c.authors?.nodes ?? [c.author])
+  .map((nodes) => ({ authors: { nodes: pull.author?.databaseId && agents.has(nodes[0]?.user?.databaseId) && nodes.every((a) => !a?.user || agents.has(a.user.databaseId)) ? [{ user: pull.author }, ...nodes] : nodes } }));
 
 // The commits written for each entry ({ sha, pr }), in the order given; none when GitHub can't show any.
 export async function lookup(asked, token, fetcher = fetch, { shared, agents } = LISTS) {
@@ -98,7 +106,7 @@ export async function lookup(asked, token, fetcher = fetch, { shared, agents } =
   ]), token, fetcher);
   // A commit pushed without a PR can end in an issue's number, which is no PR's.
   const landed = entries.map(({ pr }, i) => Boolean(pr && first(`p${i}`)));
-  const written = entries.map((_, i) => (landed[i] ? writtenIn(first(`p${i}`)) : [first(`c${i}`)].filter((c) => c?.parents.totalCount < 2)));
+  const written = entries.map((_, i) => (landed[i] ? writtenIn(first(`p${i}`), agents) : [first(`c${i}`)].filter((c) => c?.parents.totalCount < 2)));
   // The PR's commits are read closely where that, or the commit on main, names anyone but the shared accounts and
   // agents, since the commit on main names co-authors and people who only merged or were carried in, all alike; and
   // where the commit on main dropped a co-author. When one person wrote every commit and no commit names anybody
@@ -117,7 +125,7 @@ export async function lookup(asked, token, fetcher = fetch, { shared, agents } =
     const numbers = [...new Set(pulls.flatMap((p) => p?.commits.nodes.map((c) => squashOf(c?.commit)) ?? []).filter(Boolean))];
     const third = numbers.length ? await ask(numbers.map((n) => `n${n}: pullRequest(number: ${n}) { ${LANDED} }`), token, fetcher) : null;
     const named = new Map(numbers.map((n) => [n, third(`n${n}`)]));
-    part.forEach((i, k) => { written[i] = writtenIn(pulls[k], named); });
+    part.forEach((i, k) => { written[i] = writtenIn(pulls[k], agents, named); });
   }
   return written;
 }
