@@ -372,6 +372,9 @@ pub struct Streams {
     fresh: AtomicBool,
     /// The streams whose pause the server confirmed since launch, which that once more skips.
     paused_since_launch: Mutex<HashSet<String>>,
+    /// The streams as a change the server was asked for left them, when they couldn't be saved.
+    /// Read in place of the file, which is behind, until a save works.
+    unsaved: Mutex<Option<Vec<Saved>>>,
 }
 
 /// The room a project's streams go to, and where its relay is.
@@ -389,6 +392,7 @@ impl Streams {
             viewers: Mutex::default(),
             fresh: AtomicBool::new(true),
             paused_since_launch: Mutex::default(),
+            unsaved: Mutex::default(),
         }
     }
 
@@ -407,7 +411,14 @@ impl Streams {
         paused.unwrap_or_else(|e| e.into_inner()).contains(id)
     }
 
+    fn unsaved(&self) -> std::sync::MutexGuard<'_, Option<Vec<Saved>>> {
+        self.unsaved.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn load(&self) -> Result<Vec<Saved>, String> {
+        if let Some(streams) = &*self.unsaved() {
+            return Ok(streams.clone());
+        }
         match fs::read(self.dir.join(FILE)) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| LOCAL_READ.into()),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
@@ -419,7 +430,20 @@ impl Streams {
         let value = serde_json::to_value(streams).map_err(|_| LOCAL_WRITE.to_string())?;
         fs::create_dir_all(&self.dir).map_err(|_| LOCAL_WRITE.to_string())?;
         crate::setup::write_private(&self.dir.join(FILE), &value)
-            .map_err(|_| LOCAL_WRITE.to_string())
+            .map_err(|_| LOCAL_WRITE.to_string())?;
+        *self.unsaved() = None;
+        Ok(())
+    }
+
+    /// `save`, for what the server is asked, or has done, whether or not this Mac's disk takes it:
+    /// when it doesn't, the streams are kept in memory. Yoke quitting before a save works loses
+    /// that, and the server's own list then says what it holds.
+    fn save_or_keep(&self, streams: &[Saved]) -> Result<(), String> {
+        let saved = self.save(streams);
+        if saved.is_err() {
+            *self.unsaved() = Some(streams.to_vec());
+        }
+        saved
     }
 
     /// The projects whose stream ended by itself. One that can't be read says none did.
@@ -457,8 +481,8 @@ impl Streams {
     /// that it ended, so it never shows as live. The error to give for the change.
     fn found_ended(&self, streams: &mut Vec<Saved>, at: usize) -> String {
         let gone = streams.remove(at);
-        if let Err(e) = self.save(streams) {
-            return e;
+        if let Err(e) = self.save_or_keep(streams) {
+            eprintln!("yoke: dropping a live stream that ended: {e}");
         }
         self.log(&gone, "stream_ended", "start a new stream, with a new link");
         self.note_ended(&[gone], wall_ms());
@@ -702,6 +726,8 @@ impl Streams {
             }
         }
         if asking.is_empty() {
+            let behind = self.unsaved().is_some();
+            let left = (behind && self.save(&streams).is_err()) || left;
             self.checked_after_launch(left);
             return left;
         }
@@ -760,7 +786,7 @@ impl Streams {
             self.note_ended(&gone, wall_ms());
             streams.retain(|s| !ended.contains(&s.id));
         }
-        if let Err(e) = self.save(&streams) {
+        if let Err(e) = self.save_or_keep(&streams) {
             eprintln!("yoke: saving live streams' pause: {e}");
             left = true;
         }
@@ -836,23 +862,39 @@ impl Streams {
         if !widening {
             streams[at].narrow_number = None;
         }
-        let marked = self.save(&streams);
         // Ending exposure doesn't wait on this Mac's disk.
         if widening {
-            marked?;
+            self.save(&streams)?;
+        } else if let Err(e) = self.save_or_keep(&streams) {
+            eprintln!("yoke: saving who can watch a live stream: {e}");
         }
         self.changes.fetch_add(1, Ordering::SeqCst);
+        let asked = streams[at].clone();
+        let ask = |visibility, undoes| {
+            // It may have gone through, so it is logged now: nothing later is sure to say so.
+            api.set_stream_visibility(id, visibility, undoes)
+                .inspect_err(|_| {
+                    self.log(
+                        &Saved {
+                            visibility,
+                            ..asked.clone()
+                        },
+                        "stream_visibility_unconfirmed",
+                        "choose who can watch again, or stop the stream",
+                    )
+                })
+        };
         let answer = if widening {
             // A narrowing this Mac has no number for: made once more, it gets one to undo.
             let number = streams[at].narrow_number;
             let known = match number {
                 Some(n) => Answer::Holds(n),
-                None => match api.set_stream_visibility(id, Visibility::Members, None) {
+                None => match ask(Visibility::Members, None) {
                     Ok(answer) => answer,
                     Err(e) => {
                         // Whether or not it arrived, the server holds what it held before.
                         streams[at].pending_visibility = pending;
-                        if let Err(saving) = self.save(&streams) {
+                        if let Err(saving) = self.save_or_keep(&streams) {
                             eprintln!("yoke: saving a live stream's visibility: {saving}");
                         }
                         return Err(e);
@@ -874,12 +916,12 @@ impl Streams {
                     }
                     self.save(&streams)?;
                     may?;
-                    api.set_stream_visibility(id, visibility, Some(n))?
+                    ask(visibility, Some(n))?
                 }
                 other => other,
             }
         } else {
-            api.set_stream_visibility(id, visibility, None)?
+            ask(visibility, None)?
         };
         match answer {
             Answer::Holds(n) => streams[at].narrow_number = (!widening).then_some(n),
@@ -894,13 +936,14 @@ impl Streams {
         }
         streams[at].visibility = visibility;
         streams[at].pending_visibility = None;
-        self.save(&streams)?;
+        let saved = self.save_or_keep(&streams);
         // Of the two choices, the undo is the other one, also after an unconfirmed change.
         let back = match visibility {
             Visibility::Members => "set it back to anyone with the link",
             Visibility::Anyone => "set it back to project members",
         };
         self.log(&streams[at], "stream_visibility", back);
+        saved?;
         Ok(streams[at].view(self.viewers_of(id)))
     }
 
@@ -950,9 +993,10 @@ impl Streams {
                 Err(e)
             }
         };
-        self.save(&streams)?;
+        let saved = self.save_or_keep(&streams);
         outcome?;
         self.log(&streams[at], "stream_live", "stop everything to pause it");
+        saved?;
         Ok(streams[at].view(self.viewers_of(id)))
     }
 
@@ -1096,8 +1140,9 @@ impl Streams {
                 }
             }
         }
-        if differs {
-            self.save(&streams)?;
+        let behind = self.unsaved().is_some();
+        if differs || behind {
+            self.save_or_keep(&streams)?;
         }
         let mut seen = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
         for l in listed {
@@ -2079,7 +2124,7 @@ mod tests {
     #[test]
     fn a_pause_and_a_narrowing_that_land_after_a_newer_resume_and_widening_show_as_the_server_has_them(
     ) {
-        let (_dir, s) = streams();
+        let (dir, s) = streams();
         let api = Fake::default();
         let id = start(&s, &api, Visibility::Anyone).id;
         *api.hold.borrow_mut() = true;
@@ -2098,6 +2143,14 @@ mod tests {
         assert_eq!(shown(), (StreamState::Live, false, Visibility::Anyone));
         api.release();
         api.lists(&id);
+        // Also when this Mac can't save what the server said.
+        saves(&dir, false);
+        assert_eq!(
+            s.read_viewers("p", &id, &api, Instant::now()),
+            Err("Yoke couldn't save this live stream on this Mac.".into())
+        );
+        assert_eq!(shown(), (StreamState::Paused, true, Visibility::Members));
+        saves(&dir, true);
         s.read_viewers("p", &id, &api, Instant::now()).unwrap();
         assert_eq!(shown(), (StreamState::Paused, true, Visibility::Members));
         // Each can be undone from here.
@@ -2342,6 +2395,20 @@ mod tests {
             .set_visibility("p", &id, Visibility::Anyone, &api, &|| false)
             .is_err());
         *api.lost.borrow_mut() = false;
+        // Both narrowings are logged: the one chosen, and the one that try made first.
+        let lines = log(&dir);
+        let last: Vec<_> = lines[lines.len() - 3..]
+            .iter()
+            .map(|l| (l["action"].as_str(), l["visibility"].as_str()))
+            .collect();
+        assert_eq!(
+            last,
+            [
+                (Some("stream_visibility"), Some("anyone")),
+                (Some("stream_visibility_unconfirmed"), Some("members")),
+                (Some("stream_visibility_unconfirmed"), Some("members")),
+            ]
+        );
         assert_eq!(
             s.set_visibility("p", &id, Visibility::Anyone, &api, &|| true),
             Err(WIDEN_STOPPED.into())
@@ -2351,6 +2418,153 @@ mod tests {
         assert_eq!(
             log(&dir).pop().unwrap()["undo"],
             "set it back to project members"
+        );
+    }
+
+    /// Makes every save of the streams fail, as on a full disk, or work again. Lines still go in
+    /// an action log that exists.
+    fn saves(dir: &tempfile::TempDir, work: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if work { 0o700 } else { 0o500 };
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn a_pause_goes_out_when_it_cant_be_saved_and_the_next_resume_still_undoes_it() {
+        let (dir, s) = streams();
+        let api = Fake::default();
+        let id = start(&s, &api, Visibility::Anyone).id;
+        saves(&dir, false);
+        assert!(s.sync_paused(&|| true, |_, _| Ok(&api)));
+        assert!(api.paused.borrow()[&id], "live through the Stop");
+        assert_eq!(s.list("p").unwrap()[0].state, StreamState::Paused);
+        // A resume waits for a save that works, and stays owed.
+        assert!(s.sync_paused(&|| false, |_, _| Ok(&api)));
+        assert!(api.paused.borrow()[&id], "set live with nothing saved");
+        assert_eq!(s.list("p").unwrap()[0].state, StreamState::Paused);
+        assert!(s.pause_pending(false));
+        saves(&dir, true);
+        assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
+        assert!(!api.paused.borrow()[&id], "paused after Resume");
+        assert_eq!(s.list("p").unwrap()[0].state, StreamState::Live);
+    }
+
+    #[test]
+    fn a_pause_that_couldnt_be_saved_is_saved_by_the_retry_without_asking_again() {
+        let (dir, s) = streams();
+        let api = Fake::default();
+        start(&s, &api, Visibility::Anyone);
+        saves(&dir, false);
+        assert!(s.sync_paused(&|| true, |_, _| Ok(&api)));
+        let asked = api.sent.borrow().len();
+        assert!(s.sync_paused(&|| true, |_, _| Ok(&api)), "still unsaved");
+        saves(&dir, true);
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
+        assert_eq!(api.sent.borrow().len(), asked);
+        let again = Streams::new(dir.path().to_path_buf());
+        assert_eq!(again.list("p").unwrap()[0].state, StreamState::Paused);
+    }
+
+    #[test]
+    fn a_narrowing_goes_out_when_it_cant_be_saved_and_a_widening_waits() {
+        let (dir, s) = streams();
+        let api = Fake::default();
+        let id = start(&s, &api, Visibility::Anyone).id;
+        let shown = || {
+            let v = s.list("p").unwrap().remove(0);
+            (v.visibility, v.visibility_unconfirmed)
+        };
+        saves(&dir, false);
+        assert_eq!(
+            s.set_visibility("p", &id, Visibility::Members, &api, &|| false),
+            Err("Yoke couldn't save this live stream on this Mac.".into())
+        );
+        assert_eq!(api.visibility.borrow()[&id], Visibility::Members);
+        assert_eq!(shown(), (Visibility::Members, false));
+        let last = log(&dir).pop().unwrap();
+        assert_eq!(
+            (last["action"].as_str(), last["visibility"].as_str()),
+            (Some("stream_visibility"), Some("members"))
+        );
+        let asked = api.sent.borrow().len();
+        assert_eq!(
+            s.set_visibility("p", &id, Visibility::Anyone, &api, &|| false),
+            Err("Yoke couldn't save this live stream on this Mac.".into())
+        );
+        assert_eq!(api.sent.borrow().len(), asked, "widened with nothing saved");
+        assert_eq!(shown(), (Visibility::Members, false));
+        // Reading what the server holds saves it too.
+        saves(&dir, true);
+        api.lists(&id);
+        s.read_viewers("p", &id, &api, Instant::now()).unwrap();
+        let again = Streams::new(dir.path().to_path_buf());
+        assert_eq!(again.list("p").unwrap()[0].visibility, Visibility::Members);
+    }
+
+    #[test]
+    fn a_narrowing_neither_saved_nor_answered_reads_as_unconfirmed_and_can_be_undone() {
+        let (dir, s) = streams();
+        let api = Fake::default();
+        let id = start(&s, &api, Visibility::Anyone).id;
+        saves(&dir, false);
+        *api.lost.borrow_mut() = true;
+        assert_eq!(
+            s.set_visibility("p", &id, Visibility::Members, &api, &|| false),
+            Err("no answer".into())
+        );
+        assert_eq!(api.visibility.borrow()[&id], Visibility::Members);
+        assert!(s.list("p").unwrap()[0].visibility_unconfirmed);
+        *api.lost.borrow_mut() = false;
+        saves(&dir, true);
+        s.set_visibility("p", &id, Visibility::Anyone, &api, &|| false)
+            .unwrap();
+        assert_eq!(api.visibility.borrow()[&id], Visibility::Anyone);
+    }
+
+    #[test]
+    fn a_change_of_who_can_watch_with_no_answer_is_logged_as_unconfirmed() {
+        let (dir, s) = streams();
+        let api = Fake::default();
+        let id = start(&s, &api, Visibility::Anyone).id;
+        *api.lost.borrow_mut() = true;
+        assert!(s
+            .set_visibility("p", &id, Visibility::Members, &api, &|| false)
+            .is_err());
+        *api.lost.borrow_mut() = false;
+        s.set_visibility("p", &id, Visibility::Members, &api, &|| false)
+            .unwrap();
+        *api.lost.borrow_mut() = true;
+        assert!(s
+            .set_visibility("p", &id, Visibility::Anyone, &api, &|| false)
+            .is_err());
+        // Refused here, so the server was never asked: no line.
+        assert!(s
+            .set_visibility("p", &id, Visibility::Anyone, &api, &|| true)
+            .is_err());
+        s.stop("p", &id, &api).unwrap();
+        let lines = log(&dir);
+        let got: Vec<_> = lines
+            .iter()
+            .map(|l| {
+                (
+                    l["action"].as_str().unwrap(),
+                    l["visibility"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("stream_start", "anyone"),
+                ("stream_visibility_unconfirmed", "members"),
+                ("stream_visibility", "members"),
+                ("stream_visibility_unconfirmed", "anyone"),
+                ("stream_stop", "members"),
+            ]
+        );
+        assert_eq!(
+            lines[1]["undo"],
+            "choose who can watch again, or stop the stream"
         );
     }
 
@@ -2598,6 +2812,53 @@ mod tests {
             assert!(!s.pause_pending(false));
             assert_eq!(log(&dir).pop().unwrap()["action"], "stream_ended");
         }
+    }
+
+    #[test]
+    fn a_stream_found_ended_never_shows_as_live_when_that_cant_be_saved() {
+        let (dir, s) = streams();
+        let api = Fake::default();
+        let id = start(&s, &api, Visibility::Anyone).id;
+        api.gone.borrow_mut().push(id.clone());
+        saves(&dir, false);
+        let answer = s.set_visibility("p", &id, Visibility::Members, &api, &|| false);
+        assert_eq!(answer.unwrap_err(), "That live stream has ended.");
+        assert!(s.list("p").unwrap().is_empty());
+        assert_eq!(log(&dir).pop().unwrap()["action"], "stream_ended");
+        saves(&dir, true);
+    }
+
+    #[test]
+    fn a_set_live_that_cant_be_saved_is_shown_and_logged_and_isnt_asked_again() {
+        let (dir, s) = streams();
+        let api = Fake::default();
+        let id = start(&s, &api, Visibility::Anyone).id;
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
+        api.set_stream_paused(&id, true, None).unwrap();
+        assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
+        // The disk fills once the server has been asked for the pause that Set live undoes.
+        let before = api.sent.borrow().len();
+        let answer = s.set_live("p", &id, &api, &|| {
+            if api.sent.borrow().len() > before {
+                saves(&dir, false);
+            }
+            false
+        });
+        assert_eq!(
+            answer.unwrap_err(),
+            "Yoke couldn't save this live stream on this Mac."
+        );
+        assert!(!api.paused.borrow()[&id], "the server set it live");
+        assert_eq!(s.list("p").unwrap()[0].state, StreamState::Live);
+        assert_eq!(log(&dir).pop().unwrap()["action"], "stream_live");
+        assert!(!s.pause_pending(false), "nothing is owed for it");
+        // The next pass saves it, and asks the server nothing.
+        saves(&dir, true);
+        let asked = api.sent.borrow().len();
+        assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
+        assert_eq!(api.sent.borrow().len(), asked);
+        let again = Streams::new(dir.path().to_path_buf());
+        assert!(!again.pause_pending(false));
     }
 
     #[test]

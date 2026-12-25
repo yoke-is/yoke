@@ -1,8 +1,8 @@
 // An agent's mark colour in the agents panel and its live view's header, from its kitchen
-// state, its questions waiting in the thread, an optional tip it alone is held at, and its task bead (the one its ticket starts with, else the one claimed under its name).
+// state, its questions waiting in the thread, an optional tip it alone is held at, a prompt the lead has, and its task bead (the one its ticket starts with, else the one claimed under its name).
 
 import { agents } from "../agents";
-import { atTip } from "../agentPrompts";
+import { atTip, leadAgents } from "../agentPrompts";
 import { agentColor, colorWhy, taskBead, type TaskFacts } from "../agentLogic";
 import { chat, writableAgents } from "../chat";
 import { asksByAsker, CONCIERGE, type AgentAsk } from "../thread";
@@ -32,6 +32,6 @@ export function questionsOf(p: Project, a: Pick<AgentState, "name" | "role">): r
  *  panel's tasks), whose state colours the mark as the agent's own task would. */
 export function markColor(p: Project, a: AgentState, borrowed?: { bead: string; project: string }): { color: LightColor; why: string } {
   const facts = borrowed ? beadFacts(borrowed.project, borrowed.bead) : taskFacts(p.id, a);
-  const task = { ...facts, asked: questionsOf(p, a).length > 0, tip: atTip(p, a.name) };
+  const task = { ...facts, asked: questionsOf(p, a).length > 0, tip: atTip(p, a.name), lead: leadAgents(p).includes(a.name) };
   return { color: agentColor(a, task), why: colorWhy(a, task) };
 }

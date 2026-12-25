@@ -441,10 +441,13 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       visibility = nextVisibility;
       hide = nextHide;
       if (picked) rememberVisibility(nextVisibility, version, item.stream);
-      if (hideSensitiveShown(nextVisibility)) rememberHide(nextVisibility, nextHide);
+      // A stream's Hide is locked, not picked, so it never changes the one picked for items.
+      if (!item.stream && hideSensitiveShown(nextVisibility)) rememberHide(nextVisibility, nextHide);
       refresh();
       return;
     }
+    // Kept even if this is refused or never confirmed: the next stream mustn't start wider than was last asked.
+    if (item.stream && nextVisibility === "members") rememberVisibility("members", version, true);
     const success = nextVisibility === visibility ? "Link updated." : "Visibility updated.";
     void run("changing link visibility", success, "Couldn't change link visibility.", async () => {
       making = "Updating the link…";
@@ -464,7 +467,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       visibility = link.visibility;
       hide = link.hide ?? nextHide;
       if (picked) rememberVisibility(visibility, version, item.stream);
-      if (hideSensitiveShown(visibility)) rememberHide(visibility, hide);
+      if (!item.stream && hideSensitiveShown(visibility)) rememberHide(visibility, hide);
       // A stream keeps its link, which an unconfirmed one was only shown without.
       if (!item.stream && link.url !== current.url && dialog.open) {
         status.textContent = "Made a new link for this. The old one no longer opens.";
