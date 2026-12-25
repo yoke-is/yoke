@@ -232,13 +232,14 @@ function projectSections(rows: HTMLElement[]): HTMLElement | null {
 
 /** Folds the sidebar to its icons, or opens it again; the choice is kept for this window. */
 function sideToggle(rail: boolean): HTMLElement {
-  return iconButton(rail ? PanelLeftOpen : PanelLeftClose, rail ? "Open the sidebar" : "Collapse the sidebar", () => {
+  return focusKeyed(iconButton(rail ? PanelLeftOpen : PanelLeftClose, rail ? "Open the sidebar" : "Collapse the sidebar", () => {
     // A rename in progress has no room in the rail: it ends unsaved, as Escape would.
     if (state.mode.kind === "rename") state.mode = { kind: "view" };
     setSideCollapsed(!rail);
     render();
+    // WebKit doesn't focus a clicked button, so the redraw had no focus to give back.
     document.querySelector<HTMLElement>("nav.side .side-toggle")?.focus();
-  }, "side-toggle");
+  }, "side-toggle"), "side-toggle");
 }
 
 /** A row's words, which a sidebar folded to icons keeps only for screen readers and tooltips. */
