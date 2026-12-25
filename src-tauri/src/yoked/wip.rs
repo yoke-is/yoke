@@ -51,6 +51,8 @@ pub struct Work<'a> {
     pub remote: &'a str,
     /// What this same agent's last push left on the task's branch there.
     pub last: Option<&'a str>,
+    /// An earlier agent's work there, which this one started from.
+    pub earlier: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,7 +77,7 @@ pub enum Pushed {
     Lost,
     /// The checkout is in the middle of a rebase or a bisect, so its commit isn't the agent's work yet.
     Midway,
-    /// The commit doesn't follow the last one pushed, which one of the agent's branches still holds.
+    /// The commit neither follows the last one pushed nor rewrites it.
     Parted,
     /// The project's repository lacks part of its history, so it can't be pushed anywhere.
     Partial,
@@ -359,10 +361,10 @@ impl Wip {
         Ok(steps.iter().any(|s| dir.join(s).exists()))
     }
 
-    /// Whether what was pushed at `last` already has `commit`; none when git can't tell.
-    pub fn within(&self, project: &str, commit: &str, last: &str) -> Option<bool> {
+    /// Whether `last` already has `commit`, in the repository at `dir`; none when git can't tell.
+    pub fn within(&self, dir: &Path, commit: &str, last: &str) -> Option<bool> {
         let has = ["merge-base", "--is-ancestor", commit, last];
-        match self.git(&self.repo(project), &[], &has, LOCAL).ok()?.code {
+        match self.git(dir, &[], &has, LOCAL).ok()?.code {
             Some(0) => Some(true),
             Some(1) => Some(false),
             _ => None,
@@ -432,15 +434,26 @@ impl Wip {
         Ok(repo)
     }
 
-    /// Whether a branch of the repository `folder` is in still holds `commit`.
-    fn kept(&self, folder: &Path, commit: &str) -> Result<bool, String> {
-        let with = format!("--contains={commit}");
-        let find = ["for-each-ref", "--count=1", &with, "refs/heads"];
-        let found = Self::ok(
-            self.git(folder, &[], &find, LOCAL)?,
-            "looking for the last push on the agent's branches",
-        )?;
-        Ok(!found.is_empty())
+    /// What became of `commit` in `folder`'s checkout, by its own record of where it has been: the
+    /// commit that amends, rebases and later commits led to from it. Going elsewhere, as a checkout
+    /// or a reset does, isn't followed.
+    fn became(&self, folder: &Path, commit: &str) -> Result<String, String> {
+        let list = ["reflog", "show", "--format=%H %gs", "HEAD", "--"];
+        let out = Self::ok(self.git(folder, &[], &list, LOCAL)?, "reading the reflog")?;
+        let steps: Vec<(&str, &str)> = out
+            .lines()
+            .rev()
+            .filter_map(|l| l.split_once(' '))
+            .collect();
+        let mut now = commit;
+        for pair in steps.windows(2) {
+            let ((from, _), (to, how)) = (pair[0], pair[1]);
+            let on = ["commit", "rebase", "pull", "merge", "cherry-pick", "revert"];
+            if from == now && on.iter().any(|w| how.starts_with(w)) {
+                now = to;
+            }
+        }
+        Ok(now.into())
     }
 
     /// Bring `commit` from the project's repository into the node's.
@@ -597,14 +610,20 @@ impl Wip {
         let mut replaces = None;
         if let Some(last) = work.last {
             let within = |a: &str, b: &str| {
-                self.within(work.project, a, b)
+                self.within(&repo, a, b)
                     .ok_or("comparing it with the last push failed")
             };
             if within(&commit, last)? {
                 return Ok(Pushed::Nothing);
             }
             if !within(last, &commit)? {
-                if self.kept(work.folder, last)? {
+                if let Some(theirs) = work.earlier {
+                    if within(theirs, last)? && !within(theirs, &commit)? {
+                        return Ok(Pushed::Behind);
+                    }
+                }
+                let now = self.became(work.folder, last)?;
+                if now == last || self.within(&repo, &now, &commit) != Some(true) {
                     return Ok(Pushed::Parted);
                 }
                 replaces = Some(last);
@@ -738,6 +757,7 @@ mod tests {
                 git_dir: &self.at("project/.git"),
                 remote: &self.remote,
                 last: last.as_deref(),
+                earlier: None,
             };
             let done = self.wip.push(&work, &|_| seen, &|| holds);
             if let Ok(Pushed::Commit(c)) = &done {
@@ -944,6 +964,7 @@ mod tests {
             git_dir: &r.at("project/.git"),
             remote: &r.remote,
             last: None,
+            earlier: None,
         };
         let see = |_: &str| {
             asked.set(true);
@@ -1038,6 +1059,7 @@ mod tests {
             git_dir: &dot,
             remote: &r.remote,
             last: None,
+            earlier: None,
         };
         // Swapped once everything was looked at.
         let look = |_: &str| {

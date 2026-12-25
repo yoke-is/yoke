@@ -63,7 +63,7 @@ const MOVED: &str = "The project's folder now belongs to another git repository.
 const SHARED: &str =
     "Another agent works in the same folder, so whose commits are whose can't be told.";
 const BEHIND: &str =
-    "The task's branch holds earlier work this agent didn't start from, and it is never overwritten.";
+    "The task's branch holds an earlier agent's work that this one's commits don't build on, and it is never overwritten.";
 const FAILED: &str =
     "The last push to the project's git remote didn't go through. It is tried again.";
 const UNREACHED: &str = "The project's git remote couldn't be reached. It is tried again.";
@@ -74,7 +74,7 @@ const FINISHED: &str =
     "The agent finished before its last commit was saved. It isn't tried again: the commit is only in the agent's folder on this Mac.";
 const UNREAD: &str = "The agent's folder couldn't be read, so its last commit may not be saved.";
 const MIDWAY: &str = "The agent's folder is in the middle of a rebase or a bisect. Its commits are saved once that is done.";
-const PARTED: &str = "The agent went on from an older commit, and what was saved before is still on another of its branches. That stays saved, and the newer commits aren't.";
+const PARTED: &str = "The agent went on from an older commit, without the work saved before. That stays saved, and the newer commits aren't.";
 const PARTIAL: &str =
     "The project's folder doesn't hold its whole history (a shallow or partial clone), so commits made there can't be saved.";
 
@@ -115,9 +115,14 @@ struct Take {
 }
 
 impl Take {
-    /// Whether `head` is the agent's own work on the task.
-    fn made(&self, head: &str) -> bool {
-        ![&self.base, &self.earlier].contains(&&Some(head.to_string()))
+    /// Whether `head`, which isn't what was sent, holds nothing of the agent's that is new: it is, or
+    /// is before, what was sent, or what the agent began with.
+    fn older(&self, wip: &Wip, head: &str) -> bool {
+        let folder = Path::new(&self.folder);
+        let from = [&self.base, &self.earlier, &self.sent];
+        from.into_iter()
+            .flatten()
+            .any(|c| c == head || wip.within(folder, head, c) == Some(true))
     }
 }
 
@@ -463,6 +468,7 @@ pub(super) fn begin(shared: &Arc<Shared>, by: &Agent, take: &Working) -> Value {
             git_dir: &repo.git_dir,
             remote: &repo.remote,
             last: None,
+            earlier: None,
         };
         let base = first.flatten();
         let found = wip.earlier(&work, base.as_deref(), &dir.join("work.bundle"));
@@ -581,20 +587,22 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
         if late() {
             say(Some(FAILED));
         } else if !nothing && !ended {
+            // Whatever it holds is looked at as soon as it reads again.
+            shared.lock().backup.tried.remove(id);
             say(Some(UNREAD));
         }
         return;
     };
     let saved = take.sent.as_deref() == Some(&head);
-    if saved && !waited {
-        return say(None);
+    if take.tried.as_deref() == Some(&head) && !waited {
+        return;
     }
-    // Back at a commit from before: a newer one that didn't go still hasn't.
-    let older = match &take.sent {
-        None => !take.made(&head),
-        Some(sent) => !saved && wip.within(&take.project, &head, sent) == Some(true),
-    };
-    if older || take.tried.as_deref() == Some(&head) && !waited {
+    if !saved && take.older(&wip, &head) {
+        // One that didn't go still hasn't, but the folder reads again and is in the middle of nothing.
+        let passed = [UNREAD, MIDWAY].map(Some).contains(&take.why.as_deref());
+        if passed {
+            say(None);
+        }
         return;
     }
     if !saved && shares(shared, &wip, id, &take.folder) {
@@ -661,6 +669,7 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
         git_dir: &repo.git_dir,
         remote: &repo.remote,
         last: take.sent.as_deref().filter(|_| there),
+        earlier: take.earlier.as_deref(),
     };
     let holds = || {
         let s = shared.lock();
@@ -770,29 +779,31 @@ impl Drop for Free {
 /// Settle the takes this Mac no longer has: one with nothing left to save is forgotten, and one
 /// whose last commit didn't go says so.
 fn settle(shared: &Arc<Shared>, working: &[Working]) {
-    let over: Vec<(String, Take, bool)> = {
+    let over: Vec<(String, Take, bool, bool)> = {
         let s = shared.lock();
         (s.backup.saved.takes.iter())
             .filter(|(id, _)| !working.iter().any(|w| w.id == **id))
             .filter(|(id, _)| !s.backup.busy.contains(*id))
-            .map(|(id, t)| (id.clone(), t.clone(), s.work.finished(id)))
+            .map(|(id, t)| {
+                let late = s.backup.late.contains(id);
+                (id.clone(), t.clone(), s.work.finished(id), late)
+            })
             .collect()
     };
     let old = now_secs().saturating_sub(IDS_KEPT_DAYS * 86_400);
-    for (id, t, finished) in over {
+    for (id, t, finished, late) in over {
         // It isn't tried again now, whatever is answered or resumed.
         let waited = [FAILED, UNREACHED, STOPPED, ASKED, MIDWAY].map(Some);
-        // Its last commit went, and the question is only of a remote set since.
-        let went = t.sent.is_some() && t.sent == t.tried && t.why.as_deref() == Some(ASKED);
+        // Its last commit went, and what is said is only of a remote set since.
+        let unread = t.why.as_deref() == Some(UNREAD);
+        let went = t.sent.is_some() && t.sent == t.tried && !late && !unread;
         let gave_up = !t.over && !went && waited.contains(&t.why.as_deref());
         // What was finished had its last push before the server heard, and its agent may since have
         // gone on to another task in the same folder.
         let left = !t.over && !finished && t.why.is_none() && {
             let new = |w: Wip| {
                 let h = w.head(Path::new(&t.folder))?;
-                let sent = t.sent.as_ref();
-                let had = sent.is_some_and(|s| w.within(&t.project, &h, s) == Some(true));
-                Ok(t.made(&h) && sent != Some(&h) && !had)
+                Ok(!t.older(&w, &h))
             };
             wip(shared, || false).and_then(new).unwrap_or(false)
         };

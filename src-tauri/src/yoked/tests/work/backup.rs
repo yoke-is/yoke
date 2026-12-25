@@ -886,7 +886,7 @@ fn work_on_a_second_branch_never_replaces_what_the_first_still_holds() {
     s.sees(&r, "t-1", &one);
     git(&a.folder, &["checkout", "-q", "-b", "second-part", "main"]);
     commit(&a.folder, "other");
-    s.sees_why(&mut r, "another of its branches");
+    s.sees_why(&mut r, "without the work saved before");
     assert_eq!(r.on_remote("t-1"), one);
 }
 
@@ -1004,6 +1004,31 @@ fn saved_work_is_asked_about_again_when_the_remote_changes_with_no_new_commit() 
     git(&a.folder, &["remote", "set-url", "origin", &other]);
     s.sees_why(&mut r, "haven't said yet");
     assert_eq!(r.shown()["ask"], json!(other));
+    // It stays said, and is logged once.
+    for _ in 0..25 {
+        s.next();
+        assert!(r.why().contains("haven't said yet"), "{}", r.shown());
+    }
+    assert_eq!(r.log_count("work.not_saved"), 1);
+}
+
+#[test]
+fn work_saved_before_the_remote_changed_isnt_said_to_be_lost_when_the_new_one_fails() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let c = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &c);
+    let nowhere = r.at("nowhere.git").to_string_lossy().into_owned();
+    git(&a.folder, &["remote", "set-url", "origin", &nowhere]);
+    s.sees_why(&mut r, "couldn't be reached");
+    finishes(&mut s, &mut a, "t-1");
+    let until = Instant::now() + HANG;
+    while r.shown()["not_saved"] != json!([]) {
+        assert!(Instant::now() < until, "{}", r.shown());
+        s.next();
+    }
 }
 
 #[test]
@@ -1018,4 +1043,89 @@ fn a_project_without_its_whole_history_says_its_work_cant_be_saved() {
     takes(&mut s, &mut a, "t-1", 1);
     commit(&a.folder, "one");
     s.sees_why(&mut r, "whole history");
+}
+
+#[test]
+fn an_agent_that_starts_over_from_main_never_replaces_what_was_saved() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    // Amended, which does replace it.
+    git(&a.folder, &["commit", "-q", "--amend", "-m", "one again"]);
+    let one = git(&a.folder, &["rev-parse", "HEAD"]);
+    s.sees(&r, "t-1", &one);
+    // On no branch, as an agent told to go on from earlier work is.
+    git(&a.folder, &["checkout", "-q", "--detach", "main"]);
+    commit(&a.folder, "over");
+    s.sees_why(&mut r, "without the work saved before");
+    assert_eq!(r.on_remote("t-1"), one);
+}
+
+#[test]
+fn an_agent_never_rewrites_the_earlier_ones_commits_away() {
+    let mut r = project(private, SOON);
+    let (mut a, mut b) = (r.worker("a1"), r.worker("b1"));
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let one = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &one);
+    takes(&mut s, &mut b, "t-1", 2);
+    git(&b.folder, &["checkout", "-q", "--detach", &one]);
+    let two = commit(&b.folder, "two");
+    s.sees(&r, "t-1", &two);
+    // Its own it may.
+    git(&b.folder, &["commit", "-q", "--amend", "-m", "two again"]);
+    let two = git(&b.folder, &["rev-parse", "HEAD"]);
+    s.sees(&r, "t-1", &two);
+    git(&b.folder, &["rebase", "-q", "--onto", "main", &one]);
+    s.sees_why(&mut r, "never overwritten");
+    assert_eq!(r.on_remote("t-1"), two);
+}
+
+#[test]
+fn a_bisect_with_nothing_committed_saves_and_says_nothing() {
+    let mut r = project(private, SOON);
+    commit(&r.at("project"), "second");
+    commit(&r.at("project"), "third");
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    git(&a.folder, &["bisect", "start", "HEAD", "HEAD~2"]);
+    looks(&mut s);
+    assert_eq!(r.shown()["not_saved"], json!([]));
+    git(&a.folder, &["bisect", "reset"]);
+    finishes(&mut s, &mut a, "t-1");
+    looks(&mut s);
+    assert_eq!(r.shown()["not_saved"], json!([]));
+    assert_eq!(r.on_remote("t-1"), "");
+}
+
+#[test]
+fn a_folder_that_reads_again_is_no_longer_said_not_to() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let (dot, aside) = (a.folder.join(".git"), a.folder.join("aside"));
+    fs::rename(&dot, &aside).unwrap();
+    s.sees_why(&mut r, "couldn't be read");
+    fs::rename(&aside, &dot).unwrap();
+    let until = Instant::now() + HANG;
+    while r.shown()["not_saved"] != json!([]) {
+        assert!(Instant::now() < until, "{}", r.shown());
+        s.next();
+    }
+    // The same once something was saved.
+    let c = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &c);
+    fs::rename(&dot, &aside).unwrap();
+    s.sees_why(&mut r, "couldn't be read");
+    fs::rename(&aside, &dot).unwrap();
+    let until = Instant::now() + HANG;
+    while r.shown()["not_saved"] != json!([]) {
+        assert!(Instant::now() < until, "{}", r.shown());
+        s.next();
+    }
 }
