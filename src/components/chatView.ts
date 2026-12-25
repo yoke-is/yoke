@@ -1046,7 +1046,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
     : h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, e.activity === "hired" ? "added" : e.activity === "clocked_out" ? "stopped" : "→"), pill(e.to));
   const where = agentChatMacs(e, state.projects);
   const copyText = () => withImages(p.id, text);
-  const tools = () => [copyButton(copyText, "Copy message"), msgMenu(copyText, undefined, keepMessageAction(p.id, e.id, () => text, "Message"))];
+  const tools = () => [copyButton(copyText, "Copy message"), msgMenu(copyText, undefined, keepRow(p.id, e.id, () => text, "Message"))];
   if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id, ...only },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()),
@@ -1476,7 +1476,16 @@ export function time(at: number, hour: "numeric" | "2-digit" = "numeric"): strin
   return new Date(at).toLocaleTimeString([], { hour, minute: "2-digit" });
 }
 
+/** Whether only the host sees row `key`: a message's id, or its reply's `id#n`. */
+const hostOnlyRow = (project: string, key: string): boolean => hostOnlyIds(chat.threads.get(project) ?? []).has(key.split("#")[0]!);
+
+/** Keeps a row's words in the Library, but for a row only the host sees, which the core refuses
+ *  (`add_here`), since the project's people see the Library. */
+const keepRow: typeof keepMessageAction = (project, key, text, title) =>
+  hostOnlyRow(project, key) ? null : keepMessageAction(project, key, text, title);
+
 function messageSecretLink(p: Project, id: string, author: string, read: () => string): HTMLButtonElement | null {
+  // The core refuses a link to a message only the host sees (`shared_message`).
   if (!mayShare(p, id.split("#")[0])) return null;
   const share = secretLinkButton(p.id, () => ({
     kind: "message",
@@ -1554,7 +1563,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     // The host's own window, for a file the host attached: a guest can name any path.
     const hostFiles = roleIn(p.id) === "host" && t.author.role === "host";
     // Keep reads the file on this Mac, so only in a project here (`attached_in` in library.rs).
-    const keepable = hostFiles && p.kitchen.host === "local";
+    const keepable = hostFiles && p.kitchen.host === "local" && !hostOnlyRow(p.id, t.id);
     const editFile = (f: SentFile) => {
       const sketch = hostFiles ? sketchId(f.path) : undefined;
       return sketch ? () => void editSketch(p, sketch, f.name) : undefined;
@@ -1571,7 +1580,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const deletable = () => { const now = sends(); return now.length === group.length && canDelete(now, viewerIn(p.id)); };
     const sentTools = t.wordsGone ? [] : [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
       share: messageSecretLink(p, t.id, authorName(t.author), sentText),
-      addToLibrary: keepMessageAction(p.id, t.id, sentText, "Message"),
+      addToLibrary: keepRow(p.id, t.id, sentText, "Message"),
       remove: mine && mayCancel(roleIn(p.id), joinedIn(p.id), browserGuest) ? {
         allowed: deletable,
         run: (from) => {
@@ -1647,7 +1656,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           copyButton(copyReply, "Copy message"),
           ...replyActions(replyKey, copyReply, replies, {
             share: messageSecretLink(p, replyKey, who, () => display),
-            addToLibrary: keepMessageAction(p.id, replyKey, () => copyableReply(r.text)),
+            addToLibrary: keepRow(p.id, replyKey, () => copyableReply(r.text)),
           }))),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
