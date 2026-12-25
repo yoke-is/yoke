@@ -1088,9 +1088,7 @@ fn answers_imessage(events: &[Event], e: &Event) -> bool {
 fn host_response(e: &Event) -> Option<u64> {
     // The host's iMessage brought into the thread isn't them writing in Yoke; their message that
     // quotes one is.
-    if crate::chat::private_to_host(e)
-        && !matches!(e, Event::Sent { text, .. } if text.starts_with(crate::chat::IMESSAGE_QUOTED))
-    {
+    if host_imessage(e) {
         return None;
     }
     match e {
@@ -3074,7 +3072,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
     }
 
     #[test]
-    fn a_message_typed_in_yoke_that_holds_the_imessage_mark_gets_no_responding_here() {
+    fn a_message_typed_in_yoke_that_holds_the_imessage_mark_isnt_an_imessage() {
         let s = setup();
         route(&s);
         let e: Event = serde_json::from_value(serde_json::json!({
@@ -3082,8 +3080,9 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             "text": format!("What does {}mean?", crate::chat::IMESSAGE_MARK)
         }))
         .unwrap();
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
         add(&s, &e);
-        tick(&s, 3_000, true);
+        assert_eq!(tick(&s, 3_000, true).mode, Mode::Here);
         assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
     }
 
