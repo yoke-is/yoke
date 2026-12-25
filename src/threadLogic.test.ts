@@ -58,7 +58,7 @@ describe("a thread's line", () => {
       return summarize(t.groups[0], t.under.get("a") ?? [], () => false, () => ["Concierge", "Yoke"])!.who.map((w) => ("agent" in w ? w.agent : "person"));
     };
     const lead = { label: "Yoke" };
-    expect(writers(sent("a", 1, lead), { ...said("a", 2), from: "Concierge" }, said("a", 3), { ...said("a", 4), from: "Yoke" })).toEqual(["Concierge"]);
+    expect(writers(sent("a", 1, lead), { ...said("a", 2), from: "Concierge" }, said("a", 3), { ...said("a", 4), from: "Yoke" })).toEqual([""]);
     expect(writers(sent("a", 1, lead), said("a", 2), { ...said("a", 3), from: "otter" })).toEqual(["", "otter"]);
     // The lead answered for the agent it was sent to; an agent named like the project is no lead.
     expect(writers(sent("a", 1, { cook: "Yoke", label: "Yoke" }), said("a", 2), { ...said("a", 3), from: "Concierge" })).toEqual(["Yoke", "Concierge"]);

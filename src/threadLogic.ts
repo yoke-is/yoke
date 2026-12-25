@@ -70,6 +70,7 @@ export function threadsIn(groups: readonly TurnGroup[], firstId: ReadonlyMap<str
 /** Whether what answers `t` goes in its thread: not Help's, nor the one reply a posted message is. */
 export const answersInThread = (t: Turn): boolean => !t.posted && !isHelpTurn(t);
 
+/** `agent` is empty for an answer that is from whoever `turn` went to. */
 export type Participant = { person: Author } | { agent: string; turn: Turn };
 export interface ThreadSummary {
   /** Messages under the first: people's, and agents' answers. */
@@ -100,7 +101,7 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
       }
       const agent = r.from || t.cook || "";
       const lead = agent ? agent !== t.cook && leads(t).includes(agent) : !t.bot;
-      said.push({ at: r.at, key: lead ? `lead|${t.to}` : `a|${t.to}|${agent || t.label}`, by: { agent, turn: t }, own: false, text: r.text });
+      said.push({ at: r.at, key: lead ? `lead|${t.to}` : `a|${t.to}|${agent || t.label}`, by: { agent: lead && !t.cook ? "" : agent, turn: t }, own: false, text: r.text });
     }
   }
   if (!said.length && !sum.progress) return null;

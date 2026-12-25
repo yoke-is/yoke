@@ -26,17 +26,17 @@ const thread = (): ChatEvent[] => [
 ];
 it("finds turns and replies by every word, accent- and case-blind, newest first, keyed as chat draws them", () => {
   const threads = new Map([["p", thread()]]);
-  const hits = messageMatches([{ id: "p", chief: "AP" }], threads, "CAFE login");
+  const hits = messageMatches([{ id: "p", name: "Yoke", chief: "AP" }], threads, "CAFE login");
   expect(hits.map((m) => [m.key, m.who, m.text])).toEqual([["m1#0", "AP", "Fixed the cafe login"], ["m1", "Lena", "Can you fix the café login?"]]);
-  expect(messageMatches([{ id: "p", chief: "AP" }], threads, "deploy")[0]).toMatchObject({ key: "o1#0", who: "AP" });
-  expect(messageMatches([{ id: "p" }], threads, "ticket")).toEqual([]);
-  expect(messageMatches([{ id: "p" }], threads, "c")).toEqual([]);
+  expect(messageMatches([{ id: "p", name: "Yoke", chief: "AP" }], threads, "deploy")[0]).toMatchObject({ key: "o1#0", who: "AP" });
+  expect(messageMatches([{ id: "p", name: "Yoke" }], threads, "ticket")).toEqual([]);
+  expect(messageMatches([{ id: "p", name: "Yoke" }], threads, "c")).toEqual([]);
 });
 it("searches only the projects it is given, and caps the newest", () => {
   const many: ChatEvent[] = Array.from({ length: MESSAGE_LIMIT + 5 }, (_, i) => ({ type: "sent", id: `s${i}`, at: i, text: "ping", to: "q", label: "AP" }));
   const threads = new Map([["p", thread()], ["q", many]]);
-  expect(messageMatches([{ id: "p" }], threads, "ping")).toEqual([]);
-  const hits = messageMatches([{ id: "q" }], threads, "ping");
+  expect(messageMatches([{ id: "p", name: "Yoke" }], threads, "ping")).toEqual([]);
+  const hits = messageMatches([{ id: "q", name: "Quay" }], threads, "ping");
   expect(hits).toHaveLength(MESSAGE_LIMIT);
   expect(hits[0].key).toBe(`s${MESSAGE_LIMIT + 4}`);
 });
@@ -51,9 +51,9 @@ it("cuts a snippet around the match and marks it in the original spelling", () =
 it("sees a thread that grew in place, and marks a match after a character outside the BMP", () => {
   const events = thread();
   const threads = new Map([["p", events]]);
-  expect(messageMatches([{ id: "p" }], threads, "zebra")).toEqual([]);
+  expect(messageMatches([{ id: "p", name: "Yoke" }], threads, "zebra")).toEqual([]);
   events.push({ type: "sent", id: "m9", at: 9, text: "zebra crossing", to: "p", label: "AP" });
-  expect(messageMatches([{ id: "p" }], threads, "zebra").map((m) => m.key)).toEqual(["m9"]);
+  expect(messageMatches([{ id: "p", name: "Yoke" }], threads, "zebra").map((m) => m.key)).toEqual(["m9"]);
   expect(snippet("🦊 found the Fox", "fox")).toEqual({ before: "🦊 found the ", match: "Fox", after: "" });
 });
 it("never cuts a snippet inside a character outside the BMP", () => {
@@ -75,4 +75,13 @@ it("groups ranked matches by kind, each kind where its best match ranks, keeping
   expect(byKind(ranked).map((x) => x.id)).toEqual(["t1", "t2", "t3", "p1", "p2", "a1"]);
   expect(byKind([])).toEqual([]);
 });
-
+it("credits each answer to the lead of the project asked, and again when a project is renamed", () => {
+  const events: ChatEvent[] = [
+    { type: "sent", id: "b", at: 1, text: "Ready?", to: "birch", label: "Birch" }, { type: "reply", id: "b", at: 2, file: "b.md", seq: null, is_final: true, text: "Ship today" },
+    { type: "sent", id: "c", at: 1, text: "Ready?", to: "cedar", label: "Cedar" }, { type: "reply", id: "c", at: 3, file: "c.md", seq: null, is_final: true, text: "Ship later" },
+  ];
+  const threads = new Map([["p", events]]);
+  const who = (birch: string) => messageMatches([{ id: "p", name: "Yoke", chief: "AP" }, { id: "birch", name: birch }, { id: "cedar", name: "Cedar" }], threads, "ship").map((m) => m.who);
+  expect(who("Birch")).toEqual(["Concierge (Cedar)", "Concierge (Birch)"]);
+  expect(who("Elm")).toEqual(["Concierge (Cedar)", "Concierge (Elm)"]);
+});

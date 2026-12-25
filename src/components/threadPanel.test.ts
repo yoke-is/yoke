@@ -92,6 +92,27 @@ describe("the thread panel", () => {
     expect(decodeReply(sends()[0].context)).toMatchObject({ id: "a", source: "reply|a|a.md", from: "AD" });
   });
 
+  it("tells apart the unnamed leads one message went to, signed or not, beside the thread and in the list", async () => {
+    const { chat, draw } = await start();
+    const { threadsView } = await import("./chatView");
+    const other = (id: string, name: string) => ({ ...p, id, name, chief: "" });
+    app.state.projects = [p, other("birch", "Birch"), other("cedar", "Cedar")];
+    try {
+      const both = { group_id: "g" };
+      chat.threads.set("p", [
+        sent("a", 1, "Ready?", { ...both, to: "birch", label: "Birch" }), sent("c", 1, "Ready?", { ...both, to: "cedar", label: "Cedar" }),
+        answer("a", 2, "Yes."), { ...answer("c", 3, "Not yet."), from: "Concierge" },
+      ] as never);
+      draw();
+      const faces = (el: ParentNode) => [...el.querySelectorAll<HTMLElement>(".thread-faces > *")].map((x) => [x.title, x.textContent]);
+      const want = [["Concierge (Birch)", "CB"], ["Concierge (Cedar)", "CC"]];
+      expect(faces(document.querySelector(".thread-bar")!)).toEqual(want);
+      const list = threadsView(p as never);
+      expect(faces(list.querySelector(".threads-item")!)).toEqual(want);
+      expect(list.querySelector(".threads-last")!.textContent).toBe("Concierge (Cedar): Not yet.");
+    } finally { app.state.projects = [p]; }
+  });
+
   describe("its secret link", () => {
     const link = () => document.querySelector<HTMLButtonElement>(".thread-panel .side-panel-head [aria-label='Secret link']");
     const quoting = (id: string) => ({ context: encodeReply({ id, source: `message|${id}`, from: "Owner", text: "x" }) });

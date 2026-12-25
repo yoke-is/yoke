@@ -5,6 +5,7 @@ import "../memory.css";
 import { memoryStorage } from "./memoryStorage";
 import { Ban, Bot, Bug, CircleHelp, Code, Flag, Gavel, GraduationCap, Lightbulb, Pencil, PencilLine, ShieldCheck, SlidersHorizontal, SquareCheckBig, Trash2, TriangleAlert, User } from "lucide";
 import { call, loadProjects, render, setMode, setView } from "../app";
+import { answererIn } from "../answerer";
 import { SOON } from "../renderSoon";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
@@ -541,7 +542,7 @@ export function memoryView(p: Project): HTMLElement {
   const allSaved = Array.isArray(got.saved) ? savedItems(got.saved, known, "all") : [];
   const visible = (item: Item) => passes(item.source, filter) && passesKind(item, kindFilter);
   const saved = allSaved.filter(visible);
-  const graph = mapGraph([...allSaved, ...found], got.beads, here.turns, chat.threads.get(p.id) ?? [], p.name, p.id);
+  const graph = mapGraph([...allSaved, ...found], got.beads, here.turns, chat.threads.get(p.id) ?? [], p.name, p.id, answererIn(p.id));
   const kinds = kindsIn(graph.items);
   if (kindFilter !== null && !kinds.some((k) => k.key === kindFilter)) kindFilter = null;
   const historyItems = graph.items.filter(visible);

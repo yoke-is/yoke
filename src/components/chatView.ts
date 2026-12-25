@@ -31,7 +31,7 @@ import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
 import { conciergeName, displayName, kindOf } from "../agentLogic";
 import { answererIn, leadNamesIn } from "../answerer";
-import { answerer } from "../answererLogic";
+import { answerer, answererApart } from "../answererLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
@@ -606,7 +606,7 @@ function threadRow(p: Project, t: MyThread, answerIds: ReadonlySet<string>): HTM
   const waiting = threadWaits(t, answerIds);
   const name = channelName(p.id, channel);
   const by = sum.newest!.by;
-  const who = sum.newest!.own ? "You" : "person" in by ? factsIn(p, by.person).name : by.agent || answererOf(p, by.turn);
+  const who = sum.newest!.own ? "You" : "person" in by ? factsIn(p, by.person).name : by.agent || answererApart(by.turn, p.id, [p, ...state.projects]);
   const words = (text: string) => firstLine(quoteText(withoutTicket(sentWithFiles(text))), 200);
   const open = openThread(p.id)?.root === root.id;
   const row = focusKeyed(button([
@@ -761,9 +761,9 @@ function participantFace(p: Project, who: ThreadSummary["who"][number]): HTMLEle
   const { turn } = who;
   const target = state.projects.find((x) => x.id === turn.to);
   const agent = agentFor(target ?? p, turn, who.agent || undefined);
-  const name = who.agent && who.agent !== turn.cook ? who.agent : turn.bot || turn.cook || !target ? turn.label : conciergeName(target);
+  const name = who.agent && who.agent !== turn.cook ? who.agent : answererApart(turn, p.id, [p, ...state.projects]);
   const kind = kindOf(agent?.backend);
-  if (!kind) return memberAvatar(initials(name), name);
+  if (!kind) return memberAvatar(initials(name.replace(/[()]/g, "")), name);
   const mark = kindIcon(kind);
   mark.title = name;
   mark.setAttribute("aria-label", name);
