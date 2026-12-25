@@ -232,6 +232,9 @@ async function check(task, work) {
   return ok;
 }
 
+/** Ctrl-C from a terminal can end a git command first; let its handler run before that error counts. */
+const settle = () => sleep(50);
+
 async function main() {
   const text = { type: "string" };
   const { values, positionals: [command] } = parseArgs({
@@ -262,6 +265,7 @@ async function main() {
     try {
       let work;
       try { work = await copyBefore(task, dir, command === "run" ? o.prompts : null); } catch (e) {
+        await settle();
         console.error(`skipped ${task.id}: ${e.message}`);
         process.exitCode = 1;
         continue;
@@ -272,9 +276,7 @@ async function main() {
         continue;
       }
       const row = await replay(task, o, dir, work);
-      // Ctrl-C from a terminal can end a git command first; let its handler run before this counts.
-      await sleep(50);
-      if (stopping) return;
+      await settle();
       console.log(`${row.landed ? "landed" : "not landed"} ${task.id}: ${row.rounds} review rounds, ${row.cost === null ? "cost not reported" : `$${row.cost.toFixed(2)}`}${row.problem ? `, ${row.problem}` : ""}`);
       try { appendFileSync(o.results, `${JSON.stringify(row)}\n`); } catch (e) {
         // It was paid for, so it is printed whole. The run ends here: the next result would be lost too.

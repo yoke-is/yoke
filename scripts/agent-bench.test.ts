@@ -195,12 +195,13 @@ describe("a replay", { timeout: 30_000 }, () => {
     expect(readFileSync(join(r.dir, "results.jsonl"), "utf8")).toBe("");
   });
 
-  it("records nothing when Ctrl-C reaches git too, as it does from a terminal", () => {
+  it.each(["reset", "archive"])("records nothing when Ctrl-C reaches git %s too, as it does from a terminal", (step) => {
     const r = repo();
     const git = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-    r.put("git", `[ "$1" = reset ] && { kill -INT $PPID; kill -INT $$; }; exec ${git} "$@"`);
-    const { rows, status } = r.run("printf 42 > answer.txt", "echo PASS");
+    r.put("git", `[ "$1" = ${step} ] && { kill -INT $PPID; kill -INT $$; }; exec ${git} "$@"`);
+    const { rows, stderr, status } = r.run("printf 42 > answer.txt", "echo PASS");
     expect(status).toBe(130);
+    expect(stderr).toBe("");
     expect(rows).toEqual([]);
   });
 
