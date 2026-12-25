@@ -3,6 +3,7 @@
 //   python3 scripts/check-ui.py -- node dev/agentThreadCompose.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openAgentLog } from './openAgentLog.mjs';
 
 const out = process.argv[2] ?? '.';
 const NAME = 'Agent-to-agent chat log';
@@ -15,7 +16,7 @@ async function openLog(query) {
   page.on('pageerror', (e) => page.errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&agentchats${query}`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  await page.getByRole('button', { name: NAME, exact: true }).first().click();
+  await openAgentLog(page);
   const panel = page.getByRole('complementary', { name: NAME });
   await panel.waitFor();
   return { page, panel };

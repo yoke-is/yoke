@@ -12,10 +12,12 @@ full+='|(^|/)Cargo\.(toml|lock)$|(^|/)rust-toolchain(\.toml)?$'
 # Read by the Rust build and tests through include_str! (needs-macos.test.sh finds every such file).
 full+='|^src/assets/yoke-lockup-line\.svg$|^src/voice/voiceLog\.json$|^src/limitPauseCases\.json$|^src/shortcuts\.json$|^test-fixtures/|^relay/test/fixtures/import-contract\.json$'
 # Bundled into the app by src-tauri/tauri*.json; the build fails if one is missing.
-full+='|^NOTICE-(sparkle|kitchen)$|^LICENSES/'
+full+='|^NOTICE-(sparkle|kitchen|unicode)$|^LICENSES/'
 # CI's own workflow defines the legs, and a Rust test reads it; the other script builds the bundled tmux.
 full+='|^\.github/workflows/ci\.yml$|^scripts/build-tmux\.sh$'
 full+='|^scripts/private-image-tracker-probe\.py$'
+# Also read through include_str!: the moments Memory asks Sparkle for.
+full+='|^src/memory/momentCatalog\.json$'
 # The script tests, and the Tauri CLI the release-script tests run.
 scripts='^(scripts/|\.github/)|^package(-lock)?\.json$'
 # The changelog scripts' tests (*.test.mjs) run in the web job's npm test, through vitest's default include.

@@ -37,7 +37,7 @@ def main():
     args = parser.parse_args()
     root = args.output.resolve()
     image = args.image_root.resolve() if args.image_root else root / "image-contents"
-    for path in (root, image):
+    for path in (root, image / "tracker"):
         if any(os.path.lexists(parent / ".beads") for parent in path.parents):
             parser.error(f"unsupported path below an ancestor .beads: {path}")
     bd = Path(shutil.which(str(args.bd)) or args.bd).resolve(strict=True)

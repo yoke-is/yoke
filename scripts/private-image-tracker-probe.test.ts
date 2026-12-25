@@ -30,3 +30,25 @@ it.each(["output", "output-link", "image", "image-link"])("refuses %s below an a
     expect(result.stderr).toContain("ancestor .beads");
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 15_000);
+
+
+it.each([false, true])("refuses a tracker in the image root before invoking bd (linked: %s)", (linked) => {
+  const root = mkdtempSync(join(tmpdir(), "tracker-image-root-"));
+  try {
+    const image = join(root, "image"), tracker = join(image, ".beads"), bd = join(root, "bd");
+    const output = join(root, "output"), alias = join(root, "alias");
+    mkdirSync(tracker, { recursive: true });
+    writeFileSync(join(tracker, "keep"), "original bytes");
+    writeFileSync(bd, '#!/bin/sh\n: > "$0.called"\nexit 17\n', { mode: 0o755 });
+    if (linked) symlinkSync(image, alias, "dir");
+    const result = spawnSync("python3", ["-I", probe, "--bd", bd, "--output", output,
+      "--phase", "prepare", "--image-root", linked ? alias : image], { encoding: "utf8", timeout: 10_000 });
+    expect(existsSync(`${bd}.called`), "bd must not run with a tracker in the image root").toBe(false);
+    expect(existsSync(output)).toBe(false);
+    expect(readdirSync(image)).toEqual([".beads"]);
+    expect(readdirSync(tracker)).toEqual(["keep"]);
+    expect(readFileSync(join(tracker, "keep"), "utf8")).toBe("original bytes");
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("ancestor .beads");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 15_000);
