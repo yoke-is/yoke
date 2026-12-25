@@ -6741,7 +6741,12 @@ impl HostRoom {
                     );
                 }
                 if let Some(accounts) = o.remove(ACCOUNTS) {
-                    o.insert("whose".into(), serde_json::json!(self.whose(&accounts)));
+                    let whose = serde_json::json!(self.whose(&accounts));
+                    // In a frame too full for it, guests go by the names.
+                    let size = serde_json::json!(o).to_string().len() + whose.to_string().len();
+                    if size + r#","whose":"#.len() <= MAX_PLAIN {
+                        o.insert("whose".into(), whose);
+                    }
                 }
             }
             // The agents come first: the people take what is left of the frame.

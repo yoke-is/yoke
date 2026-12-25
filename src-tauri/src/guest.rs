@@ -6256,9 +6256,15 @@ pub(crate) mod tests {
             .to_string()
             .len();
         // Each length up to the frame's own limit goes; one past it never did.
-        for spare in [20_000, 5_000, 200, 61, 60, 59, 30, 0] {
+        for spare in [
+            20_000, 5_000, 200, 61, 60, 59, 40, 39, 38, 37, 36, 35, 34, 30, 0,
+        ] {
             let jobs = "j".repeat(crate::room::MAX_PLAIN - empty - spare);
-            let snap = serde_json::json!({"agents": [], "jobs": jobs});
+            let mut snap = serde_json::json!({"agents": [], "jobs": jobs});
+            assert!(h.snapshot("agents", &snap).is_some(), "{spare} bytes left");
+            // Other words of the same length, since an unchanged frame isn't sent again.
+            snap["jobs"] = "k".repeat(jobs.len()).into();
+            snap["owner_accounts"] = serde_json::json!({"app": "host", "moss": "m1"});
             assert!(h.snapshot("agents", &snap).is_some(), "{spare} bytes left");
         }
     }
