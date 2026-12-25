@@ -302,6 +302,34 @@ impl Bd {
         Ok((tasks, others))
     }
 
+    /// The ids of the ordinary records that aren't tasks, which don't move. `export --all` can't say:
+    /// it gives only the ephemeral one of two records under one id.
+    fn hidden(&self) -> Result<BTreeSet<String>, String> {
+        let bad = |e| format!("bd's hidden records: {e}");
+        let infra = self.run(&["export", "--include-infra"], None)?;
+        let infra = infra.lines().filter(|l| l.trim_start().starts_with('{'));
+        let mut rows: Vec<Value> =
+            (infra.map(serde_json::from_str).collect::<Result<_, _>>()).map_err(bad)?;
+        rows.retain(|r| {
+            r["issue_type"]
+                .as_str()
+                .is_some_and(|k| BDS_OWN.contains(&k))
+        });
+        let list = [
+            "list",
+            "--include-templates",
+            "--all",
+            "--limit",
+            "0",
+            "--json",
+        ];
+        let listed: Vec<Value> = serde_json::from_str(&self.run(&list, None)?).map_err(bad)?;
+        rows.extend(listed.into_iter().filter(|r| r["is_template"] == true));
+        Ok((rows.iter().filter_map(|r| r["id"].as_str()))
+            .map(str::to_string)
+            .collect())
+    }
+
     /// Everything that moves: what `export` gives, and the tasks it leaves out. bd takes an ordinary
     /// task and an ephemeral record under one id, and gives each the other's comments, so that is
     /// refused unless the ordinary one is the copy an earlier move left. `was_locked` is whether Yoke
@@ -313,9 +341,15 @@ impl Bd {
         let copy = |t: &Task, of: &Task| {
             MADE.iter().all(|k| t.fields.get(*k) == of.fields.get(*k)) && (was_locked || t.same(of))
         };
+        let hidden = match all.is_empty() {
+            true => BTreeSet::new(),
+            false => self.hidden()?,
+        };
         let shared: Vec<&str> = (tasks.iter())
             .filter(|(id, t)| others.contains(*id) || all.get(*id).is_some_and(|of| !copy(t, of)))
-            .map(|(id, _)| id.as_str())
+            .map(|(id, _)| id)
+            .chain(hidden.iter().filter(|id| all.contains_key(*id)))
+            .map(String::as_str)
             .collect();
         if !shared.is_empty() {
             return Err(format!(

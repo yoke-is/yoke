@@ -776,14 +776,43 @@ fn an_id_an_ordinary_task_shares_with_an_ephemeral_record_moves_nothing() {
         let Some((_dir, bd)) = tracker_with(made) else {
             return;
         };
-        let server = Fake::default();
-        assert_eq!(
-            import(&bd, &server).unwrap_err(),
-            "bd has both an ordinary and an ephemeral record under the same id: tt-4. Nothing was moved. Leave one under each id, then try again."
-        );
-        assert!(server.staged.borrow().is_empty(), "nothing was sent");
-        bd.run(&["create", "Still open"], None).unwrap();
+        moves_nothing_for_tt_4(&bd);
     }
+}
+
+fn moves_nothing_for_tt_4(bd: &Bd) {
+    let server = Fake::default();
+    assert_eq!(
+        import(bd, &server).unwrap_err(),
+        "bd has both an ordinary and an ephemeral record under the same id: tt-4. Nothing was moved. Leave one under each id, then try again."
+    );
+    assert!(server.staged.borrow().is_empty(), "nothing was sent");
+    bd.run(&["create", "Still open"], None).unwrap();
+}
+
+#[test]
+fn an_id_an_ephemeral_task_shares_with_a_hidden_ordinary_message_moves_nothing() {
+    let Some((_dir, bd)) = tracker_with(&[
+        &["create", "Original", "--id", "tt-4"],
+        &["update", "tt-4", "-t", "message"],
+        &["create", "Scratch", "--id", "tt-4", "--ephemeral"],
+        &["comment", "tt-4", "Hidden words"],
+    ]) else {
+        return;
+    };
+    moves_nothing_for_tt_4(&bd);
+}
+
+#[test]
+fn an_id_an_ephemeral_task_shares_with_a_template_moves_nothing() {
+    let Some((_dir, bd)) = tracker_with(&[]) else {
+        return;
+    };
+    let template = r#"{"_type":"issue","id":"tt-4","title":"Pattern","status":"open","priority":2,"issue_type":"task","is_template":true}"#;
+    bd.run(&["import", "-"], Some(template)).unwrap();
+    let scratch = ["create", "Scratch", "--id", "tt-4", "--ephemeral"];
+    bd.run(&scratch, None).unwrap();
+    moves_nothing_for_tt_4(&bd);
 }
 
 #[test]
