@@ -885,6 +885,27 @@ fn an_unlocked_image_is_found_in_what_hdiutil_lists() {
 }
 
 #[test]
+fn an_open_image_that_hdiutil_leaves_out_for_a_moment_still_counts_as_attached() {
+    let dev = || Ok(Some("/dev/disk9".to_string()));
+    let cant = || Err("couldn't list".to_string());
+    // What each look answers, then what they say together, and how many looks that took.
+    let said = |looks: Vec<Result<Option<String>, String>>| {
+        let taken = std::cell::Cell::new(0);
+        let look = || {
+            taken.set(taken.get() + 1);
+            looks[taken.get() - 1].clone()
+        };
+        (seen_attached(look, Duration::ZERO), taken.get())
+    };
+    assert_eq!(said(vec![dev()]), (dev(), 1));
+    assert_eq!(said(vec![Ok(None), dev()]), (dev(), 2));
+    assert_eq!(said(vec![Ok(None), Ok(None), dev()]), (dev(), 3));
+    assert_eq!(said(vec![Ok(None), Ok(None), Ok(None)]), (Ok(None), 3));
+    // Not being able to tell isn't "no".
+    assert_eq!(said(vec![Ok(None), cant()]), (cant(), 2));
+}
+
+#[test]
 fn a_copied_data_folder_never_replaces_the_first_ones_key() {
     let (d, keys, disk, p) = stand_ins();
     settle(&p, &keys, &disk).unwrap();
