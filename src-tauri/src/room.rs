@@ -5350,7 +5350,7 @@ impl HostRoom {
         self.forget_snapshots();
         self.persist();
         // Whatever no longer needs the host's Approve goes now, as it would at the next tick.
-        let (mut frames, result) = self.release_ready(sous);
+        let (mut frames, result) = self.release_ready(sous, Some(member));
         // What is still held waits for the host's Approve. A request that can't be entered now is
         // entered with the host's answer, which isn't carried out without it.
         for mut h in std::mem::take(&mut self.room.held) {
@@ -5710,7 +5710,7 @@ impl HostRoom {
     /// through, after they were held (or before this Mac's Yoke could tell). A Viewer's stay for
     /// the host to answer.
     pub fn release_passing(&mut self, sous: &dyn Sous) -> Vec<Frame> {
-        let (frames, result) = self.release_ready(sous);
+        let (frames, result) = self.release_ready(sous, None);
         if let Err(e) = result {
             eprintln!("yoke: sending held messages that no longer wait: {e}");
         }
@@ -5718,16 +5718,23 @@ impl HostRoom {
     }
 
     /// Send every held message of an admitted Owner or Collaborator that no longer waits for the
-    /// host's Approve (`passes`).
-    fn release_ready(&mut self, sous: &dyn Sous) -> (Vec<Frame>, Result<(), String>) {
+    /// host's Approve (`passes`). `admission` is the member the caller tells itself why each of
+    /// theirs still waits.
+    fn release_ready(
+        &mut self,
+        sous: &dyn Sous,
+        admission: Option<&str>,
+    ) -> (Vec<Frame>, Result<(), String>) {
         let mut frames = self.refuse_moved(sous);
         let changed: Vec<(Held, String)> = (self.room.held.iter())
             .filter_map(|h| Some((h.clone(), self.new_reason(h, sous)?)))
             .collect();
         for (h, why) in &changed {
             self.set_capped(h, Some(why.clone()));
-            let error = Some(why.clone());
-            frames.push(self.ack(&h.id, &Ack::Held { error }));
+            if admission != Some(h.member.as_str()) {
+                let error = Some(why.clone());
+                frames.push(self.ack(&h.id, &Ack::Held { error }));
+            }
         }
         // Held for its agent's day, it now waits for the host's Approve instead (a new day, and
         // the agent no longer lets it through): its reason goes, and its sender hears so.
@@ -5739,7 +5746,9 @@ impl HostRoom {
             .collect();
         for h in &stale {
             self.set_capped(h, None);
-            frames.push(self.ack(&h.id, &Ack::Held { error: None }));
+            if admission != Some(h.member.as_str()) {
+                frames.push(self.ack(&h.id, &Ack::Held { error: None }));
+            }
         }
         if !stale.is_empty() || !changed.is_empty() {
             self.persist();
@@ -9534,8 +9543,19 @@ pub(crate) mod tests {
             matches!(&told[..], [Ack::Held { error: Some(e) }] if e.contains("1 request from Admins")),
             "{told:?}"
         );
-        h.room.members[0].role = RoomRole::Collaborator;
-        let out = h.release_passing(&sous);
+        h.room.links.push(SecretLink {
+            id: "l1".into(),
+            role: RoomRole::Collaborator,
+            secret: "s".into(),
+            created: 0,
+            expires: None,
+            lasts: None,
+            by: None,
+            by_role: None,
+        });
+        // They open the host's Collaborator link.
+        let moved = r#"{"v":1,"seq":4,"from":"relay","type":"member","body":"","member":"m1","name":"Sam","role":"collaborator","invite":"l1","admitted":true,"by":"reusable"}"#;
+        let out = h.on_frame(relay_frame(moved), &sous, &sam());
         let error = Some("app has taken 1 request from Collaborators today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".to_string());
         assert_eq!(
             acks(&h, &out),
@@ -9546,6 +9566,12 @@ pub(crate) mod tests {
         let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
         assert_eq!(saved.room.held[0].capped, error);
         assert!(h.release_passing(&sous).is_empty(), "told once");
+        // With no frame of theirs, the periodic check tells them.
+        h.room.members[0].role = RoomRole::Owner;
+        let out = h.release_passing(&sous);
+        assert!(
+            matches!(&acks(&h, &out)[..], [Ack::Held { error: Some(e) }] if e.contains("1 request from Admins"))
+        );
         assert_eq!(sous.to_cook.borrow().len(), 2);
     }
 
