@@ -143,6 +143,8 @@ pub struct Backup {
     /// When each take's commit was last tried; none since the node started, or since something
     /// changed that it waited for.
     tried: HashMap<String, Instant>,
+    /// The takes whose finish was sent without their last commit being looked at.
+    late: HashSet<String>,
     /// [`CALL`], unless a test can't wait that long.
     pub(super) call: Duration,
     /// The projects whose folder was read since the app named it.
@@ -172,6 +174,7 @@ impl Backup {
             saved,
             busy: HashSet::new(),
             tried: HashMap::new(),
+            late: HashSet::new(),
             call: CALL,
             read: HashSet::new(),
             open: Wip::open,
@@ -616,13 +619,19 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
         !s.stopped() && s.work.holds(id) && !s.backup.refused(&take.project, &repo.remote)
     };
     let done = wip.push(&work, &who, &holds);
+    let newest = wip.head(work.folder).ok();
     let mut s = shared.lock();
     let why = match done {
         Ok(Pushed::Commit(commit)) => {
+            // Its agent said it was done since, with a commit after this one.
+            let more = s.backup.late.contains(id) && newest.as_ref() != Some(&commit);
             let Some(t) = s.backup.saved.takes.get_mut(id) else {
                 return;
             };
-            (t.sent, t.why) = (Some(commit.clone()), None);
+            t.sent = Some(commit.clone());
+            if !more {
+                t.why = None;
+            }
             // It went with no answer: the remote is private after all.
             s.backup.saved.asks.remove(&take.project);
             s.backup.keep();
@@ -639,6 +648,12 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
             Some(STOPPED)
         }
         Ok(Pushed::Ask) if unreached.get() => Some(UNREACHED),
+        // They answered since the push looked.
+        Ok(Pushed::Ask) if s.backup.refused(&take.project, &repo.remote) => Some(REFUSED),
+        Ok(Pushed::Ask) if wip.public(&take.project).as_ref() == Some(&repo.remote) => {
+            s.backup.tried.remove(id);
+            return;
+        }
         Ok(Pushed::Ask) => {
             if let Some(said) = s.backup.ask(&take.project, &repo.remote) {
                 let _ = s.record(said);
@@ -674,6 +689,7 @@ pub(super) fn last(shared: &Arc<Shared>, by: &Agent, task: &str) {
             break;
         }
         if Instant::now() >= until {
+            s.backup.late.insert(id.clone());
             if let Some(said) = s.backup.because(&id, Some(FAILED)) {
                 let _ = s.record(said);
             }
@@ -730,6 +746,7 @@ fn settle(shared: &Arc<Shared>, working: &[Working]) {
         if t.at < old || !left && t.why.is_none() {
             b.saved.takes.remove(&id);
             b.tried.remove(&id);
+            b.late.remove(&id);
             b.keep();
         } else if let Some(t) = b.saved.takes.get_mut(&id).filter(|t| !t.over) {
             (t.over, t.bundle) = (true, None);

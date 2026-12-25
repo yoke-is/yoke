@@ -699,3 +699,86 @@ fn slow_to_read(r: &Rig) -> String {
     fs::set_permissions(slow.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
     format!("{}:/usr/bin:/bin", slow.display())
 }
+
+/// Holds each look at who can read a remote while `HELD` is true, noting that one came.
+static HELD: AtomicBool = AtomicBool::new(false);
+static CAME: AtomicBool = AtomicBool::new(false);
+/// One test at a time holds them.
+static HOLDS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn held_until_let_go(seen: Visibility) -> Visibility {
+    CAME.store(true, Ordering::SeqCst);
+    let until = Instant::now() + HANG;
+    while HELD.load(Ordering::SeqCst) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    seen
+}
+
+#[test]
+fn an_answer_given_while_a_push_is_looked_at_isnt_asked_for_again() {
+    let _one = HOLDS.lock().unwrap_or_else(|e| e.into_inner());
+    for allow in [false, true] {
+        let mut r = project(public, SOON);
+        let mut a = r.worker("a1");
+        let mut s = r.server(LEASE, json!([]));
+        takes(&mut s, &mut a, "t-1", 1);
+        commit(&a.folder, "one");
+        s.sees_why(&mut r, "haven't said yet");
+        HELD.store(true, Ordering::SeqCst);
+        CAME.store(false, Ordering::SeqCst);
+        r.n.shared.lock().backup.seen = |_, _| held_until_let_go(Visibility::Public);
+        let c = commit(&a.folder, "two");
+        s.serve_until("a look", &|| CAME.load(Ordering::SeqCst));
+        assert_eq!(r.may_go("w1", allow)["ok"], true);
+        HELD.store(false, Ordering::SeqCst);
+        if allow {
+            s.sees(&r, "t-1", &c);
+        } else {
+            s.sees_why(&mut r, "You chose not to");
+        }
+        let shown = r.shown();
+        assert_eq!(
+            (&shown["ask"], r.logged("work.ask_public")),
+            (&Value::Null, 1)
+        );
+        assert_eq!(shown["refused"].is_null(), allow);
+    }
+}
+
+#[test]
+fn an_earlier_push_that_lands_late_doesnt_hide_a_last_commit_that_didnt_go() {
+    let _one = HOLDS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut r = project(private, NEVER_AGAIN);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    HELD.store(true, Ordering::SeqCst);
+    CAME.store(false, Ordering::SeqCst);
+    {
+        let mut n = r.n.shared.lock();
+        n.backup.call = Duration::from_millis(200);
+        n.backup.seen = |_, _| held_until_let_go(Visibility::Private);
+    }
+    let one = commit(&a.folder, "one");
+    // The push reads the checkout before it asks who can read the remote.
+    s.serve_until("a look", &|| CAME.load(Ordering::SeqCst));
+    commit(&a.folder, "two");
+    a.ask("finish_task", json!({"task": "t-1"}));
+    let finish = s.until("finish");
+    // The remote takes nothing after the first push.
+    let hook = r.at("remote.git/hooks/update");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, format!("#!/bin/sh\n[ \"$3\" = {one} ]\n")).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    HELD.store(false, Ordering::SeqCst);
+    wait_for("the earlier push", &|| r.logged("work.saved") == 1);
+    assert!(!r.why().is_empty(), "the last commit didn't go");
+    s.answer(&finish, 200, json!({"task": "t-1"}));
+    assert_eq!(s.hears(&a)["ok"], true);
+    assert_eq!(r.on_remote("t-1"), one);
+    assert!(!r.why().is_empty(), "still so once finished");
+}
