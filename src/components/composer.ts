@@ -12,7 +12,7 @@ import { button, h } from "../dom";
 import { afterPrefix, codeRanges, quoteRanges } from "../markdown";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
-import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
+import { completions, cookMentionables, leadingCook, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import type { Run, TextBox } from "../voice/textBox";
@@ -535,8 +535,7 @@ function assemble(p: Project, text: string) {
   const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
   // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
   // A leading agent's name still says who it's for, so the references go after it.
-  const lead = references.length ? leadingMention(text) : null;
-  const split = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
+  const split = references.length ? leadingCook(text, projectCooks(p))?.after ?? 0 : 0;
   const words = references.reduceRight((w, id) => withRef(id, w), split ? text.slice(split).trimStart() : text);
   const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
   return { about, mentions, pasted, references, outgoing };

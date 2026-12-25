@@ -106,7 +106,7 @@ describe("@ a cook", () => {
     expect(pills(asCollaborator, "g1")).toEqual(["@codex-1", "@AD"]);
     const { knownMentions } = await import("./threadTestHelpers");
     // Then the groups, and the room's people, here only the guest themself.
-    expect(knownMentions(p as never).map((x) => x.handle)).toEqual(["AD", "yoke", "codex-1", "claude-1", "all", "all-people", "all-agents", "Sam"]);
+    expect(knownMentions(p as never).map((x) => x.handle)).toEqual(["AD", "yoke", "codex-1", "claude-1", "Builder", "all", "all-people", "all-agents", "Sam"]);
   });
 
   it("shows the cook's reply under the cook's name, and what the cook is doing while it waits", async () => {
@@ -521,5 +521,43 @@ describe("@ a cook", () => {
     expect(draftRecipients(p as never, "@codex-1 fix the flaky test")).toEqual(["Builder"]);
     expect(draftRecipients(p as never, "@codex-1")).toEqual([]);
     expect(draftRecipients(p as never, "what's next?")).toEqual([]);
+  });
+
+  it("sends a message to the agent whose given name it uses, as the draft marks it", async () => {
+    const m = await load();
+    const { agents } = await import("../agents");
+    agents.aliases = { p: { "codex-1": "claude-1 Helper", "claude-1": "Help Desk" } };
+    m.chat.threads.set("p", []);
+    const { composer } = await import("./composer");
+    const wrap = composer(p as never);
+    document.body.append(wrap);
+    const text = wrap.querySelector<TextBox>(".vc-text")!;
+    for (const [words, name, cook] of [
+      ["@claude-1 Helper can you look?", "@claude-1 Helper", "codex-1"],
+      ["@Help Desk can you look?", "@Help Desk", "claude-1"],
+      ["@claude-1 can you look?", "@claude-1", "claude-1"],
+    ]) {
+      text.value = words;
+      text.dispatchEvent(new Event("input"));
+      expect([...text.querySelectorAll(".agent-mention")].map((x) => x.textContent)).toEqual([name]);
+      expect(await m.sendMessage(p as never, words)).toBe(true);
+      expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: words, cook });
+    }
+    // Its name alone says nothing.
+    expect(await m.sendMessage(p as never, "@claude-1 Helper")).toBe(false);
+    expect(m.chat.sendError.get("p")).toBe("Say something after @codex-1.");
+    // Steering types only the words after the name.
+    await m.steerMessage(p as never, "@claude-1 Helper use the v2 API");
+    expect(call).toHaveBeenLastCalledWith("chat_send", expect.objectContaining({ steer: true, cook: "codex-1", text: "use the v2 API" }));
+  });
+
+  it("sends an invited person's message to the agent whose given name it starts with", async () => {
+    Object.assign(app.state, { role: "guest", joined: { name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] } });
+    const m = await load();
+    const { agents } = await import("../agents");
+    agents.aliases = { p: { "codex-1": "claude-1 Helper" } };
+    m.chat.threads.set("p", []);
+    expect(m.draftRecipients(p as never, "@claude-1 Helper can you look?")).toEqual(["claude-1 Helper"]);
+    expect(m.draftRecipients(p as never, "@claude-1 can you look?")).toEqual(["claude-1"]);
   });
 });

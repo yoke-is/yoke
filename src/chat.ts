@@ -27,7 +27,7 @@ import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
 import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
-import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
+import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, cookMentionables, leadingCook, leadingName, nameKey, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 import { decodeReply } from "./replyLogic";
 import { listen } from "@tauri-apps/api/event";
@@ -401,12 +401,13 @@ const routeIn = (p: Project, text: string) =>
  *  whoever it names: it leads with @help, or continues an open Help conversation and @-mentions
  *  no one. */
 function goesToHelp(p: Project, text: string, recipientText: string, groups: readonly string[], inChannel: SaidIn): boolean {
-  if (leadingMention(recipientText)?.[1].toLowerCase() === "help") return true;
+  const known = recipientMentions(p, ownProjects(), projectCooks);
+  if (leadingName(recipientText, known)?.key === "help") return true;
   // Help is the Concierge's, whom a channel of chosen agents doesn't hold.
   if (limitedChannel(p.id, saidIn(p, inChannel))) return false;
   if (continueHelp(text, threadTurns(p.id)) === text) return false;
-  const recipients = new Set([...recipientMentions(p, ownProjects(), projectCooks).map(({ handle }) => mentionKey(handle)), ...groups]);
-  return !authoredMentions(recipientText, (k) => recipients.has(k)).some((k) => recipients.has(k));
+  const recipients = new Set([...known.map(({ handle }) => nameKey(handle)), ...groups]);
+  return !authoredMentions(recipientText, (k) => recipients.has(k), known).some((k) => recipients.has(k));
 }
 
 /** Who the host's message goes to, past Help: whoever it @-mentions, else the agent it speaks to by
@@ -434,12 +435,13 @@ function hostTargets(p: Project, text: string, recipientText: string, context: s
  *  on with Help): the agent it starts by naming, else the Concierge. Said in a channel that holds
  *  only some agents (`inChannel`), one of them takes the Concierge's place, as for the host. */
 function guestTarget(p: Project, text: string, recipientText: string, context: string | undefined, help: boolean, inChannel: SaidIn): { target: Target; text: string } {
-  const only = leadingMention(recipientText)?.[1].toLowerCase() !== "help" ? limitedChannel(p.id, saidIn(p, inChannel)) : null;
+  const agents = cookMentionables(p.id, projectCooks(p));
+  const only = leadingName(recipientText, agents)?.key !== "help" ? limitedChannel(p.id, saidIn(p, inChannel)) : null;
   if (help && !only) text = continueHelp(text, threadTurns(p.id));
   const target = routeIn(p, text);
   if (!only || target.kind !== "kitchen") return { target, text };
   const concierge = new Set(recipientMentions(p, [p]).map(({ handle }) => mentionKey(handle)));
-  if (authoredMentions(recipientText, (k) => concierge.has(k)).some((k) => concierge.has(k))) return { target, text };
+  if (authoredMentions(recipientText, (k) => concierge.has(k), agents).some((k) => concierge.has(k))) return { target, text };
   const reply = decodeReply(context);
   const answered = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now());
   const cooks = projectCooks(p);
@@ -454,10 +456,9 @@ export function composerAgent(p: Project): { name: string; label: string } | und
   return only ? channelAgent(only.agents, projectCooks(p)) : undefined;
 }
 
-/** What the host's message to `cook` says once its leading @`cook` is taken off, as the agent gets it. */
-function bodyFor(text: string, cook: string): string {
-  const leading = leadingMention(text);
-  return leading?.[1].toLowerCase() === cook.toLowerCase() ? text.slice(leading[0].length) : text;
+/** What the host's message to `cook` says once its leading @name, its own or the one it was given, is taken off. */
+function bodyFor(text: string, { cook, label }: { cook: string; label: string }): string {
+  return text.slice(leadingCook(text, [{ name: cook, label }])?.after ?? 0);
 }
 
 /**
@@ -492,7 +493,7 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
 function hostRecipients(text: string, targets: SwarmTarget[]): { to: SwarmTarget[] } | { bare: string } {
   const to = withoutFrontDesks(targets);
   const [only] = to;
-  return to.length === 1 && only.kind === "cook" && !saysSomething(bodyFor(text, only.cook)) ? { bare: only.cook } : { to };
+  return to.length === 1 && only.kind === "cook" && !saysSomething(bodyFor(text, only)) ? { bare: only.cook } : { to };
 }
 
 /**

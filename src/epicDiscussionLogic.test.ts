@@ -131,6 +131,12 @@ describe("discussionMessage", () => {
     expect(discussionMessage("yoke-ep1", "what's left?", cooks, true, "ash").message).toBe("@ash re: epic-ep1 what's left?");
   });
 
+  it("names an agent written by its given name by its own, so the message still opens with it", () => {
+    const cooks = [{ name: "Fern", label: "Fern" }, { name: "cx-9", label: "Fern Helper" }];
+    expect(discussionMessage("yoke-7k2", "@Fern Helper, done yet?", cooks, false, "Fern")).toEqual({ message: "@cx-9, re: task-7k2 done yet?", recipient: "@cx-9, done yet?" });
+    expect(discussionMessage("yoke-7k2", "@Fern done yet?", cooks, false).message).toBe("@Fern re: task-7k2 done yet?");
+  });
+
   const cooks = [{ name: "otter" }];
   it("puts the epic ahead of the words, after a leading agent so it still gets it", () => {
     expect(discussionMessage("yoke-ep1", " what next? ", cooks)).toEqual({ message: "re: epic-ep1 what next?", recipient: "what next?" });
