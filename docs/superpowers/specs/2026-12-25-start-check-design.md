@@ -72,8 +72,8 @@ It starts with `Log:` so that every version of Yoke files it in the task's audit
 
 | The check has | Shown as | The agent |
 |---|---|---|
-| Any **Needs** line | "Needs 1 thing" | Hands the task back (section 4) |
-| No **Done when** or no **Looked at** | "Start check incomplete" | Fills it in, then starts |
+| Any **Needs** line not yet settled | "Needs 1 thing" | Hands the task back (section 4) |
+| No **Done when** or no **Looked at**, or a line Yoke can't read | "Start check incomplete" | Fills it in, then starts |
 | Any **Guess** | "2 guesses" | Starts |
 | None of these | "Nothing missing found" | Starts |
 
@@ -81,7 +81,7 @@ It starts with `Log:` so that every version of Yoke files it in the task's audit
 
 **A guess or a need?** It is a guess when the agent can recommend an answer and changing it later is cheap. Then it goes ahead, as the rule on reversible choices already tells it to. It is a need when a wrong answer would throw most of the work away, can't be undone, or isn't the agent's to give. The agent first tries the repo, the tracker and another agent.
 
-**The newest check on a task counts**, and each agent that starts the task posts its own. So one handed back and answered gets a fresh check, which reads the earlier one and the answer. Until then, a check older than the task's newest `Reading:`, or with its holds cleared, shows as "Answered since". An agent that finds a need partway through posts a new check too. The older ones stay in the audit log.
+**The newest check on a task counts**, and each agent that starts the task posts its own. So one handed back and answered gets a fresh check, which reads the earlier one and the answer. Until then, a check whose needs are all settled (section 4) shows as "Answered since". An agent that finds a need partway through posts a new check too. The older ones stay in the audit log.
 
 **Which tasks.** Size M or larger, or risk high or above. Any other task gets one when its ticket asks for it. An agent that finds a small task unclear still says so, as now.
 
@@ -95,7 +95,7 @@ Each kind already has a label or a dependency, and a way to clear it. Nothing ne
 | `Needs person:` one of the five things only the Owner can do | Label `needs-you`, with an `Unblock:` comment | The Owner |
 | `Needs choice:` a decision the agent shouldn't guess, and anything that fits no other line | Label `discussion` | A person's decision (below) |
 | `Needs work:` another task or pull request first | A dependency on that task, filing one if there is none | Closing that task |
-| Two people's asks conflict | Label `one-reading`, as today | The people who asked |
+| Two people's asks conflict | Label `one-reading`, and tell the lead, who runs the existing procedure (below) | Whoever that procedure allows |
 
 Then it hands the task back and takes another. The label and the release go in **one** command, so that no other agent can claim the task in between. The check is posted first, so the reason is there before the task changes:
 
@@ -106,13 +106,15 @@ bd update ID --status open --assignee "" --add-label discussion
 
 For `Needs work:` the dependency is added before the release.
 
-If a task needs two things, it gets both labels. A task that is partly blocked is split: the part that can go ahead becomes its own task.
+**A label stays until every need it stands for is settled.** Two needs of different kinds get both labels; two choices share one `discussion`. Needs are numbered from the top of the newest check, and whoever settles one says so in a `Reading:` or `Log:` comment ending `Settles need 2.` They then read the task's comments again, and take a label off only if no need it stands for is left. A `Needs work:` line is settled when the task it names closes. A task that is partly blocked is split: the part that can go ahead becomes its own task.
 
-**The lead looks first.** The agent's report names what is needed. The lead looks in the thread, the tracker and the repo before asking anyone. `discussion` still comes off only on a person's decision, as AGENTS.md requires: one already on record, which the lead cites, or a new one. If the lead finds that it was a fact and not a choice, the lead writes where the fact is and takes the label off.
+**Conflicting asks follow the one-reading procedure in full**, not the steps below: "Two people, one bead" in [the preamble](../../../src-tauri/preamble/v2.md). The lead's reply opens with its marker naming both messages, then proposes a reading. Only the people it names can agree one: the host, the task's Accountable person when they aren't one of the two askers, or both askers.
+
+**The lead looks first.** The agent's report names what is needed. The lead looks in the thread, the tracker and the repo before asking anyone. `discussion` still comes off only on a person's decision, as AGENTS.md requires: one already on record, which the lead cites, or a new one. If the lead finds that it was a fact and not a choice, the lead writes where the fact is, which settles that need.
 
 A choice that does reach a person goes as one message with at most three questions, each with a recommendation, so that "yes" accepts them all. That is for choices only. Approvals go as lettered items, each answered by its letter, as the standing instructions already say. With the [question routing design](https://github.com/yoke-is/yoke/pull/3223), it goes to whoever that names for the task.
 
-**The answer goes on the task**, not only to the agent that asked: `Reading: tell the Owner about each export. Agreed by Dana, from msg-…`. Agents already take the newest `Reading:` over the description. Whoever records the answer takes the label off in the same step. If nothing else holds the task, it goes back to its place in the work order for any agent to take. A `risk:very-high` task is never in the claim command's list, so the lead tickets that one.
+**The answer goes on the task**, not only to the agent that asked: `Reading: tell the Owner about each export. Agreed by Dana, from msg-…. Settles need 1.` Agents already take the newest `Reading:` over the description. Each answer is a comment of its own, so an agent reads all of them, not only the last. If nothing else holds the task, it goes back to its place in the work order for any agent to take. A `risk:very-high` task is never in the claim command's list, so the lead tickets that one.
 
 **Nothing waits unseen.** Today a task labelled `discussion` sits in Backlog with nothing to say why. From slice 3 its card says "Waiting for an answer", in amber, from the label alone. Red stays on the question itself, once a person has been asked.
 
@@ -135,6 +137,23 @@ A choice that does reach a person goes as one message with at most three questio
 
 A line that Yoke can't read is shown as written. It is never dropped, and never counted as "Nothing missing found".
 
+**One result for every surface.** The parser returns this for the newest check, and the details, **Change** and the approval card all read it. For the check in section 3:
+
+```json
+{
+  "rating": "needs",
+  "author": "mini-12",
+  "at": "2026-12-25T18:04:00Z",
+  "done_when": "an invited person can save what they wrote as one JSON file",
+  "looked_at": "src-tauri/src/room.rs, open pull requests, task-ab12 and its epic",
+  "guesses": ["deleted messages are left out. Cheap to change: one filter", "the file goes to Downloads. Cheap to change: one path"],
+  "needs": [{ "number": 1, "kind": "choice", "text": "whether the Owner is told about each export. I recommend yes" }],
+  "unreadable": []
+}
+```
+
+`rating` is `needs`, `incomplete`, `guesses`, `nothing_missing` or `answered_since`. `needs` holds only the unsettled ones, each keeping its number; `kind` is `access`, `person`, `choice`, `work` or `other`. `author` and `at` are the comment's own. With no check the result is `null`.
+
 ## 7. What is kept, and what leaves the Mac
 
 The check is a comment, so it is kept where the project's comments are kept: `bd`, the storage provider the Owner chose, or the project server. It goes to the agents that read the task, and so to their model providers. None of that is new.
@@ -153,17 +172,19 @@ Each lands alone. 2 needs 1's result, 3 needs 2, and 4 needs 3.
 
 1. **Try it, with no change to the app.** A swarm whose claim script is its own copy adds the sentence to the ticket of each task of size M or larger, or risk high or above, and writes the task's id to a list. The lead does the same for the tickets it writes. Stop at 200 tasks on the list: only those count. At the rate above, about 19 of them would stall. For 50 of them, an agent from another vendor also writes a check without seeing the first. That one goes in a file, not on the task, so it can't replace the check in use.
 
-   Seven days after the last one starts, give each task one result:
-   - **Missed:** it stalled on something no check named beforehand, whatever else was caught.
+   Seven days after the last one starts, give each task one result, from **the working agent's own checks only**, since those are what it had:
+   - **Missed:** it stalled on something those checks hadn't named beforehand, whatever else was caught.
    - **Caught:** otherwise, it was handed back for something that did turn out to be needed.
    - **Neither:** everything else.
 
-   Also count the **false** Needs lines, those the lead could answer by looking, and how many of the 50 second checks named something the first had missed.
+   Also count the **false** Needs lines in those checks: the ones the lead could answer by looking.
 
-   **Stop if fewer than half are caught** (caught out of caught plus missed), **or if more than 1 in 3 Needs lines are false.** About 19 stalls is few, so a result near either line means trying 200 more, not going ahead. Done when the counts are added to this document.
-2. **The instruction.** The claim command adds one sentence to the ticket of a task that should have a check, naming where the format is written down. The format goes in a file Yoke writes, as the claim script itself does, because the preamble has a size budget (`the_preamble_stays_within_its_size_budget`). The preamble gets one line for tickets a lead writes. Done when tests show that a size M task's ticket has the sentence and a size S, low-risk one's doesn't; that a high-risk size S one does; that a task handed back with each label, or with a dependency, isn't offered by the claim command; and that it is offered again once that is cleared and nothing else holds it.
-3. **Reading and showing it.** One parser in the Rust core works out the rating. The task's details show the check, the card shows "Waiting for an answer", and **Change** fills in a message. Done when tests cover each row of the rating table, one with a **Needs** line and no **Done when** (a need), a newer check replacing an older one, "Answered since", a **Needs** line of an unknown kind (shown, and counted as a need), and text in another shape shown whole; and when a task labelled `discussion` with no check still says that it is waiting.
-4. **On a merge approval.** "Guessed, not asked" on the approval card. Done when a task with no guesses shows no such heading, and a guess replaced by a newer check isn't listed.
+   Report the 50 second checks **separately**: how many named something needed that the first had missed. They change no task's result and count toward neither limit below.
+
+   **Stop if fewer than half are caught** (caught out of caught plus missed), **or if more than 1 in 3 Needs lines are false.** About 19 stalls is few, so a result **near** a limit, on either side, means trying 200 more and then deciding on all 400. Near is 40% to 60% caught, or 25% to 40% false. If one result is clearly past its limit, stop, however near the other is. Done when the counts are added to this document.
+2. **The instruction.** The claim command adds one sentence to the ticket of a task that should have a check, naming where the format is written down. The format goes in a file Yoke writes, as the claim script itself does, because the preamble has a size budget (`the_preamble_stays_within_its_size_budget`). The preamble gets one line for tickets a lead writes. Done when tests show that a size M task's ticket has the sentence and a size S, low-risk one's doesn't; that a high-risk size S one does; that a task handed back with each label, or with a dependency, isn't offered by the claim command; that it is offered again once that is cleared and nothing else holds it; that a task with two choices, answered separately, is offered only after the second; and that one with two different labels is offered only once both are off.
+3. **Reading and showing it.** One parser in the Rust core works out the rating. The task's details show the check, the card shows "Waiting for an answer", and **Change** fills in a message. Done when tests cover each row of the rating table, one with a **Needs** line and no **Done when** (a need), a newer check replacing an older one, one of two choices settled (the other still a need), "Answered since", a **Needs** line of an unknown kind (shown, and counted as a need), and text in another shape shown whole; and when a task labelled `discussion` with no check still says that it is waiting.
+4. **On a merge approval.** "Guessed, not asked" on the approval card. Done when each guess in the current check appears there in the agent's words, a task with no guesses shows no such heading, and a guess replaced by a newer check isn't listed.
 
 If slice 1 shows that the second agent catches much more than the first, slice 2 has another agent write the check for tasks at risk high or above. Otherwise the agent that will do the work writes it, since it has to read the same code anyway.
 
@@ -171,8 +192,8 @@ If slice 1 shows that the second agent catches much more than the first, slice 2
 
 ## 9. Proposed defaults, awaiting DROdio
 
-None of these is approved yet.
+None of these is approved yet. A Codex agent reviewed this design, and its view is given with each.
 
-1. **A list, or a colour?** Proposed: the agent lists needs and guesses, and Yoke words the rating from them, with no green, yellow or red (sections 2 and 3). Or: the three colours as requested, which needs an exception in DESIGN.md, since green there means measured progress.
-2. **Does a missing answer stop the task?** Proposed: yes for a **Needs** line, which hands the task back while the agent takes another. No for a **Guess**. Or: the agent always starts and asks alongside, which keeps the task moving but builds on answers it doesn't have.
-3. **Which tasks?** Proposed: size M or larger, or risk high or above. That was 403 of the 2,163 tasks started in the last 7 days. Or: every task, for the remaining 42% of stalls at about five times as many checks.
+1. **A list, or a colour?** Proposed, and the reviewer agrees: the agent lists needs and guesses, and Yoke words the rating from them, with no green, yellow or red (sections 2 and 3). Or: the three colours as requested, which needs an exception in DESIGN.md, since green there means measured progress.
+2. **Does a missing answer stop the task?** Proposed, and the reviewer agrees: yes for a **Needs** line, which hands the task back while the agent takes another. No for a **Guess**, which can be reversed, so the work goes ahead. Or: the agent always starts and asks alongside, which keeps the task moving but builds on answers it doesn't have.
+3. **Which tasks?** Proposed, and the reviewer agrees: size M or larger, or risk high or above, starting with the 200-task trial (section 8). That was 403 of the 2,163 tasks started in the last 7 days. Or: every task, for the remaining 42% of stalls at about five times as many checks.
