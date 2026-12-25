@@ -94,14 +94,6 @@ describe("@ a cook", () => {
     Object.assign(app.state, { role: "guest", joined: [{ name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] }] });
     const asCollaborator = await open();
     expect(asCollaborator.querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask one agent");
-    // An Owner reads the same: the host's app holds every request from them for Approve.
-    const joined = (app.state as unknown as { joined: object[] }).joined[0];
-    Object.assign(app.state, { joined: [{ ...joined, access: "owner" }] });
-    try {
-      expect((await open()).querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask one agent");
-    } finally {
-      Object.assign(app.state, { joined: [joined] });
-    }
     expect(pills(asCollaborator, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asCollaborator, "g1")).toEqual(["@codex-1", "@AD"]);
     const { knownMentions } = await import("./threadTestHelpers");

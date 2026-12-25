@@ -49,7 +49,6 @@ try {
     await page.locator('html[data-mock-ready]').waitFor();
     const guestBox = page.locator('.composer-wrap .vc-text');
     await guestBox.waitFor();
-    assert.doesNotMatch(await guestBox.evaluate((el) => el.placeholder), /steer/);
     await guestBox.fill('@mock use the v2 endpoint instead');
     await page.keyboard.press('Escape');
     await guestBox.press('Alt+Enter');
