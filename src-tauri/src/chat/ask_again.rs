@@ -1234,6 +1234,7 @@ mod tests {
                     resent: false,
                     first: false,
                     copy: crate::waiting::Copied::No,
+                    maybe_sent: false,
                 },
             )
             .unwrap();
@@ -1323,6 +1324,7 @@ mod tests {
                 resent: false,
                 first: false,
                 copy: crate::waiting::Copied::No,
+                maybe_sent: false,
             },
         )
         .unwrap();
@@ -1348,6 +1350,7 @@ mod tests {
                         resent: false,
                         first: true,
                         copy: crate::waiting::Copied::No,
+                        maybe_sent: false,
                     },
                 )
                 .unwrap();

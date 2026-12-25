@@ -2790,6 +2790,179 @@ pub(crate) mod tests {
         assert!(waiting_file(&s).exists());
     }
 
+    /// m1, with a copy and a failed ticket, asked again while a later message is queued and its
+    /// folder takes no writes. `ticket`: what the swarm says to the ticket it goes as instead.
+    fn asked_again_with_no_copy_written(s: &Swarm, ticket: &str) -> crate::bridge::Result<()> {
+        first_sent(s, "m1", "queued");
+        settle(s, now_ms());
+        let file = waiting_file_of(s, "m1");
+        assert!(file.exists());
+        s.says(
+            &[("sous", idle())],
+            &[
+                ("t1", "sous", "failed"),
+                ("t3", "sous", "queued"),
+                ("t4", "sous", "queued"),
+            ],
+        );
+        let dir = s.rig.bridge.store().dir();
+        crate::waiting::set_last_ticket(dir, &s.project.id, "sous", "t3").unwrap();
+        s.rig.kitchen_cases(ticket);
+        let folder = file.parent().unwrap();
+        let may = |mode| fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+        may(0o500);
+        let again = s
+            .threads
+            .ask_again(&s.rig.bridge, &s.project.id, "m1", "first words", None);
+        may(0o700);
+        again.map(drop)
+    }
+
+    #[test]
+    fn a_message_asked_again_whose_copy_cant_be_written_leaves_none_once_cancelled() {
+        let s = Swarm::on("box");
+        let queued = r#"  ticket) echo '{"status":"queued","ticket":"t4"}' ;;"#;
+        asked_again_with_no_copy_written(&s, queued).unwrap();
+        // It went as its own ticket, not in the queued one.
+        assert_eq!(tickets_sent(&s).len(), 2);
+        assert_eq!(
+            crate::waiting::kept(s.rig.bridge.store().dir(), "m1")
+                .unwrap()
+                .ticket,
+            "t4"
+        );
+        s.threads
+            .cancel(&s.rig.bridge, &s.project.id, "m1")
+            .unwrap();
+        assert!(!waiting_file_of(&s, "m1").exists());
+        assert!(kept(&s).is_empty());
+    }
+
+    #[test]
+    fn a_message_asked_again_that_couldnt_go_at_all_still_has_its_old_copy_removed() {
+        let s = Swarm::on("box");
+        asked_again_with_no_copy_written(&s, REFUSED).unwrap_err();
+        assert!(waiting_file_of(&s, "m1").exists());
+        // Its first ticket is over, so the next look takes the copy away.
+        settle(&s, now_ms() + LOOK_MS);
+        assert!(!waiting_file_of(&s, "m1").exists());
+        assert!(kept(&s).is_empty());
+    }
+
+    const LOST: &str = "  ticket) echo 'connection lost' >&2; exit 1 ;;";
+    const REFUSED: &str = "  ticket) echo 'ERR_KITCHEN unknown cook sous' >&2; exit 1 ;;";
+
+    /// How many tickets there are after m2, which joined t1, is asked again once t1 failed, the
+    /// swarm says `ticket` to it, and two minutes pass. `queued`: a later message of the person's
+    /// is queued for it to join, with a folder that takes no writes.
+    fn tickets_after_a_joined_one_is_asked_again(ticket: &str, queued: bool) -> usize {
+        let s = Swarm::on("box");
+        two_sent(&s);
+        s.message("m2", "t1");
+        let folder = waiting_file(&s).parent().unwrap().to_path_buf();
+        s.says(
+            &[("sous", idle())],
+            &[("t1", "sous", "failed"), ("t3", "sous", "queued")],
+        );
+        if queued {
+            let dir = s.rig.bridge.store().dir();
+            crate::waiting::set_last_ticket(dir, &s.project.id, "sous", "t3").unwrap();
+        }
+        s.rig.kitchen_cases(ticket);
+        let may = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        may(0o500);
+        let _ = (s.threads).ask_again(&s.rig.bridge, &s.project.id, "m2", "second", None);
+        may(0o700);
+        assert_eq!(tickets_sent(&s).len(), 2);
+        let now = now_ms();
+        for minutes in 0..3 {
+            settle(&s, now + minutes * MINUTE);
+        }
+        assert!(!waiting_file(&s).exists());
+        tickets_sent(&s).len()
+    }
+
+    #[test]
+    fn a_joined_message_asked_again_isnt_sent_once_more_when_that_may_have_gone() {
+        for queued in [true, false] {
+            let after = |ticket| tickets_after_a_joined_one_is_asked_again(ticket, queued);
+            assert_eq!(after(LOST), 2, "queued: {queued}");
+            // One the swarm took but named no ticket for.
+            assert_eq!(after("  ticket) echo ok ;;"), 2, "queued: {queued}");
+            // Refused before it was queued, it still goes again on its own.
+            assert_eq!(after(REFUSED), 3, "queued: {queued}");
+        }
+    }
+
+    #[test]
+    fn a_joined_message_that_may_have_gone_again_keeps_its_file_until_the_ticket_it_joined_ends() {
+        let s = Swarm::on("box");
+        two_sent(&s);
+        s.message("m2", "t1");
+        // The Mac's connection drops for the read and the ticket.
+        s.unreadable(true);
+        s.rig.kitchen_cases(LOST);
+        (s.threads)
+            .ask_again(&s.rig.bridge, &s.project.id, "m2", "second", None)
+            .unwrap_err();
+        assert_eq!(tickets_sent(&s).len(), 2);
+        s.unreadable(false);
+        let now = now_ms();
+        for (minutes, status, there) in [
+            (0, "queued", true),
+            (2, "delivered", true),
+            (4, "paused", true),
+            (6, "completed", true),
+            (8, "completed", false),
+        ] {
+            s.says(&[("sous", idle())], &[("t1", "sous", status)]);
+            settle(&s, now + minutes * MINUTE);
+            assert_eq!(waiting_file(&s).exists(), there, "{status} at {minutes}");
+        }
+        assert!(!kept(&s).contains(&"m2".to_string()));
+        assert_eq!(tickets_sent(&s).len(), 2);
+    }
+
+    #[test]
+    fn a_copy_that_landed_though_its_write_failed_goes_with_a_message_sent_again_before() {
+        let s = Swarm::on("box");
+        let at = about_to_go_again(&s);
+        settle(&s, at);
+        // Its own ticket has started, so it has no copy.
+        s.says(
+            &[("sous", idle())],
+            &[("t2", "sous", "failed"), ("t3", "sous", "queued")],
+        );
+        settle(&s, at + LOOK_MS);
+        let dir = s.rig.bridge.store().dir();
+        assert_eq!(
+            crate::waiting::kept(dir, "m2").unwrap().copy,
+            crate::waiting::Copied::No
+        );
+        assert!(!waiting_file(&s).exists());
+        crate::waiting::set_last_ticket(dir, &s.project.id, "sous", "t3").unwrap();
+        s.rig.kitchen_cases(REFUSED);
+        let d = s.rig.dir.path();
+        fs::rename(d.join("ssh"), d.join("ssh-real")).unwrap();
+        fs::write(
+            d.join("ssh"),
+            format!(
+                "#!/bin/sh\nin={0}/in.$$; cat > $in; {0}/ssh-real \"$@\" < $in; code=$?\nif {WRITES}; then exit 1; fi\nexit $code\n",
+                d.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(d.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+        (s.threads)
+            .ask_again(&s.rig.bridge, &s.project.id, "m2", "second", None)
+            .unwrap_err();
+        assert!(waiting_file(&s).exists());
+        for minutes in 1..4 {
+            settle(&s, at + LOOK_MS + minutes * MINUTE);
+        }
+        assert!(!waiting_file(&s).exists());
+    }
+
     #[test]
     fn a_message_isnt_cancelled_while_what_is_kept_cant_be_read() {
         let s = Swarm::on("box");
