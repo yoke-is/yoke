@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - relay/**
+      - src/callFormats.ts
       - src/invitePath.ts
       - src/memory/momentCatalog.json
       # The relay's redactor is built from these (relay/redact-wasm).

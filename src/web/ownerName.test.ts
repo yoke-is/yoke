@@ -42,7 +42,7 @@ it('names the owner of a project whose agents never came, from a list read after
     await vi.waitFor(async () => expect((await f.bridge.invoke<Seen>('guest_view')).host).toEqual({ name: 'DROdio', photo: null }));
     expect(drawn).toHaveBeenCalled();
     expect(await f.bridge.invoke('list_projects')).toMatchObject([{ id: room, kitchen: { host: "DROdio's Mac" } }]);
-    expect((await f.bridge.invoke<{ room: Seen }>('app_mode')).room.host).toEqual({ name: 'DROdio', photo: null });
+    expect((await f.bridge.invoke<{ rooms: Seen[] }>('app_mode')).rooms[0].host).toEqual({ name: 'DROdio', photo: null });
   } finally { f.close(); }
 });
 
