@@ -414,7 +414,7 @@ function askForAgentForm(p: Project): HTMLElement {
       const r = await call<GuestHire>("guest_hire", { id: p.id, name: n, backend });
       taken.add(r.name);
       name.value = nextCookName(taken);
-      say(guestHireText(r, callOwner("the owner", p.id)));
+      say(callOwner(guestHireText(r), p.id));
       // The request the host keeps is listed below at once, not only at the room's next change.
       if (r.state === "waiting") {
         const v = await call<GuestView | null>("guest_view").catch(() => null);
@@ -435,7 +435,7 @@ function askForAgentForm(p: Project): HTMLElement {
     held.replaceChildren(...hires.map((x) => h(
       "li",
       {},
-      heldHireText(x, callOwner("the owner", p.id)),
+      callOwner(heldHireText(x), p.id),
       ...(x.state === "waiting" ? [] : [" ", button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: x.id }).then(() => {
         if (state.joined?.room === p.id) state.joined.hires = (state.joined.hires ?? []).filter((y) => y.id !== x.id);
         drawHeld();

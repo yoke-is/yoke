@@ -158,17 +158,17 @@ export type GuestHire = { state: "added" | "waiting"; name: string };
 export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { state: "added" } | { state: "refused"; error: string });
 
 /** What Add agents says about one of those. */
-export function heldHireText(x: HeldHire, owner = "the owner"): string {
-  if (x.state === "waiting") return `${x.name} waits for ${owner}'s approval.`;
-  if (x.state === "added") return `${owner === "the owner" ? "The owner" : owner} approved ${x.name}. It shows under Agents when it's ready.`;
+export function heldHireText(x: HeldHire): string {
+  if (x.state === "waiting") return `${x.name} waits for the owner's approval.`;
+  if (x.state === "added") return `The owner approved ${x.name}. It shows under Agents when it's ready.`;
   return `${x.name} wasn't added: ${x.error}`;
 }
 
 /** What Add agents says once the host's Yoke has answered `guest_hire`. */
-export function guestHireText(r: GuestHire, owner = "the owner"): string {
+export function guestHireText(r: GuestHire): string {
   return r.state === "added"
-    ? `Added ${r.name} on ${owner}'s Mac. It shows under Agents when it's ready.`
-    : `Asked ${owner} to add ${r.name}. Nothing starts until they approve it; their answer shows here.`;
+    ? `Added ${r.name} on the owner's Mac. It shows under Agents when it's ready.`
+    : `Asked the owner to add ${r.name}. Nothing starts until they approve it; their answer shows here.`;
 }
 
 /** What Add agents says of the person's own agent, for the joined project `project`. */
