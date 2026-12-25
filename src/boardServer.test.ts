@@ -144,3 +144,19 @@ it("doesn't count a stopped task among those an agent may claim", async () => {
   }
   f.el.remove();
 });
+
+it.each([
+  ["Stop, straight to stopped", { stop: true }, "button", { state: "stopped", outcome: "cancelled", stop: false, allow: true }, ".task-lease-lines"],
+  ["Stop, when the agent finishes", { stop: true }, "button", null, ".drawer-head .pill-open"],
+  ["the words, when they go", { state: "stopping", stop: false }, ".task-lease-lines", null, ".drawer-head .pill-open"],
+  ["Allow again, when another agent has it", { state: "stopped", outcome: "cancelled", stop: false, allow: true }, "button", { state: "leased", outcome: null, stop: true, allow: false }, ".task-lease-lines"],
+])("keeps the keyboard in the task and off the opposite button: from %s", async (_from, lease, on, next, to) => {
+  const f = await takenBoard(lease);
+  const at = f.el.querySelector<HTMLElement>(`.drawer .task-lease ${on}`)!;
+  expect(at.matches("button, [tabindex]")).toBe(true);
+  at.focus();
+  f.set(next);
+  expect(document.activeElement).toBe(f.el.querySelector(`.drawer ${to}`) ?? f.el.querySelector(to));
+  expect(document.activeElement).not.toBe(document.body);
+  f.el.remove();
+});
