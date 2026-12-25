@@ -670,10 +670,7 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
             s.stopped() || !s.work.holds(id)
         };
         if late() {
-            let now = take.unsaved_now(shared);
-            let nothing = matches!(&now, Ok(all) if all.is_empty());
-            say((!nothing).then_some(FAILED));
-            unsaved(now.unwrap_or_default());
+            ran_out(shared, id);
         } else if !nothing && !ended {
             // Whatever it holds is looked at as soon as it reads again.
             shared.lock().backup.tried.remove(id);
@@ -923,6 +920,24 @@ pub(super) fn last(shared: &Arc<Shared>, by: &Agent, task: &str) {
     while look(shared, &id, now, Some(until)) {}
 }
 
+/// Why what is unsaved isn't saved, once there is no time to try it: `why` where that stands,
+/// whatever is tried.
+fn out_of_time<'a>(
+    unsaved: &Result<Vec<String>, String>,
+    why: Option<&'a str>,
+    refused: bool,
+) -> Option<&'a str> {
+    let read = match unsaved {
+        Ok(all) if all.is_empty() => return None,
+        all => all.is_ok(),
+    };
+    if refused {
+        return Some(REFUSED);
+    }
+    let over = |w: &str| PASSING.contains(&w) || w == REFUSED || w == UNREAD && read;
+    Some(why.filter(|w| !over(w)).unwrap_or(FAILED))
+}
+
 /// Take `id` is finished with no last look at it: say so, unless all of it is saved. Read while its
 /// agent waits, before it can go on to another task.
 fn ran_out(shared: &Arc<Shared>, id: &str) {
@@ -945,16 +960,8 @@ fn ran_out(shared: &Arc<Shared>, id: &str) {
         if t.sent != take.sent || t.why != take.why {
             continue;
         }
-        let nothing = matches!(&all, Ok(all) if all.is_empty());
+        let why = out_of_time(&all, take.why.as_deref(), refused);
         t.unsaved = all.unwrap_or_default();
-        let stands = t.why.as_deref().is_some_and(|w| {
-            let over = w == REFUSED && !refused;
-            !over && !PASSING.contains(&w)
-        });
-        if stands && !nothing {
-            return s.backup.keep();
-        }
-        let why = (!nothing).then_some(FAILED);
         if let Some(said) = s.backup.because(id, why, false) {
             let _ = s.record(said);
         }
@@ -1161,6 +1168,28 @@ pub(super) fn shown(s: &super::server::Server, project: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reason_that_stands_is_kept_when_time_runs_out() {
+        let some = Ok(vec!["c".to_string()]);
+        let unread = Err("no".to_string());
+        assert_eq!(out_of_time(&Ok(Vec::new()), Some(SHARED), true), None);
+        for (all, why, refused, said) in [
+            (&some, None, false, FAILED),
+            (&some, Some(ASKED), false, FAILED),
+            (&some, Some(ASKED), true, REFUSED),
+            (&some, Some(REFUSED), true, REFUSED),
+            // They said yes since.
+            (&some, Some(REFUSED), false, FAILED),
+            (&some, Some(SHARED), false, SHARED),
+            (&some, Some(BEHIND), false, BEHIND),
+            (&some, Some(UNREAD), false, FAILED),
+            (&unread, Some(UNREAD), false, UNREAD),
+            (&unread, None, false, FAILED),
+        ] {
+            assert_eq!(out_of_time(all, why, refused), Some(said), "{why:?}");
+        }
+    }
 
     #[test]
     fn no_two_projects_or_remotes_get_the_same_confirm() {

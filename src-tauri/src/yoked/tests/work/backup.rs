@@ -1628,13 +1628,16 @@ fn a_finish_out_of_time_keeps_a_reason_that_stands() {
     commit(&a.folder, "whose");
     s.sees_why(&mut r, "Another agent works in the same folder");
     {
+        // Only the finish looks.
         let mut n = r.n.shared.lock();
+        n.backup.telling("a1");
         n.backup.call = Duration::ZERO;
-        let id = n.work.holding("a1", "t-1").unwrap();
-        n.backup.hold(&id);
     }
     a.ask("finish_task", json!({"task": "t-1"}));
-    s.until("finish");
+    let finish = s.until("finish");
+    s.answer(&finish, 200, json!({"task": "t-1"}));
+    assert_eq!(s.hears(&a)["ok"], true);
+    looks(&mut s);
     let why = r.why();
     assert!(why.contains("Another agent works"), "{why}");
 }
