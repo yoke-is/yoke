@@ -22,7 +22,7 @@ const ROW: &[u8] = b"yoke-key-row-v1\0";
 const ANNOUNCE: &[u8] = b"yoke-epoch-announcement-v1\0";
 
 /// What a device shows while it knows of a newer epoch whose key it hasn't opened.
-pub const WAITING: &str = "Waiting for the new room key";
+pub const WAITING: &str = "Waiting for the project's new key";
 
 /// `HKDF(epoch key, "yoke-epoch-id")`: names a key in an announcement without giving it away.
 pub fn fingerprint(key: &RoomKey) -> String {
@@ -68,6 +68,16 @@ impl Announcement {
     pub fn signed_by(&self, pin: &str) -> bool {
         self.body.host == pin && host_key(pin).verify(ANNOUNCE, &Self::bytes(&self.body), &self.sig)
     }
+
+    /// As the relay keeps it: one base64url string of the whole signed announcement.
+    pub fn wire(&self) -> String {
+        B64.encode(serde_json::to_vec(self).expect("an announcement serializes"))
+    }
+
+    /// One the relay kept, read back; a device still checks it with [`Announcement::signed_by`].
+    pub fn from_wire(s: &str) -> Option<Announcement> {
+        serde_json::from_slice(&B64.decode(s).ok()?).ok()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +103,53 @@ pub struct KeyRow {
 impl KeyRow {
     fn bytes(b: &RowBody) -> Vec<u8> {
         serde_json::to_vec(b).expect("a key row serializes")
+    }
+
+    /// As the relay keeps it (`room_keys`): the body's fields, who signed it and the signature.
+    /// The signer is `host`, the host's Ed25519 key, for a row the host wrote, and the signing
+    /// device's id for a K3 hand-over, which a reader looks up in the member's chain. The relay
+    /// takes only base64url, so the wrap goes without its `devwrap.d1.` prefix.
+    pub fn wire(&self, host: &str) -> serde_json::Value {
+        let signer = match &self.signer {
+            Signer::Host => host.to_string(),
+            Signer::Device(id) => id.clone(),
+        };
+        let wrapped = (self.body.wrapped)
+            .strip_prefix(crate::keywrap::DEVICE_WRAP)
+            .unwrap_or(&self.body.wrapped);
+        serde_json::json!({
+            "epoch": self.body.epoch,
+            "member": self.body.member,
+            "device": self.body.device,
+            "wrapped": wrapped,
+            "signer": signer,
+            "signature": self.sig,
+        })
+    }
+
+    /// A row the relay kept, for `room`, read back: `host` is the pinned host key, which names a
+    /// row the host signed. The signature is still the device's to check ([`DeviceKeys::take_row`]).
+    pub fn from_wire(v: &serde_json::Value, room: &str, host: &str) -> Option<KeyRow> {
+        let text = |k: &str| v[k].as_str().map(str::to_string);
+        let signer = text("signer")?;
+        Some(KeyRow {
+            body: RowBody {
+                room: room.into(),
+                epoch: v["epoch"].as_u64()?,
+                member: text("member")?,
+                device: text("device")?,
+                wrapped: format!("{}{}", crate::keywrap::DEVICE_WRAP, text("wrapped")?),
+            },
+            signer: if signer == host {
+                Signer::Host
+            } else if signer.len() == 22 {
+                Signer::Device(signer)
+            } else {
+                // Neither the pinned host key nor a device id: a host key this device didn't pin.
+                return None;
+            },
+            sig: text("signature")?,
+        })
     }
 
     fn make(
@@ -362,6 +419,22 @@ impl DeviceKeys {
         }
         self.keys.insert(b.epoch, key.encode());
         Ok(b.epoch)
+    }
+
+    /// Each key this device holds whose epoch the host announced, with that announcement, oldest
+    /// first: what a K3 hand-over passes on. Epoch 0 without an announcement (a room not yet
+    /// migrated) isn't among them, since another device couldn't check it.
+    pub(super) fn announced_keys(&self) -> Vec<(RoomKey, Announcement)> {
+        self.keys
+            .keys()
+            .filter_map(|&e| Some((self.key(e)?, self.announced.get(&e)?.clone())))
+            .collect()
+    }
+
+    /// Every announcement this device kept, oldest first, whether or not it holds that epoch's
+    /// key yet: a device told of a newer epoch stops sealing under the older one (K6a).
+    pub(super) fn announcements(&self) -> Vec<Announcement> {
+        self.announced.values().cloned().collect()
     }
 
     fn key(&self, epoch: u64) -> Option<RoomKey> {

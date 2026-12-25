@@ -34,8 +34,8 @@ describe("leases", () => {
     expect(leases.renew({ ...ana, node: "ana-other" }, [{ task: "t-1", fence }]).lost).toEqual(["t-1"]);
   }));
 
-  it("goes back to the board after 10 minutes, or as set, and not before", async () => {
-    for (const [setting, minutes] of [[undefined, 10], ["3", 3], ["0", 10], ["soon", 10]] as const) {
+  it("goes back to the board after 10 minutes, or as set but no sooner than 3, and not before", async () => {
+    for (const [setting, minutes] of [[undefined, 10], ["4", 4], ["3", 3], ["1", 3], ["0.1", 3], ["0", 10], ["-1", 10], ["soon", 10]] as const) {
       await within(({ leases, clock, log }) => {
         leases.take(ana, "t-1", "app", "ana");
         clock.now += minutes * MINUTE - 1;
@@ -194,5 +194,17 @@ describe("Stop", () => {
     leases.take(ben, "t-1", "web", "ben");
     expect(leases.stop("carol", "t-1")).toEqual({ task: "t-1", outcome: null });
     expect(leases.stops(ben)).toEqual([{ task: "t-1", fence: 2 }]);
+  }));
+
+  it("is the creator's to allow only when neither the requester nor the agent's owner can write", () => within(({ leases }) => {
+    leases.take(ben, "t-1", "web", "ana");
+    leases.stop("ana", "t-1");
+    leases.stopped(ben, "t-1", 1, "cancelled");
+    const allow = (user: string, able: string[]) => thrown(() => leases.allow(user, "t-1", "cy", (who) => able.includes(who)));
+    expect(allow("cy", ["ana"])).toEqual(refused("not_yours"));
+    expect(allow("cy", ["ben"])).toEqual(refused("not_yours"));
+    expect(allow("dee", [])).toEqual(refused("not_yours"));
+    expect(allow("cy", [])).toBeUndefined();
+    expect(leases.take(ben, "t-1", "web", "ana").fence).toBe(2);
   }));
 });

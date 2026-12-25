@@ -191,6 +191,16 @@ describe("the Mac app's own OAuth client", () => {
     expect(await verifyToken(await signed({ client_id: [MAC] }), withMac)).toBeNull();
   });
 
+  it("has a web counterpart: the web app's own client, accepted only while the relay names it", async () => {
+    const WEB = "yoke-web-test";
+    expect(await verifyToken(await signed({ client_id: WEB }), settings)).toBeNull();
+    const withWeb = { ...settings, CLERK_WEB_AUDIENCE: WEB } as Env;
+    expect(await verifyToken(await signed({ azp: WEB }), withWeb)).toMatchObject({ user: "user_mac1" });
+    expect(await verifyToken(await signed({ client_id: WEB, azp: MAC }), { ...withWeb, CLERK_MAC_AUDIENCE: MAC } as Env)).toBeNull();
+    expect(await verifyToken(await altToken("user_next5", WEB), withWeb)).toBeNull();
+    expect(await verifyToken(await altToken("user_next5", "yoke-web-next"), { ...withWeb, CLERK_ALT_WEB_AUDIENCE: "yoke-web-next" } as Env)).toMatchObject({ user: "user_next5" });
+  });
+
   it("belongs to its own instance: the second instance takes only its own Mac client", async () => {
     const both = { ...settings, CLERK_MAC_AUDIENCE: MAC, CLERK_ALT_MAC_AUDIENCE: "yoke-mac-next" } as Env;
     expect(await verifyToken(await altToken("user_next5", "yoke-mac-next"), both)).toMatchObject({ user: "user_next5" });

@@ -1,0 +1,27 @@
+// @vitest-environment happy-dom
+import { expect, it, vi } from "vitest";
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: {} }));
+vi.mock("../app", () => app);
+vi.mock("../context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
+import type { Project } from "../logic";
+import { domainShare } from "./domainShare";
+
+it("offers the form again once the server's operator has set domains up, without a restart", async () => {
+  const p = { id: "p1", name: "Site" } as Project;
+  const drawn = () => {
+    const at = document.createElement("div");
+    at.append(...(domainShare(p) ?? []).filter((x) => x !== null));
+    return at;
+  };
+  const ibm = { domain: "ibm.com", role: "viewer", joined: 4 };
+  app.call.mockResolvedValue({ domains: [ibm], not_set_up: true });
+  await vi.waitFor(() => expect(drawn().textContent).toContain("Sharing with a domain isn't set up on this server."));
+  expect(drawn().querySelector(".domain-form")).toBeNull();
+  expect(drawn().querySelector(".domain-row .domain-remove")).not.toBeNull();
+  // Drawing it again asks the server nothing; Check again does.
+  expect(app.call).toHaveBeenCalledTimes(1);
+  app.call.mockResolvedValue({ domains: [ibm], not_set_up: false });
+  drawn().querySelector<HTMLButtonElement>(".domains-check")!.click();
+  await vi.waitFor(() => expect(drawn().querySelector(".domain-form")).not.toBeNull());
+  expect(drawn().querySelector(".domains-not-set-up")).toBeNull();
+});

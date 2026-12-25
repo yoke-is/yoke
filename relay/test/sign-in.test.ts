@@ -51,6 +51,12 @@ describe('hosted Yoke sign-in page', () => {
     expect(html.indexOf(`<body><script nonce="${nonce}">`)).toBeLessThan(html.indexOf('<main'));
     expect(html).toContain("sessionStorage.getItem('yoke-sign-in-continue')");
   });
+  it("tells only the web app's page that its home signs in with the relay's own client", async () => {
+    const pageConfig = (html: string) => JSON.parse(/mountExistingSession\(window\.Clerk, (\{.*?\})\);/.exec(html)![1]);
+    expect(pageConfig(await signInPage(config, { home: 'https://app.yoke.is/', webHome: true }).text()).homeClient).toBe(config.CLERK_AUDIENCE);
+    expect(pageConfig(await signInPage(config, { home: 'https://yoke.is/preview-open/ydp-1' }).text())).not.toHaveProperty('homeClient');
+    expect(pageConfig(await signInPage(config).text())).not.toHaveProperty('homeClient');
+  });
   it("keeps a phone's browser from zooming in on its fields, and gives the log-in link a full tap", async () => {
     const html = await signInPage(config).text();
     const rule = (selector: string) => new RegExp(`(?:^|[}>])${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\{([^}]*)\\}`).exec(html)?.[1] ?? '';
@@ -75,6 +81,12 @@ describe("the sign-in page and the Mac app's own client", () => {
     expect(await config_of({ ...config, CLERK_MAC_AUDIENCE: 'mac-test' })).toMatchObject({ client: 'desktop-test', mac: 'mac-test' });
     const alt = { ...config, CLERK_MAC_AUDIENCE: 'mac-test', CLERK_ALT_ISSUER: 'https://clerk.next.test', CLERK_ALT_AUDIENCE: 'desktop-next', CLERK_ALT_MAC_AUDIENCE: 'mac-next', CLERK_ALT_PUBLISHABLE_KEY: 'pk_live_' + btoa('clerk.next.test$').replace(/=+$/, '') };
     expect(await config_of(alt, '?resume=' + encodeURIComponent('https://clerk.next.test/oauth/authorize'))).toMatchObject({ client: 'desktop-next', mac: 'mac-next' });
+  });
+  it("gives the page each instance's own web client, and none when it is not set", async () => {
+    expect(await config_of(config)).not.toHaveProperty('web');
+    expect(await config_of({ ...config, CLERK_WEB_AUDIENCE: 'web-test' })).toMatchObject({ client: 'desktop-test', web: 'web-test' });
+    const alt = { ...config, CLERK_WEB_AUDIENCE: 'web-test', CLERK_ALT_ISSUER: 'https://clerk.next.test', CLERK_ALT_AUDIENCE: 'desktop-next', CLERK_ALT_WEB_AUDIENCE: 'web-next', CLERK_ALT_PUBLISHABLE_KEY: 'pk_live_' + btoa('clerk.next.test$').replace(/=+$/, '') };
+    expect(await config_of(alt, '?redirect_url=' + encodeURIComponent('https://clerk.next.test/oauth/authorize/continue'))).toMatchObject({ client: 'desktop-next', web: 'web-next' });
   });
 });
 
@@ -129,5 +141,11 @@ describe('where the page sends someone once Clerk is done', () => {
   it('keeps the default on any other host', async () => {
     expect(await home('https://relay-staging.yoke.is/sign-up')).toBe('https://yoke.is/');
     expect(await home('https://app.yoke.is.evil.test/sign-in')).toBe('https://yoke.is/');
+  });
+  it("says only yoke.is's page goes on to a home that signs in with the relay's own client", async () => {
+    const pageConfig = async (url: string) => JSON.parse(/mountEmailPage\(window\.Clerk, (\{.*?\})\);/.exec(await (await worker.fetch(new Request(url), live)).text())![1]);
+    expect((await pageConfig('https://yoke.is/sign-in')).homeClient).toBe(live.CLERK_AUDIENCE);
+    for (const url of ['https://relay-staging.yoke.is/sign-in', 'https://app.yoke.is.evil.test/sign-in'])
+      expect(await pageConfig(url), url).not.toHaveProperty('homeClient');
   });
 });

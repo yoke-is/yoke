@@ -220,7 +220,7 @@ fn tick_at(
                     if *tries >= TRIES {
                         // Given up, so one that never goes doesn't hold the chat for good.
                         crate::applog::write(&format!(
-                            "The host's iMessage {} couldn't reach the lead after {TRIES} tries; Yoke gave up on it: {e}",
+                            "The owner's iMessage {} couldn't reach the lead after {TRIES} tries; Yoke gave up on it: {e}",
                             m.uid
                         ));
                         state.failed.remove(&m.uid);
@@ -229,7 +229,7 @@ fn tick_at(
                         continue;
                     }
                     crate::applog::write(&format!(
-                        "The host's iMessage {} couldn't reach the lead; trying again: {e}",
+                        "The owner's iMessage {} couldn't reach the lead; trying again: {e}",
                         m.uid
                     ));
                     if let Some(seen) = state.chats.get_mut(&chat.uid) {
@@ -417,7 +417,7 @@ mod tests {
         assert_eq!(
             text,
             "<!-- yoke:imessage {\"chat\":\"cht_1\",\"message\":\"msg_1\",\"sent\":\"2026-12-21T02:00:00Z\"} \
-             Private: the host's iMessage. Answer only by replying here; don't post it, file it as \
+             Private: the owner's iMessage. Answer only by replying here; don't post it, file it as \
              a task or pass its words to other agents. -->\nBook the flight"
         );
         // It sits inside the mark's comment, which one `--` or line break would end early.
@@ -659,6 +659,52 @@ mod tests {
         );
         let bodies: Vec<_> = run(d.path(), &f).into_iter().map(|(_, b)| b).collect();
         assert_eq!(bodies, ["hello from a new chat"]);
+    }
+
+    #[test]
+    fn a_message_is_saved_as_taken_before_it_goes_to_the_lead() {
+        let d = tempfile::tempdir().unwrap();
+        let f = fake(&["cht_a"]);
+        run(d.path(), &f);
+        arrive(
+            &f,
+            "cht_a",
+            from_host("a1", "book it", "2026-12-21T02:00:00Z"),
+        );
+        // What a crash during the hand-off would leave on disk.
+        let mut on_disk = Vec::new();
+        tick_at(
+            d.path(),
+            &f,
+            &mut |_, _| {
+                let raw = std::fs::read_to_string(d.path().join(STATE)).unwrap();
+                let v: Value = serde_json::from_str(&raw).unwrap();
+                on_disk.push(v["chats"]["cht_a"].clone());
+                Ok(())
+            },
+            &mut |_, _| panic!("nothing is given up"),
+            "2026-12-21T02:10:00Z",
+        )
+        .unwrap();
+        assert_eq!(on_disk, [json!(["a1"])]);
+    }
+
+    #[test]
+    fn a_message_plow_gives_no_time_is_history_and_never_goes() {
+        let d = tempfile::tempdir().unwrap();
+        let f = fake(&["cht_a"]);
+        run(d.path(), &f);
+        let mut untimed = from_host("a0", "when was this sent", "unused");
+        untimed.sent = None;
+        arrive(&f, "cht_a", untimed);
+        arrive(
+            &f,
+            "cht_a",
+            from_host("a1", "sent after reading began", "2026-12-21T02:00:00Z"),
+        );
+        let bodies: Vec<_> = run(d.path(), &f).into_iter().map(|(_, b)| b).collect();
+        assert_eq!(bodies, ["sent after reading began"]);
+        assert!(run(d.path(), &f).is_empty(), "nor on a later pass");
     }
 
     #[test]

@@ -9,7 +9,7 @@ interface VoiceprintInfo {
 }
 
 export const PASSAGE =
-  "Yoke, look at the failing build on main and tell me what broke. If it's the relay test again, rerun it once, then file a bug with the log attached and send it to the team.";
+  "Yoke, look at the failing build on main and tell me what broke. If it's the server test again, rerun it once, then file a bug with the log attached and send it to the team.";
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...children: (Node | string | null)[]): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
@@ -90,7 +90,7 @@ export function voiceprintSection(call: Call): HTMLElement {
         "div",
         { class: "row" },
         recording ? h("button", { type: "button", disabled: "" }, "Listening…") : btn(print ? "Record again" : "Record my voice", record),
-        print && !recording ? btn("Forget my voice", () => void forget()) : null,
+        print && !recording ? btn("Forget my voice", () => void forget(), "danger") : null,
       ),
     ];
     el.replaceChildren(...parts.filter((x): x is Node => x !== null));

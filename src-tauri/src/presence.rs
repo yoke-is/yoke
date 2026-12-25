@@ -3,6 +3,7 @@ use crate::bots::{self, ChatKind, ChatList, SendFailure};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::chat::{Event, Role, Threads};
 use crate::presence_media::Media;
+use crate::shared_item_link::message_url;
 use crate::store;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -49,9 +50,9 @@ struct Job {
     /// while Here, and only then.
     #[serde(default)]
     here: bool,
-    /// The Yoke link of the host's iMessage this answers, at the end of what goes.
+    /// It answers the host's iMessage: it goes whole, and only while Yoke routes this project's.
     #[serde(default)]
-    link: Option<String>,
+    imessage: bool,
     /// For a "Responding here": its iMessage has its final answer. Until then the job is kept,
     /// however many updates come after, as the record that the answer stays in Yoke.
     #[serde(default)]
@@ -60,7 +61,9 @@ struct Job {
 impl Job {
     /// What this copies, while its thread still has it and, for a note of Yoke's, it still holds.
     fn feedback<'a>(&self, events: &'a [Event]) -> Option<Feedback<'a>> {
-        feedback(&self.project, events, events.get(self.index)?).filter(|f| f.key == self.key)
+        let routed = self.here || self.imessage;
+        feedback(&self.project, events, events.get(self.index)?, routed)
+            .filter(|f| f.key == self.key)
     }
     fn pending(&self) -> bool {
         !self.dismissed && (self.parts.is_empty() || self.parts.contains(&Attempt::Pending))
@@ -104,6 +107,10 @@ struct Saved {
     plow_home: Option<String>,
     began: u64,
     human_at: u64,
+    /// When it last turned Away (milliseconds since the epoch): the host's message sent in Yoke
+    /// after this brings it back Here.
+    #[serde(default)]
+    away_since: u64,
     cursors: BTreeMap<String, Cursor>,
     jobs: Vec<Job>,
     problem: Option<String>,
@@ -118,36 +125,33 @@ impl Saved {
             plow_home: None,
             began: now,
             human_at: now,
+            away_since: 0,
             cursors: BTreeMap::new(),
             jobs: Vec::new(),
             problem: None,
         }
     }
-    /// The host wrote in Yoke at `at`. `routing`: Yoke routes the Concierge's answers by where the
-    /// host wrote (`imessage_inbound::setting`), so writing in Yoke brings them Here even from an
-    /// Away they chose.
-    fn acknowledge(&mut self, at: u64, routing: bool) {
+    fn acknowledge(&mut self, at: u64) {
         self.human_at = self.human_at.max(at);
         for job in &mut self.jobs {
             if job.at <= at {
                 job.dismissed = true;
             }
         }
-        if self.automatic || routing {
+        if self.automatic {
             self.mode = Mode::Here;
             self.automatic = false;
         }
     }
-    /// Texts made for routing that no longer applies to their project (`routed` is the project
-    /// the setting names, if it is on): a "Responding here" not yet sent is dropped, and an
-    /// answer to the host's iMessage goes as any other update, without its link.
+    /// Drops what waits to go only because Yoke routes its project's iMessages, once it doesn't
+    /// (`routed` is the project the setting names, if it is on): a "Responding here", and an
+    /// answer to the host's iMessage, which otherwise stays in Yoke.
     fn unroute(&mut self, routed: Option<&str>) {
-        let stale = |j: &Job| {
-            j.pending() && (j.here || j.link.is_some()) && routed != Some(j.project.as_str())
-        };
-        for job in self.jobs.iter_mut().filter(|j| stale(j)) {
-            job.dismissed |= job.here;
-            job.link = None;
+        for job in &mut self.jobs {
+            let only_routed = job.here || job.imessage;
+            if only_routed && job.pending() && routed != Some(job.project.as_str()) {
+                job.dismissed = true;
+            }
         }
     }
 }
@@ -228,6 +232,11 @@ impl Presence {
         let fresh = loaded.is_none();
         let mut state = loaded.unwrap_or_else(|| Saved::new(now));
         let old = state.clone();
+        // Saved Away before it said since when: Away from now on, so old messages don't end it.
+        // After `old`, so the stamp is saved and holds still from then on.
+        if state.mode == Mode::Away && state.away_since == 0 {
+            state.away_since = now;
+        }
         let value = change(&mut state)?;
         if fresh || state != old {
             self.audit(&old, &state, now)?;
@@ -297,7 +306,11 @@ impl Presence {
                 ));
             }
             if mode == Mode::Here {
-                s.acknowledge(now, false);
+                s.acknowledge(now);
+            } else {
+                // Each press of Away counts, even when already Away: a message read after it but
+                // sent before it doesn't undo the press.
+                s.away_since = now;
             }
             s.mode = mode;
             s.automatic = false;
@@ -412,10 +425,16 @@ impl Presence {
                 let routes = routed.as_deref() == Some(p.id.as_str());
                 if cursor <= events.len() {
                     for (index, event) in events.iter().enumerate().skip(cursor) {
-                        if let Some(at) =
-                            host_response(event).filter(|at| *at >= s.began && *at > s.human_at)
-                        {
-                            s.acknowledge(at.min(now), routes);
+                        if let Some(at) = host_response(event) {
+                            if at >= s.began && at > s.human_at {
+                                s.acknowledge(at.min(now));
+                            }
+                            // The host wrote in Yoke after going Away, whoever set it: they're
+                            // here. Setting Away again undoes it.
+                            if s.mode == Mode::Away && at > s.away_since {
+                                s.mode = Mode::Here;
+                                s.automatic = false;
+                            }
                         }
                         if let Event::Reply {
                             id, is_final: true, ..
@@ -430,16 +449,15 @@ impl Presence {
                                 j.answered = true;
                             }
                         }
-                        if let Some(feedback) = feedback(&p.id, &events, event) {
+                        if let Some(feedback) = feedback(&p.id, &events, event, routes) {
                             let here = feedback.key.starts_with(HERE_KEY);
-                            // "Responding here" only while routing and Here: Away answers in
-                            // iMessage instead, with the link.
-                            if here && !(routes && s.mode == Mode::Here) {
+                            // "Responding here" only while Here, and with a link to give: Away
+                            // answers in iMessage instead.
+                            let linked = || message_url(&p.id, feedback.message).is_some();
+                            if here && !(s.mode == Mode::Here && linked()) {
                                 continue;
                             }
-                            let link = routes
-                                .then(|| imessage_link(&p.id, &events, event))
-                                .flatten();
+                            let imessage = routes && answers_imessage(&events, event);
                             // While routing, an answer is decided as it arrives, so no Away
                             // later sends one that belongs in Yoke: an answer to what the host
                             // wrote in Yoke, or to their iMessage while they're Here or once
@@ -447,12 +465,9 @@ impl Presence {
                             if routes && feedback.key.starts_with("reply:") {
                                 let told_here = |j: &Job| {
                                     j.project == p.id
-                                        && j.key.strip_prefix(HERE_KEY)
-                                            == event_id(event).map(String::as_str)
+                                        && j.key.strip_prefix(HERE_KEY) == Some(feedback.message)
                                 };
-                                if link.is_none()
-                                    || s.mode == Mode::Here
-                                    || s.jobs.iter().any(told_here)
+                                if !imessage || s.mode == Mode::Here || s.jobs.iter().any(told_here)
                                 {
                                     continue;
                                 }
@@ -475,7 +490,7 @@ impl Presence {
                                     parts: Vec::new(),
                                     error: None,
                                     here,
-                                    link,
+                                    imessage,
                                     answered: false,
                                 });
                             }
@@ -512,6 +527,7 @@ impl Presence {
                     {
                         s.mode = Mode::Away;
                         s.automatic = true;
+                        s.away_since = now;
                     }
                 }
             }
@@ -554,12 +570,9 @@ impl Presence {
         now: u64,
         allowed: &impl Fn() -> bool,
     ) -> Result<bool> {
-        // An answer to the host's iMessage goes whole, with its link.
+        // An answer to the host's iMessage goes whole.
         let untouched = |j: &Job| {
-            j.pending()
-                && j.link.is_none()
-                && !j.here
-                && j.parts.iter().all(|p| *p == Attempt::Pending)
+            j.pending() && !j.imessage && !j.here && j.parts.iter().all(|p| *p == Attempt::Pending)
         };
         let chosen = self.edit(now, |s| {
             if s.mode != Mode::Away || !allowed() {
@@ -610,6 +623,9 @@ impl Presence {
                 0 => {}
                 1 => line.push_str(" (1 screenshot in Yoke)"),
                 n => line.push_str(&format!(" ({n} screenshots in Yoke)")),
+            }
+            if let Some(link) = message_url(&job.project, item.message) {
+                line.push_str(&format!("\n{link}"));
             }
             lines.push(line);
             included.push(job.id.clone());
@@ -733,14 +749,13 @@ impl Presence {
                         "This update is no longer in the saved chat.".into(),
                     ));
                 };
-                let media = match (&job.link, job.here) {
-                    (Some(link), true) => {
-                        Media::from_markdown(&self.dir, &format!("Responding here: {link}"))?
-                    }
-                    _ => Media::from_markdown(&self.dir, &copy_text(&item.text))?,
+                let link = message_url(&job.project, item.message);
+                // A "Responding here" is only its link; any other ends with its link.
+                let (words, link) = match link {
+                    Some(link) if job.here => (format!("Responding here: {link}"), None),
+                    link => (copy_text(&item.text), link),
                 };
-                // An Away answer's link goes at the end of its last message, after every screenshot.
-                let link = job.link.as_ref().filter(|_| !job.here);
+                let media = Media::from_markdown(&self.dir, &words)?;
                 let parts = media.files.len().div_ceil(4).max(1);
                 self.edit(now, |s| {
                     if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
@@ -776,7 +791,8 @@ impl Presence {
                             parts
                         )
                     };
-                    let text = match link {
+                    // Last of all, after every screenshot, so it is what the person sees to tap.
+                    let text = match &link {
                         Some(link) if part + 1 == parts => {
                             format!("{}\n\n{link}", text.trim_end())
                         }
@@ -791,10 +807,9 @@ impl Presence {
                             {
                                 return Ok(false);
                             }
-                            // Routing turned off since this was chosen: the next pass sends it,
-                            // or drops it, as the setting now says.
+                            // Routing turned off since this was chosen: it no longer goes.
                             let routed = routed_project(&self.dir);
-                            if (job.here || job.link.is_some())
+                            if (job.here || job.imessage)
                                 && routed.as_deref() != Some(job.project.as_str())
                             {
                                 s.unroute(routed.as_deref());
@@ -868,6 +883,9 @@ fn clip(text: &str, max: usize) -> String {
 struct Feedback<'a> {
     key: String,
     at: u64,
+    /// The message to open to read this and answer it: the one a reply or a note is about, or a
+    /// post itself.
+    message: &'a str,
     text: Cow<'a, str>,
 }
 /// What the key of a note of Yoke's own starts with.
@@ -879,30 +897,25 @@ const HERE_KEY: &str = "here:";
 fn routed_project(dir: &Path) -> Option<String> {
     crate::imessage_inbound::setting(dir).map(|s| s.project)
 }
-/// The id of the message `e` is, or of the host's message it answers.
-fn event_id(e: &Event) -> Option<&String> {
-    match e {
-        Event::Sent { id, .. } | Event::Reply { id, .. } => Some(id),
-        _ => None,
-    }
-}
-/// The host's own iMessage brought into the thread: not Yoke's note about one, which is private to
-/// the host too but is no message to answer.
+/// The host's own iMessage brought into the thread. Not Yoke's note about one, nor what the host
+/// wrote in Yoke that quotes one: those stay with the host too, but they didn't come by iMessage.
 fn host_imessage(e: &Event) -> bool {
-    matches!(e, Event::Sent { author, .. } if author.role == Role::Host)
+    matches!(e, Event::Sent { author, text, .. } if author.role == Role::Host
+        && !text.starts_with(crate::chat::IMESSAGE_QUOTED))
         && crate::chat::private_to_host(e)
 }
-/// The Yoke link of the host's iMessage that `e` is, or answers (`https://yoke.is/m/…`).
-fn imessage_link(project: &str, events: &[Event], e: &Event) -> Option<String> {
-    let id = event_id(e)?;
-    events
-        .iter()
-        .any(|x| matches!(x, Event::Sent { id: m, .. } if m == id && host_imessage(x)))
-        .then(|| format!("{}/m/{project}/{id}", crate::relay::base()))
+/// Whether `e` is an agent's answer to one of the host's iMessages.
+fn answers_imessage(events: &[Event], e: &Event) -> bool {
+    matches!(e, Event::Reply { id, .. } if events.iter().any(
+        |x| matches!(x, Event::Sent { id: m, .. } if m == id && host_imessage(x)),
+    ))
 }
 fn host_response(e: &Event) -> Option<u64> {
-    // The host's iMessage brought into the thread isn't them writing in Yoke.
-    if crate::chat::private_to_host(e) {
+    // The host's iMessage brought into the thread isn't them writing in Yoke; their message that
+    // quotes one is.
+    if crate::chat::private_to_host(e)
+        && !matches!(e, Event::Sent { text, .. } if text.starts_with(crate::chat::IMESSAGE_QUOTED))
+    {
         return None;
     }
     match e {
@@ -1017,7 +1030,13 @@ fn prose(text: &str) -> String {
     prose
 }
 
-fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
+/// What of `e` may go to iMessage. `routed`: Yoke routes this project's iMessages.
+fn feedback<'a>(
+    project: &str,
+    events: &[Event],
+    e: &'a Event,
+    routed: bool,
+) -> Option<Feedback<'a>> {
     let (quiet, urgent, _) = match e {
         Event::Reply { text, .. } | Event::Posted { text, .. } => feedback_markers(text),
         _ => (false, false, ""),
@@ -1028,19 +1047,26 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
     let host_request = |id: &str| {
         events.iter().any(|x| matches!(x, Event::Sent { id: request, author, .. } if request == id && author.role == Role::Host))
     };
-    match e {
+    let found = match e {
         // What an agent posts unasked is copied only when it needs the person, as `itemsIn` in
         // src/attention.ts decides for this Mac's banners.
-        Event::Posted { id, at, text, .. } if urgent || has_marker(text, NEEDS_ANSWER_MARKER) || needs_one_reading(text) || asks_unmarked(text) => Some(Feedback { key: format!("post:{id}"), at: *at, text: text.into() }),
-        Event::Sent { id, at, .. } if host_imessage(e) => Some(Feedback { key: format!("{HERE_KEY}{id}"), at: *at, text: "".into() }),
-        Event::AgentChat { id, at, .. } => {
+        Event::Posted { id, at, text, .. } if urgent || has_marker(text, NEEDS_ANSWER_MARKER) || needs_one_reading(text) || asks_unmarked(text) => Some(Feedback { key: format!("post:{id}"), at: *at, message: id, text: text.into() }),
+        Event::Sent { id, at, .. } if routed && host_imessage(e) => Some(Feedback { key: format!("{HERE_KEY}{id}"), at: *at, message: id, text: "".into() }),
+        Event::AgentChat { id, at, reply_to, .. } => {
             let text = crate::chat::phone_text(project, events, e)?;
-            Some(Feedback { key: format!("{NOTE_KEY}{id}"), at: *at, text: text.into() })
+            Some(Feedback { key: format!("{NOTE_KEY}{id}"), at: *at, message: reply_to.as_deref().unwrap_or(id), text: text.into() })
         }
-        Event::Reply { id, file, at, text, .. } if host_request(id) && (urgent || has_marker(text, NEEDS_ANSWER_MARKER) || !has_marker(text, ROOM_MARKER)) => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text: text.into() }),
-        Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, text: text.into() }),
+        Event::Reply { id, file, at, text, .. } if host_request(id) && (urgent || has_marker(text, NEEDS_ANSWER_MARKER) || !has_marker(text, ROOM_MARKER)) => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, message: id, text: text.into() }),
+        Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, message: id, text: text.into() }),
         _ => None,
-    }
+    };
+    // The host's iMessage, what answers it and Yoke's notes about it are never copied to Plow, but
+    // for what routing sends the host: "Responding here", and the answer itself. Asked last, only
+    // of what would be copied: it reads the whole thread.
+    found.filter(|_| {
+        routed && (host_imessage(e) || answers_imessage(events, e))
+            || !crate::chat::host_only(e, &crate::chat::private_ids(events))
+    })
 }
 
 /// What agents read from `~/.yoke/presence.json`: whether the person is Here (Yoke alone reaches
@@ -1242,7 +1268,7 @@ mod tests {
         };
         let copied = |text: &str| {
             let r = reply(text);
-            feedback("p", &[sent.clone(), r.clone()], &r).is_some()
+            feedback("p", &[sent.clone(), r.clone()], &r, false).is_some()
         };
         let marker = "<!-- yoke:room-conversation -->";
         assert!(!copied(&format!("{marker}\nnot for me")));
@@ -1284,8 +1310,12 @@ mod tests {
         };
         for (asker, copied) in [("host", true), ("guest", false)] {
             let events = [line("me", asker), line("bot", "host")];
-            let answer = feedback("p", &events, &events[1]);
-            assert_eq!(answer.is_some(), copied, "{asker}");
+            let answer = feedback("p", &events, &events[1], false);
+            assert_eq!(
+                answer.map(|f| f.message),
+                copied.then_some("b1"),
+                "{asker}: its link opens the exchange"
+            );
         }
     }
 
@@ -1659,6 +1689,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             at,
             file: format!("{id}.md"),
             text: text.into(),
+            by_concierge: false,
         };
         add(s, &e);
     }
@@ -1848,8 +1879,9 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
                 at: 1,
                 file: "p1.md".into(),
                 text: case.text,
+                by_concierge: true,
             };
-            let copied = feedback("p", &[], &post).is_some();
+            let copied = feedback("p", &[], &post, false).is_some();
             assert_eq!(copied, case.notifies, "{}", case.name);
         }
     }
@@ -1984,13 +2016,81 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
     }
 
     #[test]
+    fn an_answer_to_the_hosts_imessage_is_never_copied_while_away() {
+        let s = setup();
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let mut private = Event::Sent {
+            ticket: None,
+            group_id: None,
+            unwatched: false,
+            id: "i1".into(),
+            at: 1_500,
+            text: crate::chat::imessage_text(&from, "My bank PIN is 4321"),
+            to: s.project.clone(),
+            label: String::new(),
+            cook: None,
+            context: None,
+            author: Author {
+                role: Role::Host,
+                ..Author::default()
+            },
+        };
+        add(&s, &private);
+        // An ordinary message beside it, whose answer is copied.
+        if let Event::Sent { id, at, text, .. } = &mut private {
+            *id = "m1".into();
+            *at = 1_600;
+            *text = "Is the release out?".into();
+        }
+        add(&s, &private);
+        s.presence.set(Mode::Away, 3_000, false).unwrap();
+        tick(&s, 4_000, true);
+        let reply = |id: &str, text: &str| -> Event {
+            serde_json::from_value(serde_json::json!({"type":"reply","id":id,"at":6_000,
+                "file":format!("{id}.md"),"seq":null,"is_final":true,"text":text}))
+            .unwrap()
+        };
+        add(
+            &s,
+            &reply(
+                "i1",
+                "<!-- yoke:needs-answer -->\nYou said your PIN is 4321: pay it now?",
+            ),
+        );
+        add(
+            &s,
+            &reply(
+                "m1",
+                "<!-- yoke:needs-answer -->\nThe release is out. Announce it?",
+            ),
+        );
+        tick(&s, 7_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(
+            sent[0].1.contains("The release is out. Announce it?"),
+            "{}",
+            sent[0].1
+        );
+        assert!(
+            sent.iter().all(|(_, text)| !text.contains("4321")),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
     fn a_single_away_copy_leaves_out_protocol_markers_even_after_a_review_notice() {
         let s = setup();
+        // Asked before going Away: a message sent in Yoke after it would bring it back Here.
+        host_says(&s, "m1", 1_500);
         post(&s, "u1", 2_000, "<!-- yoke:urgent -->\n<!-- yoke:needs-answer -->\nThe release needs an immediate decision.");
         s.presence.set(Mode::Away, 3_000, false).unwrap();
         tick(&s, 4_000, true);
         // An ask the agent also marked as room conversation still needs the person, as in Chat.
-        host_says(&s, "m1", 5_000);
         let reply: Event = serde_json::from_value(serde_json::json!({"type":"reply","id":"m1","at":6_000,"file":"m1.md","seq":null,"is_final":true,
             "text":"_Unreviewed: reply review is paused._\n\n<!-- yoke:room-conversation -->\n<!-- yoke:needs-answer -->\nCan I ship it?"})).unwrap();
         add(&s, &reply);
@@ -2145,6 +2245,85 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         );
     }
 
+    const HOST_MSG: &str = "01MAJNVQCMBZ9X1Y1VVWKPGANS";
+    const POST: &str = "01MAJNWA2B3C4D5E6F7G8H9JKM";
+
+    fn agent_replies(s: &Setup, id: &str, at: u64, text: &str) {
+        let e = serde_json::json!({
+            "type": "reply", "id": id, "file": "a.md", "at": at, "text": text, "seq": null,
+            "is_final": true,
+        });
+        add(s, &serde_json::from_value(e).unwrap());
+    }
+
+    #[test]
+    fn each_away_text_ends_with_a_link_to_the_message_to_answer() {
+        let s = setup();
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        let at = |id: &str| format!("https://yoke.is/m/{}/{id}", s.project);
+
+        // A post that asks is its own message to answer.
+        post(&s, POST, 2_000, "Ship it?");
+        tick(&s, 2_100, true);
+        assert_eq!(
+            sends(&s.plow)[0].1,
+            format!("Yoke · Yoke\nShip it?\n\n{}", at(POST))
+        );
+
+        // A note of Yoke's opens the message it is about: the note's own id is no message.
+        let note = "<!-- yoke:needs-answer -->\nNot picked up: AP isn't working on it.";
+        let note = yokes_line(&s, "not-picked-up", HOST_MSG, 2_200, note);
+        add(&s, &serde_json::from_value(note).unwrap());
+        tick(&s, 2_300, true);
+        assert_eq!(
+            sends(&s.plow)[1].1,
+            format!(
+                "Yoke · Yoke\nNot picked up: AP isn't working on it.\n\n{}",
+                at(HOST_MSG)
+            )
+        );
+    }
+
+    #[test]
+    fn an_away_answer_links_to_the_hosts_message_after_its_last_screenshot() {
+        let s = setup();
+        let img = base64::engine::general_purpose::STANDARD.encode(PNG);
+        host_says(&s, HOST_MSG, 2_000);
+        let shots = format!("\n![a](data:image/png;base64,{img})").repeat(5);
+        agent_replies(&s, HOST_MSG, 2_100, &format!("It shipped.\n{shots}"));
+        // Read before Away starts: the host's own message would end it.
+        tick(&s, 2_200, true);
+        s.presence.set(Mode::Away, 2_300, false).unwrap();
+        tick(&s, 2_400, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(!sent[0].1.contains("yoke.is/m/"), "{}", sent[0].1);
+        assert_eq!(
+            sent[1].1,
+            format!(
+                "Yoke · Yoke — more screenshots (2/2)\n\nhttps://yoke.is/m/{}/{HOST_MSG}",
+                s.project
+            )
+        );
+    }
+
+    #[test]
+    fn a_digest_gives_each_update_its_own_link_and_none_to_an_id_the_page_refuses() {
+        let s = setup();
+        post(&s, POST, 2_000, "Ship it?");
+        post(&s, "o2", 2_100, "Which release?");
+        tick(&s, 3_000, true);
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        tick(&s, 5_000, true);
+        assert_eq!(
+            sends(&s.plow)[0].1,
+            format!(
+                "2 updates while you were away · Yoke\n• Yoke: Ship it?\nhttps://yoke.is/m/{}/{POST}\n• Yoke: Which release?",
+                s.project
+            )
+        );
+    }
+
     #[test]
     fn a_long_digest_names_twenty_and_counts_the_rest() {
         let s = setup();
@@ -2202,7 +2381,128 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         }))
         .unwrap();
         add(&s, &e);
+        // Yoke's note that it still waits, which needs the host, isn't copied to Plow.
+        let copies = sends(&s.plow).len();
+        let peer = |name: &str| serde_json::json!({"name":name,"project":s.project});
+        let note = serde_json::from_value(serde_json::json!({
+            "type":"agent_chat", "id":"not-picked-up-i", "at": 2_000 + 11 * 60_000 + 1,
+            "from":peer("Yoke"), "to":peer("you"), "reply_to":"i",
+            "text":"<!-- yoke:needs-answer -->\nNot picked up: AP isn't working on your message “from my phone”."
+        }))
+        .unwrap();
+        add(&s, &note);
         let snap = tick(&s, 2_000 + 12 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
+        assert_eq!(sends(&s.plow).len(), copies);
+        // Their message in Yoke that quotes it does end Away.
+        let quoted = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id":"q", "at": 2_000 + 13 * 60_000, "to": s.project, "label":"AP",
+            "text": format!("{} x -->\nThanks", crate::chat::IMESSAGE_QUOTED)
+        }))
+        .unwrap();
+        add(&s, &quoted);
+        let snap = tick(&s, 2_000 + 14 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Here, false));
+    }
+
+    #[test]
+    fn a_message_the_host_sends_in_yoke_brings_a_chosen_away_back_here() {
+        let s = setup();
+        s.presence.set(Mode::Away, 5_000, false).unwrap();
+        // Sent before they went Away, though read after: still Away.
+        host_says(&s, "m0", 4_000);
+        let snap = tick(&s, 6_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, false));
+
+        host_says(&s, "m1", 7_000);
+        let snap = tick(&s, 8_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Here, false));
+        // Recorded as a routing change, so the log shows it; Away again undoes it.
+        let log =
+            fs::read_to_string(s.rig.bridge.store().dir().join("presence-actions.jsonl")).unwrap();
+        let last = log
+            .lines()
+            .rfind(|l| l.contains("routing_change_requested"))
+            .unwrap();
+        assert!(last.contains(r#""mode":"here""#), "{last}");
+        let snap = s.presence.set(Mode::Away, 9_000, false).unwrap();
+        assert_eq!(snap.mode, Mode::Away);
+        assert_eq!(
+            tick(&s, 10_000, true).mode,
+            Mode::Away,
+            "an older message doesn't undo it"
+        );
+    }
+
+    #[test]
+    fn pressing_away_again_after_an_unread_message_stays_away() {
+        let s = setup();
+        s.presence.set(Mode::Away, 2_000, false).unwrap();
+        host_says(&s, "m1", 3_000);
+        // Pressed again before a tick read that message.
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        let snap = tick(&s, 5_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, false));
+    }
+
+    #[test]
+    fn an_away_saved_before_it_said_since_when_isnt_ended_by_old_messages() {
+        let s = setup();
+        host_says(&s, "m1", 3_000);
+        // As an earlier version saved it: Away, with no record of since when.
+        let path = s.rig.bridge.store().dir().join("presence.json");
+        let mut saved: serde_json::Value = serde_json::to_value(Saved::new(1_000)).unwrap();
+        saved["mode"] = "away".into();
+        saved["recipient"] = serde_json::json!({"id": "cht_me", "name": "Me"});
+        saved.as_object_mut().unwrap().remove("away_since");
+        fs::write(&path, saved.to_string()).unwrap();
+        let snap = tick(&s, 5_000, true);
+        assert_eq!(snap.mode, Mode::Away, "an old message doesn't end it");
+        host_says(&s, "m2", 6_000);
+        assert_eq!(tick(&s, 7_000, true).mode, Mode::Here, "a new one does");
+    }
+
+    #[test]
+    fn an_old_away_stamped_on_a_read_holds_that_stamp_for_the_next_message() {
+        let s = setup();
+        let path = s.rig.bridge.store().dir().join("presence.json");
+        let mut saved: serde_json::Value = serde_json::to_value(Saved::new(1_000)).unwrap();
+        saved["mode"] = "away".into();
+        saved["recipient"] = serde_json::json!({"id": "cht_me", "name": "Me"});
+        saved.as_object_mut().unwrap().remove("away_since");
+        fs::write(&path, saved.to_string()).unwrap();
+        // The window reads it, with nothing new in the thread.
+        assert_eq!(s.presence.state(2_000, false).unwrap().mode, Mode::Away);
+        host_says(&s, "m1", 3_000);
+        // Read later than the message: the stamp from the first read still holds.
+        assert_eq!(tick(&s, 9_000, true).mode, Mode::Here);
+    }
+
+    #[test]
+    fn yokes_own_retry_of_the_hosts_message_leaves_away_on() {
+        let s = setup();
+        host_says(&s, "m1", 1_000);
+        post(&s, "o1", 2_000, "A question for you");
+        let snap = tick(&s, 2_000 + 10 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
+        for (retry, resent) in [(1, true), (2, false)] {
+            add(
+                &s,
+                &Event::AskedAgain {
+                    id: "m1".into(),
+                    at: 2_000 + (10 + u64::from(retry)) * 60_000,
+                    resent,
+                    ticket: Some("t1".into()),
+                    retry: Some(retry),
+                    author: Author {
+                        role: Role::Notice,
+                        name: "Yoke".into(),
+                        ..Author::default()
+                    },
+                },
+            );
+        }
+        let snap = tick(&s, 2_000 + 13 * 60_000, true);
         assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
     }
 
@@ -2325,12 +2625,11 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         answer(&s, IMSG, 4_000, "Yes, it shipped.");
         tick(&s, 5_000, true);
         let sent = sends(&s.plow);
-        assert_eq!(sent.len(), 1, "{sent:?}");
-        assert_eq!(sent[0].1, "Yoke · Yoke\nYes, it shipped.");
+        assert!(sent.is_empty(), "the answer stays in Yoke: {sent:?}");
     }
 
     #[test]
-    fn turning_routing_off_drops_a_held_responding_here_and_sends_a_held_answer_without_its_link() {
+    fn turning_routing_off_drops_a_held_responding_here_and_a_held_answer() {
         let s = setup();
         route(&s);
         // A Responding here held by a Stop.
@@ -2344,7 +2643,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         tick(&s, 5_000, true);
         assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
 
-        // An answer to an iMessage while Away, held by a Stop, goes as any other update.
+        // So is an answer to an iMessage while Away, held by a Stop.
         s.presence.set(Mode::Away, 5_500, false).unwrap();
         let second = "01JZQ8X7M2K4V6N8P0R2T4W6YA";
         imessage(&s, second, 6_000, "cht_me");
@@ -2352,14 +2651,12 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         tick(&s, 8_000, false);
         route_to(&s, false, &s.project);
         let snap = tick(&s, 9_000, true);
-        assert!(!snap.routing);
-        let sent = sends(&s.plow);
-        assert_eq!(sent.len(), 1, "{sent:?}");
-        assert_eq!(sent[0].1, "Yoke · Yoke\nYes, it shipped.");
+        assert_eq!((snap.routing, snap.pending), (false, 0));
+        assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
     }
 
     #[test]
-    fn routing_turned_off_mid_send_holds_the_rest_and_sends_it_without_the_link() {
+    fn routing_turned_off_mid_send_sends_no_more_of_the_answer() {
         let s = setup();
         route(&s);
         s.presence.set(Mode::Away, 1_500, false).unwrap();
@@ -2382,9 +2679,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         assert_eq!(sends(&s.plow).len(), 1, "{:?}", sends(&s.plow));
         fs::remove_file(s.plow.join("after-send")).unwrap();
         tick(&s, 6_000, true);
-        let sent = sends(&s.plow);
-        assert_eq!(sent.len(), 2, "{sent:?}");
-        assert_eq!(sent[1].1, "Yoke · Yoke — more screenshots (2/2)");
+        assert_eq!(sends(&s.plow).len(), 1, "{:?}", sends(&s.plow));
     }
 
     /// The host's iMessage `id` from Plow chat `chat`, as Yoke brought it into the thread.
@@ -2490,38 +2785,45 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
     }
 
     #[test]
-    fn routing_off_an_imessage_gets_no_text_and_an_answer_no_link() {
+    fn routing_off_an_imessage_gets_no_text_and_its_answer_stays_in_yoke() {
         let s = setup();
         imessage(&s, IMSG, 2_000, "cht_me");
         assert!(!tick(&s, 3_000, true).routing);
-        assert!(sends(&s.plow).is_empty());
         s.presence.set(Mode::Away, 3_500, false).unwrap();
         answer(&s, IMSG, 4_000, "Yes, it shipped.");
         tick(&s, 5_000, true);
-        let sent = sends(&s.plow);
-        assert_eq!(sent.len(), 1, "{sent:?}");
-        assert_eq!(sent[0].1, "Yoke · Yoke\nYes, it shipped.");
+        assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
     }
 
     #[test]
     fn while_routing_writing_in_yoke_ends_an_away_the_host_chose_and_the_answer_stays_in_yoke() {
-        for (routing, mode) in [(true, Mode::Here), (false, Mode::Away)] {
-            let s = setup();
-            if routing {
-                route(&s);
-            }
-            s.presence.set(Mode::Away, 1_500, false).unwrap();
-            host_says(&s, "h1", 2_000);
-            let snap = tick(&s, 3_000, true);
-            assert_eq!(snap.mode, mode, "routing {routing}");
-            answer(&s, "h1", 4_000, "Done.");
-            tick(&s, 5_000, true);
-            assert_eq!(
-                sends(&s.plow).len(),
-                usize::from(!routing),
-                "routing {routing}"
-            );
-        }
+        let s = setup();
+        route(&s);
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        host_says(&s, "h1", 2_000);
+        assert_eq!(tick(&s, 3_000, true).mode, Mode::Here);
+        answer(&s, "h1", 4_000, "Done.");
+        tick(&s, 5_000, true);
+        assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
+    }
+
+    #[test]
+    fn while_routing_a_message_written_in_yoke_that_quotes_an_imessage_is_answered_in_yoke() {
+        let s = setup();
+        route(&s);
+        let quoting = "01JZQ8X7M2K4V6N8P0R2T4W6YC";
+        let e: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id": quoting, "at": 2_000, "to": s.project, "label":"AP",
+            "text": format!("{} x -->\nAnd this one?", crate::chat::IMESSAGE_QUOTED)
+        }))
+        .unwrap();
+        add(&s, &e);
+        tick(&s, 3_000, true);
+        assert!(sends(&s.plow).is_empty(), "no Responding here");
+        s.presence.set(Mode::Away, 3_500, false).unwrap();
+        answer(&s, quoting, 4_000, "Yes, it shipped.");
+        tick(&s, 5_000, true);
+        assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
     }
 
     #[test]
@@ -2873,15 +3175,17 @@ mod hands_feedback_tests {
             at: 1,
             file: "quiet.md".into(),
             text: "<!-- yoke:quiet -->\nAdded to your Hands list.".into(),
+            by_concierge: false,
         };
-        assert!(feedback("p", &[], &quiet).is_none());
+        assert!(feedback("p", &[], &quiet, false).is_none());
         let urgent = Event::Posted {
             id: "urgent".into(),
             at: 2,
             file: "urgent.md".into(),
             text: "<!-- yoke:needs-answer -->\nA decision cannot wait.".into(),
+            by_concierge: false,
         };
-        assert!(feedback("p", &[], &urgent).is_some());
+        assert!(feedback("p", &[], &urgent, false).is_some());
     }
 }
 

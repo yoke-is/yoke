@@ -81,14 +81,14 @@ describe("clerk sign-in e2e harness", () => {
     expect(verdict(null).pass).toBe(false);
   });
 
-  it("starts a sharing sign-in at the relay's page with resume=, as auth.rs does, and a join directly", () => {
+  it("starts every sign-in at the relay's page with resume=, as auth.rs does", () => {
     const authorize = authorizeUrl("https://x.clerk.accounts.dev", "cid", "http://127.0.0.1:5/callback", "ch", "st");
-    const start = new URL(signInStart("app", "https://relay-staging.yoke.is/", authorize));
+    const start = new URL(signInStart("https://relay-staging.yoke.is/", authorize));
     expect(start.origin + start.pathname).toBe("https://relay-staging.yoke.is/sign-in");
     expect([...start.searchParams.keys()]).toEqual(["resume"]);
     expect(start.searchParams.get("resume")).toBe(authorize);
     expect(start.search).not.toMatch(/resume=.*[&?=]/);
-    expect(signInStart("join", "https://relay-staging.yoke.is", authorize)).toBe(authorize);
+    expect(signInStart("https://relay-staging.yoke.is", authorize)).toBe(start.href);
     const rs = readFileSync(new URL("../src-tauri/src/auth.rs", import.meta.url), "utf8");
     expect(rs).toContain('"{}/sign-in?resume={}"');
   });

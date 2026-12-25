@@ -2,6 +2,7 @@
 // secret links. Each one asks the host's app, which checks the role and does it with the host's
 // own sign-in.
 
+import { callOwner } from "./role";
 import { Link } from "lucide";
 import { call, render, state } from "./app";
 import { writeClipboard } from "./components/copyButton";
@@ -9,9 +10,10 @@ import { icon } from "./components/icons";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
 import { initials } from "./memberAvatarsLogic";
+import { askMembers } from "./ownerRoster";
 import { memberAvatar, photoAt } from "./photos";
 import { ROLES, type Member, type RoomRole } from "./room";
-import { ASKED_AGAIN, ROLE_CARDS, joinedText, linkFor, type LinkView } from "./shareLogic";
+import { ASKED_AGAIN, LINK_LASTS, ROLE_CARDS, joinedText, lastsFrom, lastsValue, linkExpiry, linkFor, liveLinks, type LinkView } from "./shareLogic";
 
 const label = (r: RoomRole | undefined) => ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
 
@@ -92,12 +94,12 @@ const invite = (at: At) =>
     const role = s.role;
     // The invite works once, so a refused copy shows it rather than losing it.
     await copy(call<string>("guest_invite", { id: at.room, name: at.name, role }), (url) => `Couldn't copy the invite link. Select it here instead: ${url}`);
-    s.note = `Invite link copied. They join as ${label(role)}. Works once, within 7 days; you or the project owner admit whoever opens it.`;
+    s.note = `Invite link copied. They join as ${label(role)}. Works once, within 7 days; you or ${callOwner("the project owner", at.room)} admit whoever opens it.`;
   });
 
 const members = (key: string, at: At, act: "list" | "admit" | "remove", member?: string) =>
   ask(key, async (s) => {
-    s.people = await call<Member[]>("guest_members", { id: at.room, act, ...(member ? { member } : {}) });
+    s.people = await askMembers(at.room, act, member);
   });
 
 /** People the host lists for an Owner. The Mac app also offers membership controls. */
@@ -110,7 +112,7 @@ export function ownerPeople(at: At, me: string, readOnly = false): HTMLElement {
   const photo = (address: string | null | undefined) => readOnly ? null : photoAt(address);
   const show = button(people ? "Check again" : "See who's here", () => void members(key, at, "list"), "link");
   show.disabled = busy;
-  const controls = h("div", {}, show, busy ? " · Asking the project owner's Yoke…" : null);
+  const controls = h("div", {}, show, busy ? callOwner(" · Asking the project owner's Yoke…", at.room) : null);
   if (!readOnly) {
     const pick = h("select", { class: "room-role", "aria-label": "Invite as" }, ...ROLES.map((r) => h("option", { value: r.role }, r.label))) as HTMLSelectElement;
     pick.value = st.role;
@@ -161,12 +163,15 @@ const listLinks = (at: At) =>
     s.links = await call<LinkView[]>("guest_links", { id: at.room, name: at.name });
   });
 
+/** How long the links this Owner makes last, per room, as they last chose; Never until they do. */
+const newLasts = new Map<string, number | null>();
+
 const createLink = (at: At, r: RoomRole) =>
   linkAsk(at, async (s) => {
-    const url = call<LinkView[]>("guest_link", { id: at.room, name: at.name, role: r }).then((links) => {
+    const url = call<LinkView[]>("guest_link", { id: at.room, name: at.name, role: r, lasts: newLasts.get(at.room) ?? null }).then((links) => {
       s.links = links;
       const l = linkFor(links, r);
-      if (!l) throw new Error("The project owner's Yoke didn't make the link; try again.");
+      if (!l) throw new Error(callOwner("The project owner's Yoke didn't make the link; try again.", at.room));
       return l.url;
     });
     await copy(url);
@@ -192,17 +197,21 @@ export function ownerLinks(at: At): HTMLElement {
   const show = button(links ? "Check again" : "See secret links", () => void listLinks(at), "link");
   show.disabled = busy;
   const row = (card: (typeof ROLE_CARDS)[number]) => {
-    const l = linkFor(links ?? undefined, card.role);
+    const l = linkFor(liveLinks(links ?? undefined), card.role);
     const acts = l
-      ? [button([icon(Link, 14), `Copy ${card.label} link`], () => void copyLink(at, l), "link link-action"), " · ", button(`Revoke ${card.label} link`, () => void revokeLink(at, l), "link"), l.joined === null ? null : ` · ${joinedText(l.joined)}`]
+      ? [button([icon(Link, 14), `Copy ${card.label} link`], () => void copyLink(at, l), "link link-action"), " · ", button(`Revoke ${card.label} link`, () => void revokeLink(at, l), "link"), ` · ${linkExpiry(l)}`, l.joined === null ? null : ` · ${joinedText(l.joined)}`]
       : [button([icon(Link, 14), `Create ${card.label} link`], () => void createLink(at, card.role), "link link-action")];
     for (const b of acts) if (b instanceof HTMLButtonElement) b.disabled = busy;
     return h("div", {}, `${card.label} · `, ...acts);
   };
+  const lasts = h("select", { class: "share-lasts", "aria-label": "New links last" }, ...LINK_LASTS.map((l) => h("option", { value: lastsValue(l.ms) }, l.label))) as HTMLSelectElement;
+  lasts.value = lastsValue(newLasts.get(at.room) ?? null);
+  lasts.addEventListener("change", () => newLasts.set(at.room, lastsFrom(lasts.value)));
   return h(
     "div",
     { class: "room" },
-    h("div", {}, show, busy ? " · Asking the project owner's Yoke…" : null),
+    h("div", {}, show, busy ? callOwner(" · Asking the project owner's Yoke…", at.room) : null),
+    links ? h("label", { class: "share-lasts-row" }, "New links last ", lasts) : null,
     ...(links ? ROLE_CARDS.map(row) : []),
     linkNote ? h("div", { class: "room-note" }, linkNote) : null,
   );

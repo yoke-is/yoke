@@ -2,8 +2,10 @@
 // long thread or log draws its newest rows and grows upward only when asked.
 
 export interface ListWindow {
-  /** Rows a fresh window draws, and the most each "Show earlier" press adds. */
+  /** The most rows each "Show earlier" press adds. */
   page: number;
+  /** Rows drawn while the reader is at the newest row, at most a page: what each redraw there costs. */
+  opening: number;
   /** How many of the newest rows are drawn. */
   shown: number;
   /** The oldest drawn row: while the reader is scrolled up, the window stays put as rows arrive. */
@@ -18,15 +20,15 @@ export interface ListWindow {
   last: string | null;
 }
 
-export const listWindow = (page: number): ListWindow => ({ page, shown: page, first: null, atBottom: true, pressed: false, last: null });
+export const listWindow = (page: number, opening = page): ListWindow => ({ page, opening, shown: opening, first: null, atBottom: true, pressed: false, last: null });
 
 /** The index of the first row to draw. `include` lists rows that must be drawn, such as one the
  *  person asked to be shown or a question still waiting on them; the window grows to reach the
  *  oldest of them. */
 export function windowStart(w: ListWindow, ids: string[], include: string[] = []): number {
-  // Back at the newest row, the window shrinks to one page again (still reaching any `include`).
+  // Back at the newest row, the window shrinks to what it opened with (still reaching any `include`).
   if (w.atBottom) {
-    w.shown = w.page;
+    w.shown = w.opening;
     w.last = null;
   }
   const kept = w.atBottom || !w.first ? -1 : ids.indexOf(w.first);
@@ -34,7 +36,7 @@ export function windowStart(w: ListWindow, ids: string[], include: string[] = []
   const wanted = new Set(include);
   const needed = wanted.size ? ids.findIndex((id) => wanted.has(id)) : -1;
   if (needed >= 0 && needed < start) start = needed;
-  w.shown = Math.max(w.page, ids.length - start);
+  w.shown = Math.max(w.opening, ids.length - start);
   w.first = ids[start] ?? null;
   return start;
 }
@@ -56,7 +58,7 @@ export function showAround(w: ListWindow, ids: string[], id: string): void {
   const at = ids.indexOf(id);
   if (at < 0) return;
   const kept = !w.atBottom && w.first ? ids.indexOf(w.first) : -1;
-  const start = kept >= 0 ? kept : Math.max(0, ids.length - (w.atBottom ? w.page : w.shown));
+  const start = kept >= 0 ? kept : Math.max(0, ids.length - (w.atBottom ? w.opening : w.shown));
   const end = windowEnd(w, ids);
   if (start <= at && at < end) return;
   const from = Math.max(0, at - ABOVE);
@@ -81,6 +83,15 @@ export function showEarlier(w: ListWindow): void {
   w.atBottom = false;
   w.shown += w.page;
   w.pressed = true;
+}
+
+/** Draw a whole page for a reader who has scrolled up from the newest row. False when the window
+ *  holds one already, or follows the newest row. The caller keeps the reader's place on screen. */
+export function fillPage(w: ListWindow): boolean {
+  if (w.atBottom || w.last || w.shown >= w.page) return false;
+  w.first = null;
+  w.shown = w.page;
+  return true;
 }
 
 /** Whether the press just made took the button away by drawing every row, so focus needs a new

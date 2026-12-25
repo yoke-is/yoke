@@ -25,7 +25,19 @@ pub(crate) fn shared_text(text: &str) -> String {
         Regex::new(r"(?i)!\[[^\]\r\n]*\]\((?:yoke-image:|data:)[^()\s]+\)|\b(?:yoke-image:|data:[^,\s]*;base64,)[^\s)]+")
             .unwrap()
     });
-    let text = markers.replace_all(text, "");
+    // Taking a marker out can join the text around it into another (`<!-- <!-- yoke:a -->yoke:b -->`),
+    // so look again a few times, then cut the text at one still there, which keeps it linear.
+    let mut text = markers.replace_all(text, "").into_owned();
+    for _ in 0..3 {
+        let next = markers.replace_all(&text, "");
+        if next == text {
+            break;
+        }
+        text = next.into_owned();
+    }
+    if let Some(m) = markers.find(&text) {
+        text.truncate(m.start());
+    }
     let text = attachments.replace(&text, "\n\n[Attachment omitted]");
     let text = crate::chat::text_with_image_notice(&text, "[Image omitted]");
     media.replace_all(&text, "[Image omitted]").trim().into()
@@ -59,6 +71,24 @@ fn tasks_unread(error: impl std::fmt::Display) -> String {
     TASKS_UNREAD.into()
 }
 
+/// The longest a message's link waits for the task list when Yoke holds none yet.
+const PILLS_WAIT: Duration = Duration::from_secs(2);
+
+/// The project's name and its tasks as Yoke last read them, for a link made while someone waits.
+/// A fresh read takes `bd` seconds, and minutes on a busy Mac. With whether they are known to be
+/// all the project has now.
+fn held_beads(bridge: &KitchenBridge, project: &str) -> Result<(String, Vec<Bead>, bool), String> {
+    let project = bridge.store().get_project(project).map_err(tasks_unread)?;
+    let (beads, current) = match beads::held(bridge, &project) {
+        Some(held) => held,
+        None => {
+            let read = beads::list_within(bridge, &project, PILLS_WAIT).map_err(tasks_unread)?;
+            (read, true)
+        }
+    };
+    Ok((project.name, beads, current))
+}
+
 fn project_beads(bridge: &KitchenBridge, project: &str) -> Result<(String, Vec<Bead>), String> {
     let project = bridge.store().get_project(project).map_err(tasks_unread)?;
     let beads = beads::list(bridge, &project).map_err(tasks_unread)?;
@@ -75,14 +105,29 @@ pub fn project_name(bridge: &KitchenBridge, project: &str) -> Option<String> {
     shown_name(&bridge.store().get_project(project).ok()?.name)
 }
 
+/// A task or epic as Yoke last read it, or read again when that list lacks it. The refresh loop
+/// brings its link up to date.
 pub fn task_snapshot(
     bridge: &KitchenBridge,
     project: &str,
     target: &Target,
 ) -> Result<Snapshot, String> {
-    let (name, beads) = project_beads(bridge, project)?;
-    let mut snapshot = snapshot_from_beads(&beads, target)
-        .ok_or("The selected task or epic could not be found in this project.")?;
+    let held = held_beads(bridge, project)
+        .ok()
+        .and_then(|(name, beads, current)| {
+            let mut snapshot = snapshot_from_beads(&beads, target)?;
+            snapshot.more.ids_incomplete = !current;
+            Some((name, snapshot))
+        });
+    let (name, mut snapshot) = match held {
+        Some(found) => found,
+        None => {
+            let (name, beads) = project_beads(bridge, project)?;
+            let snapshot = snapshot_from_beads(&beads, target)
+                .ok_or("The selected task or epic could not be found in this project.")?;
+            (name, snapshot)
+        }
+    };
     snapshot.more.project = shown_name(&name);
     Ok(snapshot)
 }
@@ -101,7 +146,7 @@ fn needs_you(bead: &Bead) -> bool {
 }
 
 /// A task's Board column, as `columnOf` in src/boardLogic.ts works it out.
-fn column(bead: &Bead, by_id: &BTreeMap<&str, &Bead>) -> &'static str {
+pub(crate) fn column(bead: &Bead, by_id: &BTreeMap<&str, &Bead>) -> &'static str {
     if bead.status == "closed" {
         return "done";
     }
@@ -254,7 +299,7 @@ fn message_from_beads(mut snapshot: Snapshot, beads: &[Bead]) -> Snapshot {
 }
 
 /// The displayed message, frozen with its project's name and the pills of the tasks and epics it
-/// names. A project whose tracker can't be read still shares the message, with plain words.
+/// names. A project whose tracker can't be read in time still shares the message, with plain words.
 pub fn shared_message(
     bridge: &KitchenBridge,
     project: &str,
@@ -263,13 +308,17 @@ pub fn shared_message(
     text: String,
 ) -> Result<Snapshot, String> {
     let mut snapshot = message_snapshot(target, title, text)?;
-    match project_beads(bridge, project) {
-        Ok((name, beads)) => {
+    match held_beads(bridge, project) {
+        Ok((name, beads, current)) => {
             snapshot.more.project = shown_name(&name);
+            snapshot.more.ids_incomplete = !current;
+            snapshot.more.id_prefixes =
+                crate::item_share_ids::prefixes(beads.iter().map(|b| b.id.as_str()));
             Ok(message_from_beads(snapshot, &beads))
         }
         Err(_) => {
             snapshot.more.project = project_name(bridge, project);
+            snapshot.more.ids_incomplete = true;
             Ok(snapshot)
         }
     }
@@ -346,6 +395,8 @@ fn snapshot_from_beads(beads: &[Bead], target: &Target) -> Option<Snapshot> {
             children,
             task_counts,
             refs,
+            id_prefixes: crate::item_share_ids::prefixes(beads.iter().map(|b| b.id.as_str())),
+            ids_incomplete: false,
         },
     })
 }
@@ -369,6 +420,14 @@ impl Publisher {
         };
         if !may_send() {
             return;
+        }
+        for (project, target) in self.shares.unsent().unwrap_or_default() {
+            if !may_send() {
+                return;
+            }
+            if let Ok(Some((room, api))) = self.rooms.item_share_room(&project, false, may_send) {
+                let _ = (self.shares).send_again(&project, &target, &room, &api, may_send);
+            }
         }
         let Ok(live) = self.shares.live_items() else {
             return;
@@ -755,6 +814,59 @@ mod tests {
         }
     }
 
+    /// The snapshot, card preview included, that a link to a message reading `text` is made from.
+    fn message_link(rig: &crate::bridge::tests::Rig, project: &str, text: &str) -> Snapshot {
+        let target = Target {
+            kind: Kind::Message,
+            id: "m1".into(),
+        };
+        let words = crate::ItemShareWords {
+            title: String::new(),
+            text: text.into(),
+            who: None,
+            author: Some("Dragon".into()),
+            people: None,
+        };
+        crate::item_share_snapshot(&rig.bridge, project, &target, words).unwrap()
+    }
+
+    #[test]
+    fn a_message_whose_tasks_cant_be_read_hides_each_id_shaped_word_whole() {
+        let rig = crate::bridge::tests::Rig::new();
+        rig.kitchen_cases("  list) echo 'no tracker' >&2; exit 1 ;;");
+        let folder = rig.dir.path().join("far");
+        std::fs::create_dir_all(&folder).unwrap();
+        let project = rig.project("box", "chef", folder.to_str().unwrap());
+        // A link waits only `PILLS_WAIT` for the list.
+        rig.start_scripts();
+        let text = "See yoke-zo7pyé, 3d-ab1cd and yoke-zo7py-ab.";
+        let snapshot = message_link(&rig, &project.id, text);
+        assert_eq!(crate::bridge::tests::lists_run(&rig), 1);
+        assert!(snapshot.more.id_prefixes.is_empty(), "nothing was read");
+        assert!(snapshot.more.ids_incomplete);
+        assert_eq!(
+            snapshot.preview.unwrap().text,
+            "See task-•••, task-••• and task-•••."
+        );
+    }
+
+    #[test]
+    fn a_card_preview_masks_an_id_of_a_prefix_the_held_tasks_may_lack() {
+        use crate::bridge::tests::{embedded_project, shown};
+        let (rig, project, manifest) = embedded_project(Duration::from_secs(3600));
+        shown(&rig, &project).unwrap();
+        let text = "See newapp-zo7py.";
+        let preview = || {
+            let snapshot = message_link(&rig, &project.id, text);
+            assert_eq!(snapshot.more.id_prefixes, ["r"]);
+            (snapshot.more.ids_incomplete, snapshot.preview.unwrap().text)
+        };
+        assert_eq!(preview(), (false, text.into()), "all prefixes are known");
+        // Someone else's write, which may have added a task of a new prefix.
+        std::fs::write(&manifest, "root-2").unwrap();
+        assert_eq!(preview(), (true, "See task-•••.".into()));
+    }
+
     #[test]
     fn a_frozen_reply_omits_local_media_and_hidden_metadata() {
         let target = Target {
@@ -778,5 +890,21 @@ mod tests {
             shared_text(text),
             "Read https://example.test/guide and /tmp/private.txt."
         );
+    }
+
+    #[test]
+    fn a_marker_that_taking_another_out_makes_goes_too() {
+        assert_eq!(
+            shared_text("Hi <!-- <!-- yoke:a -->yoke:secret --> there"),
+            "Hi  there"
+        );
+        // Nested deeper than it looks again for: cut at the marker still there, so only the
+        // openings before it are left.
+        let deep = format!(
+            "Hi {}<!-- yoke:a -->{} there",
+            "<!-- ".repeat(6),
+            "yoke:b -->".repeat(6)
+        );
+        assert_eq!(shared_text(&deep), "Hi <!-- <!--");
     }
 }

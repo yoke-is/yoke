@@ -86,7 +86,91 @@ fn thumbnail(file: &Path) -> Option<String> {
 
 /// `thumbnail`, made in `dir` and deleted from it once read.
 fn thumbnail_in(file: &Path, dir: &Path) -> Option<String> {
-    image_in(file, dir, THUMB_PX, THUMB_MAX, "png", &|| false)
+    image_in(file, dir, THUMB_PX, THUMB_MAX, "png", None, &|| false)
+}
+
+/// Whose file a Library preview draws, and whether the host asked to see it.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Drawn {
+    /// The host added it on this Mac.
+    Own,
+    /// Someone else did, and the host pressed Preview.
+    Asked,
+    /// Someone else did, and its card came into view.
+    Unasked,
+}
+
+/// The most pixels of someone else's image drawn unasked. A small file can unpack to
+/// gigabytes; this is above a 48-megapixel phone photo and takes about 256 MB.
+const UNASKED_PIXELS: u64 = 64_000_000;
+
+/// What sips may do with someone else's file: read it and write the picture in the folder
+/// `DIR`, and open nothing else of the person's, nor the network. `mapdb` names file types,
+/// without which sips crashes on an AVIF.
+///
+/// The last two rules are the exception: sips insists on a scratch file in the person's own
+/// temporary folder, written as `.<UUID>-<letters and digits>` (four on macOS 26, six on 27)
+/// and renamed to `<UUID>`. So it can also read or replace another app's file there whose whole
+/// name is a UUID. [`sips`] puts the pattern in for `UUID`.
+const SIPS_SANDBOX: &str = r##"(version 1)
+(deny default)
+(import "system.sb")
+(allow process-exec (literal "/usr/bin/sips"))
+(allow file-read-metadata)
+(allow mach-lookup (global-name "com.apple.lsd.mapdb"))
+(allow file-read* (literal "/usr/bin/sips") (subpath (param "DIR")))
+(allow file-write* (subpath (param "DIR")))
+(allow file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/\.UUID-[0-9A-Za-z]+$"))
+(allow file-read* file-write-create file-write-unlink (require-all (vnode-type REGULAR-FILE) (regex #"^/private/var/folders/[^/]+/[^/]+/T/UUID$")))
+"##;
+
+/// Runs sips, held to the folder `only` (its real path) by [`SIPS_SANDBOX`] when given.
+fn sips(
+    args: Vec<String>,
+    only: Option<&Path>,
+    give_up: &dyn Fn() -> bool,
+) -> Option<exec::Output> {
+    let (program, args) = match only {
+        None => ("/usr/bin/sips", args),
+        Some(dir) => {
+            let uuid = [8, 4, 4, 4, 12].map(|n| "[0-9A-F]".repeat(n)).join("-");
+            let mut held = vec![
+                "-D".to_string(),
+                format!("DIR={}", dir.to_str()?),
+                "-p".into(),
+                SIPS_SANDBOX.replace("UUID", &uuid),
+                "/usr/bin/sips".into(),
+            ];
+            held.extend(args);
+            ("/usr/bin/sandbox-exec", held)
+        }
+    };
+    exec::run_until(
+        Spec {
+            program,
+            args: &args,
+            cwd: Path::new("/"),
+            path: "/usr/bin:/bin",
+            stdin: None,
+            timeout: Duration::from_secs(10),
+        },
+        give_up,
+    )
+    .ok()?
+    .filter(exec::Output::success)
+}
+
+/// An image's width and height, read from its header. None for a PDF, whose size sips gives in
+/// fractions of a point, whatever the file is called.
+fn pixel_size(file: &Path, only: Option<&Path>, give_up: &dyn Fn() -> bool) -> Option<(u32, u32)> {
+    let args = ["-g", "pixelWidth", "-g", "pixelHeight"].map(String::from);
+    let args = args.into_iter().chain([file.to_str()?.to_string()]);
+    let said = sips(args.collect(), only, give_up)?.stdout;
+    let side = |name: &str| {
+        said.lines()
+            .find_map(|line| line.trim().strip_prefix(name)?.parse().ok())
+    };
+    Some((side("pixelWidth: ")?, side("pixelHeight: ")?))
 }
 
 /// A Library card's image or first PDF page, drawn locally. Even across windows, only one
@@ -94,6 +178,7 @@ fn thumbnail_in(file: &Path, dir: &Path) -> Option<String> {
 pub(crate) fn library_preview(
     source: fs::File,
     ext: &str,
+    drawn: Drawn,
     give_up: &dyn Fn() -> bool,
 ) -> Option<String> {
     static RENDERING: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -108,7 +193,9 @@ pub(crate) fn library_preview(
     // The saved file can have an arbitrary suffix. Give sips a private, correctly named copy
     // of the already opened file so it can't follow a replaced Library entry.
     let dir = tempfile::tempdir_in(private_dir("yoke-thumbs").ok()?).ok()?;
-    let path = dir.path().join(format!("source.{ext}"));
+    // The sandbox knows files by their real path.
+    let folder = dir.path().canonicalize().ok()?;
+    let path = folder.join(format!("source.{ext}"));
     let mut input = fs::File::create(&path).ok()?;
     let limit = crate::library::MAX_BYTES as u64;
     let copied = io::copy(&mut source.take(limit + 1), &mut input).ok()?;
@@ -116,17 +203,26 @@ pub(crate) fn library_preview(
     if !(1..=limit).contains(&copied) {
         return None;
     }
-    image_in(&path, dir.path(), 640, 2 << 20, "png", give_up)
+    let only = (drawn != Drawn::Own).then_some(folder.as_path());
+    if drawn == Drawn::Unasked {
+        let (width, height) = pixel_size(&path, only, give_up)?;
+        if u64::from(width) * u64::from(height) > UNASKED_PIXELS {
+            return None;
+        }
+    }
+    image_in(&path, &folder, 640, 2 << 20, "png", only, give_up)
 }
 
 /// `file` as a `format` ("png" or "jpeg") data URL at most `pixels` on its longest side, if
-/// that is at most `max_bytes` before encoding. None, the run cut short, once `give_up` says so.
+/// that is at most `max_bytes` before encoding. `only`: see [`sips`]. None, the run cut short,
+/// once `give_up` says so.
 fn image_in(
     file: &Path,
     dir: &Path,
     pixels: u32,
     max_bytes: usize,
     format: &str,
+    only: Option<&Path>,
     give_up: &dyn Fn() -> bool,
 ) -> Option<String> {
     use base64::Engine;
@@ -150,26 +246,12 @@ fn image_in(
         "--out".into(),
         out.to_string_lossy().into_owned(),
     ]);
-    let ran = exec::run_until(
-        Spec {
-            program: "/usr/bin/sips",
-            args: &args,
-            cwd: Path::new("/"),
-            path: "/usr/bin:/bin",
-            stdin: None,
-            timeout: Duration::from_secs(10),
-        },
-        give_up,
-    );
+    let ran = sips(args, only, give_up);
     let mut bytes = Vec::new();
     let read = fs::File::open(&out)
         .and_then(|file| file.take(max_bytes as u64 + 1).read_to_end(&mut bytes));
     let _ = fs::remove_file(&out);
-    if read.is_err()
-        || !ran.is_ok_and(|r| r.is_some_and(|r| r.success()))
-        || bytes.is_empty()
-        || bytes.len() > max_bytes
-    {
+    if read.is_err() || ran.is_none() || bytes.is_empty() || bytes.len() > max_bytes {
         return None;
     }
     Some(format!(
@@ -196,7 +278,7 @@ pub fn shrink(data: &str, sides: &[u32], max: usize, give_up: &dyn Fn() -> bool)
     let small = sides.iter().find_map(|&px| {
         ["png", "jpeg"]
             .into_iter()
-            .find_map(|format| image_in(&file, &dir, px, limit, format, give_up))
+            .find_map(|format| image_in(&file, &dir, px, limit, format, None, give_up))
     });
     let _ = fs::remove_file(&file);
     small
@@ -208,42 +290,14 @@ fn message_preview(file: &Path) -> Option<String> {
     if !PICTURED_EXTS.contains(&ext.as_str()) {
         return None;
     }
-    let dimensions = exec::run(Spec {
-        program: "/usr/bin/sips",
-        args: &[
-            "-g".into(),
-            "pixelWidth".into(),
-            "-g".into(),
-            "pixelHeight".into(),
-            file.to_string_lossy().into_owned(),
-        ],
-        cwd: Path::new("/"),
-        path: "/usr/bin:/bin",
-        stdin: None,
-        timeout: Duration::from_secs(10),
-    })
-    .ok()?;
-    if !dimensions.success() {
-        return None;
-    }
-    let longest = dimensions
-        .stdout
-        .lines()
-        .filter_map(|line| {
-            let (key, value) = line.trim().split_once(": ")?;
-            if key == "pixelWidth" || key == "pixelHeight" {
-                value.parse::<u32>().ok()
-            } else {
-                None
-            }
-        })
-        .max()?;
+    let (width, height) = pixel_size(file, None, &|| false)?;
+    let longest = width.max(height);
     let dir = private_dir("yoke-images").ok()?;
     let mut sizes = [1600, 800, 400].map(|px| px.min(longest)).to_vec();
     sizes.dedup();
     sizes
         .into_iter()
-        .find_map(|px| image_in(file, &dir, px, 4 << 20, "png", &|| false))
+        .find_map(|px| image_in(file, &dir, px, 4 << 20, "png", None, &|| false))
 }
 
 /// Keep a small preview even when the larger conversion cannot be produced.
@@ -548,6 +602,44 @@ pub fn safe_name(name: &str) -> String {
     }
 }
 
+/// The media type of a picture on this Mac for a message in a project joined from another Mac,
+/// which takes only pictures.
+pub fn picture_mime(file: &Path) -> Result<&'static str> {
+    let mime = crate::library::mime_of(&file.to_string_lossy());
+    if !mime.starts_with("image/") {
+        return Err(BridgeError::Invalid(
+            "Only pictures can be attached in a project you joined.".into(),
+        ));
+    }
+    Ok(mime)
+}
+
+/// A picture on this Mac for a message in a project joined from another Mac: it travels inside
+/// the message, as a pasted one does, so `image` holds it and the path stays here.
+pub fn local_picture(file: &Path) -> Result<Attachment> {
+    picture_mime(file)?;
+    let name = file
+        .file_name()
+        .map_or_else(|| "picture".into(), |n| n.to_string_lossy().into_owned());
+    if !file.is_file() {
+        return Err(BridgeError::Invalid(format!(
+            "{name} isn't there any more."
+        )));
+    }
+    let (thumb, image) = previews(file);
+    let Some(image) = image else {
+        return Err(BridgeError::Invalid(format!(
+            "Couldn't read {name} as a picture."
+        )));
+    };
+    Ok(Attachment {
+        path: file.to_string_lossy().into_owned(),
+        name,
+        thumb,
+        image: Some(image),
+    })
+}
+
 /// Make `file` readable by `project`'s agents. On this Mac that's the file where it is; for a
 /// project on another Mac, a copy in that Mac's temp folder.
 pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attachment> {
@@ -798,6 +890,49 @@ pub fn open_screen_settings() -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn held_sips_reads_and_writes_only_its_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let dir = root.join("held");
+        fs::create_dir(&dir).unwrap();
+        let png = include_bytes!("../icons/32x32.png");
+        fs::write(dir.join("in.png"), png).unwrap();
+        fs::write(root.join("outside.png"), png).unwrap();
+        let draw = |from: &Path, to: &Path| {
+            let args = ["-s", "format", "png"].map(String::from).into_iter();
+            let paths = [from.to_str().unwrap(), "--out", to.to_str().unwrap()].map(String::from);
+            sips(args.chain(paths).collect(), Some(&dir), &|| false);
+            to.exists()
+        };
+        assert!(draw(&dir.join("in.png"), &dir.join("out.png")));
+        assert!(!draw(&root.join("outside.png"), &dir.join("leak.png")));
+        assert!(!draw(&dir.join("in.png"), &root.join("escape.png")));
+
+        // sips's scratch file ends in four characters on macOS 26 and six on 27.
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        for (end, open) in [("Ab1d", true), ("Ab1dE2", true), ("Ab.png", false)] {
+            let id = format!("0B9C4E5A-1111-4222-8333-4444{:08X}", std::process::id());
+            let scratch = temp.join(format!(".{id}-{end}"));
+            let drew = draw(&dir.join("in.png"), &scratch);
+            let _ = fs::remove_file(&scratch);
+            assert_eq!(drew, open, "{end}");
+        }
+
+        // Beside sips's scratch file, another app's file stays closed to it.
+        let beside = tempfile::Builder::new()
+            .prefix("0B9C4E5A-1111-4222-8333-444455556666-")
+            .tempfile()
+            .unwrap();
+        let kept = include_bytes!("../icons/128x128.png");
+        fs::write(beside.path(), kept).unwrap();
+        let beside = beside.path().canonicalize().unwrap();
+        assert!(!draw(&beside, &dir.join("beside.png")));
+        draw(&dir.join("in.png"), &beside);
+        assert!(fs::read(&beside).unwrap() == kept);
+    }
 
     #[test]
     fn the_anywhere_key_is_command_shift_2_and_clashes_with_no_other_key() {
@@ -1069,6 +1204,42 @@ mod tests {
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         let n = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
         (n(16), n(20))
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_picture_for_a_joined_project_comes_with_itself_for_the_message() {
+        use base64::Engine;
+        let d = tempfile::tempdir().unwrap();
+        let png = d.path().join("shot.png");
+        let dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        fs::write(
+            &png,
+            base64::engine::general_purpose::STANDARD
+                .decode(dot)
+                .unwrap(),
+        )
+        .unwrap();
+        let a = local_picture(&png).unwrap();
+        assert_eq!(a.name, "shot.png");
+        assert_eq!(
+            png_size(a.image.as_deref().expect("the picture itself")),
+            (1, 1)
+        );
+    }
+
+    #[test]
+    fn a_joined_project_takes_only_a_picture_that_is_there() {
+        let d = tempfile::tempdir().unwrap();
+        let pdf = d.path().join("Report.pdf");
+        // Any file that isn't a picture; the two-page PDF above is built only on macOS.
+        fs::write(&pdf, "%PDF-1.4\n%%EOF\n").unwrap();
+        let refused = local_picture(&pdf).unwrap_err().to_string();
+        assert!(refused.contains("Only pictures"), "{refused}");
+        let gone = local_picture(&d.path().join("gone.png"))
+            .unwrap_err()
+            .to_string();
+        assert!(gone.contains("isn't there any more"), "{gone}");
     }
 
     #[cfg(target_os = "macos")]

@@ -15,7 +15,7 @@ it("asks the relay only on Check, lists previews of removed projects, and takes 
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "orphan_previews") return answers.shift();
     if (cmd === "orphan_take_down") {
-      if (refuse) { refuse = false; throw { kind: "invalid", message: "This preview's project is in Yoke. Take it down from its Deploy tab." }; }
+      if (refuse) { refuse = false; throw { kind: "invalid", message: "This preview's project is in Yoke. Take it down from its Ship tab." }; }
       return { at: 1, project: args?.id, action: "take_down", ok: true };
     }
     return null;
@@ -25,7 +25,7 @@ it("asks the relay only on Check, lists previews of removed projects, and takes 
   expect(el.querySelector("h2")!.textContent).toBe("Previews from removed projects");
   button(el, "Check").click();
   await tick();
-  expect(el.textContent).toContain("Couldn't reach the relay. Log in and try again.");
+  expect(el.textContent).toContain("Couldn't reach Yoke's server. Log in and try again.");
   button(el, "Check again").click();
   await tick();
   const rows = () => [...el.querySelectorAll("li")];
@@ -37,7 +37,7 @@ it("asks the relay only on Check, lists previews of removed projects, and takes 
   expect(down().getAttribute("aria-label")).toBe("Take down gone--ydp-a.example.test");
   down().click();
   await tick();
-  expect(rows()[0]!.querySelector('[role="alert"]')!.textContent).toBe("This preview's project is in Yoke. Take it down from its Deploy tab.");
+  expect(rows()[0]!.querySelector('[role="alert"]')!.textContent).toBe("This preview's project is in Yoke. Take it down from its Ship tab.");
   down().click();
   await tick();
   expect(call).toHaveBeenCalledWith("orphan_take_down", { id: "gone" });

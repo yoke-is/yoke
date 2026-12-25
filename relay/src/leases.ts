@@ -8,16 +8,21 @@
 import { Refused } from "./projectLog";
 
 export interface LeaseEnv {
-  /** Minutes a lease lasts without being renewed. */
+  /** Minutes a lease lasts without being renewed, at least `SHORTEST_LEASE_MINUTES`. */
   LEASE_MINUTES?: string;
 }
 
 export const LEASE_MINUTES = 10;
 
+/** A node starts ending an agent at nine tenths of its lease and gives it 5 s to exit before killing
+ *  it (`runs_out` in src-tauri/src/yoked/work.rs, `STOP_GRACE_SECS` in contract.rs). This leaves it
+ *  18 s, so nothing there still works on the task when another Mac may take it. */
+const SHORTEST_LEASE_MINUTES = 3;
+
 /** How long a lease lasts without being renewed, in ms. */
 export function leaseMs(env: LeaseEnv): number {
   const minutes = Number(env.LEASE_MINUTES);
-  return (Number.isFinite(minutes) && minutes > 0 ? minutes : LEASE_MINUTES) * 60_000;
+  return (Number.isFinite(minutes) && minutes > 0 ? Math.max(minutes, SHORTEST_LEASE_MINUTES) : LEASE_MINUTES) * 60_000;
 }
 
 /** Who a change is recorded as by when the server makes it and nobody asked. */
@@ -40,8 +45,12 @@ export type Outcome = (typeof OUTCOMES)[number];
 /** A Stop as a person sees it. With no outcome, the Mac hasn't said yet: the work is not stopped. */
 export interface Stopped { task: string; outcome: Outcome | null }
 
+/** Every kind of event the leases write to the project's log. */
+export const LEASE_KINDS = ["lease.taken", "lease.takeover", "lease.done", "lease.ended", "stop", "stop.lifted"] as const;
+export type LeaseKind = (typeof LEASE_KINDS)[number];
+
 /** Records what happened in the project's log, stored with the change it is about. */
-export type Recorder = (by: string, kind: string, task: string, data: Record<string, unknown>) => void;
+export type Recorder = (by: string, kind: LeaseKind, task: string, data: Record<string, unknown>) => void;
 
 type State = "leased" | "board" | "stopping" | "stopped" | "done";
 type Row = {
@@ -144,6 +153,13 @@ export class Leases {
     return this.sql.exec<Pick<Lease, "task" | "fence">>("SELECT task, fence FROM leases WHERE state = 'stopping' AND user = ? AND node = ? ORDER BY task", by.user, by.node).toArray();
   }
 
+  /** Whether the node has work here it hasn't finished, or a Stop it hasn't answered. A task whose
+   *  lease ran out counts until someone else has it: a Stop of it waits for this node. */
+  holding(by: Node): boolean {
+    this.sweep();
+    return this.sql.exec("SELECT 1 FROM leases WHERE (state IN ('leased', 'stopping') OR (state = 'board' AND outcome IS NULL)) AND user = ? AND node = ? LIMIT 1", by.user, by.node).toArray().length > 0;
+  }
+
   /** Refuses a node's write about `task` unless it holds the task under `fence`. */
   check(by: Node, task: string, fence: number): void {
     if (!this.holds(this.row(task), by, fence)) throw new Refused("stale_lease", 409);
@@ -158,8 +174,9 @@ export class Leases {
     return { task, fence, expires };
   }
 
-  /** The node finished the task. Finished before a Stop reached it, the Stop's outcome says so. */
-  finish(by: Node, task: string, fence: number): void {
+  /** The node finished the task: whether someone had stopped it. Finished before that Stop reached it,
+   *  the Stop's outcome says so. */
+  finish(by: Node, task: string, fence: number): boolean {
     this.check(by, task, fence);
     const { state, agent } = this.read(task)!;
     const outcome = state === "stopping" ? "already_finished" : null;
@@ -167,6 +184,7 @@ export class Leases {
     this.record(by.user, "lease.done", task, { node: by.node, agent, fence });
     // Whoever pressed Stop is told how it ended, as for any other outcome.
     if (outcome) this.record(by.user, "stop", task, { outcome, node: by.node });
+    return !!outcome;
   }
 
   /** Finished work was opened again, so it can be taken again. No Mac is still working on it. */
@@ -203,11 +221,12 @@ export class Leases {
     this.record(by.user, "stop", task, { outcome, node: by.node });
   }
 
-  /** Puts stopped work back on the board because a person who could stop it says so; nothing else does. */
-  allow(user: string, task: string): void {
+  /** Puts stopped work back on the board because a person who could stop it says so; nothing else does.
+   *  When none of them `canWrite` in the project any more, it is its `creator`'s to allow. */
+  allow(user: string, task: string, creator?: string, canWrite: (user: string) => boolean = () => true): void {
     const r = this.row(task);
     if (!r || r.state !== "stopped") throw new Refused("not_stopped", 409);
-    this.mayStop(user, r);
+    if (user !== creator || canWrite(r.requester) || canWrite(r.user)) this.mayStop(user, r);
     this.sql.exec("UPDATE leases SET state = 'board', outcome = ? WHERE task = ?", r.outcome === "unconfirmed" ? "unconfirmed" : "cancelled", task);
     this.record(user, "stop.lifted", task, { agent: r.agent });
   }

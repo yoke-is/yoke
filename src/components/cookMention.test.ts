@@ -39,7 +39,7 @@ async function load() {
   const chat = await import("../chat");
   const { agents } = await import("../agents");
   agents.aliases = { p: { "codex-1": "Builder" } };
-  const view = await import("./chatView");
+  const view = await import("./threadTestHelpers");
   return { ...chat, draw: () => view.chatView(p as never) };
 }
 
@@ -104,7 +104,7 @@ describe("@ a cook", () => {
     }
     expect(pills(asCollaborator, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asCollaborator, "g1")).toEqual(["@codex-1", "@AD"]);
-    const { knownMentions } = await import("./chatView");
+    const { knownMentions } = await import("./threadTestHelpers");
     // Then the groups, and the room's people, here only the guest themself.
     expect(knownMentions(p as never).map((x) => x.handle)).toEqual(["AD", "yoke", "codex-1", "claude-1", "all", "all-people", "all-agents", "Sam"]);
   });
@@ -160,13 +160,13 @@ describe("@ a cook", () => {
     Object.assign(app.state, { role: "guest", joined: { access: "collaborator" } });
     let m = await load();
     expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(false);
-    expect(m.chat.sendError.get("p")).toMatch(/^Only an Owner can steer/);
+    expect(m.chat.sendError.get("p")).toMatch(/^Only an Admin can steer/);
     expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
     Object.assign(app.state, { joined: { access: "owner" } });
     vi.resetModules();
     m = await load();
     expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(false);
-    expect(m.chat.sendError.get("p")).toMatch(/^The host approves each request to their agents first/);
+    expect(m.chat.sendError.get("p")).toMatch(/^The owner approves each request to their agents first/);
     expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
   });
 
@@ -274,11 +274,11 @@ describe("@ a cook", () => {
 
   // "Go on" is a steer: it shows to the host and an admitted Owner, and to no one else.
   it.each([
-    ["the host", null, {}, true],
-    ["an Owner", "owner", {}, true],
-    ["an Owner not let in yet", "owner", { admitted: false }, false],
+    ["the owner", null, {}, true],
+    ["an Admin", "owner", {}, true],
+    ["an Admin not let in yet", "owner", { admitted: false }, false],
     ["a removed Owner", "owner", { removed: true }, false],
-    ["an Owner in a browser", "owner", {}, false, true],
+    ["an Admin in a browser", "owner", {}, false, true],
     ["a Collaborator", "collaborator", {}, false],
     ["a Viewer", "viewer", {}, false],
   ] as [string, string | null, object, boolean, boolean?][])("offers the way back after an interrupt to %s only if they may steer", async (_, access, room, steers, browser = false) => {
@@ -328,12 +328,38 @@ describe("@ a cook", () => {
     expect(call.mock.calls.filter(([c, a]) => c === "chat_send" && (a as { text: string }).text === m.GO_ON).length).toBe(1);
   });
 
-  it("asks the same cook again", async () => {
+  it("no longer says an interrupted message gets no answer once it was asked again", async () => {
     const m = await load();
+    const sent = { type: "sent", id: "m1", at: Date.now() - 30 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" };
+    const stop = { type: "interrupted", id: "i1", at: Date.now() - 20 * 60_000, to: "p", label: "Builder", cook: "codex-1" };
+    const again = { type: "asked_again", id: "m1", at: Date.now() - 15 * 60_000, resent: false, ticket: "t2" };
+    m.chat.threads.set("p", [sent, stop, again] as never);
+    m.chat.stillAsking.set("p", new Set(["m1"]));
+    const el = m.draw();
+    expect(el.querySelector(".interrupted-wait")).toBeNull();
+    expect(el.textContent).toContain("Waiting for Builder");
+    // Interrupted once more, it waits to be told to go on again.
+    m.chat.threads.set("p", [sent, stop, again, { ...stop, id: "i2", at: Date.now() - 60_000 }] as never);
+    m.chat.stillAsking.set("p", new Set());
+    expect(m.draw().querySelector(".interrupted-wait")).not.toBeNull();
+  });
+
+  it("names the prompt an agent is stopped at, though it still looks busy", async () => {
+    const m = await load();
+    m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 11 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
+    m.chat.stillAsking.set("p", new Set(["m1"]));
+    m.chat.atPrompt.set("p", new Set(["m1"]));
+    expect(m.draw().querySelector(".working")!.textContent).toContain("Waiting for Builder, who is stopped at a prompt, 11 min");
+  });
+
+  it("asks again about the same message, without sending a new one", async () => {
+    const m = await load();
+    m.chat.stillAsking.set("p", new Set());
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 11 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
     const again = [...m.draw().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Ask again")!;
     again.click();
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_send", { id: "p", to: "p", text: "@codex-1 fix it", cook: "codex-1" }));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_ask_again", { id: "p", message: "m1", text: "@codex-1 fix it" }));
+    expect(call.mock.calls.some(([c]) => c === "chat_send")).toBe(false);
   });
 
   it("offers this project's cooks at the start and middle of a host draft", async () => {
@@ -387,6 +413,27 @@ describe("@ a cook", () => {
     const context = encodeReply({ id: "q1", source: "reply|q1|q1.md", from: "Builder", text: "Which branch should I use?" });
     await m.sendMessage(p as never, "main, please", context);
     expect(call).toHaveBeenLastCalledWith("chat_send", expect.objectContaining({ text: "main, please", cook: "codex-1" }));
+  });
+
+  it("sends to a researcher only when the host @-mentions it, and to the Concierge what follows its words", async () => {
+    const m = await load();
+    app.state.status = new Map([["p", { ...status, agents: [...status.agents, { name: "researcher-1", role: "researcher", state: "idle", active: null }] }]]);
+    const now = Date.now();
+    m.chat.threads.set("p", [
+      { type: "sent", id: "q1", at: now - 2, text: "@researcher-1 look into it", to: "p", label: "researcher-1", cook: "researcher-1", author: { name: "", role: "host" } },
+      { type: "reply", id: "q1", at: now - 1, file: "q1.md", seq: null, is_final: true, text: "Which branch did you mean?" },
+    ]);
+    const recipients = () => call.mock.calls.filter(([c]) => c === "chat_send").map(([, a]) => a!.cook ?? "Concierge");
+    const { encodeReply } = await import("../replyLogic");
+    await m.sendMessage(p as never, "main");
+    await m.sendMessage(p as never, "researcher-1, can you look again?");
+    await m.sendMessage(p as never, "main, please", encodeReply({ id: "q1", source: "reply|q1|q1.md", from: "researcher-1", text: "Which branch did you mean?" }));
+    expect(recipients()).toEqual(["Concierge", "Concierge", "Concierge"]);
+    await m.sendMessage(p as never, "@researcher-1 main");
+    expect(recipients().at(-1)).toBe("researcher-1");
+    // Naming both reaches both.
+    await m.sendMessage(p as never, "@AD why is @researcher-1 answering?");
+    expect(recipients().slice(-2)).toEqual(["Concierge", "researcher-1"]);
   });
 
   it("names the agent a draft will reach before it is sent, as the send then reaches it", async () => {

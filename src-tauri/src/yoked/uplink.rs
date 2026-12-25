@@ -2,9 +2,11 @@
 //! (`/api/nodes/connect`). Nothing connects in to the Mac. The node signs the server's fresh
 //! challenge with its key, pings at the interval the server's `hello` names, and follows each of
 //! its projects from the last event number it saved ("attach, since N"), so a dropped connection
-//! loses nothing. It reconnects with backoff; a revoked key doesn't, until it is paired again.
+//! loses nothing. It carries what the node says of the tasks its agents took, and each ping names
+//! them to keep them ([`super::work`]). It reconnects with backoff; a revoked key doesn't, until it is paired again.
 //! Stop closes it, and only Resume opens it again.
 
+use super::agents::Agent;
 use super::key::NodeKey;
 use super::pairing::{connecting, Paired};
 use super::Shared;
@@ -32,6 +34,26 @@ pub struct Follow {
     /// even when a later change follows them again first.
     #[serde(skip)]
     pub dropped: BTreeSet<String>,
+    /// The pairing `output` was begun in: another account, or a new pairing, begins again.
+    #[serde(default)]
+    to: Option<Paired>,
+    /// For each project's room, whose agents' output goes there and from where.
+    #[serde(default)]
+    output: BTreeMap<String, Output>,
+}
+
+/// The agents whose output goes to a room.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Output {
+    /// The project as the app that starts its agents names it.
+    project: String,
+    /// The tag of each agent it had when the node began to follow it, and how long the agent's
+    /// output was: that much never goes.
+    before: BTreeMap<String, (Option<String>, u64)>,
+    /// Set while the app can't say which project the room is: nothing goes, but `project` and
+    /// `before` are kept, so output goes on from its place once the app names the project again.
+    #[serde(default)]
+    held: bool,
 }
 
 impl Follow {
@@ -51,11 +73,47 @@ impl Follow {
         super::pairing::write_atomic(dir, FOLLOW_FILE, &serde_json::to_vec(self)?)
     }
 
-    /// `node.follow {projects}`: follow exactly these, keeping the number each already had.
-    pub fn set(&mut self, dir: &Path, projects: &[String]) -> Result<(), String> {
+    /// `node.follow {projects, project_ids}`: follow exactly these, keeping the number each already
+    /// had. One not followed until now goes on after the last event kept of it, if it was followed
+    /// before, so none is kept twice. `ids` holds the app's own id of the project each room is; one it doesn't name goes by
+    /// its room id. `to` is the pairing now, and `agents` every agent the node has with how long
+    /// its output is. A room `ids` named before and doesn't now is held: it keeps its project and
+    /// place, and nothing goes there until it is named again.
+    pub fn set(
+        &mut self,
+        dir: &Path,
+        projects: &[String],
+        ids: &BTreeMap<String, String>,
+        to: Option<Paired>,
+        agents: &[(&Agent, u64)],
+    ) -> Result<(), String> {
         if let Some(bad) = projects.iter().find(|p| !valid_project(p)) {
             return Err(format!("{bad:?} isn't a project's room id"));
         }
+        let output = projects
+            .iter()
+            .map(|room| {
+                let named = ids.get(room);
+                let project = named.unwrap_or(room);
+                // Followed already, in this pairing, and not for another project: its place is
+                // kept.
+                let same = (self.output.get(room))
+                    .filter(|o| self.to == to && named.is_none_or(|id| o.project == *id))
+                    .filter(|_| self.projects.contains_key(room))
+                    .map(|o| Output {
+                        held: o.project != *project,
+                        ..o.clone()
+                    });
+                let begun = || Output {
+                    project: project.clone(),
+                    before: (agents.iter().filter(|(a, _)| a.project == *project))
+                        .map(|(a, len)| (a.id.clone(), (a.tag.clone(), *len)))
+                        .collect(),
+                    held: false,
+                };
+                (room.clone(), same.unwrap_or_else(begun))
+            })
+            .collect();
         let mut dropped = self.dropped.clone();
         dropped.extend(
             (self.projects.keys())
@@ -63,9 +121,14 @@ impl Follow {
                 .cloned(),
         );
         let next = Follow {
+            to,
+            output,
             projects: projects
                 .iter()
-                .map(|p| (p.clone(), self.projects.get(p).copied().unwrap_or(0)))
+                .map(|p| {
+                    let had = self.projects.get(p).copied();
+                    (p.clone(), had.unwrap_or_else(|| last_kept(dir, p)))
+                })
                 .collect(),
             dropped,
         };
@@ -74,12 +137,67 @@ impl Follow {
         *self = next;
         Ok(())
     }
+
+    /// The followed room that is `project`, as the app names it; none while it is held.
+    pub fn room(&self, project: &str) -> Option<&str> {
+        (self.output.iter())
+            .find(|(room, o)| o.project == project && !o.held && self.projects.contains_key(*room))
+            .map(|(room, _)| room.as_str())
+    }
+
+    /// The room `agent`'s output goes to in the pairing `to`, and from where in it. What an agent
+    /// says when a message woke it goes nowhere: the message can come from another project, whose
+    /// people alone may read the answer.
+    pub fn output(&self, to: &Paired, agent: &Agent) -> Option<(&str, u64)> {
+        if !agent.was.is_empty() {
+            return None;
+        }
+        let room = self
+            .room(&agent.project)
+            .filter(|_| self.to.as_ref() == Some(to))?;
+        let before = self.output[room].before.get(&agent.id);
+        // One with another tag is an earlier agent that had this id.
+        let from = before.filter(|(tag, _)| *tag == agent.tag);
+        Some((room, from.map_or(0, |(_, len)| *len)))
+    }
 }
 
-fn valid_project(p: &str) -> bool {
+pub(super) fn valid_project(p: &str) -> bool {
     p.len() == 32
         && p.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// How much of a project's kept events is read first to find the last one.
+const TAIL: u64 = 64 * 1024;
+
+/// The number of the last event [`keep`] kept of `project`, or 0 when it kept none that can be
+/// read: then the server sends them all again, which loses nothing. Read from the end of the file,
+/// since the node's server lock is held. A line cut short is passed over, so the server sends its
+/// event again.
+fn last_kept(dir: &Path, project: &str) -> u64 {
+    use std::io::{Read, Seek, SeekFrom};
+    let path = dir.join("projects").join(format!("{project}.jsonl"));
+    let read = || -> std::io::Result<u64> {
+        let mut f = std::fs::File::open(&path)?;
+        let len = f.metadata()?.len();
+        let mut size = TAIL;
+        loop {
+            let from = len.saturating_sub(size);
+            f.seek(SeekFrom::Start(from))?;
+            let mut tail = Vec::new();
+            (&mut f).take(len - from).read_to_end(&mut tail)?;
+            // The first line may have begun before what was read: it isn't JSON then.
+            let last = (tail.rsplit(|b| *b == b'\n'))
+                .find_map(|l| serde_json::from_slice::<Value>(l).ok()?["seq"].as_u64());
+            match last {
+                Some(n) => return Ok(n),
+                None if from == 0 => return Ok(0),
+                None => size *= 2,
+            }
+        }
+    };
+    read().unwrap_or(0)
 }
 
 /// How long the uplink waits.
@@ -92,6 +210,9 @@ pub struct Waits {
     pub unread: (Duration, Duration),
     /// How long a connection stays up before the reconnect backoff starts over.
     pub steady: Duration,
+    /// How long the data connection hears nothing before it asks whether the server is there,
+    /// and how long the server then gets to answer.
+    pub quiet: Duration,
 }
 
 impl Default for Waits {
@@ -100,6 +221,7 @@ impl Default for Waits {
             drop: (Duration::from_secs(1), Duration::from_secs(60)),
             unread: (Duration::from_secs(5), Duration::from_secs(300)),
             steady: Duration::from_secs(30),
+            quiet: Duration::from_secs(30),
         }
     }
 }
@@ -217,6 +339,9 @@ pub fn uplink_with(shared: &Shared, quit: &AtomicBool, waits: Waits) {
             (Some(p), Ok(_)) if revoked.as_ref() == Some(p) => Some("revoked"),
             _ => None,
         };
+        if matches!(state, Some("unpaired" | "revoked")) {
+            shared.lock().work.end_all(None);
+        }
         if let Some(state) = state {
             set_state(shared, state, None);
             nap(IDLE, quit);
@@ -358,9 +483,15 @@ fn session(
         let ping = ms("ping_ms", 15_000).clamp(Duration::from_millis(50), Duration::from_secs(60));
         let dead = ms("offline_ms", 45_000).max(ping * 2);
         set_state(shared, "online", None);
+        {
+            let mut s = shared.lock();
+            s.work.connected(hello["lease_ms"].as_u64());
+            s.live = Some((p.clone(), BTreeSet::new()));
+        }
         follow_loop(shared, dir, &mut ws, (ping, dead), &over, unread)
     };
     let end = run().unwrap_or_else(|e| e);
+    shared.lock().live = None;
     if up.is_some_and(|t| t.elapsed() >= steady) {
         backoff.reset();
     }
@@ -369,20 +500,61 @@ fn session(
 
 /// Append `event` to the project's events in `projects/<id>.jsonl`, the node's plain copy of what
 /// the server sent it. An event is kept there before its number is saved as had, so attaching
-/// again never skips one the node didn't keep.
+/// again never skips one the node didn't keep. A message deleted on the server goes from the copy.
 fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
-    use std::io::Write;
+    use std::io::{Read, Seek, SeekFrom, Write};
     if !valid_project(project) {
         return Err(std::io::Error::other("not a room id"));
     }
     let folder = dir.join("projects");
     std::fs::create_dir_all(&folder)?;
+    if event["kind"] == "message_deleted" {
+        drop_message(&folder.join(format!("{project}.jsonl")), event)?;
+    }
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .read(true)
         .open(folder.join(format!("{project}.jsonl")))?;
+    // After a line cut short, on a line of its own.
+    let mut last = *b"\n";
+    if f.metadata()?.len() > 0 {
+        f.seek(SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+    }
+    if last != *b"\n" {
+        writeln!(f)?;
+    }
     writeln!(f, "{event}")?;
     f.sync_data()
+}
+
+/// Take the message `gone` says its writer deleted out of the copy at `path`, in one step, so a
+/// crash leaves the old copy or the new one.
+fn drop_message(path: &Path, gone: &Value) -> std::io::Result<()> {
+    // A line cut short by a full disk may not be text; the rest still is.
+    let kept = match std::fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        r => String::from_utf8_lossy(&r?).into_owned(),
+    };
+    let id = gone["data"]["id"].as_str().unwrap_or_default();
+    let is_it = |line: &str| {
+        match serde_json::from_str::<Value>(line) {
+            Ok(e) => e["kind"] == "message" && e["data"]["id"] == *id && e["by"] == gone["by"],
+            // One cut short: its words may be in it.
+            Err(_) => !id.is_empty() && line.contains(id),
+        }
+    };
+    if !kept.lines().any(is_it) {
+        return Ok(());
+    }
+    let left: String = (kept.split_inclusive('\n').filter(|l| !is_it(l))).collect();
+    let tmp = path.with_extension("jsonl.tmp");
+    std::fs::File::create(&tmp).and_then(|mut f| {
+        std::io::Write::write_all(&mut f, left.as_bytes())?;
+        f.sync_data()
+    })?;
+    std::fs::rename(&tmp, path)
 }
 
 /// Attach each followed project since its number, then keep the connection: ping, keep events,
@@ -399,6 +571,10 @@ fn follow_loop(
     // The lock is held only to read or change what is followed: socket writes and the disk's
     // syncs happen outside it, so a stalled server or a slow disk never holds up Stop or status.
     let mut attached: BTreeMap<String, bool> = BTreeMap::new();
+    // The projects this connection attached and the server hasn't ended. The server doesn't answer
+    // a detach, so events of one unfollowed since can still come. They are kept: one left out
+    // would be missing for good if the project is followed again and a later one is kept.
+    let mut sent: BTreeSet<String> = BTreeSet::new();
     // The first attach goes through the loop's refollow like every later one, so a project
     // still waiting out an unread backoff isn't attached at once.
     shared.lock().refollow = true;
@@ -438,6 +614,7 @@ fn follow_loop(
                     ws,
                     json!({"type": "attach", "project": project, "since": since}),
                 )?;
+                sent.insert(project.clone());
                 attached.insert(project, false);
             }
             for project in gone {
@@ -446,8 +623,26 @@ fn follow_loop(
             }
             publish(shared, &attached);
         }
-        if pinged.elapsed() >= ping {
-            send(ws, json!({"type": "ping"}))?;
+        let asks = {
+            let mut s = shared.lock();
+            let s = &mut *s;
+            let followed = &s.follow.projects;
+            // One no longer followed has no Stops to wait for: the server says with its answer to a
+            // finish whether one came first, and gives no lease there.
+            let heard = |p: &str| (attached.get(p).copied()).unwrap_or(!followed.contains_key(p));
+            s.work.to_send(&heard)
+        }
+        .map_err(|e| End::Dropped(format!("couldn't save the node's work: {e}")))?;
+        for ask in asks {
+            send(ws, ask)?;
+        }
+        if pinged.elapsed() >= ping || shared.lock().work.wants_ping() {
+            let next = {
+                let mut s = shared.lock();
+                let running = s.agents.working();
+                s.work.ping(&|a| running.iter().any(|r| r.id == a))
+            };
+            send(ws, next)?;
             pinged = Instant::now();
         }
         if heard.elapsed() >= dead {
@@ -465,7 +660,9 @@ fn follow_loop(
         let project = v["project"].as_str().unwrap_or_default().to_string();
         match v["type"].as_str().unwrap_or_default() {
             "event" => {
-                let since = shared.lock().follow.projects.get(&project).copied();
+                let followed = shared.lock().follow.projects.get(&project).copied();
+                let since =
+                    followed.or_else(|| sent.contains(&project).then(|| last_kept(dir, &project)));
                 if let (Some(n), Some(since)) = (v["seq"].as_u64(), since) {
                     if n > since {
                         // Only this loop appends events, so keeping one needs no lock.
@@ -473,7 +670,8 @@ fn follow_loop(
                             return Err(End::Dropped(format!("couldn't keep an event: {e}")));
                         }
                         let mut s = shared.lock();
-                        // Unfollowed meanwhile: its number isn't kept.
+                        // One not followed now has no number to save: [`Follow::set`] reads it from
+                        // the events kept.
                         if s.follow.projects.contains_key(&project) {
                             s.follow.projects.insert(project.clone(), n);
                             if let Err(e) = s.follow.save(dir) {
@@ -502,15 +700,21 @@ fn follow_loop(
             // Only for a project this connection has attached: a late answer to the node's own
             // detach doesn't undo a follow made since.
             "detached" if attached.remove(&project).is_some() => {
+                sent.remove(&project);
                 unread.forget(&project);
                 let mut s = shared.lock();
                 s.follow.projects.remove(&project);
                 let _ = s.follow.save(dir);
+                s.work.end_all(Some(&project));
                 let reason = v["reason"].as_str().unwrap_or_default();
                 let _ = s.record(
                     json!({"kind": "server.detached", "project": project, "reason": reason}),
                 );
             }
+            "leases" => (shared.lock().work.leases(&project, &v))
+                .map_err(|e| End::Dropped(format!("couldn't save a Stop: {e}")))?,
+            "answer" | "refused" => (shared.lock().work.answered(&v))
+                .map_err(|e| End::Dropped(format!("couldn't save an answer: {e}")))?,
             _ => {}
         }
         publish(shared, &attached);
@@ -532,6 +736,11 @@ fn publish(shared: &Shared, attached: &BTreeMap<String, bool>) {
         })
         .collect();
     s.uplink["projects"] = projects.into();
+    if let Some((_, live)) = &mut s.live {
+        *live = (attached.iter().filter(|(_, l)| **l))
+            .map(|(k, _)| k.clone())
+            .collect();
+    }
 }
 
 #[cfg(test)]
@@ -548,6 +757,49 @@ mod tests {
     }
 
     #[test]
+    fn a_line_cut_short_stops_neither_the_copy_nor_a_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = "a".repeat(32);
+        let file = dir.path().join(format!("projects/{project}.jsonl"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut cut =
+            br#"{"kind":"message","by":"ada","data":{"id":"m1","text":"my password "#.to_vec();
+        cut.push(0xe2);
+        std::fs::write(&file, &cut).unwrap();
+        let next = json!({"kind": "message", "by": "ada", "data": {"id": "m2", "text": "stays"}});
+        keep(dir.path(), &project, &next).unwrap();
+        let gone = json!({"kind": "message_deleted", "by": "ada", "data": {"id": "m1"}});
+        keep(dir.path(), &project, &gone).unwrap();
+        let kept = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(kept, format!("{next}\n{gone}\n"));
+    }
+
+    #[test]
+    fn a_message_deleted_on_the_server_goes_from_the_nodes_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = "a".repeat(32);
+        let message = |id: &str, text: &str| json!({"type": "event", "kind": "message", "by": "ada", "data": {"id": id, "text": text}});
+        keep(dir.path(), &project, &message("m1", "my password")).unwrap();
+        keep(dir.path(), &project, &message("m2", "stays")).unwrap();
+        let gone =
+            json!({"type": "event", "kind": "message_deleted", "by": "ada", "data": {"id": "m1"}});
+        let file = dir.path().join(format!("projects/{project}.jsonl"));
+        let mut other = gone.clone();
+        other["by"] = json!("eve");
+        keep(dir.path(), &"c".repeat(32), &message("m1", "my password")).unwrap();
+        keep(dir.path(), &"c".repeat(32), &other).unwrap();
+        let theirs =
+            std::fs::read_to_string(file.with_file_name(format!("{}.jsonl", "c".repeat(32))))
+                .unwrap();
+        assert!(theirs.contains("my password"), "only its writer deletes it");
+        keep(dir.path(), &project, &gone).unwrap();
+        let kept =
+            std::fs::read_to_string(dir.path().join(format!("projects/{project}.jsonl"))).unwrap();
+        assert_eq!(kept, format!("{}\n{gone}\n", message("m2", "stays")));
+        keep(dir.path(), &"b".repeat(32), &gone).unwrap();
+    }
+
+    #[test]
     fn backoff_doubles_to_a_minute_and_starts_over() {
         let mut b = Backoff::default();
         let waits: Vec<u64> = (0..9).map(|_| b.take().as_secs()).collect();
@@ -561,13 +813,17 @@ mod tests {
     fn following_keeps_each_projects_number_and_refuses_what_isnt_a_room() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = ("a".repeat(32), "b".repeat(32));
-        let mut f = Follow::default();
-        f.set(dir.path(), std::slice::from_ref(&a)).unwrap();
+        let (mut f, none) = (Follow::default(), BTreeMap::new());
+        f.set(dir.path(), std::slice::from_ref(&a), &none, None, &[])
+            .unwrap();
         f.projects.insert(a.clone(), 7);
-        f.set(dir.path(), &[a.clone(), b.clone()]).unwrap();
+        f.set(dir.path(), &[a.clone(), b.clone()], &none, None, &[])
+            .unwrap();
         assert_eq!(f.projects[&a], 7, "kept");
         assert_eq!(f.projects[&b], 0, "new from the start");
-        assert!(f.set(dir.path(), &["../x".into()]).is_err());
+        assert!(f
+            .set(dir.path(), &["../x".into()], &none, None, &[])
+            .is_err());
         assert_eq!(
             Follow::read(dir.path()),
             f,
@@ -576,14 +832,61 @@ mod tests {
     }
 
     #[test]
+    fn the_last_event_kept_is_found_past_a_line_cut_short_and_a_long_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = "a".repeat(32);
+        assert_eq!(last_kept(dir.path(), &a), 0, "none kept yet");
+        let file = dir.path().join(format!("projects/{a}.jsonl"));
+        let event = |seq: u64, text: &str| json!({"type": "event", "seq": seq, "text": text});
+        keep(dir.path(), &a, &event(3, "")).unwrap();
+        assert_eq!(last_kept(dir.path(), &a), 3);
+        // Longer than the first read, so that begins inside it.
+        keep(dir.path(), &a, &event(7, &"x".repeat(3 * TAIL as usize))).unwrap();
+        assert_eq!(last_kept(dir.path(), &a), 7);
+        // Cut short, in the middle of a letter too.
+        let mut bytes = std::fs::read(&file).unwrap();
+        bytes.extend(b"{\"type\":\"event\",\"seq\":8,\"text\":\"caf\xc3");
+        std::fs::write(&file, &bytes).unwrap();
+        assert_eq!(last_kept(dir.path(), &a), 7);
+        std::fs::write(&file, "not an event\n").unwrap();
+        assert_eq!(last_kept(dir.path(), &a), 0);
+    }
+
+    #[test]
+    fn an_event_after_a_line_cut_short_is_kept_on_a_line_of_its_own() {
+        let a = "a".repeat(32);
+        let event = |seq: u64| json!({"type": "event", "seq": seq});
+        // Cut in the middle of event 8, which the server sends again, and just before its newline.
+        for (cut, again) in [("{\"type\":\"event\",\"se", 8), (&*event(8).to_string(), 9)] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(format!("projects/{a}.jsonl"));
+            keep(dir.path(), &a, &event(7)).unwrap();
+            let kept = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, kept + cut).unwrap();
+            assert_eq!(last_kept(dir.path(), &a) + 1, again);
+            for seq in again..=10 {
+                keep(dir.path(), &a, &event(seq)).unwrap();
+            }
+            let kept: Vec<u64> = (std::fs::read_to_string(&file).unwrap().lines())
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok()?["seq"].as_u64())
+                .collect();
+            assert_eq!(kept, [7, 8, 9, 10], "after {cut}");
+        }
+    }
+
+    #[test]
     fn a_project_unfollowed_stays_dropped_when_followed_again_before_the_connection_looks() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = ("a".repeat(32), "b".repeat(32));
         let mut f = Follow::default();
-        f.set(dir.path(), &[a.clone(), b.clone()]).unwrap();
+        let none = BTreeMap::new();
+        f.set(dir.path(), &[a.clone(), b.clone()], &none, None, &[])
+            .unwrap();
         assert!(f.dropped.is_empty());
-        f.set(dir.path(), std::slice::from_ref(&b)).unwrap();
-        f.set(dir.path(), &[a.clone(), b.clone()]).unwrap();
+        f.set(dir.path(), std::slice::from_ref(&b), &none, None, &[])
+            .unwrap();
+        f.set(dir.path(), &[a.clone(), b.clone()], &none, None, &[])
+            .unwrap();
         assert_eq!(f.dropped, BTreeSet::from([a.clone()]));
         // Only the connection's own record: the saved file has the projects alone.
         let saved = Follow::read(dir.path());
