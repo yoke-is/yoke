@@ -60,10 +60,11 @@ fn without_links(text: &str) -> String {
     LINK.replace_all(text, "a private link").into_owned()
 }
 
-/// A saved line of a thread with any link taken out of Help's words, as long as it was, with the
-/// message it is under and the links. None when it held none.
+/// A whole line of a chat log with any link taken out of Help's words, with the message it is under
+/// and the links. The line keeps its length, filled with spaces at its end, so every offset into
+/// the log still holds. None when it held none.
 fn clean_line(line: &str) -> Option<(String, String, Vec<String>)> {
-    if !line.contains("/support/t") {
+    if !line.contains("yoke.is/support/t") {
         return None;
     }
     let mut e = serde_json::from_str::<Event>(line).ok()?;
@@ -72,20 +73,25 @@ fn clean_line(line: &str) -> Option<(String, String, Vec<String>)> {
     };
     let id = id.clone();
     let links = LINK.find_iter(text).map(|l| l.as_str().into()).collect();
-    // A link is all one-byte characters, so as many characters are as many bytes.
-    let long = line.chars().count();
-    clean(&mut e).then(|| (format!("{:long$}", without_links(line)), id, links))
+    if !clean(&mut e) {
+        return None;
+    }
+    let (said, end) = line.split_at(line.trim_end().len());
+    let mut new = without_links(said);
+    new.push_str(&" ".repeat(said.len().saturating_sub(new.len())));
+    Some((new + end, id, links))
 }
 
-/// `lines` of a thread as `clean_threads` leaves them.
+/// `lines`, whole lines of a chat log, as `clean_threads` leaves them.
 pub fn cleaned(lines: &[u8]) -> Vec<u8> {
-    let clean = |l: &[u8]| {
-        let line = std::str::from_utf8(l.strip_suffix(b"\n")?).ok()?;
-        clean_line(line).map(|(new, ..)| new + "\n")
-    };
-    (lines.split_inclusive(|&b| b == b'\n'))
-        .flat_map(|l| clean(l).map_or_else(|| l.to_vec(), String::into_bytes))
-        .collect()
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines.split_inclusive(|b| *b == b'\n') {
+        match std::str::from_utf8(line).ok().and_then(clean_line) {
+            Some((new, ..)) => out.extend_from_slice(new.as_bytes()),
+            None => out.extend_from_slice(line),
+        }
+    }
+    out
 }
 
 /// Move the links an earlier version saved in Help's lines of this Mac's own threads into the file
