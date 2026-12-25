@@ -1743,6 +1743,17 @@ pub fn path(app_dir: &Path, project: &str) -> PathBuf {
     app_dir.join("rooms").join(format!("{project}.json"))
 }
 
+/// The members in `project`'s saved room; none when it has no room.
+pub(crate) fn saved_members(app_dir: &Path, project: &str) -> io::Result<Vec<Member>> {
+    #[derive(Deserialize)]
+    struct Saved {
+        #[serde(default)]
+        members: Vec<Member>,
+    }
+    let saved: Option<Saved> = crate::store::read_json(&path(app_dir, project))?;
+    Ok(saved.map(|s| s.members).unwrap_or_default())
+}
+
 /// The invited Owners who count now in each open room, by its file: what [`HostRoom::save`] last
 /// published, and none once anything puts it in doubt.
 static OWNERS: std::sync::Mutex<BTreeMap<PathBuf, BTreeSet<String>>> =
@@ -5640,8 +5651,13 @@ impl HostRoom {
         self.log_gate(&facts)
     }
 
+    fn enter_facts(&self, facts: &[crate::audit::Fact]) -> io::Result<()> {
+        let project = &self.room.project;
+        crate::audit::record_in_room(&self.store_dir, project, facts, &self.room.members)
+    }
+
     fn log_gate(&self, facts: &[crate::audit::Fact]) -> Result<(), ()> {
-        crate::audit::record(&self.store_dir, &self.room.project, facts).map_err(|e| {
+        self.enter_facts(facts).map_err(|e| {
             crate::applog::write(&format!(
                 "audit log for {} not written, so the request was stopped: {e}",
                 self.room.project
@@ -6096,7 +6112,7 @@ impl HostRoom {
         if facts.is_empty() {
             return;
         }
-        if let Err(e) = crate::audit::record(&self.store_dir, &self.room.project, &facts) {
+        if let Err(e) = self.enter_facts(&facts) {
             crate::applog::write(&format!(
                 "audit log for {}: couldn't enter {} withdrawn request(s): {e}",
                 self.room.project,
@@ -8898,6 +8914,52 @@ pub(crate) mod tests {
         let gone = h.discard("m1", "c6", &sous);
         assert!(gone.0.is_empty());
         assert_eq!(gone.1.unwrap_err(), NO_LONGER_WAITING);
+    }
+
+    #[test]
+    fn the_gates_entries_name_the_projects_accountable_person_as_the_room_has_them_now() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        // Let in since the room was last saved.
+        h.room.members.push(Member {
+            id: "o1".into(),
+            name: "Ola".into(),
+            admitted: true,
+            role: RoomRole::Owner,
+            ..Default::default()
+        });
+        let choices = crate::accountable::choices("Dan", &h.room.members);
+        crate::accountable::set_project(
+            d.path(),
+            "P",
+            "",
+            Some("o1"),
+            "Dan",
+            None,
+            "Dan",
+            &choices,
+            0,
+        )
+        .unwrap();
+        let held: Held =
+            serde_json::from_value(serde_json::json!({"member": "m1", "id": "c1", "text": "hi"}))
+                .unwrap();
+        h.enter(&held, &Approval::Pending).unwrap();
+        h.room.held.push(Held {
+            logged: true,
+            ..held
+        });
+        h.withdraw_held("m1", None);
+        let log = crate::audit::read(d.path(), "P").unwrap();
+        let named: Vec<_> = (log.entries.iter())
+            .map(|e| (e.kind.as_str(), e.accountable.as_deref()))
+            .collect();
+        assert_eq!(
+            named,
+            [("request", Some("Ola")), ("withdrawal", Some("Ola"))]
+        );
     }
 
     #[test]

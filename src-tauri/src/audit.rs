@@ -22,9 +22,11 @@
 //! A project's log stays when the project is removed: it is the record of what
 //! happened in it.
 
+use crate::accountable;
 use crate::auth;
 use crate::chat::{Author, Delivered, Event, Role, Threads};
 use crate::owners;
+use crate::room::{self, Member};
 use crate::store::{read_json, Config};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -161,7 +163,7 @@ pub struct Entry {
     /// The person the agent belongs to, as Yoke recorded its owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_owner: Option<owners::Who>,
-    /// The person Accountable for the project: its host.
+    /// The person Accountable for the project when this was entered. None when that couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accountable: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -234,11 +236,34 @@ fn last_line(f: &mut fs::File) -> io::Result<Vec<u8>> {
     }
 }
 
-/// The host's name, from `config.json`: Accountable for every project they host.
+/// The host's name, from `config.json`: Accountable for a project they picked no one else for.
 pub(crate) fn host_name(app_dir: &Path) -> Option<String> {
     let c: Config = read_json(&app_dir.join("config.json")).ok().flatten()?;
     let name = c.user_name.trim();
     (!name.is_empty()).then(|| name.to_string())
+}
+
+/// Who is Accountable for `project` now, as its details show: whom the host picked, while that
+/// person may be, or else the host. `members` are its room's, read from the saved room when None.
+/// A pick or a room that can't be read names no one, rather than someone it may not be.
+fn accountable_for(app_dir: &Path, project: &str, members: Option<&[Member]>) -> Option<String> {
+    let host = host_name(app_dir);
+    let picks = accountable::saved(app_dir, project).ok()?;
+    if !picks.contains_key(accountable::PROJECT) {
+        return host;
+    }
+    let saved;
+    let members = match members {
+        Some(m) => m,
+        None => {
+            saved = room::saved_members(app_dir, project).ok()?;
+            &saved
+        }
+    };
+    let host = host.unwrap_or_default();
+    let choices = accountable::choices(&host, members);
+    let name = accountable::project_accountable(&picks, &host, &choices).name;
+    (!name.is_empty()).then_some(name)
 }
 
 fn load_owners(app_dir: &Path) -> Option<owners::Owners> {
@@ -263,21 +288,33 @@ fn hosts_own(owner: Option<&owners::Who>, me: Option<&auth::LocalUser>) -> bool 
 
 /// Enter `facts` in `project`'s log, in order.
 pub fn record(app_dir: &Path, project: &str, facts: &[Fact]) -> io::Result<()> {
-    record_as(app_dir, project, facts, &auth::local_user)
+    record_as(app_dir, project, facts, None, &auth::local_user)
 }
 
-/// `record`, with `me` saying who is signed in on this Mac.
+/// `record` for the project's open room, whose `members` can be newer than the saved room's.
+pub(crate) fn record_in_room(
+    app_dir: &Path,
+    project: &str,
+    facts: &[Fact],
+    members: &[Member],
+) -> io::Result<()> {
+    record_as(app_dir, project, facts, Some(members), &auth::local_user)
+}
+
+/// `record`, with the open room's `members`, if it is one's, and `me` saying who is signed in on
+/// this Mac.
 fn record_as(
     app_dir: &Path,
     project: &str,
     facts: &[Fact],
+    members: Option<&[Member]>,
     me: &dyn Fn() -> auth::LocalUser,
 ) -> io::Result<()> {
     if facts.is_empty() {
         return Ok(());
     }
     let file = path(app_dir, project)?;
-    let accountable = host_name(app_dir);
+    let accountable = accountable_for(app_dir, project, members);
     let owners = load_owners(app_dir);
     let agent_owners: Vec<_> = facts
         .iter()
@@ -925,7 +962,7 @@ mod tests {
             group_id: None,
             unwatched: false,
         };
-        record_as(d.path(), "p", &[from_event(&message)], &dro_signed_in).unwrap();
+        record_as(d.path(), "p", &[from_event(&message)], None, &dro_signed_in).unwrap();
         let dro = Actor::person(&Author {
             name: "DROdio".into(),
             ..Author::default()
@@ -1027,6 +1064,91 @@ mod tests {
         // No words are kept, only their hash.
         let raw = fs::read_to_string(path(d.path(), "p").unwrap()).unwrap();
         assert!(!raw.contains("Ship it") && !raw.contains("Draft the launch post"));
+    }
+
+    /// The project's saved room, with Megan in it as `role`.
+    fn save_room(app_dir: &Path, role: &str) {
+        let megan = serde_json::json!({
+            "id": "m-megan", "name": "Megan", "admitted": true, "role": role,
+        });
+        write_json(
+            &crate::room::path(app_dir, "p"),
+            &serde_json::json!({ "members": [megan] }),
+        )
+        .unwrap();
+    }
+
+    /// The host makes `member` Accountable for the project, as Project details does.
+    fn pick(app_dir: &Path, member: &str) {
+        let megan = crate::arci_lists::Entry::Person {
+            id: "m-megan".into(),
+            name: "Megan".into(),
+        };
+        let choices = [crate::arci_lists::Entry::Name("DROdio".into()), megan];
+        let version = accountable::project_version(app_dir, "p").unwrap();
+        accountable::set_project(
+            app_dir,
+            "p",
+            "",
+            Some(member),
+            "DROdio",
+            None,
+            "DROdio",
+            &choices,
+            version,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_new_entry_names_the_projects_accountable_person_and_the_earlier_ones_stay() {
+        let d = dir();
+        let threads = Threads::new(d.path());
+        let mut at = 0;
+        let mut enter = || {
+            at += 1;
+            let sent = serde_json::json!({
+                "type": "sent", "id": format!("m{at}"), "at": at, "text": "Ship it", "to": "p", "label": "Yoke",
+            });
+            threads.append("p", &events(&[sent])).unwrap();
+            let log = read(d.path(), "p").unwrap();
+            assert_eq!(log.broken_at, None);
+            log.entries.last().unwrap().accountable.clone()
+        };
+        let raw = || fs::read_to_string(path(d.path(), "p").unwrap()).unwrap();
+        save_room(d.path(), "collaborator");
+        assert_eq!(enter().as_deref(), Some("DROdio"), "nobody picked");
+        let before = raw();
+
+        pick(d.path(), "m-megan");
+        assert_eq!(enter().as_deref(), Some("Megan"));
+        assert!(raw().starts_with(&before), "entries already written stay");
+
+        // A Viewer can't be Accountable, so the host is again, as Project details shows.
+        save_room(d.path(), "viewer");
+        assert_eq!(enter().as_deref(), Some("DROdio"));
+        // Nor can someone in a room that is gone.
+        fs::remove_file(crate::room::path(d.path(), "p")).unwrap();
+        assert_eq!(enter().as_deref(), Some("DROdio"));
+    }
+
+    #[test]
+    fn an_entry_names_no_one_accountable_when_who_was_picked_cant_be_read() {
+        let d = dir();
+        save_room(d.path(), "owner");
+        pick(d.path(), "m-megan");
+        let fact = Fact::new(1, "post", "Posted".into(), Actor::agent("dragon"));
+        let enter = || {
+            record(d.path(), "p", std::slice::from_ref(&fact)).unwrap();
+            let log = read(d.path(), "p").unwrap();
+            log.entries.last().unwrap().accountable.clone()
+        };
+        assert_eq!(enter().as_deref(), Some("Megan"));
+        fs::write(crate::room::path(d.path(), "p"), "{").unwrap();
+        assert_eq!(enter(), None);
+        save_room(d.path(), "owner");
+        fs::write(d.path().join("accountable.json"), "{").unwrap();
+        assert_eq!(enter(), None);
     }
 
     #[test]
@@ -1271,7 +1393,7 @@ mod tests {
             })
         };
         let facts: Vec<_> = ["dragon", "otter", "namesake", "local"].map(sent).to_vec();
-        record_as(d.path(), "p", &facts, &dro_signed_in).unwrap();
+        record_as(d.path(), "p", &facts, None, &dro_signed_in).unwrap();
         let mine = Some(Approval::NotRequired);
         let got = |log: Log| {
             log.entries
@@ -1285,7 +1407,7 @@ mod tests {
         );
         // A sign-in Yoke can't name yet counts as someone else: the entry claims nothing.
         fs::remove_file(path(d.path(), "p").unwrap()).unwrap();
-        record_as(d.path(), "p", &facts, &|| auth::LocalUser::Unresolved).unwrap();
+        record_as(d.path(), "p", &facts, None, &|| auth::LocalUser::Unresolved).unwrap();
         assert_eq!(got(read(d.path(), "p").unwrap()), [None, None, None, mine]);
     }
 
