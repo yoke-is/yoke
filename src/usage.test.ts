@@ -2,6 +2,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const invoke = vi.hoisted(() => vi.fn());
+const signedIn = vi.hoisted(() => vi.fn<(real: () => boolean | undefined) => boolean | undefined>((real) => real()));
+vi.mock("./signin", async (real) => {
+  const signin = await real<typeof import("./signin")>();
+  return { ...signin, signedInYet: () => signedIn(signin.signedInYet) };
+});
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
@@ -12,6 +17,8 @@ import { pageDrawn, resetUsage, startUsage, usageNote, usageSection } from "./us
 const flush = () => new Promise((r) => setTimeout(r));
 let mac: { available: boolean; on: boolean; ask: boolean; sent: boolean };
 let refuse: string | null;
+/** Whether "off" that can't be saved holds for now, as it does in Rust. */
+const OFF_UNSAVED = "Off until you quit Yoke, but that couldn't be saved. Try again.";
 const sent = (cmd: string) => invoke.mock.calls.filter(([c]) => c === cmd).map(([, a]) => a);
 const press = (el: HTMLElement, label: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === label)!.click();
 
@@ -22,7 +29,10 @@ beforeEach(() => {
   invoke.mockImplementation(async (cmd: string, a?: { on?: boolean }) => {
     if (cmd === "usage_view") return { ...mac };
     if (cmd === "usage_set") {
-      if (refuse) throw refuse;
+      if (refuse) {
+        if (!a!.on) mac = { ...mac, on: false, ask: false };
+        throw { message: refuse };
+      }
       mac = { ...mac, on: a!.on!, ask: false };
     }
     return null;
@@ -44,7 +54,7 @@ describe("counting", () => {
   it("says nothing at all until sharing is on", async () => {
     await startUsage();
     pageDrawn();
-    await call("chat_send", { text: "secret" });
+    await call("memory_save", { text: "secret" });
     expect(sent("usage_count")).toEqual([]);
     expect(sent("usage_day")).toEqual([]);
   });
@@ -57,8 +67,8 @@ describe("counting", () => {
     pageDrawn();
     state.view = "board";
     pageDrawn();
-    await call("chat_send", { text: "secret" });
-    expect(sent("usage_count")).toEqual([{ feature: "chat" }, { feature: "board" }, { feature: "message_sent" }]);
+    await call("memory_save", { text: "secret" });
+    expect(sent("usage_count")).toEqual([{ feature: "chat" }, { feature: "board" }, { feature: "memory_saved" }]);
     expect(sent("usage_day")).toEqual([{ agents: 0, agentKinds: [], signedIn: false }]);
   });
 
@@ -92,11 +102,39 @@ describe("counting", () => {
     expect(sent("usage_day")).toEqual([{ agents: 1, agentKinds: ["codex"], signedIn: false }]);
   });
 
+  it("leaves out the agents of a project someone else hosts", async () => {
+    mac = { ...mac, on: true, ask: false };
+    const before = state.joined;
+    state.joined = { room: "theirs" } as typeof state.joined;
+    state.status.set("mine", { kitchen_id: "k", agents: [{ name: "x", backend: "claude" }] } as never);
+    state.status.set("theirs", { kitchen_id: "g", agents: [{ name: "y", backend: "codex" }] } as never);
+    await loadPerson();
+    await startUsage();
+    pageDrawn();
+    state.joined = before;
+    expect(sent("usage_day")[0]).toEqual({ agents: 1, agentKinds: ["claude"], signedIn: false });
+  });
+
+  it("says nothing of a day while another app is in front, or before it knows who is signed in", async () => {
+    mac = { ...mac, on: true, ask: false };
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    await loadPerson();
+    await startUsage();
+    pageDrawn();
+    expect(sent("usage_day")).toEqual([]);
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    signedIn.mockReturnValueOnce(undefined);
+    pageDrawn();
+    expect(sent("usage_day")).toEqual([]);
+    pageDrawn();
+    expect(sent("usage_day")).toHaveLength(1);
+  });
+
   it("doesn't count what was refused", async () => {
     mac = { ...mac, on: true, ask: false };
     await startUsage();
     invoke.mockRejectedValueOnce("no");
-    await call("chat_send", {}).catch(() => {});
+    await call("memory_save", {}).catch(() => {});
     expect(sent("usage_count")).toEqual([]);
   });
 });
@@ -130,11 +168,13 @@ describe("the note", () => {
     expect(sent("usage_set")).toEqual([{ on: false }, { on: false }]);
   });
 
-  it("offers Turn off when sharing starts on, and the X leaves it on", async () => {
+  it("offers Turn off beside OK when sharing starts on, and the X leaves it on", async () => {
     mac = { ...mac, on: true };
     await startUsage();
     const note = usageNote(false)!;
     expect(note.textContent).toContain("Yoke shares anonymous usage.");
+    const buttons = [...note.querySelectorAll<HTMLButtonElement>(".actions button")];
+    expect(buttons.map((b) => [b.textContent, b.className])).toEqual([["Turn off", "btn"], ["OK", "btn"]]);
     note.querySelector<HTMLElement>(".dialog-x")!.click();
     await flush();
     expect(sent("usage_set")).toEqual([{ on: true }]);
@@ -144,6 +184,44 @@ describe("the note", () => {
     press(usageNote(false)!, "Turn off");
     await flush();
     expect(sent("usage_set")).toEqual([{ on: true }, { on: false }]);
+  });
+
+  it("isn't seen while the window is hidden, so nothing counts yet", async () => {
+    mac = { ...mac, on: true };
+    const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    await startUsage();
+    usageNote(false);
+    expect(sent("usage_noted")).toEqual([]);
+    seen.mockReturnValue("visible");
+    usageNote(false);
+    usageNote(false);
+    expect(sent("usage_noted")).toHaveLength(1);
+  });
+
+  it("stays when Turn off couldn't be saved, and says so, until it is or the note is closed", async () => {
+    mac = { ...mac, on: true };
+    refuse = OFF_UNSAVED;
+    await startUsage();
+    press(usageNote(false)!, "Turn off");
+    await flush();
+    const note = usageNote(false)!;
+    expect(note.querySelector('[role="alert"]')!.textContent).toBe(OFF_UNSAVED);
+    refuse = null;
+    press(note, "Turn off");
+    await flush();
+    expect(usageNote(false)).toBeNull();
+    expect(sent("usage_set")).toEqual([{ on: false }, { on: false }]);
+
+    resetUsage();
+    mac = { ...mac, on: true, ask: true };
+    refuse = OFF_UNSAVED;
+    await startUsage();
+    press(usageNote(false)!, "Turn off");
+    await flush();
+    usageNote(false)!.querySelector<HTMLElement>(".dialog-x")!.click();
+    await flush();
+    expect(usageNote(false)).toBeNull();
+    expect(sent("usage_set"), "closing it never turns sharing back on").toHaveLength(3);
   });
 
   it("stays, with the reason, when the choice couldn't be saved, and takes one press at a time", async () => {
@@ -198,14 +276,17 @@ describe("Settings", () => {
     document.body.replaceChildren(section);
     const box = () => section.querySelector<HTMLInputElement>('input[name="anonymous_usage"]')!;
     expect(section.textContent).toContain("Show what was sent");
-    refuse = "That couldn't be saved. Try again.";
+    refuse = OFF_UNSAVED;
+    box().focus();
     box().click();
     await flush();
-    expect([box().checked, section.querySelector('[role="status"]')!.textContent]).toEqual([true, "That couldn't be saved. Try again."]);
+    expect([box().checked, section.querySelector('[role="status"]')!.textContent]).toEqual([false, OFF_UNSAVED]);
+    expect(document.activeElement, "the keyboard stays on the switch").toBe(box());
     refuse = null;
-    box().click();
+    press(section, "Try again");
     await flush();
-    expect([box().checked, sent("usage_set").at(-1)]).toEqual([false, { on: false }]);
+    expect([box().checked, sent("usage_set")]).toEqual([false, [{ on: false }, { on: false }]]);
+    expect(section.textContent).not.toContain("Try again");
     expect(section.querySelector('[role="status"]')!.textContent).toBe("Saved. Yoke stopped, and deleted everything not sent yet.");
   });
 });

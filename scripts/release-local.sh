@@ -112,14 +112,14 @@ if [ -z "$YOKE_CLERK_ISSUER" ] || [ -z "$YOKE_CLERK_CLIENT_ID" ]; then
   echo "release-local: this build can't sign in, so rooms won't work" >&2
 fi
 
-# PostHog's project key is public too (src-tauri/src/usage.rs). Without it the app shares no
-# anonymous usage. Its personal keys (phx_) are secrets and must never be compiled in.
-[ -n "${YOKE_POSTHOG_KEY:-}" ] || YOKE_POSTHOG_KEY="$(repo_var YOKE_POSTHOG_KEY)"
-export YOKE_POSTHOG_KEY
-case "$YOKE_POSTHOG_KEY" in
-  '') echo "release-local: WARNING: no YOKE_POSTHOG_KEY (environment or repository variable): this build can't share anonymous usage" >&2 ;;
-  phc_*) ;;
-  *) echo "release-local: YOKE_POSTHOG_KEY isn't a PostHog project key (they start with phc_)" >&2; exit 1 ;;
+# Where the app sends anonymous usage (src-tauri/src/usage.rs). Without it the app counts and sends
+# none. It holds no PostHog key: yoke.is adds that.
+[ -n "${YOKE_EVENTS_URL:-}" ] || YOKE_EVENTS_URL="$(repo_var YOKE_EVENTS_URL)"
+export YOKE_EVENTS_URL
+case "$YOKE_EVENTS_URL" in
+  '') echo "release-local: WARNING: no YOKE_EVENTS_URL (environment or repository variable): this build can't share anonymous usage" >&2 ;;
+  https://?*) ;;
+  *) echo "release-local: YOKE_EVENTS_URL isn't an https:// address" >&2; exit 1 ;;
 esac
 
 identity="${APPLE_SIGNING_IDENTITY:-}"

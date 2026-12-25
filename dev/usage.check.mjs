@@ -1,5 +1,5 @@
 // python3 scripts/check-ui.py -- node dev/usage.check.mjs SCREENSHOTS
-// Anonymous usage: the note that asks, the switch in Settings, and what the window tells the Mac.
+// Anonymous usage: the one-time note, the switch in Settings, and what the window tells the Mac.
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -31,16 +31,19 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
       const box = await note.boundingBox();
       assert.ok(box.x >= 0 && box.x + box.width <= width && box.y + box.height <= 820, "the whole note is on screen");
       assert.equal((await told(page, "usage_noted")).length, 1);
-      assert.deepEqual(await told(page, "usage_count"), [], "nothing is counted before a choice");
-      await note.getByRole("button", { name: "Share", exact: true }).click();
+      const [off, ok] = [await note.getByRole("button", { name: "Turn off" }).boundingBox(), await note.getByRole("button", { name: "OK" }).boundingBox()];
+      assert.ok(off.height === ok.height && off.y === ok.y, "Turn off is as easy to press as OK");
+      await note.getByRole("button", { name: "OK" }).click();
       await note.waitFor({ state: "detached" });
       await openSettings(page);
       const section = page.locator("section.usage-settings");
       await section.scrollIntoViewIfNeeded();
       assert.equal(await section.getByRole("checkbox").isChecked(), true);
-      assert.deepEqual((await told(page, "usage_count")).map((c) => c.feature), ["settings"]);
-      await section.getByRole("checkbox").click();
+      assert.deepEqual((await told(page, "usage_count")).map((c) => c.feature), ["chat", "settings"]);
+      await section.getByRole("checkbox").focus();
+      await page.keyboard.press("Space");
       await section.getByText("Saved. Yoke stopped, and deleted everything not sent yet.").waitFor();
+      assert.ok(await section.getByRole("checkbox").evaluate((e) => e === document.activeElement), "the keyboard stays on the switch");
       await section.screenshot({ path: join(output, `${name}-settings-${width}.png`) });
     }
     // Right after an update, one notice at a time: What's new, the autonomy card, then this note.
@@ -52,6 +55,14 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
     await updated.locator(".autonomy-review .dialog-x").click();
     await updated.locator(".usage-note").waitFor();
     assert.equal(await cards.count(), 1);
+    // A "Turn off" that couldn't be saved stays on screen with its reason.
+    const stuck = await open("stuck");
+    await stuck.locator(".usage-note").getByRole("button", { name: "Turn off" }).click();
+    await stuck.locator('.usage-note [role="alert"]').waitFor();
+    await stuck.screenshot({ path: join(output, `${name}-note-stuck.png`) });
+    await stuck.locator(".usage-note .dialog-x").click();
+    await stuck.locator(".usage-note").waitFor({ state: "detached" });
+    assert.deepEqual((await told(stuck, "usage_set")).map((c) => c.on), [false]);
     const none = await open("");
     await openSettings(none);
     await none.getByRole("heading", { name: "What leaves the Mac" }).waitFor();

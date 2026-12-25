@@ -4,7 +4,9 @@ import { agentsSeen, featureOf, pageOf } from "./usageLogic";
 
 describe("what a command counts as", () => {
   it("names the feature a person used, and nothing for any other command", () => {
-    expect(featureOf("chat_send", null)).toBe("message_sent");
+    expect(featureOf("memory_save", null)).toBe("memory_saved");
+    // Yoke sends, writes and listens by itself too, so these say so where the person acts.
+    for (const cmd of ["chat_send", "bead_write", "voice_start"]) expect(featureOf(cmd, "x"), cmd).toBeNull();
     expect(featureOf("resume_all", {})).toBe("stop_used");
     expect(featureOf("chat_history", [])).toBeNull();
     expect(featureOf("usage_count", null)).toBeNull();
@@ -16,19 +18,36 @@ describe("what a command counts as", () => {
     expect(featureOf("screenshot_take", "/tmp/a.png")).toBe("screenshot_taken");
   });
 
+  it("counts nothing for an attempt that came to nothing", () => {
+    expect(featureOf("library_add_sketch", null)).toBeNull();
+    expect(featureOf("library_add_sketch", { id: "lib-1" })).toBe("sketch_attached");
+    expect(featureOf("agent_hire", { state: "problem", message: "Sign in first." })).toBeNull();
+    expect(featureOf("agent_hire", { state: "hired" })).toBe("agent_added");
+    expect(featureOf("guest_hire", { state: "waiting", name: "ada" })).toBeNull();
+    expect(featureOf("guest_hire", { state: "added", name: "ada" })).toBe("agent_added");
+    expect(featureOf("site_deploy", { ok: false, reason: "No index.html." })).toBeNull();
+    expect(featureOf("site_deploy", { ok: true })).toBe("preview_deployed");
+    expect(featureOf("accountable_set", { changed: false })).toBeNull();
+    expect(featureOf("accountable_set", null)).toBe("task_changed");
+  });
+
   it("uses only names the Mac takes, and commands it has", () => {
     const rust = readFileSync("src-tauri/src/usage.rs", "utf8");
     const names = rust.slice(rust.indexOf("pub enum Feature {") + 18).split("}")[0].split(",").map((n) => n.trim()).filter(Boolean)
       .map((n) => n.replace(/(?!^)[A-Z]/g, "_$&").toLowerCase());
     const map = readFileSync("src/usageLogic.ts", "utf8").match(/^ {2}([a-z_]+): "([a-z_]+)",$/gm)!.map((l) => l.trim().slice(0, -2).split(': "'));
-    expect(map.length).toBe(20);
+    // Those counted where the person acts, by file.
+    const said = ["src/board.ts", "src/components/boardView.ts", "src/components/composer.ts", "src/components/inboxCard.ts", "src/drag/popover.ts", "src/voice/controller.ts"]
+      .flatMap((f) => [...readFileSync(f, "utf8").matchAll(/\bused\("([a-z_]+)"\)/g)].map((m) => m[1]));
+    expect([...new Set(said)].sort()).toEqual(["message_sent", "task_changed", "task_moved", "voice_used"]);
+    expect(map.length).toBe(24);
     const mac = readFileSync("src-tauri/src/lib.rs", "utf8") + readFileSync("src-tauri/src/voice/mod.rs", "utf8");
     for (const [cmd, feature] of map) {
       expect(names, cmd).toContain(feature);
-      expect(mac, cmd).toContain(`fn ${cmd}`);
+      expect(mac.includes(`fn ${cmd}(`), cmd).toBe(true);
     }
     const pages = ["chat", "board", "library", "memory", "deploy", "shipped", "inbox", "people", "settings"];
-    expect([...new Set([...pages, ...map.map(([, f]) => f)])].sort()).toEqual([...names].sort());
+    expect([...new Set([...pages, ...map.map(([, f]) => f), ...said])].sort()).toEqual([...names].sort());
   });
 });
 

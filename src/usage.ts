@@ -1,9 +1,10 @@
 // Anonymous usage in the window: the note that asks once, the switch in Settings, and telling the
 // Mac which feature was used. The Mac decides whether anything is counted (src-tauri/src/usage.rs).
 import { call, render, state } from "./app";
-import { onCalled } from "./called";
+import { onCalled, onUsed } from "./called";
 import { closeX } from "./components/closeX";
 import { button, h } from "./dom";
+import { isGuestIn } from "./role";
 import { signedInYet } from "./signin";
 import { agentsSeen, featureOf, pageOf, type Page } from "./usageLogic";
 
@@ -24,7 +25,12 @@ let since = 0;
 /** Draws the open Settings section again. */
 let redraw: ((said: string) => void) | null = null;
 let saving = false;
+/** Why the note's answer couldn't be saved. The note stays up with it, whatever holds for now. */
 let problem: string | null = null;
+/** Closed with that still so: not shown again until Yoke is reopened. */
+let closed = false;
+/** Whether sharing was on when the note came up, which is what it says and asks. */
+let was = false;
 let built: { shows: string; el: HTMLElement } | null = null;
 let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -38,10 +44,11 @@ export async function startUsage(): Promise<void> {
     return;
   }
   if (!view?.available) return;
-  onCalled((cmd, result) => {
-    const feature = featureOf(cmd, result);
+  const count = (feature: string | null) => {
     if (feature && view?.on) quietly("usage_count", { feature });
-  });
+  };
+  onCalled((cmd, result) => count(featureOf(cmd, result)));
+  onUsed(count);
   since = Date.now();
   timer = setInterval(inUse, IN_USE_MS);
   window.addEventListener("focus", inUse);
@@ -57,7 +64,7 @@ function inUse() {
   // on a Mac that doesn't answer, may never get a status, so that wait ends.
   if (Date.now() - since < LOADING_MS && state.projects.some((p) => (state.status.get(p.id) ?? "loading") === "loading")) return;
   told = true;
-  quietly("usage_day", { ...agentsSeen(state.status.values()), signedIn });
+  quietly("usage_day", { ...agentsSeen([...state.status].flatMap(([id, s]) => (isGuestIn(id) ? [] : [s]))), signedIn });
 }
 
 /** Counts a page once each time the window turns to it. Called by every draw. */
@@ -103,12 +110,13 @@ export const USAGE_NEVER = "It never sends messages, names, files, tasks, projec
 
 /** The note that asks, until it is answered. `covered`: another notice has the window. */
 export function usageNote(covered: boolean): HTMLElement | null {
-  if (covered || !view?.available || !view.ask) return null;
-  if (!noted) {
+  if (covered || closed || !view?.available || !(view.ask || problem)) return null;
+  if (!noted && document.visibilityState === "visible") {
     noted = true;
+    was = view.on;
     quietly("usage_noted");
   }
-  const on = view.on;
+  const on = noted ? was : view.on;
   // The same element until something in it changes, so a redraw keeps the keyboard's place.
   const shows = JSON.stringify([on, saving, problem]);
   if (built?.shows === shows) return built.el;
@@ -121,12 +129,16 @@ export function usageNote(covered: boolean): HTMLElement | null {
     "div",
     { class: "update-prompt usage-note", role: "dialog", "aria-label": "Anonymous usage" },
     // Closing it keeps things as they are.
-    closeX(() => void answer(on)),
+    closeX(() => {
+      if (!problem) return void answer(on);
+      closed = true;
+      render();
+    }),
     h("p", {}, h("strong", {}, on ? "Yoke shares anonymous usage." : "Share anonymous usage?"), " It shows the Yoke team what helps and what to fix."),
     h("p", {}, USAGE_SENT),
     h("p", {}, `${USAGE_NEVER} You can change this in Settings under Anonymous usage.`),
     problem ? h("p", { class: "notice", role: "alert" }, problem) : null,
-    h("div", { class: "actions" }, on ? choice("Turn off", false) : choice("Don't share", false), on ? choice("Keep sharing", true) : choice("Share", true)),
+    h("div", { class: "actions" }, on ? choice("Turn off", false) : choice("Don't share", false), on ? choice("OK", true) : choice("Share", true)),
   );
   built = { shows, el };
   return el;
@@ -137,18 +149,28 @@ export function usageSection(): HTMLElement | null {
   if (!view?.available) return null;
   const section = h("section", { class: "usage-settings" });
   let said = "";
+  /** The choice that couldn't be saved. */
+  let failed: boolean | null = null;
+  const choose = (on: boolean) => {
+    // Drawing again replaces what was pressed; the keyboard stays on the switch.
+    const held = section.contains(document.activeElement);
+    void setUsage(on).then((why) => {
+      failed = why ? on : null;
+      if (!why) problem = null;
+      said = why ?? (on ? "Saved. Yoke shares anonymous usage from now on." : "Saved. Yoke stopped, and deleted everything not sent yet.");
+      draw();
+      if (held) section.querySelector<HTMLElement>("input")?.focus();
+      render();
+    });
+  };
   const draw = () => {
     const v = view!;
     const box = h("input", { type: "checkbox", name: "anonymous_usage" });
     box.checked = v.on;
     box.addEventListener("change", () => {
       const on = box.checked;
+      choose(on);
       box.disabled = true;
-      void setUsage(on).then((why) => {
-        said = why ?? (on ? "Saved. Yoke shares anonymous usage from now on." : "Saved. Yoke stopped, and deleted everything not sent yet.");
-        draw();
-        render();
-      });
     });
     const show = button("Show what was sent", () => void call("usage_sent_show").catch((e) => {
       said = (e as { message?: string }).message ?? "Yoke couldn't show the file.";
@@ -158,14 +180,16 @@ export function usageSection(): HTMLElement | null {
       h("h2", {}, "Anonymous usage"),
       h("label", { class: "check" }, box, "Share anonymous usage with the Yoke team"),
       h("p", { class: "help" }, `${USAGE_SENT} ${USAGE_NEVER}`),
-      h("p", { class: "help" }, "It goes to PostHog (posthog.com), about every hour while Yoke runs. Nothing is counted or sent while everything is stopped. Turning this off deletes whatever hasn't been sent, and sharing again starts with a new id. PostHog keeps what it already has, and this Mac keeps the record of what was sent, with the old id in it."),
+      h("p", { class: "help" }, "It goes to yoke.is about every hour while Yoke runs, and yoke.is passes it to PostHog (posthog.com) without your network address. Nothing is counted, and no send starts, while everything is stopped. Turning this off deletes whatever hasn't been sent, and sharing again starts with a new id. What is already on its way can't be called back, PostHog keeps what it already has, and this Mac keeps the record of what was sent, with the old id in it."),
       ...(v.sent ? [h("div", { class: "row" }, show)] : []),
       ...(said ? [h("p", { class: "notice", role: "status" }, said)] : []),
+      ...(failed === null ? [] : [h("div", { class: "row" }, button("Try again", () => choose(failed!), "btn"))]),
     );
   };
   draw();
   redraw = (now) => {
     said = now;
+    failed = null;
     draw();
   };
   // Something may have been sent since the window last asked.
@@ -182,9 +206,10 @@ export function resetUsage(): void {
   timer = undefined;
   window.removeEventListener("focus", inUse);
   onCalled(null);
+  onUsed(null);
   view = null;
   page = null;
-  noted = told = saving = false;
+  noted = told = saving = closed = was = false;
   problem = null;
   built = null;
   redraw = null;

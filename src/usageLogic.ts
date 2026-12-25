@@ -5,33 +5,50 @@ import type { View } from "./context";
 
 export type Page = View | "inbox" | "people" | "settings";
 
-/** What a command that went through counts as; every other command counts as nothing. */
+/** What a command that went through counts as, where only the person sets it off and once for each
+ *  time; every other command counts as nothing. What else is counted says so itself (`used`). */
 const FEATURES: Readonly<Record<string, string>> = {
-  chat_send: "message_sent",
   dm_send: "direct_message_sent",
-  voice_start: "voice_used",
   screenshot_take: "screenshot_taken",
   selection_capture: "screenshot_taken",
   short_clip_record: "short_recorded",
   add_project: "project_added",
   agent_hire: "agent_added",
+  node_agent_start: "agent_added",
+  guest_hire: "agent_added",
   agent_retire: "agent_retired",
   agent_autonomy_set: "autonomy_changed",
   jobs_set: "job_changed",
-  bead_write: "task_changed",
+  bead_set_priority: "task_changed",
+  accountable_set: "task_changed",
   library_add: "library_item_added",
+  library_add_attachment: "library_item_added",
   library_add_sketch: "sketch_attached",
   memory_save: "memory_saved",
   room_create: "project_shared",
   room_invite_email: "person_invited",
+  room_link: "person_invited",
+  guest_invite: "person_invited",
   item_share_create: "item_link_made",
   site_deploy: "preview_deployed",
   resume_all: "stop_used",
 };
 
+const field = (result: unknown, name: string) => (result as Record<string, unknown> | null)?.[name];
+/** Commands that also go through when nothing came of them, and which answers say something did. */
+const HAPPENED: Readonly<Record<string, (result: unknown) => boolean>> = {
+  // Esc in the picker takes nothing, and a sketch already kept adds nothing.
+  screenshot_take: Boolean,
+  library_add_sketch: Boolean,
+  agent_hire: (r) => field(r, "state") === "hired",
+  // Otherwise it waits for the project's owner.
+  guest_hire: (r) => field(r, "state") === "added",
+  site_deploy: (r) => field(r, "ok") === true,
+  accountable_set: (r) => field(r, "changed") !== false,
+};
+
 export function featureOf(cmd: string, result: unknown): string | null {
-  // Esc in the screenshot picker takes nothing, and a sketch already kept adds nothing: both answer so.
-  if ((cmd === "screenshot_take" || cmd === "library_add_sketch") && !result) return null;
+  if (Object.hasOwn(HAPPENED, cmd) && !HAPPENED[cmd](result)) return null;
   return Object.hasOwn(FEATURES, cmd) ? FEATURES[cmd] : null;
 }
 

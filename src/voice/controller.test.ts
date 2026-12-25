@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { onUsed } from "../called";
 import type { MicAuth, VoiceBackend, VoiceEvent, VoiceStatus } from "./backend";
 import { FINAL_WAIT_MS, joinTranscript, LOG_EVENTS, LOG_FIELDS, readsAsRequest, ROOM_NOTICE, VoiceController, type Mode } from "./controller";
 import { BACKGROUND, banner, barState } from "./present";
@@ -1561,6 +1562,42 @@ describe("one send at a time", () => {
 
 describe("Speak in the background", () => {
   const starts = (calls: string[]) => calls.filter((x) => x === "start").length;
+
+  it("counts voice as used once for each time the person asks for it, not each time the mic opens", async () => {
+    const counted: string[] = [];
+    onUsed((f) => counted.push(f));
+    try {
+      const { c, fb } = await setup("send");
+      c.pickMode("speak");
+      await flush();
+      for (let i = 0; i < 3; i++) {
+        c.setBackground(true);
+        await flush();
+        c.setBackground(false);
+        await flush();
+      }
+      expect([starts(fb.calls), counted]).toEqual([4, ["voice_used"]]);
+      c.pickMode("ptt");
+      await flush();
+      expect(counted).toHaveLength(1);
+      for (let i = 0; i < 2; i++) {
+        c.pttDown();
+        await flush();
+        c.pttUp();
+        await flush();
+      }
+      expect(counted).toHaveLength(3);
+      // Speak left on when Yoke quit, or picked in another message box, opens the mic by itself.
+      await setup("speak");
+      expect(counted).toHaveLength(3);
+      const refused = await setup("send", { startError: { kind: "mic-denied", message: "Off." } });
+      refused.c.pickMode("speak");
+      await flush();
+      expect(counted).toHaveLength(3);
+    } finally {
+      onUsed(null);
+    }
+  });
 
   it("closes the mic when Yoke loses focus and opens it again on focus", async () => {
     const { c, fb } = await setup("speak");

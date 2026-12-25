@@ -69,9 +69,12 @@ describe("the composer's attachments", () => {
     document.querySelector<HTMLButtonElement>('[aria-label="Attach a file"]')!.click();
     await flush();
     expect(send().disabled).toBe(false);
+    const counted: string[] = [];
+    (await import("../called")).onUsed((f) => counted.push(f));
     send().click();
     await flush();
     expect(call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ id: "p", text: "Attached:\n- /Users/me/shot.png" }));
+    expect(counted).toEqual(["message_sent"]);
     // Sent: nothing attached, nothing typed, Send is off again, and Enter sends nothing.
     expect(document.querySelector(".attach-strip")).toBeNull();
     expect(send().disabled).toBe(true);

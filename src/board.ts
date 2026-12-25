@@ -3,6 +3,7 @@
 // rename or a comment is written to the bead and every move or comment is also
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
+import { used } from "./called";
 import { callOwner } from "./role";
 import { roleName } from "./roleNames";
 import { blockedFor, noteBlockStarts } from "./blockedFor";
@@ -700,6 +701,7 @@ class Board {
     this.render();
     const { by, unsure } = await this.attempt(b.id, { kind: "assignee", assignee: to });
     const ok = by !== null;
+    if (ok) used("task_changed");
     this.assigning.delete(b.id);
     if (!ok && !unsure) set(before);
     this.render();
@@ -1027,6 +1029,7 @@ class Board {
     const before = b.status;
     const actor = await this.write(b.id, { kind: "status", status: DROP_STATUS[to] }, UNTOLD);
     if (actor === null) return false;
+    used("task_moved");
     await this.write(b.id, { kind: "comment", text: moveComment(to, actor, reason) });
     const told = await this.tell(moveTicket(b, to, reason));
     const undo = to === "done" ? () => void this.move({ ...b, status: "closed" }, columnOf({ ...b, status: before }, byId)) : undefined;
@@ -1065,6 +1068,7 @@ class Board {
     if (!title.trim() || title.trim() === b.title || this.renaming) return;
     this.renaming = true;
     const ok = (await this.write(b.id, { kind: "title", title })) !== null;
+    if (ok) used("task_changed");
     this.renaming = false;
     if (ok && this.detail?.id === b.id && this.detail.data && !("kind" in this.detail.data)) this.detail.data.bead.title = title.trim();
     // A panel drawn from the list's copy shows the new title too.
@@ -2232,6 +2236,7 @@ class Board {
     if (!writes.length) return this.render();
     const title = this.beads?.find((b) => b.id === id)?.title || id;
     if (!(await this.writeRanks(writes))) return;
+    used("task_moved");
     this.toast(`Moved “${title}” to #${next.indexOf(id) + 1}.`, () => void this.undoRerank(writes, before));
   }
 
@@ -2405,6 +2410,7 @@ class Board {
     // Its own status records the start; the lane still follows its tasks (epicColumn).
     const actor = await this.write(epic.id, { kind: "status", status: DROP_STATUS.in_progress }, UNTOLD);
     if (actor === null) return;
+    used("task_moved");
     await this.write(epic.id, { kind: "comment", text: moveComment("in_progress", actor) });
     const told = await this.tell(epicStartTicket(epic, drop.tasks));
     const undo = () => void this.withdrawStart(epic.id);
@@ -2422,6 +2428,7 @@ class Board {
     }
     const actor = await this.write(epic.id, { kind: "status", status: DROP_STATUS.backlog }, UNTOLD);
     if (actor === null) return;
+    used("task_moved");
     await this.write(epic.id, { kind: "comment", text: moveComment("backlog", actor, "not started yet") });
     const told = await this.tell(epicWithdrawTicket(epic));
     this.toast(`Moved ${this.label(epic)} back to Backlog.${told ? "" : " Couldn't tell the Concierge."}`);
@@ -2476,6 +2483,7 @@ class Board {
       if (unsure) this.toast(`Stopped nothing on ${this.label(epic)} for certain.${missing}${doubt}`);
       return void (await this.reread());
     }
+    used("task_moved");
     const wasStarted = epic.status === "in_progress";
     if (wasStarted) await this.write(epic.id, { kind: "status", status: DROP_STATUS.backlog });
     await this.write(epic.id, { kind: "comment", text: moveComment("backlog", actor!, `stopped ${stopped.map((t) => this.label(t)).join(", ")}`) });
@@ -2501,6 +2509,7 @@ class Board {
       await this.write(t.id, { kind: "comment", text: moveComment("in_progress", by, "the stop was undone") });
     }
     if (back.length && wasStarted && byId.get(epic.id)?.status === "open") await this.write(epic.id, { kind: "status", status: DROP_STATUS.in_progress });
+    if (back.length) used("task_moved");
     const told = back.length ? await this.tell(`Undid the stop on ${epic.id}: ${back.map((t) => t.id).join(", ")} ${back.length === 1 ? "is" : "are"} In progress again. Have their agents resume.`) : true;
     const left = stopped.length - back.length - unsure;
     const doubt = unsure ? ` Yoke can't tell whether ${unsure} moved${UNTOLD}.` : "";
@@ -2893,7 +2902,10 @@ class Board {
   }
 
   private async hold(b: Bead, to: string) {
-    if ((await this.write(b.id, { kind: "assignee", assignee: to })) !== null) this.toast(to ? `${to} has ${this.label(b)}.` : `Nobody has ${this.label(b)} now.`);
+    if ((await this.write(b.id, { kind: "assignee", assignee: to })) !== null) {
+      used("task_changed");
+      this.toast(to ? `${to} has ${this.label(b)}.` : `Nobody has ${this.label(b)} now.`);
+    }
     this.reread();
     if (this.detail?.id === b.id) await this.reload(b.id);
   }

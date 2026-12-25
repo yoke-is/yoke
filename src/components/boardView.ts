@@ -1,4 +1,5 @@
 import { call, render, setView, showNotice, state } from "../app";
+import { used } from "../called";
 import { cardFiles, cardFilesKey, cardTiles } from "./cardFiles";
 import { agents } from "../agents";
 import { agentName, taskBead } from "../agentLogic";
@@ -85,7 +86,9 @@ function content(p: Project, presentation?: DetailPresentation) {
       const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder);
       // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
       chat.sendError.delete(p.id);
-      return (await sendMessage(p, message, undefined, false, recipient, [], false, newMessageId())) ? null : (chat.sendError.get(p.id) ?? "Not sent.");
+      if (!(await sendMessage(p, message, undefined, false, recipient, [], false, newMessageId()))) return chat.sendError.get(p.id) ?? "Not sent.";
+      used("message_sent");
+      return null;
     },
     messageAuthor: (id) => messageAuthor(p.id, id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),

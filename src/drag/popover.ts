@@ -3,6 +3,7 @@
 // context block ahead of the text. Its exchange stays here: the main chat leaves it out, and
 // opening the same selection again shows what was asked about it before.
 
+import { used } from "../called";
 import { render, state } from "../app";
 import { sentAttachments } from "../attachLogic";
 import { chat, sendMessage, threadTurns } from "../chat";
@@ -135,6 +136,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       throw { kind: "send", message: `${channelName(p.id, was)} is gone, or you’re not in it any more.` };
     }
     if (await sendMessage(p, text, block, true, undefined, [], to)) {
+      used("message_sent");
       refresh();
       return;
     }

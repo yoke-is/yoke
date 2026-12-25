@@ -1,10 +1,15 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { onUsed } from "./called";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { boardView, stopBoard } from "./board";
 import type { Bead } from "./boardLogic";
 import { beads, room, hostProject as host } from "./boardTestFixtures";
 
+const counted: string[] = [];
+beforeEach(() => onUsed((f) => counted.push(f)));
 afterEach(() => {
+  onUsed(null);
+  counted.length = 0;
   stopBoard();
   document.body.replaceChildren();
 });
@@ -124,6 +129,7 @@ describe("dragging an epic card between lanes", () => {
     expect(el.querySelector(".board-prompt")).toBeNull();
     await new Promise((r) => setTimeout(r, 20));
     expect(writes).toEqual([]);
+    expect(counted).toEqual([]);
     expect(tell).not.toHaveBeenCalled();
   });
 
@@ -149,6 +155,7 @@ describe("dragging an epic card between lanes", () => {
       "Moved yoke-e1 “Search” back to Backlog on the board. Stop all work on it: yoke-e1.1 “Task yoke-e1.1” (eng1) and yoke-e1.2 “Task yoke-e1.2” (eng2) are back in Backlog. Tell their agents to stop.",
     );
     await vi.waitFor(() => expect(toast(el)).toContain("Stopped 2 tasks on epic-e1."));
+    expect(counted, "one drag counts once, whatever it writes and tells").toEqual(["task_moved"]);
     el.querySelector<HTMLButtonElement>(".board-toast button")!.click();
     await vi.waitFor(() => expect(laneOf(el)).toBe("in_progress"));
     expect(writes.filter((w) => w.kind === "status").slice(2)).toEqual([

@@ -1,7 +1,7 @@
 use super::*;
 use std::cell::RefCell;
 
-const KEY: Option<&str> = Some("phc_test");
+const URL: Option<&str> = Some("https://events.test");
 /// 2027-03-01 09:00:00 UTC.
 const T: i64 = 1_803_891_600;
 
@@ -13,7 +13,7 @@ fn now(at: i64, day: &str) -> Now {
 }
 
 fn open(dir: &Path, default_on: bool, version: &str) -> Usage {
-    Usage::with(dir, KEY, default_on, version, 26)
+    Usage::with(dir, URL, default_on, version, 26)
 }
 
 fn setup() -> Setup {
@@ -23,7 +23,7 @@ fn setup() -> Setup {
         people: 1.into(),
         agent_kinds: vec![AgentKind::Claude, AgentKind::Codex],
         signed_in: true,
-        ai_on: false,
+        ai: false,
     }
 }
 
@@ -31,7 +31,7 @@ fn setup() -> Setup {
 fn send(u: &Usage, at: &Now) -> Option<Vec<String>> {
     let names = RefCell::new(None);
     u.send_once(at, &|| false, &|body| {
-        let batch = body["batch"].as_array().unwrap();
+        let batch = body["events"].as_array().unwrap();
         *names.borrow_mut() = Some(
             batch
                 .iter()
@@ -44,64 +44,44 @@ fn send(u: &Usage, at: &Now) -> Option<Vec<String>> {
 }
 
 #[test]
-fn sharing_starts_off() {
-    assert_eq!([ON_BY_DEFAULT], [false]);
+fn sharing_starts_on() {
+    assert_eq!([ON_BY_DEFAULT], [true]);
 }
 
 #[test]
 fn a_whole_request_holds_only_what_the_list_says() {
     let dir = tempfile::tempdir().unwrap();
     let u = open(dir.path(), false, "0.1.36");
-    let day = now(T, "2027-03-01");
+    let day = now(T + 1234, "2027-03-01");
     u.launch(&day, false);
     u.set(true, &day, false).unwrap();
     u.used(setup(), &day, false);
     u.count(Feature::MessageSent, &day, false);
     u.count(Feature::MessageSent, &day, false);
-    let mut body = Value::Null;
-    let seen = RefCell::new(&mut body);
+    let body = RefCell::new(Value::Null);
     u.send_once(&now(T + 86_400, "2027-03-02"), &|| false, &|b| {
-        **seen.borrow_mut() = b.clone();
+        *body.borrow_mut() = b.clone();
         Sent::Taken
     });
-    let id = body["batch"][0]["distinct_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(id.len(), 36);
-    for e in body["batch"].as_array_mut().unwrap() {
-        assert_eq!(e["distinct_id"], json!(id));
-        assert_eq!(e["uuid"].as_str().unwrap().len(), 36);
-        e["uuid"] = json!("u");
-        e["distinct_id"] = json!("id");
-    }
-    let event = |name: &str, time: &str, own: Value| {
-        let mut p = json!({
-            "yoke_version": "0.1.36", "macos": 26, "chip": chip(),
-            "$process_person_profile": false, "$geoip_disable": true,
-        });
-        p.as_object_mut()
-            .unwrap()
-            .extend(own.as_object().unwrap().clone());
-        json!({"event": name, "distinct_id": "id", "uuid": "u", "timestamp": time, "properties": p})
-    };
+    let mut body = body.into_inner();
+    assert!(is_id(body["id"].as_str().unwrap()));
+    body["id"] = json!("id");
     assert_eq!(
         body,
-        json!({"api_key": "phc_test", "batch": [
-            event("mac_installed", "2027-03-01T09:00:00Z", json!({})),
-            event("mac_launched", "2027-03-01T09:00:00Z", json!({})),
-            event("mac_day", "2027-03-01T12:00:00Z", json!({
+        json!({"v": 1, "source": "mac", "id": "id", "app": "0.1.36", "os": "26", "chip": chip(), "events": [
+            {"event": "app_installed", "at": "2027-03-01T09:00:00Z"},
+            {"event": "app_launched", "at": "2027-03-01T09:00:00Z"},
+            {"event": "app_day", "at": "2027-03-01T12:00:00Z",
                 "projects": "2-5", "agents": "6-20", "people": "1",
-                "agent_kinds": ["claude", "codex"], "signed_in": true, "ai_on": false,
-            })),
-            event("mac_feature_used", "2027-03-01T12:00:00Z",
-                json!({"feature": "message_sent", "times": 2})),
+                "agent_kinds": ["claude", "codex"], "signed_in": true, "ai": false},
+            {"event": "app_feature_used", "at": "2027-03-01T12:00:00Z",
+                "feature": "message_sent", "count": 2},
         ]})
     );
 }
 
 #[test]
-fn nothing_is_counted_without_a_choice_a_key_or_while_stopped() {
+fn nothing_is_counted_without_a_choice_an_address_or_while_stopped() {
     let day = now(T, "2027-03-01");
     let later = now(T + 86_400, "2027-03-02");
     let quiet = |u: &Usage, stopped: bool| {
@@ -147,8 +127,60 @@ fn on_by_default_waits_for_the_note_and_for_time_to_read_it() {
     assert_eq!(send(&u, &now(T + 599, "2027-03-01")), None);
     assert_eq!(
         send(&u, &now(T + 600, "2027-03-01")).unwrap(),
-        ["mac_installed", "mac_launched"]
+        ["app_installed", "app_launched"]
     );
+}
+
+#[test]
+fn an_unanswered_note_is_shown_again_after_a_restart_before_anything_more_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let day = now(T, "2027-03-01");
+    let u = open(dir.path(), true, "0.1.36");
+    u.launch(&day, false);
+    u.noted(&day, false).unwrap();
+    u.count(Feature::Chat, &day, false);
+    let later = now(T + 86_400, "2027-03-02");
+    let u = open(dir.path(), true, "0.1.37");
+    u.launch(&later, false);
+    u.count(Feature::Board, &later, false);
+    assert_eq!(send(&u, &later), None);
+    assert!(!u.saved().days.contains_key("2027-03-02"));
+    u.noted(&later, false).unwrap();
+    let read = now(T + 86_400 + READING_TIME, "2027-03-02");
+    let first = ["app_installed", "app_launched"];
+    assert_eq!(send(&u, &read).unwrap(), first);
+    assert_eq!(
+        send(&u, &read).unwrap(),
+        ["app_updated", "app_launched", "app_feature_used"],
+        "the update is told once the note was up, and each version's events go apart"
+    );
+}
+
+#[test]
+fn off_that_could_not_be_saved_is_saved_later_and_never_sends_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let day = now(T, "2027-03-01");
+    let u = open(dir.path(), true, "0.1.36");
+    u.launch(&day, false);
+    u.noted(&day, false).unwrap();
+    let file = dir.path().join(FILE);
+    let kept = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    u.set(false, &day, false).unwrap_err();
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, &kept).unwrap();
+    // Yoke quits before it could be saved.
+    let later = now(T + 86_400, "2027-03-02");
+    let next = open(dir.path(), true, "0.1.36");
+    next.launch(&later, false);
+    next.count(Feature::Chat, &later, false);
+    assert_eq!(send(&next, &later), None);
+    assert!(next.view().ask);
+    // Or it doesn't, and the next hour's look saves it.
+    assert_eq!(send(&u, &later), None);
+    let v = open(dir.path(), true, "0.1.36").view();
+    assert_eq!((v.on, v.ask), (false, false));
 }
 
 #[test]
@@ -176,7 +208,11 @@ fn turning_it_off_deletes_the_id_and_what_waits_and_on_again_makes_another() {
     );
     u.set(true, &day, false).unwrap();
     assert_ne!(u.saved().id.clone().unwrap(), first);
-    assert_eq!(send(&u, &day).unwrap(), ["mac_first_counted"]);
+    assert_eq!(
+        u.saved().waiting[0].what,
+        What::FirstCounted { why: Why::Reset }
+    );
+    assert_eq!(send(&u, &day).unwrap(), ["app_first_counted"]);
 }
 
 #[test]
@@ -187,7 +223,7 @@ fn turned_off_while_a_batch_is_on_its_way_nothing_comes_back() {
     u.set(true, &day, false).unwrap();
     u.send_once(&day, &|| false, &|_| {
         u.set(false, &day, false).unwrap();
-        Sent::Refused("no answer from PostHog".into())
+        Sent::Failed("no answer from yoke.is".into())
     });
     let s = u.saved().clone();
     assert_eq!((s.id, s.waiting.len()), (None, 0));
@@ -214,7 +250,7 @@ fn off_that_cannot_be_saved_still_holds_and_says_so() {
     u.set(true, &day, false).unwrap();
     assert_eq!(
         send(&u, &day).unwrap(),
-        ["mac_first_counted", "mac_launched"],
+        ["app_first_counted", "app_launched"],
         "a launch that wasn't saved is counted once it can be"
     );
 }
@@ -236,8 +272,12 @@ fn an_update_is_told_once_and_an_older_mac_is_not_an_install() {
     u.launch(&day, false);
     u.set(true, &day, false).unwrap();
     assert_eq!(
+        u.saved().waiting[0].what,
+        What::FirstCounted { why: Why::Updated }
+    );
+    assert_eq!(
         send(&u, &day).unwrap(),
-        ["mac_first_counted", "mac_launched"]
+        ["app_first_counted", "app_launched"]
     );
     let u = open(dir.path(), false, "0.1.37");
     u.launch(&day, false);
@@ -248,10 +288,16 @@ fn an_update_is_told_once_and_an_older_mac_is_not_an_install() {
             from: Version(0, 1, 36)
         }
     );
-    assert_eq!(send(&u, &day).unwrap(), ["mac_updated", "mac_launched"]);
+    assert_eq!(send(&u, &day).unwrap(), ["app_updated", "app_launched"]);
     let u = open(dir.path(), false, "0.1.37");
     u.launch(&day, false);
-    assert_eq!(send(&u, &day).unwrap(), ["mac_launched"]);
+    assert_eq!(send(&u, &day).unwrap(), ["app_launched"]);
+    // First opened while everything is stopped: told once it isn't.
+    let u = open(dir.path(), false, "0.1.38");
+    u.launch(&day, true);
+    assert_eq!(send(&u, &day), None);
+    u.count(Feature::Chat, &day, false);
+    assert_eq!(send(&u, &day).unwrap(), ["app_updated", "app_launched"]);
 }
 
 #[test]
@@ -263,22 +309,26 @@ fn what_could_not_go_is_tried_again_for_a_week_and_only_what_left_is_logged() {
     let log = dir.path().join(SENT);
     u.send_once(&day, &|| false, &|_| Sent::Unreachable);
     assert!(!u.view().sent);
-    u.send_once(&day, &|| false, &|_| {
-        Sent::Refused("PostHog answered 500".into())
-    });
-    assert_eq!(send(&u, &day).unwrap(), ["mac_installed", "mac_launched"]);
+    let failed = |_: &Value| Sent::Failed("yoke.is answered 503".into());
+    u.send_once(&day, &|| false, &failed);
+    u.send_once(&day, &|| false, &failed);
+    assert_eq!(send(&u, &day).unwrap(), ["app_installed", "app_launched"]);
     assert_eq!(send(&u, &day), None, "taken once, so it doesn't go again");
     let lines: Vec<Value> = std::fs::read_to_string(&log)
         .unwrap()
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 4);
+    let taken: Vec<_> = lines.iter().filter_map(|l| l["taken"].as_bool()).collect();
+    assert_eq!(taken, [false, false, true]);
+    // Each event is written out once, however often it is tried.
+    let events = |i: usize| lines[i]["batch"]["events"].as_array().unwrap().len();
+    assert_eq!([events(0), events(2), events(4)], [2, 0, 0]);
+    assert_eq!(lines[0]["batch"]["events"][0]["event"], "app_installed");
     assert_eq!(
-        (&lines[1]["taken"], &lines[3]["taken"]),
-        (&json!(false), &json!(true))
+        [&lines[0]["sent_again"], &lines[4]["sent_again"]],
+        [&Value::Null, &json!(2)]
     );
-    assert_eq!(lines[2]["events"][0]["event"], "mac_installed");
     assert!(u.view().sent);
     u.count(Feature::Chat, &day, false);
     assert_eq!(send(&u, &now(T + 9 * 86_400, "2027-03-10")), None);
@@ -292,19 +342,72 @@ fn a_stop_holds_a_send() {
     u.set(true, &day, false).unwrap();
     let sent = u.send_once(&day, &|| true, &|_| panic!("sent while stopped"));
     assert_eq!(sent, None);
+    // One that comes while the record is written holds it too, and nothing is recorded as sent.
+    let asked = std::cell::Cell::new(0);
+    let stop = || asked.replace(asked.get() + 1) > 0;
+    let sent = u.send_once(&day, &stop, &|_| panic!("sent while stopped"));
+    assert_eq!((sent, u.view().sent), (None, false));
 }
 
 #[test]
-fn only_a_public_project_key_in_the_installed_apps_folder_counts() {
-    assert_eq!(project_key(Some(" phc_abc\n")), Some("phc_abc"));
-    assert_eq!(project_key(Some("phx_abc")), None);
-    assert_eq!(project_key(Some("")), None);
-    assert_eq!(project_key(None), None);
+fn a_refused_batch_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let u = open(dir.path(), false, "0.1.36");
+    let day = now(T, "2027-03-01");
+    u.set(true, &day, false).unwrap();
+    let sent = u.send_once(&day, &|| false, &|_| Sent::Refused);
+    assert_eq!((sent, send(&u, &day)), (Some(Sent::Refused), None));
+}
+
+#[test]
+fn a_batch_stays_within_what_yoke_is_takes() {
+    let dir = tempfile::tempdir().unwrap();
+    let u = open(dir.path(), false, "0.1.36");
+    let day = now(T, "2027-03-01");
+    u.set(true, &day, false).unwrap();
+    {
+        let mut s = u.saved();
+        s.waiting.clear();
+        // Counted while the Mac's clock was a month ahead.
+        u.add(&mut s, T + 30 * 86_400, What::Launched);
+        let long = What::Day { setup: setup() };
+        (0..450).for_each(|_| u.add(&mut s, T, long.clone()));
+        let chat = BTreeMap::from([(Feature::Chat, 2_000_000)]);
+        let over = Day {
+            setup: None,
+            features: chat,
+        };
+        s.days.insert("2027-02-28".into(), over);
+    }
+    let sizes = RefCell::new(Vec::new());
+    while let Some(Sent::Taken) = u.send_once(&day, &|| false, &|b| {
+        assert!(b.to_string().len() < 64 * 1024);
+        let events = b["events"].as_array().unwrap();
+        sizes.borrow_mut().push(events.len());
+        for e in events {
+            assert_ne!(e["event"], "app_launched");
+            assert!(e["count"].is_null() || e["count"] == 100_000);
+        }
+        Sent::Taken
+    }) {}
+    assert_eq!(sizes.into_inner(), [200, 200, 51]);
+}
+
+#[test]
+fn only_the_installed_apps_folder_and_an_encrypted_address_count() {
+    assert_eq!(https(Some(" https://a.test\n")), Some("https://a.test"));
+    for none in [Some("http://a.test"), Some("https://"), Some(""), None] {
+        assert_eq!(https(none), None);
+    }
     let home = tempfile::tempdir().unwrap();
-    let dev = home
-        .path()
-        .join("Library/Application Support/is.yoke.app.dev");
-    assert_eq!(Usage::open(&dev, home.path(), "0.1.36").key, None);
+    let support = home.path().join("Library/Application Support");
+    let shares = |dir: &Path| {
+        let u = Usage::open_to(dir, home.path(), URL, "0.1.36");
+        u.view().available
+    };
+    assert!(shares(&support.join("is.yoke.app")));
+    assert!(!shares(&support.join("is.yoke.app.dev")));
+    assert!(!shares(&home.path().join("mine")));
 }
 
 #[test]
@@ -321,6 +424,15 @@ fn small_readers() {
         json!(ranges),
         json!(["0", "1", "2-5", "2-5", "6-20", "6-20", "21+"])
     );
+    for no in [
+        "5F0C1B7E-3A52-4C1D-9E0B-2D6F8A714C90",
+        "5f0c1b7e-3a52-1c1d-9e0b-2d6f8a714c90",
+        "",
+    ] {
+        assert!(!is_id(no), "{no}");
+    }
+    assert!(is_id(&random_id().unwrap()));
+    assert!(Version::try_from("0.1.10000".to_string()).is_err());
     assert!(serde_json::from_str::<Feature>("\"Ada's project\"").is_err());
 }
 
@@ -335,23 +447,26 @@ fn a_post_reads_the_answer() {
             let (mut s, _) = l.accept().unwrap();
             let mut got = Vec::new();
             let mut buf = [0u8; 1024];
-            while !String::from_utf8_lossy(&got).contains("{\"batch\":[]}") {
+            while !String::from_utf8_lossy(&got).contains("{\"events\":[]}") {
                 let n = s.read(&mut buf).unwrap();
                 got.extend_from_slice(&buf[..n]);
             }
             write!(s, "HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").unwrap();
         });
-        let sent = post_to(&url, &json!({"batch": []}));
+        let sent = post(&url, &json!({"events": []}));
         t.join().unwrap();
         (sent, url)
     };
-    let (sent, gone) = answer("200 OK");
+    let (sent, gone) = answer("202 Accepted");
     assert_eq!(sent, Sent::Taken);
-    assert_eq!(
-        answer("400 Bad Request").0,
-        Sent::Refused("PostHog answered 400".into())
-    );
-    assert_eq!(post_to(&gone, &json!({"batch": []})), Sent::Unreachable);
+    assert_eq!(answer("400 Bad Request").0, Sent::Refused);
+    let failed = |why: &str| Sent::Failed(format!("yoke.is answered {why}"));
+    assert_eq!(answer("503 Unavailable").0, failed("503"));
+    assert_eq!(answer("429 Too Many").0, failed("429"));
+    // A hotel's sign-in page isn't yoke.is.
+    assert_eq!(answer("200 OK").0, failed("200"));
+    assert_eq!(answer("302 Found\r\nLocation: /in").0, failed("302"));
+    assert_eq!(post(&gone, &json!({"events": []})), Sent::Unreachable);
 }
 
 #[test]
@@ -392,7 +507,7 @@ fn a_day_whose_setup_was_never_read_says_nothing_of_it() {
     u.count(Feature::Board, &day, false);
     assert_eq!(
         send(&u, &now(T + 86_400, "2027-03-02")).unwrap(),
-        ["mac_installed", "mac_launched", "mac_feature_used"]
+        ["app_installed", "app_launched", "app_feature_used"]
     );
 }
 
@@ -444,9 +559,9 @@ fn nothing_goes_that_cannot_be_recorded() {
     u.send_once(&day, &|| false, &|body| {
         let kept = std::fs::read_to_string(dir.path().join(SENT)).unwrap();
         let kept: Value = serde_json::from_str(&kept).unwrap();
-        assert_eq!(kept["events"], body["batch"], "on disk before it goes");
+        assert_eq!(&kept["batch"], body, "on disk before it goes");
         Sent::Unreachable
     });
     assert!(!u.view().sent, "what never left is not kept as sent");
-    assert_eq!(send(&u, &day).unwrap(), ["mac_installed", "mac_launched"]);
+    assert_eq!(send(&u, &day).unwrap(), ["app_installed", "app_launched"]);
 }

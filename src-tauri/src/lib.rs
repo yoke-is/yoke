@@ -5480,13 +5480,13 @@ async fn set_ai_enabled(b: State<'_, Bridge>, on: bool) -> R<bool> {
 
 /// Whether this Mac shares anonymous usage, and whether the person has still to choose.
 #[tauri::command]
-fn usage_view(u: State<'_, Arc<usage::Usage>>) -> usage::View {
-    u.view()
+async fn usage_view(u: State<'_, Arc<usage::Usage>>) -> R<usage::View> {
+    Ok(u.view())
 }
 
 /// The note about anonymous usage is on screen.
 #[tauri::command]
-fn usage_noted(
+async fn usage_noted(
     u: State<'_, Arc<usage::Usage>>,
     s: State<'_, Arc<stop::Stop>>,
 ) -> Result<(), String> {
@@ -5494,7 +5494,7 @@ fn usage_noted(
 }
 
 #[tauri::command]
-fn usage_set(
+async fn usage_set(
     u: State<'_, Arc<usage::Usage>>,
     s: State<'_, Arc<stop::Stop>>,
     on: bool,
@@ -5511,12 +5511,13 @@ fn usage_set(
 }
 
 #[tauri::command]
-fn usage_count(
+async fn usage_count(
     u: State<'_, Arc<usage::Usage>>,
     s: State<'_, Arc<stop::Stop>>,
     feature: usage::Feature,
-) {
+) -> R<()> {
     u.count(feature, &usage::Now::read(), s.is_stopped());
+    Ok(())
 }
 
 /// The window is in use. It says which agents it lists and whether someone is signed in; the
@@ -5550,7 +5551,7 @@ async fn usage_day(
             people: people.len().into(),
             agent_kinds: agent_kinds.into_iter().collect(),
             signed_in,
-            ai_on: !b.config().no_ai_enabled,
+            ai: !b.config().no_ai_enabled,
         };
         usage.used(setup, &usage::Now::read(), stop.is_stopped());
         Ok(())

@@ -3,6 +3,7 @@
 // gets "Approved. Go ahead." sent to the agent that asked, a blocked task gets it as a comment on
 // the task with the Concierge told, as the Board's Approve does. Discuss opens a conversation with
 // the project lead inside the card, kept out of the main chat until the person takes it there.
+import { used } from "../called";
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { firstLine } from "../attention";
 import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
@@ -258,6 +259,7 @@ export async function sendInCard(source: CardSource, text: string): Promise<bool
   const ok = channel !== null && await sendToLead(p, text.trim(), encodeCardChat({ card: cardKey(source), about: cardAbout(source) }), channel).catch(() => false);
   t.sending = false;
   if (ok) {
+    used("message_sent");
     if (t.box.value.trim() === text.trim()) t.box.value = "";
   } else if (channel === null) {
     t.problem = "Couldn't tell which channel this question is in, so nothing was sent. Try again.";

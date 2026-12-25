@@ -213,7 +213,8 @@
 //   signedout           (with accounts) one folder login signed out, with a stale reading, and one unchecked
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
 //   nopush              no word when a line is saved: only the 4-second poll brings it
-//   usage=ask|on        a copy that can share anonymous usage: the note that asks, or sharing on
+//   usage=ask|on|stuck  a copy that shares anonymous usage: with its note still to answer, with it
+//                       answered, or with a note whose "Turn off" can't be saved
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
 //   site=live|paused|several|unlisted|worker|without-worker|unreadable  the local project's preview site
 //   slowswarm           each Mac takes 4 s to get its projects' swarms ready
@@ -562,8 +563,8 @@ const BUILDER_INDEX_KEY = "yoke-mock-builder-index";
 /** Settings → Integrations: the Builder Index username, and whether a (made-up) key is saved. */
 const BUILDER_INDEX_USER_KEY = "yoke-mock-builder-index-user";
 const BUILDER_INDEX_HAS_KEY = "yoke-mock-builder-index-has-key";
-// Anonymous usage: this copy shares none, so no note shows, unless `?usage=ask` or `?usage=on`.
-const usageMock = { available: params.has("usage"), on: params.get("usage") === "on", ask: params.get("usage") === "ask", sent: params.get("usage") === "on" };
+// Anonymous usage: this copy shares none, so no note shows, unless `?usage=` says so.
+const usageMock = { available: params.has("usage"), on: params.has("usage"), ask: ["ask", "stuck"].includes(params.get("usage") ?? ""), sent: params.get("usage") === "on" };
 const usageCalls: Record<string, unknown>[] = ((globalThis as { __usageCalls?: Record<string, unknown>[] }).__usageCalls = []);
 const BUILDER_INDEX_CONSENT_KEY = "yoke-mock-builder-index-consent";
 const builderIndexView = () => {
@@ -3278,7 +3279,11 @@ mockIPC(async (cmd, args) => {
       return a.on;
     case "usage_view": return { ...usageMock };
     case "usage_noted": case "usage_count": case "usage_day": usageCalls.push({ cmd, ...a }); return null;
-    case "usage_set": Object.assign(usageMock, { on: a.on, ask: false }); usageCalls.push({ cmd, ...a }); return a.on;
+    case "usage_set":
+      Object.assign(usageMock, { on: a.on, ask: false });
+      usageCalls.push({ cmd, ...a });
+      if (params.get("usage") === "stuck") throw { kind: "failed", message: "Off until you quit Yoke, but that couldn't be saved. Try again." };
+      return a.on;
     case "usage_sent_show": return null;
     case "set_builder_index":
       localStorage.setItem(BUILDER_INDEX_KEY, String(a.on));

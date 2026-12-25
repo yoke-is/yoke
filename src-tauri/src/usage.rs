@@ -1,18 +1,20 @@
-//! Anonymous usage: which features get used and how often, sent to Yoke's PostHog project so the
-//! team can see what helps.
+//! Anonymous usage: which features get used and how often, so the team can see what helps. It goes
+//! to yoke.is, which checks it against its own list (`src/app-events.js` in yoke-is/yoke-website)
+//! and passes it to PostHog, so PostHog never sees this Mac's address and no key is in the app.
 //!
 //! Nothing here can carry text. An event is a variant of [`What`], and each variant holds only
 //! numbers, yes/no answers and words from the enums below, so no name, message, path or id of a
 //! person's or a project's can get in. The one id is random, made for this install, and tied to
 //! nothing else.
 //!
-//! Counting needs all of these: a build with a PostHog project key (a fork has none), the
+//! Counting needs all of these: a build with an address to send to (a fork has none), the
 //! installed app's own data folder (never a dev build or a copy with its own `YOKE_DATA_DIR`),
-//! the person's choice, or [`ON_BY_DEFAULT`] once the note saying what goes was on screen, and
-//! everything not stopped. Turning it off deletes the id from `usage.json` and all that waits there;
-//! the record of what was sent stays, with the id it was sent under, for the person to read.
+//! the person's choice, or [`ON_BY_DEFAULT`] once the note saying what goes was on screen since
+//! Yoke started, and everything not stopped. Turning it off deletes the id from `usage.json` and
+//! all that waits there; the record of what was sent stays, with the id it was sent under, for the
+//! person to read.
 //!
-//! `usage.json` holds the choice and what waits; `usage-sent.jsonl` every event that left, as sent.
+//! `usage.json` holds the choice and what waits; `usage-sent.jsonl` every event that left.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -27,11 +29,10 @@ use crate::store::{read_json, write_json};
 
 /// Whether usage is shared before the person has chosen. Whatever this is, the note asks them
 /// once, and nothing is counted until it was on screen.
-pub const ON_BY_DEFAULT: bool = false;
+pub const ON_BY_DEFAULT: bool = true;
 
 pub const FILE: &str = "usage.json";
 pub const SENT: &str = "usage-sent.jsonl";
-const ENDPOINT: &str = "https://us.i.posthog.com/batch/";
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// The first send waits this long after launch, then one goes about every hour.
 const FIRST_WAIT: u64 = 5 * 60;
@@ -41,16 +42,21 @@ const EVERY: u64 = 60 * 60;
 const READING_TIME: i64 = 10 * 60;
 /// What couldn't be sent is dropped after this many seconds.
 const KEEP: i64 = 7 * 86_400;
+/// yoke.is refuses a whole batch with an event dated further ahead than this, as after the Mac's
+/// clock was wrong.
+const AHEAD: i64 = 86_400;
+/// yoke.is takes at most 300 events and 64 KiB at once, and at most 100,000 of one count.
+const BATCH: usize = 200;
+const MOST: u32 = 100_000;
 
-/// PostHog's project key: public by design (it only adds events), compiled into release builds.
-/// Anything that isn't one, such as a personal key set by mistake, counts as none.
-pub fn key() -> Option<&'static str> {
-    project_key(option_env!("YOKE_POSTHOG_KEY"))
+/// Where usage goes, compiled into release builds; none in any other.
+pub fn events_url() -> Option<&'static str> {
+    https(option_env!("YOKE_EVENTS_URL"))
 }
 
-fn project_key(key: Option<&str>) -> Option<&str> {
-    key.map(str::trim)
-        .filter(|k| k.starts_with("phc_") && k.bytes().all(|b| b.is_ascii_graphic()))
+fn https(url: Option<&str>) -> Option<&str> {
+    url.map(str::trim)
+        .filter(|u| u.len() > "https://".len() && u.starts_with("https://"))
 }
 
 /// What a person can do in Yoke that is counted. The window names one; nothing else is accepted.
@@ -77,6 +83,7 @@ pub enum Feature {
     AgentRetired,
     AutonomyChanged,
     JobChanged,
+    TaskMoved,
     TaskChanged,
     LibraryItemAdded,
     MemorySaved,
@@ -133,7 +140,7 @@ pub struct Setup {
     pub people: Range,
     pub agent_kinds: Vec<AgentKind>,
     pub signed_in: bool,
-    pub ai_on: bool,
+    pub ai: bool,
 }
 
 /// `X.Y.Z`, so a version read back from a file can't be anything else.
@@ -146,7 +153,9 @@ impl TryFrom<String> for Version {
     fn try_from(s: String) -> Result<Self, String> {
         let mut parts = s.split('.').map(str::parse::<u32>);
         match (parts.next(), parts.next(), parts.next(), parts.next()) {
-            (Some(Ok(a)), Some(Ok(b)), Some(Ok(c)), None) => Ok(Version(a, b, c)),
+            (Some(Ok(a)), Some(Ok(b)), Some(Ok(c)), None) if a.max(b).max(c) < 10_000 => {
+                Ok(Version(a, b, c))
+            }
             _ => Err("not a version".into()),
         }
     }
@@ -158,36 +167,50 @@ impl From<Version> for String {
     }
 }
 
+/// Why a Mac that isn't a new install has a new id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// It had Yoke before Yoke counted anything.
+    Updated,
+    /// Sharing was turned off, which deleted the id, and on again.
+    Reset,
+}
+
 /// Everything that can be sent. A new kind of event is a new variant here, and a new row in the
-/// list on the privacy page.
+/// list on the privacy page; it, a new feature or a new value goes on yoke.is's list first, or
+/// yoke.is refuses the whole batch it is in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event")]
 pub enum What {
-    #[serde(rename = "mac_installed")]
+    #[serde(rename = "app_installed")]
     Installed,
-    #[serde(rename = "mac_first_counted")]
-    FirstCounted,
-    #[serde(rename = "mac_launched")]
+    #[serde(rename = "app_first_counted")]
+    FirstCounted { why: Why },
+    #[serde(rename = "app_launched")]
     Launched,
-    #[serde(rename = "mac_updated")]
+    #[serde(rename = "app_updated")]
     Updated { from: Version },
-    #[serde(rename = "mac_day")]
+    #[serde(rename = "app_day")]
     Day {
         #[serde(flatten)]
         setup: Setup,
     },
-    #[serde(rename = "mac_feature_used")]
-    FeatureUsed { feature: Feature, times: u32 },
+    #[serde(rename = "app_feature_used")]
+    FeatureUsed { feature: Feature, count: u32 },
 }
 
 /// An event waiting to go.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Waiting {
-    /// A random id of its own, so a batch sent twice can be told from two.
+    /// A random id of its own, to find it again once its batch was taken. It stays on this Mac.
     uuid: String,
-    /// Unix seconds.
+    /// Unix seconds, on the hour.
     at: i64,
     version: Version,
+    /// It left before and wasn't taken, so the record has it already.
+    #[serde(default)]
+    tried: bool,
     #[serde(flatten)]
     what: What,
 }
@@ -206,12 +229,16 @@ struct Saved {
     /// What the person chose; none until they do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     choice: Option<bool>,
-    /// When the note was first on screen, Unix seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// When the note was on screen, Unix seconds. Never kept: without a saved choice Yoke shows it
+    /// again after a restart, so an "off" that couldn't be saved never turns into sending.
+    #[serde(skip)]
     noted_at: Option<i64>,
     /// This Mac had no Yoke data before the version that first wrote this file.
     #[serde(default)]
     fresh: bool,
+    /// An id was deleted here before.
+    #[serde(default)]
+    reset: bool,
     /// The version that last ran, to tell an update.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     version: Option<Version>,
@@ -243,8 +270,9 @@ impl Saved {
                 // One that can't be read counts as off: never on against what was chosen.
                 (_, choice) => Some(choice.as_bool().unwrap_or(false)),
             },
-            noted_at: part(&file["noted_at"]),
+            noted_at: None,
             fresh: file["fresh"] == true,
+            reset: file["reset"] == true,
             version: part(&file["version"]),
             id: part(&file["id"]).filter(|id: &String| is_id(id)),
             days: (file["days"].as_object().into_iter().flatten())
@@ -259,8 +287,9 @@ impl Saved {
 
     /// Nothing that was counted, and no id.
     fn forget(&mut self) {
-        self.id = None;
-        self.fresh = false;
+        if self.id.take().is_some() {
+            self.reset = true;
+        }
         self.days.clear();
         self.waiting.clear();
     }
@@ -304,8 +333,10 @@ impl Now {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sent {
     Taken,
-    /// It left this Mac, or may have, and wasn't taken.
-    Refused(String),
+    /// yoke.is won't take this batch, now or later.
+    Refused,
+    /// It left this Mac, or may have, and wasn't taken this time.
+    Failed(String),
     /// Nothing left this Mac.
     Unreachable,
 }
@@ -313,24 +344,30 @@ pub enum Sent {
 pub struct Usage {
     dir: PathBuf,
     /// None in a build or a folder that never shares.
-    key: Option<&'static str>,
+    url: Option<&'static str>,
     default_on: bool,
     version: Version,
     os: u32,
     saved: Mutex<Saved>,
     launched: AtomicBool,
+    /// "Off" holds for this run but isn't on disk yet.
+    unsaved: AtomicBool,
 }
 
 impl Usage {
     /// For the data folder `dir`, before anything else writes there on a first launch.
     pub fn open(dir: &Path, home: &Path, version: &str) -> Usage {
-        let key = key().filter(|_| dir == crate::store::installed_dir(home));
-        Usage::with(dir, key, ON_BY_DEFAULT, version, os_version())
+        Usage::open_to(dir, home, events_url(), version)
+    }
+
+    fn open_to(dir: &Path, home: &Path, url: Option<&'static str>, version: &str) -> Usage {
+        let url = url.filter(|_| dir == crate::store::installed_dir(home));
+        Usage::with(dir, url, ON_BY_DEFAULT, version, os_version())
     }
 
     fn with(
         dir: &Path,
-        key: Option<&'static str>,
+        url: Option<&'static str>,
         default_on: bool,
         version: &str,
         os: u32,
@@ -347,17 +384,19 @@ impl Usage {
             // The choice can't be read, so it counts as off: never on against what was chosen.
             Err(_) => Saved {
                 choice: Some(false),
+                reset: true,
                 ..Saved::default()
             },
         };
         Usage {
             dir: dir.to_path_buf(),
-            key,
+            url,
             default_on,
             version: version.to_string().try_into().unwrap_or(Version(0, 0, 0)),
             os,
             saved: Mutex::new(saved),
             launched: AtomicBool::new(false),
+            unsaved: AtomicBool::new(false),
         }
     }
 
@@ -366,7 +405,7 @@ impl Usage {
     }
 
     fn on(&self, s: &Saved) -> bool {
-        self.key.is_some() && s.choice.unwrap_or(self.default_on && s.noted_at.is_some())
+        self.url.is_some() && s.choice.unwrap_or(self.default_on && s.noted_at.is_some())
     }
 
     fn keep(&self, s: &Saved) -> std::io::Result<()> {
@@ -376,41 +415,44 @@ impl Usage {
     pub fn view(&self) -> View {
         let s = self.saved();
         View {
-            available: self.key.is_some(),
-            on: self.key.is_some() && s.choice.unwrap_or(self.default_on),
-            ask: self.key.is_some() && s.choice.is_none(),
+            available: self.url.is_some(),
+            on: self.url.is_some() && s.choice.unwrap_or(self.default_on),
+            ask: self.url.is_some() && s.choice.is_none(),
             sent: std::fs::metadata(self.dir.join(SENT)).is_ok_and(|m| m.len() > 0),
         }
     }
 
     /// Yoke started. Which version runs is kept on this Mac either way, so an update can be told
-    /// from a launch; events are made only while sharing is on.
+    /// from a launch; events are made only while sharing is on. One that must wait, for the note or
+    /// for Resume, keeps the version before until then.
     pub fn launch(&self, now: &Now, stopped: bool) {
-        if self.key.is_none() {
+        if self.url.is_none() {
             return;
         }
         let mut s = self.saved();
-        let before = s.version.replace(self.version.clone());
         if self.on(&s) && !stopped {
-            if let Some(from) = before.filter(|v| *v != self.version && s.id.is_some()) {
-                self.add(&mut s, now.at, What::Updated { from });
-            }
             self.begin(&mut s, now);
+        } else if s.version.is_none() || !s.choice.unwrap_or(self.default_on) {
+            s.version = Some(self.version.clone());
         }
         let _ = self.keep(&s);
     }
 
-    /// Sharing is on: make this install's id if it has none, and count this launch once.
+    /// Sharing is on: make this install's id if it has none, tell an update, and count this launch
+    /// once.
     fn begin(&self, s: &mut Saved, now: &Now) {
+        let before = s.version.replace(self.version.clone());
         if s.id.is_none() {
             let Some(id) = random_id() else { return };
             s.id = Some(id);
-            let first = if std::mem::take(&mut s.fresh) {
-                What::Installed
-            } else {
-                What::FirstCounted
+            let first = match (std::mem::take(&mut s.fresh), s.reset) {
+                (_, true) => What::FirstCounted { why: Why::Reset },
+                (true, _) => What::Installed,
+                _ => What::FirstCounted { why: Why::Updated },
             };
             self.add(s, now.at, first);
+        } else if let Some(from) = before.filter(|v| *v != self.version) {
+            self.add(s, now.at, What::Updated { from });
         }
         if !self.launched.swap(true, SeqCst) {
             self.add(s, now.at, What::Launched);
@@ -421,8 +463,9 @@ impl Usage {
         if let Some(uuid) = random_id() {
             s.waiting.push(Waiting {
                 uuid,
-                at,
+                at: at - at.rem_euclid(3600),
                 version: self.version.clone(),
+                tried: false,
                 what,
             });
         }
@@ -431,7 +474,7 @@ impl Usage {
     /// The note is on screen.
     pub fn noted(&self, now: &Now, stopped: bool) -> Result<(), String> {
         let mut s = self.saved();
-        if self.key.is_none() || s.noted_at.is_some() {
+        if self.url.is_none() || s.noted_at.is_some() {
             return Ok(());
         }
         let mut next = s.clone();
@@ -450,13 +493,12 @@ impl Usage {
 
     /// The person's choice. Off holds for this run even when it can't be saved.
     pub fn set(&self, on: bool, now: &Now, stopped: bool) -> Result<bool, String> {
-        if self.key.is_none() {
+        if self.url.is_none() {
             return Err("This copy of Yoke doesn't share usage.".into());
         }
         let mut s = self.saved();
         let mut next = s.clone();
         next.choice = Some(on);
-        next.noted_at = next.noted_at.or(Some(now.at));
         let launched = self.launched.load(SeqCst);
         if !on {
             next.forget();
@@ -464,6 +506,7 @@ impl Usage {
             self.begin(&mut next, now);
         }
         let kept = self.keep(&next);
+        self.unsaved.store(kept.is_err() && !on, SeqCst);
         if kept.is_ok() || !on {
             *s = next;
         } else {
@@ -513,22 +556,27 @@ impl Usage {
             if let Some(setup) = counted.setup {
                 self.add(s, noon, What::Day { setup });
             }
-            for (feature, times) in counted.features {
-                self.add(s, noon, What::FeatureUsed { feature, times });
+            for (feature, count) in counted.features {
+                let count = count.clamp(1, MOST);
+                self.add(s, noon, What::FeatureUsed { feature, count });
             }
         }
-        s.waiting.retain(|w| now.at - w.at <= KEEP);
+        s.waiting
+            .retain(|w| (now.at - KEEP..=now.at + AHEAD).contains(&w.at));
     }
 
-    /// One send, if there is anything to send and it may go. `send` gets the whole request body.
+    /// One batch, if there is anything to send and it may go. `send` gets the whole request body.
     pub fn send_once(
         &self,
         now: &Now,
         stopped: &dyn Fn() -> bool,
         send: &dyn Fn(&Value) -> Sent,
     ) -> Option<Sent> {
-        let (key, batch, body) = {
+        let (id, version, batch) = {
             let mut s = self.saved();
+            if self.unsaved.load(SeqCst) && self.keep(&s).is_ok() {
+                self.unsaved.store(false, SeqCst);
+            }
             if stopped() || !self.on(&s) {
                 return None;
             }
@@ -537,68 +585,73 @@ impl Usage {
             }
             self.roll(&mut s, now);
             let _ = self.keep(&s);
-            let key = self.key?;
-            let id = s.id.clone()?;
-            if s.waiting.is_empty() {
-                return None;
-            }
-            let events: Vec<Value> = s.waiting.iter().map(|w| self.event(&id, w)).collect();
-            let sent: Vec<String> = s.waiting.iter().map(|w| w.uuid.clone()).collect();
-            (key, sent, json!({ "batch": events }))
+            // A batch names one version, so what an older one counted goes by itself.
+            let version = s.waiting.first()?.version.clone();
+            let batch: Vec<Waiting> = (s.waiting.iter())
+                .filter(|w| w.version == version)
+                .take(BATCH)
+                .cloned()
+                .collect();
+            (s.id.clone()?, version, batch)
+        };
+        let body = |events: &mut dyn Iterator<Item = &Waiting>| {
+            json!({
+                "v": 1,
+                "source": "mac",
+                "id": id,
+                "app": version,
+                "os": self.os.to_string(),
+                "chip": chip(),
+                "events": events.map(event).collect::<Vec<_>>(),
+            })
         };
         // Written before it goes, so nothing leaves that the person couldn't read afterwards, even
-        // if Yoke quits on the way.
-        let Ok((mut record, before)) = self.record(now, &body["batch"]) else {
+        // if Yoke quits on the way. What the record has from an earlier try is only counted there.
+        let new = body(&mut batch.iter().filter(|w| !w.tried));
+        let again = batch.iter().filter(|w| w.tried).count();
+        let Ok((mut record, before)) = self.record(now, &new, again) else {
             return None;
         };
-        let mut request = body.clone();
-        request["api_key"] = json!(key);
-        let result = send(&request);
+        // Writing can take a while, and Stop or Turn off may have come meanwhile.
+        if stopped() || self.saved().id.as_ref() != Some(&id) {
+            let _ = record.set_len(before);
+            return None;
+        }
+        let result = send(&body(&mut batch.iter()));
         if result == Sent::Unreachable {
             let _ = record.set_len(before);
+            return Some(result);
+        }
+        let taken = json!({"at": utc(now.at), "taken": result == Sent::Taken});
+        let _ = writeln!(record, "{taken}");
+        let mut s = self.saved();
+        let of_batch = |w: &Waiting| batch.iter().any(|b| b.uuid == w.uuid);
+        if matches!(result, Sent::Failed(_)) {
+            (s.waiting.iter_mut().filter(|w| of_batch(w))).for_each(|w| w.tried = true);
         } else {
-            let taken = json!({"at": utc(now.at), "taken": result == Sent::Taken});
-            let _ = writeln!(record, "{taken}");
+            s.waiting.retain(|w| !of_batch(w));
         }
-        if result == Sent::Taken {
-            let mut s = self.saved();
-            s.waiting.retain(|w| !batch.contains(&w.uuid));
-            let _ = self.keep(&s);
-        }
+        let _ = self.keep(&s);
         Some(result)
     }
 
-    /// One event as PostHog gets it. No profile is made for the id, and no place is looked up
-    /// from the address it came from.
-    fn event(&self, id: &str, w: &Waiting) -> Value {
-        let mut properties = serde_json::to_value(&w.what).unwrap_or_default();
-        let name = properties["event"].take();
-        if let Some(p) = properties.as_object_mut() {
-            p.remove("event");
-            p.insert("yoke_version".into(), json!(w.version));
-            p.insert("macos".into(), json!(self.os));
-            p.insert("chip".into(), json!(chip()));
-            p.insert("$process_person_profile".into(), json!(false));
-            p.insert("$geoip_disable".into(), json!(true));
-        }
-        json!({
-            "event": name,
-            "distinct_id": id,
-            "uuid": w.uuid,
-            "timestamp": utc(w.at),
-            "properties": properties,
-        })
-    }
-
-    /// The record with `events` added on disk, and how long it was before. How the send ended is a
-    /// line of its own after it.
-    fn record(&self, now: &Now, events: &Value) -> std::io::Result<(std::fs::File, u64)> {
+    /// The record with `batch` added on disk, and how long it was before. `again`: how many events
+    /// it already has went along. How the send ended is a line of its own after it.
+    fn record(
+        &self,
+        now: &Now,
+        batch: &Value,
+        again: usize,
+    ) -> std::io::Result<(std::fs::File, u64)> {
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(self.dir.join(SENT))?;
         let before = file.metadata()?.len();
-        let line = json!({"at": utc(now.at), "events": events});
+        let mut line = json!({"at": utc(now.at), "batch": batch});
+        if again > 0 {
+            line["sent_again"] = json!(again);
+        }
         if let Err(e) = writeln!(file, "{line}").and_then(|()| file.sync_data()) {
             let _ = file.set_len(before);
             return Err(e);
@@ -611,13 +664,20 @@ impl Usage {
     }
 }
 
+/// One event as yoke.is gets it.
+fn event(w: &Waiting) -> Value {
+    let mut e = serde_json::to_value(&w.what).unwrap_or_default();
+    e["at"] = json!(utc(w.at));
+    e
+}
+
 const UNSAVED: &str = "That couldn't be saved. Try again.";
 
 fn chip() -> &'static str {
     if cfg!(target_arch = "aarch64") {
-        "apple"
+        "arm64"
     } else {
-        "intel"
+        "x86_64"
     }
 }
 
@@ -655,7 +715,9 @@ fn is_id(s: &str) -> bool {
     s.len() == 36
         && s.bytes().enumerate().all(|(i, b)| match i {
             8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_hexdigit(),
+            14 => b == b'4',
+            19 => matches!(b, b'8' | b'9' | b'a' | b'b'),
+            _ => matches!(b, b'0'..=b'9' | b'a'..=b'f'),
         })
 }
 
@@ -682,31 +744,33 @@ fn utc(at: i64) -> String {
     crate::project_tasks::utc(u64::try_from(at).unwrap_or(0) * 1000)
 }
 
-fn post(body: &Value) -> Sent {
-    post_to(ENDPOINT, body)
-}
-
-fn post_to(url: &str, body: &Value) -> Sent {
+fn post(url: &str, body: &Value) -> Sent {
     use ureq::ErrorKind::{ConnectionFailed, Dns};
-    let agent = ureq::AgentBuilder::new().timeout(TIMEOUT).build();
+    // An answer from anywhere but the address itself is no answer.
+    let agent = ureq::AgentBuilder::new()
+        .timeout(TIMEOUT)
+        .redirects(0)
+        .build();
     match agent
         .post(url)
         .set("Content-Type", "application/json")
         .send_string(&body.to_string())
     {
-        Ok(_) => Sent::Taken,
-        Err(ureq::Error::Status(code, _)) => Sent::Refused(format!("PostHog answered {code}")),
+        Ok(r) if r.status() == 202 => Sent::Taken,
+        Ok(r) => Sent::Failed(format!("yoke.is answered {}", r.status())),
+        Err(ureq::Error::Status(400, _)) => Sent::Refused,
+        Err(ureq::Error::Status(code, _)) => Sent::Failed(format!("yoke.is answered {code}")),
         Err(e) if matches!(e.kind(), Dns | ConnectionFailed) => Sent::Unreachable,
-        Err(_) => Sent::Refused("no answer from PostHog".into()),
+        Err(_) => Sent::Failed("no answer from yoke.is".into()),
     }
 }
 
 /// Count this launch, then send about every hour for as long as Yoke runs. Each send checks
 /// everything itself, and nothing goes while everything is stopped.
 pub fn start(usage: std::sync::Arc<Usage>, stop: std::sync::Arc<crate::stop::Stop>) {
-    if usage.key.is_none() {
+    let Some(url) = usage.url else {
         return;
-    }
+    };
     usage.launch(&Now::read(), stop.is_stopped());
     crate::stop::spawn("usage", move || {
         let mut wait = FIRST_WAIT;
@@ -715,9 +779,20 @@ pub fn start(usage: std::sync::Arc<Usage>, stop: std::sync::Arc<crate::stop::Sto
                 std::thread::sleep(Duration::from_secs(1));
             }
             wait = EVERY;
-            let sent = usage.send_once(&Now::read(), &|| stop.is_stopped(), &post);
-            if let Some(Sent::Refused(why)) = sent {
-                crate::applog::write(&format!("Anonymous usage wasn't sent: {why}"));
+            // What waited longer than one batch holds goes in the next ones, a few at a time.
+            for _ in 0..5 {
+                let send = |body: &Value| post(url, body);
+                match usage.send_once(&Now::read(), &|| stop.is_stopped(), &send) {
+                    Some(Sent::Taken) => {}
+                    Some(Sent::Refused) => {
+                        crate::applog::write("yoke.is refused a batch of anonymous usage");
+                    }
+                    Some(Sent::Failed(why)) => {
+                        crate::applog::write(&format!("Anonymous usage wasn't sent: {why}"));
+                        break;
+                    }
+                    Some(Sent::Unreachable) | None => break,
+                }
             }
         }
     });
