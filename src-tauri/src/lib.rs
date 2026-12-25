@@ -58,6 +58,8 @@ pub mod hands;
 mod help_tickets;
 pub mod hired_on;
 pub mod ideas;
+pub mod imessage_inbound;
+pub mod instant;
 pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
@@ -263,6 +265,7 @@ const HOST_ONLY: &[&str] = &[
     "set_knightwatch_mode",
     "set_lead_audit",
     "set_risk_levels",
+    "ship_board",
     "site_access_set",
     "site_deploy",
     "site_deploy_state",
@@ -3008,8 +3011,9 @@ async fn kitchen_status(
 }
 
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
-/// starting its agents again (`restarting`), or that it couldn't (`restart_failed`, with
-/// kitchen's words as the message, which the window puts in details).
+/// starting its agents again (`restarting`), or that it couldn't (`restart_failed`), or that they
+/// aren't running (`not_running`), both with kitchen's words as the message, which the
+/// window keeps out of its own.
 fn revive_error(down: kitchen_revive::Down) -> UiError {
     match down {
         kitchen_revive::Down::Error(e) => e.into(),
@@ -3019,6 +3023,10 @@ fn revive_error(down: kitchen_revive::Down) -> UiError {
         },
         kitchen_revive::Down::Failed(problem) => UiError {
             kind: "restart_failed".into(),
+            message: problem,
+        },
+        kitchen_revive::Down::NotRunning(problem) => UiError {
+            kind: "not_running".into(),
             message: problem,
         },
     }
@@ -4223,6 +4231,25 @@ async fn pull_request_stage(
             id.as_deref(),
             repo.as_deref(),
             number,
+        )?)
+    })
+    .await
+}
+
+/// A project's pull requests with their tasks, and how far each has got.
+#[tauri::command]
+async fn ship_board(
+    b: State<'_, Bridge>,
+    stop: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<pull_requests::ship_board::ShipBoard> {
+    let go = stop.unstopped_since();
+    blocking(&b, move |b| {
+        Ok(pull_requests::ship_board::read(
+            b,
+            &id,
+            chat::now_ms(),
+            &go,
         )?)
     })
     .await
@@ -5958,21 +5985,24 @@ async fn library_add_attachment(
 }
 
 /// Keep the picture of `sketch`, one the composer just attached, in project `id`'s Library as
-/// `title`, under the host's name. None when the Library already took that sketch.
+/// `title`, under the host's name. None when the Library already took that sketch, or takes it
+/// only once its message is sent (`Threads::keep_attached_sketch`).
 #[tauri::command]
 async fn library_add_sketch(
     b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
     id: String,
     sketch: String,
     title: String,
 ) -> R<Option<library::Shown>> {
+    let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         let store = b.store();
         let path = sketch::sent_pictures(store.dir(), &[sketch])
             .pop()
             .ok_or_else(|| BridgeError::Invalid("That sketch isn't saved on this Mac.".into()))?;
         let by = b.host_author().name;
-        let kept = sketch::keep_in_library(store, &id, &path, &title, &by, chat::now_ms())?;
+        let kept = t.keep_attached_sketch(store, &id, &path, &title, &by)?;
         Ok(kept.map(|item| item.shown(true)))
     })
     .await
@@ -6451,7 +6481,7 @@ fn memory_read_for(
             } = &mut state
             {
                 *ask_agents = config.sparkle_agents_pending(&id);
-                *ask_transcripts = config.sparkle_transcripts_pending(&id);
+                *ask_transcripts = b.sparkle_transcripts_pending(&id);
             }
             return Ok(state);
         }
@@ -6463,10 +6493,26 @@ fn memory_read_for(
             auth::while_user(&who, change).map_err(|e| e.to_string())
         };
         let now = chat::now_ms();
-        let (events, unkept) = memory_events(&id, events, &dir, now, &hold, &|| b.config(), || {
-            screens_of(b, &p, now, &|| stop.is_stopped())
-        });
-        let ask_transcripts = config.sparkle_transcripts_pending(&id);
+        // The swarm is named by its runtime id once, from this one copy of the project, before
+        // any lock and only when the host allowed sessions. Its screens are then read by that id
+        // alone, and each check compares it with the saved marks, so a mark saved during the
+        // read still holds and a move or a reused name can't swap the swarm that is read.
+        let read = if config.sparkle_transcripts_chosen(&id) {
+            b.memory_swarm(&p)
+        } else {
+            None
+        };
+        let swarm: Vec<String> = read.iter().map(|(swarm, _)| swarm.clone()).collect();
+        let allowed = || b.config().sparkle_transcripts_allowed(&id, &swarm);
+        let (events, unkept) = match &read {
+            Some((swarm, pinned)) => {
+                memory_events(&id, events, &dir, now, &hold, &|| b.config(), swarm, || {
+                    screens_of(b, pinned, now, &|| stop.is_stopped())
+                })
+            }
+            None => (events, false),
+        };
+        let ask_transcripts = b.sparkle_transcripts_pending(&id);
         let host = b.host_author().name;
         let asking = |state| memory_asking(state, ask_agents, ask_transcripts, unkept);
         let Some(seconds) = sparkle::needed_seconds(&dir, &id, &events, &host) else {
@@ -6492,6 +6538,7 @@ fn memory_read_for(
             &host,
             sparkle::WAIT,
             &|| b.config().sparkle_projects.contains(&id),
+            &allowed,
             &hold,
         );
         Ok(asking(state))
@@ -6527,12 +6574,16 @@ fn memory_asking(
     state
 }
 
-/// The events Memory reads for `id`: `events`, plus the agents' terminal sessions only when its
-/// host allowed them (`sparkle_transcripts_allowed`, asked of the live config `config` reads).
-/// Only then, and at most once a minute (`transcripts::due`), are the screens read (`screens`)
+/// The events Memory reads for `id`: `events`, plus the agents' terminal sessions of swarm
+/// `swarm` (a runtime id) only when its host allowed them and that swarm's lead was never handed
+/// the host's iMessage (`sparkle_transcripts_allowed`, asked of the live config `config` reads).
+/// Only then, and at most once a minute (`transcripts::due`), are the screens read (`screens`,
+/// from that swarm)
 /// and taken into the transcript log, while `hold` keeps the signed-in person steady and only if
-/// the config still allows them then; the log's chunks are added in time order. True beside them
-/// when the host allowed the sessions but their log can't be read or written, so none are kept.
+/// the config still allows them then; the log's chunks from that swarm are added in time order,
+/// only if it still allows them after that. True beside them when the host
+/// allowed the sessions but their log can't be read or written, so none are kept.
+#[allow(clippy::too_many_arguments)]
 fn memory_events(
     id: &str,
     mut events: Vec<chat::Event>,
@@ -6540,9 +6591,11 @@ fn memory_events(
     now: u64,
     hold: sparkle::Holder,
     config: &dyn Fn() -> store::Config,
+    swarm: &str,
     screens: impl FnOnce() -> Result<Vec<(String, Vec<String>)>, String>,
 ) -> (Vec<chat::Event>, bool) {
-    let allowed = || config().sparkle_transcripts_allowed(id);
+    let swarm_ids = [swarm.to_string()];
+    let allowed = || config().sparkle_transcripts_allowed(id, &swarm_ids);
     if !allowed() {
         return (events, false);
     }
@@ -6563,7 +6616,7 @@ fn memory_events(
                 return Ok(());
             }
             // `capture` tells the app log why.
-            unkept = transcripts::capture(dir, id, screens, now).is_err();
+            unkept = transcripts::capture(dir, id, swarm, screens, now).is_err();
             Ok(())
         });
         if let Some(e) = failed.or(kept.err()) {
@@ -6572,7 +6625,11 @@ fn memory_events(
             ));
         }
     }
-    events.extend(transcripts::events(dir, id));
+    // A mark that landed during the read keeps the log, but none of it goes.
+    if !allowed() {
+        return (events, false);
+    }
+    events.extend(transcripts::events(dir, id, swarm));
     events.sort_by_key(chat::Event::at);
     (events, unkept)
 }
@@ -6625,6 +6682,7 @@ async fn allow_memory_agents(b: State<'_, Bridge>, id: String) -> R<()> {
 
 /// One Memory read through `api`, kept in `dir` (the reader's own cache folder) with every
 /// change to it made through `hold`. `key` is `"own"` when `api` uses the person's own key.
+/// `sessions` says, just before lines go, whether the agents' terminal sessions still may.
 #[allow(clippy::too_many_arguments)]
 fn memory_read_in(
     api: &dyn sparkle::Api,
@@ -6637,9 +6695,12 @@ fn memory_read_in(
     host: &str,
     wait: std::time::Duration,
     still_on: sparkle::StillOn,
+    sessions: sparkle::StillOn,
     hold: sparkle::Holder,
 ) -> sparkle::MemoryState {
-    match sparkle::read_held(api, dir, id, name, events, host, wait, still_on, hold) {
+    match sparkle::read_held(
+        api, dir, id, name, events, host, wait, still_on, sessions, hold,
+    ) {
         Ok(sparkle::Read {
             moments,
             reading,
@@ -9905,6 +9966,63 @@ pub fn run() {
             }
         })
     };
+    // The host's iMessages into the thread and to the Concierge, once each, while turned on.
+    let imessage_watch = {
+        let (b, g) = (Arc::clone(&bridge), Arc::clone(&guest));
+        let t = Arc::clone(&threads);
+        presence::PresenceLoop::new(imessage_inbound::EVERY, move || {
+            let dir = b.store().dir().to_path_buf();
+            let Some(on) = imessage_inbound::setting(&dir) else {
+                return;
+            };
+            if !g.hosts(&on.project) {
+                return;
+            }
+            let project = match b.store().get_project(&on.project) {
+                Ok(p) => p,
+                Err(e) => {
+                    applog::write(&format!("The owner's iMessages: {e}"));
+                    return;
+                }
+            };
+            let source = imessage_inbound::PlowSource { b: &b };
+            let mut deliver = |from: &chat::FromImessage, body: &str| {
+                // To the swarm the mark was saved for, without finding it again.
+                let pinned = b.hold_imessage_session(&project)?;
+                t.send_from_host(
+                    &b,
+                    &project.id,
+                    &pinned,
+                    None,
+                    &chat::imessage_text(from, body),
+                    None,
+                    None,
+                    &[],
+                    false,
+                    None,
+                )
+                .map(drop)
+            };
+            // The host is told in the thread, without the message's words, which only Yoke's own
+            // refusals explain.
+            let mut gave_up = |from: &chat::FromImessage, e: &BridgeError| {
+                let why = match e {
+                    BridgeError::Refused(why) => Some(why.as_str()),
+                    _ => None,
+                };
+                let note = chat::imessage_undelivered_text(from.sent.as_deref(), why);
+                if let Err(e) = t.record_notice(&project, None, None, &note) {
+                    applog::write(&format!(
+                        "The owner's iMessage {} couldn't be noted as undelivered: {e}",
+                        from.message
+                    ));
+                }
+            };
+            if let Err(e) = imessage_inbound::tick(&dir, &source, &mut deliver, &mut gave_up) {
+                applog::write(&format!("The owner's iMessages: {e}"));
+            }
+        })
+    };
     let limit_watch = {
         let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
         let t = Arc::clone(&threads);
@@ -10066,9 +10184,6 @@ pub fn run() {
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
         presence::PresenceLoop::new(project_chat::EVERY, move || {
             let running = || !s.is_stopped();
-            if !running() {
-                return;
-            }
             let changed = |project: &str| {
                 if let Some(app) = window.get() {
                     use tauri::Emitter;
@@ -10317,6 +10432,8 @@ pub fn run() {
             app.manage(facts);
             stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
             limit_watch.start();
+            stop.govern(Arc::clone(&imessage_watch) as Arc<dyn stop::Halt>);
+            imessage_watch.start();
             stop.govern(Arc::clone(&autoscale_watch) as Arc<dyn stop::Halt>);
             autoscale_watch.start();
             let review = Arc::clone(&knightwatch_runner);
@@ -10562,6 +10679,7 @@ pub fn run() {
             open_url,
             pull_request,
             pull_request_stage,
+            ship_board,
             open_spoken_content,
             open_in_app,
             get_settings,
@@ -11164,6 +11282,96 @@ mod tests {
 
     const SECRET: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 
+    /// The swarm runtime's ids for the swarm project `p1` is in.
+    fn swarm() -> Vec<String> {
+        vec!["i1".into()]
+    }
+
+    #[test]
+    fn a_project_moved_out_of_a_swarm_never_sends_what_was_read_there() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let screen = |line: &str| -> Vec<String> { vec![line.into()] };
+        // Read in swarm i1 within a minute's gap, so its chunk is kept but the next read is due.
+        let (kept, _) = super::memory_events(
+            "p1",
+            Vec::new(),
+            d.path(),
+            1_000,
+            &|c| c(),
+            &|| config.clone(),
+            "i1",
+            || Ok(vec![("eng1".into(), screen("in the old swarm"))]),
+        );
+        assert_eq!(kept.len(), 1);
+        // i1's lead is then handed the host's iMessage, and the project moves to swarm i2.
+        config.hold_imessage_swarm(&swarm());
+        let (after, _) = super::memory_events(
+            "p1",
+            Vec::new(),
+            d.path(),
+            61_000,
+            &|c| c(),
+            &|| config.clone(),
+            "i2",
+            || Ok(vec![("eng1".into(), screen("in the new swarm"))]),
+        );
+        let texts: Vec<_> = after
+            .iter()
+            .map(|e| match e {
+                crate::chat::Event::AgentChat { text, .. } => text.as_str(),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(texts, ["(terminal session)\nin the new swarm"]);
+    }
+
+    #[test]
+    fn a_session_log_kept_before_an_imessage_mark_landed_mid_read_isnt_sent() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let config = std::cell::RefCell::new(config);
+        let live = || config.borrow().clone();
+        let screen: Vec<String> = ["o1", "o2", "o3", "> input", "? for shortcuts"]
+            .map(String::from)
+            .to_vec();
+        let (first, _) = super::memory_events(
+            "p1",
+            Vec::new(),
+            d.path(),
+            1_000,
+            &|c| c(),
+            &live,
+            "i1",
+            || Ok(vec![("eng1".into(), screen.clone())]),
+        );
+        assert_eq!(first.len(), 1, "a chunk is kept and sent: {first:?}");
+        // The next read: the swarm's lead is handed the host's iMessage while screens are read.
+        let (later, _) = super::memory_events(
+            "p1",
+            Vec::new(),
+            d.path(),
+            61_000,
+            &|c| c(),
+            &live,
+            "i1",
+            || {
+                config.borrow_mut().hold_imessage_swarm(&swarm());
+                Ok(vec![(
+                    "eng1".into(),
+                    [screen.clone(), vec!["n1".into()]].concat(),
+                )])
+            },
+        );
+        assert!(later.is_empty(), "no chunk is replayed: {later:?}");
+        assert!(
+            d.path().join("memory/transcripts-p1.json").exists(),
+            "the log kept before is left as it was"
+        );
+    }
+
     /// What Sparkle is sent for project `p1`'s Memory read under `config` at `now`, with one
     /// chat line and an agent whose screen is `screen`; and whether the screens were read at all.
     fn read_memory(
@@ -11193,6 +11401,7 @@ mod tests {
             now,
             &|change| change(),
             &|| config.clone(),
+            "i1",
             || {
                 read.set(true);
                 Ok(vec![("eng1".into(), screen.to_vec())])
@@ -11209,6 +11418,7 @@ mod tests {
             &events,
             "",
             std::time::Duration::ZERO,
+            &|| true,
             &|| true,
             &|change| change(),
         );
@@ -11239,6 +11449,7 @@ mod tests {
                 now,
                 &|c| c(),
                 &|| config.clone(),
+                "i1",
                 || {
                     tries.set(tries.get() + 1);
                     Err("ssh: timed out".into())
@@ -11259,13 +11470,21 @@ mod tests {
         config.set_sparkle("p1", true);
         let config = std::cell::RefCell::new(config);
         let live = || config.borrow().clone();
-        let (events, _) =
-            super::memory_events("p1", Vec::new(), d.path(), 1_000, &|c| c(), &live, || {
+        let (events, _) = super::memory_events(
+            "p1",
+            Vec::new(),
+            d.path(),
+            1_000,
+            &|c| c(),
+            &live,
+            "i1",
+            || {
                 // The host unticks the project, which deletes the log, mid-read.
                 config.borrow_mut().set_sparkle("p1", false);
                 crate::transcripts::forget(d.path(), "p1");
                 Ok(vec![("eng1".into(), vec!["$ cargo test".into()])])
-            });
+            },
+        );
         assert!(events.is_empty(), "{events:?}");
         assert!(
             !d.path().join("memory/transcripts-p1.json").exists(),
@@ -11286,7 +11505,7 @@ mod tests {
         let reads = std::cell::Cell::new(0);
         let look = |now, hold: crate::sparkle::Holder| {
             let live = || config.clone();
-            super::memory_events("p1", Vec::new(), d.path(), now, hold, &live, || {
+            super::memory_events("p1", Vec::new(), d.path(), now, hold, &live, "i1", || {
                 reads.set(reads.get() + 1);
                 Ok(vec![("eng1".into(), vec!["$ cargo test".into()])])
             })
@@ -11335,6 +11554,7 @@ mod tests {
                 1_000,
                 &|c| c(),
                 &|| config.clone(),
+                "i1",
                 || {
                     read.set(true);
                     Ok(Vec::new())
@@ -11387,7 +11607,8 @@ mod tests {
         let store = crate::store::Store::new(d.path().into());
         let kitchen = crate::store::KitchenRef {
             host: "local".into(),
-            name: "k".into(),
+            // Unnamed, so the read never asks this Mac which swarm it is.
+            name: String::new(),
         };
         let quiet = store
             .add_project("Quiet", "/quiet", kitchen.clone())
@@ -11424,7 +11645,7 @@ mod tests {
             config.set_sparkle(&project.id, true);
             // Without this the read asks this Mac's own swarm and sign-in for the agents' screens.
             config.sparkle_transcript_projects.clear();
-            assert!(!config.sparkle_transcripts_allowed(&project.id));
+            assert!(!config.sparkle_transcripts_chosen(&project.id));
             config.no_ai_enabled = ai_off;
             store.save_config(&config).unwrap();
             let store = crate::store::Store::new(d.path().into());
@@ -11567,6 +11788,7 @@ mod tests {
                 "",
                 std::time::Duration::ZERO,
                 &|| true,
+                &|| true,
                 &|change| change(),
             );
             match state {
@@ -11609,6 +11831,7 @@ mod tests {
                 &events,
                 "",
                 std::time::Duration::ZERO,
+                &|| true,
                 &|| true,
                 hold,
             )

@@ -1133,6 +1133,50 @@ describe("remote agents", () => {
     await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("retry_kitchen_restart", { id: "ph" }));
   });
 
+  it.each([
+    { whose: "a project's own", id: "p", at: "", says: "This project's agents aren't running." },
+    { whose: "another Mac's", id: "ph", at: ".remote-cooks ", says: "Agents on imac aren't running." },
+  ])("says $whose agents aren't running in plain words, stopped or not, with nothing to press", async ({ id, at, says }) => {
+    const { observeStop } = await import("../stopSignal");
+    const { agentsPanel } = await import("./agentsPanel");
+    app.state.status.set(id, { kind: "not_running", message: "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume" });
+    for (const stopped of [false, true, false]) {
+      observeStop(stopped);
+      const panel = agentsPanel(p as never);
+      expect(panel.querySelector(`${at}.restart-off`)!.textContent).toBe(says);
+      expect(panel.textContent).not.toMatch(/ERR_KITCHEN|No Concierge in swarm|Couldn't read agents/);
+      expect([...panel.querySelectorAll("button")].map((b) => b.textContent).filter((t) => /^(Start|Try again)/.test(t!))).toEqual([]);
+    }
+  });
+
+  it("says a Concierge that exited while its agents still run isn't running, only while nothing is stopped", async () => {
+    const { observeStop } = await import("../stopSignal");
+    const { agentsPanel } = await import("./agentsPanel");
+    const marked = (state: string) => {
+      app.state.status.set("p", { agents: [{ name: "sous", role: "sous", state, active: null }, { name: "fern", role: "eng", state: "exited", active: null }] });
+      return agentsPanel(p as never).querySelectorAll(".agent .not-running").length;
+    };
+    observeStop(false);
+    expect(["exited", "idle", "busy", "starting", "stopped"].map(marked)).toEqual([1, 0, 0, 0, 0]);
+    observeStop(true);
+    expect(marked("exited")).toBe(0);
+    observeStop(false);
+    // Folded away, the panel's button is marked as for anything else that waits for the person.
+    const { agentsPanelOpener } = await import("./agentsPanel");
+    app.state.status.delete("ph");
+    marked("exited");
+    const folded = agentsPanelOpener(p as never);
+    expect(folded.querySelector(".agents-unread-mark")).not.toBeNull();
+    expect(folded.getAttribute("aria-label")).toMatch(/; Concierge isn't running$/);
+    marked("idle");
+    app.state.status.set("ph", { agents: [{ name: "sous", role: "sous", state: "exited", active: null }] });
+    const other = agentsPanelOpener(p as never);
+    expect([other.querySelector(".agents-unread-mark") !== null, other.getAttribute("aria-label")!.split("; ").at(-1)]).toEqual([true, "AP on imac isn't running"]);
+    app.state.status.delete("ph");
+    marked("idle");
+    expect(agentsPanelOpener(p as never).querySelector(".agents-unread-mark")).toBeNull();
+  });
+
   describe.each([
     { whose: "a project's own", id: "p", says: "Yoke couldn't start this project's agents again." },
     { whose: "another Mac's", id: "ph", says: "Yoke couldn't start the agents on imac again." },
@@ -1545,6 +1589,14 @@ describe("remote agents", () => {
     // A Mac whose connection has a problem keeps its row while the person is folded.
     app.state.status.set("ph", { kind: "unreachable", message: "ssh: connect to host imac: timed out" } as never);
     expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "eng1", "@ Pool House iMac"]);
+    // A Concierge that exited needs the person, so it stays too.
+    (await import("../stopSignal")).observeStop(false);
+    const running = app.state.status.get("p") as { agents: { role: string }[] };
+    app.state.status.set("p", { ...running, agents: running.agents.map((a) => (a.role === "sous" ? { ...a, state: "exited" } : a)) });
+    panel = agentsPanel(p as never);
+    expect(lines(panel).slice(0, 4)).toEqual(["# DROdio", "@ This Mac", "Concierge", "  eng1"]);
+    expect(panel.querySelector(".not-running")?.textContent).toBe("Not running");
+    app.state.status.set("p", running);
     // The choice is kept, as after a restart.
     const { isFolded, reloadOpen } = await import("../agentOpen");
     reloadOpen();

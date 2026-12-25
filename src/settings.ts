@@ -299,6 +299,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const actionThreshold = h("select", { "aria-label": "Ask before other actions at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   const automaticDeploys = h("input", { type: "checkbox", "aria-label": "Automatic deploys" });
   const ownerMerges = h("input", { type: "checkbox", "aria-label": "Merge what Admins ask for without asking me", "aria-describedby": "owner-merges-help" });
+  const othersTask = h("input", { type: "checkbox", "aria-label": "Let people task my own agents without asking me", "aria-describedby": "others-task-help" });
   const autonomyTitle = h("strong", { class: "autonomy-title" });
   const autonomyDescription = h("p", { class: "help", id: "autonomy-level-help" });
   const overrides = h("ul", { class: "autonomy-overrides", "aria-label": "Autonomy overrides" });
@@ -338,7 +339,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const drawOwnerMerges = () => { ownerMerges.disabled = risksSaving || !data?.risk_levels || !!data.risk_levels_error || shownLevel().code !== "yolo"; };
   const updateAutonomy = () => {
     const index = Number(autonomySlider.value), profile = AUTONOMY_LEVELS[index];
-    const custom = autonomyOverrides(index, mergeThreshold.value as RiskCode, actionThreshold.value as RiskCode, automaticDeploys.checked, ownerMerges.checked);
+    const custom = autonomyOverrides(index, mergeThreshold.value as RiskCode, actionThreshold.value as RiskCode, automaticDeploys.checked, ownerMerges.checked, othersTask.checked);
     drawOwnerMerges();
     const label = profile.name + (custom.length ? "-ish" : "");
     autonomyTitle.textContent = label;
@@ -355,20 +356,20 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     mergeThreshold.value = profile.merge;
     actionThreshold.value = profile.act;
     automaticDeploys.checked = profile.deploy;
-    ownerMerges.checked = profile.code === "yolo";
+    ownerMerges.checked = othersTask.checked = profile.code === "yolo";
     updateAutonomy();
   });
-  for (const input of [mergeThreshold, actionThreshold, automaticDeploys, ownerMerges]) input.addEventListener("change", updateAutonomy);
+  for (const input of [mergeThreshold, actionThreshold, automaticDeploys, ownerMerges, othersTask]) input.addEventListener("change", updateAutonomy);
   const setRiskSaving = (busy: boolean) => {
     risksSaving = busy;
-    for (const input of [autonomySlider, mergeThreshold, actionThreshold, automaticDeploys]) input.disabled = busy || !data?.risk_levels || !!data.risk_levels_error;
+    for (const input of [autonomySlider, mergeThreshold, actionThreshold, automaticDeploys, othersTask]) input.disabled = busy || !data?.risk_levels || !!data.risk_levels_error;
     drawOwnerMerges();
     levelInstructions.disabled = busy || !data?.risk_levels || !!data.risk_levels_error || !shownSaved();
     for (const button of el.querySelectorAll<HTMLButtonElement>(".save-risk-levels, .save-autonomy")) button.disabled = busy || (button.classList.contains("save-autonomy") && (!data?.risk_levels || !!data.risk_levels_error));
   };
   const autonomySave = btn("Save autonomy", async () => {
     if (risksSaving || !data?.risk_levels || data.risk_levels_error) return;
-    const definitions = { ...data.risk_levels, autonomy: AUTONOMY_LEVELS[Number(autonomySlider.value)].code, ask_before_merging_at: mergeThreshold.value, ask_before_acting_at: actionThreshold.value, automatic_deploys: automaticDeploys.checked, owner_merges: shownLevel().code === "yolo" && !ownerMerges.checked ? false : null };
+    const definitions = { ...data.risk_levels, autonomy: AUTONOMY_LEVELS[Number(autonomySlider.value)].code, ask_before_merging_at: mergeThreshold.value, ask_before_acting_at: actionThreshold.value, automatic_deploys: automaticDeploys.checked, owner_merges: shownLevel().code === "yolo" && !ownerMerges.checked ? false : null, others_task: othersTask.checked === (shownLevel().code === "yolo") ? null : othersTask.checked };
     // Every level with an unsaved edit, not only the one shown: the slider keeps each level's.
     const pending = AUTONOMY_LEVELS.flatMap(p => {
       const text = instructionsToSave(data?.autonomy_instructions ?? [], instructionDrafts, p.code);
@@ -409,7 +410,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       h("label", { class: "check" }, automaticDeploys, "Automatic deploys"),
       h("p", { class: "help" }, "Risk thresholds still apply to automatic deploys. Overrides replace this level’s defaults."),
       h("label", { class: "check" }, ownerMerges, "Merge what Admins ask for without asking me"),
-      h("p", { class: "help", id: "owner-merges-help" }, "Only at YOLO, and only for people let in to the project as an Admin, whether by you or by another Admin. Their PRs merge below your merge threshold, after checks and review. At or above it, they wait for you.")),
+      h("p", { class: "help", id: "owner-merges-help" }, "Only at YOLO, and only for people let in to the project as an Admin, whether by you or by another Admin. Their PRs merge below your merge threshold, after checks and review. At or above it, they wait for you."),
+      h("label", { class: "check" }, othersTask, "Let people task my own agents without asking me"),
+      h("p", { class: "help", id: "others-task-help" }, "For agents of yours that you added to a project someone else runs. On, a message to one from anyone there who can write starts it at once, on this Mac and your login. Off, each message waits for your Approve, except from people you let through for one agent in its Autonomy, whose messages always start at once: remove them there to hold theirs too. On by default only at YOLO. An agent you gave a level of its own keeps to that: at YOLO it starts at once, below that each message waits. Turned off at YOLO, messages to every agent of yours wait, with that same exception.")),
     leadAuditSlot,
     h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
     settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
@@ -521,6 +524,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       actionThreshold.value = saved.act;
       automaticDeploys.checked = saved.deploy;
       ownerMerges.checked = saved.owners;
+      othersTask.checked = saved.others;
       autonomyLoaded = true;
       updateAutonomy();
     }

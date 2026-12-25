@@ -39,6 +39,8 @@ export const GAP_MS = 5 * 60_000;
 const SETTINGS = "yoke.autoRetire";
 const KEPT = "yoke.kept";
 const PROJECTS = "yoke.autoRetire.projects";
+/** There while the host app may not have the Keep list as it is here. */
+const KEPT_UNSENT = "yoke.kept.unsent";
 
 export const clockKey = (project: string, cook: string) => `${project}:${cook}`;
 
@@ -73,6 +75,14 @@ export function saveAutoRetire(s: AutoRetire, store: Pick<Storage, "setItem"> | 
   store?.setItem(SETTINGS, JSON.stringify({ on: s.on, delayMs: s.delayMs, v: 2 }));
   store?.setItem(KEPT, JSON.stringify([...s.kept]));
   if (s.projects) store?.setItem(PROJECTS, JSON.stringify([...s.projects]));
+}
+
+/** Whether the host app may still have an older Keep list, one from before a restart included. */
+export const keptUnsent = (store: Pick<Storage, "getItem"> | undefined = globalThis.localStorage) => !!store?.getItem(KEPT_UNSENT);
+
+export function setKeptUnsent(unsent: boolean, store: Pick<Storage, "setItem" | "removeItem"> | undefined = globalThis.localStorage) {
+  if (unsent) store?.setItem(KEPT_UNSENT, "1");
+  else store?.removeItem(KEPT_UNSENT);
 }
 
 /** How long the agent whose clock is `k` is left idle in all. */
