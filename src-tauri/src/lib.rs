@@ -12374,26 +12374,31 @@ mod tests {
 
     #[test]
     fn a_roll_back_stopped_while_its_token_is_renewed_sends_nothing() {
-        let rig = crate::bridge::tests::Rig::new();
-        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
-        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
-        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
-        let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
-        let pressed = std::sync::Arc::clone(&stop);
-        let renewing = std::sync::Arc::new(move || {
-            pressed.stop("Ada");
-            Ok(crate::site_deploy::tests::token_for("user_a", 2))
-        });
-        let account = crate::site_deploy::DeployAccount::asking(renewing, || Some("user_a".into()));
-        let entry =
-            super::roll_back_preview(&rig.bridge, &stop, &base, &account, &project.id, |_| {})
-                .unwrap();
-        assert!(!entry.ok, "{entry:?}");
-        assert_eq!(
-            entry.reason.as_deref(),
-            Some("Everything is stopped. Resume to roll a preview back.")
-        );
-        assert_eq!(seen.lock().unwrap().len(), 0);
+        for renewed in [
+            Ok(crate::site_deploy::tests::token_for("user_a", 2)),
+            Err("sign-in failed: couldn't reach Clerk (Dns)".to_string()),
+        ] {
+            let rig = crate::bridge::tests::Rig::new();
+            let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+            let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+            let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+            let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
+            let pressed = std::sync::Arc::clone(&stop);
+            let renewing = std::sync::Arc::new(move || {
+                pressed.stop("Ada");
+                renewed.clone()
+            });
+            let account =
+                crate::site_deploy::DeployAccount::asking(renewing, || Some("user_a".into()));
+            let entry =
+                super::roll_back_preview(&rig.bridge, &stop, &base, &account, &project.id, |_| {})
+                    .unwrap();
+            assert_eq!(
+                entry.reason.as_deref(),
+                Some("Everything is stopped. Resume to roll a preview back.")
+            );
+            assert_eq!(seen.lock().unwrap().len(), 0);
+        }
     }
 
     #[test]
@@ -12450,21 +12455,26 @@ mod tests {
                 "Couldn't read this Mac's projects, so nothing was rolled back. Try again.",
             ),
         ];
-        for (change, why) in cases {
+        let signed_out = || Err(crate::auth::AuthError::SignedOut.to_string());
+        let answers: [fn() -> Answer; 2] = [
+            || Ok(crate::site_deploy::tests::token_for("user_a", 2)),
+            signed_out,
+        ];
+        for ((change, why), renewed) in cases.into_iter().flat_map(|c| answers.map(|a| (c, a))) {
             let rig = crate::bridge::tests::Rig::new();
             let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
             let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
             let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
             let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
             let store = crate::store::Store::new(rig.bridge.store().dir().to_path_buf());
-            let id = project.id.clone();
+            let product = format!("{}.menu", project.id);
             let renewing = std::sync::Arc::new(move || {
-                change(&store, &id);
-                token()
+                change(&store, &project.id);
+                renewed()
             });
             let account = crate::site_deploy::DeployAccount::asking(renewing, known);
             let entry =
-                super::roll_back_preview(&rig.bridge, &stop, &base, &account, &project.id, |_| {})
+                super::roll_back_preview(&rig.bridge, &stop, &base, &account, &product, |_| {})
                     .unwrap();
             assert_eq!(entry.reason.as_deref(), Some(why));
             assert_eq!(seen.lock().unwrap().len(), 0);

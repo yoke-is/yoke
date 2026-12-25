@@ -1229,7 +1229,7 @@ pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
 }
 
 /// Re-point project `id`'s preview to the upload before the one it shows now. `refusal` is asked
-/// for a reason not to once there is a token, which can take a while to renew.
+/// for a reason not to after the token, which can take a while to renew, and comes before its error.
 pub fn roll_back_at(
     base: &str,
     token: &Token,
@@ -1239,13 +1239,14 @@ pub fn roll_back_at(
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/rollback")) else {
         return refused("Yoke's server address isn't one it can deploy through.");
     };
-    let token = match token() {
-        Ok(token) => token,
-        Err(e) => return not_rolled_back(e),
-    };
+    let token = token();
     if let Some(why) = refusal() {
         return refused(why);
     }
+    let token = match token {
+        Ok(token) => token,
+        Err(e) => return not_rolled_back(e),
+    };
     match agent()
         .post(&url)
         .set("Authorization", &format!("Bearer {token}"))
