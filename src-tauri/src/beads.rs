@@ -735,7 +735,7 @@ pub fn is_idle(beads: &[Bead]) -> bool {
 }
 
 /// Whether an agent could pick up one of these beads now: an open, unassigned task (not an
-/// epic) that waits on no person (`needs-you`, `discussion` for a design question to decide, or
+/// epic) that waits on no person (`needs-you`, `human-only`, `discussion` for a design question to decide, or
 /// `one-reading` until people agree one reading of their asks, on it or a bead above it), isn't a retro lesson, and has no open blocker and no open child (the work left is in its children). This is the work order's
 /// `bd ready --unassigned --exclude-label retro,one-reading`, minus tasks only a person can move.
 fn has_ready_work(beads: &[Bead]) -> bool {
@@ -751,7 +751,7 @@ fn has_ready_work(beads: &[Bead]) -> bool {
             && !b.labels.iter().any(|l| {
                 matches!(
                     l.as_str(),
-                    "retro" | "needs-you" | "one-reading" | "discussion"
+                    "retro" | "needs-you" | "human-only" | "one-reading" | "discussion"
                 )
             })
             && clear_to_take(b, beads)
@@ -3302,6 +3302,10 @@ mod tests {
             },
             Bead {
                 labels: vec!["discussion".into()],
+                ..task("a", "open")
+            },
+            Bead {
+                labels: vec!["human-only".into()],
                 ..task("a", "open")
             },
         ] {

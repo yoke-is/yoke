@@ -422,6 +422,16 @@ mod tests {
     }
 
     #[test]
+    fn no_agent_claims_a_task_only_a_person_can_do() {
+        let Some(t) = real() else { return };
+        t.agent_runs("bd create 'Sign in on the iMac' -l human-only");
+        assert_eq!(
+            t.agent_runs(&crate::preamble::pull_order()),
+            "tt-1  P2  Water\n"
+        );
+    }
+
+    #[test]
     fn no_agent_is_offered_an_idea_by_this_version_or_a_released_one() {
         let Some(t) = real() else { return };
         let id = t.create("Pocket Yoke", "");
