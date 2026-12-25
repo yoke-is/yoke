@@ -9,7 +9,7 @@ import { button, h } from "../dom";
 import type { Project } from "../logic";
 import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, removeOwnerAgentQuestion, sortedOffers, type OwnerHeard, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
 import { avatar } from "../photos";
-import { callOwner, isGuestIn } from "../role";
+import { callOwner, isGuestIn, joinedIn } from "../role";
 import { hostOwnerAgents, hostOwnerHeard, removeOwnerAgent, stopOwnerAgent } from "../room";
 import { confirmDialog } from "./confirmDialog";
 import { kindIcon } from "./kindIcon";
@@ -31,8 +31,8 @@ function heard(p: Project): OwnerHeard[] {
 /** This Mac's own agents offered to joined project `p`, and who this person is there; null
  *  anywhere else, and from a Yoke that doesn't offer them. */
 function mine(p: Project): { member: string; name: string; offers: OwnerOffer[] } | null {
-  const j = state.joined;
-  if (!isGuestIn(p.id) || j?.room !== p.id || !j.offers?.length) return null;
+  const j = joinedIn(p.id);
+  if (!j?.offers?.length) return null;
   return { member: j.member, name: j.name, offers: sortedOffers(j.offers) };
 }
 
@@ -113,7 +113,8 @@ function offerRow(p: Project, o: OwnerOffer): HTMLElement {
   const act = (cmd: "guest_withdraw_agent" | "guest_offer_agent", verb: string) => async () => {
     try {
       const offers = await call<OwnerOffer[]>(cmd, { id: p.id, name: o.name });
-      if (state.joined?.room === p.id) state.joined.offers = offers;
+      const joined = joinedIn(p.id);
+      if (joined) joined.offers = offers;
       render();
     } catch (e) {
       showNotice(`Couldn't ${verb} ${o.name}: ${(e as { message?: string })?.message || "try again."}`);
