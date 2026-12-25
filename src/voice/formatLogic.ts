@@ -326,13 +326,16 @@ export function offFence(text: string, at: number, words: string): (DraftEdit & 
   if (opens ? after.includes("`") : !spans.some((s) => line.start < s.end && s.end <= line.end)) return null;
   const from = line.start + lead.length;
   const past = at - from - fence.length;
-  if (at <= from && (!words.trim() || words.endsWith("\n") || words.startsWith(">"))) return null;
-  const own = past < 0 ? words : after.slice(0, past) + words + after.slice(past);
-  if (past >= 0 && (opens ? isTag(own.split("\n")[0]) || !(isTag(after) || isForeign(after)) : !own.trim())) return null;
-  const tail = past < 0 ? 0 : after.length - past;
+  // Ahead of the fence, a space, a quote mark and a whole line of its own leave it a fence.
+  if (!words || (at <= from && (/^>?\s*$/.test(words) || (!lead && words.endsWith("\n"))))) return null;
+  // Several words put in at once don't carry on a language.
+  const alone = past < 0 || (opens && isTag(after) && /\S\s+\S/.test(words) && !isTag(words.split("\n")[0]));
+  const own = alone ? words : after.slice(0, past) + words + after.slice(past);
+  if (!alone && (opens ? isTag(own.split("\n")[0]) || !(isTag(after) || isForeign(after)) : !own.trim())) return null;
+  const tail = alone ? 0 : after.length - past;
   const quote = opens ? lead : fenceTail(lead).quote;
   const put = (tail ? own : own.replace(/\n+$/, "")).trimStart().split("\n").join(`\n${quote}`);
-  const kept = past < 0 ? text.slice(line.start, line.end) : lead + fence;
+  const kept = alone ? text.slice(line.start, line.end) : lead + fence;
   const head = opens ? quote : `${kept}\n${quote}`;
   const to = line.start + head.length + put.length - tail;
   return { ...line, insert: `${head}${put}${opens ? `\n${kept}` : ""}`, from: to, to, beside: opens ? line.start : line.end };
@@ -341,9 +344,8 @@ export function offFence(text: string, at: number, words: string): (DraftEdit & 
 /** What typing that made `text` of `was`, up to `caret`, leaves to do on a code block's fences. */
 export function typedOnFence(was: string, text: string, caret: number, ends: Ends): Followed | null {
   const { same, after } = unchanged(was, text, caret);
-  if (same + after !== was.length) return null;
   const words = text.slice(same, text.length - after);
-  const off = offFence(was, same, words);
+  const off = offFence(text.slice(0, same) + text.slice(text.length - after), same, words);
   if (!off) return null;
   const edit = { start: off.start, end: off.end + words.length, insert: off.insert, from: off.from, to: off.to };
   return { edit, ends: endsAfter(ends, edit, "", false) };

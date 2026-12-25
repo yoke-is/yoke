@@ -615,9 +615,10 @@ describe("a code block", () => {
     expect(press("[```\na\n```]", "fence")).toBe("[a]");
     expect(press("> a|", "fence")).toBe("> ```\n> a|\n> ```");
   });
-  it("moves only words put in, not a selection typed over", () => {
+  it("moves words put in, over a selection too, and does nothing for a deletion", () => {
     expect(typedOnFence("```\na\n```", "```R t\na\n```", 6, [])?.edit).toEqual({ start: 0, end: 6, insert: "R t\n```", from: 3, to: 3 });
-    expect(typedOnFence("```js\na\n```", "```R t\na\n```", 6, [])).toBeNull();
+    expect(typedOnFence("```js\na\n```", "```R t\na\n```", 6, [])?.edit).toEqual({ start: 0, end: 6, insert: "R t\n```", from: 3, to: 3 });
+    expect(typedOnFence("```\na\n````", "```\na\n```", 7, [])).toBeNull();
   });
 
   it("takes the place of an empty list item, not of a number typed as words", () => {

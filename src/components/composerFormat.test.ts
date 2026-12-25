@@ -173,8 +173,8 @@ it("pastes rich text as Markdown over the selection, in one step of Undo", () =>
 
 it("pastes words at the top of a code block above it, and a language or code where the caret is", () => {
   const paste = (draft: string, plain: string, html = "") => {
-    const at = draft.indexOf("¦");
-    write(draft.replace("¦", ""), at, at);
+    const [at, to] = [draft.indexOf("¦"), draft.lastIndexOf("¦")];
+    write(draft.replaceAll("¦", ""), at, Math.max(at, to - 1));
     const e = new Event("paste", { bubbles: true, cancelable: true });
     Object.defineProperty(e, "clipboardData", { value: { getData: (type: string) => (type === "text/plain" ? plain : type === "text/html" ? html : "") } });
     box().dispatchEvent(e);
@@ -188,6 +188,13 @@ it("pastes words at the top of a code block above it, and a language or code whe
   expect(paste("¦```\nnpm ci\n```", "Please", "<p><b>Please</b></p>")).toBe("**Please**¦\n```\nnpm ci\n```");
   expect(paste("```\nls\n``¦`", "Owner: Sam", "<p><b>Owner:</b> Sam</p>")).toBe("```\nls\n```\n**Owner:** Sam¦");
   expect(paste("```\na\n```¦", "a b")).toBe("```\na\n```\na b¦");
+  expect(paste("```js¦\nnpm ci\n```", "Please run this")).toBe("Please run this¦\n```js\nnpm ci\n```");
+  expect(paste("```¦js\nnpm ci\n```", "Please run this")).toBe("Please run this¦\n```js\nnpm ci\n```");
+  expect(paste("¦```\nnpm ci\n```", "> he said this")).toBe("> he said this¦\n```\nnpm ci\n```");
+  expect(paste("> ¦```js\n> a\n> ```", "Run this now\n")).toBe("> Run this now¦\n> ```js\n> a\n> ```");
+  // Over a selection, as with its words gone.
+  expect(paste("```¦js¦\nnpm ci\n```", "Please run:\nthen tell me")).toBe("Please run:\nthen tell me¦\n```\nnpm ci\n```");
+  expect(paste("```\nls\n```¦\nfoo¦", "Owner: Sam", "<p><b>Owner:</b> Sam</p>")).toBe("```\nls\n```\n**Owner:** Sam¦");
   // The box puts these in itself.
   for (const [draft, words] of [["```¦\nnpm ci\n```", "js"], ["```\n¦npm ci\n```", "npm i &&"], ['```js title="¦"\na\n```', "a b"], ["```¦\nnpm ci", "sh\nnpm i"], ["¦", "a b"]]) {
     expect(paste(draft, words)).toBeNull();
