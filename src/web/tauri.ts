@@ -9,6 +9,8 @@ import { notAtDomain } from '../serverProjectLogic';
 const LAST = 'yoke.web.project';
 const LIST_FRESH = 30_000;
 const LIST_WAIT = 3_000;
+/** The longest a leave waits for the relay to hear of it. */
+const LEAVE_WAIT = 2_000;
 import { readableEvents } from './channels';
 import { showBanner, type WebBanner } from './attention';
 /** The transport boundary; the shell injects sign-in and confirmation UI. A command reaches it last:
@@ -331,7 +333,10 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
           const record = await store.removeRoom(leaving.sub, leaving.record);
           channel?.postMessage({ room: record.room, join_id: record.join_id });
           if (room === leaving) { room = null; leaving.stop(); emit('guest-changed'); }
-          void notifyLeave(leaving.sub, record).catch(() => {});
+          // The window reloads once this returns, which would drop a request still waiting for its sign-in token.
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([notifyLeave(leaving.sub, record).catch(() => {}), new Promise<void>(r => { timer = setTimeout(r, LEAVE_WAIT); })]);
+          clearTimeout(timer);
         } catch (error) {
           if (!(error instanceof RoomChangedError)) throw error;
           forgotten(leaving.record.room, leaving.record.join_id);
