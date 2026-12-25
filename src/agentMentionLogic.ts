@@ -5,7 +5,7 @@
 import { agentName, kindOf, type KindKey } from "./agentLogic";
 import type { AgentState, Project } from "./logic";
 import { isOwnerAgentMention } from "./ownerAgentsLogic";
-import { mentionKey, type Mentionable } from "./thread";
+import { mentionKey, type ChatEvent, type Mentionable } from "./thread";
 
 export interface MentionedAgent {
   /** The project whose agent it is; empty for a Plow chat's agent or an Owner's own. */
@@ -69,4 +69,27 @@ function inRoster(p: Project, typed: string, world: MentionWorld): MentionedAgen
 
 function found(p: Project, agent: AgentState, world: MentionWorld): MentionedAgent {
   return { project: p.id, agent, name: agentName(p, agent, world.aliases(p.id)), kind: kindOf(agent.backend)?.key ?? null };
+}
+
+/** The agent of `project` that `e` shows there was: one a ticket or a person's message went to, a
+ *  report came from, or the roster gained or lost. Who sent a ticket isn't always an agent. */
+function agentIn(e: ChatEvent, project: string): string | undefined {
+  if (e.type === "sent" || e.type === "steered" || e.type === "interrupted") return e.to === project ? e.cook : undefined;
+  if (e.type !== "agent_chat" || !e.activity) return undefined;
+  const end = e.activity === "report" ? e.from : e.to;
+  return end.project === project ? end.name : undefined;
+}
+
+const seen = new WeakMap<readonly ChatEvent[], { length: number; names: Set<string> }>();
+/** Every agent `events`, `project`'s thread, shows it has had, those that have left included. */
+export function seenAgents(project: string, events: readonly ChatEvent[]): ReadonlySet<string> {
+  const held = seen.get(events);
+  if (held?.length === events.length) return held.names;
+  const names = new Set<string>();
+  for (const e of events) {
+    const name = agentIn(e, project);
+    if (name) names.add(name);
+  }
+  seen.set(events, { length: events.length, names });
+  return names;
 }
