@@ -577,13 +577,13 @@ impl Wip {
 
     /// Push what `work`'s agent has committed, if anything is new. `visibility` is
     /// [`Wip::visibility`]; `holds` says whether this Mac's lease on the task still stands, asked
-    /// last, just before the push, with what the push is to leave on the branch and with
-    /// `work.unheard` if that did land.
+    /// last, just before the push, with the agent's commit, what the push is to leave on the branch,
+    /// and whether `work.unheard` did land.
     pub fn push(
         &self,
         work: &Work,
         visibility: &dyn Fn(&str) -> Visibility,
-        holds: &dyn Fn(&str, Option<&str>) -> bool,
+        holds: &dyn Fn(&str, &str, bool) -> bool,
     ) -> Result<Pushed, String> {
         let branch = branch(work.task).ok_or("that task's id can't name a branch")?;
         if !valid_id(work.project) {
@@ -647,7 +647,7 @@ impl Wip {
                 tip = self.joined(&repo, last, &commit)?;
             }
         }
-        if !holds(&tip, landed) {
+        if !holds(&commit, &tip, landed.is_some()) {
             return Ok(Pushed::Lost);
         }
         let to = format!("{tip}:refs/heads/{branch}");
@@ -774,7 +774,7 @@ mod tests {
                 last: last.as_deref(),
                 unheard: None,
             };
-            let done = self.wip.push(&work, &|_| seen, &|_, _| holds);
+            let done = self.wip.push(&work, &|_| seen, &|_, _, _| holds);
             if let Ok(Pushed::Commit(c) | Pushed::Joined { tip: c, .. }) = &done {
                 *self.last.borrow_mut() = Some(c.clone());
             }
@@ -992,7 +992,7 @@ mod tests {
             asked.set(true);
             Visibility::Private
         };
-        assert!(r.wip.push(&work, &see, &|_, _| true).is_err());
+        assert!(r.wip.push(&work, &see, &|_, _, _| true).is_err());
         assert!(!asked.get());
     }
 
@@ -1089,7 +1089,7 @@ mod tests {
             std::os::unix::fs::symlink(other.join(".git"), &dot).unwrap();
             Visibility::Private
         };
-        assert!(r.wip.push(&work, &look, &|_, _| true).is_err());
+        assert!(r.wip.push(&work, &look, &|_, _, _| true).is_err());
         assert_eq!(r.branches(), "");
     }
 

@@ -1159,7 +1159,7 @@ fn lost(r: &Rig, s: &mut Srv, a: &Asker, task: &str, fence: u64) {
 #[test]
 fn a_push_that_landed_unheard_doesnt_stop_the_ones_after_it() {
     use std::os::unix::fs::PermissionsExt;
-    let mut r = project(private, SOON);
+    let mut r = project(private, NEVER_AGAIN);
     let mut a = r.worker("a1");
     let mut s = r.server(LEASE, json!([]));
     takes(&mut s, &mut a, "t-1", 1);
@@ -1171,6 +1171,7 @@ fn a_push_that_landed_unheard_doesnt_stop_the_ones_after_it() {
     fs::write(&hook, "#!/bin/sh\nkill -9 $PPID\n").unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     git(&a.folder, &["commit", "-q", "--amend", "-m", "again"]);
+    let again = git(&a.folder, &["rev-parse", "HEAD"]);
     s.serve_until("the push to land", &|| r.on_remote("t-1") != one);
     s.sees_why(&mut r, "didn't go through");
     let tip = r.on_remote("t-1");
@@ -1184,6 +1185,10 @@ fn a_push_that_landed_unheard_doesnt_stop_the_ones_after_it() {
     git(&a.folder, &["commit", "-q", "--amend", "-m", "once more"]);
     s.serve_until("the next push to be refused", &|| tried.exists());
     assert_eq!(r.on_remote("t-1"), tip);
+    // Back at the one that did land, nothing is unsaved.
+    s.sees_why(&mut r, "didn't go through");
+    git(&a.folder, &["checkout", "-q", "--detach", &again]);
+    comes_to_nothing_unsaved(&mut s, &mut r);
     fs::remove_file(&hook).unwrap();
     git(&a.folder, &["commit", "-q", "--amend", "-m", "and again"]);
     let last = git(&a.folder, &["rev-parse", "HEAD"]);

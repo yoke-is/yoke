@@ -89,6 +89,14 @@ struct Repo {
     unsure: bool,
 }
 
+/// A push that may have landed: `commit` sent to `remote`, to leave `tip` on the task's branch.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Unheard {
+    remote: String,
+    commit: String,
+    tip: String,
+}
+
 /// One take of a task, and how much of its work was sent.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Take {
@@ -109,8 +117,8 @@ struct Take {
     sent_to: Option<String>,
     /// What that push left on the task's branch: `sent`, or a commit on top of it.
     tip: Option<String>,
-    /// The remote a push was sent to and what it was to leave there, until it is heard to land.
-    unheard: Option<(String, String)>,
+    /// The last push, until it is heard to land.
+    unheard: Option<Unheard>,
     tried: Option<String>,
     /// Why its last commit isn't on the remote.
     why: Option<String>,
@@ -695,18 +703,23 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
         remote: &repo.remote,
         last: take.tip.as_deref().filter(|_| there),
         unheard: (take.unheard.as_ref())
-            .filter(|(remote, _)| *remote == repo.remote)
-            .map(|(_, tip)| &**tip),
+            .filter(|u| u.remote == repo.remote)
+            .map(|u| &*u.tip),
     };
-    let holds = |tip: &str, landed: Option<&str>| {
+    let holds = |commit: &str, tip: &str, landed: bool| {
         let mut s = shared.lock();
         let may =
             !s.stopped() && s.work.holds(id) && !s.backup.refused(&take.project, &repo.remote);
         if let Some(t) = s.backup.saved.takes.get_mut(id).filter(|_| may) {
-            if let Some(landed) = landed {
-                (t.sent_to, t.tip) = (Some(repo.remote.clone()), Some(landed.into()));
+            let next = Unheard {
+                remote: repo.remote.clone(),
+                commit: commit.into(),
+                tip: tip.into(),
+            };
+            let before = t.unheard.replace(next);
+            if let Some(u) = before.filter(|_| landed) {
+                (t.sent, t.sent_to, t.tip) = (Some(u.commit), Some(u.remote), Some(u.tip));
             }
-            t.unheard = Some((repo.remote.clone(), tip.into()));
             s.backup.keep();
         }
         may
