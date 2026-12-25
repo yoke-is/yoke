@@ -151,7 +151,7 @@ describe("@ a cook", () => {
     // ⌥↩ on a message to the Concierge sends nothing and says why; the words stay.
     const sends = call.mock.calls.length;
     press("just a note", { altKey: true });
-    await vi.waitFor(() => expect(wrap.textContent).toContain("Steer goes to one agent"));
+    await vi.waitFor(() => expect(wrap.textContent).toContain("Steer goes to one of this project's agents"));
     expect(call.mock.calls.length).toBe(sends);
     expect(text.value).toBe("just a note");
   });
@@ -559,5 +559,61 @@ describe("@ a cook", () => {
     m.chat.threads.set("p", []);
     expect(m.draftRecipients(p as never, "@claude-1 Helper can you look?")).toEqual(["claude-1 Helper"]);
     expect(m.draftRecipients(p as never, "@claude-1 can you look?")).toEqual(["claude-1"]);
+  });
+
+  it("never steers an agent here with a name another project's agent has, and marks and sends to that one", async () => {
+    const m = await load();
+    const { agents } = await import("../agents");
+    agents.aliases = { q: { far: "codex-1 Lead" } };
+    const q = { id: "q", name: "Other", folder: "/q", kitchen: { host: "local", name: "other" }, chief: "OT" };
+    app.state.projects.push(q);
+    onTestFinished(() => void app.state.projects.splice(1));
+    app.state.status.set("q", { kitchen_id: "k2", agents: [{ name: "far", role: "eng", state: "busy", active: "t1" }] });
+    m.chat.threads.set("p", []);
+    expect(m.draftRecipients(p as never, "@codex-1 Lead pause")).toEqual(["codex-1 Lead"]);
+    for (const words of ["@codex-1 Lead pause", "@far pause"]) {
+      expect(await m.steerMessage(p as never, words), words).toBe(false);
+      expect(m.chat.sendError.get("p")).toBe("Steer goes to one of this project's agents: start the message with its @name.");
+    }
+    expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
+    expect(await m.steerMessage(p as never, "@codex-1 pause")).toBe(true);
+    expect(call).toHaveBeenLastCalledWith("chat_send", expect.objectContaining({ steer: true, cook: "codex-1", text: "pause" }));
+    await m.sendMessage(p as never, "@codex-1 Lead pause");
+    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "q", text: "@codex-1 Lead pause", cook: "far" });
+  });
+
+  it("sends a name two agents share to the Concierge, not to the one that just asked", async () => {
+    const m = await load();
+    const { agents } = await import("../agents");
+    agents.aliases = { p: { "codex-1": "Ash", "claude-1": "Ash" } };
+    const now = Date.now();
+    m.chat.threads.set("p", [
+      { type: "sent", id: "q1", at: now - 2, text: "@codex-1 fix it", to: "p", label: "Ash", cook: "codex-1", author: { name: "", role: "host" } },
+      { type: "reply", id: "q1", at: now - 1, file: "q1.md", seq: null, is_final: true, text: "Ready?" },
+    ]);
+    // A plain answer goes to the one that asked.
+    expect(m.draftRecipients(p as never, "yes")).toEqual(["Ash"]);
+    expect(m.draftRecipients(p as never, "@Ash check this")).toEqual([]);
+    await m.sendMessage(p as never, "@Ash check this");
+    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@Ash check this" });
+    // A chosen Reply says which.
+    const { encodeReply } = await import("../replyLogic");
+    await m.sendMessage(p as never, "@Ash check this", encodeReply({ id: "q1", source: "reply|q1|q1.md", from: "Ash", text: "Ready?" }));
+    expect(call).toHaveBeenLastCalledWith("chat_send", expect.objectContaining({ cook: "codex-1" }));
+  });
+
+  it("guesses neither of two agents that share a name in a channel without the Concierge", async () => {
+    const m = await load();
+    const { agents } = await import("../agents");
+    agents.aliases = { p: { "codex-1": "Ash", "claude-1": "Ash" } };
+    m.chat.threads.set("p", []);
+    const panel = await import("./channelsPanel");
+    vi.spyOn(panel, "limitedChannel").mockReturnValue({ name: "Two", agents: ["codex-1", "claude-1"] });
+    onTestFinished(() => void vi.restoreAllMocks());
+    expect(m.draftRecipients(p as never, "check this")).toEqual(["Ash"]);
+    expect(m.draftRecipients(p as never, "@Ash check this")).toEqual([]);
+    Object.assign(app.state, { role: "guest", joined: { name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] } });
+    expect(m.draftRecipients(p as never, "check this")).toEqual(["Ash"]);
+    expect(m.draftRecipients(p as never, "@Ash check this")).toEqual([]);
   });
 });

@@ -31,7 +31,7 @@ try {
   await page.screenshot({ path: `${out}/3-enter-failed.png` });
   await box.fill('a note for the Concierge');
   await box.press('Alt+Enter');
-  await page.getByText('Steer goes to one agent').waitFor();
+  await page.getByText("Steer goes to one of this project's agents").waitFor();
   assert.equal(await box.evaluate((el) => el.value), 'a note for the Concierge');
   await page.screenshot({ path: `${out}/4-refused.png` });
   await box.fill('@ops yes');

@@ -602,10 +602,11 @@ export function leadingName(text: string, known: readonly Mentionable[]): { key:
 }
 
 /** The one of `cooks` whose @name, its own or the one it was given, `text` opens with, and where that
- *  name and its punctuation end. */
-export function leadingCook<C extends { name: string; label?: string }>(text: string, cooks: readonly C[]): { cook: C; end: number; after: number } | null {
+ *  name and its punctuation end. `among`: the names of other agents a message here can reach, one of
+ *  which can start with a name of theirs. */
+export function leadingCook<C extends { name: string; label?: string }>(text: string, cooks: readonly C[], among: readonly Mentionable[] = []): { cook: C; end: number; after: number } | null {
   const known = cookMentionables("", cooks.map(({ name, label }) => ({ name, label: label ?? name })));
-  const lead = leadingName(text, known);
+  const lead = leadingName(text, [...known, ...among]);
   const hit = lead && known.find((k) => !k.shared && nameKey(k.handle) === lead.key);
   const cook = hit && cooks.find((c) => c.name === hit.cook);
   return lead && cook ? { cook, end: lead.end, after: lead.after } : null;

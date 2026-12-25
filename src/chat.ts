@@ -397,11 +397,14 @@ export function agentGroupsFrom(f: (p: Project) => readonly string[]) {
 const routeIn = (p: Project, text: string) =>
   isGuestIn(p.id) ? route(text, p, [p], NO_BOTS, projectCooks(p)) : route(text, p, ownProjects(), chat.bots, projectCooks(p));
 
+/** Every agent and Concierge a message from `p`'s thread can name. */
+export const reachable = (p: Project) => recipientMentions(p, isGuestIn(p.id) ? [p] : ownProjects(), projectCooks);
+
 /** Whether the host's message goes on with Help (sent as `continueHelp` words it) rather than to
  *  whoever it names: it leads with @help, or continues an open Help conversation and @-mentions
  *  no one. */
 function goesToHelp(p: Project, text: string, recipientText: string, groups: readonly string[], inChannel: SaidIn): boolean {
-  const known = recipientMentions(p, ownProjects(), projectCooks);
+  const known = reachable(p);
   if (leadingName(recipientText, known)?.key === "help") return true;
   // Help is the Concierge's, whom a channel of chosen agents doesn't hold.
   if (limitedChannel(p.id, saidIn(p, inChannel))) return false;
@@ -422,6 +425,10 @@ function hostTargets(p: Project, text: string, recipientText: string, context: s
   // A chosen Reply to what the Concierge or an agent said goes to them, or is refused; never to another agent.
   const toThem = !!reply && !reply.source.startsWith("message|");
   if (only && !toThem) answering = channelAgent(only.agents, projectCooks(p), answering)?.name;
+  // A name two agents share is no answer to either, unless a chosen Reply says which.
+  const known = reachable(p);
+  const shared = new Set(known.filter((m) => m.shared).map((m) => nameKey(m.handle)));
+  if (!toThem && authoredMentions(recipientText, (k) => shared.has(k), known).some((k) => shared.has(k))) answering = undefined;
   // Where the Concierge isn't, a researcher is spoken to like any other agent.
   const cooks = only ? (q: Project) => projectCooks(q).map(({ name, label }) => ({ name, label })) : projectCooks;
   const targets = routes(recipientText, p, ownProjects(), chat.bots, cooks, groups, answering);
@@ -436,7 +443,8 @@ function hostTargets(p: Project, text: string, recipientText: string, context: s
  *  only some agents (`inChannel`), one of them takes the Concierge's place, as for the host. */
 function guestTarget(p: Project, text: string, recipientText: string, context: string | undefined, help: boolean, inChannel: SaidIn): { target: Target; text: string } {
   const agents = cookMentionables(p.id, projectCooks(p));
-  const only = leadingName(recipientText, agents)?.key !== "help" ? limitedChannel(p.id, saidIn(p, inChannel)) : null;
+  const lead = leadingName(recipientText, agents)?.key;
+  const only = lead !== "help" ? limitedChannel(p.id, saidIn(p, inChannel)) : null;
   if (help && !only) text = continueHelp(text, threadTurns(p.id));
   const target = routeIn(p, text);
   if (!only || target.kind !== "kitchen") return { target, text };
@@ -446,7 +454,8 @@ function guestTarget(p: Project, text: string, recipientText: string, context: s
   const answered = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now());
   const cooks = projectCooks(p);
   const toThem = !!reply && !reply.source.startsWith("message|");
-  const cook = toThem ? cooks.find((c) => c.name === answered) : channelAgent(only.agents, cooks, answered);
+  const shared = agents.some((m) => m.shared && nameKey(m.handle) === lead);
+  const cook = toThem ? cooks.find((c) => c.name === answered) : shared ? undefined : channelAgent(only.agents, cooks, answered);
   return { target: cook ? { kind: "cook", project: p.id, cook: cook.name, label: cook.label, body: text } : target, text };
 }
 
@@ -559,7 +568,11 @@ export async function sendMessage(p: Project, text: string, context?: string, he
  * them into the work under way, rather than queueing them as a ticket behind it. The host, or an Owner guest through the host's app.
  */
 export async function steerMessage(p: Project, text: string, context?: string): Promise<boolean> {
-  const why = steerRefusal(roleIn(p.id), routeIn(p, text), context, state.joined?.access);
+  const to = routeIn(p, text);
+  // Steering reaches this project's agents alone: a name that is another project's agent's, as the draft
+  // marks it, isn't the agent here whose name it starts with.
+  const here = to.kind !== "cook" || leadingCook(text, projectCooks(p), reachable(p));
+  const why = steerRefusal(roleIn(p.id), here ? to : { kind: "kitchen", project: p.id, label: "" }, context, state.joined?.access);
   if (typeof why === "string") {
     chat.sendError.set(p.id, why);
     render();

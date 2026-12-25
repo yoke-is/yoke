@@ -2,7 +2,7 @@ import { call, render, setView, showNotice, state } from "../app";
 import { cardFiles, cardFilesKey, cardTiles } from "./cardFiles";
 import { agents } from "../agents";
 import { agentName, taskBead } from "../agentLogic";
-import { chat, lightFactsChange, messageAuthor, noteBeads, projectCooks, sendMessage, stillSending, tellConcierge, threadTurns } from "../chat";
+import { chat, lightFactsChange, messageAuthor, noteBeads, projectCooks, reachable, sendMessage, stillSending, tellConcierge, threadTurns } from "../chat";
 import { AGENT_LINE, discussionMessage, discussionOf, sendingLines } from "../epicDiscussionLogic";
 import { agentChatLog } from "../agentChatLogic";
 import { openAgentChatLog } from "./agentChatLogPanel";
@@ -82,7 +82,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     cardFilesKey: (id) => cardFilesKey(p, id),
     cardTiles: (id) => cardTiles(p, id),
     discuss: async (id, words, epic, holder) => {
-      const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder);
+      const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder, reachable(p));
       // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
       chat.sendError.delete(p.id);
       return (await sendMessage(p, message, undefined, false, recipient, [], false, newMessageId())) ? null : (chat.sendError.get(p.id) ?? "Not sent.");

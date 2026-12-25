@@ -6,7 +6,7 @@ import { beadLabel } from "../boardLogic";
 import { call, render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
 import { andList } from "../addAgent";
-import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage } from "../chat";
+import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, reachable, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { afterPrefix, codeRanges, quoteRanges } from "../markdown";
@@ -535,7 +535,7 @@ function assemble(p: Project, text: string) {
   const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
   // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
   // A leading agent's name still says who it's for, so the references go after it.
-  const split = references.length ? leadingCook(text, projectCooks(p))?.after ?? 0 : 0;
+  const split = references.length ? leadingCook(text, projectCooks(p), reachable(p))?.after ?? 0 : 0;
   const words = references.reduceRight((w, id) => withRef(id, w), split ? text.slice(split).trimStart() : text);
   const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
   return { about, mentions, pasted, references, outgoing };

@@ -22,7 +22,7 @@ export const OWNER_STEER_HELD = "The owner approves each request to their agents
 export function steerRefusal(role: "host" | "guest" | "fresh", t: Target, context?: string, access?: string): string | { project: string; cook: string; body: string } {
   if (role === "guest" && access === "owner") return OWNER_STEER_HELD;
   if (role !== "host") return "Only an Admin can steer an agent. Press Enter to send it to the Concierge.";
-  if (t.kind !== "cook") return "Steer goes to one agent: start the message with its @name.";
+  if (t.kind !== "cook") return "Steer goes to one of this project's agents: start the message with its @name.";
   const body = t.body.trim();
   if (!body) return `Say something after @${t.cook}.`;
   if (context?.trim()) return "A quote can't be steered. Remove it, or press Enter to queue the message.";

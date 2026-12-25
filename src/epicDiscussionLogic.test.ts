@@ -118,7 +118,7 @@ describe("discussionMessage", () => {
 
   it("sends words that name no agent to the agent that has the card", () => {
     const cooks = [{ name: "otter" }, { name: "ash" }];
-    expect(discussionMessage("yoke-7k2", "done yet?", cooks, false, "Otter")).toEqual({ message: "@otter re: task-7k2 done yet?", recipient: "@otter done yet?" });
+    expect(discussionMessage("yoke-7k2", "done yet?", cooks, false, "Otter")).toEqual({ message: "@otter re: task-7k2 done yet?", recipient: "@otter re: task-7k2 done yet?" });
     // Naming an agent first still picks it; a holder who isn't one of the project's agents adds nothing.
     expect(discussionMessage("yoke-7k2", "@ash done yet?", cooks, false, "otter").message).toBe("@ash re: task-7k2 done yet?");
     expect(discussionMessage("yoke-7k2", "done yet?", cooks, false, "Dana").message).toBe("re: task-7k2 done yet?");
@@ -133,8 +133,18 @@ describe("discussionMessage", () => {
 
   it("names an agent written by its given name by its own, so the message still opens with it", () => {
     const cooks = [{ name: "Fern", label: "Fern" }, { name: "cx-9", label: "Fern Helper" }];
-    expect(discussionMessage("yoke-7k2", "@Fern Helper, done yet?", cooks, false, "Fern")).toEqual({ message: "@cx-9, re: task-7k2 done yet?", recipient: "@cx-9, done yet?" });
+    expect(discussionMessage("yoke-7k2", "@Fern Helper, done yet?", cooks, false, "Fern")).toEqual({ message: "@cx-9, re: task-7k2 done yet?", recipient: "@Fern Helper, done yet?" });
     expect(discussionMessage("yoke-7k2", "@Fern done yet?", cooks, false).message).toBe("@Fern re: task-7k2 done yet?");
+  });
+
+  it("keeps the agent the words name, whatever longer name its own would start", () => {
+    const cooks = [{ name: "ranker", label: "Hazel" }, { name: "tests", label: "ranker Helper" }];
+    expect(discussionMessage("yoke-7k2", "@Hazel Helper status?", cooks, false)).toEqual({ message: "@ranker re: task-7k2 Helper status?", recipient: "@Hazel Helper status?" });
+    // The card's holder, put ahead of words that would go on with its name.
+    expect(discussionMessage("yoke-7k2", "Helper status?", cooks, false, "ranker")).toEqual({ message: "@ranker re: task-7k2 Helper status?", recipient: "@ranker re: task-7k2 Helper status?" });
+    // An agent of another project whose name starts with one here's.
+    const elsewhere = [{ handle: "ranker Lead", project: "I", label: "ranker Lead", given: true as const }];
+    expect(discussionMessage("yoke-7k2", "@ranker Lead status?", cooks, false, null, elsewhere)).toEqual({ message: "re: task-7k2 @ranker Lead status?", recipient: "@ranker Lead status?" });
   });
 
   const cooks = [{ name: "otter" }];
