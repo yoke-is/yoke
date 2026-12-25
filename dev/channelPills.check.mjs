@@ -1,7 +1,7 @@
 // Headless check of the Channels list's pills: a channel's pill is the same size and in the same
 // place open or not, with its gear inside it; the pills stand apart; nothing about a channel's
-// agents, people or Undo sits under them, and Undo is in the settings the gear opens. A private
-// channel's short name shows whole beside a count of unread mentions. From the keyboard too, in a wide window and a narrow chat. All fixture data. SHOT_TAG=before only takes
+// agents, people or Undo sits under them, and Undo is in the settings the gear opens. From the
+// keyboard too, in a wide window and a narrow chat. All fixture data. SHOT_TAG=before only takes
 // the pictures.
 //   python3 scripts/check-ui.py --timeout 400 --base origin/main -- node dev/channelPills.check.mjs [OUT_DIR]
 import { chromium, webkit } from 'playwright-core';
