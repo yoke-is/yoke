@@ -33,12 +33,6 @@ it("falls back when the keyed element is gone or disabled, and leaves focus alon
   expect(redraw(btn("b"))).toBe("body");
 });
 
-it("re-keying an element without a fallback drops the old one", () => {
-  const b = btn("a", "x");
-  focusKeyed(b, "a");
-  expect(b.dataset.focusFallback).toBeUndefined();
-});
-
 it("tries several fallbacks in the order given", () => {
   const from = () => {
     const b = focusKeyed(document.createElement("button"), "a", "x", "y");
@@ -49,4 +43,10 @@ it("tries several fallbacks in the order given", () => {
   expect(redraw(btn("y"), btn("x"))).toBe("x");
   from();
   expect(redraw(btn("y"))).toBe("y");
+});
+
+it("re-keying an element without a fallback drops the old one", () => {
+  const b = btn("a", "x");
+  focusKeyed(b, "a");
+  expect(b.dataset.focusFallback).toBeUndefined();
 });
