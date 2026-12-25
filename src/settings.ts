@@ -2,9 +2,9 @@
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
 import { scrollToShow } from "./settingsNavLogic";
-import { buildCleanupSection } from "./buildCleanup";
 import { fleetSection } from "./fleet";
 import { autoscaleSection } from "./autoscale";
+import { buildCleanupSection } from "./buildCleanup";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
 import { themeChoices } from "./theme";
