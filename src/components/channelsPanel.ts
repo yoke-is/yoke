@@ -368,14 +368,15 @@ export function forChosenPeople(project: string, id: string): boolean {
 }
 
 /** Read a project's channels again when `events`, about to be shown, bring an invited person's
- *  message no read has looked for: until then it would show in General. The answer says whether
- *  they were read. */
+ *  message, or anyone's to an Owner's own agent, that no read has looked for: until then it would
+ *  show in General. The answer says whether they were read. */
 export async function placeArrivals(project: string, events: readonly ChatEvent[]): Promise<boolean> {
   // Not read yet: the first read, still to start, has the message.
   if (isGuestIn(project) || !(views.has(project) || loading.has(project))) return false;
   const before = views.get(project);
   const seen = lookedFor.get(project) ?? new Set<string>();
-  const fresh = events.flatMap((e) => (e.type === "sent" && e.author?.role === "guest" && !before?.placed[e.id] && !seen.has(e.id) ? [e.id] : []));
+  const placedByCore = (e: ChatEvent) => (e.type === "sent" ? e.author?.role === "guest" : e.type === "bot" && e.role === "me");
+  const fresh = events.flatMap((e) => (placedByCore(e) && !before?.placed[e.id] && !seen.has(e.id) ? [e.id] : []));
   if (!fresh.length) return false;
   if (loading.has(project)) {
     // The read under way may have started before the message was placed.
