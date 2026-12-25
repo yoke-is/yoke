@@ -55,14 +55,12 @@ async function restore(back: readonly DismissItem[], next?: string) {
 let note: { from: string; el: HTMLElement } | null = null;
 
 export function dismissedNote(at = INBOX): HTMLElement | null {
-  const { latest, problem, unsaved } = dismissNotice(at);
-  if (!latest.length && !problem) return null;
-  const from = JSON.stringify([at, latest.map((i) => [i.key, i.title]), problem, unsaved.length]);
+  const { problem, back } = dismissNotice(at);
+  if (!back.length && !problem) return null;
+  const from = JSON.stringify([at, back.map((i) => [i.key, i.title]), problem]);
   if (note?.from === from) return note.el;
-  // What failed comes first; once it is put back, the last Undo is offered again.
-  const [label, any, back] = problem ? ["Put back", unsaved.length, () => dismissNotice(at).unsaved] as const : ["Undo", latest.length, () => dismissNotice(at).latest] as const;
-  const undo = any ? focusKeyed(button(label, () => void restore(back()), "link"), "inbox-dismiss-undo") : null;
-  const el = h("p", { class: "inbox-dismissed-note", role: "status" }, problem || `Dismissed ${named(latest)}.`, undo ? " " : null, undo);
+  const undo = back.length ? focusKeyed(button(problem ? "Put back" : "Undo", () => void restore(dismissNotice(at).back), "link"), "inbox-dismiss-undo") : null;
+  const el = h("p", { class: "inbox-dismissed-note", role: "status" }, problem || `Dismissed ${named(back)}.`, undo ? " " : null, undo);
   note = { from, el };
   return el;
 }

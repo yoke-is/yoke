@@ -18,11 +18,11 @@ let loaded = false;
 let loading = false;
 /** What was dismissed last, by one press, for the Undo offered right after. */
 let latest: readonly DismissItem[] = [];
-let problem = "";
-/** What a failed Put back left dismissed, to try again. */
-let unsaved: readonly DismissItem[] = [];
-/** Whether `problem` has been on screen: a change that fails once the person has left waits there. */
-let read = true;
+/** The last change that wasn't saved, and whether it has been on screen: one that fails once the
+ *  person has left waits there. */
+let failed: { items: readonly DismissItem[]; dismissed: boolean; seen: boolean } | null = null;
+/** Whether what was dismissed couldn't be read. */
+let unread = false;
 /** Where that was pressed: the Inbox, or a project whose person panel lists checklist items. */
 let place: string = INBOX;
 /** Whether a panel has shown the notice since the last redraw began. */
@@ -42,21 +42,26 @@ export const dismissedBefore = (item: DismissItem, when: number) => isDismissed(
 /** Whether any item of `kind` is dismissed. */
 export const anyDismissed = (kind: string) => [...saved.keys(), ...sending.keys()].some((key) => kindOf(key) === kind && !!kept(key));
 
-/** The notice as `at` shows it: its own, and in the Inbox also that nothing could be read. */
-export function dismissNotice(at: string) {
-  if (place !== at) return { latest: [], problem: at === INBOX && !loaded ? problem : "", unsaved: [] };
-  shown = read = true;
-  return { latest, problem, unsaved };
+/** The notice as `at` shows it: its own, and in the Inbox also that nothing could be read. `back` is
+ *  what its button puts back. Only what is still dismissed counts: an item can stop waiting, or ask
+ *  something new, while the notice is up. */
+export function dismissNotice(at: string): { problem: string; back: readonly DismissItem[] } {
+  if (place !== at) return { problem: at === INBOX && unread ? UNREAD : "", back: [] };
+  shown = true;
+  const off = (items: readonly DismissItem[]) => items.filter((i) => kept(i.key));
+  if (failed) {
+    failed.seen = true;
+    const items = failed.dismissed ? failed.items : off(failed.items);
+    if (items.length) return { problem: `${named(items)} ${items.length === 1 ? "wasn't" : "weren't"} ${failed.dismissed ? "dismissed" : "put back"}. Try again.`, back: failed.dismissed ? [] : items };
+  }
+  return { problem: unread ? UNREAD : "", back: off(latest) };
 }
 
 /** Before each redraw: the notice ends once the person leaves the Inbox, or the panel it is in. */
 export function endDismissNotice(inInbox: boolean) {
   if (place === INBOX ? !inInbox : !shown) {
     latest = [];
-    if (loaded && read) {
-      problem = "";
-      unsaved = [];
-    }
+    if (failed?.seen) failed = null;
     place = INBOX;
   }
   shown = false;
@@ -74,18 +79,16 @@ function send(items: readonly DismissItem[], dismissed: boolean) {
   const rows = items.map(({ key, ask, logged }) => ({ key, ask: ask ?? null, title: logged }));
   const changes = rows.map((i) => ({ to: dismissed ? { ...i, at: Date.now() } : null }));
   rows.forEach((i, n) => sending.set(i.key, changes[n]));
-  problem = "";
-  unsaved = [];
+  failed = null;
   last = last.then(async () => {
     try {
       take(await call<Dismissed[]>("inbox_dismiss", { items: rows, dismissed }));
       loaded = true;
+      unread = false;
     } catch {
-      // One whose dismissal wasn't saved either is listed, as Put back asked.
-      const wrong = dismissed ? items : items.filter((i) => saved.has(i.key));
-      problem = wrong.length ? `${named(wrong)} ${wrong.length === 1 ? "wasn't" : "weren't"} ${dismissed ? "dismissed" : "put back"}. Try again.` : "";
-      unsaved = dismissed ? [] : wrong;
-      read = !problem;
+      // One changed again since is what that change makes it.
+      const wrong = items.filter((i, n) => sending.get(i.key) === changes[n]);
+      failed = wrong.length ? { items: wrong, dismissed, seen: false } : null;
       if (dismissed && latest === items) latest = [];
     }
     rows.forEach((i, n) => { if (sending.get(i.key) === changes[n]) sending.delete(i.key); });
@@ -136,9 +139,9 @@ export async function loadDismissed() {
     try {
       take(await call<Dismissed[]>("inbox_dismissed"));
       loaded = true;
-      problem = "";
+      unread = false;
     } catch {
-      if (!loaded) problem = UNREAD;
+      if (!loaded) unread = true;
     }
     loading = false;
     render();

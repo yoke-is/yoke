@@ -44,6 +44,8 @@ interface Read {
   at: number;
   loading: boolean;
   comments: Map<string, Comment[]>;
+  /** The tasks an open card read while this was out, whose newer comments stand. */
+  noted: Set<string>;
 }
 const reads = new Map<string, Read>();
 /** Redraws an Inbox left on screen, so it reads again. */
@@ -58,14 +60,14 @@ export function readMergeAsks(waiting: readonly Waiting[], now = Date.now()) {
     const ids = beads.join(" ");
     const last = reads.get(project);
     if (last?.loading || (last?.ids === ids && now - last.at < READ_MS)) continue;
-    const read: Read = { ids, at: now, loading: true, comments: last?.comments ?? new Map() };
+    const read: Read = { ids, at: now, loading: true, comments: last?.comments ?? new Map(), noted: new Set() };
     reads.set(project, read);
     void call<Record<string, Comment[] | null> | null>("bead_blocked_comments", { id: project, beads }).then(
       (got) => {
         const before = JSON.stringify([...read.comments]);
         // A task whose read failed answers null: what was read of it before stands.
         const next = new Map([...read.comments].filter(([id]) => set.has(id)));
-        for (const [id, comments] of Object.entries(got ?? {})) if (Array.isArray(comments)) next.set(id, comments);
+        for (const [id, comments] of Object.entries(got ?? {})) if (Array.isArray(comments) && !read.noted.has(id)) next.set(id, comments);
         read.comments = next;
         read.loading = false;
         if (JSON.stringify([...next]) !== before) render(SOON);
@@ -99,8 +101,10 @@ export const latestNote = (comments: readonly Comment[] | undefined): Comment | 
 
 /** Keep what an open card read of a task when it has more comments than the list's own read. */
 export function noteComments(project: string, id: string, comments: Comment[]) {
-  const had = reads.get(project)?.comments;
-  if (had && comments.length > (had.get(id)?.length ?? 0)) had.set(id, comments);
+  const read = reads.get(project);
+  if (!read || comments.length <= (read.comments.get(id)?.length ?? 0)) return;
+  read.comments.set(id, comments);
+  read.noted.add(id);
 }
 
 /** The waiting tasks whose Unblock note asks for approval to merge a pull request it names, each

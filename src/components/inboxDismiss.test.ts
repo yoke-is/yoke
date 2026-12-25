@@ -360,12 +360,13 @@ it("Undo pressed again after the item stopped waiting takes the note away and no
   const w = await open();
   dismissButtons()[0].click();
   await w.settle();
+  // The window still shows it for a moment after.
+  const undo = $(".inbox-dismissed-note button")!;
   live.open.delete("p");
   await w.settle();
-  expect(core.items.size).toBe(0);
+  expect([core.items.size, $(".inbox-dismissed-note")]).toEqual([0, null]);
   const failed = vi.fn();
   process.on("uncaughtException", failed);
-  const undo = $(".inbox-dismissed-note button")!;
   undo.click();
   app.render.mockClear();
   undo.click();
@@ -399,7 +400,8 @@ it("a card's Dismiss is for the ask the card shows: a newer one read behind it s
     expect(card.says()).toContain("PR #49");
     card.dismiss();
     await w.settle();
-    expect(w.badge()).toBe(1);
+    // Nothing went, so nothing says it did.
+    expect([w.badge(), $(".inbox-dismissed-note")]).toEqual([1, null]);
   } finally { vi.useRealTimers(); }
 });
 
@@ -437,6 +439,45 @@ it("a Put back that wasn't saved is tried again for that item alone, and the las
   expect([[...core.items.keys()], $(".inbox-dismissed-note")?.textContent]).toEqual([["project|p"], "Dismissed “AD is blocked”. Undo"]);
 });
 
+it("a list read already out when a card's newer ask is dismissed doesn't bring the task back", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000_000_000 });
+  try {
+    kinds["merge approval"].wait();
+    const w = await open();
+    const old = structuredClone(core.comments);
+    const base = app.call.getMockImplementation()!;
+    let go = () => {};
+    app.call.mockImplementation((cmd: string, args?: Record<string, unknown>) => (cmd === "bead_blocked_comments" ? new Promise((r) => (go = () => r(old))) : base(cmd, args)));
+    vi.setSystemTime(Date.now() + 61_000);
+    await w.settle();
+    kinds["merge approval"].anew!();
+    const card = await openCard(w);
+    expect(card.says()).toContain("PR #50");
+    card.dismiss();
+    await w.settle();
+    go();
+    app.call.mockImplementation(base);
+    await w.settle();
+    expect([w.badge(), core.items.size]).toEqual([0, 1]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("a failed Put back of an item that then stops waiting has nothing left to say", async () => {
+  kinds["on-screen choice"].wait();
+  live.read.add("p");
+  const w = await open();
+  dismissButtons()[0].click();
+  await w.settle();
+  core.fail = true;
+  $(".inbox-dismissed-note button")!.click();
+  await w.settle();
+  expect($(".inbox-dismissed-note")?.textContent).toContain("wasn't put back");
+  core.fail = false;
+  live.open.delete("p");
+  await w.settle();
+  expect([core.items.size, $(".inbox-dismissed-note")]).toEqual([0, null]);
+});
+
 it("an Undo that fails after the person left the Inbox says so when they are back", async () => {
   kinds["project row"].wait();
   const w = await open();
@@ -462,7 +503,7 @@ it("an Undo that fails after the person left the Inbox says so when they are bac
   expect($(".inbox-dismissed-note")).toBeNull();
 });
 
-it("says nothing when neither a dismissal nor its Undo was saved: the item is listed, as asked", async () => {
+it.each([true, false])("says nothing when a dismissal that wasn't saved was already undone (the Undo not saved either: %s)", async (both) => {
   kinds["project row"].wait();
   const w = await open();
   let go = () => {};
@@ -472,8 +513,11 @@ it("says nothing when neither a dismissal nor its Undo was saved: the item is li
   await new Promise((r) => setTimeout(r));
   document.body.replaceChildren((await import("./inboxView")).inboxView());
   $(".inbox-dismissed-note button")!.click();
+  const base = app.call.getMockImplementation()!;
+  if (!both) app.call.mockImplementation((cmd: string, args?: Record<string, unknown>) => { core.fail = false; return base(cmd, args); });
   go();
   await w.settle();
+  app.call.mockImplementation(base);
   expect([w.badge(), $(".inbox-dismissed-note")]).toEqual([1, null]);
 });
 
