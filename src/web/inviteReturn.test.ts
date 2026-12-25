@@ -30,7 +30,7 @@ it("opens the exact signed-in invitation over an existing room and offers a sing
   let current = old;
   invoke.mockImplementation(async (command: string, args: unknown) => {
     switch (command) {
-      case "app_mode": return { mode: "guest", room: view(old) };
+      case "app_mode": return { mode: "guest", rooms: [view(old)] };
       case "list_projects": return current === old ? [project(old, "Old project")] : [project(old, "Old project"), project(invited, "Invited project")];
       case "guest_view": return view(current);
       case "guest_open": return new Promise(resolve => { finishOld = resolve; });
@@ -86,7 +86,7 @@ it("puts an invite that fails in the Join form with its reason when no project i
   const joins: unknown[] = [];
   invoke.mockImplementation(async (command: string, args: unknown) => {
     switch (command) {
-      case "app_mode": return { mode: "guest", room: null };
+      case "app_mode": return { mode: "guest", rooms: [] };
       case "list_projects": return [];
       case "web_invites": return { invites: [], failed: false };
       case "web_resume_join": return invite;
@@ -111,7 +111,7 @@ it("keeps the invite in the Join form when the person closes the question for th
   const joins: unknown[] = [];
   invoke.mockImplementation(async (command: string, args: unknown) => {
     switch (command) {
-      case "app_mode": return { mode: "guest", room: null };
+      case "app_mode": return { mode: "guest", rooms: [] };
       case "list_projects": return [];
       case "web_invites": return { invites: [], failed: false };
       case "web_resume_join": return invite;
@@ -146,7 +146,7 @@ it("waits on the join still finishing, but leaves someone on another project the
   invoke.mockImplementation(async (command: string) => {
     asked.push(command);
     switch (command) {
-      case "app_mode": return { mode: "guest", room: joining };
+      case "app_mode": return { mode: "guest", rooms: [joining] };
       case "list_projects": return done ? [onMac, garden] : [onMac];
       case "web_invites": return { invites: [], failed: false };
       case "guest_view": return done ? { ...joining, member: "test-member", connected: true } : joining;
@@ -194,7 +194,7 @@ it("says why an invite was refused when Add project is open by then", async () =
   const joining = { room: invited, member: "", name: "Sam", connected: false, host_online: false, admitted: false, access: "viewer", removed: false, problem: null, omitted_beads: 0, outbox: [] };
   invoke.mockImplementation(async (command: string) => {
     switch (command) {
-      case "app_mode": return { mode: "guest", room: joining };
+      case "app_mode": return { mode: "guest", rooms: [joining] };
       case "list_projects": return [];
       case "web_invites": return { invites: [], failed: false };
       case "guest_view": return joining;

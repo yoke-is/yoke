@@ -206,7 +206,7 @@ it('keeps the reason a saved join was refused for until the page listens', async
   await expect.poll(() => sockets.length).toBe(1);
   sockets[0].onclose!({ code: 4003, reason: 'not a member' } as CloseEvent);
   await expect.poll(async () => (await store.rooms('A')).length).toBe(0);
-  expect(await client.invoke('app_mode')).toMatchObject({ room: null });
+  expect(await client.invoke('app_mode')).toMatchObject({ rooms: [] });
   const heard: unknown[] = [];
   await client.listen('guest-forgotten', ({ payload }) => heard.push(payload));
   expect(heard).toEqual([{ room, why: "This invite was already used, or isn't valid. Ask the owner for a new link." }]);

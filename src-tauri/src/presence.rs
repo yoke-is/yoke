@@ -795,6 +795,13 @@ struct Feedback<'a> {
 /// What the key of a note of Yoke's own starts with.
 const NOTE_KEY: &str = "note:";
 fn host_response(e: &Event) -> Option<u64> {
+    // The host's iMessage brought into the thread isn't them writing in Yoke; their message that
+    // quotes one is.
+    if crate::chat::private_to_host(e)
+        && !matches!(e, Event::Sent { text, .. } if text.starts_with(crate::chat::IMESSAGE_QUOTED))
+    {
+        return None;
+    }
     match e {
         Event::Sent { at, author, .. } if author.role == Role::Host => Some(*at),
         Event::Bot {
@@ -918,7 +925,7 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
     let host_request = |id: &str| {
         events.iter().any(|x| matches!(x, Event::Sent { id: request, author, .. } if request == id && author.role == Role::Host))
     };
-    match e {
+    let found = match e {
         // What an agent posts unasked is copied only when it needs the person, as `itemsIn` in
         // src/attention.ts decides for this Mac's banners.
         Event::Posted { id, at, text, .. } if urgent || has_marker(text, NEEDS_ANSWER_MARKER) || needs_one_reading(text) || asks_unmarked(text) => Some(Feedback { key: format!("post:{id}"), at: *at, message: id, text: text.into() }),
@@ -929,7 +936,10 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
         Event::Reply { id, file, at, text, .. } if host_request(id) && (urgent || has_marker(text, NEEDS_ANSWER_MARKER) || !has_marker(text, ROOM_MARKER)) => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, message: id, text: text.into() }),
         Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, message: id, text: text.into() }),
         _ => None,
-    }
+    };
+    // The host's iMessage, what answers it and Yoke's notes about it are never copied to Plow. Asked
+    // last, only of what would be copied: it reads the whole thread.
+    found.filter(|_| !crate::chat::host_only(e, &crate::chat::private_ids(events)))
 }
 
 /// What agents read from `~/.yoke/presence.json`: whether the person is Here (Yoke alone reaches
@@ -1878,6 +1888,73 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
     }
 
     #[test]
+    fn an_answer_to_the_hosts_imessage_is_never_copied_while_away() {
+        let s = setup();
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let mut private = Event::Sent {
+            ticket: None,
+            group_id: None,
+            unwatched: false,
+            id: "i1".into(),
+            at: 1_500,
+            text: crate::chat::imessage_text(&from, "My bank PIN is 4321"),
+            to: s.project.clone(),
+            label: String::new(),
+            cook: None,
+            context: None,
+            author: Author {
+                role: Role::Host,
+                ..Author::default()
+            },
+        };
+        add(&s, &private);
+        // An ordinary message beside it, whose answer is copied.
+        if let Event::Sent { id, at, text, .. } = &mut private {
+            *id = "m1".into();
+            *at = 1_600;
+            *text = "Is the release out?".into();
+        }
+        add(&s, &private);
+        s.presence.set(Mode::Away, 3_000, false).unwrap();
+        tick(&s, 4_000, true);
+        let reply = |id: &str, text: &str| -> Event {
+            serde_json::from_value(serde_json::json!({"type":"reply","id":id,"at":6_000,
+                "file":format!("{id}.md"),"seq":null,"is_final":true,"text":text}))
+            .unwrap()
+        };
+        add(
+            &s,
+            &reply(
+                "i1",
+                "<!-- yoke:needs-answer -->\nYou said your PIN is 4321: pay it now?",
+            ),
+        );
+        add(
+            &s,
+            &reply(
+                "m1",
+                "<!-- yoke:needs-answer -->\nThe release is out. Announce it?",
+            ),
+        );
+        tick(&s, 7_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(
+            sent[0].1.contains("The release is out. Announce it?"),
+            "{}",
+            sent[0].1
+        );
+        assert!(
+            sent.iter().all(|(_, text)| !text.contains("4321")),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
     fn a_single_away_copy_leaves_out_protocol_markers_even_after_a_review_notice() {
         let s = setup();
         // Asked before going Away: a message sent in Yoke after it would bring it back Here.
@@ -2157,6 +2234,47 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         post(&s, "o2", 2_000 + 13 * 60_000, "Another");
         tick(&s, 2_000 + 14 * 60_000, true);
         assert_eq!(sends(&s.plow).len(), 1, "back Here: nothing more goes out");
+    }
+
+    #[test]
+    fn the_hosts_imessage_in_the_thread_doesnt_end_away() {
+        let s = setup();
+        post(&s, "o1", 2_000, "A question for you");
+        let snap = tick(&s, 2_000 + 10 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let e: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id":"i", "at": 2_000 + 11 * 60_000, "to": s.project, "label":"AP",
+            "text": crate::chat::imessage_text(&from, "from my phone")
+        }))
+        .unwrap();
+        add(&s, &e);
+        // Yoke's note that it still waits, which needs the host, isn't copied to Plow.
+        let copies = sends(&s.plow).len();
+        let peer = |name: &str| serde_json::json!({"name":name,"project":s.project});
+        let note = serde_json::from_value(serde_json::json!({
+            "type":"agent_chat", "id":"not-picked-up-i", "at": 2_000 + 11 * 60_000 + 1,
+            "from":peer("Yoke"), "to":peer("you"), "reply_to":"i",
+            "text":"<!-- yoke:needs-answer -->\nNot picked up: AP isn't working on your message “from my phone”."
+        }))
+        .unwrap();
+        add(&s, &note);
+        let snap = tick(&s, 2_000 + 12 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
+        assert_eq!(sends(&s.plow).len(), copies);
+        // Their message in Yoke that quotes it does end Away.
+        let quoted = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id":"q", "at": 2_000 + 13 * 60_000, "to": s.project, "label":"AP",
+            "text": format!("{} x -->\nThanks", crate::chat::IMESSAGE_QUOTED)
+        }))
+        .unwrap();
+        add(&s, &quoted);
+        let snap = tick(&s, 2_000 + 14 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Here, false));
     }
 
     #[test]
