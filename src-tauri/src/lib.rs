@@ -264,6 +264,7 @@ const HOST_ONLY: &[&str] = &[
     "set_knightwatch_mode",
     "set_lead_audit",
     "set_risk_levels",
+    "ship_board",
     "site_access_set",
     "site_deploy",
     "site_deploy_state",
@@ -4229,6 +4230,25 @@ async fn pull_request_stage(
             id.as_deref(),
             repo.as_deref(),
             number,
+        )?)
+    })
+    .await
+}
+
+/// A project's pull requests with their tasks, and how far each has got.
+#[tauri::command]
+async fn ship_board(
+    b: State<'_, Bridge>,
+    stop: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<pull_requests::ship_board::ShipBoard> {
+    let go = stop.unstopped_since();
+    blocking(&b, move |b| {
+        Ok(pull_requests::ship_board::read(
+            b,
+            &id,
+            chat::now_ms(),
+            &go,
         )?)
     })
     .await
@@ -10072,9 +10092,6 @@ pub fn run() {
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
         presence::PresenceLoop::new(project_chat::EVERY, move || {
             let running = || !s.is_stopped();
-            if !running() {
-                return;
-            }
             let changed = |project: &str| {
                 if let Some(app) = window.get() {
                     use tauri::Emitter;
@@ -10568,6 +10585,7 @@ pub fn run() {
             open_url,
             pull_request,
             pull_request_stage,
+            ship_board,
             open_spoken_content,
             open_in_app,
             get_settings,
