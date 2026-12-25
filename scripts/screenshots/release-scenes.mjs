@@ -136,15 +136,17 @@ export const SCENES = {
     alt: 'Thumbs up, thumbs down and Annotate on an image in chat',
     query: 'media',
     steps: [
-      { text: 'Give an image a thumbs up or down.', at: "[data-release-frame] .image-tool[aria-label='Thumbs up']" },
-      { text: 'Choose Annotate to draw on it and send it back.', at: "[data-release-frame] .image-tool[aria-label='Annotate']" },
+      { text: 'Give an image a thumbs up or down.', at: "main.chat .message-media .image-tool[aria-label='Thumbs up']" },
+      { text: 'Choose Annotate to draw on it and send it back.', at: "main.chat .message-media .image-tool[aria-label='Annotate']" },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
-      const media = page.locator('main.chat .message-media:has(.image-feedback)').last();
+      // A class, not frame(): the redraw after the image has loaded replaces the message.
+      const selector = 'main.chat .message-media:has(.image-feedback):not(:has(.message-image.loading))';
+      const media = page.locator(selector).first();
       await bring(media);
       await media.hover();
-      return { selector: await frame(media) };
+      return { selector };
     },
   },
   reply: {
