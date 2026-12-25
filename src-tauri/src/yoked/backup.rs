@@ -227,6 +227,11 @@ impl Pending {
         made.commits.iter().chain(rest).cloned().collect()
     }
 
+    /// Whether all there is wasn't made there.
+    fn only_elsewhere(&self) -> bool {
+        self.0.commits.is_empty() && self.rest() == Some(ELSEWHERE)
+    }
+
     /// Why what waits for no push isn't on the branch.
     fn rest(&self) -> Option<&'static str> {
         let made = &self.0;
@@ -1025,7 +1030,8 @@ fn out_of_time<'a>(
         Ok(all) if all.is_empty() => return None,
         all => all.is_ok(),
     };
-    let over = |w: &str| PASSING.contains(&w) || w == REFUSED || w == UNREAD && read;
+    let over =
+        |w: &str| PASSING.contains(&w) || [REFUSED, ELSEWHERE].contains(&w) || w == UNREAD && read;
     let else_ = match (refused, stopped) {
         (true, _) => REFUSED,
         (_, true) => STOPPED,
@@ -1042,8 +1048,7 @@ fn ran_out(shared: &Arc<Shared>, id: &str) {
             return;
         };
         let now = take.unsaved_now(shared);
-        let elsewhere =
-            (now.as_ref()).is_ok_and(|p| p.0.commits.is_empty() && p.rest() == Some(ELSEWHERE));
+        let elsewhere = now.as_ref().is_ok_and(Pending::only_elsewhere);
         let all = now.map(|p| p.all());
         let mut s = shared.lock();
         // What is said once the hold ended stands.
@@ -1099,12 +1104,14 @@ fn settle(shared: &Arc<Shared>, working: &[Working], since: Option<Instant>) {
         // What was finished had its last push before the server heard, and its agent may since have
         // gone on to another task in the same folder.
         let now = (!t.over && !finished).then(|| {
-            let new = |w: Wip| t.news(shared, &w).map(|p| p.all());
+            let new = |w: Wip| t.news(shared, &w).map(|p| (p.only_elsewhere(), p.all()));
             wip(shared, || false).and_then(new).ok()
         });
-        let any = matches!(&now, Some(Some(all)) if !all.is_empty());
+        let any = matches!(&now, Some(Some((_, all))) if !all.is_empty());
+        // Its agent has committed on top since the row said whose commits they were.
+        let own = matches!(&now, Some(Some((false, _)))) && t.why.as_deref() == Some(ELSEWHERE);
         // Its agent dropped what a row was about.
-        let nothing = matches!(&now, Some(Some(all)) if all.is_empty()) && !t.moved;
+        let nothing = matches!(&now, Some(Some((_, all))) if all.is_empty()) && !t.moved;
         let again = t.over && t.why.as_deref() == Some(ELSEWHERE) && {
             let mut s = shared.lock();
             let tried = s.backup.tried.entry(id.clone()).or_default();
@@ -1119,10 +1126,10 @@ fn settle(shared: &Arc<Shared>, working: &[Working], since: Option<Instant>) {
         // It isn't tried again now, whatever is answered or resumed.
         let passing = t.why.as_deref().is_some_and(|w| PASSING.contains(&w));
         let gave_up = !t.over && !t.moved && !nothing && passing;
-        let left = any && (t.why.is_none() || t.moved);
+        let left = any && (t.why.is_none() || t.moved || own);
         let mut s = shared.lock();
         if let (Some(all), Some(t)) = (now, s.backup.saved.takes.get_mut(&id)) {
-            t.unsaved = all.unwrap_or_default();
+            t.unsaved = all.map(|(_, all)| all).unwrap_or_default();
         }
         if left || gave_up {
             let why = ended(&s, &id);

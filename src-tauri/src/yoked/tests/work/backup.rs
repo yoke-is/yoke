@@ -2127,3 +2127,35 @@ fn a_commit_made_before_the_node_noted_the_take_goes() {
     }
     s.sees(&r, "t-1", &one);
 }
+
+#[test]
+fn a_commit_on_top_of_ones_made_in_another_folder_is_shown_for_its_own_reason() {
+    for finished in [true, false] {
+        let mut r = project(private, SOON);
+        let mut a = r.worker("a1");
+        let mut s = r.server(LEASE, json!([]));
+        takes(&mut s, &mut a, "t-1", 1);
+        work_from_elsewhere(&r, &a);
+        s.sees_why(&mut r, "weren't made there");
+        only_the_finish_looks(&r);
+        commit(&a.folder, "own");
+        if finished {
+            {
+                let mut n = r.n.shared.lock();
+                n.backup.call = Duration::ZERO;
+                let id = n.work.holding("a1", "t-1").unwrap();
+                n.backup.hold(&id);
+            }
+            finishes(&mut s, &mut a, "t-1");
+        } else {
+            lost(&r, &mut s, &a, "t-1", 1);
+        }
+        looks(&mut s);
+        let has = if finished {
+            "didn't go through"
+        } else {
+            "hold on the task ended"
+        };
+        assert!(r.why().contains(has), "{finished}: {}", r.shown());
+    }
+}
