@@ -1034,6 +1034,13 @@ describe("a voice note beside a box in use", () => {
           else emit({ type: "partial", text: e });
         }
       },
+      /** A reply is about to be read aloud: the mic closes, and its last words come. */
+      prepare: async () => {
+        const ready = vc.controller.prepareAutomaticReply();
+        await flush();
+        emit({ type: "final", text: "" });
+        await ready;
+      },
       record: async () => {
         noteHasMic(true);
         await flush();
@@ -1063,10 +1070,10 @@ describe("a voice note beside a box in use", () => {
   });
 
   it.each(["playing", "being prepared"])("isn't sent when a reply that was %s ends, though a countdown ran before it", async (reply) => {
-    const { vc, sent, say, record, insert, quiet, box } = await beside();
+    const { vc, sent, say, prepare, record, insert, quiet, box } = await beside();
     say("on", "off", DRAFT, "end");
     if (reply === "playing") vc.controller.setPlayback(true);
-    else await vc.controller.prepareAutomaticReply();
+    else await prepare();
     await record();
     insert(NOTE);
     if (reply === "playing") vc.controller.setPlayback(false);
@@ -1077,10 +1084,10 @@ describe("a voice note beside a box in use", () => {
   });
 
   it.each(["playing", "being prepared"])("a countdown starts over when a reply that was %s ends, with no note", async (reply) => {
-    const { vc, sent, say, quiet } = await beside();
+    const { vc, sent, say, prepare, quiet } = await beside();
     say("on", "off", DRAFT, "end");
     if (reply === "playing") vc.controller.setPlayback(true);
-    else await vc.controller.prepareAutomaticReply();
+    else await prepare();
     if (reply === "playing") vc.controller.setPlayback(false);
     else vc.controller.releaseAutomaticReply();
     await quiet();
