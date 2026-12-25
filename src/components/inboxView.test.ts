@@ -199,7 +199,7 @@ it("looking at a project's chat marks it read up to its newest message; another 
   expect(readCursors(HOST).p).toEqual({ k: "sent|s1", n: 1 });
   app.state.mode = { kind: "view" };
   noteInboxSeen();
-  expect(readCursors(HOST).p).toEqual({ k: "posted|q1", n: 2 });
+  expect(readCursors(HOST).p).toEqual({ k: "posted|q1", n: 2, before: ["reply|s1|f", "sent|s1"] });
 });
 
 it("Mark all read never moves a cursor back over an older copy of a thread", async () => {
@@ -213,7 +213,7 @@ it("Mark all read never moves a cursor back over an older copy of a thread", asy
   const mark = [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!;
   expect(mark.disabled).toBe(false);
   mark.click();
-  expect(readCursors(HOST)).toEqual({ p: { k: "posted|q1", n: 2 }, q: { k: "reply|s1|f", n: 1 } });
+  expect(readCursors(HOST)).toEqual({ p: { k: "posted|q1", n: 2 }, q: { k: "reply|s1|f", n: 1, before: ["sent|s1"] } });
   app.state.projects = app.state.projects.slice(0, 1);
 });
 
@@ -822,14 +822,17 @@ it("counts and lists a message to this person's own agent in a project they join
     expect(section.querySelector(".inbox-count")!.textContent).toBe("1");
     expect([...section.querySelectorAll("li")].map((li) => [".inbox-project", ".inbox-who", ".inbox-request-text"].map((c) => li.querySelector(c)!.textContent))).toEqual([["Garden", "Kim → @finch", "@finch check the page"]]);
     expect([...section.querySelectorAll("li button")].map((b) => b.textContent)).toEqual(["Approve", "Deny"]);
-    // The filter can't name a joined project, so picking one of this person's own hides none.
+    // No filter hides one, whichever project it names.
     const pickProject = (value: string) => {
       const pick = [...inboxView().querySelectorAll("select")].find((x) => [...x.options].some((o) => o.value === "p"))!;
       pick.value = value;
       pick.dispatchEvent(new Event("change"));
     };
-    pickProject("p");
-    expect(inboxView().querySelector("section[aria-label='Requests to your agents'] .inbox-who")!.textContent).toBe("Kim → @finch");
+    for (const project of ["p", "r"]) {
+      pickProject(project);
+      expect([...inboxView().querySelectorAll("select")].map((x) => x.value)).toContain(project);
+      expect(inboxView().querySelector("section[aria-label='Requests to your agents'] .inbox-who")!.textContent).toBe("Kim → @finch");
+    }
     pickProject("");
   } finally {
     state.projects = mine;
@@ -951,4 +954,83 @@ it("says how long a task labelled needs-you has been blocked, on its row", async
   expect(await row()).toBe("Blocked, start time not known");
   noteBlockStarts("p", null);
   needs.ids = [];
+});
+
+/** This Mac also joined Lena's project, as Ana. */
+async function joinLenas(events: ChatEvent[], more: object = {}) {
+  const { onTestFinished } = await import("vitest");
+  const state = app.state as typeof app.state & { joined?: object };
+  state.projects = [...state.projects, { id: "r", name: "Rocket", chief: "AD", kitchen: { host: "the owner's Mac" } }];
+  state.joined = { room: "r", member: "m-ana", name: "Ana", access: "collaborator", admitted: true, ...more };
+  chat.threads.set("r", events);
+  handles.own = ["ana"];
+  handles.self = ["ana"];
+  onTestFinished(() => { delete state.joined; });
+  return state;
+}
+const lena = { name: "Lena", role: "host" as const };
+const me = { id: "m-ana", name: "Ana", role: "guest" as const };
+const now = Date.now();
+const rocket: ChatEvent[] = [
+  { type: "sent", id: "a1", at: now - 9_000, text: "Is the page live?", to: "r", label: "AD", author: me },
+  { type: "reply", id: "a1", at: now - 8_000, file: "f", seq: 1, is_final: true, text: "It is live." },
+  { type: "sent", id: "l1", at: now - 7_000, text: "@Ana can you check it?", to: "r", label: "AD", author: lena },
+];
+const readFrom = (cursors: object) => localStorage.setItem("yoke.inbox.read", JSON.stringify(cursors));
+
+it("lists a mention and a reply from a joined project, counted, and one press opens each there", async () => {
+  await joinLenas(rocket);
+  readFrom({ host: { p: { k: eventKey(events[2]), n: 2 } }, "guest:m-ana": { r: { k: "sent|a1", n: 0 } } });
+  const { inboxView, inboxBadge, inboxUnreadCount, mentionCounts } = await import("./inboxView");
+  const el = inboxView();
+  const row = (title: string) => el.querySelector<HTMLButtonElement>(`section[aria-label='${title}'] .inbox-item`)!;
+  expect(sections(el)).toMatchObject({ Mentions: [expect.stringMatching(/RocketLenacan you check it\?/)], "New in your threads": [expect.stringMatching(/RocketADIt is live\./)] });
+  // With the question waiting in this Mac's own project.
+  expect([inboxBadge(), inboxUnreadCount(), mentionCounts().get("r")]).toEqual([3, 2, 1]);
+  row("Mentions").click();
+  expect([app.select.mock.lastCall, showInChat.mock.lastCall]).toEqual([["r"], ["r", "l1"]]);
+  row("New in your threads").click();
+  expect(showInChat.mock.lastCall).toEqual(["r", "a1"]);
+  // The project picker offers it, and picking it leaves its items alone.
+  const picker = el.querySelector<HTMLSelectElement>(".inbox-filter-project")!;
+  picker.value = "r";
+  picker.dispatchEvent(new Event("change"));
+  expect(Object.keys(sections(inboxView())).filter((s) => s !== "Only you can do")).toEqual(["Mentions", "New in your threads"]);
+});
+
+it("a joined project's items clear once its chat is read, or with Mark all read, which keeps this person's place there", async () => {
+  const state = await joinLenas(rocket);
+  readFrom({ "guest:m-ana": { r: { k: "sent|a1", n: 0 } } });
+  const { inboxView, noteInboxSeen } = await import("./inboxView");
+  const listed = () => Object.values(sections(inboxView())).flat().filter((t) => String(t).includes("Rocket")).length;
+  expect(listed()).toBe(2);
+  [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
+  expect(listed()).toBe(0);
+  expect(JSON.parse(localStorage.getItem("yoke.inbox.read")!)["guest:m-ana"].r).toEqual({ k: "sent|l1", n: 2, before: ["reply|a1|f", "sent|a1"] });
+
+  // Read in the chat instead.
+  readFrom({ "guest:m-ana": { r: { k: "sent|a1", n: 0 } } });
+  (await import("../mentionMarksLogic")).markOpened(localStorage, "r", "l1");
+  expect(listed()).toBe(2);
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  app.state.mode = { kind: "view" };
+  state.selected = "r";
+  noteInboxSeen();
+  app.state.mode = { kind: "inbox" };
+  state.selected = "p";
+  expect(listed()).toBe(0);
+});
+
+it("lists nothing from a joined project this person is shut out of, or a message its channel's closing took away", async () => {
+  const state = await joinLenas(rocket);
+  readFrom({ "guest:m-ana": { r: { k: "sent|a1", n: 0 } } });
+  const { inboxView, mentionCounts } = await import("./inboxView");
+  const listed = () => Object.values(sections(inboxView())).flat().filter((t) => String(t).includes("Rocket")).length;
+  expect(listed()).toBe(2);
+  // The backend leaves out what was said in a channel they can't read any more.
+  chat.threads.set("r", rocket.slice(0, 2));
+  expect(listed()).toBe(1);
+  chat.threads.set("r", rocket);
+  state.joined = { ...state.joined, removed: true };
+  expect([listed(), mentionCounts().get("r")]).toEqual([0, undefined]);
 });
