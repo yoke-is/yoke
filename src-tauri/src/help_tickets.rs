@@ -60,9 +60,37 @@ fn without_links(text: &str) -> String {
     LINK.replace_all(text, "a private link").into_owned()
 }
 
+/// A saved line of a thread with any link taken out of Help's words, as long as it was, with the
+/// message it is under and the links. None when it held none.
+fn clean_line(line: &str) -> Option<(String, String, Vec<String>)> {
+    if !line.contains("/support/t") {
+        return None;
+    }
+    let mut e = serde_json::from_str::<Event>(line).ok()?;
+    let Event::Bot { id, text, .. } = &e else {
+        return None;
+    };
+    let id = id.clone();
+    let links = LINK.find_iter(text).map(|l| l.as_str().into()).collect();
+    // A link is all one-byte characters, so as many characters are as many bytes.
+    let long = line.chars().count();
+    clean(&mut e).then(|| (format!("{:long$}", without_links(line)), id, links))
+}
+
+/// `lines` of a thread as `clean_threads` leaves them.
+pub fn cleaned(lines: &[u8]) -> Vec<u8> {
+    let clean = |l: &[u8]| {
+        let line = std::str::from_utf8(l.strip_suffix(b"\n")?).ok()?;
+        clean_line(line).map(|(new, ..)| new + "\n")
+    };
+    (lines.split_inclusive(|&b| b == b'\n'))
+        .flat_map(|l| clean(l).map_or_else(|| l.to_vec(), String::into_bytes))
+        .collect()
+}
+
 /// Move the links an earlier version saved in Help's lines of this Mac's own threads into the file
-/// here, so their person can still open them and nothing made from a thread holds one. A thread
-/// that can't be read or changed is tried again at the next launch.
+/// here, so their person can still open them and nothing made from a thread after this holds one.
+/// A thread that can't be read or changed is tried again at the next launch.
 pub fn clean_threads(dir: &Path) {
     let threads = match std::fs::read_dir(dir.join("threads")) {
         Ok(d) => d,
@@ -86,46 +114,29 @@ pub fn clean_threads(dir: &Path) {
 /// adding lines at its end.
 fn clean_thread(dir: &Path, path: &Path) -> Result<usize> {
     let mut lines = BufReader::new(std::fs::File::open(path)?);
-    let (mut at, mut line, mut cleaned) = (0u64, Vec::new(), 0);
+    let (mut at, mut line, mut found) = (0u64, Vec::new(), 0);
     loop {
         line.clear();
         let len = lines.read_until(b'\n', &mut line)?;
         // A line still being written is left for the next launch.
-        if line.last() != Some(&b'\n') {
-            return Ok(cleaned);
-        }
+        let Some(whole) = line.strip_suffix(b"\n") else {
+            return Ok(found);
+        };
         let start = at;
         at += len as u64;
-        let Ok(text) = std::str::from_utf8(&line[..len - 1]) else {
+        let Some((new, id, links)) = std::str::from_utf8(whole).ok().and_then(clean_line) else {
             continue;
         };
-        if !text.contains("/support/t") {
-            continue;
+        // Before the line loses them: this may be the only copy.
+        for link in &links {
+            keep(dir, &id, link)?;
         }
-        let Ok(mut e) = serde_json::from_str::<Event>(text) else {
-            continue;
-        };
-        let links: Vec<String> = match &e {
-            Event::Bot { text, .. } => LINK.find_iter(text).map(|l| l.as_str().into()).collect(),
-            _ => continue,
-        };
-        if !clean(&mut e) {
-            continue;
-        }
-        if let Event::Bot { id, .. } = &e {
-            // Before the line loses them: this may be the only copy.
-            for link in &links {
-                keep(dir, id, link)?;
-            }
-        }
-        let new = format!("{:len$}", without_links(text), len = text.chars().count());
-        // Only spaces after the JSON make up the length, and a link is all one-byte characters.
-        if new.len() != text.len() {
+        if new.len() != whole.len() {
             return Err(Error::other("a cleaned line would move the ones after it"));
         }
         let f = std::fs::OpenOptions::new().write(true).open(path)?;
         f.write_all_at(new.as_bytes(), start)?;
-        cleaned += 1;
+        found += 1;
     }
 }
 

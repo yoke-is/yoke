@@ -34,9 +34,12 @@ pub(super) fn check_folder(dir: &Path, c: &Credentials) -> Result<()> {
     Ok(())
 }
 
-// A retry may include new events. Only advance across the prefix already saved.
+// A retry may include new events. Only advance across the prefix already saved, whose ticket links
+// may have been taken out of this Mac's log since.
 fn acknowledged(batch: &[u8], saved: &[u8]) -> Result<u64> {
-    if !saved.ends_with(b"\n") || !batch.starts_with(saved) {
+    let same =
+        || batch.starts_with(saved) || batch.starts_with(&crate::help_tickets::cleaned(saved));
+    if !saved.ends_with(b"\n") || !same() {
         return Err(refused(CONFLICT));
     }
     Ok(saved.len() as u64)
@@ -151,4 +154,28 @@ fn retries_only_acknowledge_a_matching_whole_prefix() {
     assert_eq!(acknowledged(b"a\nb\n", b"a\n").unwrap(), 2);
     assert!(acknowledged(b"a\nb\n", b"a").is_err());
     assert!(acknowledged(b"a\nb\n", b"c\n").is_err());
+}
+
+#[test]
+fn a_batch_saved_before_its_ticket_link_was_taken_out_is_still_acknowledged() {
+    let row = |text: &str| {
+        format!(
+            r#"{{"type":"bot","id":"m1","at":1,"alias":"help","role":"bot","from":"Help","text":"{text}"}}"#
+        )
+    };
+    let link = "https://yoke.is/support/t/#0123456789abcdef";
+    let old = row(&format!("Your ticket is at {link}."));
+    let d = tempfile::tempdir().unwrap();
+    let thread = d.path().join("threads/p.jsonl");
+    std::fs::create_dir_all(d.path().join("threads")).unwrap();
+    std::fs::write(&thread, format!("{old}\n{}\n", row("Next"))).unwrap();
+    crate::help_tickets::clean_threads(d.path());
+    let batch = std::fs::read(&thread).unwrap();
+    assert!(!String::from_utf8_lossy(&batch).contains(link));
+    let saved = format!("{old}\n");
+    let through = acknowledged(&batch, saved.as_bytes()).unwrap();
+    assert_eq!(through, saved.len() as u64);
+    // Any other difference is still a conflict.
+    let other = saved.replace("Your ticket", "Her ticket!");
+    assert!(acknowledged(&batch, other.as_bytes()).is_err());
 }
