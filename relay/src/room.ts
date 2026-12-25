@@ -261,6 +261,8 @@ export async function sha256(s: string): Promise<string> {
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const error = (code: string, status: number) => json({ error: code }, status);
+/** The person whose links these are has none of the day's bucket requests left (VIDEO_OPS). */
+const videoDayUsed = () => error("video_day_limit", 429);
 const streamResponse = (a: StreamAnswer) => a.body ? json(a.body, a.status) : new Response(null, { status: a.status });
 
 type ShareVisibility = "anyone" | "members";
@@ -541,6 +543,9 @@ export class Room extends DurableObject<RoomEnv> {
     if (!m) return;
     Object.assign(m, this.joinedNameless(user, m.name));
     const { photo, ...rest } = m;
+    // The log keeps each name someone has had, for what a live stream must go on hiding.
+    const role = this.access(user);
+    if (role) this.openLog()?.member(user, role, personName(m.name));
     this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, ...rest, name: hostsName(m.name), ...(photo && { photo }), ...(this.isRemoved(user) && { returning: true }) });
     await this.schedule();
   }
@@ -880,6 +885,8 @@ export class Room extends DurableObject<RoomEnv> {
       let video = taking();
       // A chunk is written once: one sent again after a lost answer is already here.
       if (video && video.have[part] !== "1") {
+        // Counted before the chunk is read, so nothing is waited on between `taking` and the bucket.
+        if (!await this.videos.count("write")) return videoDayUsed();
         const sealed = await bytesExactly(request, chunkSize(video.bytes, part));
         if (!sealed) return error("bad_chunk", 400);
         video = taking();
@@ -916,6 +923,7 @@ export class Room extends DurableObject<RoomEnv> {
     const made = await this.videos.create(id, visibility, sealed, bytes as number).finally(() => this.schedule());
     if (made === "used") return error("share_id_used", 409);
     if (made === "full") return error("video_quota", 403);
+    if (made === "day") return videoDayUsed();
     if (made === "ended") return error("not_found", 404);
     return new Response(null, { status: 201 });
   }
@@ -936,6 +944,7 @@ export class Room extends DurableObject<RoomEnv> {
       return json({ sealed: video.sealed, bytes: video.bytes });
     }
     if (part >= chunkCount(video.bytes)) return error("not_found", 404);
+    if (!await this.videos.count(reader.member ? "member" : "anyone")) return videoDayUsed();
     const chunk = await this.videos.read(id, part);
     if (!chunk) return error("not_found", 404);
     // The link may have been narrowed or revoked, or this member removed, while the bucket answered:

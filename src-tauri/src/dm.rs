@@ -61,6 +61,8 @@ pub enum Sealed {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shared: Option<SharedChannels>,
     },
+    /// From the app that made a video call's key: that key, for one generation of the call.
+    CallKey(crate::calls::Key),
     /// To the host's app, from an invited person's: it can read private channels. One that can't
     /// is older and says nothing, so silence is what tells the host.
     Reads {
@@ -179,6 +181,7 @@ impl Sealed {
     fn ends(&self) -> (&str, &str) {
         match self {
             Sealed::Message(m) => (&m.from, &m.to),
+            Sealed::CallKey(k) => (&k.from, &k.to),
             Sealed::Receipt { from, to, .. }
             | Sealed::Moved { from, to, .. }
             | Sealed::Channels { from, to, .. }
@@ -228,6 +231,7 @@ pub fn seal(key: &RoomKey, sender: Sender, room: &str, s: &Sealed) -> Frame {
         Sealed::Moved { .. } => new_id("dv-"),
         Sealed::Channels { .. } => new_id("dk-"),
         Sealed::Reads { .. } => new_id("dc-"),
+        Sealed::CallKey(_) => new_id("dl-"),
         Sealed::Ask(_) => new_id("da-"),
         Sealed::Stands { .. } => new_id("ds-"),
         Sealed::Heard { .. } => new_id("dg-"),
@@ -285,6 +289,7 @@ pub fn open(
         {
             Err("channel keys that aren't keys".into())
         }
+        Sealed::CallKey(k) if !k.is_key() => Err("a call key that isn't a key".into()),
         Sealed::Ask(a)
             if !crate::seal::valid_id(&a.id)
                 || a.text.trim().is_empty()
@@ -748,6 +753,26 @@ mod tests {
         );
         assert!(one("c1", vec![]).is_err(), "no key");
         assert!(one("c1", vec![good, "short".into()]).is_err(), "not a key");
+    }
+
+    #[test]
+    fn a_call_key_opens_only_when_it_is_a_key() {
+        let key = RoomKey::random();
+        let one = |bytes: String| {
+            let handed = Sealed::CallKey(crate::calls::Key {
+                from: "ada".into(),
+                to: "bo".into(),
+                id: "c_1".into(),
+                gen: 1,
+                bytes,
+            });
+            let f = seal(&key, Sender::Guest, "r1", &handed);
+            assert_eq!(f.to.as_deref(), Some("bo"));
+            let body = f.body.unwrap();
+            open(&key, Sender::Guest, "r1", "ada", "bo", &body).map(|got| got == handed)
+        };
+        assert_eq!(one(RoomKey::random().encode()), Ok(true));
+        assert!(one("short".into()).is_err());
     }
 
     #[test]
