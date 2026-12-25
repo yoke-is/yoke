@@ -85,6 +85,8 @@ export interface GuestView {
   channels?: (import("./channelsLogic").ChannelsView & { names: Record<string, string> }) | null;
   /** This Owner's new agents the host kept for their Approve, and how each went; none from an older Yoke. */
   hires?: import("./addAgent").HeldHire[];
+  /** The rooms this project moved here from while this Mac was already in this one. */
+  moved_from?: string[];
   /** This Mac's own agents offered to the project, and how each stands; none from an older Yoke. */
   offers?: import("./ownerAgentsLogic").OwnerOffer[];
   /** Messages to this person's own agents that wait for their Approve or are under way; none from an older Yoke. */
@@ -92,11 +94,12 @@ export interface GuestView {
 }
 
 export const state = {
-  /** What this copy of Yoke is: it hosts projects, only joined one, or hasn't chosen yet. A host
-   *  may have joined one too; what it is in a project is `roleIn` in role.ts. */
+  /** What this copy of Yoke is: it hosts projects, only joined some, or hasn't chosen yet. A host
+   *  may have joined some too; what it is in a project is `roleIn` in role.ts. */
   role: "host" as "host" | "guest" | "fresh",
-  /** The room this Mac joined, if any. */
-  joined: null as GuestView | null,
+  /** The rooms this Mac joined, first joined first; the web app opens one at a time. Read one by its
+   *  project with `joinedIn` in role.ts. */
+  joined: [] as GuestView[],
   /** Host setup's checklist is on screen: after choosing to host, until a folder is opened or it is skipped. */
   setup: false,
   /** The room relay answered its last check; until then, Invite and Join stay hidden. */
@@ -225,7 +228,7 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
   } catch (e) {
     const error = toUiError(e);
     // Joining and opening are about a project other than the one on screen.
-    const room = cmd === "guest_join" || cmd === "guest_open" ? null : args.id ?? (cmd.startsWith("guest_") ? state.joined?.room : null);
+    const room = cmd === "guest_join" || cmd === "guest_open" ? null : args.id ?? (cmd.startsWith("guest_") && state.joined?.length === 1 ? state.joined[0].room : null);
     throw typeof room === "string" ? { ...error, message: callOwner(error.message, room) } : error;
   }
 }
@@ -275,7 +278,7 @@ export async function loadProjects() {
     state.projects = projects;
     state.loaded = true;
     if (!projects.some(p => p.id === state.selected)) state.selected = projects[0]?.id ?? null;
-    // The project this Mac joined has its swarm on the host's Mac: nothing here to check, and the
+    // A project this Mac joined has its swarm on the host's Mac: nothing here to check, and the
     // reports below list only this Mac's own.
     const joined = projects.filter((p) => isGuestIn(p.id));
     const own = projects.filter((p) => !isGuestIn(p.id));

@@ -22,9 +22,9 @@ async function check(name, engine) {
         const show = (view, over) => page.evaluate(async ([view, over]) => {
           const { state, render } = await import('/src/app.ts');
           const { chat } = await import('/src/chat.ts');
-          Object.assign(state.joined, over);
-          chat.threads.set(state.joined.room, []);
-          state.status.delete(state.joined.room);
+          Object.assign(state.joined[0], over);
+          chat.threads.set(state.joined[0].room, []);
+          state.status.delete(state.joined[0].room);
           state.view = view;
           render();
         }, [view, over]);

@@ -637,8 +637,8 @@ describe("the thread panel", () => {
 
   it("shows a joined person that their first reply in a thread didn't go", async () => {
     const context = encodeReply({ id: "z", source: "message|z", from: "Owner", text: "Something else" });
-    Object.assign(app.state, { role: "guest", joined: { room: "p", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0,
-      outbox: [{ id: "o", at: 9, text: "Hi", context, ack: { status: "refused", message: "No" } }] } });
+    Object.assign(app.state, { role: "guest", joined: [{ room: "elsewhere", outbox: [] }, { room: "p", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0,
+      outbox: [{ id: "o", at: 9, text: "Hi", context, ack: { status: "refused", message: "No" } }] }] });
     try {
       await start();
       const bar = document.querySelector<HTMLElement>(".thread .thread-bar[data-thread='z']")!;
@@ -648,7 +648,7 @@ describe("the thread panel", () => {
       await flush();
       expect(document.querySelector(".thread-panel .msg.pending")!.textContent).toContain("Hi");
     } finally {
-      Object.assign(app.state, { role: "host", joined: undefined });
+      Object.assign(app.state, { role: "host", joined: [] });
     }
   });
 

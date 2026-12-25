@@ -1,9 +1,10 @@
 // Messages with Yoke's customer success group in the window: read now and then from yoke.is, the
-// conversation open in the side panel, and Help's Send DM, which opens it. The Rust side
+// conversation open in the side panel, and Help's Send DM and an @mention of a member, which open it. The Rust side
 // (support_dm.rs) makes each request with the person's own sign-in.
 import { call, render } from "./app";
 import { toast } from "./components/toast";
 import { provideHelpOffer } from "./help";
+import { provideSupportMention } from "./supportTeam";
 import { plainSentence } from "./logic";
 import { SOON } from "./renderSoon";
 import { founderOf, mergePage, unreadSupport, type SupportConversation, type SupportInboxItem, type SupportMember, type SupportPage } from "./supportDmLogic";
@@ -31,6 +32,8 @@ export interface SupportOpen {
   /** Why the last read or send failed, shown in the panel. */
   error: string | null;
   sending: boolean;
+  /** Picked in a message box: the caret goes to this one at the next draw. */
+  toBox?: boolean;
 }
 let open: SupportOpen | null = null;
 
@@ -246,6 +249,21 @@ export async function writeToFounder(prefill: string): Promise<void> {
   render();
 }
 
+/** A member picked after @: their conversation, with nothing written for them. One already open with
+ *  them stays as it is, a send on its way included. */
+function writeToMember(to: SupportMember): void {
+  // Whose panel it is comes first, as for Send DM.
+  sameAccount();
+  const c = openConversation();
+  const already = c ? c.as === "user" && c.with.handle === to.handle : open?.to?.handle === to.handle;
+  if (!already) openSupportTo(to, "");
+  // Left in the project's message box, the caret would send words meant for them into the project's chat.
+  if (open) open.toBox = true;
+  // Said before anything is written; the site would refuse the message too.
+  if (open && to.handle === member) open.error = "That's you: Yoke can't send you a message from yourself.";
+  render();
+}
+
 /** Send `text` in the open conversation. Resolves with an error sentence, or null once sent. */
 export async function sendSupport(text: string): Promise<string | null> {
   // Whose panel it is comes first: one left from another account is gone, not sent from this one.
@@ -284,10 +302,15 @@ export async function blockSupport(on: boolean): Promise<string | null> {
   return null;
 }
 
-/** Help's greeting offers Send DM once this works. */
+/** Help's greeting offers Send DM, and the @ menu the group's members, once this works. `clear` closes
+ *  the panels that would stand in front of the conversation. */
 export function offerSupportDm(clear: () => void): void {
   provideHelpOffer("dm", (_p, prefill) => {
     clear();
     void writeToFounder(prefill);
+  });
+  provideSupportMention((_p, to) => {
+    clear();
+    writeToMember(to);
   });
 }

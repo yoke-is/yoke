@@ -192,7 +192,7 @@ describe("a mention in a channel that isn't on screen", () => {
     attention.mentionHandlesFrom(() => ["Mark"]);
     attention.channelsFrom(channels);
     const id = `c${++thread}`;
-    Object.assign(state, { role, projects: [{ id, name: "Site" }], selected: role === "host" ? id : null, joined: { room: id }, view: "chat" });
+    Object.assign(state, { role, projects: [{ id, name: "Site" }], selected: id, joined: role === "host" ? [] : [{ room: id }], view: "chat" });
     state.mode.kind = "view";
     const viewer: Author = role === "host" ? HOST : { id: "m-mark", name: "Mark", role: "guest" };
     attention.noteThread(id, [], viewer);
