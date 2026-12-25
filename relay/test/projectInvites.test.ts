@@ -468,6 +468,21 @@ it("ends the invites to someone the host removes, so another account of theirs c
   }
 });
 
+it("ends an invite to any address of someone removed from a project for the host's team alone", async () => {
+  const p = await project({ team: true });
+  const ada = await person("ada");
+  also(ada, "ada@second.example", "verified");
+  await p.invite(mail(ada), "viewer");
+  // The team is what lets them in here, and its member list says nothing of their other addresses.
+  expect((await p.api(ada, "POST", "/join")).status).toBe(403);
+  joinTeam("org_t", ada);
+  expect((await p.api(ada, "POST", "/join")).status).toBe(201);
+  await p.invite("ada@second.example", "owner");
+  await p.invite("other@example.com");
+  expect((await p.api(p.host, "DELETE", `/members/${ada.user}`)).status).toBe(204);
+  expect((await p.api(p.host, "GET", "/invites")).body.invites).toMatchObject([{ email: "other@example.com" }]);
+});
+
 it("makes an invite once, however often it is sent", async () => {
   const p = await project();
   const ada = await person("ada");

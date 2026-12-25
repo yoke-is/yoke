@@ -25,6 +25,54 @@ describe("the thread's prompt rail", () => {
   });
 });
 
+describe("what only the host sees", () => {
+  it("marks the row of the host's iMessage, its answer, and their message that quotes it, and no other", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const at = Date.now();
+    const sent = (id: string, text: string) => ({ type: "sent" as const, id, at, text, to: "p", label: "Concierge" });
+    const reply = (id: string) => ({ type: "reply" as const, id, at, file: `${id}.md`, seq: null, is_final: true, text: "Booked." });
+    const who = (name: string) => ({ name, project: "p" });
+    const note = (id: string, about: string) => ({ type: "agent_chat" as const, id, at, from: who("Yoke"), to: who("you"), reply_to: about, text: "<!-- yoke:needs-answer -->\nNot picked up: your message waits." });
+    chat.threads.set("p", [
+      sent("i1", '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook the clinic'), reply("i1"),
+      sent("q1", "<!-- yoke:imessage quoted Private. -->\nThanks"),
+      sent("m1", "Ship it"), reply("m1"),
+      note("n1", "i1"), note("n2", "m1"),
+    ]);
+    const view = chatView(p as never);
+    expect([...view.querySelectorAll("[data-host-only]")].map((el) => el.getAttribute("data-msg"))).toEqual(["i1", "i1#0", "q1", "n1"]);
+    expect(view.querySelector('[data-msg="n2"]')).not.toBeNull();
+    const { agentMessage } = await import("./chatView");
+    for (const [about, marked] of [["i1", true], ["m1", false]] as const) expect(agentMessage(p as never, note(`c-${about}`, about), false).matches("details[data-host-only]")).toBe(marked);
+    const quoted = view.querySelector('[data-msg="q1"] .bubble')!.textContent;
+    expect(quoted).toContain("Only you see this: it quotes your iMessage");
+    expect(quoted).toContain("Thanks");
+    expect(quoted).not.toContain("yoke:imessage");
+  });
+});
+
+describe("a message to an Owner's own agent", () => {
+  it("shows under it how it stands, only the newest, until the answer opens its thread", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    const line = (role: "me" | "note" | "bot", at: number, text: string) => ({ type: "bot" as const, id: "b1", at, alias: "finch", role, from: role === "me" ? "me" : "finch (Dana's agent)", text });
+    const show = (...events: ReturnType<typeof line>[]) => {
+      chat.threads.set("p", events);
+      return [...chatView(p as never).querySelectorAll(".working.note")].map((n) => n.textContent);
+    };
+    const asked = line("me", 1, "@finch check the page");
+    const waits = line("note", 2, "Waiting for Dana to approve this for finch.");
+    const has = line("note", 3, "finch has this and will answer here.");
+    expect(show(asked, waits)).toEqual(["Waiting for Dana to approve this for finch."]);
+    expect(show(asked, waits, has)).toEqual(["finch has this and will answer here."]);
+    expect(show(asked, waits, has, line("bot", 4, "It works."))).toEqual([]);
+  });
+});
+
 describe("cancelling a message still being worked on", () => {
   const sent = { type: "sent", id: "m1", at: Date.now(), text: "Rewrite the relay", to: "p", label: "Concierge" } as const;
 
@@ -161,6 +209,7 @@ describe("a message sent to several agents", () => {
     const [build, ops] = sent(Date.now() - 11 * 60_000);
     app.state.projects = [p];
     chat.threads.set("p", [build, ops, { type: "reply", id: ops.id, at: Date.now(), file: "ops.md", seq: null, is_final: true, text: "The relay is healthy." }]);
+    chat.stillAsking.set("p", new Set());
     app.call.mockClear();
     app.call.mockImplementation((async () => ({ type: "asked_again", id: build.id, at: Date.now(), resent: false })) as never);
 
@@ -432,6 +481,32 @@ describe("a sent message's attachments", () => {
     view = chatView(p as never);
     expect(view.querySelector("button.attach-caption")).toBeNull();
     expect(view.querySelector(".attach-caption")?.textContent).toBe("Shot-1.png");
+  });
+
+  it("offer Edit sketch on the host's own sketch, also one copied to another Mac, and on nothing else", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const id = "01JF0000000000000000000001";
+    const edits = (path: string, author?: object) => {
+      chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: `Look\n\nAttached:\n- ${path}\n\n![Make it blue](${pic})`, to: "p", label: "Concierge", ...(author ? { author } : {}) } as never]);
+      const root = document.body.appendChild(document.createElement("main"));
+      root.append(chatView(p as never));
+      root.querySelector<HTMLButtonElement>(".attach-open")!.click();
+      expect(document.querySelector(".image-scrim")).not.toBeNull();
+      const edit = document.querySelector<HTMLButtonElement>(".viewer-edit");
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      root.remove();
+      return edit;
+    };
+    expect(edits("/private/Shot-1.png")).toBeNull();
+    // A guest chose the path their message names.
+    expect(edits(`/store/sketches/Sketch-${id}.png`, { id: "g1", name: "Sam", role: "guest" })).toBeNull();
+    expect(edits(`/tmp/yoke-attach-01JF000000000000000000000A-Sketch-${id}.png`)?.textContent).toBe("Edit sketch");
+    app.call.mockClear();
+    edits(`/store/sketches/Sketch-${id}.png`)!.click();
+    expect(app.call).toHaveBeenCalledWith("sketch_scene", { id: "p", sketch: id });
   });
 
   it("keep focus on a file name through a redraw, and don't take it back once it moved", async () => {
