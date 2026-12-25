@@ -99,7 +99,7 @@ const shown = (i: LibraryItem, guest: Opts["guest"]): LibraryItem => ({
 /** `guest`: the page is a guest's, whose asks the host's app answers as their role allows. */
 export function libraryMock(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
   const out = answer(cmd, a, opts);
-  if (!["library_list", "library_add", "library_add_attachment", "library_edit", "library_remove", "library_restore"].includes(cmd)) return out;
+  if (!["library_list", "library_add", "library_add_attachment", "library_add_sketch", "library_edit", "library_remove", "library_restore"].includes(cmd)) return out;
   return Array.isArray(out) ? out.map((i: LibraryItem) => shown(i, opts.guest)) : shown(out as LibraryItem, opts.guest);
 }
 
@@ -114,8 +114,8 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
   const g = opts.guest;
   // The host's own refusals (OWNERS_EDIT and LEAD_EDIT in src-tauri/src/library_room.rs).
   if (g && g.access !== "owner" && (cmd === "library_remove" || cmd === "library_restore" || cmd === "library_edit")) {
-    if (g.access !== "lead") throw { kind: "invalid", message: "Only Owners and Team leads can change or remove Library items" };
-    if (adders.get(String(a.item)) !== "member") throw { kind: "invalid", message: "A Team lead can't change or remove what an Owner or the host added" };
+    if (g.access !== "lead") throw { kind: "invalid", message: "Only Admins and Team leads can change or remove Library items" };
+    if (adders.get(String(a.item)) !== "member") throw { kind: "invalid", message: "A Team lead can't change or remove what an Admin or the owner added" };
   }
   if (g?.access === "viewer" && cmd === "library_add") throw { kind: "invalid", message: "Viewers can only look." };
   switch (cmd) {
@@ -143,10 +143,11 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
       return s.item;
     }
     // The real one reads the file the message attached on the host's Mac; here, a 1x1 picture.
-    case "library_add_attachment": {
-      const name = String(a.path).split("/").pop() || "file";
+    case "library_add_attachment":
+    case "library_add_sketch": {
+      const name = cmd === "library_add_sketch" ? String(a.title) : String(a.path).split("/").pop() || "file";
       const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
-      const s: Stored = { item: { id: demoId(100 + ++seq), kind: "file", title: name, mime: /\.png$/i.test(name) ? "image/png" : "application/octet-stream", size: 68, excerpt: "", file: name, added_by: "AD", added_at: Date.now(), host_added: true }, data };
+      const s: Stored = { item: { id: demoId(100 + ++seq), kind: "file", title: name, mime: cmd === "library_add_sketch" || /\.png$/i.test(name) ? "image/png" : "application/octet-stream", size: 68, excerpt: "", file: name, added_by: "AD", added_at: Date.now(), host_added: true }, data };
       shelf.push(s);
       return s.item;
     }
@@ -157,8 +158,9 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
     }
     case "library_preview": {
       const s = shelf.find((x) => x.item.id === a.item);
-      if (g || !s?.data || s.item.size > MAX_BYTES || !(s.item.host_added || a.requested === true)) return null;
+      if (g || !s?.data || s.item.size > MAX_BYTES) return null;
       const kind = localThumbnailKind(s.item);
+      if (kind === "pdf" && !s.item.host_added && a.requested !== true) return null;
       if (kind === "pdf") return atob(s.data.slice(0, 8)).startsWith("%PDF-") ? opts.pdfPage() : null;
       return kind === "image" ? imagePreview(s.item.mime, s.data) : null;
     }

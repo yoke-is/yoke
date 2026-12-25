@@ -5,6 +5,7 @@
 //! `library/<project id>/files/<item id>.<ext>`, readable in Finder. A link is only its
 //! address: nothing is fetched. A removed item keeps its file for [`KEEP_REMOVED_MS`] so Undo
 //! can bring it back, then the next change deletes it for good.
+use crate::capture::Drawn;
 use crate::store::{read_json, write_json, Store};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -545,7 +546,8 @@ impl Library {
                 bytes
             }
         };
-        self.write_item_file(&mut item, &bytes)?;
+        let ext = extension(item.kind, &item.title, &item.mime);
+        self.write_item_file(&mut item, &bytes, &ext)?;
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let staged = item.file.as_deref().and_then(|f| self.file_path(f));
         if !still().inspect_err(|_| self.drop_file(&item))? || staged.is_some_and(|p| !p.exists()) {
@@ -570,12 +572,12 @@ impl Library {
         artifact: Artifact<'_>,
         by: &str,
         now: u64,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<Item>> {
         let library = Self::of(store.dir(), project)?;
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         match store.get_project(project) {
             Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         }
         let mut index = library.read()?;
@@ -600,7 +602,7 @@ impl Library {
                         now.saturating_sub(removed.at) < KEEP_REMOVED_MS && same(&removed.item)
                     })
                 {
-                    return Ok(());
+                    return Ok(None);
                 }
                 let mut item = Item::new(Kind::Url, title, by, now, false);
                 item.set_url(url);
@@ -617,7 +619,7 @@ impl Library {
                     .and_then(|name| name.to_str())
                     .ok_or_else(|| invalid("That picture has no name."))?;
                 if !index.kept_pictures.insert(format!("{source}/{name}")) {
-                    return Ok(());
+                    return Ok(None);
                 }
                 let limit = limit.min(MAX_BYTES as u64);
                 let file = fs::OpenOptions::new()
@@ -637,14 +639,13 @@ impl Library {
                 (item, bytes)
             }
         };
-        library.write_item_file(&mut item, &bytes)?;
-        library.write_added(index, item, true)?;
-        Ok(())
+        // A picture is a PNG, checked above, whatever its title ends in ("Match v1.2").
+        library.write_item_file(&mut item, &bytes, "png")?;
+        library.write_added(index, item, true).map(Some)
     }
 
-    fn write_item_file(&self, item: &mut Item, bytes: &[u8]) -> io::Result<()> {
+    fn write_item_file(&self, item: &mut Item, bytes: &[u8], ext: &str) -> io::Result<()> {
         if item.kind != Kind::Url {
-            let ext = extension(item.kind, &item.title, &item.mime);
             let name = format!("{}.{ext}", item.id);
             fs::create_dir_all(self.files())?;
             write_new(&self.files().join(&name), bytes)?;
@@ -685,11 +686,11 @@ impl Library {
     }
 
     /// Draw a small picture of the saved file on this Mac, without reading the whole file into
-    /// the window. The index lock isn't held while macOS draws it.
+    /// the window. The index lock isn't held while macOS draws it. Someone else's image is
+    /// drawn without `requested`, within limits ([`Drawn`]); their PDF isn't.
     pub fn preview(&self, id: &str, requested: bool, give_up: &dyn Fn() -> bool) -> Option<String> {
         let (item, path) = self.stored(id).ok()?;
-        // An upload from the room must not make the host decode a file just by viewing the list.
-        if give_up() || item.kind != Kind::File || !(item.host_added || requested) {
+        if give_up() || item.kind != Kind::File {
             return None;
         }
         let ext = match item.mime.as_str() {
@@ -705,6 +706,12 @@ impl Library {
             "" | "application/octet-stream" => path.extension()?.to_str()?,
             _ => return None,
         };
+        let drawn = match (item.host_added, requested) {
+            (true, _) => Drawn::Own,
+            (false, true) => Drawn::Asked,
+            (false, false) if ext.eq_ignore_ascii_case("pdf") => return None,
+            (false, false) => Drawn::Unasked,
+        };
         let source = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -719,10 +726,10 @@ impl Library {
         } else {
             ext
         };
-        let preview = crate::capture::library_preview(source, ext, give_up)?;
+        let preview = crate::capture::library_preview(source, ext, drawn, give_up)?;
         // Undo retains a removed file, but a removed item should no longer have a preview.
         let (current, _) = self.stored(id).ok()?;
-        (current.file == item.file && (current.host_added || requested) && !give_up())
+        (current.file == item.file && (current.host_added || drawn != Drawn::Own) && !give_up())
             .then_some(preview)
     }
 
@@ -1478,6 +1485,11 @@ fn save_copy(source: &mut impl io::Read, dir: &Path, stem: &str, ext: &str) -> i
 /// Save `text` in `dir` as a JSON file named after `title`.
 pub fn save_json(dir: &Path, title: &str, text: &str) -> io::Result<PathBuf> {
     save_copy(&mut text.as_bytes(), dir, &file_name(title), "json")
+}
+
+/// Save `text` in `dir` as a Markdown file named after `title`.
+pub fn save_markdown(dir: &Path, title: &str, text: &str) -> io::Result<PathBuf> {
+    save_copy(&mut text.as_bytes(), dir, &file_name(title), "md")
 }
 
 /// Mark a file as downloaded, with the attribute and value format browsers write.
@@ -3130,6 +3142,89 @@ mod tests {
             .unwrap();
         assert!(l.preview(&item.id, false, &|| false).is_none());
         assert!(l.preview(&item.id, true, &|| false).is_some());
+
+        // Called an image, it is still a PDF.
+        let disguised = add_room_image(&l, "image/png", &pdf);
+        assert!(l.preview(&disguised.id, false, &|| false).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    fn add_room_image(l: &Library, mime: &str, bytes: &[u8]) -> Item {
+        l.add_from_room(
+            NewItem {
+                kind: Some(Kind::File),
+                title: "picture".into(),
+                mime: mime.into(),
+                data: Some(b64(bytes)),
+                ..Default::default()
+            },
+            "Sam",
+            1,
+        )
+        .unwrap()
+    }
+
+    /// A `side` x `side` one-bit BMP, all black.
+    #[cfg(target_os = "macos")]
+    fn black_bmp(side: u32) -> Vec<u8> {
+        let row = side.div_ceil(32) * 4;
+        let header: [u32; 15] = [
+            62 + row * side,
+            0,
+            62,
+            40,
+            side,
+            side,
+            1 | 1 << 16,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0xffffff,
+        ];
+        let mut bmp = b"BM".to_vec();
+        bmp.extend(header.iter().flat_map(|n| n.to_le_bytes()));
+        bmp.resize((62 + row * side) as usize, 0);
+        bmp
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn library_preview_draws_a_room_image_unasked_up_to_a_pixel_limit() {
+        let (dir, l) = lib();
+        let bmp = black_bmp(1000);
+        let image = add_room_image(&l, "image/bmp", &bmp);
+        let drawn = l.preview(&image.id, false, &|| false).expect("a picture");
+        assert!(drawn.starts_with("data:image/png;base64,"));
+
+        // Every kind the Library draws works inside the sandbox.
+        let source = dir.path().join("source.bmp");
+        fs::write(&source, &bmp).unwrap();
+        for kind in ["png", "jpeg", "gif", "tiff", "heic", "avif"] {
+            let made = dir.path().join(format!("made.{kind}"));
+            let ran = std::process::Command::new("/usr/bin/sips")
+                .args(["-s", "format", kind])
+                .args([&source, Path::new("--out"), &made])
+                .output()
+                .unwrap();
+            assert!(ran.status.success(), "{kind}");
+            let bytes = fs::read(&made).unwrap();
+            let image = add_room_image(&l, &format!("image/{kind}"), &bytes);
+            assert!(l.preview(&image.id, false, &|| false).is_some(), "{kind}");
+        }
+
+        let webp = base64::engine::general_purpose::STANDARD
+            .decode("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA")
+            .unwrap();
+        let image = add_room_image(&l, "image/webp", &webp);
+        assert!(l.preview(&image.id, false, &|| false).is_some(), "webp");
+
+        let vast = add_room_image(&l, "image/bmp", &black_bmp(8001));
+        assert!(l.preview(&vast.id, false, &|| false).is_none());
+        assert!(l.preview(&vast.id, true, &|| false).is_some());
     }
 
     #[test]

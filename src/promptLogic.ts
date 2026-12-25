@@ -20,7 +20,13 @@ export interface AgentPrompt {
   multi_select?: boolean;
   /** An optional offer or tip of the agent's tool ("Not now", "Don't show again"): nothing waits on it. */
   optional?: boolean;
+  /** Whether the project's lead has it or the person does (`prompt_route.rs`); none when no lead can take it. */
+  route?: { at: "lead" } | { at: "unanswered" } | { at: "escalated"; doing: string; why: string; recommendation: string };
 }
+
+/** Whether a prompt is the person's to answer now: not an optional tip, nor one the lead has. */
+export const forPerson = (x: AgentPrompt): boolean => !x.optional && !withLead(x);
+export const withLead = (x: AgentPrompt): boolean => x.route?.at === "lead";
 
 /** What one read of agents' screens found (`agent_prompts`). */
 export interface PromptRead {
@@ -35,13 +41,6 @@ export interface PromptRead {
  */
 export function pressedTooLate(name: string): string {
   return `Nothing was pressed: ${name}'s question had changed or left its screen before the answer reached it.`;
-}
-
-/** The line left where real prompts were when they closed on their own, by the shown names of their agents. */
-export function closedOnItsOwn(names: string[]): string {
-  if (names.length < 2) return `${names[0] ?? ""}'s question closed without an answer from here: it was answered in its terminal, or is no longer needed.`;
-  const list = `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-  return `${list}'s questions closed without an answer from here: they were answered in their terminals, or are no longer needed.`;
 }
 
 /**

@@ -14,3 +14,8 @@ HelpAskIcon uses Tabler Icons, exact icon name: outline/help-square (IconHelpSqu
 Source: https://github.com/tabler/tabler-icons/blob/652b8a72d96705a6f975cef1ba1552953af001aa/icons/outline/help-square.svg
 The three path definitions are unchanged. src/assets/help-square.svg supplies
 Yoke's 1.75 stroke weight and embeds the MIT notice in SVG metadata.
+
+SketchIcon uses Tabler Icons, exact icon name: outline/sketching (IconSketching).
+Source: https://github.com/tabler/tabler-icons/blob/8274fc637765c4219ff3c33bbba3a316d6fd7a3c/icons/outline/sketching.svg
+The path definition is unchanged. src/assets/sketching.svg supplies Yoke's
+1.75 stroke weight and embeds the MIT notice in SVG metadata.

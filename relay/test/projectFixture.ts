@@ -44,6 +44,15 @@ export function mockClerk() {
     if (org && !teams.get(org)?.has(user)) return Response.json({ data: [] });
     return Response.json({ data: here ? [{ role: "org:admin", public_user_data: { user_id: user, ...name, identifier: `${user}@example.com` } }] : [] });
   });
+  // Clerk always says how an address was verified: by a code, when a test doesn't say.
+  const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    const res = await answer(input, init);
+    if (new URL(input instanceof Request ? input.url : String(input)).origin !== "https://api.clerk.test") return res;
+    const body = (await res.json()) as { email_addresses?: { verification?: { status: string; strategy?: string } | null }[] };
+    for (const { verification: v } of body.email_addresses ?? []) if (v?.status === "verified") v.strategy ??= "email_code";
+    return Response.json(body, { status: res.status });
+  });
 }
 
 const key = importPKCS8(env.TEST_JWT_PRIVATE, "RS256");
@@ -66,10 +75,11 @@ export async function call(who: Someone | null, method: string, path: string, bo
 
 export const requestId = () => crypto.randomUUID();
 
-export async function project({ moved = true } = {}) {
+/** `team`: only people on the host's team can be let in, as in rooms made before `guest_scope`. */
+export async function project({ moved = true, team = false } = {}) {
   const host = await person("host");
   joinTeam("org_t", host);
-  const { body: { room } } = await call(host, "POST", "/api/rooms", { org: "org_t", guest_scope: "project" });
+  const { body: { room } } = await call(host, "POST", "/api/rooms", { org: "org_t", ...(!team && { guest_scope: "project" }) });
   expect(room).toMatch(/^[0-9a-f]{32}$/);
   const api = (who: Someone | null, method: string, path: string, body?: Msg) =>
     call(who, method, `/api/projects/${room}${path}`, body && { id: requestId(), ...body });

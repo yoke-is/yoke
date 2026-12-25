@@ -85,6 +85,7 @@ fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
     };
     let (api, rx) = responses(vec![
         list(),
+        ("500 Internal Server Error", "{}"),
         reply(format!(r#"{{"issue":{ISSUE}}}"#)),
         reply(r#"{"issueUpdate":{"success":true}}"#.into()),
         list(),
@@ -112,7 +113,17 @@ fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
         .tasks
         .unwrap()
         .contains("Linear team ENG"));
-    assert_eq!(beads::list(&b, &p).unwrap()[0].title, "Plan");
+    let mut listed = beads::list(&b, &p).unwrap();
+    assert_eq!(listed[0].title, "Plan");
+    // As a Postgres list counts them: comments that can't be read are said so.
+    listed[0].comment_count = Some(1);
+    let times = beads::last_comments_in(&b, &p, &listed, &["ENG-2".into()]);
+    assert_eq!(times.get("ENG-2"), Some(&None));
+    let key = keychain::get(SERVICE, &id).unwrap().unwrap();
+    keychain::delete(SERVICE, &id).unwrap();
+    let times = beads::last_comments_in(&b, &p, &listed, &["ENG-2".into()]);
+    assert_eq!(times.get("ENG-2"), Some(&None), "nor without its key");
+    keychain::set(SERVICE, &id, &key).unwrap();
     let title = Write::Title {
         title: "New plan".into(),
     };
@@ -120,9 +131,9 @@ fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
     let synced = beads::sync_project(&b, &id, Tasks::Linear).unwrap();
     assert_eq!((synced.issues, synced.github.is_some()), (1, false));
     let sent: Vec<_> = rx.try_iter().collect();
-    assert_eq!(sent.len(), 4);
+    assert_eq!(sent.len(), 5);
     assert!(sent.iter().all(|r| r.contains("Authorization: key")));
-    assert!(sent[2].contains("issueUpdate") && sent[2].contains("New plan"));
+    assert!(sent[3].contains("issueUpdate") && sent[3].contains("New plan"));
 
     switch_to_beads(b.store(), &id).unwrap();
     assert_eq!(b.store().storage(&id).unwrap().tasks, Tasks::Beads);
@@ -510,4 +521,66 @@ fn a_local_beads_project_saves_memories_on_its_server_once_bd_says_it_moved() {
     let moved = brief(&store, &p).unwrap();
     assert!(moved.server_memory);
     assert_eq!(moved.memories, None);
+}
+
+#[test]
+fn claim_text_outside_beads_states_the_rule_beads_projects_follow() {
+    use crate::beads::{clear_to_take, Bead};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().into());
+    let p = store
+        .add_with_storage(
+            crate::store::new_id(),
+            "Project",
+            "/example",
+            KitchenRef {
+                host: "local".into(),
+                name: "example".into(),
+            },
+            Plan {
+                tasks: Tasks::Postgres,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let postgres = words(&brief(&store, &p).unwrap().tasks.unwrap());
+    let linear = words(&linear_tasks("ENG"));
+    assert!(
+        postgres.contains(
+            "priority (0 to 4), assignee and parent (the id of the task or epic it is under, if any) in the task JSON object."
+        ),
+        "{postgres}"
+    );
+    assert!(postgres.contains("Claim with a conditional update only if unassigned."));
+    assert!(linear.contains("Claim an issue only if unassigned."));
+    assert!(linear.ends_with("A completed or canceled issue counts as closed."));
+
+    // Each case the rule keeps from an agent, beside the words that say so.
+    let beads = |json: serde_json::Value| -> Vec<Bead> { serde_json::from_value(json).unwrap() };
+    let split = |child: &str| {
+        beads(serde_json::json!([
+            {"id": "t", "status": "open"},
+            {"id": "c", "status": child, "parent": "t"}
+        ]))
+    };
+    let held = beads(serde_json::json!([
+        {"id": "t", "status": "open", "parent": "e"},
+        {"id": "e", "status": "open", "parent": "top"},
+        {"id": "top", "status": "open", "labels": ["one-reading"]}
+    ]));
+    for open in ["open", "in_progress", "blocked"] {
+        assert!(!clear_to_take(&split(open)[0], &split(open)), "{open}");
+    }
+    assert!(clear_to_take(&split("closed")[0], &split("closed")));
+    assert!(!clear_to_take(&held[0], &held));
+    assert!(!clear_to_take(&held[2], &held));
+    for text in [&postgres, &linear] {
+        for rule in [
+            "Never claim a task that has a child task (one whose parent is it) not yet closed: what is left of it is in its children.",
+            "Never claim one labelled one-reading, or one with a task or epic above it, at any level, labelled so.",
+        ] {
+            assert!(text.contains(rule), "{text}");
+        }
+    }
 }
