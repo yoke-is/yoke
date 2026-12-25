@@ -513,7 +513,7 @@ impl Polled {
 pub const IMAGE_REF: &str = "yoke-image:";
 
 /// An event read from a thread's file, with the byte where its line starts.
-type Line = (u64, Event);
+pub(crate) type Line = (u64, Event);
 
 /// One line of a text that the window draws as an image: the line's byte range, and its alt
 /// text's and data URL's.
@@ -686,7 +686,7 @@ pub(crate) fn image_size(data: &str) -> Option<(u32, u32)> {
 /// Swap each image in the event recorded at byte `at` of `thread`'s file for a reference to it,
 /// `![alt](yoke-image:<thread>.<at>.<n>.<length of its data URL>[.<width>.<height>])`, the
 /// size when its header gives one.
-fn refer_images(e: &mut Event, thread: &str, at: u64) {
+pub(crate) fn refer_images(e: &mut Event, thread: &str, at: u64) {
     let mut n = 0;
     let fields: Vec<&mut String> = match e {
         Event::Sent { text, context, .. } => {
@@ -892,6 +892,9 @@ pub struct Threads {
     open: Mutex<HashMap<String, OpenIndex>>,
     /// Each thread's looks at whether agents took its messages up.
     looks: Mutex<HashMap<String, Arc<Mutex<pickup::Looks>>>>,
+    /// Messages whose cancel failed after it may have deleted their copy in the waiting folder
+    /// ([`crate::waiting`]): the next poll looks at them without waiting its turn.
+    uncancelled: Mutex<HashSet<String>>,
     /// Held-handoff notes known to be in their thread (thread/note id), so a handoff that stays
     /// held is checked against the file once per run, not on every poll.
     held_notes: Mutex<HashSet<String>>,
@@ -941,6 +944,7 @@ impl Threads {
             requests: Mutex::new(HashMap::new()),
             open: Mutex::new(HashMap::new()),
             looks: Mutex::new(HashMap::new()),
+            uncancelled: Mutex::new(HashSet::new()),
             held_notes: Mutex::new(HashSet::new()),
             outbox_notes: Mutex::new(HashSet::new()),
             sketch_names: Mutex::new(HashMap::new()),
@@ -1153,6 +1157,32 @@ impl Threads {
         Ok((events, from + end as u64, start.is_none()))
     }
 
+    /// The events of the thread whose lines name `id` anywhere, each with the byte where its line
+    /// starts. Reads the file a line at a time and parses only those.
+    pub(crate) fn naming(&self, thread: &str, id: &str) -> io::Result<Vec<Line>> {
+        check_name(thread)?;
+        let mut f = match fs::File::open(self.path(thread)) {
+            Ok(f) => io::BufReader::new(f),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let (mut events, mut at, mut line) = (Vec::new(), 0, Vec::new());
+        loop {
+            line.clear();
+            let len = io::BufRead::read_until(&mut f, b'\n', &mut line)?;
+            if len == 0 {
+                return Ok(events);
+            }
+            let text = String::from_utf8_lossy(&line);
+            if text.contains(id) {
+                if let Ok(e) = serde_json::from_str(text.trim_end()) {
+                    events.push((at, e));
+                }
+            }
+            at += len as u64;
+        }
+    }
+
     /// The whole thread as the window gets it: images by reference (`Polled::refer_images`).
     pub fn history(&self, thread: &str) -> io::Result<Vec<Event>> {
         let (lines, _, _) = self.read_lines(thread, None)?;
@@ -1255,7 +1285,7 @@ impl Threads {
         let _ = self.changed.set(Box::new(f));
     }
 
-    fn append(&self, thread: &str, events: &[Event]) -> io::Result<()> {
+    pub(crate) fn append(&self, thread: &str, events: &[Event]) -> io::Result<()> {
         check_name(thread)?;
         if events.is_empty() {
             return Ok(());
@@ -2157,13 +2187,14 @@ impl Threads {
             true => IMESSAGE_CANCELLED,
             false => text,
         };
-        bridge.cancel_to_sous(
-            &bridge.store().get_project(to)?,
-            message,
-            quoted,
-            cook,
-            guest,
-        )?;
+        let project = bridge.store().get_project(to)?;
+        if let Err(e) = bridge.cancel_to_sous(&project, message, quoted, cook, guest) {
+            if crate::waiting::kept(bridge.store().dir(), message).is_some() {
+                let mut left = self.uncancelled.lock().unwrap_or_else(|e| e.into_inner());
+                left.insert(message.to_string());
+            }
+            return Err(e);
+        }
         let e = Event::Cancelled {
             id: message.to_string(),
             at: now_ms(),
@@ -2606,6 +2637,32 @@ impl Threads {
                         Ok(()) => files.push(post.file),
                         Err(error) => {
                             memory_waits = true;
+                            failed.get_or_insert(error);
+                        }
+                    }
+                    continue;
+                }
+                if post.text.starts_with(crate::prompt_route::MARKER) {
+                    // It presses a key on an agent's screen, so it waits for Resume.
+                    if !deliver() {
+                        continue;
+                    }
+                    match crate::prompt_route::settle(bridge, project, &post, deliver) {
+                        Ok(why) => {
+                            if let Some(why) = why {
+                                let note = OutboxNote::Refused;
+                                if let Err(e) = bridge.note_outbox(project, &post.file, note, &why)
+                                {
+                                    crate::applog::write(&format!(
+                                        "A prompt's answer: {why} ({e})"
+                                    ));
+                                }
+                            }
+                            files.push(post.file);
+                        }
+                        // Stop came while it was being carried out: it waits for Resume too.
+                        Err(_) if !deliver() => {}
+                        Err(error) => {
                             failed.get_or_insert(error);
                         }
                     }
