@@ -1384,6 +1384,7 @@ function build(): Built {
     (e) => {
       if (e.target !== text || e.isComposing) return;
       if (emoji.key(e)) return;
+      if (rows.length && text.selectionStart !== text.selectionEnd) hide();
       // ⌥↩ steers: the composer's own Enter sends, and its send reads this.
       if (!browserGuest && e.key === "Enter" && !e.shiftKey) steerNext = e.altKey && !rows.length && !!text.value.trim();
       if (rows.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {

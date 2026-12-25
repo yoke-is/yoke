@@ -35,6 +35,7 @@ function joinsName(text: string, at: number): boolean {
 type Line = { start: number; end: number };
 /** The @-word that a marker put at `at` would cut, changing who the draft mentions. */
 function cutName(text: string, at: number): Line | null {
+  if (at === text.length || /\s/.test(text[at])) return null;
   let [start, end] = [at, at];
   while (start && !/\s/.test(text[start - 1])) start--;
   if (!text.slice(start, at).includes("@")) return null;
@@ -614,8 +615,8 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
         const edit = asEdit(text, changes.flat(), sel);
         if (!edit) return null;
         // Code widened over a format it cuts can take in a name that wasn't selected.
-        const kept = [...authoredMentions(text.slice(0, edit.start) + edit.insert + text.slice(edit.end)), ...authoredMentions(text.slice(start, end))];
-        return authoredMentions(text).every((m) => kept.includes(m)) ? edit : null;
+        const kept = new Set([...authoredMentions(text.slice(0, edit.start) + edit.insert + text.slice(edit.end)), ...authoredMentions(text.slice(start, end))]);
+        return authoredMentions(text).every((m) => kept.has(m)) ? edit : null;
       }
       if (!bad.length || off.length < 2) break;
       for (const i of bad) pick[i] = (pick[i] + 1) % markers.length;

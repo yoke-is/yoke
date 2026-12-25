@@ -100,6 +100,15 @@ describe("inline formats", () => {
     expect(edit.insert.startsWith(starts)).toBe(true);
   }, 60_000);
 
+  it("doesn't hold up the box over thousands of lines that end in a name", () => {
+    const text = "ask @app\n".repeat(2400).trimEnd();
+    const start = process.cpuUsage().user;
+    expect(formatsAt(text, 0, text.length).size).toBe(0);
+    expect(toggleFormat(text, 0, text.length, "strong")!.insert.startsWith("**ask @app**\n")).toBe(true);
+    // Well under a second; reading the whole draft again for each line takes over 30.
+    expect((process.cpuUsage().user - start) / 1000).toBeLessThan(10_000);
+  }, 120_000);
+
   it("doesn't hold up the box over a thousand lines with two formats on each", () => {
     const go = (text: string, e: DraftEdit) => text.slice(0, e.start) + e.insert + text.slice(e.end);
     const words = "words here\n".repeat(1000).trimEnd();
