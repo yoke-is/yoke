@@ -268,7 +268,7 @@ export const UNPLACED = "";
 
 /** Whether the message box holds such a sketch, and settling where it goes; told by the
  *  attachments, which own it, so a sketch taken out of the box stops being asked about. */
-let unplaced: { attached(project: string): boolean; place(project: string): void } = { attached: () => false, place: () => {} };
+let unplaced: { attached(project: string): boolean; place(project: string, channel: string): void } = { attached: () => false, place: () => {} };
 export const trackUnplaced = (t: typeof unplaced) => void (unplaced = t);
 
 /** Something in the message box was written in `channel`. */
@@ -450,7 +450,7 @@ export function choose(project: string, channel: string) {
   closeThreadList();
   chosen.set(project, channel);
   if (written.has(project) || unplaced.attached(project)) written.set(project, [channel]);
-  unplaced.place(project);
+  unplaced.place(project, channel);
   if (settings?.project === project && settings.channel !== channel) shutSettings();
   render();
 }

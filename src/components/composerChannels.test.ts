@@ -1411,26 +1411,40 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
   it.each([["nobody knows", undefined], ["the history knows", "c1"]])("a new version of an attached sketch whose channel %s asks too, in its place", async (_, channel) => {
     const question = channel ? "You wrote this message for secret. Choose where it goes:" : unknown;
     pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null, ...(channel ? { channel } : {}) }];
-    const saved = ["01JF0000000000000000000001", "01JF0000000000000000000002"].map((id) => `/tmp/Sketch-${id}.png`);
+    const saved = ["01JF0000000000000000000001", "01JF0000000000000000000002", "01JF0000000000000000000003"].map((id) => `/tmp/Sketch-${id}.png`);
     const answer = call.getMockImplementation()!;
     let saves = 0;
     call.mockImplementation(async (cmd, a) => (cmd === "drawing_save" ? saved[saves++] : cmd === "sketch_scene" ? scene : answer(cmd, a)));
     try {
       await launch();
       const { editSketch, messageFor } = await import("./attachments");
+      const kept = () => call.mock.calls.filter(([cmd]) => cmd === "sketch_history_keep").map(([, a]) => (a!.keep as { channel?: string }).channel);
       const pictures = () => messageFor("p", "").sent.map((f) => f.path).filter((path) => path?.endsWith(".png"));
       await canvas();
       document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
       await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Secret plan"));
       await attach();
       expect(asks()).toBe(question);
+      await flush();
+      call.mockClear();
       await editSketch(p as never, "01JF0000000000000000000001", "Secret plan");
       await flush();
       document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
       await vi.waitFor(() => expect(pictures()).toEqual([saved[1]]));
+      // Kept with the first one's channel, not the one on screen, so reopening it later asks too.
+      await vi.waitFor(() => expect(kept()).toEqual([channel]));
       expect(asks()).toBe(question);
       await enter();
       expect(went()).toEqual([]);
+      // Once the person chooses, the next version is for that channel.
+      pick("general");
+      await flush();
+      call.mockClear();
+      await editSketch(p as never, "01JF0000000000000000000002", "Secret plan");
+      await flush();
+      document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
+      await vi.waitFor(() => expect(kept()).toEqual(["general"]));
+      expect(asks()).toBe("");
     } finally {
       call.mockImplementation(answer);
     }

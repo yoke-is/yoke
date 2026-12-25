@@ -36,13 +36,14 @@ const attached = (id: string) => files.get(id) ?? [];
  *  as, so a message sent before that paste still clears it. */
 const firstAttached = new WeakMap<DraftAttachment, DraftAttachment>();
 const first = (f: DraftAttachment) => firstAttached.get(f) ?? f;
-/** Attached sketches whose channel nobody knows: an older kept draft, or one from the history. */
-const unplaced = new WeakSet<DraftAttachment>();
-/** Whether `f` is one, which was written in no channel until the person chooses where it goes. */
-export const isUnplaced = (f: DraftAttachment) => unplaced.has(first(f));
+/** The channel each attached sketch was drawn in, or the one chosen for it since; `UNPLACED` when
+ *  nobody knows: an older kept draft, or one from the history. */
+const sketchChannels = new WeakMap<DraftAttachment, string>();
+/** Whether `f` is a sketch nobody knows the channel of, written in none until the person chooses where it goes. */
+export const isUnplaced = (f: DraftAttachment) => sketchChannels.get(first(f)) === UNPLACED;
 const unplacedTracker = {
   attached: (id: string) => attached(id).some(isUnplaced),
-  place: (id: string) => attached(id).forEach((f) => unplaced.delete(first(f))),
+  place: (id: string, channel: string) => attached(id).forEach((f) => sketchChannels.has(first(f)) && sketchChannels.set(first(f), channel)),
 };
 
 /** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
@@ -109,7 +110,7 @@ async function attach(p: Project, path: string, to: Spot, name?: string, onPaste
 async function keepInRoom(p: Project, a: Pick<Attachment, "image">, name: string, to: Spot, onPasteChain = false) {
   if (!a.image) throw new Error("Only pictures can be attached in a project you joined.");
   const picture = { name, thumb: "", image: "", source: a.image };
-  if (to.channel === UNPLACED) unplaced.add(picture);
+  if (to.channel === UNPLACED) sketchChannels.set(picture, UNPLACED);
   const still = () => state.projects.some(({ id }) => id === p.id) && isGuestIn(p.id);
   // Pictures from a paste and from here are fitted one batch at a time, on the paste chain; a call
   // already running on it fits now, as waiting on the chain would wait on itself.
@@ -330,8 +331,11 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       if (!kept) discardSketch(p.id);
       if (kept) notes.set(heldAt(p.id, to.thread), { kind: "error", text: `Attach the sketch you started first, or clear it and its note, then ${from ? "edit this one" : "annotate the image"}.` });
       else seed = { scene: start, note: from?.note ?? "" };
-      // A new version of a sketch whose channel nobody knows is one too.
-      if (seed && from && attached(heldAt(p.id, to.thread)).some((f) => isSketch(f, from.sketch) && unplaced.has(first(f)))) drewIn(p.id, UNPLACED);
+      // A new version of an attached sketch is for the same channel, wherever the chat is now, or for
+      // one nobody knows.
+      const old = seed && from && attached(heldAt(p.id, to.thread)).find((f) => isSketch(f, from.sketch));
+      const was = old ? sketchChannels.get(first(old)) : undefined;
+      if (was !== undefined) drewIn(p.id, was);
     }
     /** The attached sketch the next Attach takes the place of: only the one this editor opened on. */
     let replaces = seed ? from?.sketch : undefined;
@@ -373,7 +377,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
         image.name = sketchName(draft);
         image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
-        if (drawnIn.channel === UNPLACED) [image, editable].forEach((f) => unplaced.add(f));
+        [image, editable].forEach((f) => sketchChannels.set(f, drawnIn.channel));
         const id = holding(p, { ...drawnIn, thread: sketchPlace(p.id) });
         const old = (f: DraftAttachment) => !!replaces && isSketch(f, replaces);
         const at = attached(id).findIndex(old);
