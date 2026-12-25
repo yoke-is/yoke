@@ -18,7 +18,7 @@ import { landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
 import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
-import { handsCount, handsSection, handsTaskIds, markTaskHandled, phoneHands, setDone } from "./hands";
+import { handledTaskIds, handsCount, handsSection, handsTaskIds, markTaskHandled, phoneHands, setDone } from "./hands";
 import { phoneChat, phoneDm, phoneTask } from "../phoneInboxActions";
 import type { PhoneInboxEntry } from "../phoneInboxLogic";
 import { realPrompts, shownName } from "../agentPrompts";
@@ -237,7 +237,8 @@ function markSeen(threads: Iterable<[string, readonly ChatEvent[]]>, viewer = ch
 /** Whether the host's name is known, so mentions of them can be found. */
 const nameKnown = () => !!myName;
 
-/** What the sidebar's Inbox row counts. */
+/** What the sidebar's Inbox row counts: every item the Inbox lists with no filter, each once. The
+ *  Inbox's own line (`sumLine`) says how its sections add up to this. */
 export function inboxBadge(): number {
   return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + handsCount() + tasksNeedingYou().length + requests().length + orphanCount() + projectsNeedingYou().length;
 }
@@ -354,14 +355,44 @@ function phoneReadStore() {
   return { getItem: (_key: string) => store.getItem("yoke.phoneInbox.read"), setItem: (_key: string, value: string) => store.setItem("yoke.phoneInbox.read", value) };
 }
 
+/** Go to a section from its count: open it when it is closed, and bring its heading into view. */
+function goToSection(s: HTMLElement) {
+  if (s.classList.contains("collapsed")) s.querySelector<HTMLButtonElement>(".needs-toggle")?.click();
+  s.scrollIntoView({ block: "start" });
+  s.querySelector<HTMLElement>("button, a, summary")?.focus({ preventScroll: true });
+}
+
+/** What the badge's number is made of: each section that counts something, by the count in its own
+ *  heading, pressed to go there. Sections below the screen are named here too. Null when nothing
+ *  waits. */
+function sumLine(sections: readonly HTMLElement[]): HTMLElement | null {
+  const all = inboxBadge();
+  if (!all) return null;
+  const parts = sections.flatMap((s) => {
+    const n = Number(s.querySelector(".inbox-count")?.textContent ?? 0);
+    return n ? [{ s, n, title: s.getAttribute("aria-label") ?? "" }] : [];
+  });
+  const shown = parts.reduce((sum, p) => sum + p.n, 0);
+  return h("p", { class: "inbox-sum" },
+    h("span", {}, shown === all ? `${all} waiting:` : `${shown} of ${all} waiting shown${parts.length ? ":" : "."}`),
+    ...parts.map(({ s, n, title }) => {
+      const b = button([title, " ", h("span", { class: "inbox-sum-n" }, String(n))], () => goToSection(s), "inbox-sum-part");
+      b.title = `Go to ${title}`;
+      return b;
+    }));
+}
+
 /** The blocked news the Inbox lists: not a task an unhandled Hands item already stands for. */
 const newsToList = () => taskNews().filter((n) => !handsTaskIds(n.project).has(n.id));
 
 /** Every task that may ask for a merge, blocked news first: those Only you can do also stands for are
- *  among them, since a merge approval is listed under Merge approvals alone. */
+ *  among them, since a merge approval is listed under Merge approvals alone. One marked handled there
+ *  has been dealt with, so it isn't. */
 function waitingTasks(): Waiting[] {
   const news = taskNews().map((n) => ({ project: n.project, id: n.id, news: n }));
-  return [...news, ...ownProjects().filter((p) => !isRemoteAgent(p)).flatMap((p) => needsYouTasks(p.id).map((id) => ({ project: p.id, id })))];
+  const all: Waiting[] = [...news, ...ownProjects().filter((p) => !isRemoteAgent(p)).flatMap((p) => needsYouTasks(p.id).map((id) => ({ project: p.id, id })))];
+  const handled = new Map([...new Set(all.map((w) => w.project))].map((p) => [p, handledTaskIds(p)]));
+  return all.filter((w) => !handled.get(w.project)?.has(w.id));
 }
 
 /** Open a merge approval's card. Approving it there settles its news, and its task is read again. */
@@ -901,6 +932,7 @@ export function inboxView(): HTMLElement {
     { class: "form-view inbox" },
     h("div", { class: "inbox-head" }, searchField(), markRead),
     filterBar(f),
+    searching ? null : sumLine(sections),
     note,
     ...(sections.length ? sections : [empty]),
     // Mentions are found by the host's name, which can't be read yet.
