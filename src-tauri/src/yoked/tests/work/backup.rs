@@ -1512,8 +1512,11 @@ fn a_task_finished_in_the_middle_of_a_rebase_is_shown_and_a_branch_begun_there_g
     s.sees_why(&mut r, "in the middle of");
     // Left for a branch of its own, with the rebase never ended.
     git(&a.folder, &["checkout", "-q", "-b", "other"]);
+    let from = git(&a.folder, &["rev-parse", "HEAD"]);
+    s.sees_joined(&r, "t-1", &one, &from);
+    let tip = r.on_remote("t-1");
     let two = commit(&a.folder, "two");
-    s.sees_joined(&r, "t-1", &one, &two);
+    s.sees_joined(&r, "t-1", &tip, &two);
     looks(&mut s);
     assert_eq!(r.shown()["not_saved"], json!([]));
 
@@ -1584,4 +1587,31 @@ fn a_row_of_a_push_that_outlasted_the_finish_goes_once_its_commit_is_saved() {
     s.sees(&r, "t-1", &two);
     looks(&mut s);
     assert_eq!(r.shown()["not_saved"], json!([]));
+}
+
+#[test]
+fn a_finish_out_of_time_with_all_of_it_saved_says_nothing() {
+    for busy in [false, true] {
+        let mut r = project(private, SOON);
+        let mut a = r.worker("a1");
+        let mut s = r.server(LEASE, json!([]));
+        takes(&mut s, &mut a, "t-1", 1);
+        let one = commit(&a.folder, "one");
+        s.sees(&r, "t-1", &one);
+        looks(&mut s);
+        {
+            let mut n = r.n.shared.lock();
+            n.backup.call = Duration::ZERO;
+            n.backup.telling("a1");
+            if busy {
+                let id = n.work.holding("a1", "t-1").unwrap();
+                n.backup.hold(&id);
+            }
+        }
+        a.ask("finish_task", json!({"task": "t-1"}));
+        let finish = s.until("finish");
+        assert_eq!(r.shown()["not_saved"], json!([]), "busy: {busy}");
+        s.answer(&finish, 200, json!({"task": "t-1"}));
+        assert_eq!(s.hears(&a)["ok"], true);
+    }
 }

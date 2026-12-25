@@ -157,11 +157,10 @@ impl Take {
         Ok(Pending { made, late })
     }
 
-    /// Every commit made on the task that isn't on its branch, read with no deadline; none when they
-    /// can't be read.
-    fn unsaved_now(&self, shared: &Arc<Shared>) -> Vec<String> {
-        let all = wip(shared, || false).and_then(|w| self.pending(&w));
-        all.map(|p| p.all()).unwrap_or_default()
+    /// Every commit made on the task that isn't on its branch, read with no deadline.
+    fn unsaved_now(&self, shared: &Arc<Shared>) -> Result<Vec<String>, String> {
+        let all = wip(shared, || false).and_then(|w| self.pending(&w))?;
+        Ok(all.all())
     }
 }
 
@@ -668,8 +667,10 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
             s.stopped() || !s.work.holds(id)
         };
         if late() {
-            unsaved(take.unsaved_now(shared));
-            say(Some(FAILED));
+            let now = take.unsaved_now(shared);
+            let nothing = matches!(&now, Ok(all) if all.is_empty());
+            say((!nothing).then_some(FAILED));
+            unsaved(now.unwrap_or_default());
         } else if !nothing && !ended {
             // Whatever it holds is looked at as soon as it reads again.
             shared.lock().backup.tried.remove(id);
@@ -914,8 +915,13 @@ pub(super) fn last(shared: &Arc<Shared>, by: &Agent, task: &str) {
             // Read while its agent waits, before it can go on to another task.
             let take = s.backup.saved.takes.get(&id).cloned();
             drop(s);
-            let all = take.map(|t| t.unsaved_now(shared));
+            let Some(all) = take.map(|t| t.unsaved_now(shared)) else {
+                return;
+            };
             let mut s = shared.lock();
+            if matches!(&all, Ok(all) if all.is_empty()) {
+                s.backup.because(&id, None, false);
+            }
             if let Some(t) = s.backup.saved.takes.get_mut(&id) {
                 t.unsaved = all.unwrap_or_default();
             }
