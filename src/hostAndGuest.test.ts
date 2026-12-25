@@ -363,7 +363,7 @@ describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
     await waitFor(() => expect(libraryReads()).toBe(1));
     (await import("./app")).setView("chat");
     press("main", "Leave project…");
-    expect(root().querySelector("main")?.textContent).toContain("Leave? To come back, you'd need a secret link the owner hasn't revoked, or a new invite.");
+    expect(root().querySelector("main")?.textContent).toContain("Leave? To come back, you'd need a secret link Lena Ortiz hasn't revoked, or a new invite.");
     press("main", "Leave project");
     await waitFor(() => expect(texts(".projects .name")).toEqual(["Harbor"]));
     expect(asked.some((a) => a.cmd === "guest_leave")).toBe(true);
@@ -510,7 +510,7 @@ describe("a Mac that hosts a project, removed from someone else's", TESTS, () =>
     expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();
     expect(texts(".composer-wrap .note")).toEqual(["You can't send messages in this project any more."]);
     app.setView("board");
-    await waitFor(() => expect(root().querySelector("main.board .banner")?.textContent).toContain("The owner removed you from this project."));
+    await waitFor(() => expect(root().querySelector("main.board .banner")?.textContent).toContain("Lena Ortiz removed you from this project."));
     expect(has("main.board .banner", "Leave project")).toBe(true);
     expect(has(".projects", "Leave Rocket")).toBe(true);
     expect(has(".projects", "Leave Harbor")).toBe(false);
