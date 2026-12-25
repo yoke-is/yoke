@@ -2164,13 +2164,10 @@ impl KitchenBridge {
         };
         let root = (k.host == LOCAL).then(|| self.local_kitchen_root());
         let script = crate::standing::look_script(root.as_deref(), &k.name, agent, &parts);
-        let route = self.tailnet_routes.lock().unwrap().get(&k.host).cloned();
-        let looked = self.run_script_within(&k.host, &script, self.look_timeout);
-        if let (Some(route), Err(BridgeError::Timeout(_))) = (route, &looked) {
-            // Slow for a look isn't gone: the ticket's own call still tries that address first.
-            let mut routes = self.tailnet_routes.lock().unwrap();
-            routes.entry(k.host.clone()).or_insert(route);
-        }
+        let looked = match k.host == LOCAL {
+            true => self.run_local(&script, self.look_timeout),
+            false => self.look_over_ssh(&k.host, &script),
+        };
         match looked {
             Ok(out) => crate::standing::dress(body, &crate::standing::Look::read(&out.stdout)),
             Err(e) => {
@@ -2180,6 +2177,24 @@ impl KitchenBridge {
                 body.to_string()
             }
         }
+    }
+
+    /// Runs a look on another Mac. Any failure at a remembered tailnet address forgets it, but
+    /// running out of a look's short time there only says the Mac is slow, so the address is put
+    /// back for the ticket's own call.
+    fn look_over_ssh(&self, host: &str, script: &str) -> Result<Output> {
+        let route = self.tailnet_routes.lock().unwrap().get(host).cloned();
+        let mut slow = None;
+        let looked = self.ssh_resolving(host, self.look_timeout, &mut |address, alias, timeout| {
+            let tried = self.ssh_at(address, alias, script, timeout);
+            slow.get_or_insert(matches!(tried, Err(BridgeError::Timeout(_))));
+            tried
+        });
+        if let (Some(route), Some(true)) = (route, slow) {
+            let mut routes = self.tailnet_routes.lock().unwrap();
+            routes.entry(host.to_string()).or_insert(route);
+        }
+        looked.map(|(out, _)| out)
     }
 
     fn local_kitchen_root(&self) -> String {
@@ -2838,31 +2853,31 @@ impl KitchenBridge {
     }
 
     pub(crate) fn run_script(&self, host: &str, script: &str) -> Result<Output> {
-        self.run_script_within(host, script, CALL_TIMEOUT)
+        if host == LOCAL {
+            return self.run_local(script, CALL_TIMEOUT);
+        }
+        self.ssh(host, script, CALL_TIMEOUT)
     }
 
-    fn run_script_within(&self, host: &str, script: &str, timeout: Duration) -> Result<Output> {
-        if host == LOCAL {
-            let args = vec!["-s".to_string()];
-            #[cfg(test)]
-            let script = &match &self.local_home {
-                Some(home) => format!(
-                    "HOME={}; export HOME\n{script}",
-                    sh_quote(&home.to_string_lossy())
-                ),
-                None => script.to_string(),
-            };
-            return exec::run(Spec {
-                program: "/bin/sh",
-                args: &args,
-                cwd: Path::new("/"),
-                path: &local_path(&self.tools(LOCAL)?),
-                stdin: Some(script),
-                timeout,
-            })
-            .map_err(|e| exec_error("/bin/sh", e));
-        }
-        self.ssh(host, script, timeout)
+    fn run_local(&self, script: &str, timeout: Duration) -> Result<Output> {
+        let args = vec!["-s".to_string()];
+        #[cfg(test)]
+        let script = &match &self.local_home {
+            Some(home) => format!(
+                "HOME={}; export HOME\n{script}",
+                sh_quote(&home.to_string_lossy())
+            ),
+            None => script.to_string(),
+        };
+        exec::run(Spec {
+            program: "/bin/sh",
+            args: &args,
+            cwd: Path::new("/"),
+            path: &local_path(&self.tools(LOCAL)?),
+            stdin: Some(script),
+            timeout,
+        })
+        .map_err(|e| exec_error("/bin/sh", e))
     }
 
     /// Worker bootstrap uses the same SSH connection and quoting, with cancellation for Stop.
@@ -5240,6 +5255,20 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
             after[before..].iter().all(|d| d.0 == "mini.tail1.ts.net"),
             "{after:?}"
         );
+        // One that refused is forgotten, also when a slower address then used up the time.
+        use std::os::unix::fs::PermissionsExt;
+        let d = rig.dir.path();
+        fs::write(d.join("ts-down"), "").unwrap();
+        fs::write(d.join("home"), "").unwrap();
+        fs::write(d.join("jq"), "#!/bin/sh\nsleep 90\n").unwrap();
+        fs::set_permissions(d.join("jq"), fs::Permissions::from_mode(0o755)).unwrap();
+        rig.bridge.look_timeout = Duration::from_secs(4);
+        assert_eq!(rig.bridge.dress(&k, "sous", &body), body);
+        let looked = dialled(&rig);
+        let tried: Vec<_> = looked[after.len()..].iter().map(|d| d.0.as_str()).collect();
+        assert_eq!(tried, ["mini.tail1.ts.net", "mini", "mini.local"]);
+        assert!(rig.bridge.list_kitchens("mini").is_ok());
+        assert_eq!(dialled(&rig)[looked.len()].0, "mini");
     }
 
     #[test]
