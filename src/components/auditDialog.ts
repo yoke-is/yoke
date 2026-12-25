@@ -5,12 +5,11 @@ import { MessagesSquare } from "lucide";
 import { agentName } from "../agentLogic";
 import { agents } from "../agents";
 import { call, showNotice, state } from "../app";
-import { chat } from "../chat";
 import { auditMarkdown, auditRows, brokenText, type AuditLog, type AuditRow } from "../auditLogic";
 import { channelOf, channelTag, readChannels, type ChannelsView } from "../channelsLogic";
 import { button, h } from "../dom";
 import { withoutTicket } from "../help";
-import { hostOnlyMark, withoutImessageMark } from "../imessageLogic";
+import { HOST_ONLY, withoutImessageMark } from "../imessageLogic";
 import type { AgentState, Project, UiError } from "../logic";
 import { stripMarkers } from "../thread";
 import { openAgentChatLog } from "./agentChatLogPanel";
@@ -181,16 +180,18 @@ function show(p: Project, r: AuditRow): HTMLElement {
     }
     press.disabled = true;
     let body: (Node | string)[];
+    let hostOnly = false;
     try {
-      const words = await call<{ text: string } | "deleted" | "missing">("audit_message", { id: p.id, entry: r.id });
+      const words = await call<{ text: { words: string; host_only: boolean } } | "deleted" | "missing">("audit_message", { id: p.id, entry: r.id });
+      if (typeof words === "object") hostOnly = words.text.host_only;
       body = words === "deleted" ? ["This message was deleted."]
         : words === "missing" ? ["This message isn't in the project's chat."]
-        : markdown(r.byAgent ? withoutTicket(stripMarkers(words.text)) : withoutImessageMark(words.text), undefined, undefined, `audit:${r.id}`, undefined, p.id, undefined, r.byAgent);
+        : markdown(r.byAgent ? withoutTicket(stripMarkers(words.text.words)) : withoutImessageMark(words.text.words), undefined, undefined, `audit:${r.id}`, undefined, p.id, undefined, r.byAgent);
     } catch (e) {
       body = [`Couldn't read this message: ${message(e)}`];
     }
     press.disabled = false;
-    row?.append(h("div", { class: "audit-message", role: "region", "aria-label": "Message", ...hostOnlyMark(chat.threads.get(p.id), r.message?.id ?? "") }, ...body));
+    row?.append(h("div", { class: "audit-message", role: "region", "aria-label": "Message", ...(hostOnly ? { [HOST_ONLY]: "" } : {}) }, ...body));
     set(true);
     press.focus();
   }, "link audit-show");
