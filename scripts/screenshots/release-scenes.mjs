@@ -1765,6 +1765,59 @@ export const SCENES = {
       return { selector: '.keep-improving-settings', pad: 24 };
     },
   },
+  'several-shared-projects': {
+    alt: 'The project list with two projects shared by other people, the second just joined',
+    query: 'joined=1&invite=2&signedin=1&silent=1&relay=up&update=none',
+    steps: [
+      { text: 'Each project you joined is in your list, with who shared it.', at: 'nav.side .projects > li:has-text("Arcanist")' },
+      { text: 'Leave one here. The others stay.', at: 'main button:has-text("Leave project…")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      // One invited person, Sam, in projects DROdio owns. The mock signs in as Ana Lee and has her
+      // answer for a joined project, which would show two names for each of them.
+      await page.evaluate(async () => {
+        (await import('/src/signin.ts')).signedInPerson().name = 'Sam';
+        const ipc = window.__TAURI_INTERNALS__, mock = ipc.invoke.bind(ipc);
+        ipc.invoke = async (cmd, ...rest) => {
+          const answer = await mock(cmd, ...rest);
+          return cmd === 'room_accountable' ? JSON.parse(JSON.stringify(answer).replaceAll('Ana Lee', 'DROdio')) : answer;
+        };
+        (await import('/src/app.ts')).render();
+      });
+      await page.locator('main textarea[name=link]').waitFor();
+      await page.locator('main').getByRole('button', { name: 'Join', exact: true }).click();
+      await page.locator('.app-bar h1', { hasText: 'Arcanist' }).waitFor();
+      await page.getByRole('button', { name: 'Leave project…' }).waitFor();
+      await page.locator('nav.side .project-switch').click();
+      await page.locator('nav.side .projects > li').filter({ hasText: 'Shared by' }).nth(1).waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'yoke-team-mention': {
+    alt: 'The @ list with a person marked Yoke support, beside a conversation with that person',
+    query: 'signedin=1&supportdm&calm',
+    steps: [
+      { text: 'Type @ and a name. People on the Yoke team are marked Yoke support.', at: '.mentions .mention-row:has-text("Ada Park")' },
+      { text: 'Pick one and write here. It goes to that person, not into the project’s chat.', at: '.support-dm-panel textarea.support-dm-box' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      const text = page.locator('.composer-wrap .vc-text');
+      const member = page.locator('.mentions .mention-row').filter({ hasText: 'Ada Park' }).first();
+      await text.click();
+      await text.pressSequentially('@ada');
+      await member.click();
+      await page.getByRole('complementary', { name: 'Conversation with Ada Park' }).waitFor();
+      await page.locator('.support-dm-panel textarea.support-dm-box').waitFor();
+      // The list again, so the picture shows it beside the conversation it opens.
+      await text.click();
+      await text.pressSequentially('@ada');
+      await member.waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
   'dark-theme': {
     alt: 'Settings in the dark theme, at Appearance, with System, Light and Dark',
     steps: [
