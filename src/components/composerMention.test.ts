@@ -91,6 +91,38 @@ describe("@-mentions in the composer", () => {
       call.mockImplementation(plain);
     }
   });
+  it("gives an Owner's agent another @name when one of the project's agents is shown under its own, the same in the menu, the draft, the send and the pill", async () => {
+    const state = app.state as unknown as Record<string, unknown>;
+    Object.assign(state, { role: "guest", joined: { room: "p", member: "m-kim", name: "Kim", access: "collaborator", outbox: [] } });
+    app.state.status.set("p", { agents: [{ name: "cx-9", role: "eng", backend: "claude" }], owner_agents: [{ member: "m-dana", owner: "Dana", name: "finch", runtime: "codex" }] });
+    const { agents } = await import("../agents");
+    agents.aliases.p = { "cx-9": "Finch" };
+    try {
+      const { composer } = await import("./composer");
+      const { draftRecipients, sendMessage } = await import("../chat");
+      const { mentionWorld } = await import("./chatView");
+      const { mentionedAgent } = await import("../agentMentionLogic");
+      document.body.replaceChildren(composer(p as never));
+      const text = document.querySelector<TextBox>(".vc-text")!;
+      text.value = "@finch";
+      text.selectionStart = text.selectionEnd = 6;
+      text.dispatchEvent(new Event("input", { bubbles: true }));
+      expect([...document.querySelectorAll(".mentions li")].map((li) => li.textContent)).toContain("@finch-dana Dana's agent");
+      expect(draftRecipients(p as never, "@finch-dana check this")).toEqual(["finch (Dana's agent)"]);
+      expect(draftRecipients(p as never, "@finch check this")).not.toContain("finch (Dana's agent)");
+      const pill = (name: string) => mentionedAgent(p as never, name, mentionWorld(p as never));
+      expect(pill("@finch-dana")).toMatchObject({ name: "finch-dana", kind: "codex", agent: null });
+      expect(pill("@finch")).toMatchObject({ name: "Finch", kind: "claude", agent: { name: "cx-9" } });
+      const asked = () => call.mock.calls.filter(([cmd]) => cmd === "owner_agent_ask").map(([, a]) => [a!.member, a!.agent]);
+      await sendMessage(p as never, "@finch check this");
+      expect(asked()).toEqual([]);
+      await sendMessage(p as never, "@finch-dana check this");
+      expect(asked()).toEqual([["m-dana", "finch"]]);
+    } finally {
+      delete agents.aliases.p;
+      Object.assign(state, { role: "host", joined: undefined });
+    }
+  });
   it("takes a whole pill away with one Backspace, and sends the words as typed", async () => {
     const { composer } = await import("./composer");
     const draw = () => document.body.replaceChildren(composer(p as never));

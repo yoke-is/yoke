@@ -29,7 +29,7 @@ import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
-import { conciergeName, displayName, kindOf } from "../agentLogic";
+import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
@@ -217,11 +217,12 @@ export function showAnswerInChat(item: InboxItem) {
  *  including its Concierge. The host can also address other projects, Plow chats and Help. */
 export function knownMentions(p: Project, by: "host" | "guest" = isGuestIn(p.id) ? "guest" : "host"): Mentionable[] {
   // Agents' names first, then people's, then the groups in whatever names are left, then the
-  // Owners' own agents, whose names their people picked: none is Help's, which a guest writes to too.
-  const withPeople = (agents: Mentionable[]) => {
-    const people = peopleMentions(p, agents.map((k) => k.handle));
-    const known = [...agents, ...groupMentions(p.id, [...agents, ...people].map((k) => k.handle)), ...people];
-    return [...known, ...(onServer(p.id) ? [] : ownerAgentMentions(listedOwnerAgents(p), [...known.map((k) => k.handle), "help"]))];
+  // Owners' own agents, whose names their people picked: none is Help's, which a guest writes to too,
+  // nor one an agent here is shown by, which its pill answers to.
+  const withPeople = (cooks: Mentionable[]) => {
+    const people = peopleMentions(p, cooks.map((k) => k.handle));
+    const known = [...cooks, ...groupMentions(p.id, [...cooks, ...people].map((k) => k.handle)), ...people];
+    return [...known, ...(onServer(p.id) ? [] : ownerAgentMentions(listedOwnerAgents(p), [...known.map((k) => k.handle), ...rosterOf(p).map((a) => agentName(p, a, agents.aliases[p.id])), "help"]))];
   };
   if (by === "guest") return withPeople([...(onServer(p.id) ? [] : mentionables([p])), ...cookMentionables(p.id, projectCooks(p))]);
   const joined = isGuestIn(p.id);

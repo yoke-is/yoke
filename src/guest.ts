@@ -18,7 +18,7 @@ import { quotedContext } from "./components/chatReply";
 import { channelGone, channelName, channelTurns } from "./components/channelsPanel";
 import { dropScrollers, showInChat, time } from "./components/chatView";
 import { ownSpeaker } from "./components/messageFace";
-import { dropComposers } from "./components/composer";
+import { dropComposers, editAgain } from "./components/composer";
 import { openJobs } from "./components/dialogs";
 import { admittedOwner, isGuestIn, onServer, shutOut, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
@@ -955,6 +955,9 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
       ? withContext(button("Cancel this message", () => void cancelMessage(p, m).then(refreshGuest), "link"), controlContext("Cancel this message", p))
       : null;
     if (cancel && isCancelling(m.id)) (cancel as HTMLButtonElement).disabled = true;
+    const dismiss = () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest, (error: unknown) => toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't dismiss that message." })));
+    // An Owner's own agent takes words alone, so the box can hold all of what was sent.
+    const edit = done && m.agent && v.access !== "viewer" ? button("Edit", () => (editAgain(p, m.text), dismiss()), "link") : null;
     return h(
       "div",
       { class: "msg spoken me pending" },
@@ -970,7 +973,9 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
         ackLine(m, v),
         done || cancel ? " · " : null,
         cancel,
-        done ? button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest, (error: unknown) => toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't dismiss that message." }))), "link") : null,
+        edit,
+        edit ? " · " : null,
+        done ? button("Dismiss", dismiss, "link") : null,
       ),
     );
   });

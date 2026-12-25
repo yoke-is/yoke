@@ -741,6 +741,11 @@ function draftFor(p: Project, id: string, edit: (draft: string) => string) {
   applyDraft(p, text, text.length);
 }
 
+/** Put `text`, a message that didn't go, back in `p`'s box to edit, after what is drafted there. */
+export function editAgain(p: Project, text: string) {
+  draftFor(p, "", (draft) => `${draft.trimEnd()}${draft.trim() ? "\n\n" : ""}${text}`);
+}
+
 /** Stage an editable correction; the person still chooses when to send it. */
 export function writeDecisionChange(p: Project, key: string, summary: string) {
   draftFor(p, key.split("#")[0], (before) => `${before}${before ? "\n\n" : ""}Change the decision in msg-${key}: ${summary}\nMy choice: `);

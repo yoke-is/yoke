@@ -72,6 +72,8 @@ it("shows the level's own answer to who can task my agents until it's changed, a
  const set=(on:boolean)=>{box(el).checked=on;box(el).dispatchEvent(new Event('change'))};
  const level=(n:number)=>{slider.value=String(n);slider.dispatchEvent(new Event('input'))};
  expect([box(el).checked,box(el).disabled]).toEqual([false,false]);
+ // One person let through for one agent is let through whatever this says.
+ expect(el.querySelector('#others-task-help')?.textContent).toContain("Off, each message waits for your Approve, except from people you let through for one agent in its Autonomy");
  await save();
  expect(f.saved().others_task).toBeNull();
  set(true);

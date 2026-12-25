@@ -768,6 +768,20 @@ describe("a message to an Owner's own agent", () => {
     await done();
   });
 
+  it("is refused before it goes when it is over the 20,000 characters an agent's Mac takes, from the host and from a guest", async () => {
+    for (const role of ["host", "guest"] as const) {
+      const { sendMessage, chat, sent } = await setUp(role);
+      // Counted as the host's app counts them: an emoji is one.
+      const longest = "@finch " + "😀".repeat(20_000 - 7);
+      expect(await sendMessage(p as never, `${longest}!`)).toBe(false);
+      expect(chat.sendError.get("op")).toBe("That's too long for @finch, which takes 20,000 characters at most. Shorten it and send it again.");
+      expect(sent).toEqual([]);
+      expect(await sendMessage(p as never, longest)).toBe(true);
+      expect(sent).toHaveLength(1);
+      await done();
+    }
+  });
+
   it("hands the words back with the reason when it doesn't go", async () => {
     const { sendMessage, chat } = await setUp("host", "Dana Ruiz's agent can't take messages until Dana Ruiz opens the newest Yoke.");
     expect(await sendMessage(p as never, "@finch hi")).toBe(false);

@@ -35,6 +35,8 @@ export interface Pending {
   id: string;
   text: string;
   context?: string;
+  /** The Owner's own agent it is for, in place of the project's. */
+  agent?: { member: string; name: string };
   /** The channel it is sent in; none for General. */
   channel?: string;
   at: number;

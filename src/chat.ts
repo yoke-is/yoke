@@ -415,6 +415,9 @@ function ownerAgentFor(p: Project, recipientText: string): OwnerAgentMention | u
   return hits.size === 1 ? [...hits][0] : undefined;
 }
 
+/** The most characters a message to an Owner's own agent can have (`MAX_ASK` in src-tauri/src/dm.rs). */
+const MAX_OWNER_ASK = 20_000;
+
 /** Why the message can't go to Owner's agent `to`, which gets words alone on another Mac. */
 function ownerAgentRefusal(p: Project, to: OwnerAgentMention, text: string, recipientText: string, context: string | undefined, sketches: string[], inChannel: SaidIn): string | null {
   const at = `@${to.handle}`;
@@ -422,6 +425,8 @@ function ownerAgentRefusal(p: Project, to: OwnerAgentMention, text: string, reci
   if (limitedChannel(p.id, saidIn(p, inChannel))) return `${at} runs on ${to.owned.owner.trim() || "its person"}'s Mac, and this channel holds only some of the project's own agents. Write to it in another channel.`;
   if (context) return `${at} takes a message of its own, not a reply or a quote. Write to it in the channel without the quote.`;
   if (sketches.length || sentAttachments(text) || /!\[[^\]]*\]\(data:/.test(text)) return `${at} runs on another Mac and takes words only. Remove what's attached.`;
+  // Characters as the host's app counts them, which refuses it only after a guest's box has let it go.
+  if (text.length > MAX_OWNER_ASK && [...text].length > MAX_OWNER_ASK) return `That's too long for ${at}, which takes ${MAX_OWNER_ASK.toLocaleString("en-US")} characters at most. Shorten it and send it again.`;
   return null;
 }
 
