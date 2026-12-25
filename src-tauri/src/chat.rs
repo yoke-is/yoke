@@ -122,26 +122,27 @@ pub(crate) fn private_ids(events: &[Event]) -> std::collections::HashSet<&str> {
         .collect()
 }
 
-/// Whether `e` stays with the host: one of the host's iMessages, or an answer, cancel,
-/// interruption, asking again or delivery of one, a reaction to one, or Yoke's note about one
-/// (`ids`, from `private_ids` over the whole thread).
+/// The id of the message `e` is about, when it is an answer, cancel, interruption, asking again or
+/// delivery of one, a reaction to one, or Yoke's note about one. A new kind of event about a
+/// message belongs here, so that `host_only` covers it.
+pub(crate) fn about_message(e: &Event) -> Option<&str> {
+    match e {
+        Event::Reply { id, .. }
+        | Event::Cancelled { id, .. }
+        | Event::Interrupted { id, .. }
+        | Event::AskedAgain { id, .. }
+        | Event::Delivery { id, .. } => Some(id),
+        Event::AgentChat { reply_to, .. } => reply_to.as_deref(),
+        // `message|id`, `reply|id|file` or `posted|id`.
+        Event::Reaction { target, .. } => target.split('|').nth(1),
+        _ => None,
+    }
+}
+
+/// Whether `e` stays with the host: one of the host's iMessages, or about one (`ids`, from
+/// `private_ids` over the whole thread).
 pub(crate) fn host_only(e: &Event, ids: &std::collections::HashSet<&str>) -> bool {
-    private_to_host(e)
-        || match e {
-            Event::Reply { id, .. }
-            | Event::Cancelled { id, .. }
-            | Event::Interrupted { id, .. }
-            | Event::AskedAgain { id, .. }
-            | Event::Delivery { id, .. } => ids.contains(id.as_str()),
-            Event::AgentChat {
-                reply_to: Some(id), ..
-            } => ids.contains(id.as_str()),
-            // `message|id`, `reply|id|file` or `posted|id`.
-            Event::Reaction { target, .. } => {
-                target.split('|').nth(1).is_some_and(|id| ids.contains(id))
-            }
-            _ => false,
-        }
+    private_to_host(e) || about_message(e).is_some_and(|id| ids.contains(id))
 }
 
 /// Whether the host's message `text` with `context` names one of their iMessages in `events`, or
