@@ -31,14 +31,14 @@ struct Request {
     channel: Option<String>,
 }
 
-/// An agent-chat request that names a channel, as the plain post it is, and the agent it is from
-/// (None for the project's lead). None for any other request, and for one `agent_outbox` refuses
-/// with the reason.
+/// An agent-chat request that names a channel: that channel, the text as a post, and the agent it
+/// is from (None for the project's lead). None for any other request, and for one `agent_outbox`
+/// refuses with the reason.
 pub(super) fn channel_post(
     bridge: &KitchenBridge,
     source: &Project,
     text: &str,
-) -> Option<(String, Option<String>)> {
+) -> Option<(String, String, Option<String>)> {
     let request = serde_json::from_str::<Request>(text.strip_prefix(MARKER)?.trim()).ok()?;
     let channel = request.channel.as_deref()?;
     if request.thread || channel.trim().is_empty() || request.text.trim().is_empty() {
@@ -46,8 +46,8 @@ pub(super) fn channel_post(
     }
     let from = sender(bridge, source, &request.from).ok()?.name;
     let from = (from != chief(source) && from != "sous").then_some(from);
-    let text = channel_post::plain(channel, from.as_deref(), &request.text);
-    Some((text, from))
+    let text = channel_post::signed(from.as_deref(), &request.text);
+    Some((channel.trim().to_string(), text, from))
 }
 
 pub(super) fn chief(project: &Project) -> &str {
@@ -617,7 +617,11 @@ impl Threads {
             .collect::<String>()
             .trim_end()
             .to_string();
-        let name = if name.is_empty() { "Host".into() } else { name };
+        let name = if name.is_empty() {
+            "Owner".into()
+        } else {
+            name
+        };
         let from = AgentPeer {
             name: name.clone(),
             project: source.id.clone(),

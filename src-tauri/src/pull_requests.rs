@@ -2,9 +2,15 @@
 //! GitHub CLI.
 use crate::bridge::{BridgeError, KitchenBridge};
 use crate::exec::{self, Output, Spec};
-use serde::Serialize;
+use crate::store::Project;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
+
+mod states;
+use states::{Found, States};
+
+static STATES: States = States::new();
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct PullRequest {
@@ -61,22 +67,6 @@ fn resolve_repo(repo: Option<&str>, origin: Option<&str>) -> Result<String, Brid
     Ok(resolved)
 }
 
-fn from_json(repo: String, number: u64, json: &str) -> Result<PullRequest, BridgeError> {
-    let value: serde_json::Value =
-        serde_json::from_str(json).map_err(|_| BridgeError::Parse("GitHub pull request".into()))?;
-    let state = match value["state"].as_str() {
-        Some("OPEN") => "open",
-        Some("MERGED") => "merged",
-        Some("CLOSED") => "closed",
-        _ => return Err(BridgeError::Parse("GitHub pull request state".into())),
-    };
-    Ok(PullRequest {
-        url: format!("https://github.com/{repo}/pull/{number}"),
-        repo,
-        state: Some(state.into()),
-    })
-}
-
 /// Which of the repositories cloned `inside` a project folder a reference means: the one it names
 /// or, for a bare number, the one called what the folder is, or the only one there. None when two
 /// fit, such as a repository and its fork.
@@ -103,6 +93,125 @@ fn pick(reference: Option<&str>, folder: &str, inside: &[String]) -> Option<Stri
     }
 }
 
+fn run_in(bridge: &KitchenBridge, project: &Project, argv: &[&str]) -> Result<Output, BridgeError> {
+    let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+    let (host, folder) = (&project.kitchen.host, &project.folder);
+    bridge.run(host, Some(folder), &argv, Duration::from_secs(10))
+}
+
+/// What git says the origin of the project's folder is.
+fn own_origin(bridge: &KitchenBridge, project: &Project) -> Result<Output, BridgeError> {
+    let argv = ["/usr/bin/git", "remote", "get-url", "origin"];
+    run_in(bridge, project, &argv)
+}
+
+/// The origins of the repositories cloned inside the project's folder, one a line. It exits 1 when
+/// git failed on any of them, other than one with no origin (git's exit 1), and still lists the
+/// rest.
+fn inner_origins(bridge: &KitchenBridge, project: &Project) -> Result<Output, BridgeError> {
+    run_in(
+        bridge,
+        project,
+        &[
+            "/bin/sh",
+            "-c",
+            r#"bad=0; for c in */.git/config; do [ ! -e "$c" ] || /usr/bin/git config -f "$c" remote.origin.url || [ $? -eq 1 ] || bad=1; done; exit $bad"#,
+        ],
+    )
+}
+
+fn github_repos(origins: &Output) -> Vec<String> {
+    let origins = origins.stdout.lines();
+    origins.filter_map(|o| origin_repo(o).ok()).collect()
+}
+
+/// An open pull request, as `gh pr list --json number,headRefName` reports it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct OpenPr {
+    pub number: u64,
+    #[serde(rename = "headRefName")]
+    pub head: String,
+}
+
+/// The most open pull requests read from one repository. A list this long may be cut short, so it
+/// counts as unread.
+const MOST_OPEN: usize = 1000;
+
+/// Every open pull request of the GitHub repositories in the project's folder, or an error when one can't be
+/// read whole. A project with no such repository has none.
+pub fn open_in(bridge: &KitchenBridge, project: &Project) -> Result<Vec<OpenPr>, BridgeError> {
+    let mut open = Vec::new();
+    for repo in &repos_in(bridge, project)? {
+        open.extend(open_lately(repo, open_prs)?);
+    }
+    Ok(open)
+}
+
+/// The project folder's own GitHub repository and the ones cloned inside it, each once. An error
+/// when git can't say, which isn't the same as there being none.
+fn repos_in(bridge: &KitchenBridge, project: &Project) -> Result<Vec<String>, BridgeError> {
+    let (own, inner) = (
+        own_origin(bridge, project)?,
+        inner_origins(bridge, project)?,
+    );
+    let none = |o: &Output| {
+        ["not a git repository", "No such remote"]
+            .iter()
+            .any(|said| o.stderr.contains(said))
+    };
+    if let Some(failed) = [&own, &inner]
+        .into_iter()
+        .find(|o| !o.success() && !none(o))
+    {
+        return Err(BridgeError::Failed(failed.stderr.trim().into()));
+    }
+    let mut repos = github_repos(&inner);
+    repos.extend(github_repos(&own));
+    repos.sort_by_key(|r| r.to_lowercase());
+    repos.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    Ok(repos)
+}
+
+fn open_prs(repo: &str) -> Result<Vec<OpenPr>, BridgeError> {
+    let args = ["pr", "list", "--repo", &format!("github.com/{repo}")]
+        .into_iter()
+        .chain(["--state", "open", "--json", "number,headRefName"])
+        .chain(["--limit", &MOST_OPEN.to_string()])
+        .map(String::from)
+        .collect::<Vec<_>>();
+    whole_list(gh(&args).as_deref())
+        .ok_or_else(|| BridgeError::Failed(format!("Couldn't read {repo}'s open pull requests.")))
+}
+
+fn whole_list(json: Option<&str>) -> Option<Vec<OpenPr>> {
+    let list: Vec<OpenPr> = serde_json::from_str(json?).ok()?;
+    (list.len() < MOST_OPEN).then_some(list)
+}
+
+/// A repository's open pull requests, kept a minute so looking at several agents asks GitHub once.
+fn open_lately(
+    repo: &str,
+    read: impl FnOnce(&str) -> Result<Vec<OpenPr>, BridgeError>,
+) -> Result<Vec<OpenPr>, BridgeError> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::Instant;
+    type Read = (Instant, Vec<OpenPr>);
+    static LISTS: Mutex<Option<HashMap<String, Read>>> = Mutex::new(None);
+    // A poisoned lock still holds whole entries: each is written in one insert.
+    let lock = || LISTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, list)) = lock().get_or_insert_default().get(repo) {
+        if at.elapsed() < Duration::from_secs(60) {
+            return Ok(list.clone());
+        }
+    }
+    let list = read(repo)?;
+    lock()
+        .get_or_insert_default()
+        .insert(repo.into(), (Instant::now(), list.clone()));
+    Ok(list)
+}
+
 /// The repository a reference means in project `id`. A folder of agents' work often isn't a
 /// repository itself but holds clones of the ones they work on; those count when it has no
 /// GitHub origin of its own.
@@ -114,26 +223,11 @@ fn repo_in_project(
     let project = bridge
         .store()
         .get_project(id.ok_or_else(|| BridgeError::Invalid("No project repository".into()))?)?;
-    let run = |argv: &[&str]| -> Result<Output, BridgeError> {
-        let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
-        let (host, folder) = (&project.kitchen.host, &project.folder);
-        bridge.run(host, Some(folder), &argv, Duration::from_secs(10))
-    };
-    let own = run(&["/usr/bin/git", "remote", "get-url", "origin"])?;
-    let none = match origin_repo(&own.stdout) {
+    let none = match origin_repo(&own_origin(bridge, &project)?.stdout) {
         Ok(origin) => return resolve_repo(reference, Some(&origin)),
         Err(none) => none,
     };
-    let clones = run(&[
-        "/bin/sh",
-        "-c",
-        r#"for c in */.git/config; do /usr/bin/git config -f "$c" remote.origin.url; done"#,
-    ])?;
-    let inside: Vec<String> = clones
-        .stdout
-        .lines()
-        .filter_map(|origin| origin_repo(origin).ok())
-        .collect();
+    let inside = github_repos(&inner_origins(bridge, &project)?);
     pick(reference, &project.folder, &inside).ok_or(none)
 }
 
@@ -160,8 +254,10 @@ pub fn read(
     destination_only: bool,
 ) -> Result<PullRequest, BridgeError> {
     let repo = repo_for(bridge, id, repo, number)?;
-    Ok(lookup(repo, number, destination_only, gh_state))
+    Ok(lookup(repo, number, destination_only, github_state))
 }
+
+pub mod ship_board;
 
 /// How far a pull request has shipped: its GitHub state and, once merged, where it is live.
 #[derive(Debug, Serialize, PartialEq)]
@@ -185,7 +281,8 @@ pub fn stage(
     number: u64,
 ) -> Result<Stage, BridgeError> {
     let repo = repo_for(bridge, id, repo, number)?;
-    Ok(stage_with(repo, number, &gh, &|repo, gh| {
+    let found = github_state(&repo, number);
+    Ok(stage_with(repo, number, found, &gh, &|repo, gh| {
         cached_point(repo, || shipped_point(repo, gh))
     }))
 }
@@ -271,46 +368,35 @@ fn shipped_point(repo: &str, gh: Gh) -> Option<Point> {
     }
     let tag = gh(&api(format!("repos/{repo}/releases/latest"), ".tag_name"))?;
     let tag = tag.trim();
-    // Only a tag that goes into the compare path as it is; another (`release/1.0`, `v1+b`) leaves
-    // the stage at Merged, which stays true.
-    let plain = !tag.is_empty()
-        && !tag.starts_with(['-', '.'])
-        && !tag.contains("..")
-        && tag
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-    plain.then(|| Point {
+    // Another tag leaves the stage at Merged, which stays true.
+    plain_tag(tag).then(|| Point {
         at: tag.into(),
         words: format!("release {tag}"),
     })
 }
 
+/// Whether a tag goes into a request's path as it is; `release/1.0` and `v1+b` don't.
+fn plain_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && !tag.starts_with(['-', '.'])
+        && !tag.contains("..")
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
 fn stage_with(
     repo: String,
     number: u64,
+    found: Option<Found>,
     gh: Gh,
     point: &dyn Fn(&str, Gh) -> Option<Point>,
 ) -> Stage {
     let url = format!("https://github.com/{repo}/pull/{number}");
-    let view = gh(&[
-        "pr".into(),
-        "view".into(),
-        number.to_string(),
-        "--repo".into(),
-        format!("github.com/{repo}"),
-        "--json".into(),
-        "state,mergeCommit".into(),
-    ]);
-    let value: Option<serde_json::Value> = view.and_then(|v| serde_json::from_str(&v).ok());
-    let state = value.as_ref().and_then(|v| match v["state"].as_str() {
-        Some("OPEN") => Some("open"),
-        Some("MERGED") => Some("merged"),
-        Some("CLOSED") => Some("closed"),
-        _ => None,
-    });
-    let merge = value
+    let state = found.as_ref().map(|f| f.state);
+    let merge = found
         .as_ref()
-        .and_then(|v| v["mergeCommit"]["oid"].as_str())
+        .and_then(|f| f.merge.as_deref())
         .filter(|sha| is_sha(sha));
     let live = match (state, merge) {
         (Some("merged"), Some(sha)) => point(&repo, gh).filter(|p| {
@@ -331,51 +417,77 @@ fn stage_with(
     }
 }
 
+/// How many pull requests wait in the merge queue of project `id`'s repository, and its latest
+/// published release. None when GitHub couldn't be read.
+pub(crate) fn shipping(bridge: &KitchenBridge, id: &str) -> Option<crate::front_facts::Shipping> {
+    shipping_with(&repo_in_project(bridge, Some(id), None).ok()?, &gh)
+}
+
+fn shipping_with(repo: &str, gh: Gh) -> Option<crate::front_facts::Shipping> {
+    let (owner, name) = repo.split_once('/')?;
+    let query = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name)\
+        {mergeQueue{entries{totalCount}} latestRelease{tagName}}}";
+    let args = [
+        "api".into(),
+        "graphql".into(),
+        "--hostname".into(),
+        "github.com".into(),
+        "-f".into(),
+        format!("query={query}"),
+        "-f".into(),
+        format!("owner={owner}"),
+        "-f".into(),
+        format!("name={name}"),
+    ];
+    let said: serde_json::Value = serde_json::from_str(&gh(&args)?).ok()?;
+    let repo = &said["data"]["repository"];
+    Some(crate::front_facts::Shipping {
+        queue: repo["mergeQueue"]["entries"]["totalCount"].as_u64(),
+        release: repo["latestRelease"]["tagName"].as_str().map(String::from),
+    })
+}
+
 fn gh(args: &[String]) -> Option<String> {
-    let output = exec::run(Spec {
-        program: "gh",
+    run_gh("gh", args).filter(|o| o.success()).map(|o| o.stdout)
+}
+
+fn run_gh(program: &str, args: &[String]) -> Option<Output> {
+    exec::run(Spec {
+        program,
         args,
         cwd: Path::new("/"),
         path: &exec::path_for(&[]),
         stdin: None,
         timeout: Duration::from_secs(15),
-    });
-    output.ok().filter(|o| o.success()).map(|o| o.stdout)
+    })
+    .ok()
+}
+
+/// What GitHub says of a pull request now, read with the others asked for at the same time.
+fn github_state(repo: &str, number: u64) -> Option<Found> {
+    state_from("gh", &STATES, repo, number)
+}
+
+/// `gh` fails when one pull request of many is missing, and when GitHub refuses, so what it
+/// printed counts whatever its exit code.
+fn state_from(gh: &str, states: &States, repo: &str, number: u64) -> Option<Found> {
+    states.read(repo, number, &|args| run_gh(gh, args).map(|o| o.stdout))
 }
 
 fn lookup(
     repo: String,
     number: u64,
     destination_only: bool,
-    read_state: impl FnOnce(&str, u64) -> Option<String>,
+    read_state: impl FnOnce(&str, u64) -> Option<Found>,
 ) -> PullRequest {
-    let json = if destination_only {
-        None
-    } else {
-        read_state(&repo, number)
-    };
-    with_state(repo, number, json.as_deref())
-}
-
-fn gh_state(repo: &str, number: u64) -> Option<String> {
-    gh(&[
-        "pr".into(),
-        "view".into(),
-        number.to_string(),
-        "--repo".into(),
-        format!("github.com/{repo}"),
-        "--json".into(),
-        "state".into(),
-    ])
-}
-
-fn with_state(repo: String, number: u64, json: Option<&str>) -> PullRequest {
-    json.and_then(|json| from_json(repo.clone(), number, json).ok())
-        .unwrap_or_else(|| PullRequest {
-            url: format!("https://github.com/{repo}/pull/{number}"),
-            repo,
-            state: None,
-        })
+    let found = (!destination_only)
+        .then(|| read_state(&repo, number))
+        .flatten();
+    PullRequest {
+        url: format!("https://github.com/{repo}/pull/{number}"),
+        repo,
+        state: found.map(|f| f.state.into()),
+    }
 }
 
 #[cfg(test)]
@@ -383,6 +495,31 @@ mod tests {
     use super::*;
     use crate::bridge::tests::Rig;
     use crate::store::LOCAL;
+
+    #[test]
+    fn shipping_reads_the_queue_and_the_release_in_one_query() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let says = |answer: &'static str| {
+            let asked = &asked;
+            move |args: &[String]| {
+                asked.borrow_mut().push(args.to_vec());
+                Some(answer.to_string())
+            }
+        };
+        let both = says(
+            r#"{"data":{"repository":{"mergeQueue":{"entries":{"totalCount":12}},"latestRelease":{"tagName":"v0.1.33"}}}}"#,
+        );
+        let s = shipping_with("team/app", &both).unwrap();
+        assert_eq!((s.queue, s.release.as_deref()), (Some(12), Some("v0.1.33")));
+        let sent = asked.borrow();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains(&"owner=team".into()) && sent[0].contains(&"name=app".into()));
+        drop(sent);
+        let neither = says(r#"{"data":{"repository":{"mergeQueue":null,"latestRelease":null}}}"#);
+        let s = shipping_with("team/app", &neither).unwrap();
+        assert_eq!((s.queue, s.release), (None, None));
+        assert!(shipping_with("team/app", &|_| None).is_none());
+    }
 
     /// A project folder called `yoke` that holds these clones. It is a repository itself only when
     /// one is named "".
@@ -458,6 +595,87 @@ mod tests {
     }
 
     #[test]
+    fn a_projects_open_prs_come_from_its_own_repository_and_every_clone_inside() {
+        let dir = folder_with(&[
+            ("", "https://github.com/team/app.git"),
+            ("one", "https://github.com/yoke-is/yoke.git"),
+            ("again", "git@github.com:Yoke-is/Yoke.git"),
+            ("elsewhere", "https://example.com/yoke-is/tools.git"),
+        ]);
+        let rig = Rig::new();
+        for host in [LOCAL, "box"] {
+            let project = rig.project(host, "k", dir.path().join("yoke").to_str().unwrap());
+            let repos = repos_in(&rig.bridge, &project).unwrap();
+            let repos: Vec<_> = repos.iter().map(|r| r.to_lowercase()).collect();
+            assert_eq!(repos, ["team/app", "yoke-is/yoke"], "{host}");
+        }
+        let away = rig.project("down", "k", "/");
+        assert!(repos_in(&rig.bridge, &away).is_err());
+        // Nothing to list isn't a failure: no repository, or one with no origin, clones included.
+        let bare = tempfile::tempdir().unwrap();
+        for dir in ["yoke", "yoke/clone"] {
+            let dir = bare.path().join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let project = rig.project(LOCAL, "k", bare.path().join("yoke").to_str().unwrap());
+            assert!(repos_in(&rig.bridge, &project).unwrap().is_empty());
+            let git = std::process::Command::new("/usr/bin/git")
+                .args(["init", "-q", dir.to_str().unwrap()])
+                .status();
+            assert!(git.unwrap().success());
+            assert!(repos_in(&rig.bridge, &project).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_git_that_fails_isnt_read_as_a_project_with_no_repository() {
+        let rig = Rig::new();
+        for broken in ["", "clone"] {
+            let dir = folder_with(&[(broken, "https://github.com/team/app.git")]);
+            let config = dir.path().join("yoke").join(broken).join(".git/config");
+            std::fs::write(config, "[remote \"origin\nurl").unwrap();
+            let project = rig.project(LOCAL, "k", dir.path().join("yoke").to_str().unwrap());
+            assert!(repos_in(&rig.bridge, &project).is_err(), "{broken}");
+        }
+        // A reference to a clone that can be read still finds it.
+        let dir = folder_with(&[
+            ("a-broken", "https://github.com/team/app.git"),
+            ("tools", "https://github.com/team/tools.git"),
+        ]);
+        let config = dir.path().join("yoke/a-broken/.git/config");
+        std::fs::write(config, "[remote \"origin\nurl").unwrap();
+        let project = rig.project(LOCAL, "k", dir.path().join("yoke").to_str().unwrap());
+        assert!(repos_in(&rig.bridge, &project).is_err());
+        assert_eq!(
+            found(LOCAL, &dir, Some("tools")).unwrap(),
+            "https://github.com/team/tools/pull/952"
+        );
+    }
+
+    #[test]
+    fn a_list_of_open_prs_that_may_be_cut_short_counts_as_unread() {
+        let one = r#"{"headRefName":"ph-74/fix-map","number":12}"#;
+        let read = |n: usize| whole_list(Some(&format!("[{}]", vec![one; n].join(","))));
+        let list = read(999).unwrap();
+        assert_eq!((list.len(), list[0].number), (999, 12));
+        assert_eq!(list[0].head, "ph-74/fix-map");
+        assert!(read(1000).is_none());
+        assert!(whole_list(Some("not json")).is_none());
+        assert!(whole_list(None).is_none());
+    }
+
+    #[test]
+    fn open_prs_are_read_once_a_minute_and_a_failed_read_isnt_kept() {
+        let unread = |_: &str| Err(BridgeError::Failed("gh".into()));
+        assert!(open_lately("test/once", unread).is_err());
+        let pr = OpenPr {
+            number: 12,
+            head: "fix".into(),
+        };
+        assert!(open_lately("test/once", |_| Ok(vec![pr])).is_ok());
+        assert_eq!(open_lately("test/once", unread).unwrap()[0].number, 12);
+    }
+
+    #[test]
     fn an_ambiguous_reference_stays_unresolved() {
         let forks = folder_with(&[
             ("ours", "https://github.com/yoke-is/tools.git"),
@@ -504,11 +722,9 @@ mod tests {
     }
     #[test]
     fn a_resolved_destination_survives_a_failed_state_lookup() {
-        for missing in [None, Some("not json"), Some(r#"{"state":"unknown"}"#)] {
-            let pr = with_state("team/app".into(), 42, missing);
-            assert_eq!(pr.url, "https://github.com/team/app/pull/42");
-            assert_eq!(pr.state, None);
-        }
+        let pr = lookup("team/app".into(), 42, false, |_, _| None);
+        assert_eq!(pr.url, "https://github.com/team/app/pull/42");
+        assert_eq!(pr.state, None);
     }
 
     #[test]
@@ -521,14 +737,15 @@ mod tests {
     }
 
     #[test]
-    fn uses_reported_state_and_never_labels_a_failed_read_open() {
-        for (raw, state) in [("OPEN", "open"), ("MERGED", "merged"), ("CLOSED", "closed")] {
-            let pr = from_json("team/app".into(), 42, &format!(r#"{{"state":"{raw}"}}"#)).unwrap();
+    fn uses_the_state_github_reports() {
+        for state in ["open", "merged", "closed"] {
+            let found = Found { state, merge: None };
+            let pr = lookup("team/app".into(), 42, false, |repo, number| {
+                assert_eq!((repo, number), ("team/app", 42));
+                Some(found)
+            });
             assert_eq!(pr.state.as_deref(), Some(state));
             assert_eq!(pr.url, "https://github.com/team/app/pull/42");
-        }
-        for bad in ["null", "{}", r#"{"state":"unknown"}"#, "invalid"] {
-            assert!(from_json("team/app".into(), 1, bad).is_err());
         }
     }
 
@@ -546,7 +763,18 @@ mod tests {
 
     fn staged(answers: &[(&str, &str)]) -> Stage {
         let gh = github(answers);
-        stage_with("team/app".into(), 7, &gh, &shipped_point)
+        // What GitHub answers for the pull request itself, in the shape `MERGED` has.
+        let view = gh(&["pr view 7".into()])
+            .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok());
+        let found = view.map(|v| Found {
+            state: match v["state"].as_str() {
+                Some("OPEN") => "open",
+                Some("MERGED") => "merged",
+                _ => "closed",
+            },
+            merge: v["mergeCommit"]["oid"].as_str().map(String::from),
+        });
+        stage_with("team/app".into(), 7, found, &gh, &shipped_point)
     }
 
     const MERGED: (&str, &str) = (
@@ -746,5 +974,34 @@ mod tests {
             ]);
             assert_eq!(s.live, None, "{tag:?}");
         }
+    }
+
+    #[test]
+    fn a_gh_that_fails_still_says_what_it_printed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("gh");
+        let prints = |said: &str| {
+            std::fs::write(dir.path().join("said"), said).unwrap();
+            let said = dir.path().join("said");
+            let script = format!("#!/bin/sh\ncat '{}'\nexit 1\n", said.display());
+            std::fs::write(&gh, script).unwrap();
+            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let states = States::new();
+        let read = |number| state_from(gh.to_str().unwrap(), &states, "team/app", number);
+        let open = r#"{"data":{"r0":{"p7":{"state":"OPEN","mergeCommit":null}}}}"#;
+        // Another pull request in the same call was missing.
+        prints(&format!("HTTP/2.0 200 OK\r\n\r\n{open}"));
+        assert_eq!(read(7).map(|f| f.state), Some("open"));
+        prints(
+            r#"HTTP/2.0 200 OK
+
+{"errors":[{"type":"RATE_LIMITED"}]}"#,
+        );
+        assert_eq!(read(7), None);
+        // Refused, so nothing is asked now, though it would answer.
+        prints(&format!("HTTP/2.0 200 OK\r\n\r\n{open}"));
+        assert_eq!(read(7), None);
     }
 }

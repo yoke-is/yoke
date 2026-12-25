@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 vi.mock("./liveView", () => ({ openLive: vi.fn(), liveCook: () => null, liveView: () => null }));
 const railUpdates: { text: string }[][] = [];
@@ -55,11 +55,11 @@ it("puts another invited person's photo on their message in an invited Owner's w
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   try {
     app.state.role = "guest";
-    app.state.joined = owner;
+    app.state.joined = [owner] as never;
     expect(face().textContent).toBe("KL");
     expect(asks()).toBe(0);
     // The owner's Yoke comes online, and the first ask fails.
-    app.state.joined = Object.assign({}, owner, { host_online: true });
+    app.state.joined = [{ ...owner, host_online: true }] as never;
     face();
     await vi.advanceTimersByTimeAsync(0);
     expect(asks()).toBe(1);
@@ -93,13 +93,13 @@ it("puts the host's photo on their messages to a guest, also on ones drawn befor
   let arrive = (_: string) => {};
   app.call.mockImplementation(((cmd: string) => (cmd === "person_photo" ? new Promise<string>((r) => (arrive = r)) : Promise.resolve(null))) as never);
   const { viewer } = chat;
-  const joined = app.state.joined;
+  const joined = { room: "p", member: "m1", name: "Sam", outbox: [] };
   try {
-    // The host sees no avatar on their own messages; a guest's carries their initials.
-    expect(face("a")).toBeNull();
+    // Without a sign-in to give the host's own photo, theirs carries initials, as a guest's does.
+    expect(face("a")!.textContent).toBe("D");
     expect(face("b")!.textContent).toBe("K");
     chat.viewer = { id: "m1", name: "Sam", role: "guest" };
-    Object.assign(app.state, { role: "guest", joined: { ...joined, host: { name: "DROdio", photo: "https://img.clerk.com/dan" } } });
+    Object.assign(app.state, { role: "guest", joined: [{ ...joined, host: { name: "DROdio", photo: "https://img.clerk.com/dan" } }] });
     expect(face("a")!.textContent).toBe("D");
     expect(face("b")!.textContent).toBe("K");
     arrive(photo);
@@ -108,14 +108,14 @@ it("puts the host's photo on their messages to a guest, also on ones drawn befor
     // The name beside it says who it is; the picture says nothing more to a screen reader.
     expect(face("a")!.getAttribute("aria-hidden")).toBe("true");
     // A host whose Yoke doesn't share who they are, until it is updated: their initials. This one has no photo.
-    Object.assign(app.state, { joined: { ...joined, host: null } });
+    Object.assign(app.state, { joined: [{ ...joined, host: null }] });
     expect(face("a")!.textContent).toBe("D");
     expect(face("a")!.querySelector("img")).toBeNull();
-    Object.assign(app.state, { joined: { ...joined, host: { name: "DROdio", photo: null } } });
+    Object.assign(app.state, { joined: [{ ...joined, host: { name: "DROdio", photo: null } }] });
     expect(face("a")?.textContent).toBe("D");
   } finally {
     chat.viewer = viewer;
-    Object.assign(app.state, { role: "host", joined });
+    Object.assign(app.state, { role: "host", joined: [] });
     app.call.mockImplementation(async () => null);
   }
 });
@@ -212,4 +212,30 @@ it("reads a new answer aloud from the open thread, where the person sees it", as
   const body = () => (readNewReply.mock.calls.filter((c) => c[2] === "p:a#0").at(-1)![3] as () => Element | null)();
   document.body.innerHTML = '<div class="thread-panel"><div class="thread-list"><div data-msg="a#0"><div class="reply-body">Done</div></div></div></div>';
   expect(body()).toBe(document.querySelector(".reply-body"));
+});
+
+it("shows the viewer's own photo and name on their messages, also on ones drawn before they signed in", async () => {
+  const signin = await import("../signin");
+  const { msg } = await setup([asked("a", 1, "Ship it"), answer("a", 2, "Shipped")]);
+  const row = () => { const who = msg("a")!.querySelector(".who")!; return [who.querySelector("b")!.textContent, who.querySelector(".who-you")?.textContent, who.querySelector(".msg-face img")?.getAttribute("src")]; };
+  const photo = "data:image/png;base64,YW5h";
+  app.call.mockImplementation((async (cmd: string) => (cmd === "auth_person" ? { user_id: "user_1", name: "Ana Lee", email: "ana@example.com", org: null, org_name: null } : cmd === "auth_photo" ? photo : null)) as never);
+  try {
+    expect(row()).toEqual(["You", undefined, undefined]);
+    await signin.loadPerson();
+    expect(row().slice(0, 2)).toEqual(["Ana Lee", "you"]);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(row()).toEqual(["Ana Lee", "you", photo]);
+  } finally {
+    signin.resetSignIn();
+    app.call.mockImplementation(async () => null);
+  }
+});
+
+it("gives each agent's message the mark of what runs it, and a dot once it has left", async () => {
+  const { msg } = await setup([{ ...asked("a", 1, "Ask cx-g"), cook: "cx-g" }, answer("a", 2, "Done")]);
+  const face = () => msg("a#0")!.querySelector(".who > .msg-face")!;
+  expect([face().getAttribute("aria-label"), !!face().querySelector("svg")]).toEqual(["Codex", true]);
+  app.state.status.set("p", { kitchen_id: "k", agents: [] });
+  expect([face().getAttribute("aria-label"), face().childElementCount]).toEqual(["Agent", 0]);
 });

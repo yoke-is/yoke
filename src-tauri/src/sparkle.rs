@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 const BASE: &str = "https://api.sparkle.ai/public/v1";
@@ -38,6 +38,9 @@ pub const WAIT: Duration = Duration::from_secs(30);
 const CATCH_UP: Duration = Duration::from_secs(3);
 /// Sparkle ends a live conversation after an hour with no turn; one this quiet is taken as over.
 const IDLE_MS: u64 = 55 * 60 * 1000;
+/// How long after its last line a conversation is left open for what Sparkle still finds in it,
+/// before one that asks for more kinds replaces it.
+const SETTLED_MS: u64 = 60 * 1000;
 /// One read per project cache at a time, so two views or a retry never send the same line twice.
 /// Keyed by the cache file, so the same project name under another data directory reads freely.
 static READING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -74,18 +77,34 @@ impl Drop for Reading {
     }
 }
 
-/// The custom moment a Sparkle organization defines for memories: Sparkle has no built-in kind.
-pub const MOMENT_TYPES: [&str; 5] = [
-    "decision",
-    "request.do",
-    "work_item",
-    "next_steps",
-    "memory",
-];
+/// The kinds Yoke shows that Sparkle builds in.
+const BUILT_IN_KINDS: [&str; 4] = ["decision", "request.do", "work_item", "next_steps"];
 
-/// The kinds in `MOMENT_TYPES` that Sparkle doesn't build in: an organization finds them only
-/// once it defines a live custom moment by that name.
-pub const CUSTOM_KINDS: [&str; 1] = ["memory"];
+/// The enabled kinds of the moment catalog, in its order. Sparkle doesn't build these in: an
+/// organization finds one only once it defines a live custom moment by that name.
+pub static CUSTOM_KINDS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    #[derive(Deserialize)]
+    struct Catalog {
+        moments: Vec<Entry>,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        name: String,
+        enabled: bool,
+    }
+    let catalog: Catalog =
+        serde_json::from_str(include_str!("../../src/memory/momentCatalog.json"))
+            .expect("src/memory/momentCatalog.json is checked by its tests");
+    let enabled = catalog.moments.into_iter().filter(|m| m.enabled);
+    enabled.map(|m| m.name).collect()
+});
+
+/// What a Memory conversation asks Sparkle to find. A name the organization has no live moment
+/// for is accepted and finds nothing, and starts finding once one goes live, so all are asked for.
+pub fn moment_types() -> Vec<&'static str> {
+    let custom = CUSTOM_KINDS.iter().map(String::as_str);
+    BUILT_IN_KINDS.into_iter().chain(custom).collect()
+}
 
 /// One of an organization's custom moments, as `GET /moments` lists it.
 #[derive(Debug, Clone, Deserialize)]
@@ -132,17 +151,16 @@ fn custom_pages(
     Err("Sparkle's list of custom moments didn't end.".into())
 }
 
+/// Whether a live custom moment in `defined` provides `kind`.
+pub fn is_live(defined: &[CustomMoment], kind: &str) -> bool {
+    let live = |d: &CustomMoment| d.name == kind && d.status.as_deref() == Some("live");
+    defined.iter().any(live)
+}
+
 /// The kinds of `CUSTOM_KINDS` that no live custom moment in `defined` provides.
 pub fn missing_kinds(defined: &[CustomMoment]) -> Vec<String> {
-    CUSTOM_KINDS
-        .iter()
-        .filter(|k| {
-            !defined
-                .iter()
-                .any(|d| d.name == **k && d.status.as_deref() == Some("live"))
-        })
-        .map(|k| k.to_string())
-        .collect()
+    let missing = CUSTOM_KINDS.iter().filter(|k| !is_live(defined, k));
+    missing.cloned().collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -309,6 +327,25 @@ struct Open {
     next_slot: u64,
     /// When a line was last added (epoch ms).
     added_at: u64,
+    /// The kinds it was opened to find, which Sparkle fixes then. Empty for one opened before
+    /// Yoke kept them.
+    #[serde(default)]
+    kinds: Vec<String>,
+}
+
+impl Open {
+    /// Sparkle has ended it for its silence.
+    fn idle(&self, now: u64) -> bool {
+        now.saturating_sub(self.added_at) > IDLE_MS
+    }
+
+    /// Whether another conversation takes the next lines: this one is idle, or it can't find a
+    /// kind Yoke now asks for and has had time to find the rest.
+    fn over(&self, now: u64) -> bool {
+        let settled = now.saturating_sub(self.added_at) > SETTLED_MS;
+        let asked = |k: &&str| self.kinds.iter().any(|a| a == k);
+        self.idle(now) || (settled && !moment_types().iter().all(asked))
+    }
 }
 
 /// Where a turn came from in the chat: its time (epoch ms), its Yoke message, and the human
@@ -385,7 +422,35 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
             _ => None,
         })
         .collect();
+    let private = crate::chat::private_ids(events);
+    // Nor is an answer to one that came after. One to several agents is still said, with its
+    // answers, until every send of it is deleted.
+    let kept: HashSet<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Sent {
+                id,
+                group_id: Some(g),
+                ..
+            } if !deleted.contains(id.as_str()) => Some(g.as_str()),
+            _ => None,
+        })
+        .collect();
+    let gone: HashSet<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Sent { id, group_id, .. }
+                if deleted.contains(id.as_str())
+                    && !group_id.as_deref().is_some_and(|g| kept.contains(g)) =>
+            {
+                Some(id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
     for e in events {
+        // The host's iMessages, and the answers to them, are the host's alone.
+        if crate::chat::host_only(e, &private) {
+            continue;
+        }
         match e {
             Event::Sent {
                 id,
@@ -436,7 +501,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 author,
                 entered: true,
                 ..
-            } => {
+            } if !deleted.contains(id.as_str()) => {
                 let who = if author.name.is_empty() {
                     host
                 } else {
@@ -460,6 +525,11 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 from,
                 ..
             } => {
+                if gone.contains(id.as_str())
+                    || crate::project_chat::reply_gone(id, file, text, &deleted)
+                {
+                    continue;
+                }
                 let who = from
                     .as_deref()
                     .or_else(|| cooks.get(id.as_str()).copied())
@@ -473,7 +543,9 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                     asked.get(id.as_str()).cloned(),
                 ));
             }
-            Event::Posted { id, at, text, .. } => {
+            Event::Posted { id, at, text, .. }
+                if !crate::project_chat::post_gone(id, text, &deleted) =>
+            {
                 said.push((
                     format!("posted-{id}"),
                     "agent:Concierge".into(),
@@ -566,10 +638,6 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
     }
     let replaced: HashSet<String> = events.iter().filter_map(superseded).collect();
     said.retain(|(id, _, t, ..)| !t.trim().is_empty() && !replaced.contains(id));
-    let session = |id: &str| {
-        id.strip_prefix("agent-")
-            .is_some_and(|rest| rest.starts_with(crate::transcripts::ID_PREFIX))
-    };
     let agent = |id: &str| id.starts_with("agent-") && !session(id);
     let mut older_agent_turns = said
         .iter()
@@ -681,6 +749,8 @@ pub trait Api {
     fn open(&self, title: &str) -> Result<String, String>;
     /// Add `turns` to conversation `id`.
     fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String>;
+    /// End conversation `id`: Sparkle sends the last of what it finds, then says it ended.
+    fn end(&self, id: &str) -> Result<(), String>;
     /// Conversation `id`'s moments after event `after`, following its stream for up to `wait`.
     fn follow(&self, id: &str, after: Option<&str>, wait: Duration) -> Result<Followed, String>;
 }
@@ -688,7 +758,6 @@ pub trait Api {
 /// The funded classifier can start a dedicated Library read and flush it before following it.
 pub trait LibraryApi: Api {
     fn open_library(&self) -> Result<String, String>;
-    fn end_library(&self, id: &str) -> Result<(), String>;
     fn allows_library(&self, seconds: u64) -> bool;
 }
 
@@ -712,6 +781,12 @@ pub struct Read {
     pub feedback: Vec<crate::moment_noise::Feedback>,
     pub moments: Vec<Moment>,
     pub reading: bool,
+}
+
+/// Whether turn `id` is an agent's terminal session (`transcripts`).
+fn session(id: &str) -> bool {
+    id.strip_prefix("agent-")
+        .is_some_and(|rest| rest.starts_with(crate::transcripts::ID_PREFIX))
 }
 
 /// Whether a read may still keep what it got: the person can untick the project meanwhile.
@@ -871,7 +946,7 @@ pub fn classify_library_held(
     }
     if matches!(job.stage, LibraryStage::Ending) {
         check()?;
-        api.end_library(&job.conversation)?;
+        api.end(&job.conversation)?;
         job.stage = LibraryStage::Following { last: None };
         checkpoint(&mut cache, &job)?;
     }
@@ -1033,12 +1108,15 @@ pub fn read(
         host,
         wait,
         still_on,
+        &|| true,
         &|change| change(),
     )
 }
 
 /// `read`, with every change to `dir` made through `hold`, so nothing is written to (or
-/// deleted from) a person's folder once they are no longer the one reading.
+/// deleted from) a person's folder once they are no longer the one reading. The agents'
+/// terminal-session turns among `events` go only if `sessions` still says so just before the
+/// lines are sent; otherwise they are held back, unsent, and the rest go.
 #[allow(clippy::too_many_arguments)]
 pub fn read_held(
     api: &dyn Api,
@@ -1049,6 +1127,7 @@ pub fn read_held(
     host: &str,
     wait: Duration,
     still_on: StillOn,
+    sessions: StillOn,
     hold: Holder,
 ) -> Result<Read, String> {
     let path = dir.join("memory").join(format!("{project}.json"));
@@ -1119,17 +1198,35 @@ pub fn read_held(
         .map(|t| t.id.clone())
         .collect();
     let now = crate::chat::now_ms();
-    if let Some(old) = cache
-        .open
-        .take_if(|o| now.saturating_sub(o.added_at) > IDLE_MS)
-    {
-        changed = true;
+    if let Some(mut old) = cache.open.clone().filter(|o| o.over(now)) {
+        // Ended, a conversation still live sends the last of what it found, and soon.
+        let idle = old.idle(now);
+        let ending = !idle && api.end(&old.id).is_ok();
+        let long = if ending { wait } else { CATCH_UP };
+        let got = api.follow(&old.id, old.last_event.as_deref(), long);
         // What Sparkle found since the last read is collected before the conversation goes. If
-        // that fails, it goes anyway: those moments are not read again.
-        if let Ok(got) = api.follow(&old.id, old.last_event.as_deref(), CATCH_UP) {
-            changed |= !got.moments.is_empty();
-            cache.found(got.moments, &origins);
+        // that fails, an idle one goes anyway, its moments not read again; a live one stays
+        // until Sparkle says it ended, and new lines wait: it may take no more.
+        match got {
+            Ok(got) => {
+                cache.found(got.moments, &origins);
+                if !idle && !got.ended {
+                    old.last_event = got.last.or(old.last_event);
+                    cache.open = Some(old);
+                    keep(&cache)?;
+                    return Ok(Read {
+                        feedback: cache.noise.dismissed(),
+                        moments: cache.moments,
+                        reading: true,
+                    });
+                }
+                cache.open = None;
+            }
+            Err(e) if idle || e == GONE => cache.open = None,
+            Err(e) if !new.is_empty() => return Err(e),
+            Err(_) => {}
         }
+        changed |= cache.open.is_none();
     }
     if new.is_empty() && cache.open.is_none() {
         if changed {
@@ -1159,8 +1256,14 @@ pub fn read_held(
                 last_event: None,
                 next_slot: 0,
                 added_at: now,
+                kinds: moment_types().into_iter().map(String::from).collect(),
             },
         };
+        // The sessions' permission can be withdrawn while the read waited (for its slot, the
+        // credits, the conversation): asked again as late as possible.
+        if !sessions() {
+            new.retain(|t| !session(&t.id));
+        }
         let lines: Vec<Turn> = new
             .iter()
             .enumerate()
@@ -1173,7 +1276,11 @@ pub fn read_held(
                 }
             })
             .collect();
-        let added = api.add(&open.id, &lines);
+        let added = if lines.is_empty() {
+            Ok(())
+        } else {
+            api.add(&open.id, &lines)
+        };
         if added.is_ok() {
             open.next_slot += lines.len() as u64;
             open.added_at = now;
@@ -1440,6 +1547,7 @@ pub fn set_key(key: &str) -> Result<(), String> {
 /// Sparkle over HTTPS with the caller-provided credential.
 pub struct Http {
     key: String,
+    base: String,
     agent: ureq::Agent,
     live: crate::sparkle_live::Live,
 }
@@ -1449,14 +1557,15 @@ impl Http {
         Ok(self.live.open_library()?.id)
     }
 
-    pub(crate) fn end_library(&self, id: &str) -> Result<(), String> {
-        self.live.end(id)
+    pub fn new(key: String) -> Http {
+        Http::at(BASE, key)
     }
 
-    pub fn new(key: String) -> Http {
+    pub(crate) fn at(base: &str, key: String) -> Http {
         Http {
-            live: crate::sparkle_live::Live::new(key.clone()),
+            live: crate::sparkle_live::Live::at(base, key.clone()),
             key,
+            base: base.into(),
             agent: ureq::AgentBuilder::new()
                 .timeout(Duration::from_secs(30))
                 .redirects(0)
@@ -1467,7 +1576,7 @@ impl Http {
     fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<serde_json::Value, String> {
         let mut req = self
             .agent
-            .get(&format!("{BASE}{path}"))
+            .get(&format!("{}{path}", self.base))
             .set("X-API-Key", &self.key);
         for (k, v) in query {
             req = req.query(k, v);
@@ -1563,6 +1672,10 @@ impl Api for Http {
         self.live.add(id, &screened(turns))
     }
 
+    fn end(&self, id: &str) -> Result<(), String> {
+        self.live.end(id)
+    }
+
     fn follow(&self, id: &str, after: Option<&str>, wait: Duration) -> Result<Followed, String> {
         let mut moments = Vec::new();
         let mut reset = false;
@@ -1625,6 +1738,12 @@ mod tests {
             Ok(())
         }
 
+        fn end(&self, id: &str) -> Result<(), String> {
+            assert!(id.starts_with("cnv_library_"));
+            self.ended.set(self.ended.get() + 1);
+            Ok(())
+        }
+
         fn follow(&self, id: &str, last: Option<&str>, _: Duration) -> Result<Followed, String> {
             assert!(id.starts_with("cnv_library_"));
             self.followed.borrow_mut().push(last.map(str::to_owned));
@@ -1636,12 +1755,6 @@ mod tests {
         fn open_library(&self) -> Result<String, String> {
             self.opened.set(self.opened.get() + 1);
             Ok(format!("cnv_library_{}", self.opened.get()))
-        }
-
-        fn end_library(&self, id: &str) -> Result<(), String> {
-            assert!(id.starts_with("cnv_library_"));
-            self.ended.set(self.ended.get() + 1);
-            Ok(())
         }
 
         fn allows_library(&self, seconds: u64) -> bool {
@@ -2134,6 +2247,28 @@ mod tests {
     }
 
     #[test]
+    fn the_hosts_imessages_and_their_answers_never_go_to_memory() {
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let private = crate::chat::imessage_text(&from, "private words");
+        let answer: Event = serde_json::from_value(serde_json::json!({"type":"reply","id":"i",
+            "at":2000,"file":"i.md","seq":null,"is_final":true,"text":"private answer"}))
+        .unwrap();
+        let events = vec![
+            sent("i", 1000, &private, Author::default(), None),
+            answer,
+            sent("m2", 3000, "Public ask", Author::default(), None),
+        ];
+        let (out, _) = turns(&events, "You");
+        let all = serde_json::to_string(&out).unwrap();
+        assert!(!all.contains("private"), "{all}");
+        assert!(all.contains("Public ask"), "{all}");
+    }
+
+    #[test]
     fn image_bytes_never_leave_for_memory() {
         let text = "Choose A\n\n![A](data:image/png;base64,aGVsbG8=)";
         let events = vec![sent("m1", 1000, text, Author::default(), None)];
@@ -2581,10 +2716,48 @@ mod tests {
             sent("m2", 2_000, "Delete this", Author::default(), None),
             cancel("m1", false),
             cancel("m2", true),
+            reply("m2", 4_000, "About what you deleted", true),
         ];
         let (t, _) = turns(&events, "Marcus Webb");
         let said: Vec<&str> = t.iter().map(|t| t.text.as_str()).collect();
         assert_eq!(said, ["Keep this"]);
+    }
+
+    #[test]
+    fn a_reviewers_edit_is_not_remembered_once_what_it_corrects_is_deleted() {
+        let post = |id: &str, text: &str| Event::Posted {
+            id: id.into(),
+            at: 2_000,
+            file: format!("{id}.md"),
+            text: text.into(),
+            by_concierge: true,
+        };
+        let answer = |file: &str, text: &str| Event::Reply {
+            id: "m1".into(),
+            at: 2_000,
+            file: file.into(),
+            seq: None,
+            is_final: true,
+            from: None,
+            text: text.into(),
+        };
+        let gone = |id: &str| Event::Cancelled {
+            id: id.into(),
+            at: 3_000,
+            deleted: true,
+        };
+        let said = [
+            sent("m1", 1_000, "ask", Author::default(), None),
+            post("p", "a secret"),
+            post("e", "the secret\n\nReply check for msg-p."),
+            answer("r1.md", "a key"),
+            answer("r2.md", "the key\n\n<!-- yoke:reviews r1.md -->"),
+        ];
+        assert_eq!(turns(&said, "Hana").0.len(), 5);
+        let events = [&said[..], &[gone("p"), gone("m1/r1.md")]].concat();
+        let (t, _) = turns(&events, "Hana");
+        let left: Vec<&str> = t.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(left, ["ask"]);
     }
 
     #[test]
@@ -2686,6 +2859,9 @@ mod tests {
             fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String> {
                 self.0.add(id, turns)
             }
+            fn end(&self, id: &str) -> Result<(), String> {
+                self.0.end(id)
+            }
             fn follow(
                 &self,
                 id: &str,
@@ -2773,6 +2949,10 @@ mod tests {
         refuses: std::cell::Cell<bool>,
         /// Following the stream fails with this.
         follow_fails: std::cell::Cell<Option<&'static str>>,
+        /// The conversations told to end; their streams then say they ended.
+        told_to_end: RefCell<Vec<String>>,
+        /// Being told to end fails, or the stream drops before it says so.
+        never_ends: std::cell::Cell<Option<&'static str>>,
         turn: &'static str,
         /// What the moment says.
         says: &'static str,
@@ -2788,20 +2968,134 @@ mod tests {
 
     #[test]
     fn a_custom_kind_counts_only_once_a_live_moment_defines_it() {
-        assert_eq!(missing_kinds(&[]), ["memory"]);
-        let others = [
-            defined("prospective_customer", "live"),
-            defined("angry_customer", "live"),
-        ];
-        assert_eq!(missing_kinds(&others), ["memory"]);
-        assert_eq!(missing_kinds(&[defined("memory", "draft")]), ["memory"]);
-        assert_eq!(missing_kinds(&[defined("memory", "disabled")]), ["memory"]);
-        assert!(missing_kinds(&[defined("memory", "live")]).is_empty());
-        for k in CUSTOM_KINDS {
-            assert!(
-                MOMENT_TYPES.contains(&k),
-                "{k} is asked for when a conversation opens"
-            );
+        let live = |names: &[&str]| -> Vec<CustomMoment> {
+            names.iter().map(|n| defined(n, "live")).collect()
+        };
+        assert_eq!(missing_kinds(&[]), ENABLED);
+        let others = live(&["prospective_customer", "angry_customer"]);
+        assert_eq!(missing_kinds(&others), ENABLED);
+        assert!(missing_kinds(&live(&ENABLED)).is_empty());
+        // One the organization has as a draft, or turned off, is named; the live ones aren't.
+        for status in ["draft", "disabled"] {
+            let mut most = live(&ENABLED);
+            most[2].status = Some(status.into());
+            assert_eq!(missing_kinds(&most), ["gotcha"]);
+        }
+        assert_eq!(missing_kinds(&live(&["memory"])), ENABLED[1..]);
+    }
+
+    /// The catalog's enabled kinds, written out: turning one on or off changes what Yoke asks.
+    const ENABLED: [&str; 12] = [
+        "memory",
+        "coding_rule",
+        "gotcha",
+        "lesson_learned",
+        "preference",
+        "human_correction",
+        "approval_needed",
+        "risky_action_flagged",
+        "unverified_claim",
+        "blocker",
+        "bug_report",
+        "feature_request",
+    ];
+
+    #[test]
+    fn a_memory_read_asks_for_the_built_in_kinds_and_every_enabled_catalog_kind() {
+        let mut all = vec!["decision", "request.do", "work_item", "next_steps"];
+        all.extend(ENABLED);
+        assert_eq!(moment_types(), all);
+    }
+
+    #[test]
+    fn a_conversation_opened_for_fewer_kinds_gives_way_once_its_last_lines_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        let mut events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        go(&api, dir.path(), &events).unwrap();
+        let path = dir.path().join("memory/p1.json");
+        let set = |kinds: Option<serde_json::Value>, ago: u64| {
+            let mut cache = kept(dir.path());
+            cache["open"]["added_at"] = (crate::chat::now_ms() - ago).into();
+            let open = cache["open"].as_object_mut().unwrap();
+            match kinds {
+                Some(kinds) => open.insert("kinds".into(), kinds),
+                None => open.remove("kinds"),
+            };
+            write_json(&path, &cache).unwrap();
+        };
+        let mut say = |id: &str| {
+            events.push(sent(id, 9, "And this", Author::default(), None));
+            go(&api, dir.path(), &events).unwrap();
+            api.added.borrow().last().unwrap().0.clone()
+        };
+        let two_minutes = 2 * 60 * 1000;
+        // Opened for all of them: it stays, however long ago the last line was.
+        set(Some(kept(dir.path())["open"]["kinds"].clone()), two_minutes);
+        assert_eq!(say("m2"), "cnv_1");
+        // From before Yoke kept the kinds, and just sent a line: Sparkle is still reading it.
+        set(None, 5_000);
+        assert_eq!(say("m3"), "cnv_1");
+        assert!(api.told_to_end.borrow().is_empty());
+        // Two minutes on, it is ended, what it found is collected and the next line opens another.
+        set(None, two_minutes);
+        let before = api.followed.borrow().len();
+        assert_eq!(say("m4"), "cnv_2");
+        assert_eq!(*api.told_to_end.borrow(), ["cnv_1"]);
+        assert_eq!(api.followed.borrow()[before].0, "cnv_1");
+        // One opened before the catalog turned a kind on gives way too.
+        set(Some(serde_json::json!(["decision", "memory"])), two_minutes);
+        assert_eq!(say("m5"), "cnv_3");
+        // No line was sent twice.
+        let each = ["sent-m1", "sent-m2", "sent-m3", "sent-m4", "sent-m5"];
+        assert_eq!(api.sent_ids().concat(), each);
+    }
+
+    #[test]
+    fn a_conversation_giving_way_is_kept_until_what_it_found_is_collected() {
+        let line = |id: &str| sent(id, 5, "Ship it", Author::default(), None);
+        // With a new line to send, and without one.
+        for events in [vec![line("m1"), line("m2")], vec![line("m1")]] {
+            let dir = tempfile::tempdir().unwrap();
+            let api = fake();
+            api.quiet.set(true);
+            go(&api, dir.path(), &[line("m1")]).unwrap();
+            let mut cache = kept(dir.path());
+            cache["open"]["added_at"] = (crate::chat::now_ms() - 2 * 60 * 1000).into();
+            cache["open"]["last_event"] = "evt_0".into();
+            cache["open"].as_object_mut().unwrap().remove("kinds");
+            let old = cache.clone();
+            write_json(&dir.path().join("memory/p1.json"), &old).unwrap();
+            // Sparkle can't be reached: nothing it found is given up.
+            api.quiet.set(false);
+            api.follow_fails.set(Some("Couldn't reach Sparkle."));
+            let _ = go(&api, dir.path(), &events);
+            assert_eq!(kept(dir.path())["open"]["id"], "cnv_1");
+            // Reached again: its find is in, and it is done with.
+            write_json(&dir.path().join("memory/p1.json"), &old).unwrap();
+            api.follow_fails.set(None);
+            let got = go(&api, dir.path(), &events).unwrap();
+            assert_eq!(got.moments.len(), 1);
+            assert_ne!(kept(dir.path())["open"]["id"], "cnv_1");
+            // Until Sparkle says it ended, more may come: what has is kept, its place in the
+            // stream too, and new lines wait.
+            for how in ["refused", "dropped"] {
+                let api = fake();
+                api.never_ends.set(Some(how));
+                write_json(&dir.path().join("memory/p1.json"), &old).unwrap();
+                let got = go(&api, dir.path(), &events).unwrap();
+                assert!(got.reading && got.moments.len() == 1, "{how}");
+                let cache = kept(dir.path());
+                assert_eq!(cache["open"]["id"], "cnv_1", "{how}");
+                assert_eq!(cache["open"]["last_event"], "evt_1", "{how}");
+                assert_eq!(cache["turn_ids"], serde_json::json!(["sent-m1"]));
+                assert!(api.added.borrow().is_empty(), "{how}");
+            }
+            // One Sparkle no longer has holds nothing to wait for.
+            write_json(&dir.path().join("memory/p1.json"), &old).unwrap();
+            api.follow_fails.set(Some(GONE));
+            let _ = go(&api, dir.path(), &events);
+            assert_ne!(kept(dir.path())["open"]["id"], "cnv_1");
         }
     }
 
@@ -2822,12 +3116,12 @@ mod tests {
         .unwrap();
         assert_eq!(asked, [None, Some("c1".to_string())]);
         assert_eq!(got.len(), 2);
-        assert!(missing_kinds(&got).is_empty());
+        assert!(is_live(&got, "memory"));
         let no_status = custom_pages(|_| {
             Ok(serde_json::json!({"items": [{"name": "memory"}], "page_info": {}}))
         })
         .unwrap();
-        assert_eq!(missing_kinds(&no_status), ["memory"]);
+        assert!(!is_live(&no_status, "memory"));
         assert!(custom_pages(|_| Ok(serde_json::json!({"error": "x"}))).is_err());
         let odd =
             custom_pages(|_| Ok(serde_json::json!({"items": [{"id": "mdef_2"}], "page_info": {}})));
@@ -2870,6 +3164,8 @@ mod tests {
             ends: std::cell::Cell::new(false),
             refuses: std::cell::Cell::new(false),
             follow_fails: std::cell::Cell::new(None),
+            told_to_end: RefCell::new(Vec::new()),
+            never_ends: std::cell::Cell::new(None),
             turn: "sent-m1",
             says: "Ship it at 5%",
             quiet: std::cell::Cell::new(false),
@@ -2893,8 +3189,18 @@ mod tests {
             if self.refuses.get() {
                 return Err("Sparkle answered 409.".into());
             }
+            if self.told_to_end.borrow().iter().any(|e| e == id) {
+                return Err(CONVERSATION_ENDED.into());
+            }
             assert!(turns.iter().all(|t| !t.text.is_empty()));
             self.added.borrow_mut().push((id.into(), turns.to_vec()));
+            Ok(())
+        }
+        fn end(&self, id: &str) -> Result<(), String> {
+            if self.never_ends.get() == Some("refused") {
+                return Err("Sparkle answered 503.".into());
+            }
+            self.told_to_end.borrow_mut().push(id.into());
             Ok(())
         }
         fn follow(
@@ -2909,6 +3215,8 @@ mod tests {
             if let Some(e) = self.follow_fails.get() {
                 return Err(e.into());
             }
+            let told = self.told_to_end.borrow().iter().any(|e| e == id);
+            let ended = self.ends.get() || (told && self.never_ends.get().is_none());
             Ok(Followed {
                 moments: if self.quiet.get() {
                     vec![]
@@ -2925,8 +3233,8 @@ mod tests {
                         turn_ids: vec![self.turn.into()],
                     }]
                 },
-                last: (!self.ends.get()).then(|| format!("evt_{}", self.followed.borrow().len())),
-                ended: self.ends.get(),
+                last: (!ended).then(|| format!("evt_{}", self.followed.borrow().len())),
+                ended,
                 end_reason: None,
                 reset: false,
             })
@@ -3141,6 +3449,56 @@ mod tests {
     }
     fn kept(dir: &Path) -> serde_json::Value {
         serde_json::from_str(&std::fs::read_to_string(dir.join("memory/p1.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_terminal_session_withdrawn_while_the_conversation_opened_is_held_back_and_the_chat_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        let events = vec![
+            sent("m1", 1, "Ship it", Author::default(), None),
+            agent_chat(
+                &format!("{}s1", crate::transcripts::ID_PREFIX),
+                2,
+                "eng1",
+                "",
+                "(terminal session)\ncargo test",
+                None,
+                true,
+                None,
+            ),
+        ];
+        // Still allowed when the read starts; withdrawn once the conversation is open.
+        let sessions = || *api.opened.borrow() == 0;
+        read_held(
+            &api,
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "Marcus Webb",
+            WAIT,
+            ON,
+            &sessions,
+            &|change| change(),
+        )
+        .unwrap();
+        assert_eq!(api.sent_ids(), [["sent-m1"]]);
+        // Allowed again later: the session, never marked sent, goes then.
+        read_held(
+            &api,
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "Marcus Webb",
+            WAIT,
+            ON,
+            ON,
+            &|change| change(),
+        )
+        .unwrap();
+        assert_eq!(api.sent_ids()[1], ["agent-session-s1"]);
     }
 
     #[test]
@@ -3526,6 +3884,7 @@ mod tests {
             "",
             WAIT,
             &|| true,
+            &|| true,
             changed,
         );
         assert_eq!(r.map(|_| ()), Err("changed".into()));
@@ -3545,6 +3904,7 @@ mod tests {
             "",
             WAIT,
             &|| false,
+            &|| true,
             changed,
         );
         assert!(r.is_err());
@@ -3567,6 +3927,7 @@ mod tests {
             &events,
             "",
             Duration::ZERO,
+            &|| true,
             &|| true,
             late,
         );
