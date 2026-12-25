@@ -5,7 +5,7 @@
   min-height: 0;
   min-width: 0;
   overflow: hidden;
-  background: #fafaf8;
+  background: var(--ground);
 }
 
 .memory .mem-by { margin-left: auto; color: var(--muted); font-size: 12px; text-decoration: none; }
@@ -14,7 +14,7 @@
 .memory .mem-note { padding: 32px 22px; color: var(--muted); display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
 .memory .mem-note p { margin: 0; }
 .memory .mem-note button { border-radius: var(--radius-control); padding: 6px 12px; background: var(--ink); color: var(--white); }
-.memory .mem-note button.primary { background: var(--amber); color: var(--ink); }
+.memory .mem-note button.primary { background: var(--amber); color: var(--on-light); }
 
 .memory .mem-body { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 65fr) minmax(0, 35fr); flex: 1; min-height: 0; }
 
@@ -26,7 +26,7 @@
 
 .memory .mem-notice { display: flex; align-items: center; gap: 12px; padding: 8px 22px; border-bottom: 1px solid var(--rule); color: var(--muted); background: var(--white); }
 .memory .mem-notice button { border-radius: var(--radius-control); padding: 3px 10px; background: var(--ink); color: var(--white); }
-.memory .mem-notice button.primary { background: var(--amber); color: var(--ink); }
+.memory .mem-notice button.primary { background: var(--amber); color: var(--on-light); }
 .memory .mem-origin { font: 700 10px/1 var(--text); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); border: 1px solid var(--rule); border-radius: var(--radius-chip); padding: 2px 4px; }
 
 /* Saved memory editors and rows within the shared history. */
@@ -39,7 +39,7 @@
 .memory .mem-edit .row { display: flex; align-items: center; gap: 8px; }
 .memory .mem-edit select { border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 3px 6px; background: var(--white); }
 .memory .mem-edit button { border-radius: var(--radius-control); padding: 4px 12px; background: var(--ink); color: var(--white); }
-.memory .mem-edit button.primary { background: var(--amber); color: var(--ink); }
+.memory .mem-edit button.primary { background: var(--amber); color: var(--on-light); }
 .memory .mem-error { color: var(--danger); }
 
 /* Timeline: newest first, a heading per day. */
@@ -74,7 +74,7 @@
 .memory .mem-saved-line .mem-open { flex: 1; min-width: 0; }
 .memory .mem-actions { display: flex; gap: 2px; flex: none; margin-right: 22px; }
 .memory .mem-action { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--radius-control); color: var(--muted); cursor: pointer; }
-.memory .mem-action:hover, .memory .mem-action:focus-visible { color: var(--ink); background: rgba(21, 20, 15, .06); }
+.memory .mem-action:hover, .memory .mem-action:focus-visible { color: var(--ink); background: rgb(var(--tint) / 0.06); }
 .memory .mem-action:disabled { opacity: .45; cursor: default; }
 .memory .mem-deleted .mem-undo { border-radius: var(--radius-control); padding: 1px 8px; background: var(--ink); color: var(--white); cursor: pointer; }
 .memory .mem-edit-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -108,8 +108,8 @@
 .memory .mem-plex-viewport { overflow: auto; flex: 1; min-width: 0; }
 .memory .mem-project-plex { position: relative; height: 100%; min-height: 540px; min-width: 700px; overflow: hidden; }
 .memory .mem-project-lines, .memory .mem-plex-tags { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-.memory .mem-project-lines path { stroke: var(--thought-color, #728cba); stroke-width: 1.2; fill: none; opacity: .55; }
-.memory .mem-thought-select, .memory .mem-plex-more { position: absolute; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 6px; max-width: 28%; padding: 4px 5px; background: #fafaf8; cursor: pointer; text-align: left; z-index: 1; }
+.memory .mem-project-lines path { stroke: var(--thought-color, var(--idle)); stroke-width: 1.2; fill: none; opacity: .55; }
+.memory .mem-thought-select, .memory .mem-plex-more { position: absolute; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 6px; max-width: 28%; padding: 4px 5px; background: var(--ground); cursor: pointer; text-align: left; z-index: 1; }
 .memory .mem-thought-select svg { flex: none; color: var(--thought-color); }
 .memory .mem-thought-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .memory .mem-thought-select:hover .mem-thought-title { text-decoration: underline; }
