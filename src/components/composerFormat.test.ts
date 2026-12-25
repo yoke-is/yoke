@@ -29,6 +29,13 @@ const key = (init: KeyboardEventInit) => {
   box().dispatchEvent(e);
   return e.defaultPrevented;
 };
+/** Select words with the event that says so still to come, as when a key follows at once. */
+const selectUnheard = (start: number, end: number) => {
+  const hold = (e: Event) => e.stopPropagation();
+  window.addEventListener("selectionchange", hold, true);
+  box().setSelectionRange(start, end);
+  window.removeEventListener("selectionchange", hold, true);
+};
 /** The words drawn in `look`, in the box. */
 const drawn = (look: string) => [...box().querySelectorAll(`.vc-is-${look}`)].map((e) => e.textContent);
 
@@ -68,6 +75,7 @@ it("sends on Return after formatting words picked from inside a name, rather tha
   write("@AD ship it", 1, 11);
   button("Bold").click();
   expect(box().value).toBe("@AD **ship it**");
+  expect(document.querySelector<HTMLElement>(".mentions")!.hidden).toBe(true);
   key({ key: "Enter" });
   await flush();
   expect(call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ text: "@AD **ship it**" }));
@@ -77,10 +85,30 @@ it("sends on Return when words are selected while names are offered", async () =
   write("hi @a");
   box().dispatchEvent(new Event("input"));
   expect(document.querySelectorAll(".mentions [role=option]").length).toBeGreaterThan(0);
-  box().setSelectionRange(4, 5);
+  selectUnheard(4, 5);
   key({ key: "Enter" });
   await flush();
   expect(call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ text: "hi @a" }));
+});
+
+it("closes the list of names once words are selected, and Escape before then closes only the list", () => {
+  const list = () => document.querySelector<HTMLElement>(".mentions")!;
+  const outer = vi.fn();
+  document.body.addEventListener("keydown", outer);
+  write("hi @a");
+  box().dispatchEvent(new Event("input"));
+  selectUnheard(4, 5);
+  expect(list().hidden).toBe(false);
+  expect(key({ key: "Escape" })).toBe(true);
+  expect(outer).not.toHaveBeenCalled();
+  expect(list().hidden).toBe(true);
+  box().setSelectionRange(5, 5);
+  box().dispatchEvent(new Event("input"));
+  expect(list().hidden).toBe(false);
+  box().setSelectionRange(4, 5);
+  document.dispatchEvent(new Event("selectionchange"));
+  expect(list().hidden).toBe(true);
+  document.body.removeEventListener("keydown", outer);
 });
 
 it("never cuts a pill where a format starts or ends inside its name", async () => {

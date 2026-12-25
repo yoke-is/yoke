@@ -1160,7 +1160,14 @@ function build(): Built {
   /** The project the open menu was drawn for. */
   let menuFor = "";
 
+  /** A name is typed at a caret: with words selected, Return sends instead of putting one over them. */
+  const wordsPicked = () => text.selectionStart !== text.selectionEnd;
+  // Listened for only while the list is open, so a box taken apart leaves nothing on the page.
+  const reselected = () => {
+    if (wordsPicked()) hide();
+  };
   function hide() {
+    document.removeEventListener("selectionchange", reselected);
     // The next @ reads again, showing what was kept until then.
     const kept = list.hidden ? undefined : menuData.get(menuFor);
     if (kept) kept.at = 0;
@@ -1176,8 +1183,7 @@ function build(): Built {
   /** `keep` is the row to highlight: its place, or what it is. */
   function suggest(keep?: number | string) {
     selected = typeof keep === "number" ? keep : 0;
-    // A name is typed at a caret: with words selected, Return sends instead of picking one over them.
-    const at = text.selectionStart === text.selectionEnd && mentionAt(text.value, text.selectionStart ?? text.value.length);
+    const at = !wordsPicked() && mentionAt(text.value, text.selectionStart ?? text.value.length);
     if (!at || !current) {
       hide();
       return;
@@ -1224,6 +1230,7 @@ function build(): Built {
       }),
     );
     list.hidden = rows.length === 0;
+    if (rows.length) document.addEventListener("selectionchange", reselected);
     markChoice();
   }
   function markChoice() {
@@ -1384,7 +1391,8 @@ function build(): Built {
     (e) => {
       if (e.target !== text || e.isComposing) return;
       if (emoji.key(e)) return;
-      if (rows.length && text.selectionStart !== text.selectionEnd) hide();
+      // A key can come ahead of the selection's own event. Escape closes the list below.
+      if (rows.length && e.key !== "Escape" && wordsPicked()) hide();
       // ⌥↩ steers: the composer's own Enter sends, and its send reads this.
       if (!browserGuest && e.key === "Enter" && !e.shiftKey) steerNext = e.altKey && !rows.length && !!text.value.trim();
       if (rows.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
