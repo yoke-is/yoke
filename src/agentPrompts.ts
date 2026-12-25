@@ -11,6 +11,8 @@ import { isGuestIn } from "./role";
 export const prompts = {
   /** Each project's prompts, as last read. */
   open: new Map<string, AgentPrompt[]>(),
+  /** Projects whose agents' screens have all been read since launch: what isn't open there isn't asked. */
+  read: new Set<string>(),
   /** Prompts whose answer is on its way, by id. */
   sending: new Set<string>(),
   /** What answering a project's last prompt said, when it wasn't simply pressed. */
@@ -96,6 +98,7 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   for (const x of closed) prompts.missed.delete(x.id);
   for (const x of gone) if (!closed.includes(x)) prompts.missed.add(x.id);
   found = [...found, ...kept, ...gone.filter((x) => !closed.includes(x))];
+  if (!unread.length) prompts.read.add(p.id);
   // An agent's next question takes the place of its last one, so the cards below stay below it.
   // One the lead had was never shown here, so its end isn't either, and it has no place until it is.
   const before = [...(prompts.closed.get(p.id) ?? []), ...closed.filter(forPerson)];

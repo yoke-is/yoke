@@ -1275,6 +1275,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // Blogs: reading the list and forgetting one stay on this Mac.
     "blog_disconnect",
     "blog_list",
+    // What the person dismissed from the Inbox is a file on this Mac.
+    "inbox_dismiss",
+    "inbox_dismissed",
+    "inbox_dismissed_end",
     // Direct messages already on this Mac.
     "dm_conversation",
     "dm_conversations",

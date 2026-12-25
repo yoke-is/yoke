@@ -269,6 +269,8 @@ pub struct RoomView {
     pub left_domain: Vec<room::LeftDomain>,
     /// Requests to join from shared items that wait on the host or were answered with an invite.
     pub requests: Vec<RequestView>,
+    /// Whether the relay has listed them since the room opened.
+    pub requests_read: bool,
 }
 
 /// A request to join, and the item whose shared link they asked from, when this Mac has it.
@@ -1115,6 +1117,7 @@ impl Rooms {
                     request: r.clone(),
                 })
                 .collect(),
+            requests_read: h.requests_read(),
         })
     }
 
@@ -1796,6 +1799,9 @@ impl room::Members for JoinRooms {
             all.sort_by_key(|r| r.created);
         }
         Ok(all)
+    }
+    fn all_requests_read(&self) -> bool {
+        self.links_room().is_none() || self.seen().failures == 0
     }
     /// Answered in the project room; in the links room when the project room has no such request,
     /// and there as well when both have one, so it can't come back from there. That second answer
@@ -2980,6 +2986,7 @@ mod tests {
 
         // No links room yet: the project room's requests alone.
         let listed = members.join_requests().unwrap();
+        assert!(members.all_requests_read());
         assert_eq!(
             listed.iter().map(|r| r.member.as_str()).collect::<Vec<_>>(),
             ["user_both"]
@@ -3000,6 +3007,7 @@ mod tests {
             1,
             "one failed read of the links room is counted"
         );
+        assert!(!members.all_requests_read());
         links_down.store(false, Ordering::SeqCst);
         let listed = members.join_requests().unwrap();
         assert_eq!(
@@ -3015,6 +3023,7 @@ mod tests {
             0,
             "a read that went through starts the count again"
         );
+        assert!(members.all_requests_read());
         let before = h.answers();
         assert!(h.set_requests(listed, before));
 

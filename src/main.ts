@@ -1,6 +1,7 @@
 import { markNarrowChat } from "./chatNarrow";
 import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
+import { startDismissed } from "./inboxDismissed";
 import { allocationOverlay } from "./components/allocation";
 import { notePlace } from "./nav";
 import { ownerAskBar } from "./components/ownerAsk";
@@ -413,6 +414,7 @@ function start() {
     startSupportPolling(() => signedInPerson()?.user_id ?? null);
   }
   startHandsPolling();
+  startDismissed();
   if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") startHosting(loaded);
   if (!browserGuest) installDragToChat();

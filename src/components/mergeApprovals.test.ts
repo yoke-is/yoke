@@ -4,7 +4,7 @@ import type { Bead, Comment } from "../boardLogic";
 
 const project = (id: string, name: string, subtitle = "") => ({ id, name, subtitle, folder: `/${id}`, chief: "AD", kitchen: { host: "local", name: id } });
 const app = vi.hoisted(() => ({
-  state: { role: "host", loaded: true, loadError: null as unknown, projects: [] as unknown[], mode: { kind: "inbox" }, view: "chat", selected: null as string | null },
+  state: { status: new Map<string, unknown>(), role: "host", loaded: true, loadError: null as unknown, projects: [] as unknown[], mode: { kind: "inbox" }, view: "chat", selected: null as string | null },
   call: vi.fn(),
   render: vi.fn(),
   select: vi.fn(),
@@ -15,7 +15,7 @@ const app = vi.hoisted(() => ({
 vi.mock("../app", () => app);
 const board = vi.hoisted(() => ({ landOn: vi.fn(), openBead: vi.fn() }));
 vi.mock("../board", () => board);
-const world = vi.hoisted(() => ({ beads: {} as Record<string, unknown[]>, comments: {} as Record<string, unknown[] | null>, hands: [] as string[], handled: vi.fn() }));
+const world = vi.hoisted(() => ({ beads: {} as Record<string, unknown[]>, comments: {} as Record<string, unknown[] | null>, hands: [] as string[] }));
 vi.mock("../chat", () => ({
   chat: { threads: new Map(), viewer: { name: "", role: "host" }, beadIds: new Map(), beadMarks: new Map() },
   savedThread: () => undefined,
@@ -24,13 +24,13 @@ vi.mock("../chat", () => ({
   beadTitle: (p: string, id: string) => (world.beads[p] as Bead[] | undefined)?.find((b) => b.id === id)?.title,
   beadPriority: (p: string, id: string) => (world.beads[p] as Bead[] | undefined)?.find((b) => b.id === id)?.priority,
 }));
-vi.mock("./hands", () => ({ handledTaskIds: () => new Set<string>(), handsCount: () => world.hands.length, handsTaskIds: () => new Set(world.hands), handsSection: () => null, markTaskHandled: (_p: string, id: string) => (world.hands.includes(id) ? world.handled : null) }));
+vi.mock("./hands", () => ({ handsRead: () => true, handledTaskIds: () => new Set<string>(), handsItems: () => [], handsCount: () => world.hands.length, handsTaskIds: () => new Set(world.hands), handsSection: () => null, handledItems: () => [] }));
 vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => ((world.beads[p] ?? []) as Bead[]).filter((b) => b.labels.includes("needs-you")).map((b) => b.id) }));
 vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), ownHandles: () => [], selfHandles: () => [] }));
 const card = vi.hoisted(() => ({ openInboxCard: vi.fn() }));
 vi.mock("./inboxCard", () => card);
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: () => false }));
-vi.mock("../statusLights", () => ({ lightOf: () => null, lightBesidesInbox: () => null }));
+vi.mock("../statusLights", () => ({ redFacts: () => [], unreadFacts: () => new Set(), lightOf: () => null, lightBesidesInbox: () => null }));
 vi.mock("../room", () => ({ heldRequests: () => [], answerHeld: vi.fn() }));
 
 const bead = (id: string, title: string, priority = 2): Bead => ({ id, title, description: "", status: "blocked", issue_type: "task", priority, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
@@ -45,13 +45,13 @@ beforeEach(async () => {
   app.state.loadError = null;
   app.state.mode = { kind: "inbox" };
   world.hands = [];
-  world.handled.mockReset();
   world.beads = { p: [bead("t-1", "Show the total"), bead("t-2", "Pick a colour")], q: [bead("u-1", "Sort the list", 0)] };
   world.comments = { "t-1": ASKS("PR #12"), "t-2": note("Unblock: pick red or blue."), "u-1": ASKS("acme/harbor#7") };
   for (const f of [app.render, app.setMode, app.select, app.setView, board.landOn, card.openInboxCard]) f.mockReset();
   app.call.mockReset();
   app.call.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
     if (cmd === "host_name") return "Robin";
+    if (cmd === "inbox_dismiss") return args.dismissed ? (args.items as object[]).map((i) => ({ ...i, at: Date.now() })) : [];
     if (cmd === "bead_blocked_comments") return Object.fromEntries((args.beads as string[]).map((id) => [id, world.comments[id]]));
     if (cmd === "pull_request") return { repo: args.repo ?? "acme/orchard", url: "", state: args.destinationOnly ? null : "open" };
     return null;
@@ -110,7 +110,7 @@ it("an approved merge leaves the section once its task is read again", async () 
   expect(text(inboxView().querySelector("section[aria-label='Tasks that need you']"))).toContain("Show the total");
 });
 
-it("a merge Only you can do also stands for keeps its Mark handled here, and is counted once", async () => {
+it("a merge Only you can do also stands for is listed here, with one Dismiss, and is counted once", async () => {
   const { addTaskNews } = await import("../taskNews");
   addTaskNews("p", [{ change: { id: "t-1", title: "Show the total", to: "blocked" }, why: "accountable" }], Date.now());
   world.hands = ["t-1"];
@@ -119,8 +119,7 @@ it("a merge Only you can do also stands for keeps its Mark handled here, and is 
   const { inboxView, inboxBadge } = await inbox();
   expect([...inboxView().querySelectorAll(".merge-ask-title")].filter((t) => text(t) === "Show the total")).toHaveLength(1);
   expect(inboxBadge()).toBe(3);
-  press(inboxView().querySelectorAll(".merge-ask")[1], "Mark handled");
-  expect(world.handled).toHaveBeenCalledOnce();
+  expect([...inboxView().querySelectorAll(".merge-ask")[1].querySelectorAll(".merge-ask-actions button")].map(text)).toEqual(["Review", "Dismiss"]);
 });
 
 it("a project the Inbox opens on is shown whatever filter was picked, and Show all projects brings the rest back", async () => {
@@ -144,22 +143,50 @@ it("a project the Inbox opens on is shown whatever filter was picked, and Show a
   expect(titles()).toEqual(["Sort the list"]);
 });
 
-it("an approval whose project left Yoke says so, offers its source and never Review or Approve, until marked handled", async () => {
+it("an approval whose project left Yoke says so, offers its source and never Review or Approve, until dismissed", async () => {
   const { inboxView, inboxBadge } = await inbox();
   inboxView();
   app.state.projects = app.state.projects.slice(1);
   const gone = () => inboxView().querySelector(".merge-ask.unavailable")!;
   expect(text(gone())).toContain("Project unavailableacme/orchard #12");
-  expect([...gone().querySelectorAll("button")].map(text)).toEqual(["View source", "Mark handled"]);
+  expect([...gone().querySelectorAll("button")].map(text)).toEqual(["View source", "Dismiss"]);
   press(gone(), "View source");
   expect(app.call).toHaveBeenLastCalledWith("open_url", { url: "https://github.com/acme/orchard/pull/12" });
   expect(inboxBadge()).toBe(2);
-  press(gone(), "Mark handled");
-  expect(inboxBadge()).toBe(1);
-  press(gone(), "Undo");
+  press(gone(), "Dismiss");
+  expect([inboxBadge(), inboxView().querySelector(".merge-ask.unavailable")]).toEqual([1, null]);
+  press(inboxView().querySelector(".inbox-dismissed-note")!, "Undo");
   expect(inboxBadge()).toBe(2);
   // A project list that couldn't be read says nothing about which projects are gone.
   app.state.loadError = { kind: "failed" };
+  expect(inboxView().querySelector(".merge-ask.unavailable")).toBeNull();
+});
+
+it("one dismissed before its project left Yoke doesn't come back as unavailable", async () => {
+  const { inboxView, inboxBadge } = await inbox();
+  inboxView();
+  press([...inboxView().querySelectorAll(".merge-ask")].find((x) => text(x).includes("acme/orchard"))!, "Dismiss");
+  inboxView();
+  app.state.projects = app.state.projects.slice(1);
+  expect(inboxView().querySelector(".merge-ask.unavailable")).toBeNull();
+  // What is left is the other project's approval.
+  expect(inboxBadge()).toBe(1);
+});
+
+it("an unavailable one leaves the dismissed list a day after it was dismissed", async () => {
+  const { inboxView } = await inbox();
+  inboxView();
+  app.state.projects = app.state.projects.slice(1);
+  press(inboxView().querySelector(".merge-ask.unavailable")!, "Dismiss");
+  const kept = () => { inboxView(); return localStorage.getItem("yoke.inbox.mergeAsks")!.includes("acme/orchard"); };
+  expect(kept()).toBe(true);
+  vi.useFakeTimers({ now: Date.now() + 25 * 3_600_000, toFake: ["Date"] });
+  try { expect(kept()).toBe(false); } finally { vi.useRealTimers(); }
+});
+
+it("one an earlier version marked handled doesn't come back", async () => {
+  localStorage.setItem("yoke.inbox.mergeAsks", JSON.stringify([{ project: "gone", id: "t-9", title: "Land it", prs: [{ repo: "a/b", number: 9 }], handled: 5 }]));
+  const { inboxView } = await inbox();
   expect(inboxView().querySelector(".merge-ask.unavailable")).toBeNull();
 });
 

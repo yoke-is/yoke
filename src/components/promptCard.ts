@@ -26,14 +26,18 @@ function screenFold(id: string, who: string, screen: (HTMLElement | null)[]): HT
   return fold;
 }
 
-/** The project's prompts, the same in every view. One that just closed on its own keeps its place
- *  (class `closed`, no buttons), so the others don't move; it no longer waits on anyone, so no count has it. */
-export function promptCards(p: Project, beforeOpenLive?: () => void): HTMLElement[] {
+/** The project's prompts, the same in every view, unless `each` changes one's card or drops it
+ *  (null). One that just closed on its own keeps its place (class `closed`, no buttons), so the others don't move; it no longer waits on anyone, so no count has it. */
+export function promptCards(p: Project, beforeOpenLive?: () => void, each: (ask: AgentPrompt, el: HTMLElement, closed: boolean) => HTMLElement | null = (_, el) => el): HTMLElement[] {
   if (isGuestIn(p.id)) return [];
   const closed = prompts.closed.get(p.id) ?? [];
   const open = (prompts.open.get(p.id) ?? []).filter((x) => x.optional || forPerson(x));
   const note = prompts.note.get(p.id);
-  const cards = inOrder([...open, ...closed]).map((ask) => (closed.includes(ask) ? closedCard(p, ask) : card(p, ask, beforeOpenLive)));
+  const cards = inOrder([...open, ...closed]).flatMap((ask) => {
+    const over = closed.includes(ask);
+    const el = over ? closedCard(p, ask) : card(p, ask, beforeOpenLive);
+    return (ask.optional ? el : each(ask, el, over)) ?? [];
+  });
   return note ? [...cards, h("p", { class: "prompt-note", role: "status" }, note)] : cards;
 }
 

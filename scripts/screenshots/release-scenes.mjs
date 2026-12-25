@@ -1279,7 +1279,7 @@ export const SCENES = {
     alt: 'The Inbox, with what only you can do and the tasks that need you',
     query: 'hands&needs=2',
     steps: [
-      { text: 'Only you can do: the steps no agent can take for you. Mark each one handled.', at: 'section[aria-label="Only you can do"] button:text-is("Mark handled")' },
+      { text: 'Only you can do: the steps no agent can take for you. Dismiss each one once it is done.', at: 'section[aria-label="Only you can do"] .inbox-dismiss' },
       { text: 'Tasks that need you, in all your projects. Click one to open it on its Board.', at: 'section[aria-label="Tasks that need you"] .inbox-item' },
     ],
     run: async ({ page }) => {
@@ -1288,6 +1288,8 @@ export const SCENES = {
       await page.locator('section[aria-label="Only you can do"] .needs-toggle').click();
       await page.locator('section[aria-label="Only you can do"] [data-hands-id]').first().waitFor();
       await page.locator('section[aria-label="Tasks that need you"] .inbox-item').first().waitFor();
+      // Dismiss shows while the pointer is on its row.
+      await page.locator('section[aria-label="Only you can do"] [data-hands-id]').first().hover();
       return { selector: '.window', pad: 0 };
     },
   },

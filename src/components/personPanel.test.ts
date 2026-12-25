@@ -14,7 +14,7 @@ vi.mock("../chat", () => ({ chat: { threads: { get: () => chat.events } }, threa
 const jump = vi.hoisted(() => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn() }));
 vi.mock("./chatView", () => ({ ...jump, knownMentions: () => [{ handle: "Mark", label: "Mark Ku", project: "p", person: { name: "Mark Ku" } }] }));
 const hands = vi.hoisted(() => ({ rows: [] as HTMLElement[] }));
-vi.mock("./hands", () => ({ handsIn: () => hands.rows, handsTaskIds: () => new Set(["t2"]) }));
+vi.mock("./hands", () => ({ handsIn: () => hands.rows, handsItems: () => [], handsTaskIds: () => new Set(["t2"]) }));
 const library = vi.hoisted(() => ({ items: [] as unknown, fresh: [] as boolean[] }));
 vi.mock("./libraryView", async () => {
   const { h } = await import("../dom");

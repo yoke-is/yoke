@@ -37,7 +37,7 @@ const PAGES = [
   ['inbox', '?hands', async (page) => {
     await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
     await page.locator('section[aria-label="Only you can do"] .needs-toggle').click();
-  }, { '.hands-list > li > button': REGULAR, '.hands-list .pr-pill': 'rgb(21, 20, 15) on rgba(0, 0, 0, 0)' }],
+  }, { '.hands-list > li > .inbox-dismiss': 'rgb(21, 20, 15) on rgba(0, 0, 0, 0)', '.hands-list .pr-pill': 'rgb(21, 20, 15) on rgba(0, 0, 0, 0)' }],
 ];
 
 const wrong = [];

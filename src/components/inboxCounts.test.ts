@@ -16,7 +16,7 @@ const app = vi.hoisted(() => ({
 vi.mock("../app", () => app);
 vi.mock("../board", () => ({ landOn: vi.fn(), openBead: vi.fn() }));
 const world = vi.hoisted(() => ({
-  beads: [] as unknown[], threads: new Map<string, unknown[]>(), hands: [] as unknown[], prompts: [] as string[],
+  beads: [] as unknown[], threads: new Map<string, unknown[]>(), hands: [] as unknown[], prompts: [] as { id: string; question: string }[],
   held: [] as unknown[], red: false,
 }));
 vi.mock("../chat", () => ({
@@ -31,10 +31,10 @@ vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => (p === "p" ? (
 vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), ownHandles: () => [], selfHandles: () => [] }));
 vi.mock("./inboxCard", () => ({ openInboxCard: vi.fn() }));
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: () => false }));
-vi.mock("../statusLights", () => ({ lightOf: () => null, lightBesidesInbox: (p: { id: string }) => (world.red && p.id === "q" ? { color: "red", why: "Can't reach imac" } : null) }));
+vi.mock("../statusLights", () => ({ redFacts: () => [], unreadFacts: () => new Set(), lightOf: () => null, lightBesidesInbox: (p: { id: string }) => (world.red && p.id === "q" ? { color: "red", why: "Can't reach imac" } : null) }));
 vi.mock("../room", () => ({ heldRequests: () => world.held, answerHeld: vi.fn(), addedHires: () => [], roomMembers: () => [] }));
 vi.mock("../agentPrompts", () => ({ realPrompts: (p: string) => (p === "p" ? world.prompts : []), listsPrompts: (p: string) => p === "p" && world.prompts.length > 0 }));
-vi.mock("./promptCard", () => ({ promptCards: () => world.prompts.map((t) => { const d = document.createElement("div"); d.className = "prompt"; d.textContent = t; return d; }) }));
+vi.mock("./promptCard", () => ({ promptCards: () => world.prompts.map((t) => { const d = document.createElement("div"); d.className = "prompt"; d.textContent = t.question; return d; }) }));
 
 const bead = (id: string, title: string): Bead => ({ id, title, description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
 const hand = (id: string, source: string, done = false) => ({ id, project: "p", source, need: { title: `Do ${id}`, steps: ["Open it."] }, done, active: true });
@@ -57,7 +57,7 @@ beforeEach(() => {
   });
 });
 
-const ROWS = ".inbox-item, .inbox-request, .merge-ask:not(.handled), .hands-list > li:not(.handled), .prompt";
+const ROWS = ".inbox-item, .inbox-request, .merge-ask, .hands-list > li, .prompt";
 const text = (el: Element | null | undefined) => el?.textContent ?? "";
 /** Each section's heading count and how many rows wait in it. */
 const counts = (el: HTMLElement) => Object.fromEntries([...el.querySelectorAll("section")].map((s) => [s.getAttribute("aria-label"), [Number(text(s.querySelector(".inbox-count"))), s.querySelectorAll(ROWS).length]]));
@@ -77,7 +77,7 @@ async function read() {
 async function everything() {
   world.beads = [bead("t-merge", "Show the total"), bead("t-hands", "Sign in"), bead("t-blocked", "Pick a colour"), bead("t-label", "Pick a name")];
   world.hands = [hand("a", "task/p/t-hands"), hand("b", "reply-1"), hand("c", "reply-2", true)];
-  world.prompts = ["Allow this command?"];
+  world.prompts = [{ id: "a1", question: "Allow this command?" }];
   world.held = [{ project: { id: "p", name: "Orchard" }, who: "Sam", admitted: true, held: { member: "m", id: "h1", text: "Please look" } }];
   world.red = true;
   world.threads = new Map<string, ChatEvent[]>([["p", [
@@ -111,7 +111,7 @@ it("the badge is the sum of the sections' counts, each count is its rows, and an
   expect(view.inboxBadge()).toBe(12);
 });
 
-it("a merge marked handled leaves Merge approvals as it leaves the badge", async () => {
+it("a merge Yoke took off the list leaves Merge approvals as it leaves the badge", async () => {
   world.beads = [bead("t-merge", "Show the total"), bead("t-label", "Pick a name")];
   world.hands = [hand("a", "task/p/t-merge")];
   let view = await read();
@@ -119,8 +119,7 @@ it("a merge marked handled leaves Merge approvals as it leaves the badge", async
   expect(view.inboxBadge()).toBe(2);
   world.hands = [hand("a", "task/p/t-merge", true)];
   view = await read();
-  // Only you can do keeps it, for its Undo, and doesn't count it.
-  expect(counts(view.inboxView())).toEqual({ "Only you can do": [0, 0], "Tasks that need you": [1, 1] });
+  expect(counts(view.inboxView())).toEqual({ "Tasks that need you": [1, 1] });
   expect(view.inboxBadge()).toBe(1);
 });
 

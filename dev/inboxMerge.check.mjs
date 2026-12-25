@@ -52,8 +52,10 @@ try {
     assert.equal(await gone.getByRole('button', { name: /Approve|Review/ }).count(), 0);
     await page.waitForTimeout(400);
     await shot('4-project-unavailable');
-    await gone.getByRole('button', { name: 'Mark handled' }).click();
-    await gone.getByRole('button', { name: 'Undo' }).click();
+    await gone.hover();
+    await gone.locator('.inbox-dismiss').click();
+    await gone.waitFor({ state: 'detached' });
+    await page.locator('.inbox-dismissed-note').getByRole('button', { name: 'Undo' }).click();
     await gone.getByRole('button', { name: 'View source' }).waitFor();
     assert.deepEqual(errors, []);
     await page.close();

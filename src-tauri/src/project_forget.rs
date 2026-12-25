@@ -14,9 +14,9 @@ pub fn forget_memory(b: &KitchenBridge, id: &str) {
 }
 
 /// Forgets what Yoke keeps of project `id`'s agents and channels: the agents' names, accounts,
-/// autonomy, model choices and ticket routes, the project's autonomy policy, the connected sessions
-/// and the channels. Its agents' owners move to the past. The project is gone either way, so what
-/// couldn't be cleared is logged.
+/// autonomy, model choices and ticket routes, the project's autonomy policy, the connected
+/// sessions, the channels, and what was dismissed of it from the Inbox. Its agents' owners move to
+/// the past. The project is gone either way, so what couldn't be cleared is logged.
 pub fn forget_records(b: &KitchenBridge, id: &str) {
     let (store, dir) = (b.store(), b.store().dir());
     let by = b.host_author().name;
@@ -47,6 +47,10 @@ pub fn forget_records(b: &KitchenBridge, id: &str) {
         (
             "model choices",
             crate::agent_models::forget_project(store, id),
+        ),
+        (
+            "dismissed Inbox items",
+            crate::inbox_dismissed::forget_project(b, id),
         ),
     ] {
         if let Err(e) = done {

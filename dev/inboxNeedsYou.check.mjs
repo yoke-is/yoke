@@ -31,9 +31,13 @@ try {
     await hands.locator('[data-hands-id]').first().waitFor();
     assert.match(await hands.textContent(), /Finish signing in.*Complete the browser's sign-in/);
     await page.screenshot({ path: `${out}/${width}-2-inbox${tag}.png`, fullPage: true });
-    await hands.getByRole('button', { name: 'Mark handled' }).first().click();
-    await hands.getByRole('button', { name: 'Undo' }).waitFor();
-    await page.screenshot({ path: `${out}/${width}-3-handled${tag}.png`, fullPage: true });
+    const first = hands.locator('[data-hands-id]').first();
+    const id = await first.getAttribute('data-hands-id');
+    await first.hover();
+    await first.locator('.inbox-dismiss').click();
+    await page.locator('.inbox-dismissed-note').getByRole('button', { name: 'Undo' }).waitFor();
+    assert.equal(await hands.locator(`[data-hands-id="${id}"]`).count(), 0, 'the dismissed item left the list');
+    await page.screenshot({ path: `${out}/${width}-3-dismissed${tag}.png`, fullPage: true });
     await tasks.locator('.inbox-item').first().click();
     await page.locator('main.board').waitFor();
     await page.screenshot({ path: `${out}/${width}-4-task-opened${tag}.png` });

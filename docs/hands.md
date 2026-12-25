@@ -1,10 +1,13 @@
 # Hands list
 
-The host's Hands button collects human-only actions across projects. An open list
-contains exact steps and a reversible Mark handled / Undo acknowledgement. This
-acknowledgement does not approve agent work, finish a task or claim the steps
-succeeded. Source task pills open the task in its project. Live agent choices use
-the existing prompt controls, including their fresh-screen and authority checks.
+The Inbox's "Only you can do" collects human-only actions across projects, each with
+exact steps and Dismiss. Dismissing takes an item off the list at once, with Undo
+offered until you leave the Inbox. It does not approve agent work, finish a task or
+claim the steps succeeded. To see dismissed items, pick "Unread and dismissed" in the
+Inbox's dropdown; Put back lists one again. A dismissed task returns by itself when its
+latest Unblock asks something new. Source task pills open the task in its project. Live
+agent choices use the existing prompt controls, including their fresh-screen and
+authority checks.
 
 An agent's replies and posts are shown as written: nothing reviews them, and none adds
 to this list. What does is a sweep of open `needs-you` tasks with their current comments.
