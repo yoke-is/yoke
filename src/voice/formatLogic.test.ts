@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatSpans } from "../markdown";
-import { belowFence, endsAfter, followEnds, formatsAt, nextItem, press as pressIn, spaceAt, tidied, toggleFormat, toSend, unpaired, type DraftEdit, type Ends, type Format } from "./formatLogic";
+import { endsAfter, followEnds, formatsAt, nextItem, press as pressIn, spaceAt, tidied, toggleFormat, toSend, typedOnFence, unpaired, type DraftEdit, type Ends, type Format } from "./formatLogic";
 
 /** A draft with its selection written in it: `|` at a caret, or `[` and `]` around the selected words. */
 const read = (s: string) => {
@@ -615,9 +615,16 @@ describe("a code block", () => {
     expect(press("[```\na\n```]", "fence")).toBe("[a]");
     expect(press("> a|", "fence")).toBe("> ```\n> a|\n> ```");
   });
-  it("moves words out from behind a closing fence only for a caret among them", () => {
-    expect(belowFence("```\na\n``` x", 11, [])?.edit).toEqual({ start: 9, end: 10, insert: "\n", from: 11, to: 11 });
-    expect(belowFence("```\na\n``` x", 8, [])).toBeNull();
+  it("moves only words put in, not a selection typed over", () => {
+    expect(typedOnFence("```\na\n```", "```R t\na\n```", 6, [])?.edit).toEqual({ start: 0, end: 6, insert: "R t\n```", from: 3, to: 3 });
+    expect(typedOnFence("```js\na\n```", "```R t\na\n```", 6, [])).toBeNull();
+  });
+
+  it("takes the place of an empty list item, not of a number typed as words", () => {
+    expect(press("1. Install it:\n2. |", "fence")).toBe("1. Install it:\n```\n|\n```");
+    expect(press("> - a\n> - |", "fence")).toBe("> - a\n> ```\n> |\n> ```");
+    expect(press("Which year?\n2024. |", "fence")).toBe("Which year?\n```\n2024. |\n```");
+    expect(press("- a\n- b|", "fence")).toBe("- a\n```\n- b|\n```");
   });
 
   it("uses a longer fence than any the lines hold", () => {
@@ -652,6 +659,8 @@ it("a second press puts the draft back as it was, wherever the words are", () =>
     for (const f of ["strong", "em", "del", "code", "fence"] as const) {
       const e = toggleFormat(text, a, b, f);
       if (!e) continue;
+      // A code block takes the place of a new list item's marker, which only Undo brings back.
+      if (f === "fence" && a === b && /^\s*(?:- |2\. )\s*$/.test(text.slice(text.lastIndexOf("\n", a - 1) + 1).split("\n")[0])) continue;
       tried++;
       const now = text.slice(0, e.start) + e.insert + text.slice(e.end);
       const back = toggleFormat(now, e.from, e.to, f)!;

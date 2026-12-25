@@ -11,7 +11,7 @@ import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { afterPrefix, codeRanges, formatSpans, quoteRanges, type FormatSpan } from "../markdown";
 import { pastedAt, pastedWords } from "../richPasteLogic";
-import { aboveBlock, endsInFence } from "../voice/formatLogic";
+import { offFence } from "../voice/formatLogic";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
 import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
@@ -1302,23 +1302,22 @@ function build(): Built {
     const plain = (e.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
     const from = text.selectionStart;
     const to = text.selectionEnd;
-    // The chat draws no words on a code block's opening line. One word there is its language.
-    const above = from === to && /\S\s+\S/.test(plain) ? aboveBlock(text.value, from) : null;
-    const words = pastedWords(plain, e.clipboardData?.getData("text/html") ?? "", text.value, above?.at ?? from);
+    // The chat draws no words on a code block's fences, so they get a line of their own.
+    const off = from === to ? offFence(text.value, from, plain) : null;
+    const words = pastedWords(plain, e.clipboardData?.getData("text/html") ?? "", text.value, off?.beside ?? from);
     if (!current) return;
     if (!isLongPaste(words)) {
-      if (above) {
+      const put = off && offFence(text.value, from, words);
+      if (put) {
         e.preventDefault();
-        text.setRangeText(`${above.lead}${words.trim().split("\n").join(`\n${above.lead}`)}\n`, above.at, above.at, "end");
-        text.setSelectionRange(text.selectionEnd - 1, text.selectionEnd - 1);
+        text.setRangeText(put.insert, put.start, put.end, "end");
+        text.setSelectionRange(put.from, put.to);
         return;
       }
       // The box puts plain words in itself.
       if (words === plain) return;
       e.preventDefault();
-      const put = pastedAt(words, text.value, from, to);
-      // The chat draws no words on a code block's closing line.
-      text.setRangeText((!put.startsWith("\n") && endsInFence(text.value.slice(0, from)) ? "\n" : "") + put, from, to, "end");
+      text.setRangeText(pastedAt(words, text.value, from, to), from, to, "end");
       return;
     }
     e.preventDefault();

@@ -819,7 +819,9 @@ describe("the format buttons", () => {
       ["```これを実行してください\nnpm ci\n``` then this", "これを実行してください\n```\nnpm ci\n```\nthen this"],
       ["> ``` 実行 `a`\n> a\n> ```", "> 実行 `a`\n> ```\n> a\n> ```"],
       ["~~~実行\na\n~~~\nand\n```次\nb\n```", "実行\n~~~\na\n~~~\nand\n次\n```\nb\n```"],
-      ["```@app 実行\na\n```", "```@app 実行\na\n```"],
+      ["```@実行\na\n```", "```@実行\na\n```"],
+      ["```title=図\na\n```", "```title=図\na\n```"],
+      ["```js // déjà vu\na\n```", "```js // déjà vu\na\n```"],
       ["```\nnever closed", "```\nnever closed"],
     ]) {
       sent.length = 0;
@@ -852,7 +854,8 @@ describe("the format buttons", () => {
       box.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }));
       expect(box.value).toBe(draft);
     }
-    // On its opening line, where the chat reads only a language, they go above the block.
+    // Anywhere on a closed block's fences, words get a line of their own and the fence stays whole:
+    // above the opening one, where the chat reads only a language, and below the closing one.
     for (const [draft, words, now] of [
       ["```Run¦\nnpm ci\n```", " t", "Run t¦\n```\nnpm ci\n```"],
       ["```App¦\nnpm ci\n```", ",", "App,¦\n```\nnpm ci\n```"],
@@ -866,12 +869,24 @@ describe("the format buttons", () => {
       // Right before the fence, they would break the block.
       ["Hi\n¦```sh\nnpm ci\n```", "R", "Hi\nR¦\n```sh\nnpm ci\n```"],
       ["> ¦```\n> a\n> ```", "R", "> R¦\n> ```\n> a\n> ```"],
-      ["¦```\nnpm ci\n```", "`", "`¦```\nnpm ci\n```"],
+      ["¦```\nnpm ci\n```", "`", "`¦\n```\nnpm ci\n```"],
+      ["```¦\nnpm ci\n```", "`", "`¦\n```\nnpm ci\n```"],
+      ["``¦`\nls\n```", "R", "R¦\n```\nls\n```"],
+      ["```\nnpm ci\n```¦", "`", "```\nnpm ci\n```\n`¦"],
+      ["```\nls\n``¦`", "t", "```\nls\n```\nt¦"],
+      ["```\nls\n``¦`", " ", "```\nls\n```\n¦"],
+      ["> ```\n> ls\n> `¦``\nb", "t", "> ```\n> ls\n> ```\n> t¦\nb"],
+      ["```\nnpm ci\n\n¦```", "t", "```\nnpm ci\n\n```\nt¦"],
+      ["```\nnpm ci\n¦```", "npm test\n", "```\nnpm ci\nnpm test\n¦```"],
+      ["¦> ```\n> a\n> ```", "R", "> R¦\n> ```\n> a\n> ```"],
+      ["¦```\na\n```", ">", ">¦```\na\n```"],
+      ["```¦\nnpm ci\n```", "Please run:\nthen tell me", "Please run:\nthen tell me¦\n```\nnpm ci\n```"],
+      ["```¦\nnpm ci\n```", "Please run:\n", "Please run:¦\n```\nnpm ci\n```"],
+      ["```Olá¦\nnpm ci\n```", " ", "Olá ¦\n```\nnpm ci\n```"],
+      ["```js déjà¦\nnpm ci\n```", " x", "```js déjà x¦\nnpm ci\n```"],
       ["¦```\nnpm ci\n```", " ", " ¦```\nnpm ci\n```"],
-      ["`¦```\nnpm ci\n```", "n", "`n¦\n```\nnpm ci\n```"],
       ["¦```\nnpm ci", "R", "R¦```\nnpm ci"],
       ["Hi```¦\nnpm ci\n```", "j", "Hi```j¦\nnpm ci\n```"],
-      ["```\nnpm ci\n¦```", "x", "```\nnpm ci\nx¦```"],
       ["¦```a``` and\n```", "x", "x¦```a``` and\n```"],
       // A block being closed further down keeps what its opening line already held.
       ["```js title\nnpm ci¦\n```", " x", "```js title\nnpm ci x¦\n```"],

@@ -185,8 +185,11 @@ it("pastes words at the top of a code block above it, and a language or code whe
   expect(paste("¦> ```js\n> a\n> ```", "Run this")).toBe("> Run this¦\n> ```js\n> a\n> ```");
   expect(paste('> ¦```js title="a"\n> a\n> ```', "Run this")).toBe('> Run this¦\n> ```js title="a"\n> a\n> ```');
   expect(paste("```¦\nnpm ci\n```", "Owner: Sam", "<p><b>Owner:</b> Sam</p>")).toBe("**Owner:** Sam¦\n```\nnpm ci\n```");
+  expect(paste("¦```\nnpm ci\n```", "Please", "<p><b>Please</b></p>")).toBe("**Please**¦\n```\nnpm ci\n```");
+  expect(paste("```\nls\n``¦`", "Owner: Sam", "<p><b>Owner:</b> Sam</p>")).toBe("```\nls\n```\n**Owner:** Sam¦");
+  expect(paste("```\na\n```¦", "a b")).toBe("```\na\n```\na b¦");
   // The box puts these in itself.
-  for (const [draft, words] of [["```¦\nnpm ci\n```", "js"], ["```\n¦npm ci\n```", "npm i &&"], ['```js title="¦"\na\n```', "a b"], ["```¦\nnpm ci", "sh\nnpm i"], ["¦", "a b"], ["```\na\n```¦", "a b"]]) {
+  for (const [draft, words] of [["```¦\nnpm ci\n```", "js"], ["```\n¦npm ci\n```", "npm i &&"], ['```js title="¦"\na\n```', "a b"], ["```¦\nnpm ci", "sh\nnpm i"], ["¦", "a b"]]) {
     expect(paste(draft, words)).toBeNull();
   }
 });
