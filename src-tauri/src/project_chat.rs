@@ -294,7 +294,12 @@ impl<'a> Outgoing<'a> {
                 let group = group_id.as_deref();
                 let agent = cook.clone().unwrap_or_else(|| label.clone());
                 sends.entry(id.as_str()).or_insert((agent, group));
-                if i < start || author.role != Role::Host || from_server(id) {
+                // What only the host sees never went there, so there is nothing to post or delete.
+                if i < start
+                    || author.role != Role::Host
+                    || from_server(id)
+                    || crate::chat::private_to_host(e)
+                {
                     continue;
                 }
                 let at = group.map_or(ours.len(), |g| *group_at.entry(g).or_insert(ours.len()));

@@ -48,6 +48,21 @@ pub(crate) fn edit_mark(text: &str) -> &str {
         .map_or("", |(at, _)| &text[at..])
 }
 
+/// What stays of a deleted message's `text`: for the host's iMessage, or their message quoting one,
+/// how its mark opens (`IMESSAGE_MARK` in `src-tauri/src/chat.rs`), which keeps its answers with the
+/// host. It is a part of `text`, so the line never grows.
+fn private_mark(text: &str) -> &'static str {
+    const MARK: &str = "<!-- yoke:imessage ";
+    const QUOTED: &str = "<!-- yoke:imessage quoted ";
+    if text.starts_with(QUOTED) {
+        QUOTED
+    } else if text.contains(MARK) {
+        MARK
+    } else {
+        ""
+    }
+}
+
 /// The ids in `deleted` whose words go, given each send of a message to several agents and its
 /// group: such a message only once every send of it is deleted.
 pub(crate) fn whole(mut deleted: HashSet<String>, sends: &[(&str, &str)]) -> HashSet<String> {
@@ -113,7 +128,7 @@ pub(crate) fn blank(events: &mut [Value]) -> Vec<usize> {
         let answer = e["type"] == "reply"
             && (e["file"].as_str()).is_some_and(|file| gone.contains(&answer_line(id, file)));
         let (text_left, context_left) = if said && gone.contains(id) {
-            (String::new(), context.and_then(place_only))
+            (private_mark(text).to_string(), context.and_then(place_only))
         } else if answer || (e["type"] == "posted" && gone.contains(id)) {
             (edit_mark(text).to_string(), None)
         } else if let Some(blank) = context.and_then(|c| quote_blanked(c, &gone)) {
@@ -145,8 +160,9 @@ pub(crate) fn blanked_from(was: &[u8], new: &[u8]) -> bool {
     let mut both = |key| (was.remove(key), new.remove(key));
     let (text, now) = both("text");
     let left = now.as_ref().and_then(Value::as_str);
-    let mark = text.as_ref().and_then(Value::as_str).map(edit_mark);
-    let gone = left == Some("") || (left.is_some() && left == mark);
+    let said = text.as_ref().and_then(Value::as_str);
+    let gone = left == Some("")
+        || (left.is_some() && (left == said.map(edit_mark) || left == said.map(private_mark)));
     let (context, left) = both("context");
     let place = (context.as_ref()).and_then(|c| Some(place_only(c.as_str()?)?.into()));
     let context_ok =
