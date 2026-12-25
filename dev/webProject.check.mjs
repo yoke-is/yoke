@@ -232,6 +232,7 @@ async function check(name, type, viewport, host, visitor) {
     await fits(); await shot('7-not-stopped');
     await veras.say('stopped', { task: hedge, fence, outcome: 'cancelled' });
     await lease.getByText('Stopped: web is no longer working on this.').waitFor();
+    assert.ok(await page.evaluate(() => document.activeElement?.matches('.task-lease-lines')), 'the keyboard is not on Allow again');
     await fits(); await shot('8-stopped');
     // Someone who opens the project now reads the same.
     await page.reload();
@@ -240,8 +241,9 @@ async function check(name, type, viewport, host, visitor) {
     await shot('9-stopped-card');
     await card.click();
     await lease.getByText("web on your Mac took this over from app on Hana Host's Mac").waitFor();
-    await lease.getByRole('button', { name: 'Allow again: Trim the hedge' }).click();
+    await lease.getByRole('button', { name: 'Allow again: Trim the hedge' }).press('Enter');
     await lease.waitFor({ state: 'detached' });
+    assert.ok(await page.evaluate(() => document.activeElement?.matches('.drawer-head .pill-open')), 'the keyboard stays in the task');
     await until('the task back on the board', async () => (await api(host, 'GET', `${p.at}/tasks/${hedge}`)).task.status === 'open');
     await veras.gone();
 

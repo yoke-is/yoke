@@ -1467,8 +1467,9 @@ class Board {
     })) : null;
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
     close.addEventListener("click", () => void this.close());
-    focusKeyed(close, "task-close");
-    return h("div", { class: "drawer-head" }, this.idChip(id, data, heading, canvasOpen), heading, h("span", { class: "drawer-actions" }, canvas, secretLink, talk, close));
+    const chip = this.idChip(id, data, heading, canvasOpen);
+    focusKeyed(chip.querySelector<HTMLElement>(".pill-open")!, "task-id");
+    return h("div", { class: "drawer-head" }, chip, heading, h("span", { class: "drawer-actions" }, canvas, secretLink, talk, close));
   }
 
   /** Press on a card: past a few pixels it is lifted and dropped on a column. ⌥ leaves it to drag-to-ask. */
@@ -2855,9 +2856,11 @@ class Board {
     const press = act && h("button", { type: "button", class: "btn", "aria-label": `${act === "stop" ? "Stop" : "Allow again"}: ${b.title || this.label(b)}` }, act === "stop" ? "Stop" : "Allow again");
     press?.addEventListener("click", () => void this.stopOrAllow(b, act!));
     const said = h("div", { class: "task-lease-lines" }, ...lines.map((line) => h("p", {}, line)));
-    // With nothing left to press, the keyboard goes to what the press led to, or to Close once that has gone too.
-    if (!press) said.tabIndex = -1;
-    focusKeyed(press ?? said, "task-lease", "task-close");
+    // The keyboard goes to what a press led to and stays there, never on to the opposite button: a held
+    // Enter on Stop would allow it again as soon as its Mac answered. Once the words go too, to the task's id.
+    said.tabIndex = -1;
+    focusKeyed(said, "task-lease", "task-id");
+    if (press) focusKeyed(press, `task-lease-${act}`, act === "stop" ? "task-lease" : "task-id");
     return h("div", { class: "task-lease", "data-state": l.state }, said, press);
   }
 

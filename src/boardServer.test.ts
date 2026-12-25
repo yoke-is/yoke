@@ -83,11 +83,13 @@ it("stops a Mac's work and allows it again, on the card and in the task, as each
   expect(document.activeElement!.textContent).toMatch(/Not stopped yet: Vera's Mac hasn't answered/);
   f.set({ state: "stopped", outcome: "cancelled", allow: true });
   expect(f.card()).toBe("Stopped");
-  expect(document.activeElement).toBe(f.button());
+  // Not on to Allow again: an Enter still held from Stop would undo it.
+  expect(document.activeElement).toBe(f.el.querySelector(".drawer .task-lease-lines"));
+  f.button()!.focus();
   await vi.waitFor(() => { f.button()!.click(); expect(asked(f.call).at(-1)![0]).toBe("server_allow_task"); });
   f.set({ state: "board", outcome: "cancelled", allow: false });
   expect(f.el.querySelector(".task-lease, .card-lease")).toBeNull();
-  expect(document.activeElement).toBe(f.el.querySelector(".drawer button.close"));
+  expect(document.activeElement).toBe(f.el.querySelector(".drawer-head .pill-open"));
   f.el.remove();
 });
 
