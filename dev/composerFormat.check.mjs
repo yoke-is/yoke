@@ -184,6 +184,19 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
         assert.ok(!(await undone.innerText()).includes('*'), await undone.innerText());
       }
 
+      // So does Undo of a deletion.
+      await clear();
+      await page.keyboard.press(`${mod}+b`);
+      await page.keyboard.type('Deleted once ');
+      await page.keyboard.press(`${mod}+a`);
+      await page.keyboard.press('Backspace');
+      await page.keyboard.press(`${mod}+z`);
+      await page.keyboard.press('Enter');
+      const back = page.locator('.msg.me .bubble').filter({ hasText: 'Deleted once' }).last();
+      await back.waitFor();
+      assert.deepEqual(await back.locator('strong').allInnerTexts(), ['Deleted once']);
+      assert.ok(!(await back.innerText()).includes('*'), await back.innerText());
+
       // A new item after bold words leaves their marks whole.
       await clear();
       await button('Bulleted list').click();

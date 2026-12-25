@@ -215,8 +215,10 @@ export function tidied(text: string, ends: Ends): string {
 
 /** What pressing `f` does in a box that follows `ends`. The formats the caret has left are tidied in
  *  the same edit: a mark of theirs beside a space would be read with the new one's. So are those a
- *  selection or a code block takes in, whose ends can't be followed through all it changes. */
+ *  selection or a code block takes in, whose ends can't be followed through all it changes. A list
+ *  at a caret changes only the start of its line. */
 export function press(text: string, start: number, end: number, f: Format, ends: Ends): DraftEdit | null {
+  if (start === end && (f === "ul" || f === "ol")) return toggleFormat(text, start, end, f);
   const all = start !== end || f === "fence";
   let [left, from, to] = [text, start, end];
   for (const at of [...ends].sort((a, b) => b - a)) {

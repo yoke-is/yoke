@@ -561,6 +561,19 @@ describe("the format buttons", () => {
     box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "historyUndo" }));
     await send();
     expect(sent.at(-1)).toBe("**ship it**");
+    // So does Undo of words deleted, typed over or cut back.
+    for (const left of ["", "x", "**"]) {
+      bold.click();
+      type(`mend ${left.length} `);
+      const [whole, at] = [box.value, box.selectionStart!];
+      for (const [value, inputType] of [[left, "deleteContentBackward"], [whole, "historyUndo"], [left, "historyRedo"], [whole, "historyUndo"]]) {
+        box.value = value;
+        box.setSelectionRange(Math.min(at, value.length), Math.min(at, value.length));
+        box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType }));
+      }
+      await send();
+      expect(sent.at(-1), left).toBe(`**mend ${left.length}**`);
+    }
     // A list turned on beside marks typed by hand leaves them as written.
     type("delete **/a **/b");
     box.setSelectionRange(12, 12);
