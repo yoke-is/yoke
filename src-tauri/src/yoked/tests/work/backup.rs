@@ -577,6 +577,15 @@ fn a_no_to_one_remote_stands_through_a_question_about_another() {
     commit(&a.folder, "two");
     s.sees_why(&mut r, "haven't said yet");
     assert_eq!(r.shown()["ask"], json!(other));
+    // The app shows the answer for where work goes now, not the older no.
+    assert_eq!(r.may_go("w2", true)["ok"], true);
+    let there = || git(&r.at("other.git"), &["for-each-ref"]).contains("yoke/t-1");
+    s.serve_until("the commit on the other remote", &there);
+    let shown = r.shown();
+    assert_eq!(
+        (&shown["public"], &shown["refused"]),
+        (&json!(other), &Value::Null)
+    );
     git(&a.folder, &["remote", "set-url", "origin", &first]);
     commit(&a.folder, "three");
     s.sees_why(&mut r, "You chose not to");
@@ -584,7 +593,38 @@ fn a_no_to_one_remote_stands_through_a_question_about_another() {
         s.next();
     }
     assert_eq!(r.on_remote("t-1"), "");
-    assert_eq!(r.shown()["refused"], json!(first));
+    let shown = r.shown();
+    assert_eq!(
+        (&shown["public"], &shown["refused"]),
+        (&Value::Null, &json!(first))
+    );
+}
+
+#[test]
+fn a_finish_that_couldnt_have_its_last_commit_looked_at_says_so() {
+    // Only the finish looks.
+    let slow = Every {
+        look: Duration::from_secs(3600),
+        ..NEVER_AGAIN
+    };
+    let mut r = project(private, slow);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    {
+        // As while an earlier push is still under way.
+        let mut n = r.n.shared.lock();
+        let id = n.work.at_work().remove(0).id;
+        n.backup.call = Duration::from_millis(200);
+        n.backup.hold(&id);
+    }
+    commit(&a.folder, "one");
+    a.ask("finish_task", json!({"task": "t-1"}));
+    let finish = s.until("finish");
+    let why = r.why();
+    assert!(why.contains("didn't go through"), "{why}");
+    s.answer(&finish, 200, json!({"task": "t-1"}));
+    assert_eq!(s.hears(&a)["ok"], true);
 }
 
 #[test]
