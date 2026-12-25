@@ -1480,7 +1480,7 @@ describe("a guest the host shut out leaves on their own", () => {
       return null;
     });
     watchGuest();
-    await vi.waitFor(() => expect(toasts()).toEqual(["DROdio removed you from Hooli.\nYou joined this project again, so Yoke didn't leave it."]));
+    await vi.waitFor(() => expect(toasts()).toEqual(["DROdio removed you from Hooli.\nArcanist: You joined this project again, so Yoke didn't leave it."]));
     await toastOver();
     expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
   });

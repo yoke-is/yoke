@@ -876,7 +876,7 @@ const SHUT_OUT_NOTE = "yoke.guest.shutOutNote";
 type ShutOutNote = { room: string; note: string };
 let untold: ShutOutNote[] = [];
 /** Why leaves of that kind failed, told with the notes but not kept: each is tried again. */
-let leaveFailures: string[] = [];
+let leaveFailures: { project: string; why: string }[] = [];
 /** The rooms this window is leaving on its own now, so refreshes meanwhile don't start another
  *  leave. A leave that fails is tried again at the next refresh (the window back in front, or a
  *  change from the room), and a room joined again can be left again. */
@@ -906,10 +906,11 @@ async function leaveNow(v: GuestView) {
     if (leavePending || !joinedIn(v.room)) return;
     // At the window's start the project list may not be in yet: its name goes in the note.
     if (!state.projects.some((p) => p.id === v.room)) await loadProjects().catch(() => {});
-    const note = shutOutNote(v, state.projects.find((p) => p.id === v.room)?.name || "the project");
+    const project = state.projects.find((p) => p.id === v.room)?.name || "the project";
+    const note = shutOutNote(v, project);
     const others = () => untold.filter((n) => n.room !== v.room);
     keepNotes([...others(), { room: v.room, note }]);
-    left = await leaveRoom(v.room, (why) => void leaveFailures.push(why));
+    left = await leaveRoom(v.room, (why) => void leaveFailures.push({ project, why }));
     if (left === "failed") keepNotes(others());
   } finally {
     // A reloading window tells the kept notes when it starts again.
@@ -934,7 +935,10 @@ function keepNotes(notes: ShutOutNote[]) {
  *  them, and may reload the window. */
 function tellNotes() {
   const told = untold;
-  const text = [...told.map((n) => n.note), ...leaveFailures].join("\n");
+  // Beside other lines, a failure's "this project" needs its name.
+  const alone = !told.length && leaveFailures.length === 1;
+  const failures = leaveFailures.map((f) => (alone ? f.why : `${f.project}: ${f.why}`));
+  const text = [...told.map((n) => n.note), ...failures].join("\n");
   leaveFailures = [];
   if (!text) return;
   toast(text, { lines: true });
