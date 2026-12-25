@@ -405,6 +405,10 @@ pub struct Joined {
     /// When this app last told the host's that it can read private channels.
     #[serde(default)]
     reads_said: u64,
+    /// Whether it then also said that it takes messages for this person's own agents. A room saved
+    /// by a Yoke that didn't say so has no such field.
+    #[serde(default)]
+    asks_said: bool,
     /// A guest token: only a room joined before Clerk sign-in has one, and it can't reconnect.
     #[serde(default, rename = "token", skip_serializing)]
     legacy_token: Option<serde_json::Value>,
@@ -895,6 +899,7 @@ impl GuestRoom {
             shared: None,
             sealed: Vec::new(),
             reads_said: 0,
+            asks_said: false,
             offers: Vec::new(),
             asks: Vec::new(),
             asks_ended: Vec::new(),
@@ -1953,10 +1958,13 @@ impl GuestRoom {
         Ok(())
     }
 
-    /// Tell the host's app that this one can read private channels, at most every `READS_RESEND_MS`.
+    /// Tell the host's app that this one can read private channels and takes messages for this
+    /// person's own agents, at most every `READS_RESEND_MS`; at once if an older Yoke said only
+    /// the first.
     fn say_reads(&mut self) -> Option<Frame> {
         let now = now_ms();
-        if !self.connected || !self.dm_relay || now.abs_diff(self.j.reads_said) < READS_RESEND_MS {
+        let lately = self.j.asks_said && now.abs_diff(self.j.reads_said) < READS_RESEND_MS;
+        if !self.connected || !self.dm_relay || lately {
             return None;
         }
         let said = crate::dm::Sealed::Reads {
@@ -1965,6 +1973,7 @@ impl GuestRoom {
             asks: true,
         };
         self.j.reads_said = now;
+        self.j.asks_said = true;
         self.persist();
         Some(crate::dm::seal(
             &self.key,

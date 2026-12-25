@@ -141,6 +141,38 @@ impl Two {
         }
     }
 
+    /// Sam's Yoke tells the host's what one before v0.1.36 does: nothing of messages for agents.
+    fn an_older_yoke_says_it_reads(&mut self) {
+        let said = serde_json::json!({"kind": "reads", "from": "m1", "to": "host-1"});
+        let body = self.g.lock().unwrap().key.seal(
+            Sender::Guest,
+            "dm",
+            ROOM,
+            "dc-1",
+            said.to_string().as_bytes(),
+        );
+        let older = Frame {
+            kind: "dm".into(),
+            body: Some(body),
+            ..Default::default()
+        };
+        for f in relayed(vec![older], "m1", &mut self.seq) {
+            self.h.on_frame(f, &self.sous, &self.relay);
+        }
+    }
+
+    /// Sam's Yoke quits and opens again, on what it saved; what it then says of what it can read.
+    fn sams_yoke_restarts(&mut self) -> Vec<Frame> {
+        let mut g = GuestRoom::load(&self.d.path().join("guest"))
+            .unwrap()
+            .unwrap();
+        g.hello(true, Some("host-1"), Some(Owner));
+        g.set_dm_relay(true);
+        let said = g.say_reads();
+        self.g = Mutex::new(g);
+        said.into_iter().collect()
+    }
+
     fn deliver(&mut self, frames: Vec<Frame>) {
         for f in relayed(frames, "host-1", &mut self.seq) {
             self.g.lock().unwrap().on_frame(f, Instant::now());
@@ -855,25 +887,7 @@ fn only_someone_who_may_ask_reaches_the_agent_and_never_past_a_channel_its_perso
 #[test]
 fn an_older_yoke_that_takes_no_messages_is_named_and_a_stopped_project_sends_none() {
     let mut t = Two::new();
-    let older = {
-        let g = t.g.lock().unwrap();
-        let said = serde_json::json!({"kind": "reads", "from": "m1", "to": "host-1"});
-        let body = g.key.seal(
-            Sender::Guest,
-            "dm",
-            ROOM,
-            "dc-1",
-            said.to_string().as_bytes(),
-        );
-        Frame {
-            kind: "dm".into(),
-            body: Some(body),
-            ..Default::default()
-        }
-    };
-    for f in relayed(vec![older], "m1", &mut t.seq) {
-        t.h.on_frame(f, &t.sous, &t.relay);
-    }
+    t.an_older_yoke_says_it_reads();
     assert_eq!(
         t.kim_asks("hi", None).unwrap_err(),
         "Sam's agent can't take messages until Sam opens the newest Yoke."
@@ -888,6 +902,28 @@ fn an_older_yoke_that_takes_no_messages_is_named_and_a_stopped_project_sends_non
         "Everything is stopped in this project. Its owner can resume it."
     );
     assert!(t.thread().is_empty());
+}
+
+#[test]
+fn an_older_yoke_that_updates_takes_messages_at_once() {
+    let mut t = Two::new();
+    t.an_older_yoke_says_it_reads();
+    assert!(t.kim_asks("hi", None).is_err());
+    // v0.1.35 saved when it said so, a moment ago, and no more than that.
+    let saved = t.d.path().join("guest").join(crate::guest::FILE);
+    let mut j: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&saved).unwrap()).unwrap();
+    assert!(j["reads_said"].as_u64().unwrap() > 0);
+    j.as_object_mut().unwrap().remove("asks_said");
+    std::fs::write(&saved, j.to_string()).unwrap();
+
+    let said = t.sams_yoke_restarts();
+    for f in relayed(said, "m1", &mut t.seq) {
+        t.h.on_frame(f, &t.sous, &t.relay);
+    }
+    t.kim_asks("hi", None).unwrap();
+    // Once is enough: not again at each start.
+    assert!(t.sams_yoke_restarts().is_empty());
 }
 
 #[test]
