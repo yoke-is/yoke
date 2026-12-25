@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
-vi.mock("../app", () => ({ call: vi.fn() }));
+vi.mock("../app", () => ({ call: vi.fn(), state: { projects: [{ id: "p", name: "Yoke" }] } }));
 import { replyActions, quotedContext } from "./chatReply";
 import { encodeReply } from "../replyLogic";
 import type { ChatEvent } from "../thread";
@@ -16,6 +16,12 @@ it("puts a Reply button before More, choosing the original visible words and id"
   expect(menu.querySelector(".message-reply")).toBeNull();
   reply.click();
   expect(thread.choose).toHaveBeenCalledWith(expect.objectContaining({ id: "original", text: "The original question" }));
+});
+it("quotes an answer from a lead with no name as the Concierge's, not the project's", () => {
+  const answered: ChatEvent[] = [{ type: "sent", id: "q", at: 1, text: "Which?", to: "p", label: "Yoke" }, { type: "reply", id: "q", at: 2, file: "q.md", seq: null, is_final: true, text: "This one." }];
+  const thread = { project: "p", events: () => answered, choose: vi.fn(), show: vi.fn() };
+  (replyActions("q#0", () => "This one.", thread)[0] as HTMLButtonElement).click();
+  expect(thread.choose).toHaveBeenCalledWith(expect.objectContaining({ id: "q", from: "Concierge" }));
 });
 it("renders persisted quotes with a working source link while older selection contexts keep their tag", () => {
   const thread = { project: "p", events: () => events, choose: vi.fn(), show: vi.fn() };

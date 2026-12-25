@@ -4,6 +4,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { call, inboxShown, select, setMode, setView, showNotice, state } from "./app";
 import { conciergeName } from "./agentLogic";
+import { answererIn } from "./answerer";
 import { GENERAL } from "./channelsLogic";
 import { toast } from "./components/toast";
 import { mentionsAny } from "./peopleMentionLogic";
@@ -11,7 +12,7 @@ import type { Project } from "./logic";
 import { drawnPlaces } from "./thread";
 import { readingMarker } from "./readingLogic";
 import { readOnce } from "./readOnce";
-import { authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
+import { authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent, type Turn } from "./thread";
 
 export interface Item {
   key: string;
@@ -45,8 +46,8 @@ const asksUnmarked = (text: string) =>
 /** Another person's message, what the Concierge posted unasked when it needs the viewer or
  *  @-mentions them (its routine updates only show in the chat), and each answer to one of the
  *  viewer's own (not progress notes, not room conversation). `me`: the handles that mention the
- *  viewer. */
-export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concierge", me: readonly string[] = []): Item[] {
+ *  viewer. `answerer` names who a turn's answers are from when they don't say. */
+export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concierge", me: readonly string[] = [], answerer: (t: Turn) => string = (t) => t.label): Item[] {
   const { talk } = talkIn(events);
   const quiet = (e: ChatEvent) => ["reply", "posted", "agent_chat"].includes(e.type) && "text" in e && readOnce(e, e.text, "quiet", isQuiet);
   const whole = talk;
@@ -86,11 +87,11 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
     if (e.type === "reply" && e.is_final) {
       const at = spot(eventKey(e), t.id);
       const named = mention(readOnce(e, e.text, names, namesMe), at);
-      if (named.mentionsYou || (ours && (isUrgent(e.text) || eventAsks(e, e.text) || !readOnce(e, e.text, "room", isRoomConversation)))) out.push({ key: `reply|${e.id}|${e.file}`, who: ours && !named.mentionsYou ? t.label : e.from || t.label, text: e.text, ...named });
+      if (named.mentionsYou || (ours && (isUrgent(e.text) || eventAsks(e, e.text) || !readOnce(e, e.text, "room", isRoomConversation)))) out.push({ key: `reply|${e.id}|${e.file}`, who: ours && !named.mentionsYou ? answerer(t) : e.from || answerer(t), text: e.text, ...named });
     }
     if (e.type === "bot" && e.role === "bot") {
       const named = mention(readOnce(e, e.text, names, namesMe), spot(eventKey(e), t.id));
-      if (ours || named.mentionsYou) out.push({ key: `bot|${e.id}|${e.at}`, who: e.from || t.label, text: e.text, ...named });
+      if (ours || named.mentionsYou) out.push({ key: `bot|${e.id}|${e.at}`, who: e.from || answerer(t), text: e.text, ...named });
     }
   }
   return out;
@@ -132,8 +133,8 @@ export class Attention {
    * one, and a mention in another is told as one elsewhere is. While it answers undefined (not
    * known yet) the mention stays new, for the next look.
    */
-  observe(thread: string, events: ChatEvent[], viewer: Author, o: { looking: boolean; inFront: boolean; now: number; concierge?: string; me?: readonly string[]; onScreen?: OnScreen }): Banner | null {
-    const items = itemsIn(events, viewer, o.concierge, o.me);
+  observe(thread: string, events: ChatEvent[], viewer: Author, o: { looking: boolean; inFront: boolean; now: number; concierge?: string; me?: readonly string[]; answerer?: (t: Turn) => string; onScreen?: OnScreen }): Banner | null {
+    const items = itemsIn(events, viewer, o.concierge, o.me, o.answerer);
     const seen = this.seen.get(thread);
     if (!seen) {
       this.seen.set(thread, new Set(items.map((i) => i.key)));
@@ -288,7 +289,7 @@ export function noteThread(thread: string, events: ChatEvent[], viewer: Author) 
   const unplaced = new Set<string>();
   let place: string | undefined;
   const sees = onScreen(thread);
-  const banner = attention.observe(thread, events, viewer, { looking: looks, inFront: inFront(), now: Date.now(), concierge, me, onScreen: (i) => {
+  const banner = attention.observe(thread, events, viewer, { looking: looks, inFront: inFront(), now: Date.now(), concierge, me, answerer: answererIn(thread), onScreen: (i) => {
     const shown = sees(i);
     // Told from elsewhere, it is asked for even while the chat has no channels, which may come before it is opened.
     if (shown === undefined || (!looks && channels && placeOf(thread, i) === undefined)) unplaced.add(idOf(i));

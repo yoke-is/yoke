@@ -280,9 +280,9 @@ it("Discuss talks with the project lead inside the card, out of the main chat, u
   expect(decodeCardChat(context)).toEqual({ card: "ask:p:q7", about: "vale asks: Shall I merge now?" });
   await vi.waitFor(() => expect(box.value).toBe(""));
 
-  // The lead's answer shows in the card.
+  // The lead's answer shows in the card, under its name though it was asked before it had one.
   chat.threadTurns.mockReturnValue([
-    { id: "c1", at: 2, text: "Why now and not after the release?", to: "p", label: "AD", answered: true, author: { role: "host", name: "Dana" }, context,
+    { id: "c1", at: 2, text: "Why now and not after the release?", to: "p", label: "Yoke", answered: true, author: { role: "host", name: "Dana" }, context,
       replies: [{ at: 3, text: "The release waits on this merge.", isFinal: true, key: "c1#0" }] },
   ]);
   el = inboxCardOverlay()!;

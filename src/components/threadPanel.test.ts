@@ -75,6 +75,23 @@ describe("the thread panel", () => {
     expect([...document.querySelectorAll<HTMLElement>(".thread [data-msg]")].map((m) => m.dataset.msg)).toEqual(["a", "z"]);
   });
 
+  it("shows a lead once and quotes it by its name, whatever its messages and answers were saved with", async () => {
+    const { chat, draw, to } = await start();
+    const { threadsView } = await import("./chatView");
+    const early = { label: "Yoke" };
+    chat.threads.set("p", [
+      sent("a", 1, "Which logo?", early), { ...answer("a", 2, "Asking."), file: "a.1.md", from: "Concierge" }, answer("a", 3, "This one."),
+    ] as never);
+    draw();
+    expect(document.querySelectorAll(".thread-bar .thread-faces > *")).toHaveLength(1);
+    expect(threadsView(p as never).querySelectorAll(".threads-item .thread-faces > *")).toHaveLength(1);
+    await to("a");
+    write("Make it blue");
+    document.querySelector<HTMLButtonElement>(".thread-panel .vc-send")!.click();
+    await flush();
+    expect(decodeReply(sends()[0].context)).toMatchObject({ id: "a", source: "reply|a|a.md", from: "AD" });
+  });
+
   describe("its secret link", () => {
     const link = () => document.querySelector<HTMLButtonElement>(".thread-panel .side-panel-head [aria-label='Secret link']");
     const quoting = (id: string) => ({ context: encodeReply({ id, source: `message|${id}`, from: "Owner", text: "x" }) });

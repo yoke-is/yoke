@@ -1,5 +1,6 @@
 // The toolbar on an image in a chat message: thumbs up, thumbs down and Annotate. Each one
 // answers with a reply quoting that image, so the thread keeps it and the agent gets it.
+import { answererIn } from "../answerer";
 import { ThumbsDown, ThumbsUp } from "lucide";
 import { render } from "../app";
 import { chat, sendMessage } from "../chat";
@@ -32,7 +33,7 @@ function folded(events: ChatEvent[]): Turn[] {
 export function imageTools(p: Project, key: string): ImageTools {
   return ({ src, alt, index, img }) => {
     const events = chat.threads.get(p.id) ?? [];
-    const message = sourceAt(events, key);
+    const message = sourceAt(events, key, answererIn(p.id));
     if (!message) return null;
     const ref = imageReference(message, index, alt);
     const counts = imageReactions(folded(events), ref.source, index, viewerIn(p.id));

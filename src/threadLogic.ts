@@ -85,7 +85,8 @@ export interface ThreadSummary {
   newest: { by: Participant; text: string; own: boolean } | null;
 }
 
-export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: (t: Turn) => boolean): ThreadSummary | null {
+/** `leads`: the names a turn's lead signs its answers with, so a signed one and one that says nothing are one writer's. */
+export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: (t: Turn) => boolean, leads: (t: Turn) => readonly string[]): ThreadSummary | null {
   const sum: ThreadSummary = { count: 0, progress: false, who: [], last: 0, lastOther: 0, newest: null };
   const said: { at: number; key: string; by: Participant; own: boolean; text: string }[] = [];
   for (const group of [root, ...replies]) {
@@ -98,7 +99,8 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
         continue;
       }
       const agent = r.from || t.cook || "";
-      said.push({ at: r.at, key: `a|${t.to}|${agent || t.label}`, by: { agent, turn: t }, own: false, text: r.text });
+      const lead = agent ? agent !== t.cook && leads(t).includes(agent) : !t.bot;
+      said.push({ at: r.at, key: lead ? `lead|${t.to}` : `a|${t.to}|${agent || t.label}`, by: { agent, turn: t }, own: false, text: r.text });
     }
   }
   if (!said.length && !sum.progress) return null;
@@ -120,7 +122,7 @@ export interface MyThread { root: Turn; turns: Turn[]; channel: string; sum: Thr
 
 /** The threads with replies that `viewer` started, wrote in or was @-mentioned in (by one of the
  *  handles `me`), in every channel of `view`, the one with the newest reply first. */
-export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Author, me: readonly string[]): MyThread[] {
+export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Author, me: readonly string[], leads: (t: Turn) => readonly string[]): MyThread[] {
   const byChannel = new Map<string, Turn[]>();
   for (const t of turns) {
     const channel = channelOf(t, view);
@@ -138,7 +140,7 @@ export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Au
       const [root] = group;
       if (top(root.id) !== root.id || isHelpTurn(root)) continue;
       const replies = under.get(root.id) ?? [];
-      const sum = summarize(group, replies, mine);
+      const sum = summarize(group, replies, mine, leads);
       const turns = [group, ...replies].flat();
       if (sum?.count && turns.some((t) => mine(t) || names(t))) out.push({ root, turns, channel, sum });
     }

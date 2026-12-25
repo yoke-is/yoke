@@ -3,7 +3,8 @@ import { authorName, readPart, stripMarkers, talkIn, turns, type ChatEvent, type
 import { parseMarkdown } from "./markdown";
 import { quoteText, compactQuote, type ReplyReference } from "./replyLogic";
 
-type Row = Omit<ReplyReference, "text"> & { anchor: string; part: Turn | ReplyPart };
+/** `from` is null for an answer that doesn't say: who answers `turn` is named when asked. */
+type Row = Omit<ReplyReference, "text" | "from"> & { from: string | null; anchor: string; turn: Turn; part: Turn | ReplyPart };
 const same = (event: ChatEvent, part: ReplyPart): boolean => {
   if (!("text" in event) || event.at !== part.at || event.text !== part.text) return false;
   if (event.type === "reply") return event.is_final === part.isFinal && !part.from;
@@ -47,7 +48,7 @@ function rowsOf(events: ChatEvent[], id: string): Row[] {
   const own = (index.events.get(id) ?? []).filter((event) => event.type !== "reply" || (!files.has(event.file) && files.add(event.file)));
   const result: Row[] = [];
   for (const turn of index.turns.get(id) ?? []) {
-    if (!turn.posted) result.push({ id, source: `message|${id}`, from: authorName(turn.author), part: turn, anchor: id });
+    if (!turn.posted) result.push({ id, source: `message|${id}`, from: authorName(turn.author), turn, part: turn, anchor: id });
     const candidates = [...own];
     turn.replies.forEach((part, n) => {
       if (part.note) return;
@@ -55,7 +56,7 @@ function rowsOf(events: ChatEvent[], id: string): Row[] {
       if (at < 0) return;
       const [event] = candidates.splice(at, 1);
       const source = event.type === "reply" ? `reply|${event.id}|${event.file}` : event.type === "posted" ? `posted|${event.id}` : `bot|${event.id}|${event.at}|${JSON.stringify("from" in event ? event.from : "")}|${fingerprint(part.text)}`;
-      result.push({ id, source, from: part.from || turn.label || "Concierge", part, anchor: `${id}#${n}` });
+      result.push({ id, source, from: part.from || null, turn, part, anchor: `${id}#${n}` });
     });
   }
   index.rows.set(id, result);
@@ -66,9 +67,10 @@ const rowAt = (events: ChatEvent[], anchor: string) =>
   rowsOf(events, anchor.replace(/#\d+$/, "")).find((item) => item.anchor === anchor) ?? rowsOf(events, anchor).find((item) => item.anchor === anchor);
 const rowOf = (events: ChatEvent[], ref: ReplyReference) => rowsOf(events, ref.id).find((item) => item.source === ref.source);
 
-export function sourceAt(events: ChatEvent[], anchor: string): ReplyReference | null {
+/** `answerer` names who a turn's answers are from when they don't say. */
+export function sourceAt(events: ChatEvent[], anchor: string, answerer: (t: Turn) => string = (t) => t.label || "Concierge"): ReplyReference | null {
   const row = rowAt(events, anchor);
-  return row ? { id: row.id, source: row.source, from: row.from, text: readPart(row.part, "quote", (text) => compactQuote(quoteText(text))) } : null;
+  return row ? { id: row.id, source: row.source, from: row.from ?? answerer(row.turn), text: readPart(row.part, "quote", (text) => compactQuote(quoteText(text))) } : null;
 }
 
 /** The picture a quote of one image points at, numbered as its message shows them; null when the

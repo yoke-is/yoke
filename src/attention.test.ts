@@ -172,6 +172,19 @@ it("a mention in a project not on screen is a notice in the window while Yoke is
   vi.unstubAllGlobals();
 });
 
+it("a banner for an answer from a lead with no name says Concierge, then the project", async () => {
+  vi.stubGlobal("document", { visibilityState: "hidden", hasFocus: () => false, querySelector: () => null });
+  const { noteThread } = await import("./attention");
+  state.projects = [{ id: "Y", name: "Atlas" }];
+  const asked = { ...sent("a"), label: "Atlas" } as ChatEvent;
+  noteThread("Y", [asked], HOST);
+  call.mockClear();
+  noteThread("Y", [asked, reply("a", "Done.")], HOST);
+  expect(call).toHaveBeenCalledWith("notify", expect.objectContaining({ title: "Concierge · Atlas", body: "Done." }));
+  state.projects = [];
+  vi.unstubAllGlobals();
+});
+
 describe("a mention in a channel that isn't on screen", () => {
   const said = (id: string, text: string): ChatEvent => ({ ...sent(id, sam), text } as ChatEvent);
   const placed: Record<string, string> = {};
@@ -447,6 +460,11 @@ describe("Attention", () => {
     // A mention in it names the agent that wrote it.
     const named = { ...reply("a", "@Me look."), from: "Dragon" } as ChatEvent;
     expect(itemsIn([sent("a"), named], HOST, "AD", ["Me"]).at(-1)).toMatchObject({ who: "Dragon", mentionsYou: true });
+  });
+
+  it("names a lead with no name by who answers the message, not by the label it was sent with", () => {
+    const events = [sent("a"), reply("a", "Done."), { ...reply("a", "@Me look.", true, "b.md"), at: 3 } as ChatEvent];
+    expect(itemsIn(events, HOST, "Concierge", ["Me"], () => "Concierge").map((i) => i.who)).toEqual(["Concierge", "Concierge"]);
   });
 
   it("sends no notification for the Concierge's routine updates, and one for an ask", () => {

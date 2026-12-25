@@ -3,6 +3,7 @@
 // on their page.
 
 import { UserRound } from "lucide";
+import { answererIn } from "../answerer";
 import { render, setMode, state } from "../app";
 import { ago } from "../agoLogic";
 import { firstLine } from "../attention";
@@ -68,7 +69,10 @@ function asker(p: Project, e: ChatEvent): string {
     case "agent_chat": return e.from.name;
     case "bot": return e.from || e.alias;
     case "sent": return e.author ? authorName(e.author) : "";
-    case "reply": return threadTurns(p.id).find((t) => t.id === e.id)?.label ?? "";
+    case "reply": {
+      const t = threadTurns(p.id).find((x) => x.id === e.id);
+      return t ? answererIn(p.id)(t) : "";
+    }
     default: return "";
   }
 }

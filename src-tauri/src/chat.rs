@@ -1671,6 +1671,14 @@ impl Threads {
         } else {
             lead_label(to)
         };
+        // Who the note says may not have it: a lead with no name isn't called by its project's.
+        let whom = if desk.is_some() || cook.is_some() || !to.chief.trim().is_empty() {
+            label.clone()
+        } else if to.id == thread {
+            desk_label(to)
+        } else {
+            format!("{} ({})", desk_label(to), to.name)
+        };
         let cook = desk.as_deref().or(cook);
         let context = context.map(str::trim).filter(|c| !c.is_empty());
         let id = id.unwrap_or_else(crate::store::new_id);
@@ -1727,7 +1735,7 @@ impl Threads {
                     text: format!(
                         "{}{}",
                         crate::reply_review::URGENT_MARKER,
-                        unconfirmed_note(&label)
+                        unconfirmed_note(&whom)
                     ),
                     by_concierge: false,
                 })
@@ -4812,6 +4820,31 @@ mod tests {
             .list()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn an_unconfirmed_send_names_a_lead_with_no_name_concierge() {
+        let rig = crate::bridge::tests::Rig::new();
+        let mut p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        fs::write(rig.dir.path().join("ticket-reply-unreadable"), "").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let note = |thread: &str, p: &Project| {
+            t.send_with(&rig.bridge, thread, p, "Ship it", None, &Author::default())
+                .unwrap();
+            match t.load(thread).unwrap().pop() {
+                Some(Event::Posted { text, .. }) => text,
+                e => panic!("{e:?}"),
+            }
+        };
+        p.name = "Chart Room".into();
+        p.chief = " ".into();
+        let id = p.id.clone();
+        assert!(note(&id, &p).contains("couldn't confirm that Concierge got this message."));
+        // Sent from another project's chat, it says whose.
+        assert!(note("other", &p)
+            .contains("couldn't confirm that Concierge (Chart Room) got this message."));
+        p.chief = "AP".into();
+        assert!(note("other", &p).contains("couldn't confirm that AP got this message."));
     }
 
     #[test]

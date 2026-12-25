@@ -5,14 +5,15 @@ import { authorName, beadMentions, type Turn } from "./thread";
 export type ChatImage = Extract<Block, { kind: "image" }> & { source?: MediaSource };
 export type TaskMedia = ChatImage | PageMedia;
 
-/** Task descriptions/comments can carry pictures or cite a chat; include every reply in a related chat. */
-export function taskMedia(turns: Turn[], id: string, sources: string[]): TaskMedia[] {
+/** Task descriptions/comments can carry pictures or cite a chat; include every reply in a related chat.
+ *  `answerer` names who a turn's replies are from when they don't say. */
+export function taskMedia(turns: Turn[], id: string, sources: string[], answerer: (t: Turn) => string = (t) => t.label): TaskMedia[] {
   const cited = new Set(sources.flatMap((text) => [...text.matchAll(/\b(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})\b/g)].map((m) => m[1])));
   const texts: {text: string; source: MediaSource}[] = sources.map(text => ({text,source:{task:id}}));
   for (const turn of turns) {
     if (cited.has(turn.id) || beadMentions([turn], id).length) {
       texts.push({text:turn.text,source:{task:id,message:turn.id,author:authorName(turn.author)}});
-      turn.replies.forEach((reply,index) => { if (!reply.note) texts.push({text:reply.text,source:{task:id,message:`${turn.id}#${index}`,author:reply.from || turn.label}}); });
+      turn.replies.forEach((reply,index) => { if (!reply.note) texts.push({text:reply.text,source:{task:id,message:`${turn.id}#${index}`,author:reply.from || answerer(turn)}}); });
     }
   }
   const found: TaskMedia[] = [];

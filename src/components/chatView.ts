@@ -30,6 +30,8 @@ import { pressInProgress } from "../pressHold";
 import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
 import { conciergeName, displayName, kindOf } from "../agentLogic";
+import { answererIn, leadNamesIn } from "../answerer";
+import { answerer } from "../answererLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
@@ -338,7 +340,7 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
     if (answersInThread(t)) t.replies.forEach((r, n) => { if (r.isFinal && !r.note && r.at >= newest.at) newest = { at: r.at, key: `${t.id}#${n}` }; });
   }
   const events = chat.threads.get(p.id) ?? [];
-  return sourceAt(events, newest.key) ?? sourceAt(events, topKey(top, root));
+  return sourceAt(events, newest.key, answererIn(p.id)) ?? sourceAt(events, topKey(top, root), answererIn(p.id));
 }
 
 /** Mockup A's centred column: the thread, then the composer. */
@@ -544,7 +546,7 @@ function myThreads(p: Project): MyThread[] {
   const askOnly = askWindowOnly(p);
   const viewer = viewerIn(p.id);
   const key = JSON.stringify([p.id, viewer.role, viewer.id, me, [...askOnly]]);
-  if (!inThreads || inThreads.events !== events || inThreads.view !== view || inThreads.key !== key) inThreads = { events, view, key, threads: threadsOf(chatTurns(p), view, viewer, me) };
+  if (!inThreads || inThreads.events !== events || inThreads.view !== view || inThreads.key !== key) inThreads = { events, view, key, threads: threadsOf(chatTurns(p), view, viewer, me, leadNamesIn(p.id)) };
   return inThreads.threads;
 }
 
@@ -716,7 +718,7 @@ function threadSending(p: Project, threads: Threads, root: string): { text: stri
 /** Under a message with a thread: who is in it, how many replies, when the last came. */
 function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: ReadonlySet<string>, state: { text: string; bad?: boolean } | null): HTMLElement | null {
   const viewer = viewerIn(p.id);
-  const sum = summarize(top, replies, (t) => isMine(t, viewer));
+  const sum = summarize(top, replies, (t) => isMine(t, viewer), leadNamesIn(p.id));
   if (!sum && !state) return null;
   const root = top[0].id;
   const waiting = [top, ...replies].some((group) => group.some((t) => answersInThread(t) && answerIds.has(t.id)));
@@ -798,7 +800,7 @@ export function threadMessages(p: Project, root: string): { top: Node[]; replies
     top: replies.length ? [...top, ...notes] : top,
     replies: rows.sort((a, b) => a.at - b.at).map((r) => r.node),
     notes: [...(replies.length ? [] : notes), ...pendingTurns(p, mine), ...sendingTurns(p, mine)],
-    sum: summarize(first, replies, (t) => isMine(t, viewer)),
+    sum: summarize(first, replies, (t) => isMine(t, viewer), leadNamesIn(p.id)),
   };
 }
 
@@ -812,8 +814,7 @@ function sentWithFiles(text: string): string {
 
 /** Who answers `t`: the bot, else that project's Concierge (the label, if its project is gone). */
 function answererOf(p: Project, t: Turn): string {
-  const target = t.posted ? p : state.projects.find((x) => x.id === t.to);
-  return isHelpTurn(t) ? HELP : t.bot || t.cook || !target ? t.label : conciergeName(target);
+  return answerer(t, p.id, [p, ...state.projects]);
 }
 
 const mayShare = (p: Project, id: string) => !privateIds(chat.threads.get(p.id) ?? []).has(id);

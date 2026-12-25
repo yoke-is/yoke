@@ -5,6 +5,7 @@
 
 import { render, state } from "../app";
 import { sentAttachments } from "../attachLogic";
+import { answererIn } from "../answerer";
 import { chat, sendMessage, threadTurns } from "../chat";
 import { channelGone, channelName, currentChannel, whereLine } from "../components/channelsPanel";
 import { sentAttachmentStrip } from "../components/attachmentTile";
@@ -221,6 +222,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
 
 function turnEl(p: Project, t: Turn): HTMLElement {
   const parts: HTMLElement[] = [];
+  const answerer = answererIn(p.id)(t);
   if (!t.posted) {
     const attached = sentAttachments(t.text);
     const body = markdown(attached?.body ?? t.text, undefined, undefined, `popover:${t.id}`, undefined, p.id);
@@ -233,7 +235,7 @@ function turnEl(p: Project, t: Turn): HTMLElement {
       h(
         "div",
         { class: `msg${r.isFinal ? "" : " progress"}` },
-        h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.review)),
+        h("div", { class: "who" }, h("b", {}, r.from || answerer), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.review)),
         ...markdown(withoutTicket(stripMarkers(r.text)), undefined, undefined, `popover:${t.id}#${t.replies.indexOf(r)}`, undefined, p.id, undefined, /* agent */ true),
       ),
     );
@@ -245,7 +247,7 @@ function turnEl(p: Project, t: Turn): HTMLElement {
         "div",
         { class: "working" },
         h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {})),
-        h("span", {}, `Waiting for ${t.label}, `, h("span", { "data-since": String(t.at) }, elapsed(Date.now() - t.at))),
+        h("span", {}, `Waiting for ${answerer}, `, h("span", { "data-since": String(t.at) }, elapsed(Date.now() - t.at))),
       ),
     );
   }
