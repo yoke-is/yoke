@@ -2246,8 +2246,8 @@ impl KitchenBridge {
                 "waiting messages: {id} went as its own ticket: {e}"
             ));
             // The write may have landed though it failed, and one sent before may have a file there
-            // already: only what is kept can name it. A new one is kept as a ticket of its own, so
-            // its file goes, and it is never sent from here, once the ticket ahead starts.
+            // already: only what is kept can name it. A new one is kept as a first message is: never
+            // sent from here, and its file goes once the ticket ahead starts.
             let left = before.unwrap_or(crate::waiting::Entry {
                 first: true,
                 ..entry

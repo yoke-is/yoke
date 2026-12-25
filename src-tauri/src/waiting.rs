@@ -52,8 +52,9 @@ pub struct Entry {
     pub resent: bool,
     /// A copy of a message that is a queued ticket of its own, here only while that waits: it is
     /// never sent again from here, and its ticket is followed as any message's is. Also one that
-    /// was to join `ticket` and whose file may have landed though its write failed: `ticket` isn't
-    /// its own, and it is kept only so its file goes once that starts, if not before.
+    /// was to join `ticket` and whose file may have landed though its write failed. `ticket` isn't
+    /// its own then: while that is queued the poll may write the copy again, if the thread shows
+    /// the message (its send was unconfirmed), and the file goes once that starts.
     #[serde(default)]
     pub first: bool,
     /// Its copy in the folder, while its own ticket waits.
