@@ -584,6 +584,42 @@ it("opens a named attached sketch again with the name and note it was attached w
  }finally{at.resetAttachments();}
 });
 
+it("opens each version of one drawing attached twice under one name with its own note",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});
+ const ids=["01JF0000000000000000000001","01JF0000000000000000000002","01JF0000000000000000000003"];let saves=0;
+ at.useCanvasAdapter(async()=>({mount:(_host,start)=>({destroy:vi.fn(),toScene:()=>start??scene,toPng:async()=>new Blob(["picture"])}),preview:async()=>new Blob(["picture"])}));
+ let kept:Record<string,unknown>[]=[];
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
+  if(cmd==="drawing_save")return `/store/sketches/Sketch-${ids[saves++]}.png`;
+  if(cmd==="sketch_scene"||cmd==="sketch_history_scene")return scene;
+  if(cmd==="sketch_history")return kept;
+  if(cmd==="sketch_history_removed")return[];
+  if(cmd==="sketch_history_keep"){const id=`h${kept.length}`;kept=[{...args?.keep as object,id,at:kept.length,thumb:null},...kept];return{id};}
+  if(cmd==="chat_attach")return{path:args?.path,name:String(args?.path).split("/").pop()};
+  return null;
+ });
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ const input=(label:string)=>document.querySelector<HTMLInputElement>(`.inline-sketch input[aria-label="${label}"]`)!;
+ const type=(label:string,text:string)=>{input(label).value=text;input(label).dispatchEvent(new Event("input"));};
+ const attach=async(name:string,note:string)=>{type("Sketch name",name);type("Sketch note",note);document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();};
+ const opens=async(id:string,title:string)=>{at.resetAttachments();draw();await at.editSketch(p as never,id,title);await flush();return[input("Sketch name").value,input("Sketch note").value];};
+ try{
+  // Both titles, since a sketch can be given the name an unnamed one is shown under.
+  for(const name of ["Header","Sketch feedback"]){
+   saves=0;kept=[];at.resetAttachments();draw();
+   await at.draw(p as never,scene);await flush();await attach(name,"A");
+   await at.editSketch(p as never,ids[0],name);await flush();await attach(name,"B");
+   expect(kept.map(k=>k.picture)).toEqual([ids[1],ids[0]]);
+   expect(await opens(ids[0],name)).toEqual([name,"A"]);
+   expect(await opens(ids[1],name)).toEqual([name,"B"]);
+  }
+  // One attached before entries kept their picture isn't taken for a newer one that did.
+  kept=[{id:"new",name:"Header",note:"B",kind:"attached",at:2,picture:ids[1],thumb:null},{id:"old",name:"Header",note:"A",kind:"attached",at:1,thumb:null}];
+  expect(await opens(ids[0],"Header")).toEqual(["Header","A"]);
+ }finally{at.resetAttachments();}
+});
+
 it("keeps an edited sketch's place before a later screenshot",async()=>{
  const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
  const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});const ids=["01JF0000000000000000000001","01JF0000000000000000000002"];let saves=0;

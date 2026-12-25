@@ -41,6 +41,10 @@ pub struct Entry {
     pub kind: Kind,
     /// When it was last kept, in milliseconds since the epoch.
     pub at: u64,
+    /// The id of the picture it was attached as (`Sketch-<id>.png`). None in a draft, and in an
+    /// entry attached before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
 }
 
 /// A line of `removed.json`. One the index lists too isn't removed: the index is written last on a
@@ -79,9 +83,13 @@ fn folder(root: &Path, project: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+fn is_ulid(id: &str) -> bool {
+    ulid::Ulid::from_string(id).is_ok_and(|u| u.to_string() == id)
+}
+
 fn entry_id(id: &str) -> Result<()> {
     // A ULID as `put` makes it, so an id names one file in the folder and nothing else.
-    if ulid::Ulid::from_string(id).is_ok_and(|u| u.to_string() == id) {
+    if is_ulid(id) {
         Ok(())
     } else {
         Err(BridgeError::Invalid(
@@ -148,6 +156,8 @@ pub struct Keep {
     pub note: String,
     pub kind: Kind,
     pub scene: String,
+    /// The id of the picture it was attached as.
+    pub picture: Option<String>,
 }
 
 /// Keep a sketch and its thumbnail `thumb` (a PNG) in `project`'s history, replacing what entry
@@ -160,6 +170,7 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
         note,
         kind,
         scene,
+        picture,
     } = keep;
     let scene = scene.as_str();
     crate::sketch::validate(scene)?;
@@ -175,6 +186,11 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
     }
     if let Some(id) = &id {
         entry_id(id)?;
+    }
+    if picture.as_deref().is_some_and(|p| !is_ulid(p)) {
+        return Err(BridgeError::Invalid(
+            "That isn't an attached sketch's picture.".into(),
+        ));
     }
     let dir = folder(root, project)?;
     let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -192,6 +208,10 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
     };
     let fresh = id.is_none();
     let id = id.unwrap_or_else(|| ulid::Ulid::new().to_string());
+    let kept = Entry {
+        picture,
+        ..entry(&id, name.trim(), note.trim(), kind, now)
+    };
     let files = [
         dir.join(format!("{id}.excalidraw")),
         dir.join(format!("{id}.png")),
@@ -202,7 +222,7 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
         .and_then(|_| {
             let mut index = read_index(&dir)?;
             index.retain(|e| e.id != id);
-            index.insert(0, entry(&id, name.trim(), note.trim(), kind, now));
+            index.insert(0, kept.clone());
             Ok(crate::store::write_json(&dir.join("index.json"), &index)?)
         });
     if let Err(error) = written {
@@ -214,7 +234,7 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
         }
         return Err(error);
     }
-    Ok(entry(&id, name.trim(), note.trim(), kind, now))
+    Ok(kept)
 }
 
 fn entry(id: &str, name: &str, note: &str, kind: Kind, at: u64) -> Entry {
@@ -224,6 +244,7 @@ fn entry(id: &str, name: &str, note: &str, kind: Kind, at: u64) -> Entry {
         note: Some(note.into()),
         kind,
         at,
+        picture: None,
     }
 }
 
@@ -494,6 +515,7 @@ mod tests {
             note: String::new(),
             kind,
             scene: scene.into(),
+            picture: None,
         };
         put(root, project, keep, thumb, now)
     }
@@ -580,6 +602,7 @@ mod tests {
             note: " Make it wider ".into(),
             kind: Kind::Draft,
             scene: drawn("a"),
+            picture: None,
         };
         put(root.path(), "p", named.clone(), PNG, 2).unwrap();
         let kept: Vec<_> = (list(root.path(), "p").unwrap().into_iter())
@@ -597,6 +620,30 @@ mod tests {
             ..named
         };
         assert!(put(root.path(), "p", long, PNG, 3).is_err());
+    }
+
+    #[test]
+    fn keeps_which_picture_a_sketch_was_attached_as_through_a_remove_and_undo() {
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path();
+        let picture = "01JF0000000000000000000001";
+        let sent = |picture: &str| Keep {
+            id: None,
+            name: "Header".into(),
+            note: "A".into(),
+            kind: Kind::Attached,
+            scene: drawn("a"),
+            picture: Some(picture.into()),
+        };
+        let kept = put(p, "p", sent(picture), PNG, 1).unwrap();
+        let listed = || list(p, "p").unwrap().remove(0).entry.picture;
+        assert_eq!(listed().as_deref(), Some(picture));
+        remove(p, "p", &kept.id, "me", 2).unwrap();
+        let gone = removed(p, "p", 3).unwrap().remove(0);
+        assert_eq!(gone.picture.as_deref(), Some(picture));
+        restore(p, "p", &kept.id, "me", 4).unwrap();
+        assert_eq!(listed().as_deref(), Some(picture));
+        assert!(put(p, "p", sent("../a"), PNG, 5).is_err());
     }
 
     #[test]
