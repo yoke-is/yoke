@@ -53,9 +53,9 @@ A **guest session** is an agent the node starts for one invited person's request
 
 A runtime that can't do all four doesn't get guest sessions. The request waits for the Owner, and says why.
 
-**It stays a guest session.** It is never raised to the Owner's access. The Owner's sessions take no invited person's message or steer, with one exception the Owner has already chosen: an Admin, at a YOLO the Owner picked (section 7, question 1). The Owner's Approve lets a request run; it doesn't hand over keys. If the Owner wants it done with their own access, they ask for it themselves, in their own words.
+**It stays a guest session.** It is never raised to the Owner's access. The Owner's sessions take no invited person's message or steer, with one exception to be decided: an Admin, when the level `decide` returns for them and that agent is YOLO (section 7, question 1). The Owner's Approve lets a request run; it doesn't hand over keys. If the Owner wants it done with their own access, they ask for it themselves, in their own words.
 
-**The Concierge** is asked most often and has the Owner's access. So an invited person's message to it is answered by a guest session with the Concierge's name and brief. It can read the project and file a task, as a step.
+**The Concierge** is asked most often and has the Owner's access. So an invited person's message to it, outside that same exception, is answered by a guest session with the Concierge's name and brief. It can read the project and file a task, as a step.
 
 ### Tried
 
@@ -100,11 +100,11 @@ What the node answers, at once and again when the state changes:
 
 - **`file_task`** goes by `decide`, as `Area::Act` at `low` risk.
 - **`open_pr` always waits for the Owner,** at every level. It pushes to a branch the node names for this session, and opens its pull request or updates the one it opened. Once pushed, any changed file, a test included, can run in the repository's CI with its secrets. No rating the agent, the requester or a task's label gives can be trusted to say that is safe.
-- **There is no `merge`.** Merging stays with the Owner, as for any pull request.
+- **There is no `merge`.** Approving a pull request's opening doesn't approve merging it. The Owner's own agents can merge below the Owner's threshold without asking, so the node records which pull requests came from a guest session, and Yoke tells the Owner's agents, by number, that merging one needs the Owner's explicit OK for its current commit.
 
-**Who asked isn't in the message.** The node knows it from the session it started. It calls `decide` for that person, with their role as it is now, when a step is asked for and just before doing it. `AnswerOnly` refuses the step, even one the Owner has approved.
+**Who asked isn't in the message.** The node knows it from the session it started. It calls `decide` for that person, with their role as it is now, when a step is asked for and just before doing it. `AnswerOnly` refuses the step, even one the Owner has approved. Any other answer lets an approved step go ahead, so a change between roles that may both ask doesn't void it. `open_pr` asks with `Area::Merge` and `high`, and waits even on `Allowed`.
 
-**One commit, one approval.** When `open_pr` is asked for, the node makes one commit of the files as they are then. The Owner's approval and the push both use that commit and those words. A later edit needs a new step, which replaces one still waiting and closes its card.
+**One commit, one approval.** When `open_pr` is asked for, the node makes one commit of the files as they are then. The Owner's approval and the push both use that commit and those words. A later edit needs a new step, which replaces one still waiting and closes its card. An Approve names the step's id, and is refused if that step was replaced. While a push is under way, a new `open_pr` waits for its result before the node makes the commit.
 
 **The node takes files, not git data.** The guest can write anything in its copy's `.git`, so the node never runs git there or fetches from it. It pauses the session's processes, reads the working files into a repository only the node writes, commits there, and lets the session go on.
 
@@ -132,9 +132,9 @@ Each lands alone. 3 needs 1 and 2, 4 needs 3, and 5 needs 4.
 
 1. **The guest launch.** A `guest` access in both adapters, with the clean start. Nothing uses it yet. Done when `yoke-adapter-check`, which runs daily against new versions, tries every row of section 2 with fakes on both runtimes, proves each is reachable without the limits first, and fails if one gets through. On both, the agent must also edit a file, run a script, and write and read a temporary file from inside its limits. The Keychain is one of the rows. **If the Keychain can be read, stop:** guest sessions then need the separate user first.
 2. **The guest folder.** Make the clone, take its files as section 4 says, and remove it when the Owner discards it, or when its pull request has closed and no turn is running. A turn ending doesn't remove it. Done when tests show that the clone has no ignored file, stash, other branch or earlier version of a file, and shares no file with the Owner's repository; and that a planted hook, filter, `fsmonitor`, `alternates` file, link out of the folder and nested repository neither run nor bring anything in; nor does a folder that a process outside the pause swaps for a link while the files are being read.
-3. **Routing.** An invited person's message or steer starts, or goes on with, their own guest session, and never enters another. Needs the request gate (#3010) and the planned separate sessions. Done when a test sends one from each role and finds no Owner session that received it, except an Admin's at YOLO; and a steer aimed at the Owner's agent below YOLO gets its answer from a guest session.
-4. **Steps.** `file_task` first, then `open_pr`. Done when tests cover `open_pr` waiting at every level and for every role, a role lowered while an approved step waits, an edit after the step left out of what is pushed, a second `open_pr` while the first waits and after it is pushed, someone else's commit on the branch, Stop, and an agent claiming to act for someone else.
-5. **The words** in section 5. Done when they show only for agents on the node.
+3. **Routing.** An invited person's message or steer starts, or goes on with, their own guest session, and never enters another. Needs the request gate (#3010) and the planned separate sessions. Done when a test sends one from each role and finds no Owner session that received it, except as question 1 is answered; an Admin held below the Owner's YOLO gets a guest session; and a steer that doesn't meet the exception gets its answer from a guest session.
+4. **Steps.** `file_task` first, then `open_pr`. Done when tests cover `open_pr` waiting at every level and for every role, a role lowered while an approved step waits, an edit after the step left out of what is pushed, a second `open_pr` while the first waits, while it is pushed and after, an Approve for a replaced step, an Owner's agent at YOLO being told about a guest's pull request before it could merge it, someone else's commit on the branch, Stop, and an agent claiming to act for someone else.
+5. **The words** in section 5, and in Settings, beside YOLO, that an Admin there works with the Owner's logins (if question 1 keeps that). Done when they show only for agents on the node.
 
 **Measure before slice 3:** go through the last 50 requests invited people made in a real project, and count those a guest session couldn't finish with these steps, such as ones that need packages. If it is more than half, come back to this design first.
 
@@ -143,7 +143,8 @@ Each lands alone. 3 needs 1 and 2, 4 needs 3, and 5 needs 4.
 - **No packages.** Installed ones, such as `node_modules`, are files git ignores, so they aren't in the clone, and the network is off. An agent that can't run a project's tests says so. The pull request's CI runs them, but the agent isn't told the result, so a person has to pass it on. Allowing chosen package hosts is a possible later step, and is left out until the count above shows it is needed.
 - **Text still travels.** An Owner's agent that later reads a guest's branch, task or report reads an invited person's influence with the Owner's access. Safe outputs is the answer to that, not this.
 - **What git tracks is readable.** A key in a file that is committed now is in the clone.
-- **Someone else's push ends the updates.** After it, this session can't change its pull request. The person asks again, and a new session starts from the branch as it is now.
+- **Someone else's push ends the updates.** After it, this session can't change its pull request. The person asks again, and a new session starts from the branch as it is now and opens a second pull request, whose text names the one it replaces. The Owner closes the first.
+- **The merge rule is words.** An Owner's agent is told not to merge a guest's pull request, but nothing in GitHub stops it. A check at the merge itself belongs with the approvals tied to one exact action that the autonomy work plans.
 - **The card's warning can miss a file.** Approving is a review of the change, as for any outside contributor's.
 - **No history.** The agent can't read earlier commits. If the count above shows that matters, the node can answer questions about history as another step.
 
@@ -151,7 +152,7 @@ Each lands alone. 3 needs 1 and 2, 4 needs 3, and 5 needs 4.
 
 None of these is approved yet.
 
-1. **Does an Admin at YOLO keep the Owner's access?** Today, at a YOLO the Owner picked, an Admin's requests run like the Owner's own, merges included, because DROdio asked for that. Proposed: keep it, and say in Settings that it shares the Owner's logins. Everyone else, and an Admin below YOLO, gets a guest session. Or: a guest session for Admins too, so their pull requests wait for the Owner again.
+1. **Does an Admin at YOLO work in the Owner's own sessions?** Today, at YOLO, their request goes through without an Approve and their pull requests follow the Owner's merge threshold, which DROdio asked for. The agent is still told that anything destructive, or that uses credentials or reaches outside the project, needs the Owner's OK. Proposed: keep that as it is, and say in Settings that it runs on the Owner's logins. Everyone else, and an Admin whose own level is lower, gets a guest session. Or: a guest session for Admins too, so their pull requests wait for the Owner again.
 2. **Is the vendors' sandbox enough to start with?** Proposed: yes, worded as in section 5, with a separate macOS user as the next step. Or: build nothing until the separate user exists, which asks for an administrator's password on each Mac.
 3. **Does Approve ever lend the Owner's access?** Proposed: no, it lets the request run without it. Or: a second button, *Run with my access*, for one request.
 4. **Does a guest session's pull request always wait for the Owner?** Proposed: yes, with one key to approve it. Or: at YOLO it goes ahead, which gives anyone let in a way to run code in the project's CI unseen.
