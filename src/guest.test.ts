@@ -182,6 +182,16 @@ describe("the web app's window once signed in", () => {
     expect(sessionStorage.getItem("yoke.web.createAfterSignIn")).not.toBeNull();
   });
 
+  it("says the projects couldn't be loaded when only their own read fails", async () => {
+    const { loadInvitations, noneListed } = await import("./guest");
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_projects") throw { kind: "auth", message: "Your browser account changed. Try again." };
+      return cmd === "web_invites" ? { invites: [], failed: false } : null;
+    });
+    await loadInvitations();
+    expect(noneListed()).toBe("Couldn't load your projects");
+  });
+
   it("lists the projects when only the window's first read of them failed", async () => {
     const { loadInvitations } = await import("./guest");
     app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [], failed: false } : cmd === "list_projects" ? [onMac] : null);

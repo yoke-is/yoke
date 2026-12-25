@@ -193,7 +193,7 @@ export async function loadInvitations() {
   const got = await call<{ invites: Invitation[]; failed: boolean; uncounted?: string[] }>("web_invites").catch(() => null);
   const drawn = () => JSON.stringify([waitingInvites, listFailed, uncounted, state.projects.map((p) => [p.id, p.name, p.on_mac])]);
   const was = drawn();
-  const failed = !got || got.failed;
+  let failed = !got || got.failed;
   const onMac = state.projects.some((p) => p.id === state.selected && p.on_mac);
   // The projects come from the same answer. With none open nothing else reads them again, and the
   // read the window started with may have failed.
@@ -203,6 +203,7 @@ export async function loadInvitations() {
       state.projects = projects;
       if (!state.selected) landInBrowser();
     }
+    failed = !projects;
   } else if (!failed && (listFailed || onMac)) await loadProjects();
   // The one on screen has moved to the server since: open it, as picking it now would,
   // but not from under someone who is making or joining another.
