@@ -46,6 +46,21 @@ it("a yes is sent for that account and the question goes, with Undo asking again
   expect(text()).toBe(`${QUESTION}Yes, they're mineNo`);
 });
 
+it("asks about agents added while nobody was signed in, apart from another account's", async () => {
+  const before = (name: string, ask_as = "this-mac:5-6") => ({ ...agent(name, ""), owner: { name: "DROdio", this_mac: true, ask: "me", ask_as } });
+  show(before("sous"), before("eng1"));
+  expect(text()).toContain("added here while nobody was signed in to Yoke. If that was you, say yes, and Yoke can move them off a full Claude account. If not, they stay where they are. Your answer covers all agents added that way so far, in every project.");
+  press("Yes, they're mine");
+  await settle();
+  expect(call.mock.calls).toEqual([["agent_owner_claim", { me: "me", was: "this-mac:5-6", yours: true }]]);
+  // Another account's agents are still asked about on their own.
+  show(before("sous"), agent("birch", "old"));
+  expect(text()).toContain("birch was added under another Yoke account named “DROdio”");
+  // And ones added since, with nobody signed in again, in the same window.
+  show(before("sous"), before("zed", "this-mac:9-9"));
+  expect(text()).toContain("Is this agent yours? zed was added here");
+});
+
 it("a no is sent as no, and OK clears the note without asking again", async () => {
   press("No");
   await settle();

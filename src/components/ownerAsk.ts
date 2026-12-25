@@ -1,5 +1,5 @@
 // One question above the window: are the agents recorded under another account that goes by the
-// signed-in person's name theirs? The core marks those agents (`ask`, `earlier_accounts` in
+// signed-in person's name, or while nobody was signed in, theirs? The core marks those agents (`ask`, `earlier_accounts` in
 // src-tauri/src/owners.rs) and keeps the answer, so each account is asked about once. Until a yes
 // Yoke never moves them. One account at a time, and the last answer stays with its Undo until OK.
 import { call, refreshProject, render, state } from "../app";
@@ -11,6 +11,8 @@ import type { UiError } from "../logic";
 interface Question { me: string; was: string; account: string; names: string[] }
 
 const NAMED = 3;
+/** Starts what stands for an account for agents added while nobody was signed in (THIS_MAC in owners.rs). */
+const THIS_MAC = "this-mac:";
 const keyOf = (q: Pick<Question, "me" | "was">) => `${q.me} ${q.was}`;
 /** Answered in this window: hidden before every project's status is read again. */
 const answered = new Set<string>();
@@ -25,7 +27,7 @@ function questions(): Question[] {
     const st = state.status.get(p.id);
     if (!st || typeof st !== "object" || !("agents" in st)) continue;
     for (const a of st.agents) {
-      const { ask: me, user_id: was, name } = a.owner ?? {};
+      const { ask: me, user_id: was, name } = { ...a.owner, user_id: a.owner?.ask_as ?? a.owner?.user_id };
       if (!me || !was || answered.has(keyOf({ me, was }))) continue;
       const q = found.get(keyOf({ me, was })) ?? { me, was, account: name!.trim(), names: [] };
       q.names.push(agentName(p, a, agents.aliases[p.id]));
@@ -95,7 +97,7 @@ export function ownerAskBar(): HTMLElement | null {
     q ? h("div", { class: "limit-moved" },
       h("span", {},
         h("strong", {}, one(q.names) ? "Is this agent yours?" : `Are these ${q.names.length} agents yours?`),
-        ` ${listed(q.names)} ${one(q.names) ? "was" : "were"} added under another Yoke account named “${q.account}”. If that was you, say yes, and Yoke can move ${one(q.names) ? "it" : "them"} off a full Claude account. If not, ${one(q.names) ? "it stays" : "they stay"} where ${one(q.names) ? "it is" : "they are"}. Your answer covers all of that account's agents, in every project.`),
+        ` ${listed(q.names)} ${one(q.names) ? "was" : "were"} added ${q.was.startsWith(THIS_MAC) ? "here while nobody was signed in to Yoke" : `under another Yoke account named “${q.account}”`}. If that was you, say yes, and Yoke can move ${one(q.names) ? "it" : "them"} off a full Claude account. If not, ${one(q.names) ? "it stays" : "they stay"} where ${one(q.names) ? "it is" : "they are"}. Your answer covers all ${q.was.startsWith(THIS_MAC) ? "agents added that way so far" : "of that account's agents"}, in every project.`),
       h("div", { class: "limit-moved-actions" },
         press(one(q.names) ? "Yes, it's mine" : "Yes, they're mine", "owner-ask-yes", () => void answer(q, true), "btn primary"),
         press("No", "owner-ask-no", () => void answer(q, false))),
