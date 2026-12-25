@@ -1,7 +1,6 @@
 import { markNarrowChat } from "./chatNarrow";
 import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
-import { allocationOverlay } from "./components/allocation";
 import { notePlace } from "./nav";
 import { ownerAskBar } from "./components/ownerAsk";
 import { limitBar, setLimitAccountsFromSettings, setLimitMovePaused, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
@@ -41,7 +40,7 @@ import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
 import { leaveThread, threadPanel } from "./components/threadPanel";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
-import { dropIdeaPages, onBoardTask, stopBoard } from "./board";
+import { dropIdeaPages, leaveBoard, onBoardTask } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
 import { arrivalBar } from "./components/inboxArrival";
@@ -301,7 +300,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     if (thread) thread.dataset.askProject = p.id;
   }
   // The board polls bd only while it's on screen.
-  if ((waiting || !main.classList.contains("board")) && !taskPanel) stopBoard();
+  if ((waiting || !main.classList.contains("board")) && !taskPanel) leaveBoard();
   if (!main.classList.contains("ideas")) leaveIdeas();
   if (!main.classList.contains("memory")) leaveMemory();
   if (!main.classList.contains("library")) leaveLibrary();
@@ -359,7 +358,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // Add agents opened from its Mac setup among them.
   const dialog = dialogOverlay(state.mode.kind === "settings");
   const afterDialog = [
-    allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
+    inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
     reportModal(), copyLogsModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   // What a redraw keeps stays mounted: detaching a native select closes its menu even if focus is

@@ -971,7 +971,7 @@ impl Threads {
                     }
                 }
             }
-            match b.set_aside_late_replies(&project, &late) {
+            match b.set_aside_late_replies(thread, &project, &late) {
                 Ok(()) => {
                     for (_, file, message) in late {
                         eprintln!("yoke: moved {file}, written after msg-{message} ended and never shown, to replies/late");

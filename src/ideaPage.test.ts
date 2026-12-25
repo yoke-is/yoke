@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cardBox, cardSend, typeInCard } from "./boardTestFixtures";
 import { closeIdeaSketch, dropIdeaPages, ideaPage, pauseIdeaPages } from "./board";
+import { forgetCardDrafts } from "./cardDrafts";
 import { hearsVoice, takeVoice } from "./voice/holder";
 
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
@@ -54,6 +55,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   dropIdeaPages(new Set());
+  for (const id of ["p", "q"]) forgetCardDrafts(id);
   document.body.replaceChildren();
   vi.useRealTimers();
 });
@@ -187,4 +189,44 @@ it("drops the page of a project taken out of Yoke", async () => {
   expect(page("p", "y-1")).toBe(el);
   dropIdeaPages(new Set());
   expect(page("p", "y-1")).not.toBe(el);
+});
+
+it("puts a post that failed back in its idea's box, opened again while it went", async () => {
+  let fail = (_: string) => {};
+  discuss.mockImplementationOnce(() => new Promise<string>((r) => { fail = r; }));
+  const el = page("p", "y-1");
+  await vi.waitFor(() => expect(box(el)).not.toBeNull());
+  typeInCard(el, "Small calls first.");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalledWith("y-1", "Small calls first.", false, null));
+  page("p", "y-2");
+  await vi.waitFor(() => expect(el.querySelector(".desc")?.textContent).toBe("Words of y-2"));
+  page("p", "y-1");
+  await vi.waitFor(() => expect(el.querySelector(".desc")?.textContent).toBe("Words of y-1"));
+  expect(box(el).value).toBe("");
+  // The page's own reads are over, so only the failure can redraw it.
+  await new Promise((r) => setTimeout(r, 50));
+  fail("The project is stopped.");
+  await vi.waitFor(() => expect(box(el).value).toBe("Small calls first."));
+  expect(el.querySelector(".discussion-error")?.textContent).toBe("The project is stopped.");
+});
+
+it("keeps a half-written message when its page is dropped, and none once its project is forgotten", async () => {
+  const el = page("p", "y-1");
+  await vi.waitFor(() => expect(box(el)).not.toBeNull());
+  typeInCard(el, "Half a thought");
+  dropIdeaPages(new Set());
+  const again = page("p", "y-1");
+  await vi.waitFor(() => expect(box(again)?.value).toBe("Half a thought"));
+  forgetCardDrafts("p");
+  dropIdeaPages(new Set());
+  const added = page("p", "y-1");
+  await vi.waitFor(() => expect(box(added)).not.toBeNull());
+  await new Promise((r) => setTimeout(r, 0));
+  expect(box(added).value).toBe("");
+});
+
+it("doesn't take the Board's place for its scroll", () => {
+  // The lanes go back to where they were only when the Board's scope comes onto the page.
+  expect(page("p", "y-1").dataset.scrollScope).toBe("idea-page:p");
 });

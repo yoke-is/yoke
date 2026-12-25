@@ -542,12 +542,13 @@ export class VoiceController {
     this.changed();
   }
 
-  /** Words written here before, such as a post that failed, go ahead of the draft and wait for
-   *  Send, as a failed send's do. */
-  handBack(text: string): void {
+  /** Words written here before, such as a post that failed, go ahead of the draft (or, with `last`,
+   *  after it) and wait for Send, as a failed send's do. */
+  handBack(text: string, last = false): void {
     if (!text.trim()) return;
-    if (this.utteranceFrom !== null) this.utteranceFrom += joinTranscript(text, this.s.draft).length - this.s.draft.length;
-    this.s.draft = joinTranscript(text, this.s.draft);
+    const draft = last ? joinTranscript(this.s.draft, text) : joinTranscript(text, this.s.draft);
+    if (this.utteranceFrom !== null) this.utteranceFrom += draft.length - this.s.draft.length;
+    this.s.draft = draft;
     this.command = null;
     this.s.pauseWontSend = true;
     this.timer = noteSpeechResumed(this.timer);

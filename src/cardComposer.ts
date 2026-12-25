@@ -5,6 +5,7 @@ import { chat } from "./chat";
 import { takeVoice } from "./voice/holder";
 import { createVoiceComposer, type VoiceComposer } from "./voice/composer";
 import type { TextBox } from "./voice/textBox";
+import { DRAFT_REPLACED } from "./voice/draftReplaced";
 import { voicePrefs } from "./voicePrefs";
 
 export interface CardComposer {
@@ -13,9 +14,10 @@ export interface CardComposer {
   /** Hear the talk key now that the card is on the page. Speak waits for a click in the box: a card
    *  opened to read must not start listening, or post what the room says. */
   shown(): void;
-  /** Put words written for this card before back in the box, where they wait for Send. */
-  handBack(words: string): void;
-  /** Close it; its words, with any still being transcribed, come back for the card's draft. */
+  /** Put words written for this card before back in the box, where they wait for Send: ahead of
+   *  what it has, or with `last` after it. */
+  handBack(words: string, last?: boolean): void;
+  /** Close it. `keep` has its words; those still being transcribed come back once they are in. */
   release(): Promise<string>;
   destroy(): void;
 }
@@ -25,6 +27,8 @@ export function cardComposer(opts: {
   card: string;
   kind: "task" | "epic" | "idea";
   draft: string;
+  /** Told the box's words each time they change. */
+  keep: (words: string) => void;
   /** Post the words; throwing hands them back to the box, which says why. */
   send: (words: string) => Promise<void>;
 }): CardComposer {
@@ -42,7 +46,9 @@ export function cardComposer(opts: {
   text.setAttribute("aria-label", about);
   // An update waits for the words in it, as for any draft.
   text.dataset.updateDraft = "";
+  let listening = true;
   vc.controller.handBack(opts.draft);
+  for (const change of ["input", DRAFT_REPLACED]) text.addEventListener(change, () => listening && opts.keep(text.value));
   // The chat's box may not have been built yet, so the card listens for these answers too.
   const before = chat.onRoomConversation;
   const heard = (id: string) => {
@@ -60,16 +66,20 @@ export function cardComposer(opts: {
       if (vc.controller.view().mode !== "speak") takeVoice(vc.el);
       vc.refreshFront();
     },
-    handBack: (words) => vc.controller.handBack(words),
+    handBack: (words, last) => vc.controller.handBack(words, last),
     async release() {
       forget();
+      const typed = text.value;
+      listening = false;
       try {
-        return await vc.controller.release();
+        const words = await vc.controller.release();
+        return words.startsWith(typed) ? words.slice(typed.length).trim() : words;
       } finally {
         vc.destroy();
       }
     },
     destroy() {
+      listening = false;
       forget();
       vc.destroy();
     },
