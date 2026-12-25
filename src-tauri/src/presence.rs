@@ -901,8 +901,8 @@ fn routed_project(dir: &Path) -> Option<String> {
 /// wrote in Yoke that quotes one: those stay with the host too, but they didn't come by iMessage.
 fn host_imessage(e: &Event) -> bool {
     matches!(e, Event::Sent { author, text, .. } if author.role == Role::Host
+        && text.starts_with(crate::chat::IMESSAGE_MARK)
         && !text.starts_with(crate::chat::IMESSAGE_QUOTED))
-        && crate::chat::private_to_host(e)
 }
 /// Whether `e` is an agent's answer to one of the host's iMessages.
 fn answers_imessage(events: &[Event], e: &Event) -> bool {
@@ -2608,6 +2608,48 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         add(&s, &e);
         tick(&s, 3_000, true);
         tick(&s, 4_000, true);
+        assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
+    }
+
+    #[test]
+    fn while_routing_yokes_note_about_an_imessage_is_still_never_copied() {
+        let s = setup();
+        host_says(&s, "m1", 1_000);
+        imessage(&s, IMSG, 2_000, "cht_me");
+        for about in ["m1", IMSG] {
+            let text = format!("{NEEDS_ANSWER_MARKER}\nIt isn't working on this.");
+            let note = yokes_line(&s, "not-picked-up", about, 3_000, &text);
+            add(&s, &serde_json::from_value(note).unwrap());
+        }
+        let threads = s.rig.bridge.store().dir().join("threads");
+        let thread = fs::read_to_string(threads.join(format!("{}.jsonl", s.project))).unwrap();
+        let events: Vec<Event> = (thread.lines())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let copied: Vec<_> = events
+            .iter()
+            .filter_map(|e| feedback(&s.project, &events, e, true))
+            .filter(|f| f.key.starts_with(NOTE_KEY))
+            .map(|f| f.message)
+            .collect();
+        assert_eq!(
+            copied,
+            ["m1"],
+            "only the note about a message typed in Yoke"
+        );
+    }
+
+    #[test]
+    fn a_message_typed_in_yoke_that_holds_the_imessage_mark_gets_no_responding_here() {
+        let s = setup();
+        route(&s);
+        let e: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id": IMSG, "at": 2_000, "to": s.project, "label":"AP",
+            "text": format!("What does {}mean?", crate::chat::IMESSAGE_MARK)
+        }))
+        .unwrap();
+        add(&s, &e);
+        tick(&s, 3_000, true);
         assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
     }
 
