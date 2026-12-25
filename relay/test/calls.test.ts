@@ -374,6 +374,39 @@ describe("replacing the call", () => {
     gone.delete(bo.user);
   });
 
+  it.each([
+    ["removed", "DELETE FROM members WHERE id = ?", undefined],
+    ["made a Viewer", "UPDATE members SET role = 'viewer' WHERE id = ?", "watch"],
+  ])("someone %s by a relay that knew nothing of calls is found within a minute", async (_, sql, can) => {
+    const p = await calling();
+    const bo = await p.member("bo");
+    await p.enter(p.host);
+    const { id } = await p.enter(bo);
+    const { room } = (await calls(p)).call!;
+    await runInDurableObject(p.stub, (_, s) => void s.storage.sql.exec(sql, bo.user));
+    await later(p, 61_000);
+    await p.live(2);
+    expect(server.rooms.has(room)).toBe(false);
+    expect((await p.ask(bo, { op: "join", id })).pass?.can).toBe(can);
+  });
+
+  it.each([
+    ["removed", (p: Project, user: string) => p.api(p.host, "DELETE", `/members/${user}`), undefined],
+    ["made a Viewer", (p: Project, user: string) => runInDurableObject(p.stub, (_, s) => void s.storage.sql.exec("UPDATE members SET role = 'viewer' WHERE id = ?", user)), "watch"],
+  ] as const)("someone %s while the call they started is made gets no pass to speak", async (_, out, can) => {
+    const p = await calling();
+    const bo = await p.member("bo");
+    let go = () => {};
+    server.hold = { method: "CreateRoom", until: new Promise((r) => { go = r; }) };
+    const start = p.ask(bo, { op: "start" });
+    await p.until((s) => s.call?.state === "changing");
+    await out(p, bo.user);
+    go();
+    const { status, pass } = await start;
+    expect(pass?.can).toBe(can);
+    expect(status).toBe(can ? 200 : 403);
+  });
+
   it("someone found gone while the relay reads their request gets no pass", async () => {
     const p = await calling();
     const bo = await p.member("bo");
@@ -582,6 +615,39 @@ describe("who is in the call", () => {
     expect((await calls(p)).call!.people).toHaveLength(2);
   });
 
+  it("doesn't end an empty call before asking who is there", async () => {
+    const p = await calling();
+    const { id } = await p.enter(p.host);
+    expect((await p.ask(p.host, { op: "leave", id })).status).toBe(204);
+    await later(p, 61_000);
+    expect((await calls(p)).call).toMatchObject({ state: "live", people: [{ member: p.host.user }] });
+  });
+
+  it("isn't called live for long when the call server is gone", async () => {
+    const p = await calling();
+    const { id } = await p.enter(p.host);
+    const ws = await socket(p.room, p.host);
+    for (const method of ["ListParticipants", "ListRooms", "CreateRoom", "DeleteRoom"]) server.fails.set(method, "refused");
+    for (let i = 0; i < 4; i++) await later(p, 61_000);
+    expect((await calls(p)).call).toMatchObject({ state: "live", gen: 1 });
+    await later(p, 61_000);
+    expect(await p.ask(p.host, { op: "join", id })).toMatchObject({ status: 409, body: { error: "changing" } });
+    await later(p, 61_000);
+    expect((await calls(p)).call).toBeNull();
+    await ws.until((m) => m.ended?.why === "server_unreachable");
+  });
+
+  it("goes on through failures with an answer between them", async () => {
+    const p = await calling();
+    await p.enter(p.host);
+    for (let i = 0; i < 12; i++) {
+      if (i % 4) server.fails.set("ListParticipants", "refused");
+      else server.fails.clear();
+      await later(p, 61_000);
+    }
+    expect((await calls(p)).call).toMatchObject({ state: "live", gen: 1 });
+  });
+
   it("replaces a room the call server lost, so people can come back", async () => {
     const p = await calling();
     const pass = await p.enter(p.host);
@@ -657,6 +723,54 @@ it("deleting the project ends its call, and its room on the call server goes how
   await later(p, 5 * 60_000);
   expect(server.rooms.size).toBe(0);
   expect(await runInDurableObject(p.stub, (_, s) => [...s.storage.kv.list()])).toEqual([]);
+});
+
+it.each(["ListParticipants", "validate"])("a deleted project keeps nothing when %s answers after it", async (method) => {
+  const p = await calling();
+  await p.enter(p.host);
+  let go = () => {};
+  if (method === "validate") {
+    const real = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    const until = new Promise<void>((r) => { go = r; });
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      if (String(input instanceof Request ? input.url : input).includes("/rtc/validate")) await until;
+      return real(input, init);
+    });
+    await runInDurableObject(p.stub, (room) => {
+      const { calls } = room as unknown as { calls: { check(server: CallServer): Promise<unknown> } };
+      void calls.check(CallServer.from(SET as never)!);
+    });
+  } else {
+    server.hold = { method, until: new Promise((r) => { go = r; }) };
+    await runInDurableObject(p.stub, (room) => {
+      const { calls } = room as unknown as { calls: { now: { looked_at: number }; save(x: object): void; alarm(): Promise<void> } };
+      calls.save({ looked_at: 0 });
+      void calls.alarm();
+    });
+  }
+  expect((await call(p.host, "DELETE", `/api/rooms/${p.room}?erase=project`)).status).toBe(204);
+  await vi.waitFor(() => expect(server.rooms.size).toBe(0));
+  go();
+  await new Promise((r) => setTimeout(r, 100));
+  expect(await runInDurableObject(p.stub, (_, s) => [...s.storage.kv.list()])).toEqual([]);
+});
+
+it("a request answered by Clerk after its project is deleted is refused, not broken", async () => {
+  const p = await calling();
+  const ada = await p.member("ada");
+  let go = () => {}, asked = false;
+  const until = new Promise<void>((r) => { go = r; });
+  const real = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  await runInDurableObject(p.stub, (_, s) => void s.storage.sql.exec("UPDATE people SET checked = 0 WHERE id = ?", ada.user));
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    if (String(input instanceof Request ? input.url : input).includes(ada.user)) { asked = true; await until; }
+    return real(input, init);
+  });
+  const start = p.ask(ada, { op: "start" });
+  await vi.waitFor(() => expect(asked).toBe(true));
+  expect((await call(p.host, "DELETE", `/api/rooms/${p.room}?erase=project`)).status).toBe(204);
+  go();
+  expect(await start).toMatchObject({ status: 403, body: { error: "not_member" } });
 });
 
 it("a call can't start while the project is being deleted, nor outlive it", async () => {

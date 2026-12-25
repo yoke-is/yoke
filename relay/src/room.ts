@@ -1378,6 +1378,7 @@ export class Room extends DurableObject<RoomEnv> {
       if ((ws.deserializeAttachment() as Attachment).member === member) shut(ws, code, reason);
     }
     this.openLog()?.forget(member);
+    this.callRole(member, had);
     this.noteRole(member, had);
     return ended;
   }
@@ -1464,6 +1465,7 @@ export class Room extends DurableObject<RoomEnv> {
     try {
       if (!await this.person(actor.user, actor.issuer)) return error("not_member", 403);
     } catch (e) {
+      if (!member()) return error("not_member", 403);
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
     }
@@ -1473,11 +1475,10 @@ export class Room extends DurableObject<RoomEnv> {
     return body ? json(body, status) : new Response(null, { status });
   }
 
-  /** Tells the log's clients, and the call, when what `user` may do is no longer what it `was`. */
+  /** Tells the log's clients when what `user` may do is no longer what it `was`. */
   private noteRole(user: string, was: RoomRole | undefined) {
     const role = this.access(user);
     if (role === was) return;
-    this.calls.role(user, role ? canOf(role) : null);
     const person = this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", user).toArray()[0];
     this.openLog()?.member(user, role ?? null, personName(person?.name ?? ""));
   }
@@ -2352,6 +2353,7 @@ export class Room extends DurableObject<RoomEnv> {
         if (told) this.hello(ws, att);
       }
       if (admitted) this.admit(member, !removed);
+      this.callRole(member, had);
       this.noteRole(member, had);
     }
     // So the host can offer Admit, and show the role, without polling /members. It ages out of the
@@ -2476,6 +2478,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.replay(ws, att);
       this.greetCalls(ws, att);
     }
+    this.callRole(member, had);
     this.noteRole(member, had);
     return new Response(null, { status: 204 });
   }
@@ -2551,6 +2554,9 @@ export class Room extends DurableObject<RoomEnv> {
     }
     // Someone in the call may have no connection here, and would otherwise never be asked about again.
     for (const user of this.calls.holders()) {
+      // A relay from before calls may have changed what they may do, and told the call nothing.
+      const role = this.access(user);
+      this.calls.role(user, role ? canOf(role) : null);
       if (!recheck.has(user)) recheck.set(user, this.sql.exec<{ issuer: string }>("SELECT issuer FROM people WHERE id = ?", user).toArray()[0]?.issuer || undefined);
     }
     // Beside the rest: neither a slow directory nor a slow call server holds the other up.
@@ -2580,6 +2586,12 @@ export class Room extends DurableObject<RoomEnv> {
     return this.ctx
       .getWebSockets()
       .filter((ws) => ws.readyState === WebSocket.OPEN && (ws.deserializeAttachment() as Attachment).member === member);
+  }
+
+  /** Tells the call when what `user` may do is no longer what it `was`. */
+  private callRole(user: string, was: RoomRole | undefined) {
+    const role = this.access(user);
+    if (role !== was) this.calls.role(user, role ? canOf(role) : null);
   }
 
   /** Tells someone let in what the project's call is, where there can be one. */

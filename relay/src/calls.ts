@@ -7,6 +7,8 @@ import type { RoomRole } from "./room";
 export const LOOK_MS = 60_000;
 /** How long someone given a pass has to come in before a look counts them as gone. */
 export const ARRIVE_MS = 30_000;
+/** Looks in a row without an answer before the call server counts as having lost the call's room. */
+const SILENT = 5;
 /** How long `start` waits for the call's room before it says to ask again. */
 const START_WAIT_MS = 8000;
 /** How long before a server that failed the check is checked again, when someone connects. */
@@ -26,6 +28,8 @@ type Saved = {
   tries: number;
   retry_at: number;
   looked_at: number;
+  /** Looks in a row that the call server didn't answer. */
+  silent?: number;
   /** The project is deleted, and this goes once nothing is left in `closing`. */
   over?: true;
   /** What the server at `url` did when last checked. Calls are offered while it `refuses`. */
@@ -44,6 +48,7 @@ const refused = (body: CallRefusal): CallAnswer => ({ status: REFUSED[body.error
  *  may ask is the room's to check. */
 export class Calls {
   private saved?: Saved;
+  private erased = false;
   private working?: Promise<void>;
   private checking?: Promise<JoinRule>;
 
@@ -60,12 +65,14 @@ export class Calls {
   }
 
   private save(change: Partial<Saved>) {
+    // An answer that comes after the project was deleted leaves nothing behind.
+    if (this.erased) return;
     this.saved = { ...this.now, ...change };
     this.kv.put(KEY, this.saved);
   }
 
-  /** The project was deleted, its call ended first, and its storage with it: keeps only which rooms the call server still
-   *  has to delete, and nothing once there are none. */
+  /** The project was deleted, its call ended first, and its storage with it: keeps only which rooms
+   *  the call server still has to delete, and nothing once there are none. */
   forget() {
     const { state: { closing }, tries, retry_at } = this.now;
     if (closing.length) {
@@ -73,6 +80,7 @@ export class Calls {
       this.kv.put(KEY, this.saved);
     } else {
       this.saved = undefined;
+      this.erased = true;
       this.kv.delete(KEY);
     }
   }
@@ -86,7 +94,7 @@ export class Calls {
     this.save({
       state: next.state,
       key: !of ? undefined : key?.of === of ? key : { of, bytes: base64url(crypto.getRandomValues(new Uint8Array(32))) },
-      ...(call?.state === "live" && state.call?.state !== "live" && { looked_at: Date.now() }),
+      ...(call?.state === "live" && state.call?.state !== "live" && { looked_at: Date.now(), silent: 0 }),
       // Whatever someone just did isn't held up by how earlier requests went.
       ...(!["closed", "made", "unmade", "tick"].includes(event.is) && { retry_at: 0 }),
     });
@@ -179,13 +187,15 @@ export class Calls {
     if (call?.state !== "live" || at < looked_at + LOOK_MS) return;
     this.save({ looked_at: at });
     const there = await server.people(call.room);
-    if (there === undefined) return;
+    const silent = there === undefined ? (this.now.silent ?? 0) + 1 : 0;
+    this.save({ silent });
+    if (there === undefined && silent < SILENT) return;
     if (this.now.state.call !== call) {
       // Someone came or went meanwhile, so the answer may be out of date: ask again soon.
       this.save({ looked_at: Date.now() - LOOK_MS + 5000 });
       return;
     }
-    if (there === "gone") return void this.apply({ is: "gone", room: call.room });
+    if (there === undefined || there === "gone") return void this.apply({ is: "gone", room: call.room });
     const { id } = call;
     for (const { member, since } of call.people) {
       if (!there.includes(call.passes[member].p) && since + ARRIVE_MS < at) this.apply({ is: "leave", member, id });

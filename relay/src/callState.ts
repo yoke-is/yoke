@@ -78,7 +78,7 @@ export type CallEvent =
   /** The call server confirmed a deletion: `id` is its entry's in `closing`. */
   | { is: "closed"; id: string }
   | { is: "made" | "unmade"; room: string }
-  /** The call server no longer has a room it made: it restarted, say. */
+  /** The call server no longer has a room it made (it restarted, say), or hasn't answered in minutes. */
   | { is: "gone"; room: string }
   /** Time passed: see `due`. */
   | { is: "tick" };

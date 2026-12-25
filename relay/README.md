@@ -447,7 +447,8 @@ call if they were given a pass to it, even after hanging up. The call is `changi
 on the call server, a new one is made, and only then is it `live` again, as the next generation with new passes and a new key.
 A deletion that fails is tried again by the room's alarm. After 60 seconds the call ends as `server_unreachable`, and the
 tries go on, after the project itself is deleted too. A call also ends a minute after the last person leaves. The relay asks
-the call server who is there each minute, as an app that quits says nothing.
+the call server who is there each minute, as an app that quits says nothing. If it has lost the call's room, or doesn't
+answer five times in a row, the call is replaced in the same way.
 
 The call server learns a random name for each person in each generation, never an account's id or name.
 `LIVEKIT_BIN=… npm run test:calls` runs a removal and a demotion against a real one, as CI does.
