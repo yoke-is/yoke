@@ -43,7 +43,7 @@ pub struct Step {
     pub detail: String,
 }
 
-fn bin_dir() -> PathBuf {
+pub(crate) fn bin_dir() -> PathBuf {
     store::home().join(".local/bin")
 }
 

@@ -3721,10 +3721,14 @@ pub fn local_tools_path() -> Result<String> {
     resolve_tools_locally().map(|t| local_path(&t))
 }
 
+/// The tools' folders, then the one setup installs Claude Code and tmux in, which none of them may
+/// be in: a swarm reopened with this PATH needs both.
 fn local_path(tools: &ToolPaths) -> String {
+    let claude = crate::setup::bin_dir().join("claude");
     let all: Vec<&str> = ["kitchen", "bd", "plow", "ssh"]
         .iter()
         .filter_map(|t| tools.get(t))
+        .chain(claude.to_str())
         .collect();
     exec::path_for(&all)
 }
@@ -4955,15 +4959,33 @@ pub(crate) mod tests {
         // Another Mac's kitchen isn't known until something asks that Mac.
         let tools = &rig.bridge.config;
         let box_tools = tools.lock().unwrap().remote_tools.remove("box").unwrap();
+        let given = || fs::read_to_string(rig.dir.path().join(".yoke/keep-busy/kitchen")).ok();
         rig.bridge.publish_keep_busy("box").unwrap();
         assert!(rig.bridge.keep_busy_is_current("box"));
-        assert!(box_tools.kitchen.is_some());
+        assert_eq!(given(), None);
+        let theirs = box_tools.kitchen.clone();
+        assert!(theirs.is_some());
         let mut known = tools.lock().unwrap();
         known.remote_tools.insert("box".into(), box_tools);
         drop(known);
         assert!(!rig.bridge.keep_busy_is_current("box"));
         rig.bridge.publish_keep_busy("box").unwrap();
         assert!(rig.bridge.keep_busy_is_current("box"));
+        assert_eq!(given(), theirs);
+    }
+
+    /// With kitchen in Yoke's own folder and bd from Homebrew, neither is beside Claude Code.
+    #[test]
+    fn a_reopened_swarm_finds_what_setup_installed_wherever_its_kitchen_is() {
+        let tools = ToolPaths {
+            kitchen: Some("/Users/me/.yoke/kitchen/0.1.0-39/kitchen".into()),
+            bd: Some("/opt/homebrew/bin/bd".into()),
+            ..ToolPaths::default()
+        };
+        let bin = crate::setup::bin_dir().display().to_string();
+        let path = local_path(&tools);
+        assert!(path.split(':').any(|d| d == bin), "{path}");
+        assert!(path.starts_with("/Users/me/.yoke/kitchen/0.1.0-39:/opt/homebrew/bin:"));
     }
 
     #[test]
@@ -5059,8 +5081,13 @@ pub(crate) mod tests {
         let home = tempfile::tempdir().unwrap();
         // Only this folder's tools: not the ones on the Mac running the test.
         let script = RESOLVE_SCRIPT
-            .replace("/bin/zsh -lc", "false")
+            .replace("/bin/zsh -lc", "/bin/sh \"$HOME/login-shell\"")
             .replace(" /opt/homebrew/bin /usr/local/bin ", " ");
+        fs::write(
+            home.path().join("login-shell"),
+            "[ \"$1\" != 'command -v kitchen' ] || [ ! -x \"$HOME/on-path/kitchen\" ] || echo \"$HOME/on-path/kitchen\"\n",
+        )
+        .unwrap();
         let found = || {
             let out = std::process::Command::new("/bin/sh")
                 .args(["-c", &script])
@@ -5073,6 +5100,7 @@ pub(crate) mod tests {
         // Each comes before the ones above it.
         for at in [
             ".local/bin/kitchen",
+            "on-path/kitchen",
             ".yoke/kitchen/current/kitchen",
             ".local/share/yoke-worker/shim/kitchen",
         ] {
