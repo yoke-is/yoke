@@ -16,6 +16,8 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&relay=up&members=7`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.locator('.bar-end .member-avatar').first().waitFor();
+    // Kept on window: waitForFunction takes an async predicate's promise as true, and never waits.
+    await page.evaluate(async () => { window.__app = (await import('/src/app.ts')).state; });
     const bar = () => page.evaluate(() => {
       const box = (s) => document.querySelector(s).getBoundingClientRect();
       const [all, tabs, people] = ['.app-bar', '.view-toggle', '.bar-end .member-avatars'].map(box);
@@ -27,7 +29,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     });
     for (const [tab, view] of [['Build', 'board'], ['Ship', 'deploy'], ['Use', 'shipped'], ['Discuss', 'chat']]) {
       await page.locator('.view-toggle button', { hasText: tab }).click();
-      await page.waitForFunction(async (v) => (await import('/src/app.ts')).state.view === v, view);
+      await page.waitForFunction((v) => window.__app.view === v, view);
       for (const width of [1100, 1280, 1600]) {
         await page.setViewportSize({ width, height: 800 });
         const at = `${name}, ${tab}, ${width}px`;

@@ -37,7 +37,9 @@ async function run(engine, who) {
     // An old thread waits on the host: its question came in after anything they wrote.
     if (!guest) await record(answer('f1', Date.now() - 298 * 60_000, '<!-- yoke:needs-answer -->\nShall I go on?'));
     // Rows listed once stay, so the list is opened after that answer is in.
-    await page.waitForFunction(async ([id, text]) => (await import('/src/chat.ts')).chat.threads.get(id)?.some((e) => e.text === text), [ID, 'The announcement is drafted.']);
+    // Kept on window: waitForFunction takes an async predicate's promise as true, and never waits.
+    await page.evaluate(async () => { window.__chat = (await import('/src/chat.ts')).chat; });
+    await page.waitForFunction(([id, text]) => window.__chat.threads.get(id)?.some((e) => e.text === text), [ID, 'The announcement is drafted.']);
 
     const row = page.locator('.threads-row');
     const items = page.locator('.threads-list .threads-item');
