@@ -190,12 +190,16 @@ export class Calls {
     const silent = there === undefined ? (this.now.silent ?? 0) + 1 : 0;
     this.save({ silent });
     if (there === undefined && silent < SILENT) return;
+    // Whoever came or went meanwhile, the room is no use to them.
+    if (there === undefined || there === "gone") {
+      console.warn(`calls: the call server ${there ? "lost the call's room" : "doesn't say who is in the call"}, so the call moves to a new room`);
+      return void this.apply({ is: "gone", room: call.room });
+    }
     if (this.now.state.call !== call) {
       // Someone came or went meanwhile, so the answer may be out of date: ask again soon.
       this.save({ looked_at: Date.now() - LOOK_MS + 5000 });
       return;
     }
-    if (there === undefined || there === "gone") return void this.apply({ is: "gone", room: call.room });
     const { id } = call;
     for (const { member, since } of call.people) {
       if (!there.includes(call.passes[member].p) && since + ARRIVE_MS < at) this.apply({ is: "leave", member, id });
