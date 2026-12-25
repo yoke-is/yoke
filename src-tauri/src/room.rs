@@ -5573,10 +5573,8 @@ impl HostRoom {
             None => take(dir, project, &cook, role, &day),
         };
         match taken.map_err(unread)? {
-            Take::Go => {
-                let role = limits.of(role).map(|_| role);
-                Ok(Some(Spent { cook, role, day }))
-            }
+            Take::Go => Ok(None),
+            Take::Counted(role) => Ok(Some(Spent { cook, role, day })),
             Take::Full { limit, from } => Err(full_note(&agent, &sous.host_name(), limit, from)),
         }
     }
@@ -7559,7 +7557,7 @@ impl Shut {
 /// A request counted against `cook`'s requests from other people on `day`.
 struct Spent {
     cook: String,
-    /// Its sender's, when that role had a limit of its own: only then was the role's count raised.
+    /// Its sender's, when that role's own count was raised too.
     role: Option<RoomRole>,
     day: String,
 }

@@ -73,7 +73,7 @@ pub struct Limit {
 impl Limit {
     /// The limit on requests from people with `role`. A Viewer's, which goes only with the
     /// host's Approve, counts with Collaborators'.
-    pub fn of(&self, role: RoomRole) -> Option<u32> {
+    fn of(&self, role: RoomRole) -> Option<u32> {
         match role {
             RoomRole::Owner => self.admins,
             RoomRole::Lead => self.leads,
@@ -267,8 +267,10 @@ pub fn undo(dir: &Path, project: &str, by: &str, expect: usize) -> Result<View, 
 /// What the gate does with one more request to an agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Take {
-    /// Counted; it goes.
+    /// It goes, with nothing counted: no limit is on it.
     Go,
+    /// It goes, counted with everyone's requests and, with a role, with that role's own too.
+    Counted(Option<RoomRole>),
     /// It doesn't go: the agent has taken `limit` today from `from`.
     Full { limit: u32, from: &'static str },
 }
@@ -282,7 +284,7 @@ pub fn take(dir: &Path, project: &str, cook: &str, role: RoomRole, day: &str) ->
 
 /// `take` for message `id`, counted once however often it is asked for the same agent and day: a
 /// message whose count was written just before the app stopped, and before the message says so,
-/// isn't counted again.
+/// isn't counted again, and says only `Counted(None)`: `give_back_for` knows what it raised.
 pub fn take_for(
     dir: &Path,
     project: &str,
@@ -324,7 +326,7 @@ fn take_marked(
     }
     let marked = |m: &String| counts.taken.get(m).is_some_and(|a| a.contains_key(cook));
     if mark.as_ref().is_some_and(marked) {
-        return Ok(Take::Go);
+        return Ok(Take::Counted(None));
     }
     let (total, own) = counts.taken(project, cook, role);
     if let Some(full) = limit.reached(role, total, own) {
@@ -336,12 +338,11 @@ fn take_marked(
         counts.put(&mark, cook, role, 1, own.map(|_| 1));
     }
     write_json(&path, &counts)?;
-    Ok(Take::Go)
+    Ok(Take::Counted(own.map(|_| role)))
 }
 
-/// Take back one request counted by `take` for `cook` on `day`, when it then didn't go: from
-/// everyone's count, and from that of `role` when it had a limit of its own then. A failure leaves
-/// it counted: the safe side.
+/// Take back one request that `take` for `cook` on `day` said was `Counted` with `role`, when it
+/// then didn't go. A failure leaves it counted: the safe side.
 pub fn give_back(
     dir: &Path,
     project: &str,
@@ -464,11 +465,11 @@ mod tests {
         let day = "2026-12-20";
         assert_eq!(
             take(d.path(), "p", "eng1", Collaborator, day).unwrap(),
-            Take::Go
+            Take::Counted(None)
         );
         assert_eq!(
             take(d.path(), "p", "eng1", Collaborator, day).unwrap(),
-            Take::Go
+            Take::Counted(None)
         );
         assert_eq!(
             take(d.path(), "p", "eng1", Collaborator, day).unwrap(),
@@ -480,17 +481,17 @@ mod tests {
         // Another agent, and the same name in another project, have their own counts.
         assert_eq!(
             take(d.path(), "p", "eng2", Collaborator, day).unwrap(),
-            Take::Go
+            Take::Counted(None)
         );
         assert_eq!(
             take(d.path(), "q", "eng1", Collaborator, day).unwrap(),
-            Take::Go
+            Take::Counted(None)
         );
         assert!(full(d.path(), "p", "eng1", Collaborator, day));
         assert!(!full(d.path(), "p", "eng2", Collaborator, day));
         assert_eq!(
             take(d.path(), "p", "eng1", Collaborator, "2026-12-21").unwrap(),
-            Take::Go
+            Take::Counted(None)
         );
         assert!(
             !full(d.path(), "p", "eng1", Collaborator, day),
@@ -506,16 +507,19 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(
                 take_for(dir, "p", "eng1", Collaborator, day, "01A").unwrap(),
-                Take::Go
+                Take::Counted(None)
             );
         }
         // One place is left, and one after the message's is given back, asked twice.
         give_back_for(dir, "p", "eng1", day, "01A").unwrap();
         give_back_for(dir, "p", "eng1", day, "01A").unwrap();
-        assert_eq!(take(dir, "p", "eng1", Collaborator, day).unwrap(), Take::Go);
+        assert_eq!(
+            take(dir, "p", "eng1", Collaborator, day).unwrap(),
+            Take::Counted(None)
+        );
         assert_eq!(
             take_for(dir, "p", "eng1", Collaborator, day, "01B").unwrap(),
-            Take::Go
+            Take::Counted(None)
         );
         let full = Take::Full {
             limit: 2,
@@ -529,18 +533,18 @@ mod tests {
         // Counted already, so it goes even with the day full.
         assert_eq!(
             take_for(dir, "p", "eng1", Collaborator, day, "01B").unwrap(),
-            Take::Go
+            Take::Counted(None)
         );
         // Yesterday's isn't taken from today's.
         let next = "2026-12-21";
         assert_eq!(
             take(dir, "p", "eng1", Collaborator, next).unwrap(),
-            Take::Go
+            Take::Counted(None)
         );
         give_back_for(dir, "p", "eng1", day, "01B").unwrap();
         assert_eq!(
             take(dir, "p", "eng1", Collaborator, next).unwrap(),
-            Take::Go
+            Take::Counted(None)
         );
         assert_eq!(take(dir, "p", "eng1", Collaborator, next).unwrap(), full);
     }
@@ -555,24 +559,30 @@ mod tests {
             ..Limit::default()
         };
         set(dir, "p", limits, "Dana", 0).unwrap();
-        for _ in 0..2 {
+        for counted in [Some(Collaborator), None] {
             assert_eq!(
                 take_for(dir, "p", "eng1", Collaborator, day, "01A").unwrap(),
-                Take::Go
+                Take::Counted(counted)
             );
         }
-        assert_eq!(take(dir, "p", "eng1", Owner, day).unwrap(), Take::Go);
+        assert_eq!(
+            take(dir, "p", "eng1", Owner, day).unwrap(),
+            Take::Counted(Some(Owner))
+        );
         // Its sender is an Admin by now: it is still counted once, and as a Collaborator's.
         assert_eq!(
             take_for(dir, "p", "eng1", Owner, day, "01A").unwrap(),
-            Take::Go
+            Take::Counted(None)
         );
         assert!(full(dir, "p", "eng1", Collaborator, day));
         give_back_for(dir, "p", "eng1", day, "01A").unwrap();
         give_back_for(dir, "p", "eng1", day, "01A").unwrap();
         assert!(!full(dir, "p", "eng1", Collaborator, day));
         assert!(full(dir, "p", "eng1", Owner, day));
-        assert_eq!(take(dir, "p", "eng1", Collaborator, day).unwrap(), Take::Go);
+        assert_eq!(
+            take(dir, "p", "eng1", Collaborator, day).unwrap(),
+            Take::Counted(Some(Collaborator))
+        );
         assert!(full(dir, "p", "eng1", Collaborator, day));
     }
 
@@ -614,7 +624,7 @@ mod tests {
         let day = "2026-12-20";
         assert_eq!(
             take(d.path(), "p", "eng1", Collaborator, day).unwrap(),
-            Take::Go
+            Take::Counted(None)
         );
         assert_eq!(
             take(d.path(), "p", "eng1", Collaborator, day).unwrap(),
@@ -651,17 +661,17 @@ mod tests {
         let day = "2026-12-20";
         assert_eq!(
             take(d.path(), "p", "eng1", Collaborator, day).unwrap(),
-            Take::Go
+            Take::Counted(None)
         );
-        give_back(d.path(), "p", "eng1", Some(Collaborator), "2026-12-19").unwrap();
+        give_back(d.path(), "p", "eng1", None, "2026-12-19").unwrap();
         assert!(
             full(d.path(), "p", "eng1", Collaborator, day),
             "another day's give-back changes nothing"
         );
-        give_back(d.path(), "p", "eng1", Some(Collaborator), day).unwrap();
+        give_back(d.path(), "p", "eng1", None, day).unwrap();
         assert_eq!(
             take(d.path(), "p", "eng1", Collaborator, day).unwrap(),
-            Take::Go
+            Take::Counted(None)
         );
     }
 
@@ -671,7 +681,7 @@ mod tests {
         set(d.path(), "p", on(1), "Dana", 0).unwrap();
         assert_eq!(
             take(d.path(), "p", "eng1", Collaborator, "2026-12-20").unwrap(),
-            Take::Go
+            Take::Counted(None)
         );
         set(d.path(), "p", Limit::default(), "Dana", 1).unwrap();
         for _ in 0..60 {
@@ -734,10 +744,13 @@ mod tests {
         let day = "2026-12-20";
         let ask = |role| take(d.path(), "p", "eng1", role, day).unwrap();
         let full_of = |limit, from| Take::Full { limit, from };
-        assert_eq!(ask(Collaborator), Take::Go);
+        assert_eq!(ask(Collaborator), Take::Counted(Some(Collaborator)));
         assert_eq!(ask(Collaborator), full_of(1, "Collaborators"));
         assert_eq!(ask(Viewer), full_of(1, "Collaborators"));
-        assert_eq!([ask(Lead), ask(Lead)], [Take::Go, Take::Go]);
+        assert_eq!(
+            [ask(Lead), ask(Lead)],
+            [Take::Counted(Some(Lead)), Take::Counted(Some(Lead))]
+        );
         assert_eq!(ask(Lead), full_of(2, "Team leads"));
         for _ in 0..20 {
             assert_eq!(ask(Owner), Take::Go, "Admins have none");
@@ -754,7 +767,7 @@ mod tests {
             ..by_role
         };
         set(d.path(), "p", admins, "Dana", 1).unwrap();
-        assert_eq!(ask(Owner), Take::Go);
+        assert_eq!(ask(Owner), Take::Counted(Some(Owner)));
         assert_eq!(ask(Owner), full_of(1, "Admins"));
     }
 
@@ -767,7 +780,7 @@ mod tests {
         let old = format!(r#"{{"day":"{day}","taken":{{"p":{{"eng1":1}}}}}}"#);
         std::fs::write(d.path().join(COUNTS), old).unwrap();
         let ask = |role| take(d.path(), "p", "eng1", role, day).unwrap();
-        assert_eq!(ask(Owner), Take::Go);
+        assert_eq!(ask(Owner), Take::Counted(None));
         let together = Take::Full {
             limit: 2,
             from: "other people",
@@ -791,7 +804,7 @@ mod tests {
             ..both
         };
         set(d.path(), "p", own, "Dana", 1).unwrap();
-        assert_eq!(ask(Owner), Take::Go);
+        assert_eq!(ask(Owner), Take::Counted(Some(Owner)));
         let back = undo(d.path(), "p", "Dana", 2).unwrap();
         assert_eq!(back.limit, both);
     }
