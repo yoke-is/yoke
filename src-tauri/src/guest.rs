@@ -53,7 +53,7 @@ pub(crate) const MORE: &str = "guest-rooms";
 /// again. Nothing opens these; leaving the project deletes them.
 pub(crate) const UNOPENED: &str = "guest-unopened";
 /// Where hosting puts a first room that couldn't be opened (`Guest::choose_host`).
-const UNREADABLE: &str = "guest.unreadable.json";
+pub(crate) const UNREADABLE: &str = "guest.unreadable.json";
 const PING_EVERY: Duration = Duration::from_secs(20);
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);

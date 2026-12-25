@@ -835,44 +835,40 @@ fn unsent_words_in_every_file_a_joined_project_is_kept_in_go_in_the_image() {
     let (d, keys, disk, _) = stand_ins();
     a_mac(d.path());
     let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
-    let joined = |room: &str, outbox: Value| {
-        json!({"room": room, "key": "secret", "outbox": outbox}).to_string()
+    let joined = |from: &str, room: &str, key: &str, unsent: bool| {
+        let outbox = match unsent {
+            true => json!([{"id": "m", "text": from}]),
+            false => json!([]),
+        };
+        json!({"room": room, "key": key, "outbox": outbox})
     };
-    let words = |text: &str| json!([{"id": "m", "text": text}]);
-    // A project its host moved stays in the file named for its earlier room.
-    let theirs = [
-        (
-            "guest-rooms/room-old.json",
-            "app/guest/room-2/guest-rooms/room-old.json",
-        ),
-        (
-            "guest-unopened/guest.json",
-            "app/guest/room-2/guest-unopened/guest.json",
-        ),
+    // The project's host moved it from room-old, so an older copy names that room, with its key.
+    let ours = [
+        ("guest-rooms/room-old.json", "room-2", "k2"),
+        ("guest-unopened/room-old.json", "room-old", "k2"),
+        ("guest-unopened/2-room-old.json", "room-2", "k2"),
+        ("guest.unreadable.json", "room-old", "k2"),
     ];
-    let others = ["guest.json", "guest-rooms/room-3.json"];
-    for (from, _) in theirs {
-        put(
-            d.path(),
-            &format!("data/{from}"),
-            joined("room-2", words(from)),
-        );
-    }
-    for from in others {
-        put(
-            d.path(),
-            &format!("data/{from}"),
-            joined("room-1", words(from)),
-        );
+    // One without a key yet is tied to another only by its room.
+    let others = [
+        ("guest.json", "room-1", "k1"),
+        ("guest-rooms/room-3.json", "room-3", ""),
+        ("guest-rooms/room-2-2.json", "room-2", ""),
+    ];
+    for (from, room, key) in ours.into_iter().chain(others) {
+        let words = joined(from, room, key, from != "guest-rooms/room-2-2.json");
+        put(d.path(), &format!("data/{from}"), words.to_string());
     }
     let sources = with_roots(d.path(), |r| direct_sources(r, "room-2", Some("room-2"))).unwrap();
     let copied = copy_in(&direct, &keys, &disk, "room-2", &sources).unwrap();
-    assert_eq!(copied.files, 2);
+    assert_eq!(copied.files, 4);
     drop(copied);
-    for (from, to) in theirs {
-        let incoming = direct.at.join("incoming/room-2").join(to);
+    for (from, ..) in ours {
+        let to = format!("app/guest/room-2/{from}");
+        let incoming = direct.at.join("incoming/room-2").join(&to);
         let kept: Value = serde_json::from_slice(&std::fs::read(&incoming).unwrap()).unwrap();
-        assert_eq!(kept, json!({"room": "room-2", "outbox": words(from)}));
+        let words = json!([{"id": "m", "text": from}]);
+        assert_eq!(kept, json!({"room": "room-2", "outbox": words}));
         let used = direct.at.join("files").join(to);
         std::fs::create_dir_all(used.parent().unwrap()).unwrap();
         std::fs::rename(incoming, used).unwrap();
@@ -882,14 +878,33 @@ fn unsent_words_in_every_file_a_joined_project_is_kept_in_go_in_the_image() {
         let at = d.path().join("mac/data").join(from);
         serde_json::from_slice(&std::fs::read(at).unwrap()).unwrap()
     };
-    for (from, _) in theirs {
-        assert_eq!(
-            left(from),
-            json!({"room": "room-2", "key": "secret", "outbox": []})
-        );
+    for (from, room, key) in ours {
+        assert_eq!(left(from), joined(from, room, key, false));
     }
-    for from in others {
-        let whole = json!({"room": "room-1", "key": "secret", "outbox": words(from)});
-        assert_eq!(left(from), whole);
+    for (from, room, key) in others {
+        let words = joined(from, room, key, from != "guest-rooms/room-2-2.json");
+        assert_eq!(left(from), words);
     }
+}
+
+#[test]
+fn a_joined_project_set_aside_that_doesnt_read_stops_no_copy() {
+    let d = tempfile::tempdir().unwrap();
+    a_mac(d.path());
+    let unsent = || with_roots(d.path(), |r| direct_sources(r, "room-2", Some("room-2")));
+    // It names no project, and hosting set it aside because it couldn't be opened.
+    put(
+        d.path(),
+        "data/guest.unreadable.json",
+        "{\"room\": \"room-2\", \"out",
+    );
+    assert!(unsent().is_ok());
+    // One Yoke still tries at each launch is an error by name.
+    put(d.path(), "data/guest-rooms/room-2.json", "{");
+    let why = unsent().unwrap_err();
+    let at = d.path().join("mac/data/guest-rooms/room-2.json");
+    assert!(
+        why.starts_with(&format!("couldn't read {}: ", at.display())),
+        "{why}"
+    );
 }

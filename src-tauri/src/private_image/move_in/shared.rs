@@ -3,7 +3,7 @@
 //! are named by something else, a message's id say.
 
 use super::{named, there, under, Roots, Source};
-use crate::guest::{FILE, MORE, UNOPENED};
+use crate::guest::{FILE, MORE, UNOPENED, UNREADABLE};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -40,6 +40,8 @@ struct Ids {
     project: String,
     /// Its room on its server: the node knows a joined project by it.
     room: Option<String>,
+    /// For what wasn't sent, that room and those its host moved it from.
+    rooms: BTreeSet<String>,
     /// The messages and reviews an agent answers in a file named by their id, and such files' names.
     replies: BTreeSet<String>,
     /// What was asked of the person, by the id the phone answers with.
@@ -217,7 +219,7 @@ impl Cut {
                     .then(|| json!({"last": last, "entries": entries}))
             }
             Shape::Unsent => {
-                if ids.room.is_none() || all["room"].as_str() != ids.room.as_deref() {
+                if !has(&ids.rooms, &all["room"]) {
                     return None;
                 }
                 let unsent = take(all.get_mut("outbox"), |_| true);
@@ -546,35 +548,49 @@ pub(super) fn sources(
 }
 
 /// What a person wrote and hasn't sent in the project they joined as `room`, from every file a joined
-/// project is kept in. A file's name doesn't say whose it is: a project its host moved stays in the
-/// one named for its earlier room, and an older copy can be set aside.
+/// project is kept in: the first one's, each further one's, and the older copies set aside. A file's
+/// name doesn't say whose it is, as a project its host moved stays in the one named for its earlier
+/// room. A copy from before the move names that room itself, but has the project's key.
 pub(super) fn unsent(roots: &Roots, project: &str, room: &str) -> Result<Vec<Source>, String> {
+    let mut paths = vec![FILE.to_string()];
+    for folder in [MORE, UNOPENED] {
+        let names = names(roots.app, folder)?.into_iter();
+        paths.extend(
+            (names.filter(|n| n.ends_with(".json"))).map(|name| format!("{folder}/{name}")),
+        );
+    }
+    let mut saved = Vec::new();
+    for path in &paths {
+        saved.push(document(roots.app, path)?);
+    }
+    // One set aside as it couldn't be opened may not read at all. It names no project then.
+    if let Ok(copy) = document(roots.app, UNREADABLE) {
+        paths.push(UNREADABLE.to_string());
+        saved.push(copy);
+    }
+    let keys: BTreeSet<&str> = (saved.iter())
+        .filter(|s| s["room"] == room)
+        .filter_map(|s| s["key"].as_str().filter(|k| !k.is_empty()))
+        .collect();
+    // Its rooms and not its keys: what is listed can be printed.
+    let earlier = (saved.iter()).filter(|s| s["key"].as_str().is_some_and(|k| keys.contains(k)));
+    let mut rooms = BTreeSet::from([room.to_string()]);
+    rooms.extend(strings(earlier.map(|s| &s["room"])));
+
     let ids = Arc::new(Ids {
         project: project.into(),
         room: Some(room.into()),
+        rooms,
         ..Ids::default()
     });
-    let first = under(roots.app, "app", [FILE.to_string()])?;
-    // The account's image has one of these for each project they joined.
-    let to = Path::new("app/guest");
-    let mut all: Vec<Source> = (first.into_iter())
-        .map(|s| Source {
-            to: to.join(format!("{room}.json")),
-            ..s
-        })
-        .collect();
-    for folder in [MORE, UNOPENED] {
-        for name in names(roots.app, folder)? {
-            if name.ends_with(".json") {
-                all.extend(under(
-                    roots.app,
-                    &format!("app/guest/{room}"),
-                    [format!("{folder}/{name}")],
-                )?);
-            }
-        }
-    }
+    let mut all = under(roots.app, "app", paths)?;
     for s in &mut all {
+        // The account's image has these for each project they joined.
+        let path = s.to.strip_prefix("app").expect("listed in it");
+        s.to = match path == Path::new(FILE) {
+            true => Path::new("app/guest").join(format!("{room}.json")),
+            false => Path::new("app/guest").join(room).join(path),
+        };
         s.cut = Some(Cut {
             shape: Shape::Unsent,
             ids: ids.clone(),
