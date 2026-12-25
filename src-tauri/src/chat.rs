@@ -97,12 +97,15 @@ impl Author {
 }
 
 /// Whether `e` stays on this Mac, sent neither to the room nor to a paired phone: agents'
-/// coordination, reactions, and Yoke's notices to agents. Readers built before these can't
-/// decode them either.
+/// coordination, reactions, what came of a send, and Yoke's notices to agents. Readers built
+/// before these can't decode them either.
 pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
     matches!(
         e,
-        Event::AgentChat { .. } | Event::Reaction { .. } | Event::AskedAgain { .. }
+        Event::AgentChat { .. }
+            | Event::Reaction { .. }
+            | Event::AskedAgain { .. }
+            | Event::Delivery { .. }
     ) || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
 }
 
@@ -320,6 +323,41 @@ pub enum Event {
         #[serde(default)]
         author: Author,
     },
+    /// What came of sending message `id`, saved before anything was sent: its `Sent` line then
+    /// has no ticket. The latest line for a message holds (`ticket_of`).
+    Delivery {
+        id: String,
+        at: u64,
+        /// Which handoff of the message this is about, from 1.
+        attempt: u32,
+        state: Delivered,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Delivered {
+    Queued,
+    /// It may have gone out.
+    Unconfirmed,
+    Refused,
+}
+
+/// Message `id`'s ticket: its latest delivery's, or for a message sent before those were recorded
+/// the one its `Sent` line has. Read a ticket through this, never from `Sent` alone.
+pub fn ticket_of<'a>(events: &'a [Event], id: &str) -> Option<&'a str> {
+    let latest = events.iter().rev().find_map(|e| match e {
+        Event::Delivery { id: i, ticket, .. } if i == id => Some(ticket.as_deref()),
+        _ => None,
+    });
+    latest.unwrap_or_else(|| {
+        events.iter().find_map(|e| match e {
+            Event::Sent { id: i, ticket, .. } if i == id => ticket.as_deref(),
+            _ => None,
+        })
+    })
 }
 
 impl Event {
@@ -335,7 +373,8 @@ impl Event {
             | Event::Interrupted { at, .. }
             | Event::Cancelled { at, .. }
             | Event::Reaction { at, .. }
-            | Event::AskedAgain { at, .. } => *at,
+            | Event::AskedAgain { at, .. }
+            | Event::Delivery { at, .. } => *at,
         }
     }
 }
@@ -348,6 +387,11 @@ pub struct Polled {
     pub errors: Vec<(String, String)>,
     /// The host's controls for this thread's outgoing agent requests; empty for a guest's room.
     pub agent_requests: Vec<AgentRequestState>,
+    /// The host's unanswered messages Yoke is still asking about on its own. Only a reply poll in
+    /// the process that sends the retries fills it.
+    pub still_asking: Vec<String>,
+    /// Those of `still_asking` that wait for their agent's prompt to be answered.
+    pub at_prompt: Vec<String>,
     /// Where the next poll picks up: a byte offset into the thread's file, just past its last
     /// whole line. None when there is no file to point into (a guest's room).
     pub cursor: Option<u64>,
@@ -366,6 +410,8 @@ impl Polled {
             events,
             errors: Vec::new(),
             agent_requests: Vec::new(),
+            still_asking: Vec::new(),
+            at_prompt: Vec::new(),
             cursor: None,
             full: true,
             lines: Vec::new(),
@@ -473,7 +519,8 @@ fn texts(e: &Event) -> Vec<&String> {
         Event::Cancelled { .. }
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
-        | Event::AskedAgain { .. } => Vec::new(),
+        | Event::AskedAgain { .. }
+        | Event::Delivery { .. } => Vec::new(),
     }
 }
 
@@ -573,7 +620,8 @@ pub(crate) fn refer_images(e: &mut Event, thread: &str, at: u64) {
         Event::Cancelled { .. }
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
-        | Event::AskedAgain { .. } => Vec::new(),
+        | Event::AskedAgain { .. }
+        | Event::Delivery { .. } => Vec::new(),
     };
     for text in fields {
         let images = shown_images(text);
@@ -1074,6 +1122,8 @@ impl Threads {
             events,
             errors: Vec::new(),
             agent_requests: Vec::new(),
+            still_asking: Vec::new(),
+            at_prompt: Vec::new(),
             cursor: Some(cursor),
             full,
             lines,
@@ -1142,6 +1192,8 @@ impl Threads {
             events,
             errors,
             agent_requests: Vec::new(),
+            still_asking: Vec::new(),
+            at_prompt: Vec::new(),
             cursor: Some(cursor),
             full,
             lines,
@@ -1842,9 +1894,8 @@ impl Threads {
 
     /// Delete the host's message `message`, and every other send of it when it went to several
     /// agents, while no agent has replied to any of them: each is cancelled as `cancel` does, and
-    /// recorded as deleted, so no one sees it through this Mac any more. A moved project's server
-    /// has no delete, so there the host is told it may still be on the server. Returns the whole
-    /// thread.
+    /// recorded as deleted, so no one sees it through this Mac any more. In a moved project the
+    /// next pass over its chat deletes it on the server (`project_chat`). Returns the whole thread.
     pub fn delete(
         &self,
         bridge: &KitchenBridge,
@@ -1896,30 +1947,6 @@ impl Threads {
         // message only once every send of it is deleted, so the rest still shows, open.
         for send in left {
             self.cancel_one(bridge, thread, send, Some(&sends), None)?;
-        }
-        let app = self.dir.parent().unwrap_or(&self.dir);
-        if crate::project_chat::may_be_on_server(app, thread, &events, message) {
-            let line = Event::Sent {
-                id: crate::store::new_id(),
-                at: now_ms(),
-                text: "Deleted on this Mac only. The message may already be on the project \
-                       server, where the project's members can see it."
-                    .into(),
-                to: thread.to_string(),
-                label: String::new(),
-                cook: None,
-                context: None,
-                author: Author {
-                    role: Role::Notice,
-                    name: "Yoke".into(),
-                    ..Author::default()
-                },
-                ticket: None,
-                group_id: None,
-                unwatched: true,
-            };
-            let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-            self.append(thread, &[line])?;
         }
         Ok(self.history(thread)?)
     }
@@ -2112,7 +2139,9 @@ impl Threads {
             .unwrap_or_else(|e| e.into_inner())
             .insert(thread.to_string())
         {
-            return self.snapshot(thread, since, Vec::new());
+            let mut polled = self.snapshot(thread, since, Vec::new())?;
+            (polled.still_asking, polled.at_prompt) = self.still_asking(bridge, thread, now_ms());
+            return Ok(polled);
         }
         struct Done<'a>(&'a Mutex<HashSet<String>>, &'a str);
         impl Drop for Done<'_> {
@@ -2155,7 +2184,9 @@ impl Threads {
                 eprintln!("yoke: moving reply files left behind in {thread}: {e}");
             }
         }
-        self.snapshot(thread, since, errors)
+        let mut polled = self.snapshot(thread, since, errors)?;
+        (polled.still_asking, polled.at_prompt) = self.still_asking(bridge, thread, now_ms());
+        Ok(polled)
     }
 
     /// Post the project's outbox files into its thread (a thread is its project's; one that
@@ -3077,21 +3108,25 @@ impl OpenIndex {
         }
     }
 
-    /// The host's messages due a retry at `now`, each with its project and retry number: still
-    /// unanswered, sent to a swarm, not Yoke's own setup, their agent not interrupted since, and
-    /// the gap after their last ask passed.
+    /// The host's messages with a retry still to come at `now`: unanswered, sent to a swarm, not
+    /// Yoke's own setup, and their agent not interrupted since.
+    fn retries_left(&self, now: u64) -> impl Iterator<Item = &Asked> {
+        self.asked.iter().filter(move |m| {
+            m.host
+                && !m.unwatched
+                && m.session.is_none()
+                && !m.interrupted
+                && !self.answered.contains(&m.id)
+                && now.saturating_sub(m.at) < POLL_FOR_MS
+                && ask_again::retry_gap(m.retries).is_some()
+        })
+    }
+
+    /// Those whose next retry is due at `now`, the gap after their last ask having passed, each
+    /// with its project and retry number.
     fn retries_due(&self, now: u64) -> Vec<(String, String, u8)> {
-        self.asked
-            .iter()
-            .filter(|m| {
-                m.host
-                    && !m.unwatched
-                    && m.session.is_none()
-                    && !m.interrupted
-                    && !self.answered.contains(&m.id)
-                    && now.saturating_sub(m.at) < POLL_FOR_MS
-                    && ask_again::retry_due(m.retries, m.asked, now)
-            })
+        self.retries_left(now)
+            .filter(|m| ask_again::retry_due(m.retries, m.asked, now))
             .map(|m| (m.id.clone(), m.to.clone(), m.retries + 1))
             .collect()
     }
@@ -3354,6 +3389,73 @@ mod tests {
             is_final,
             text: "ok".into(),
         }
+    }
+
+    #[test]
+    fn a_message_s_ticket_is_its_latest_delivery_s_or_the_one_it_was_sent_with() {
+        let was_sent = |id: &str, t: Option<&str>| {
+            let mut e = sent(id, 1);
+            if let Event::Sent { ticket, .. } = &mut e {
+                *ticket = t.map(str::to_string);
+            }
+            e
+        };
+        let came = |id: &str, attempt, state, t: Option<&str>| Event::Delivery {
+            id: id.into(),
+            at: 2,
+            attempt,
+            state,
+            ticket: t.map(str::to_string),
+        };
+        let events = [
+            was_sent("old", Some("t0")),
+            was_sent("new", None),
+            was_sent("waits", None),
+            came("new", 1, Delivered::Queued, Some("t1")),
+            came("new", 2, Delivered::Queued, Some("t2")),
+        ];
+        assert_eq!(ticket_of(&events, "old"), Some("t0"));
+        assert_eq!(ticket_of(&events, "new"), Some("t2"));
+        assert_eq!(ticket_of(&events, "waits"), None);
+        assert_eq!(ticket_of(&events, "nobody's"), None);
+        // The latest holds, with no ticket too: the one before it is no longer the message's.
+        for state in [Delivered::Unconfirmed, Delivered::Refused] {
+            let later = [&events[..], &[came("new", 3, state, None)]].concat();
+            assert_eq!(ticket_of(&later, "new"), None, "{state:?}");
+        }
+        let resent = [
+            was_sent("old", Some("t0")),
+            came("old", 2, Delivered::Refused, None),
+        ];
+        assert_eq!(ticket_of(&resent, "old"), None);
+    }
+
+    #[test]
+    fn a_delivery_line_is_kept_here_and_skipped_by_a_yoke_that_doesn_t_know_it() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let e = Event::Delivery {
+            id: "a".into(),
+            at: 2,
+            attempt: 1,
+            state: Delivered::Queued,
+            ticket: Some("t1".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&e).unwrap(),
+            serde_json::json!({"type": "delivery", "id": "a", "at": 2, "attempt": 1, "state": "queued", "ticket": "t1"})
+        );
+        assert!(
+            stays_on_this_mac(&e),
+            "neither the room nor a phone gets it"
+        );
+        t.append("P", &[sent("a", 1), e.clone(), sent("b", 3)])
+            .unwrap();
+        assert_eq!(t.load("P").unwrap(), [sent("a", 1), e, sent("b", 3)]);
+        // As `load` in a Yoke before this meets it: a type it has no name for.
+        let text = std::fs::read_to_string(t.path("P")).unwrap();
+        std::fs::write(t.path("P"), text.replace(r#""delivery""#, r#""not_yet""#)).unwrap();
+        assert_eq!(t.load("P").unwrap(), [sent("a", 1), sent("b", 3)]);
     }
 
     /// `send_host_once` over a thread holding `events`, with the send that would go out counted.
@@ -6266,68 +6368,6 @@ exit 5
         assert_eq!(rig.calls().len(), calls.len());
         // Read back as written.
         assert_eq!(t.load(&p.id).unwrap(), events);
-    }
-
-    #[test]
-    fn deleting_a_message_in_a_moved_project_says_it_may_still_be_on_the_server() {
-        let rig = crate::bridge::tests::Rig::with_status(
-            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}"#,
-        );
-        let t = Threads::new(rig.bridge.store().dir());
-        let notices = |project: &str| -> Vec<String> {
-            (t.load(project).unwrap().into_iter())
-                .filter_map(|e| match e {
-                    Event::Sent { text, author, .. } if author.role == Role::Notice => Some(text),
-                    _ => None,
-                })
-                .collect()
-        };
-        // A project not moved, one moved before the message, and one moved after it (the thread
-        // held 1,000 lines then).
-        for (name, moved) in [("chef", Some(0)), ("cook", None), ("baker", Some(1000))] {
-            let p = rig.project(crate::store::LOCAL, name, &format!("/work/{name}"));
-            if let Some(start) = moved {
-                crate::store::write_json(
-                    &rig.bridge
-                        .store()
-                        .dir()
-                        .join("project-chat")
-                        .join(format!("{}.json", p.id)),
-                    &crate::project_chat::Place {
-                        start,
-                        posted: start,
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
-            }
-            let sent = t
-                .send_from_host(
-                    &rig.bridge,
-                    &p.id,
-                    &p,
-                    None,
-                    "my password is hunter-two",
-                    None,
-                    None,
-                    &[],
-                    true,
-                    None,
-                )
-                .unwrap();
-            let Event::Sent { id, .. } = sent else {
-                panic!("not a sent event")
-            };
-            t.delete(&rig.bridge, &p.id, &id).unwrap();
-            let expected: &[&str] =
-                if moved == Some(0) {
-                    &["Deleted on this Mac only. The message may already be on the project server, \
-                   where the project's members can see it."]
-                } else {
-                    &[]
-                };
-            assert_eq!(notices(&p.id), expected, "{name}");
-        }
     }
 
     #[test]
