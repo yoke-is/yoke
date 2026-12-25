@@ -141,5 +141,36 @@ async function run(engine, width) {
   }
 }
 
+/** An invited person's narrow window while they sketch: a row with a note is wider than the others,
+ *  and neither runs over the next row nor wraps the note. */
+async function invited(engine) {
+  const name = `${engine.name()}-invited`;
+  const browser = await engine.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 420, height: 760 } });
+    await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&demochannels&channelagents&calm&silent&relay=up&signedin=1&update=none`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await page.locator('.window.compact-guest .channels .channel-row[data-channel="c-design"]').waitFor();
+    const line = await page.evaluate(() => {
+      document.querySelector('main.chat > .composer-wrap').classList.add('sketching');
+      const row = document.querySelector('.channel-row[data-channel="c-design"]').closest('li');
+      const note = Object.assign(document.createElement('p'), { className: 'channel-note channel-gone', textContent: "dev isn't in this project any more." });
+      row.append(note);
+      const right = Math.max(...[...row.querySelectorAll('*')].map((el) => el.getBoundingClientRect().right));
+      return {
+        wide: Math.round(right - row.getBoundingClientRect().left),
+        over: Math.round(right - row.nextElementSibling.getBoundingClientRect().left),
+        words: note.getBoundingClientRect().height / parseFloat(getComputedStyle(note).fontSize),
+      };
+    });
+    assert.ok(line.words < 2, `${name}: a note is one line (${line.words} times its letters' size)`);
+    assert.ok(line.wide > 220 && line.over <= 0, `${name}: a wide row ends before the next (${JSON.stringify(line)})`);
+    console.log(`${name}: a wide row keeps clear of the next`);
+  } finally {
+    await browser.close();
+  }
+}
+
 for (const [engine, width] of [[chromium, 1280], [chromium, 780], [webkit, 1280], [webkit, 780]]) await run(engine, width);
+if (process.env.SHOT_TAG !== 'before') for (const engine of [chromium, webkit]) await invited(engine);
 console.log('channel pills check passed');
