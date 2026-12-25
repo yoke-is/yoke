@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatSpans } from "../markdown";
-import { endsAfter, followEnds, formatsAt, nextItem, press as pressIn, spaceAt, tidied, toggleFormat, toSend, unpaired, type DraftEdit, type Ends, type Format } from "./formatLogic";
+import { belowFence, endsAfter, followEnds, formatsAt, nextItem, press as pressIn, spaceAt, tidied, toggleFormat, toSend, unpaired, type DraftEdit, type Ends, type Format } from "./formatLogic";
 
 /** A draft with its selection written in it: `|` at a caret, or `[` and `]` around the selected words. */
 const read = (s: string) => {
@@ -615,6 +615,11 @@ describe("a code block", () => {
     expect(press("[```\na\n```]", "fence")).toBe("[a]");
     expect(press("> a|", "fence")).toBe("> ```\n> a|\n> ```");
   });
+  it("moves words out from behind a closing fence only for a caret among them", () => {
+    expect(belowFence("```\na\n``` x", 11, [])?.edit).toEqual({ start: 9, end: 10, insert: "\n", from: 11, to: 11 });
+    expect(belowFence("```\na\n``` x", 8, [])).toBeNull();
+  });
+
   it("uses a longer fence than any the lines hold", () => {
     expect(press("x ``` [y]", "fence")).toBe("````\nx ``` [y]\n````");
   });

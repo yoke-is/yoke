@@ -163,4 +163,10 @@ it("pastes rich text as Markdown over the selection, in one step of Undo", () =>
   expect(e.defaultPrevented).toBe(true);
   expect(box().value).toBe("see **Owner:** Sam please");
   expect(drawn("strong")).toEqual(["**", "Owner:", "**"]);
+  // After a code block's closing fence, where the chat draws no words, it starts the next line.
+  write("```\nnpm ci\n```", 14, 14);
+  const again = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(again, "clipboardData", { value: { getData: (type: string) => data[type] ?? "" } });
+  box().dispatchEvent(again);
+  expect(box().value).toBe("```\nnpm ci\n```\n**Owner:** Sam");
 });

@@ -25,6 +25,7 @@ import {
   setArmed,
   type AutoSendState,
 } from "./upstream/autoSendTimer";
+import { pastFence } from "./formatLogic";
 import { SEND_FAILED, toVoiceError, type MicAuth, type Unchecked, type VoiceBackend, type VoiceError, type VoiceEvent } from "./backend";
 
 export type Mode = "send" | "ptt" | "speak";
@@ -241,6 +242,8 @@ export function joinTranscript(draft: string, text: string): string {
   const t = text.trim();
   if (!t) return draft;
   if (!draft.trim()) return t;
+  const below = pastFence(draft);
+  if (below) return draft.trimEnd() + below + t;
   return /\s$/.test(draft) ? draft + t : `${draft} ${t}`;
 }
 

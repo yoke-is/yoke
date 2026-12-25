@@ -107,6 +107,11 @@ describe("joinTranscript", () => {
     expect(joinTranscript("Hello.", " world ")).toBe("Hello. world");
     expect(joinTranscript("Hello. ", "world")).toBe("Hello. world");
     expect(joinTranscript("Hello.", "  ")).toBe("Hello.");
+    // The chat draws no words on a code block's closing line.
+    expect(joinTranscript("```\nnpm ci\n```", "App, run this.")).toBe("```\nnpm ci\n```\nApp, run this.");
+    expect(joinTranscript("> ```\n> a\n> ``` ", "Run this.")).toBe("> ```\n> a\n> ```\n> Run this.");
+    expect(joinTranscript("```\nnpm ci", "test")).toBe("```\nnpm ci test");
+    expect(joinTranscript("```\nnpm ci\n```\nApp,", "run this.")).toBe("```\nnpm ci\n```\nApp, run this.");
   });
 });
 

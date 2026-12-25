@@ -11,6 +11,7 @@ import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { afterPrefix, codeRanges, formatSpans, quoteRanges, type FormatSpan } from "../markdown";
 import { pastedAt, pastedWords } from "../richPasteLogic";
+import { pastFence } from "../voice/formatLogic";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
 import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
@@ -1307,7 +1308,9 @@ function build(): Built {
       // The box puts plain words in itself.
       if (words === plain) return;
       e.preventDefault();
-      text.setRangeText(pastedAt(words, text.value, from, to), from, to, "end");
+      const put = pastedAt(words, text.value, from, to);
+      // The chat draws no words on a code block's closing line.
+      text.setRangeText((put.startsWith("\n") ? "" : pastFence(text.value.slice(0, from))) + put, from, to, "end");
       return;
     }
     e.preventDefault();
