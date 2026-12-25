@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { personMentions } from "./peopleMentionLogic";
 import { encodeReply } from "./replyLogic";
 import { turns, type ChatEvent } from "./thread";
 import { pageOf, threadsOf } from "./threadLogic";
@@ -28,6 +29,14 @@ it("lists others' threads that mention you, in a message or an answer, but not i
   const others = (id: string, at: number, text: string) => sent(id, at, { author: bo, text });
   expect(rows(sam, ["Sam"], others("a", 1, "@Sam look"), said("a", 2), others("c", 3, "hi"), said("c", 4, "ask @Sam"), others("d", 5, "hi"), said("d", 6, "asking @Sam", false), said("d", 7, "done"), others("e", 8, "hi"), said("e", 9)))
     .toEqual([["c", "general"], ["a", "general"]]);
+});
+
+it("lists a thread that names you only by your whole name with a space, and not one that names someone else so", () => {
+  const people = personMentions("p", [{ name: "Ana Lee", self: true }, { name: "Ana Ortiz" }], []);
+  const others = (id: string, at: number, text: string) => sent(id, at, { author: bo, text });
+  const events = [others("a", 1, "@Ana Lee look"), said("a", 2), others("b", 3, "@Ana Ortiz look"), said("b", 4), others("c", 5, "hi"), said("c", 6, "That is for @Ana Lee.")];
+  const listed = threadsOf(turns(events as ChatEvent[]), view, host, ["Ana-Lee"], people).map((t) => t.root.id);
+  expect(listed).toEqual(["c", "a"]);
 });
 
 it("says who wrote the newest reply and what, and when someone else last did", () => {

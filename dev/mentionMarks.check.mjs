@@ -76,6 +76,19 @@ try {
   assert.equal(shared.length, 1, 'only the message that names the host by whole name is marked');
   assert.match(shared[0], /Ana Lee can you check the invoice/);
   await page.locator('.thread-box').screenshot({ path: `${out}/mention-marks${tag}-shared-name.png` });
+  // Once answered, that thread is under Threads, and the one that names the other Ana isn't.
+  await page.evaluate(async () => {
+    const { call } = await import('/src/app.ts');
+    const { chat } = await import('/src/chat.ts');
+    for (const [id, events] of chat.threads) for (const e of events.filter((e) => e.type === 'sent' && /^@Ana (Lee|Ortiz) can you/.test(e.text))) {
+      await call('chat_record', { id, event: { type: 'reply', id: e.id, at: Date.now(), file: `${e.id}.md`, seq: null, is_final: true, text: 'Noted.' } });
+    }
+  });
+  await page.locator('.msg', { hasText: 'Ana Ortiz can you book' }).first().waitFor();
+  await page.locator('.threads-row').click();
+  await page.locator('.threads-item', { hasText: 'check the invoice' }).waitFor({ timeout: 10_000 });
+  assert.equal(await page.locator('.threads-item', { hasText: 'book the room' }).count(), 0, 'a thread that names the other Ana is not listed');
+  await page.locator('.threads-list').screenshot({ path: `${out}/mention-marks${tag}-threads.png` });
   assert.deepEqual(errors, []);
   console.log('ok', { out });
 } finally {

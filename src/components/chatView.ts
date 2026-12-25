@@ -37,7 +37,7 @@ import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
 import { accountHandles, peopleMentions } from "../people";
-import { isPersonMention, mentionAuthor, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
+import { isPersonMention, mentionAuthor, namesKey, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
@@ -556,10 +556,11 @@ function myThreads(p: Project): MyThread[] {
   const events = chat.threads.get(p.id);
   const view = channelsOf(p.id);
   const me = ownHandles(p);
+  const people = mentionedPeople(p);
   const askOnly = askWindowOnly(p);
   const viewer = viewerIn(p.id);
-  const key = JSON.stringify([p.id, viewer.role, viewer.id, me, [...askOnly]]);
-  if (!inThreads || inThreads.events !== events || inThreads.view !== view || inThreads.key !== key) inThreads = { events, view, key, threads: threadsOf(chatTurns(p), view, viewer, me) };
+  const key = JSON.stringify([p.id, viewer.role, viewer.id, me, namesKey(people), [...askOnly]]);
+  if (!inThreads || inThreads.events !== events || inThreads.view !== view || inThreads.key !== key) inThreads = { events, view, key, threads: threadsOf(chatTurns(p), view, viewer, me, people) };
   return inThreads.threads;
 }
 
