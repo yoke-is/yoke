@@ -33,21 +33,21 @@ try {
   }));
   console.log(lines.join('\n'));
   assert.deepEqual(lines, [
-    '# DROdio (photo)',
+    '# Marlow (photo)',
     '@ This Mac',
     '  AD',
     '    hazel',
     '    maple',
     '    otter',
-    '@ Pool House iMac',
+    '@ Sunroom iMac',
     '  AP',
     '    ph-1',
     '    ph-2',
     '    ph-3',
     '    ph-4',
-    '# Mark Ku',
-    '  mark-1',
-    '  mark-2',
+    '# Noor Aziz',
+    '  noor-1',
+    '  noor-2',
   ]);
   assert.equal(await panel.getByText('Remote', { exact: true }).count(), 0, 'no Remote section');
   assert.equal(await panel.locator('.owner-head', { hasText: 'example.com' }).count(), 0, 'no login as a header');
@@ -55,14 +55,14 @@ try {
   const leadShape = (sel) => panel.locator(sel).evaluate((el) => [...el.querySelector('.caret').children].map((c) => c.className.baseVal ?? c.className).join(' '));
   assert.equal(await leadShape('.agent:not(.remote-cook):has(.name:text-is("AD"))'), await leadShape('.remote-cook[data-cook="sous"]'));
 
-  // Where the window is: the header's project, the panel's heading, and this Mac under DROdio.
+  // Where the window is: the header's project, the panel's heading, and this Mac under Marlow.
   const where = async () => [
     await page.locator('header.app-bar h1').textContent(),
     await panel.locator('h2', { hasText: 'Agents in' }).first().textContent(),
     await panel.locator('.mac-head .name').evaluateAll((els) => els.map((el) => el.textContent.trim())),
   ];
   const before = await where();
-  assert.deepEqual(before, ['Yoke', 'Agents in Yoke', ['This Mac', 'Pool House iMac']]);
+  assert.deepEqual(before, ['Yoke', 'Agents in Yoke', ['This Mac', 'Sunroom iMac']]);
   // The Mac's name: its lead's live screen, in place.
   await panel.locator('.remote-mac button.name').click();
   await page.waitForTimeout(600);

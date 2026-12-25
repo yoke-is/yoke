@@ -39,7 +39,7 @@ try {
   await onHost.locator('button[type="submit"]').click();
   const said = dialog.locator('.hire-status .notice');
   await said.waitFor({ timeout: 10000 });
-  assert.match(await said.innerText(), /^Added helper on DROdio's Mac/);
+  assert.match(await said.innerText(), /^Added helper on Marlow's Mac/);
   await page.screenshot({ path: `${out}/joined-hire-launch-${tag}.png` });
   await page.keyboard.press('Escape');
   const helperRow = agentRow(page, 'helper');

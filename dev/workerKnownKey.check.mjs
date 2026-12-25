@@ -35,13 +35,13 @@ try {
   };
   console.log(JSON.stringify(shown));
   assert.deepEqual(shown, {
-    title: 'Is this your Pool House iMac?',
-    say: "The key Pool House iMac (Pool-House-iMac.local) offers is already trusted here as 100.101.7.12. If 100.101.7.12 is this same Mac, trust it under this name too, once. If you're not sure, run the command below on Pool House iMac: it shows the same key.",
+    title: 'Is this your Sunroom iMac?',
+    say: "The key Sunroom iMac (Sunroom-iMac.local) offers is already trusted here as 100.101.7.12. If 100.101.7.12 is this same Mac, trust it under this name too, once. If you're not sure, run the command below on Sunroom iMac: it shows the same key.",
     fingerprint: true,
     command: 1,
   });
   await step.getByRole('button', { name: 'Trust this Mac' }).click();
-  await step.locator('h4', { hasText: 'Let this Mac connect to Pool House iMac' }).waitFor();
+  await step.locator('h4', { hasText: 'Let this Mac connect to Sunroom iMac' }).waitFor();
   assert.deepEqual(errors, []);
   console.log('ok known key');
 
@@ -68,8 +68,8 @@ try {
   };
   console.log(JSON.stringify(told));
   assert.deepEqual(told, {
-    title: "Pool House iMac's key is revoked on this Mac",
-    say: "A key Pool House iMac (Pool-House-iMac.local) offers is marked revoked in this Mac's known_hosts, which means someone took it out of trust, for example after it leaked. Yoke won't trust that Mac's keys. Find out why it was revoked before you connect it.",
+    title: "Sunroom iMac's key is revoked on this Mac",
+    say: "A key Sunroom iMac (Sunroom-iMac.local) offers is marked revoked in this Mac's known_hosts, which means someone took it out of trust, for example after it leaked. Yoke won't trust that Mac's keys. Find out why it was revoked before you connect it.",
     trust: 0,
     fingerprint: 0,
   });

@@ -111,7 +111,7 @@ try {
   await dmRow.click();
   const guestPanel = guest.locator('aside.dm-panel');
   await guestPanel.waitFor();
-  assert.equal(await guestPanel.locator('h3').innerText(), 'DROdio');
+  assert.equal(await guestPanel.locator('h3').innerText(), 'Marlow');
   await dmRow.locator('.inbox-badge').waitFor({ state: 'detached', timeout: 15_000 });
   await guest.screenshot({ path: join(output, `dm-guest-open${tag}.png`) });
   assert.deepEqual(errors, []);

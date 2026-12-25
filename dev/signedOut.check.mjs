@@ -20,27 +20,27 @@ try {
   await page.screenshot({ path: `${out}/1-banner${tag}.png`, clip: { x: 0, y: 0, width: 1280, height: 120 } });
   if (after) {
     const text = await page.locator('.limit-signed-out').textContent();
-    assert.ok(text.includes('Claude account “DROdio AmForge” is signed out and needs to sign in again.'), text);
+    assert.ok(text.includes('Claude account “Marlow Studio” is signed out and needs to sign in again.'), text);
     assert.ok(!text.includes('Lab'), `an unchecked account isn't named: ${text}`);
     await page.locator('.signed-out-open').click();
   } else {
     await page.evaluate(() => window.setMode?.({ kind: 'settings' }));
   }
   const card = (id) => page.locator(`.settings .account[data-id="${id}"]`);
-  await card('01jamforge').waitFor();
-  await card('01jamforge').scrollIntoViewIfNeeded();
+  await card('01jstudio').waitFor();
+  await card('01jstudio').scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/2-accounts${tag}.png` });
   if (after) {
-    assert.equal((await card('01jamforge').locator('.meter.signed-out').textContent()).trim(), 'Signed out');
-    assert.ok(!(await card('01jamforge').textContent()).includes('% used'), 'no usage meter for a signed-out account');
+    assert.equal((await card('01jstudio').locator('.meter.signed-out').textContent()).trim(), 'Signed out');
+    assert.ok(!(await card('01jstudio').textContent()).includes('% used'), 'no usage meter for a signed-out account');
     assert.ok((await card('01jlab').textContent()).includes("Couldn't check sign-in"));
-    await card('01jamforge').getByRole('button', { name: 'Sign in again' }).click();
+    await card('01jstudio').getByRole('button', { name: 'Sign in again' }).click();
     await page.locator('.settings .accounts .notice').waitFor();
-    assert.ok((await card('01jamforge').textContent()).includes('Waiting for the sign-in in Terminal'));
+    assert.ok((await card('01jstudio').textContent()).includes('Waiting for the sign-in in Terminal'));
     await page.screenshot({ path: `${out}/3-signing-in${tag}.png` });
     // The mock's sign-in finishes 2.5 s after the click; the card says so long before the 30 s refresh.
-    await card('01jamforge').getByText('No data yet').waitFor({ timeout: 6000 });
-    assert.equal(await card('01jamforge').getByRole('button', { name: 'Stop trusting projects' }).count(), 1);
+    await card('01jstudio').getByText('No data yet').waitFor({ timeout: 6000 });
+    assert.equal(await card('01jstudio').getByRole('button', { name: 'Stop trusting projects' }).count(), 1);
     assert.equal(await page.locator('.settings .accounts').getByRole('button', { name: 'Allow' }).count(), 0);
     await page.screenshot({ path: `${out}/5-signed-in${tag}.png` });
   }

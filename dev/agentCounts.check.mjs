@@ -62,11 +62,11 @@ async function checkCounts(panel, errors) {
     }
     assert.ok(h.label, `${h.head} has no counts`);
   }
-  assert.deepEqual(heads.map((h) => h.head), ['DROdio', 'This Mac', 'Pool House iMac', 'Mark Ku']);
+  assert.deepEqual(heads.map((h) => h.head), ['Marlow', 'This Mac', 'Sunroom iMac', 'Noor Aziz']);
   const total = (name) => heads.find((h) => h.head === name).shown;
   const sum = (a, b) => Object.fromEntries(['green', 'gray', 'amber', 'red'].map((c) => [c, (a[c] ?? 0) + (b[c] ?? 0)]));
-  const person = total('DROdio');
-  assert.deepEqual(Object.fromEntries(['green', 'gray', 'amber', 'red'].map((c) => [c, person[c] ?? 0])), sum(total('This Mac'), total('Pool House iMac')), "the person's row is the sum of their Macs'");
+  const person = total('Marlow');
+  assert.deepEqual(Object.fromEntries(['green', 'gray', 'amber', 'red'].map((c) => [c, person[c] ?? 0])), sum(total('This Mac'), total('Sunroom iMac')), "the person's row is the sum of their Macs'");
   assert.deepEqual(errors, []);
   console.log('agent counts check passed');
 }

@@ -16,7 +16,7 @@ try {
     await page.addInitScript(() => localStorage.setItem('yoke-mock-thread-01SEEDSHARED', JSON.stringify([
       { type: 'sent', id: 'a', at: Date.now() - 3_600_000, to: '01SEEDSHARED', label: 'Concierge', text: 'Can we ship the pricing page this week?' },
     ])));
-    await page.goto(`${process.env.YOKE_MOCK_URL}?shared&drodio=needs&needs=30&signedin=1&silent=1&update=none`);
+    await page.goto(`${process.env.YOKE_MOCK_URL}?shared&orchard=needs&needs=30&signedin=1&silent=1&update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     // A project's tasks are read once it has been opened (or a minute after launch): open the other, then the first.
     await page.evaluate(async () => {
@@ -27,7 +27,7 @@ try {
     });
     await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
     const list = page.locator('main.inbox');
-    const theirs = list.locator("section[aria-label='Tasks that need you'] .inbox-item").filter({ has: page.locator('.inbox-project', { hasText: /^DROdio$/ }) }).first();
+    const theirs = list.locator("section[aria-label='Tasks that need you'] .inbox-item").filter({ has: page.locator('.inbox-project', { hasText: /^Orchard$/ }) }).first();
     await theirs.waitFor();
     const bar = page.locator('.inbox-arrival');
 
@@ -46,7 +46,7 @@ try {
     await page.screenshot({ path: `${out}/${width}-2-task${tag}.png` });
     if (tag === '-before') { await page.close(); continue; }
     assert.ok(top > 100, `the Inbox was scrolled (${top})`);
-    assert.equal(await bar.locator('strong').textContent(), 'DROdio');
+    assert.equal(await bar.locator('strong').textContent(), 'Orchard');
     const seen = await bar.locator('strong').evaluate((el) => {
       const r = el.getBoundingClientRect();
       return { shown: el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)), size: parseFloat(getComputedStyle(el).fontSize) };
@@ -54,7 +54,7 @@ try {
     assert.deepEqual(seen, { shown: true, size: 20 }, 'the name is on top, in large type');
     await page.getByRole('button', { name: 'Discuss', exact: true }).click();
     await page.locator('main.chat').waitFor();
-    assert.equal(await bar.locator('strong').textContent(), 'DROdio', 'it stays over the chat');
+    assert.equal(await bar.locator('strong').textContent(), 'Orchard', 'it stays over the chat');
     await page.screenshot({ path: `${out}/${width}-3-chat${tag}.png` });
     await page.locator('main.chat [data-msg="a"]').waitFor();
     // A thread opens over the chat's right, under the strip, so Back stays in reach.
@@ -82,12 +82,12 @@ try {
     await page.screenshot({ path: `${out}/${width}-4-back${tag}.png` });
 
     // Searched: leaving the Inbox ends its search, and Back brings it back.
-    await list.getByRole('searchbox').fill('DROdio');
+    await list.getByRole('searchbox').fill('Orchard');
     const rows = await list.locator('.inbox-item').count();
     await theirs.click();
     await bar.waitFor();
     await bar.getByRole('button', { name: 'Back to Inbox' }).click();
-    assert.equal(await list.getByRole('searchbox').inputValue(), 'DROdio');
+    assert.equal(await list.getByRole('searchbox').inputValue(), 'Orchard');
     assert.equal(await list.locator('.inbox-item').count(), rows);
     await list.getByRole('searchbox').fill('');
 
@@ -104,7 +104,7 @@ try {
         app.setView(v);
         app.setMode({ kind: 'inbox' });
       }, view);
-      await list.locator("section[aria-label='Projects that need you'] .inbox-item").filter({ hasText: /DROdio/ }).click();
+      await list.locator("section[aria-label='Projects that need you'] .inbox-item").filter({ hasText: /Orchard/ }).click();
       await bar.waitFor();
       const at = await page.evaluate(() => {
         const box = (s) => document.querySelector(s).getBoundingClientRect();
@@ -129,7 +129,7 @@ try {
     await only.locator('.needs-toggle').click();
     await only.locator('[data-hands-id="token"] .pill-open').first().click();
     await page.locator('main.board').waitFor();
-    assert.equal(await bar.locator('strong').textContent(), 'DROdio', 'Only you can do names it too');
+    assert.equal(await bar.locator('strong').textContent(), 'Orchard', 'Only you can do names it too');
     await bar.getByRole('button', { name: 'Back to Inbox' }).click();
     await only.waitFor();
     assert.equal(await page.evaluate(async () => (await import('/src/app.ts')).state.selected), '01SEEDLOCAL');

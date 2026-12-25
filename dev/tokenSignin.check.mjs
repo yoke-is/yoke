@@ -20,13 +20,13 @@ try {
   await page.screenshot({ path: `${out}/1-banner${tag}.png`, clip: { x: 0, y: 0, width: 1280, height: 120 } });
   if (after) {
       const text = await page.locator('.limit-signed-out').textContent();
-      assert.ok(text.includes('Claude account “DROdio AmForge” is signed out and needs to sign in again.'), text);
+      assert.ok(text.includes('Claude account “Marlow Studio” is signed out and needs to sign in again.'), text);
       assert.ok(text.includes('The one-year token of Claude account “Night shift” ends in 9 days. Renew it in Settings.'), text);
     }
     await page.locator('.signed-out-open').click();
     const card = (id) => page.locator(`.settings .account[data-id="${id}"]`);
     // Main has no token accounts in its mock; its shot is of the same place in Settings.
-    const shown = card(after ? '01jnight' : '01jamforge');
+    const shown = card(after ? '01jnight' : '01jstudio');
     await shown.waitFor();
     await shown.scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${out}/2-token-ending${tag}.png` });
@@ -36,29 +36,29 @@ try {
     assert.match(await card('01jwork').locator('.token-line').textContent(), /^Runs on a one-year token until /);
     assert.equal(await card('claude-default').locator('button.use-token').count(), 0);
 
-    const amforge = card('01jamforge');
-    await amforge.scrollIntoViewIfNeeded();
-    await amforge.locator('button.use-token').click();
-    await amforge.getByText('Sign in as amforge@example.com.', { exact: false }).waitFor();
-    assert.ok((await amforge.locator('.signin').textContent()).includes("can't use Remote Control or claude.ai connectors"));
-    await amforge.scrollIntoViewIfNeeded();
+    const studio = card('01jstudio');
+    await studio.scrollIntoViewIfNeeded();
+    await studio.locator('button.use-token').click();
+    await studio.getByText('Sign in as studio@example.com.', { exact: false }).waitFor();
+    assert.ok((await studio.locator('.signin').textContent()).includes("can't use Remote Control or claude.ai connectors"));
+    await studio.scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${out}/3-token-signin${tag}.png` });
-    await amforge.locator('input[name="signin-code"]').fill('mock-code');
-    await amforge.getByRole('button', { name: 'Send code' }).click();
-    await amforge.getByText('DROdio AmForge now runs its agents on a one-year token. The token is for amforge@example.com.', { exact: false }).waitFor({ timeout: 6000 });
-    await amforge.locator('button.use-token', { hasText: 'Renew token' }).waitFor();
-    assert.match(await amforge.locator('.token-line').textContent(), /^Runs on a one-year token until /);
-    assert.equal(await amforge.locator('.meter.signed-out').count(), 0);
-    await amforge.scrollIntoViewIfNeeded();
+    await studio.locator('input[name="signin-code"]').fill('mock-code');
+    await studio.getByRole('button', { name: 'Send code' }).click();
+    await studio.getByText('Marlow Studio now runs its agents on a one-year token. The token is for studio@example.com.', { exact: false }).waitFor({ timeout: 6000 });
+    await studio.locator('button.use-token', { hasText: 'Renew token' }).waitFor();
+    assert.match(await studio.locator('.token-line').textContent(), /^Runs on a one-year token until /);
+    assert.equal(await studio.locator('.meter.signed-out').count(), 0);
+    await studio.scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${out}/4-token-saved${tag}.png` });
-    assert.ok((await amforge.locator('.token-cancel').textContent()).includes("doesn't cancel it at Anthropic"));
+    assert.ok((await studio.locator('.token-cancel').textContent()).includes("doesn't cancel it at Anthropic"));
     // Stop using token puts it back on its folder login and says the token isn't cancelled.
-    await amforge.locator('button.stop-token').click();
-    await amforge.locator('button.use-token', { hasText: 'Use a one-year token' }).waitFor();
+    await studio.locator('button.stop-token').click();
+    await studio.locator('button.use-token', { hasText: 'Use a one-year token' }).waitFor();
     const notice = await page.locator('.settings .accounts .notice').textContent();
-    assert.ok(notice.startsWith('DROdio AmForge is back on its folder login.'), notice);
+    assert.ok(notice.startsWith('Marlow Studio is back on its folder login.'), notice);
     assert.ok(notice.includes("doesn't cancel it at Anthropic"), notice);
-    assert.equal(await amforge.locator('.token-line').count(), 0);
+    assert.equal(await studio.locator('.token-line').count(), 0);
     await page.locator('.settings .accounts .notice').scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${out}/5-token-stopped${tag}.png` });
   }

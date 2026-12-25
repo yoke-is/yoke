@@ -35,7 +35,7 @@ try {
   }
   {
     const { page, errors } = await open('mode=guest&relay=up&prompts=2');
-    const header = page.locator('.who').filter({ hasText: 'DROdio' }).first();
+    const header = page.locator('.who').filter({ hasText: 'Marlow' }).first();
     await header.waitFor({ timeout: 15000 });
     await page.locator('.chat-view, main').first().screenshot({ path: `${out}/guest-chat-${tag}.png` });
     if (check) {
