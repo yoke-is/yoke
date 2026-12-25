@@ -123,8 +123,12 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
       assert.equal(await focused(guest), "anonymous_usage", "the keyboard is on the switch");
       await guest.keyboard.press("Space");
       await dialog.getByText("Saved. Yoke stopped").waitFor();
+      // Even with the keyboard on nothing, Escape closes this and not the page behind it.
+      await guest.evaluate(async () => (await import("/src/app.ts")).setMode({ kind: "add" }));
+      await guest.evaluate(() => document.activeElement?.blur());
       await guest.keyboard.press("Escape");
       await dialog.waitFor({ state: "detached" });
+      assert.equal(await guest.evaluate(async () => (await import("/src/app.ts")).state.mode.kind), "add", "the page behind stays");
       assert.deepEqual((await told(guest, "usage_set")).map((c) => c.on), [true, false]);
     }
     const none = await open("");

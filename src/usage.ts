@@ -256,7 +256,8 @@ export function usageSection(): HTMLElement | null {
 export function openUsage(): void {
   const section = usageSection();
   if (!section || document.querySelector("dialog.usage-dialog")) return;
-  const dialog = h("dialog", { class: "usage-dialog", "aria-label": "Anonymous usage" }, closeX(() => dialog.close()), section);
+  // The role is said outright for the window's Escape, which looks for it before closing a page.
+  const dialog = h("dialog", { class: "usage-dialog", role: "dialog", "aria-label": "Anonymous usage" }, closeX(() => dialog.close()), section);
   const back = document.querySelector<HTMLElement>(".account button.account-row, .account .account-more");
   dialog.addEventListener("close", () => {
     dialog.remove();

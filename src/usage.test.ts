@@ -379,6 +379,23 @@ describe("Settings", () => {
     expect(usageNote(false)).toBeNull();
   });
 
+  it("keeps the keyboard on Show what was sent when the file can't be shown", async () => {
+    mac = { available: true, on: true, ask: false, sent: true };
+    await startUsage();
+    const section = usageSection()!;
+    document.body.replaceChildren(section);
+    await flush();
+    const show = () => [...section.querySelectorAll("button")].find((b) => b.textContent === "Show what was sent")!;
+    const first = show();
+    first.focus();
+    invoke.mockRejectedValueOnce({ message: "No file." });
+    first.click();
+    await flush();
+    expect(section.textContent).toContain("No file.");
+    expect(show()).not.toBe(first);
+    expect(document.activeElement).toBe(show());
+  });
+
   it("closes a note whose choice couldn't be saved once Settings saves it", async () => {
     mac = { ...mac, on: true };
     refuse = OFF_UNSAVED;
