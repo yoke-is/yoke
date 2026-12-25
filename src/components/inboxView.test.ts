@@ -6,6 +6,7 @@ import { SOON } from "../renderSoon";
 const app = vi.hoisted(() => ({
   state: { role: "host", projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }], mode: { kind: "inbox" }, view: "chat", selected: "p" as string | null },
   call: vi.fn(async () => "DROdio"),
+  refreshProject: vi.fn(async () => {}),
   render: vi.fn(),
   select: vi.fn(),
   setMode: vi.fn(),
@@ -25,7 +26,7 @@ vi.mock("../chat", () => ({
   beadPriority: (p: string, id: string) => chat.priorities.get(`${p}/${id}`),
 }));
 const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[], hide: false }));
-vi.mock("./hands", () => ({ markTaskHandled: () => null, handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
+vi.mock("./hands", () => ({ handledTaskIds: () => new Set<string>(), markTaskHandled: () => null, handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
   if (hands.hide) return null;
   const s = document.createElement("section");
   s.setAttribute("aria-label", "Only you can do");
@@ -48,7 +49,7 @@ const room = vi.hoisted(() => ({
 const lights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
 const wholeLights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
 vi.mock("../statusLights", () => ({ lightOf: (p: { id: string }) => wholeLights.get(p.id) ?? null, lightBesidesInbox: (p: { id: string }) => lights.get(p.id) ?? null }));
-vi.mock("../room", () => ({ heldRequests: () => room.held, answerHeld: room.answerHeld }));
+vi.mock("../room", () => ({ roomMembers: () => [], heldRequests: () => room.held, answerHeld: room.answerHeld }));
 
 const events: ChatEvent[] = [
   { type: "sent", id: "s1", at: 10, text: "Ship it", to: "p", label: "AD" },
@@ -116,6 +117,51 @@ it("a question opens its card, whose Discuss opens it in the chat", async () => 
   source.discuss();
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   expect(showAnswerInChat).toHaveBeenCalledWith(expect.objectContaining({ key: "q1" }));
+});
+
+it("each kind of item that opens another project names that project over it, and Back to Inbox brings back the search", async () => {
+  const { inboxView, noteInboxSeen } = await import("./inboxView");
+  const { arrivalBar } = await import("./inboxArrival");
+  const { dmLists } = await import("../dm");
+  const q = { id: "q", name: "Atlas", chief: "AQ", kitchen: { host: "local" } };
+  app.state.projects.push(q);
+  chat.threads = new Map([["q", events]]);
+  chat.beadMarks.set("q", new Map([["t-1", { epic: false }]]));
+  needs.q = ["t-1"];
+  lights.set("q", { color: "red", why: "1 agent is blocked" });
+  dmLists.set("q", { conversations: [{ with: "user_sam", unread: 1, last: { text: "Hello", when: 50 } }] } as never);
+  app.setMode.mockImplementation((mode: { kind: string }) => { app.state.mode = mode; });
+  app.select.mockImplementation((id: string) => { app.state.selected = id; });
+  const named: Record<string, string | undefined> = {};
+  try {
+    for (const title of ["Needs you", "New in your threads", "Tasks that need you", "Direct messages", "Projects that need you"]) {
+      app.state.mode = { kind: "inbox" };
+      app.state.selected = "p";
+      // Opening a project's chat reads it, so each round starts with its reply unread.
+      localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { q: { k: "sent|s1", n: 1 } } }));
+      card.openInboxCard.mockReset();
+      const el = inboxView();
+      const search = el.querySelector<HTMLInputElement>(".inbox-search")!;
+      search.value = "Atlas";
+      search.dispatchEvent(new Event("input"));
+      inboxView().querySelector<HTMLButtonElement>(`section[aria-label='${title}'] .inbox-item`)!.click();
+      card.openInboxCard.mock.calls[0]?.[0].discuss();
+      noteInboxSeen();
+      expect(search.value).toBe("");
+      const bar = arrivalBar(q as never);
+      named[title] = bar?.querySelector("strong")?.textContent ?? undefined;
+      [...(bar?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Back to Inbox")?.click();
+      expect([title, app.state.mode.kind, app.state.selected, search.value]).toEqual([title, "inbox", "p", "Atlas"]);
+      search.value = "";
+      search.dispatchEvent(new Event("input"));
+    }
+  } finally {
+    dmLists.delete("q");
+    app.state.selected = "p";
+    app.setMode.mockReset();
+    app.select.mockReset();
+  }
+  expect(named).toEqual({ "Needs you": "Atlas", "New in your threads": "Atlas", "Tasks that need you": "Atlas", "Direct messages": "Atlas", "Projects that need you": "Atlas" });
 });
 
 it("a reply after the cursor shows under your threads, opens in its chat, and Mark all read clears it", async () => {
@@ -271,6 +317,39 @@ it("a jump made before the project's channels are read marks nothing until it ha
     expect([...unreadChannels("slow")]).toEqual([["general", 1]]);
   } finally {
     app.render.mockReset();
+    app.call.mockImplementation(async () => "DROdio");
+    app.state.projects = [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }];
+    app.state.selected = "p";
+  }
+});
+
+it("with the list of threads in place of the channel, neither that channel nor an opened thread's is marked seen", async () => {
+  app.state.projects = [{ id: "list", name: "List", chief: "AD", kitchen: { host: "local" } }];
+  app.state.selected = "list";
+  app.call.mockImplementation((async (cmd: string) => (cmd === "channels_list" ? inLaunch : "DROdio")) as never);
+  const { noteInboxSeen, unreadChannels } = await import("./inboxView");
+  const { choose, openListed } = await import("./channelsPanel");
+  const { listThreads, resetThreads } = await import("../threadOpen");
+  try {
+    chat.threads = new Map([["list", [said("g0", 1), said("g1", 2), said("l1", 3), said("l2", 4)]]]);
+    localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { list: { k: "sent|g0", n: 0 } } }));
+    await vi.waitFor(() => expect([...unreadChannels("list")]).toEqual([["general", 1], ["c-launch", 2]]));
+    app.state.mode = { kind: "view" };
+    app.state.view = "chat";
+    listThreads("list");
+    noteInboxSeen();
+    await arrived();
+    openListed("list", "c-launch", "l1");
+    noteInboxSeen();
+    await arrived();
+    expect([...unreadChannels("list")]).toEqual([["general", 1], ["c-launch", 2]]);
+    // The channel itself, opened from there, is.
+    choose("list", "c-launch");
+    noteInboxSeen();
+    await arrived();
+    expect([...unreadChannels("list")]).toEqual([["general", 1]]);
+  } finally {
+    resetThreads();
     app.call.mockImplementation(async () => "DROdio");
     app.state.projects = [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }];
     app.state.selected = "p";

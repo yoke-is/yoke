@@ -7,6 +7,7 @@ import { readCursors, saveCursors } from "../inboxRead";
 import { channelOf, type ChannelsView } from "../channelsLogic";
 import { channelsOf, currentChannel, revealWaits } from "./channelsPanel";
 import { SOON } from "../renderSoon";
+import { threadsListed } from "../threadOpen";
 import { isRemoteAgent, projectLabel } from "../logic";
 import { stripMarkers, turns as turnsOf, type ChatEvent } from "../thread";
 import { firstLine, REF_LINE } from "../attention";
@@ -21,12 +22,13 @@ import { landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
 import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
-import { handsCount, handsSection, handsTaskIds, markTaskHandled } from "./hands";
+import { handledTaskIds, handsCount, handsSection, handsTaskIds, markTaskHandled } from "./hands";
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { blockedFor } from "../blockedFor";
 import { needsYouTasks } from "./needsYouTasks";
 import { lightBesidesInbox, lightOf } from "../statusLights";
 import { openInboxCard } from "./inboxCard";
+import { leaveInboxFor, onLeavingInbox } from "./inboxArrival";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
 import { answerHeld, heldRequests, type HeldRequest } from "../room";
@@ -269,25 +271,57 @@ function arriveInChat() {
   });
 }
 
-/** The project whose chat is on screen; null in any other view. */
-const chatShown = (): string | null => (state.mode.kind === "view" && state.view === "chat" ? state.selected : null);
+/** The project whose chat is on screen; null in any other view, and while the list of threads stands
+ *  in place of the channel. */
+const chatShown = (): string | null => (state.mode.kind === "view" && state.view === "chat" && state.selected && !threadsListed(state.selected) ? state.selected : null);
 
 /** Whether the host's name is known, so mentions of them can be found. */
 const nameKnown = () => !!myName;
 
-/** What the sidebar's Inbox row counts. */
+/** What the sidebar's Inbox row counts: every item the Inbox lists with no filter, each once. The
+ *  Inbox's own line (`sumLine`) says how its sections add up to this. */
 export function inboxBadge(): number {
   return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + handsCount() + tasksNeedingYou().length + requests().length + orphanCount() + projectsNeedingYou().length;
+}
+
+/** Go to a section from its count: open it when it is closed, and bring its heading into view. */
+function goToSection(s: HTMLElement) {
+  if (s.classList.contains("collapsed")) s.querySelector<HTMLButtonElement>(".needs-toggle")?.click();
+  s.scrollIntoView({ block: "start" });
+  s.querySelector<HTMLElement>("button, a, summary")?.focus({ preventScroll: true });
+}
+
+/** What the badge's number is made of: each section that counts something, by the count in its own
+ *  heading, pressed to go there. Sections below the screen are named here too. Null when nothing
+ *  waits. */
+function sumLine(sections: readonly HTMLElement[]): HTMLElement | null {
+  const all = inboxBadge();
+  if (!all) return null;
+  const parts = sections.flatMap((s) => {
+    const n = Number(s.querySelector(".inbox-count")?.textContent ?? 0);
+    return n ? [{ s, n, title: s.getAttribute("aria-label") ?? "" }] : [];
+  });
+  const shown = parts.reduce((sum, p) => sum + p.n, 0);
+  return h("p", { class: "inbox-sum" },
+    h("span", {}, shown === all ? `${all} waiting:` : `${shown} of ${all} waiting shown${parts.length ? ":" : "."}`),
+    ...parts.map(({ s, n, title }) => {
+      const b = button([title, " ", h("span", { class: "inbox-sum-n" }, String(n))], () => goToSection(s), "inbox-sum-part");
+      b.title = `Go to ${title}`;
+      return b;
+    }));
 }
 
 /** The blocked news the Inbox lists: not a task an unhandled Hands item already stands for. */
 const newsToList = () => taskNews().filter((n) => !handsTaskIds(n.project).has(n.id));
 
 /** Every task that may ask for a merge, blocked news first: those Only you can do also stands for are
- *  among them, since a merge approval is listed under Merge approvals alone. */
+ *  among them, since a merge approval is listed under Merge approvals alone. One marked handled there
+ *  has been dealt with, so it isn't. */
 function waitingTasks(): Waiting[] {
   const news = taskNews().map((n) => ({ project: n.project, id: n.id, news: n }));
-  return [...news, ...ownProjects().filter((p) => !isRemoteAgent(p)).flatMap((p) => needsYouTasks(p.id).map((id) => ({ project: p.id, id })))];
+  const all: Waiting[] = [...news, ...ownProjects().filter((p) => !isRemoteAgent(p)).flatMap((p) => needsYouTasks(p.id).map((id) => ({ project: p.id, id })))];
+  const handled = new Map([...new Set(all.map((w) => w.project))].map((p) => [p, handledTaskIds(p)]));
+  return all.filter((w) => !handled.get(w.project)?.has(w.id));
 }
 
 /** Open a merge approval's card. Approving it there settles its news, and its task is read again. */
@@ -396,6 +430,7 @@ function projectsSection(f: InboxFilter): HTMLElement | null {
         h("span", { class: "inbox-project" }, i.name),
         h("span", { class: "inbox-text" }, i.why),
       ], () => {
+        leaveInboxFor(i.project);
         select(i.project);
         setMode({ kind: "view" });
       }, "inbox-item");
@@ -471,6 +506,7 @@ function directMessages(): DmInboxItem[] {
 }
 
 function openConversation(i: DmInboxItem) {
+  leaveInboxFor(i.project);
   setMode({ kind: "view" });
   select(i.project);
   openDm(i.project, i.with);
@@ -548,7 +584,7 @@ export function noteInboxSeen() {
   const events = savedThread(state.selected);
   if (!events) return;
   if (arrivedIn) markChannelSeen(arrivedIn, events);
-  else if (state.view === "chat") arriveInChat();
+  else if (chatShown()) arriveInChat();
   // The agents' conversation is read in its log, which stays open beside any project view.
   if (agentChatLogOpen(state.selected)) markSeen([[agentsCursor(state.selected), events]], viewerIn(state.selected));
 }
@@ -641,6 +677,7 @@ function openTask(n: TaskNews) {
 }
 
 function openTaskCard(project: string, id: string) {
+  leaveInboxFor(project);
   setMode({ kind: "view" });
   const onBoard = state.selected === project && state.view === "board";
   select(project);
@@ -660,6 +697,7 @@ function openNews(n: TaskNews) {
 function open(item: InboxItem, answer: boolean) {
   // Opening a mention here clears its blue marks, as opening it from the rail does.
   if (item.mention) markOpened(browserStore(), item.project, item.mention);
+  leaveInboxFor(item.project);
   setMode({ kind: "view" });
   select(item.project);
   if (answer) showAnswerInChat(item);
@@ -734,6 +772,15 @@ function section(title: string, all: InboxItem[], now: number, f: InboxFilter, a
 let query = "";
 /** One field kept across redraws, so polling never takes the caret or a half-typed word from it. */
 let field: HTMLInputElement | null = null;
+
+// Leaving the Inbox ends its search and a visit's filter; going back brings both back.
+onLeavingInbox(() => {
+  const was = { query, visit };
+  return () => {
+    ({ query, visit } = was);
+    if (field) field.value = query;
+  };
+});
 
 /** Open the Inbox showing only what matches `q` (⌘K's "Search the Inbox"). */
 export function searchInbox(q: string) {
@@ -847,6 +894,7 @@ export function inboxView(): HTMLElement {
     { class: "form-view inbox" },
     h("div", { class: "inbox-head" }, searchField(), markRead),
     filterBar(f),
+    searching ? null : sumLine(sections),
     note,
     ...(sections.length ? sections : [empty]),
     // Mentions are found by the host's name, which can't be read yet.
