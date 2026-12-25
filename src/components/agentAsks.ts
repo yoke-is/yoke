@@ -45,7 +45,7 @@ async function answer(p: Project, a: AgentAsk, yes: boolean) {
 function buttons(p: Project, a: AgentAsk): { approve: HTMLButtonElement; deny: HTMLButtonElement; why: string | undefined } {
   const key = keyOf(p, a);
   const approve = button("Approve", () => void answer(p, a, true), "btn primary");
-  approve.title = `Send it to ${a.agent} now. ${a.agent} runs on this Mac, on your login.`;
+  approve.title = `Send it to ${a.agent}. ${a.agent} runs on this Mac, on your login.`;
   const deny = button("Deny", () => void answer(p, a, false), "btn");
   deny.title = `Don't send it; ${who(a)} is told you declined it`;
   approve.disabled = deny.disabled = answering.has(key);

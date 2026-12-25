@@ -33,7 +33,7 @@ export function autonomyState(saved: RiskSettings) {
 export function autonomyOverrides(index: number, merge: RiskCode, act: RiskCode, deploy: boolean, owners: boolean, others: boolean): string[] {
   const profile = AUTONOMY_LEVELS[index];
   const name = (code: RiskCode) => ({ low: "Low", medium: "Medium", high: "High", "very-high": "Very high" })[code];
-  return [merge !== profile.merge ? `Merges: ask at ${name(merge)}` : "", act !== profile.act ? `Other actions: ask at ${name(act)}` : "", deploy !== profile.deploy ? `Automatic deploys: ${deploy ? "on" : "off"}` : "", profile.code === "yolo" && !owners ? "Merges Admins ask for: wait for you" : "", others !== (profile.code === "yolo") ? `Messages to your own agents: ${others ? "start at once" : "wait for you"}` : ""].filter(Boolean);
+  return [merge !== profile.merge ? `Merges: ask at ${name(merge)}` : "", act !== profile.act ? `Other actions: ask at ${name(act)}` : "", deploy !== profile.deploy ? `Automatic deploys: ${deploy ? "on" : "off"}` : "", profile.code === "yolo" && !owners ? "Merges Admins ask for: wait for you" : "", others !== (profile.code === "yolo") ? `Messages to your own agents: ${others ? "start without your Approve" : "wait for you"}` : ""].filter(Boolean);
 }
 /** True while the saved policy is still the default nobody chose: no profile picked and no override set. */
 export function untouchedAutonomy(saved: RiskSettings): boolean {
