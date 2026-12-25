@@ -58,7 +58,7 @@ it('lists an admitted browser Owner’s roster through the host’s sealed reply
   } finally { f.bridge.dispose(); f.store.db.close(); }
 });
 
-it('joins and leaves a public channel in the browser through the host’s sealed answer, but not for a Viewer', async () => {
+it('joins and leaves a public channel in the browser through the host’s sealed answer', async () => {
   const f = await rosterBridge('collaborator', true);
   const bytes = (data: unknown) => new TextEncoder().encode(JSON.stringify(data));
   let seq = 1;
@@ -84,7 +84,9 @@ it('joins and leaves a public channel in the browser through the host’s sealed
     expect(asked).toEqual([{ do: 'join_channel', channel: 'c-eng' }, { do: 'leave_channel', channel: 'c-eng' }]);
     f.frame({ type: 'hello', host: f.host, member: 'me', admitted: true, access: 'viewer' });
     await vi.waitFor(async () => expect(await f.bridge.invoke('guest_view')).toMatchObject({ access: 'viewer' }));
-    await expect(change(true)).rejects.toThrow('A Viewer can read');
+    // The relay refuses a Viewer's `send`: theirs goes as a Library ask does (library.test.ts).
+    void change(true).catch(() => {});
+    await new Promise(r => setTimeout(r, 20));
     expect(asked).toHaveLength(2);
     f.frame({ type: 'hello', host: f.host, member: 'me', admitted: true, access: 'collaborator' });
     await vi.waitFor(async () => expect(await f.bridge.invoke('guest_view')).toMatchObject({ access: 'collaborator' }));

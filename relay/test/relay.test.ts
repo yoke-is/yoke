@@ -1806,6 +1806,12 @@ describe("sockets", () => {
     expect(await host.next()).toMatchObject({ type: "yjs", from: v.member, body: "sync1" });
     vc.send({ type: "presence", body: "here" });
     expect(await host.next()).toMatchObject({ type: "presence", from: v.member });
+    expect(await cc.next()).toMatchObject({ type: "yjs", from: v.member });
+    expect(await cc.next()).toMatchObject({ type: "presence", from: v.member, body: "here" });
+    // How they ask the host's app for the Library, or to join a channel: it alone gets the ask.
+    vc.send({ type: "presence", body: "lib-request-0.sealed" });
+    expect(await host.next()).toMatchObject({ type: "presence", from: v.member, body: "lib-request-0.sealed" });
+    await cc.quiet();
     cc.send({ type: "send", body: "hi" });
     expect(await host.next()).toMatchObject({ type: "send", from: c.member, body: "hi" });
     await host.quiet();

@@ -1,5 +1,5 @@
-// A browser guest's reads of the project's Library, over the room: the read half of
-// src-tauri/src/library_room.rs. An ask is one sealed `presence` frame, which the relay passes
+// A browser guest's reads of the project's Library, and a Viewer's joins and leaves of channels,
+// over the room: part of src-tauri/src/library_room.rs. An ask is one sealed `presence` frame, which the relay passes
 // only to the host. The answer is a JSON header line and then any bytes, base64'd and cut into
 // parts, each sealed for this member.
 import { MAX_BYTES } from '../libraryLogic';
@@ -16,11 +16,13 @@ const HEARTBEAT_WAIT = 12_000;
 const QUIET = 30_000;
 
 export const LIBRARY_OFFLINE = "The owner's Yoke has to be open and online to show its Library; try again.";
-const NO_ANSWER = "The owner's Yoke didn't answer. It has to be open, online and up to date; try again.";
-const HOST_UPDATE = 'Ask the owner to update Yoke: their Library needs a newer version before you can use it.';
-const OTHER_REPLY = "The owner's Yoke answered with something else; try again.";
+export const NO_ANSWER = "The owner's Yoke didn't answer. It has to be open, online and up to date; try again.";
+export const HOST_UPDATE = 'Ask the owner to update Yoke: their Library needs a newer version before you can use it.';
+/** How a host that predates an ask starts its answer (`NOT_AN_ASK` in library_room.rs). */
+export const NOT_AN_ASK = /^not a library ask/i;
+export const OTHER_REPLY = "The owner's Yoke answered with something else; try again.";
 
-export type LibraryAsk = { op: 'list' } | { op: 'get'; item: string };
+export type LibraryAsk = { op: 'list' } | { op: 'get'; item: string } | { op: 'channel'; channel: string; join: boolean };
 export interface LibraryReply { header: Record<string, unknown>; bytes: Uint8Array }
 interface Part { req: string; recipient?: string; part: number; parts: number; data: string }
 interface Waiting { got: (string | undefined)[]; left: number; heard: () => void; finish: (result: string | Error) => void }

@@ -674,13 +674,13 @@ describe("an invited person's Channels panel", () => {
       expect(document.querySelector(".channel-error")).toBeNull();
     });
 
-    it("has neither for a Viewer, whose asks the relay doesn't carry", () => {
-      for (const mine of [[], ["sam"]]) {
-        app.state.joined = { ...withEng(mine), access: "viewer" };
+    it("has Join, then Leave, for a Viewer too", () => {
+      for (const [mine, shown] of [[[], ["Join", undefined]], [["sam"], [undefined, "Leave"]]] as const) {
+        app.state.joined = { ...withEng([...mine]), access: "viewer" };
         drawGuest();
         row().click();
         drawGuest();
-        expect([join(), leave()]).toEqual([null, null]);
+        expect([join()?.textContent, leave()?.textContent]).toEqual(shown);
       }
       document.querySelector<HTMLButtonElement>('[data-channel="general"]')!.click();
     });
