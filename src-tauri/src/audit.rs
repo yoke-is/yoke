@@ -399,7 +399,11 @@ pub fn read(app_dir: &Path, project: &str) -> io::Result<Log> {
 #[serde(rename_all = "snake_case")]
 pub enum Words {
     /// Its words, with images by reference as the window's copy of a thread has them.
-    Text(String),
+    Text {
+        words: String,
+        /// Only the host sees it, by the rule that keeps it from guests and the phone.
+        host_only: bool,
+    },
     /// The person deleted it before any agent replied.
     Deleted,
     /// The thread doesn't have it: it was never sent on, or its line is gone.
@@ -440,12 +444,16 @@ pub fn words(app_dir: &Path, threads: &Threads, project: &str, entry: &str) -> i
         (["message", _] | [], Event::Sent { id: m, .. } | Event::Steered { id: m, .. }) => m == id,
         _ => false,
     };
+    // The whole thread: a note about a message has its own id, so the lines naming that needn't hold it.
+    let thread = threads.load(project)?;
+    let private = crate::chat::private_ids(&thread);
     let mut found = Words::Missing;
     for (at, mut e) in threads.naming(project, id)? {
         if matches!(&e, Event::Cancelled { id: c, deleted: true, .. } if c == id) {
             return Ok(Words::Deleted);
         }
         if is_it(&e) {
+            let host_only = crate::chat::host_only(&e, &private);
             crate::chat::refer_images(&mut e, project, at);
             if let Event::Sent { text, .. }
             | Event::Steered { text, .. }
@@ -454,7 +462,10 @@ pub fn words(app_dir: &Path, threads: &Threads, project: &str, entry: &str) -> i
             | Event::AgentChat { text, .. }
             | Event::Bot { text, .. } = e
             {
-                found = Words::Text(text);
+                found = Words::Text {
+                    words: text,
+                    host_only,
+                };
             }
         }
     }
@@ -753,7 +764,42 @@ mod tests {
     }
 
     fn text(t: &str) -> Words {
-        Words::Text(t.into())
+        Words::Text {
+            words: t.into(),
+            host_only: false,
+        }
+    }
+
+    #[test]
+    fn a_message_and_what_is_about_it_say_whether_only_the_host_sees_them() {
+        let dro = serde_json::json!({"id": "", "name": "DROdio", "role": "host"});
+        let lines = |id: &str, words: &str| {
+            events(&[
+                serde_json::json!({"type": "sent", "id": id, "at": 1, "text": words, "to": "p", "label": "P", "author": dro}),
+                serde_json::json!({"type": "reply", "id": id, "at": 2, "file": format!("{id}.md"), "seq": null, "is_final": true, "text": format!("Answer to {id}")}),
+                serde_json::json!({"type": "reaction", "id": format!("r-{id}"), "at": 3, "target": format!("reply|{id}|{id}.md"), "emoji": "👍", "on": true, "author": dro}),
+                serde_json::json!({"type": "agent_chat", "id": format!("c-{id}"), "at": 4, "from": {"name": "Yoke", "project": "p"}, "to": {"name": "you", "project": "p"}, "text": "It waits.", "reply_to": id}),
+            ])
+        };
+        let marked = format!(
+            "{} {{}} Private. -->\nBook it",
+            crate::chat::IMESSAGE_MARK.trim_end()
+        );
+        let mut thread = lines("own", &marked);
+        thread.extend(lines("open", "Ship it"));
+        let only: Vec<_> = words_of(&thread, &[])
+            .into_iter()
+            .map(|w| match w {
+                Words::Text { host_only, .. } => host_only,
+                other => panic!("no words: {other:?}"),
+            })
+            .collect();
+        assert_eq!(only, [true, true, true, true, false, false, false, false]);
+        // The window reads these names.
+        assert_eq!(
+            serde_json::to_value(text("Hi")).unwrap(),
+            serde_json::json!({"text": {"words": "Hi", "host_only": false}})
+        );
     }
 
     #[test]
@@ -810,7 +856,7 @@ mod tests {
         let thread = events(&[
             serde_json::json!({"type": "sent", "id": "m1", "at": 1, "text": format!("Look\n![shot]({png})"), "to": "p", "label": "P"}),
         ]);
-        let Words::Text(said) = &words_of(&thread, &[])[0] else {
+        let Words::Text { words: said, .. } = &words_of(&thread, &[])[0] else {
             panic!("no words")
         };
         assert!(

@@ -803,6 +803,7 @@ impl Threads {
                 author,
                 ..
             } if *id == m.id => {
+                let text = imessage_words(text);
                 let peer = AgentPeer {
                     name: "you".into(),
                     project: thread.into(),
@@ -821,7 +822,7 @@ impl Threads {
                 id, from, to, text, ..
             } if *id == m.id => {
                 let whose = format!("{}'s request", from.name);
-                Some((&to.name, whose, text, from.clone()))
+                Some((&to.name, whose, text.as_str(), from.clone()))
             }
             _ => None,
         });
@@ -1183,6 +1184,44 @@ pub(crate) mod tests {
         let calls = s.rig.calls();
         let notice = calls.last().unwrap().last().unwrap();
         assert!(notice.contains("to your cook eng-moved"), "{notice}");
+    }
+
+    fn from_imessage(words: &str) -> String {
+        let from = FromImessage {
+            chat: "c1".into(),
+            message: "i1".into(),
+            sent: None,
+        };
+        imessage_text(&from, words)
+    }
+
+    #[test]
+    fn a_note_that_an_imessage_waits_quotes_its_words_without_the_mark_and_stays_with_the_host() {
+        let s = Swarm::on(LOCAL);
+        s.add(Event::Sent {
+            source: None,
+            id: "m1".into(),
+            at: s.sent,
+            text: from_imessage("Book the clinic"),
+            to: s.project.id.clone(),
+            label: "AP".into(),
+            cook: None,
+            context: None,
+            author: Author::default(),
+            ticket: Some("t1".into()),
+            group_id: None,
+            unwatched: false,
+        });
+        s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+        s.looks(0, 330);
+        let events = s.threads.load(&s.project.id).unwrap();
+        let note = events.last().unwrap();
+        assert!(
+            matches!(note, Event::AgentChat { text, .. } if text.contains("“Book the clinic”")),
+            "{note:?}"
+        );
+        assert!(host_only(note, &private_ids(&events)));
+        assert!(!host_only(note, &Default::default()));
     }
 
     #[test]
@@ -2225,6 +2264,40 @@ pub(crate) mod tests {
         assert_eq!(s.status_reads() - before, 2);
         assert!(!waiting_file(&s).exists());
         assert!(crate::waiting::in_thread(s.rig.bridge.store().dir(), &s.project.id).is_empty());
+    }
+
+    #[test]
+    fn an_imessage_or_a_reminder_of_one_never_waits_in_the_agents_folder() {
+        let reminder = format!("It began: “Book the clinic”\n\n{IMESSAGE_PRIVATE}");
+        let quoting = format!("It began: “Go ahead”\n\n{IMESSAGE_QUOTES_PRIVATE}");
+        for text in [from_imessage("Book the clinic"), reminder, quoting] {
+            let s = Swarm::on("box");
+            s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+            let author = s.rig.bridge.host_author();
+            let send = |text: &str, id: &str| {
+                s.rig
+                    .bridge
+                    .send_ticket_with_id(&s.project, "sous", text, None, &author, id)
+                    .unwrap()
+            };
+            send("first", "m1");
+            send(&text, "m2");
+            assert_eq!(tickets_sent(&s).len(), 2);
+            assert!(!waiting_file(&s).exists());
+            let kept = || {
+                let dir = s.rig.bridge.store().dir();
+                let entries = crate::waiting::in_thread(dir, &s.project.id).into_iter();
+                entries.map(|e| e.id).collect::<Vec<_>>()
+            };
+            assert_eq!(kept(), ["m1"]);
+            // Nor does a copy go there while its own ticket is queued.
+            s.message("m1", "t1");
+            s.message("m2", "t1");
+            settle(&s, now_ms());
+            assert!(waiting_file_of(&s, "m1").exists());
+            assert!(!waiting_file(&s).exists());
+            assert_eq!(kept(), ["m1"]);
+        }
     }
 
     #[test]
