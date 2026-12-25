@@ -17,6 +17,7 @@ const tasks = [
   bead("retro", { labels: ["retro"] }),
   bead("access", { labels: ["needs-access"] }),
   bead("needs-you", { labels: ["needs-you"] }),
+  bead("human-only", { labels: ["human-only"] }),
   bead("question", { labels: ["discussion"] }),
   bead("blocked", { status: "blocked" }),
   bead("waits", { dependencies: [{ issue_id: "waits", depends_on_id: "free", type: "blocks" }] as never }),
@@ -115,8 +116,8 @@ it("shows how many Backlog tasks an agent may claim now beside the Backlog count
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector('[data-column="backlog"] .card')).not.toBeNull());
   const lane = el.querySelector('[data-column="backlog"]')!;
-  // Eight tasks, and the epic with no tasks yet, which the claimable count leaves out.
-  expect(lane.querySelector("h3 span")?.textContent).toBe("1 epic, 8 tasks");
+  // Nine tasks, and the epic with no tasks yet, which the claimable count leaves out.
+  expect(lane.querySelector("h3 span")?.textContent).toBe("1 epic, 9 tasks");
   const claimable = lane.querySelector(".lane-claimable")!;
   expect(claimable.textContent).toBe("2 claimable now");
   expect(claimable.getAttribute("title")).toContain("not held, waiting on no open task");
