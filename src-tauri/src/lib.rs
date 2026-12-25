@@ -7443,7 +7443,7 @@ async fn server_move(
     id: String,
 ) -> R<server_move::State> {
     if !g.hosts(&id) {
-        return Err(BridgeError::Refused("Only the project's creator can move it.".into()).into());
+        return Err(BridgeError::Refused("Only the project's owner can move it.".into()).into());
     }
     let (r, t, s) = (
         Arc::clone(r.inner()),
