@@ -67,14 +67,21 @@ export async function startUsage(): Promise<void> {
   render();
 }
 
+/** Points from one edge to the other, both included, no further apart than `step`. */
+function across(from: number, to: number, step: number): number[] {
+  const at = [to - 1];
+  for (let x = from + 1; x < to - 1; x += step) at.push(x);
+  return at;
+}
+
 /** Whether the note can be read now, all of it: asked of the page, since much else can come over it.
  *  Another app's window can too, and the page can't tell, so Yoke has to be in front. */
 function inSight(note: HTMLElement): boolean {
   if (!note.isConnected || document.visibilityState !== "visible" || !document.hasFocus()) return false;
   return [...note.children].every((part) => {
     const { left, right, top, bottom } = part.getBoundingClientRect();
-    return [left + 1, (left + right) / 2, right - 1].every((x) =>
-      [top + 1, (top + bottom) / 2, bottom - 1].every((y) => note.contains(document.elementFromPoint(x, y))));
+    // Closer together than two lines of text, so nothing can hide one between them.
+    return across(top, bottom, 8).every((y) => across(left, right, 40).every((x) => note.contains(document.elementFromPoint(x, y))));
   });
 }
 

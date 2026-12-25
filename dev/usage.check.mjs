@@ -60,22 +60,28 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
     await updated.locator(".autonomy-review .dialog-x").click();
     await updated.locator(".usage-note").waitFor();
     assert.equal(await cards.count(), 1);
-    // Drawn under a dialog, or with a small card over one paragraph, the note isn't seen until that is gone.
+    // Drawn under a dialog, or with a card over a single line of it, the note isn't seen until that is gone.
     const dialog = () => addEventListener("DOMContentLoaded", () => {
       const d = document.createElement("dialog");
       d.id = "over";
       document.body.append(d);
       d.showModal();
     });
-    const card = () => addEventListener("DOMContentLoaded", () => {
+    // Placed as soon as the note is drawn, a quarter of the way down its longest paragraph.
+    const card = () => addEventListener("DOMContentLoaded", () => new MutationObserver((_, seen) => {
+      const boxes = [...document.querySelectorAll(".usage-note p")].map((p) => p.getBoundingClientRect());
+      if (!boxes.length) return;
+      seen.disconnect();
+      const box = boxes.reduce((a, b) => (b.height > a.height ? b : a));
       const d = document.createElement("div");
       d.id = "over";
-      d.style.cssText = "position:fixed;right:0;width:200px;height:30px;top:170px;z-index:50;background:#fff";
+      d.style.cssText = `position:fixed;left:${box.left + 60}px;width:60px;height:14px;top:${box.top + box.height / 4}px;z-index:50;background:#fff`;
       document.body.append(d);
-    });
+    }).observe(document.body, { childList: true, subtree: true }));
     for (const [what, over] of Object.entries({ dialog, card })) {
       const under = await open("ask", 1180, over);
       await under.locator(".usage-note").waitFor();
+      await under.locator("#over").waitFor({ state: "attached" });
       await under.waitForTimeout(2500);
       assert.deepEqual(await told(under, "usage_noted"), [], `a note under a ${what} isn't seen`);
       await under.evaluate(() => document.getElementById("over").remove());
