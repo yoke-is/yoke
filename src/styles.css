@@ -584,6 +584,10 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .channel-row-line ~ .channel-gone { flex: 1 1 100%; padding: 0 4px 2px 22px; }
 .channel-row-line ~ .channel-old { flex: 1 1 100%; padding: 0 4px 2px 22px; }
 .channel-people { flex: 0 0 auto; color: var(--faint); font-size: 11px; font-weight: 400; white-space: nowrap; }
+/* Beside a count there is less room: who the channel is for gives way first (the row's tooltip says it whole), then the name. */
+.channel-row:has(> :is(.channel-mentions, .channel-waiting)) > .channel-name { flex-basis: auto; }
+.channel-row:has(> :is(.channel-mentions, .channel-waiting)) > :is(.channel-people, .channel-agents) { flex-shrink: 1000; overflow: hidden; text-overflow: ellipsis; }
+.channel-row > :is(.channel-hash, .channel-mentions, .channel-waiting) { flex-shrink: 0; }
 .channel-pick { display: flex; align-items: center; gap: 6px; }
 .channel-error { margin: 6px 4px 0; color: var(--danger); font-size: 12px; }
 .channel-row-line { position: relative; flex: 1 1 100%; min-width: 0; display: flex; align-items: center; gap: 2px; }
