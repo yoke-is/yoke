@@ -73,7 +73,16 @@ async function run(engine, who) {
       assert.equal(await items.count(), count);
     }
     assert.equal(await more.count(), 0);
-    await page.locator('[data-channel="general"]').click();
+    const list = page.locator('.threads-list');
+    const left = await list.evaluate((el) => { el.scrollTop = el.scrollHeight; return el.scrollTop; });
+    const elsewhere = async () => { await page.locator('[data-channel="general"]').click(); await list.waitFor({ state: 'detached' }); };
+    await elsewhere();
+    await page.locator('.app-bar .nav-back').click();
+    await list.waitFor();
+    assert.equal(await items.count(), 162, 'Back lists all it had');
+    await page.waitForFunction((top) => Math.abs(document.querySelector('.threads-list').scrollTop - top) <= 1, left, { timeout: 3000 });
+    if (out) await page.screenshot({ path: `${out}/back-${name}.png` });
+    await elsewhere();
     await row.click();
     const again = await listed();
     assert.ok(again.includes('g') && !again.includes('f2') && again.length < 54, 'opened again, it starts from its first page');
