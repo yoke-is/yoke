@@ -587,6 +587,9 @@ describe("a code block", () => {
     expect(press("a\nb [c]\nd", "fence")).toBe("a\n```\nb [c]\n```\nd");
     expect(press("a\n```\nb [c]\n```\nd", "fence")).toBe("a\nb [c]\nd");
     expect(press("```ts\nb|", "fence")).toBe("b|");
+    // Words typed right after the closing fence stay.
+    expect(press("```\nb\n```docs|", "fence")).toBe("b\ndocs|");
+    expect(press("> ```\n> b|\n> ``` docs", "fence")).toBe("> b|\n> docs");
     expect(press("[```\na\n```]", "fence")).toBe("[a]");
     expect(press("> a|", "fence")).toBe("> ```\n> a|\n> ```");
   });

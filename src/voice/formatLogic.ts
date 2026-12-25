@@ -597,7 +597,9 @@ function toggleFence(text: string, start: number, end: number): DraftEdit | null
   if (on) {
     const last = on.close ? text.lastIndexOf("\n", on.end - 1) : on.end;
     const first = Math.min(on.start + on.open, last);
-    const insert = text.slice(first, last);
+    // A line that starts with the fence closes the block, with words after it or not: those stay.
+    const [, quote, after] = /^((?: {0,3}>(?: |$))*)\s*[`~]*\s*(.*)$/.exec(on.close ? text.slice(last + 1, on.end) : "")!;
+    const insert = text.slice(first, last) + (after ? `\n${quote}${after}` : "");
     const put = (n: number) => on.start + Math.max(0, Math.min(insert.length, n - first));
     return { start: on.start, end: on.end, insert, from: put(start), to: put(end) };
   }
