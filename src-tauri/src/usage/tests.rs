@@ -80,6 +80,107 @@ fn a_whole_request_holds_only_what_the_list_says() {
     );
 }
 
+/// Every word `T` can go as, read from serde's own list of them, so one added or renamed is here too.
+fn words<T: serde::de::DeserializeOwned>(unknown: Value) -> Vec<String> {
+    let Err(e) = serde_json::from_value::<T>(unknown) else {
+        panic!("a word that isn't one was taken");
+    };
+    let e = e.to_string();
+    let (_, known) = e.split_once("expected ").unwrap();
+    known
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(Into::into)
+        .collect()
+}
+
+/// Written out from the Mac's lists in yoke.is's src/app-events.js (yoke-is/yoke-website), which
+/// refuses a whole batch for one word that isn't on them. It has some the app doesn't send yet.
+#[test]
+fn every_word_the_app_can_send_is_one_yoke_is_takes() {
+    let on = |sent: Vec<String>, taken: &[&str], least: usize| {
+        assert!(sent.len() >= least, "read only {sent:?}");
+        for word in sent {
+            assert!(taken.contains(&word.as_str()), "yoke.is refuses {word}");
+        }
+    };
+    on(
+        words::<What>(json!({"event": "?"})),
+        &[
+            "app_installed",
+            "app_first_counted",
+            "app_launched",
+            "app_updated",
+            "app_day",
+            "app_feature_used",
+            "app_problem",
+        ],
+        6,
+    );
+    on(
+        words::<Feature>(json!("?")),
+        &[
+            "chat",
+            "board",
+            "library",
+            "memory",
+            "deploy",
+            "shipped",
+            "inbox",
+            "people",
+            "settings",
+            "message_sent",
+            "direct_message_sent",
+            "voice_used",
+            "sketch_attached",
+            "screenshot_taken",
+            "short_recorded",
+            "project_added",
+            "agent_added",
+            "agent_retired",
+            "autonomy_changed",
+            "job_changed",
+            "task_created",
+            "task_moved",
+            "task_changed",
+            "inbox_item_answered",
+            "search",
+            "call",
+            "library_item_added",
+            "memory_saved",
+            "project_shared",
+            "person_invited",
+            "item_link_made",
+            "preview_deployed",
+            "page_made_public",
+            "stop_used",
+        ],
+        29,
+    );
+    on(
+        words::<AgentKind>(json!("?")),
+        &["claude", "codex", "gemini", "antigravity", "grok"],
+        5,
+    );
+    on(
+        words::<Range>(json!("?")),
+        &["0", "1", "2-5", "6-20", "21+"],
+        5,
+    );
+    on(words::<Why>(json!("?")), &["updated", "reset"], 2);
+    // The fields beside those words: a_whole_request_holds_only_what_the_list_says has the others.
+    assert_eq!(
+        json!([
+            What::FirstCounted { why: Why::Reset },
+            What::Updated {
+                from: Version(0, 1, 36)
+            }
+        ]),
+        json!([{"event": "app_first_counted", "why": "reset"}, {"event": "app_updated", "from": "0.1.36"}])
+    );
+}
+
 #[test]
 fn nothing_is_counted_without_a_choice_an_address_or_while_stopped() {
     let day = now(T, "2027-03-01");
