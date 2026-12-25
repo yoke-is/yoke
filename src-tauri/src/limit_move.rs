@@ -21,7 +21,7 @@ mod remote;
 pub use remote::{remote_accounts, remote_hosts, Remote};
 
 const LOG: &str = "limit-moves.jsonl";
-const TICKET_ROUTES: &str = "limit-move-tickets.json";
+pub(crate) const TICKET_ROUTES: &str = "limit-move-tickets.json";
 /// The agents the person keeps paused on a limit: neither the watcher nor Move paused agents
 /// moves them.
 const KEPT: &str = "limit-keep-paused.json";
@@ -433,7 +433,8 @@ pub enum StayWhy {
     NoRoom(Vec<String>),
     /// Its limit resets in this many seconds ([`RESETS_SOON`]).
     ResetsSoon(i64),
-    /// The swarm runtime on this other Mac can't switch an agent's account.
+    /// It runs on this other Mac, where it keeps its account: moved there in place, its
+    /// conversation would stop at a prompt Yoke never answers.
     CantSwitch(String),
 }
 
@@ -482,7 +483,7 @@ impl StayWhy {
             }
             StayWhy::NoRoom(each) => format!("no other account can take it: {}", each.join("; ")),
             StayWhy::CantSwitch(host) => format!(
-                "the swarm runtime on {host} can't switch an agent's account yet. Updating it there lets Yoke move it"
+                "an agent on {host} keeps its account, as its conversation can't follow it to another one. It waits there for its limit to reset"
             ),
             StayWhy::ResetsSoon(secs) => {
                 let minutes = (secs + 59).max(60) / 60;
@@ -614,8 +615,8 @@ pub trait Mover {
     fn log_stay(&self, _stay: &Stay) -> Result<()> {
         Ok(())
     }
-    /// Why `c` can't move however much room another account has: its swarm runtime can't
-    /// switch its account. Such an agent stays where it is, and its account still counts as full.
+    /// Why `c` can't move however much room another account has: its conversation can't follow
+    /// it to another account where it runs. Such an agent stays where it is, and its account still counts as full.
     fn cant_switch(&self, _c: &Cook) -> Option<StayWhy> {
         None
     }
@@ -1503,6 +1504,24 @@ pub(crate) fn record_ticket_move(
     Ok(write_json(&path, &all)?)
 }
 
+/// The tickets that moves have handed to `cook`, including those that reached it by way of others.
+pub(crate) fn tickets_moved_to(
+    store: &Store,
+    project: &str,
+    cook: &str,
+) -> Result<BTreeSet<String>> {
+    let all: TicketRoutes = read_json(&store.dir().join(TICKET_ROUTES))?.unwrap_or_default();
+    let Some(routes) = all.get(project) else {
+        return Ok(BTreeSet::new());
+    };
+    let reaches = |original: &String| {
+        std::iter::successors(routes.get(original), |r| routes.get(&r.ticket))
+            .take(routes.len())
+            .any(|r| r.cook == cook)
+    };
+    Ok(routes.keys().filter(|t| reaches(t)).cloned().collect())
+}
+
 /// Find the agent now responsible for a handed-over ticket, including repeated moves.
 pub(crate) fn ticket_route(store: &Store, project: &str, original: &str) -> Option<TicketRoute> {
     let all: TicketRoutes = read_json(&store.dir().join(TICKET_ROUTES)).ok()??;
@@ -2057,12 +2076,6 @@ pub fn free_name(cook: &str, taken: &[String]) -> String {
         .unwrap_or_else(|| base.to_string())
 }
 
-/// Whether this kitchen has `kitchen move`.
-pub fn has_kitchen_move(b: &KitchenBridge, host: &str, kitchen: &str) -> bool {
-    b.kitchen_call(host, kitchen, &["move", "--help"])
-        .is_ok_and(|h| h.contains("--account"))
-}
-
 /// The error a failed step gives the banner, without raw output.
 pub fn failed(what: &str) -> BridgeError {
     BridgeError::Failed(format!("Yoke couldn't move the agent: {what}."))
@@ -2198,6 +2211,7 @@ pub fn classify(
 /// [`classify`] for this Mac's projects, read now.
 pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
     let store = b.store();
+    let me = crate::owners::current(b);
     let mut agents = Vec::new();
     for p in store
         .load_projects()?
@@ -2209,7 +2223,7 @@ pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
             continue;
         };
         crate::hired_on::stamp(store, p, &mut st)?;
-        crate::owners::stamp(store, &p.id, &mut st, || None)?;
+        crate::owners::stamp_mine(store, &p.id, &mut st)?;
         agents.extend(st.agents.into_iter().map(|a| plan_input(&p.id, a)));
     }
     // The spend caps already read: the plan asks nothing of its own.
@@ -2218,7 +2232,7 @@ pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
     Ok(classify(
         &agents,
         &saved,
-        crate::owners::current(b).as_ref(),
+        me.as_ref(),
         &held_agents(store, now_secs())?,
         &kept_agents(store)?,
     ))
@@ -2287,6 +2301,7 @@ impl Mover for Live<'_> {
     /// asked for reconciled from the live status. The lead itself is never moved ([`cooks_of`]).
     fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
         let store = self.b.store();
+        let me = crate::owners::current(self.b);
         let mut cooks = Vec::new();
         let projects = store.load_projects()?.unwrap_or_default();
         let pending = pending_leads(&move_log(store)?);
@@ -2296,7 +2311,7 @@ impl Mover for Live<'_> {
                 continue;
             };
             crate::hired_on::stamp(store, p, &mut st)?;
-            crate::owners::stamp(store, &p.id, &mut st, || None)?;
+            crate::owners::stamp_mine(store, &p.id, &mut st)?;
             let lead_pending = pending.contains_key(&p.id);
             if lead_pending {
                 observed.insert(
@@ -2328,7 +2343,7 @@ impl Mover for Live<'_> {
         }
         let accts =
             crate::spend::annotate(accounts::list(store, &self.b.cook_usage())?, self.stopped());
-        Ok((cooks, accts, crate::owners::current(self.b)))
+        Ok((cooks, accts, me))
     }
 
     fn apply(&self, m: &Move, _how: &str) -> Result<Applied> {
@@ -2356,9 +2371,9 @@ impl Mover for Live<'_> {
         let k = b.kitchen_of(&p)?;
         let mut status = b.status(&p)?;
         crate::hired_on::stamp(store, &p, &mut status)?;
-        crate::owners::stamp(store, &p.id, &mut status, || None)?;
         let owner = crate::owners::current(b)
             .ok_or_else(|| failed("the current owner couldn't be read"))?;
+        crate::owners::stamp_mine(store, &p.id, &mut status)?;
         let source = status
             .agents
             .iter()
@@ -2708,24 +2723,6 @@ impl Hands for LiveHands<'_> {
         }
         Ok(())
     }
-}
-
-/// `kitchen move` for `cook` onto saved account `to`, or onto this Mac's own login when `to`
-/// is `None`, which kitchen takes as no `--account` at all. A saved account is named in
-/// kitchen's own config first (`register`), as Add agent does, so kitchen can launch it.
-fn kitchen_move(
-    to: Option<&str>,
-    cook: &str,
-    register: impl FnOnce(&str) -> Result<()>,
-    call: impl FnOnce(&[&str]) -> Result<()>,
-) -> Result<()> {
-    let mut args = vec!["move"];
-    if let Some(id) = to {
-        register(id)?;
-        args.extend(["--account", id]);
-    }
-    args.extend(["--", cook]);
-    call(&args)
 }
 
 /// How a replacement starts like the agent it takes over from, read from `kitchen status
@@ -4469,44 +4466,6 @@ mod tests {
     }
 
     #[test]
-    fn kitchen_move_names_a_saved_account_first_and_sends_none_for_this_macs_login() {
-        let run = |to: Option<&str>, cook: &str| {
-            let log = RefCell::new(Vec::<String>::new());
-            kitchen_move(
-                to,
-                cook,
-                |id| {
-                    log.borrow_mut().push(format!("register {id}"));
-                    Ok(())
-                },
-                |args| {
-                    log.borrow_mut().push(args.join(" "));
-                    Ok(())
-                },
-            )
-            .unwrap();
-            log.into_inner()
-        };
-        assert_eq!(run(None, "eng"), ["move -- eng"]);
-        assert_eq!(
-            run(Some("01jwork"), "eng"),
-            ["register 01jwork", "move --account 01jwork -- eng"]
-        );
-        // An account kitchen can't be told about isn't moved onto.
-        let called = Cell::new(false);
-        let r = kitchen_move(
-            Some("01jwork"),
-            "eng",
-            |_| Err(failed("no launcher")),
-            |_| {
-                called.set(true);
-                Ok(())
-            },
-        );
-        assert!(r.is_err() && !called.get());
-    }
-
-    #[test]
     fn a_lead_its_kitchen_could_cut_over_is_left_running_on_its_account() {
         use crate::bridge::tests::Rig;
         use crate::store::LOCAL;
@@ -5445,6 +5404,77 @@ mod tests {
         assert!(tickets[0].contains("Its open ticket was now-full"));
         assert!(tickets[0].ends_with("Fix the login"));
         assert!(tickets[1].ends_with("Then the logout"));
+    }
+
+    #[test]
+    fn an_agent_recorded_under_your_earlier_account_id_is_read_planned_and_moved_as_yours() {
+        use crate::bridge::tests::Rig;
+        let rig = Rig::with_status(
+            r#"{"agents":[{"name":"eng","role":"eng","state":"busy","active":"t1"},{"name":"qa","role":"eng","state":"busy"}]}"#,
+        );
+        let store = rig.bridge.store();
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef").id;
+        let me = crate::owners::tests::sign_in_again(store, &project, "eng", "qa");
+        crate::hired_on::hired(store, &project, "eng", Some("work")).unwrap();
+        let stop = crate::stop::Stop::load(store.dir());
+        let live = Live {
+            b: &rig.bridge,
+            stop: &stop,
+            threads: None,
+        };
+        let (cooks, _, who) = live.read().unwrap();
+        assert_eq!(who.as_ref(), Some(&me));
+        let mine = |name: &str| {
+            let c = cooks.iter().find(|c| c.name == name).unwrap();
+            same_person(c.owner.as_ref().unwrap(), &me)
+        };
+        assert!(mine("eng") && !mine("qa"));
+        let plan = move_plan(&rig.bridge).unwrap();
+        let not_yours = |name: &str| {
+            let p = plan.iter().find(|p| p.cook == name).unwrap();
+            p.how == PlanHow::NotYours
+        };
+        assert!(!not_yours("eng") && not_yours("qa"));
+        let mv = |cook: &str, from: &str| Move {
+            project: project.clone(),
+            cook: cook.into(),
+            from: from.into(),
+            from_label: "Work".into(),
+            to: "claude-default".into(),
+            to_label: "This Mac".into(),
+            active: None,
+            renamed: None,
+            at_percent: Some(90),
+        };
+        // Past the owner check: busy below 98%, it finishes its turn before it is replaced.
+        let waits = live.apply(&mv("eng", "work"), "auto");
+        assert!(matches!(waits.unwrap(), Applied::Waits));
+        // Qa's owner only goes by the person's name: it stays while they haven't said whether it is
+        // theirs and after a no, and is theirs to move after a yes.
+        let qa_moves = || {
+            let plan = move_plan(&rig.bridge).unwrap();
+            let planned = plan
+                .iter()
+                .any(|p| p.cook == "qa" && p.how != PlanHow::NotYours);
+            let (cooks, _, _) = live.read().unwrap();
+            let qa = cooks.iter().find(|c| c.name == "qa").unwrap();
+            let read = same_person(qa.owner.as_ref().unwrap(), &me);
+            let owner_refused = live
+                .apply(&mv("qa", "work"), "auto")
+                .is_err_and(|e| e.to_string().contains("owner or runtime changed"));
+            assert_eq!((planned, read), (!owner_refused, !owner_refused));
+            read
+        };
+        assert!(!qa_moves());
+        let answer = |yours| {
+            crate::owners::claim(store, "user_now", "user_other", yours).unwrap();
+        };
+        answer(Some(false));
+        assert!(!qa_moves());
+        answer(None);
+        assert!(!qa_moves());
+        answer(Some(true));
+        assert!(qa_moves());
     }
 
     /// The log names agents, and a name is used again: once a replacement took over, a new agent

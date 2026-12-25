@@ -268,6 +268,8 @@ pub fn read(
     Ok(lookup(repo, number, destination_only, gh_state))
 }
 
+pub mod ship_board;
+
 /// How far a pull request has shipped: its GitHub state and, once merged, where it is live.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Stage {
@@ -376,18 +378,21 @@ fn shipped_point(repo: &str, gh: Gh) -> Option<Point> {
     }
     let tag = gh(&api(format!("repos/{repo}/releases/latest"), ".tag_name"))?;
     let tag = tag.trim();
-    // Only a tag that goes into the compare path as it is; another (`release/1.0`, `v1+b`) leaves
-    // the stage at Merged, which stays true.
-    let plain = !tag.is_empty()
+    // Another tag leaves the stage at Merged, which stays true.
+    plain_tag(tag).then(|| Point {
+        at: tag.into(),
+        words: format!("release {tag}"),
+    })
+}
+
+/// Whether a tag goes into a request's path as it is; `release/1.0` and `v1+b` don't.
+fn plain_tag(tag: &str) -> bool {
+    !tag.is_empty()
         && !tag.starts_with(['-', '.'])
         && !tag.contains("..")
         && tag
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-    plain.then(|| Point {
-        at: tag.into(),
-        words: format!("release {tag}"),
-    })
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
 fn stage_with(
