@@ -1217,6 +1217,28 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(self.reasons(), {"open": "work is not a closed task", "kind": "work is not a closed task", "dash": "work is not a closed task",
                                           "unknown": "its commits cite a task no tracker here has", "closed": "would-remove"})
 
+    def test_an_ordinary_word_after_a_kind_is_no_task(self):
+        for n, words in enumerate(("add a feature-flag", "now bug-free", "task-based queue", "Feature-X", "a task-list-2 pill")):
+            with self.subTest(words):
+                self.worktree(f"w{n}", f"app-a1b {words}")
+                self.assertEqual(self.reasons()[f"w{n}"], "would-remove")
+        self.worktree("alone", "add a feature-flag")
+        self.assertEqual(self.reasons()["alone"], "its commits cite no task")
+        # A task still counts beside such a word, inside it, or when it is all letters itself.
+        for n, (words, why) in enumerate((("bug-free, see task-a1c", "its commits cite a task no tracker here has"),
+                                          ("task-list.2", "its commits cite a task no tracker here has"),
+                                          ("task-qzkf", "its commits cite a task no tracker here has"),
+                                          ("feature-flag-app-open", "work is not a closed task"),
+                                          ("task-open", "work is not a closed task"))):
+            with self.subTest(words):
+                self.worktree(f"k{n}", f"app-a1b {words}")
+                self.assertEqual(self.reasons()[f"k{n}"], why)
+
+    def test_a_project_named_like_a_kind_has_every_word_after_it_counted(self):
+        self.trackers[str(self.folder)] += [{"id": "feature-a1", "status": "closed", "issue_type": "task"}]
+        self.worktree("named", "app-a1b add a feature-flag")
+        self.assertEqual(self.reasons()["named"], "its commits cite a task no tracker here has")
+
     def test_a_link_in_another_worktrees_packages_counts_as_a_use(self):
         path = self.worktree("done", "app-a1b")
         target = path / "src-tauri" / "target"
