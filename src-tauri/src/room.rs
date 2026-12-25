@@ -3853,6 +3853,7 @@ impl HostRoom {
     ) -> Result<(crate::library_room::Reply, Vec<u8>), String> {
         use crate::library::{Kind, Library, NewItem};
         use crate::library_room::{Ask, Reply};
+        // From a budget of its own, and whether or not the Library can be read.
         if let Ask::Channel { channel, join } = ask {
             return self.channel_answer(member, channel, join, members);
         }
@@ -3867,10 +3868,8 @@ impl HostRoom {
                 .find(|i| &i.id == item)
                 .map_or(0, |i| i.size),
             Ask::Add { .. } | Ask::Edit { .. } => payload.len() as u64,
-            Ask::Remove { .. } | Ask::Restore { .. } => 0,
+            Ask::Remove { .. } | Ask::Restore { .. } | Ask::Channel { .. } => 0,
             Ask::Memory {} => crate::library_room::LIST_COST,
-            // Answered above, from a budget of its own.
-            Ask::Channel { .. } => 0,
         };
         if !self
             .library_budget
@@ -4036,7 +4035,7 @@ impl HostRoom {
                 .map_err(guest_library_error)?;
                 Ok((Reply::Changed { item }, Vec::new()))
             }
-            Ask::Channel { channel, join } => self.channel_answer(member, channel, join, members),
+            Ask::Channel { .. } => unreachable!("answered before the Library is opened"),
         }
     }
 

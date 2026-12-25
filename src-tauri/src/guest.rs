@@ -808,12 +808,17 @@ pub const HOST_TOO_OLD: &str = "The owner's Yoke needs an update before an Admin
 const HOST_TOO_OLD_FOR_CHANNELS: &str =
     "The owner's Yoke needs an update before you can join or leave a channel.";
 
+/// What a join or a leave says when Stop ended its wait: the host's app may have done it.
+const JOIN_STOPPED: &str =
+    "Everything is stopped. After you resume, check whether you're in the channel before trying again.";
+
 /// What a Viewer's window says when joining or leaving a channel failed with `error`: it goes the
 /// way a Library ask does, whose own words would talk of the Library.
 fn join_refusal(error: String) -> String {
     match error.as_str() {
         LIBRARY_HOST_UPDATE => HOST_TOO_OLD_FOR_CHANNELS.into(),
         LIBRARY_OFFLINE | LIBRARY_NO_ANSWER | LIBRARY_WAITING => NO_ANSWER.into(),
+        LIBRARY_STOPPED => JOIN_STOPPED.into(),
         e if crate::library_room::not_an_ask(e) => HOST_TOO_OLD_FOR_CHANNELS.into(),
         _ => error,
     }
@@ -12679,6 +12684,14 @@ pub(crate) mod tests {
             viewer_presses(&mut h, &g, &relay, (id, true), Some(&old)),
             Err(super::HOST_TOO_OLD_FOR_CHANNELS.into())
         );
+        std::thread::scope(|s| {
+            let pressed = s.spawn(|| g.set_joined(ROOM, id, true));
+            wait_for("the join to be asked", 10, || {
+                g.with(ROOM, |r| r.library_pending()).unwrap()
+            });
+            g.with(ROOM, |r| r.stop_library()).unwrap();
+            assert_eq!(pressed.join().unwrap(), Err(super::JOIN_STOPPED.into()));
+        });
         g.with(ROOM, |r| r.connected = false).unwrap();
         assert_eq!(g.set_joined(ROOM, id, true), Err(super::NO_ANSWER.into()));
     }
