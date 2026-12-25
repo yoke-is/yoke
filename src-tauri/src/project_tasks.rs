@@ -50,17 +50,22 @@ const FIELDS: &[&str] = &[
     "started_at",
     "closed_at",
 ];
-/// What bd exports that isn't kept: `owner` is an email address, and the rest bd works out.
+/// What bd exports that isn't kept: `owner` is an email address, `ephemeral` and `wisp_type` say when
+/// bd may delete a task, which the server never does, and the rest bd works out.
 const LEFT_OUT: &[&str] = &[
     "_type",
     "id",
     "owner",
+    "ephemeral",
+    "wisp_type",
     "dependencies",
     "comments",
     "dependency_count",
     "dependent_count",
     "comment_count",
 ];
+/// bd's own records, which its plain export leaves out: made with `--ephemeral`, they aren't tasks.
+const BDS_OWN: &[&str] = &["agent", "role", "message"];
 /// Set when a task is made. bd never changes them, so a copy isn't compared by them.
 const MADE: &[&str] = &["created_at", "created_by"];
 
@@ -271,6 +276,33 @@ impl Bd {
             tasks.insert(task.id.clone(), task);
         }
         Ok((tasks, memories))
+    }
+
+    /// The tasks made with `--ephemeral`, which bd's plain export and its lists leave out.
+    fn ephemeral(&self) -> Result<BTreeMap<String, Task>, String> {
+        let mut tasks = BTreeMap::new();
+        for line in self.run(&["export", "--all"], None)?.lines() {
+            if !line.trim_start().starts_with('{') {
+                continue;
+            }
+            let row: Row = serde_json::from_str(line).map_err(|e| format!("bd export: {e}"))?;
+            let is = |k: &str| row.get(k) == Some(&Value::Bool(true));
+            let kind = row.get("issue_type").and_then(Value::as_str);
+            if !is("ephemeral") || is("is_template") || kind.is_some_and(|k| BDS_OWN.contains(&k)) {
+                continue;
+            }
+            let task = Task::from_bd(row)?;
+            tasks.insert(task.id.clone(), task);
+        }
+        Ok(tasks)
+    }
+
+    /// Everything that moves: what `export` gives, and the tasks it leaves out.
+    fn all(&self) -> Result<Held, String> {
+        let (tasks, memories) = self.export()?;
+        let mut all = self.ephemeral()?;
+        all.extend(tasks);
+        Ok((all, memories))
     }
 
     /// Every status bd takes: its own and any the project configured.
@@ -607,7 +639,7 @@ pub(crate) fn finished(server: &dyn Server) -> Result<bool, String> {
 /// Sends every task and memory to the server and compares what it holds with bd. Returns its counts of them.
 fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
     let as_sent = |(key, text): (&String, &String)| json!({ "key": key, "text": text });
-    let (tasks, memories) = bd.export()?;
+    let (tasks, memories) = bd.all()?;
     let tasks: Vec<Value> = tasks.values().map(Task::to_send).collect();
     let memories: Vec<Value> = memories.iter().map(as_sent).collect();
     let mut held = json!({});
@@ -639,7 +671,7 @@ fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
         }
         after = page["next"].clone();
     }
-    let (here, memories) = bd.export()?;
+    let (here, memories) = bd.all()?;
     let here: BTreeMap<String, Value> = here
         .iter()
         .map(|(id, t)| (id.clone(), t.to_send()))
@@ -817,6 +849,7 @@ pub fn mirror_while(
         .ok_or("The project server sent tasks Yoke can't read.")?;
     let (here, remembered) = bd.export()?;
     let statuses = bd.statuses()?;
+    let mut ephemeral = None;
     let mut rows = String::new();
     let mut wanted = Vec::new();
     let mut known = BTreeSet::new();
@@ -865,6 +898,13 @@ pub fn mirror_while(
         if differs {
             let forced = match held {
                 Some(held) if changed => !versions(&ask()?, &names)?.iter().any(|v| v.same(held)),
+                // One made with `--ephemeral` gets its ordinary copy here: nobody changed it in bd.
+                None if !changed => {
+                    if ephemeral.is_none() {
+                        ephemeral = Some(bd.ephemeral()?);
+                    }
+                    !(ephemeral.as_ref()).is_some_and(|e| e.contains_key(&task.id))
+                }
                 _ => !changed,
             };
             if forced {

@@ -671,6 +671,89 @@ fn after_the_import_bd_refuses_writes_and_follows_the_server() {
     assert_eq!(bd.tasks().unwrap()["tt-3"], now["tt-3"]);
 }
 
+#[test]
+fn a_task_made_ephemeral_moves_too_and_is_an_ordinary_one_from_then_on() {
+    let Some((_dir, bd)) = tracker() else { return };
+    for args in [
+        &[
+            "create",
+            "Scratch",
+            "--id",
+            "tt-4",
+            "--ephemeral",
+            "-l",
+            "red",
+            "-d",
+            "words",
+        ][..],
+        &["dep", "add", "tt-4", "tt-1", "--type", "parent-child"],
+        &["dep", "add", "tt-3", "tt-4"],
+        &["comment", "tt-4", "Said on it"],
+        &[
+            "create",
+            "Over",
+            "--id",
+            "tt-5",
+            "--ephemeral",
+            "--wisp-type",
+            "ping",
+        ],
+        &["close", "tt-5"],
+        &[
+            "create",
+            "bd's own",
+            "--id",
+            "tt-6",
+            "--ephemeral",
+            "-t",
+            "message",
+        ],
+    ] {
+        bd.run(args, None).unwrap();
+    }
+    let ids = |bd: &Bd| bd.tasks().unwrap().into_keys().collect::<Vec<_>>();
+    assert_eq!(ids(&bd), ["tt-1", "tt-2", "tt-3"], "bd's export omits them");
+
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    assert_eq!((moved.tasks, moved.comments), (5, 2));
+    let there = server.task("tt-4");
+    assert_eq!(
+        [
+            &there["title"],
+            &there["description"],
+            &there["parent"],
+            &there["labels"][0]
+        ],
+        ["Scratch", "words", "tt-1", "red"]
+    );
+    assert_eq!(server.task("tt-5")["status"], "closed");
+    assert_eq!(server.task("tt-6"), Value::Null);
+
+    // bd's copy gets them as ordinary tasks, which nobody put back.
+    let quiet = |seq| Mirrored {
+        seq,
+        ..Default::default()
+    };
+    assert_eq!(mirror(&bd, &server, moved.seq).unwrap(), quiet(moved.seq));
+    assert_eq!(ids(&bd), ["tt-1", "tt-2", "tt-3", "tt-4", "tt-5"]);
+    let now = bd.tasks().unwrap();
+    assert_eq!(now["tt-4"].fields["title"], "Scratch");
+    assert_eq!(now["tt-4"].comments[0]["text"], "Said on it");
+    assert_eq!(mirror(&bd, &server, moved.seq).unwrap(), quiet(moved.seq));
+    assert_eq!(bd.tasks().unwrap(), now);
+
+    server.change(
+        "tt-4",
+        json!({ "title": "Kept", "labels": [], "updated_at": "2099-01-01T00:00:00Z" }),
+    );
+    let seq = moved.seq + 1;
+    assert_eq!(mirror(&bd, &server, moved.seq).unwrap(), quiet(seq));
+    let now = bd.tasks().unwrap();
+    assert_eq!(now["tt-4"].fields["title"], "Kept");
+    assert!(now["tt-4"].labels().is_empty());
+}
+
 /// Gets a task into a locked bd behind Yoke's back, as `bd dolt pull` or an older bd's plain
 /// `bd import` can.
 fn slip_in(bd: &Bd, task: &Task, comments: &[Value]) {
