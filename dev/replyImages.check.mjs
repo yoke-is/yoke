@@ -118,8 +118,8 @@ try {
   // A screen reader hears that the picture couldn't load, with the note after the caption.
   const spoken = await media("Option B: wide header").ariaSnapshot();
   console.log(spoken);
-  // Nothing to react with, annotate or choose: the picture isn't there. Option A, which shows, can be chosen.
-  assert.doesNotMatch(spoken, /Thumbs up|Thumbs down|Annotate|Choose/);
+  // Nothing to react with, sketch on or choose: the picture isn't there. Option A, which shows, can be chosen.
+  assert.doesNotMatch(spoken, /Thumbs up|Thumbs down|Sketch|Choose/);
   assert.doesNotMatch(await media("Option C: from elsewhere").ariaSnapshot(), /Choose/);
   assert.match(await media("Option A: tighter header").ariaSnapshot(), /button "Choose option A"/);
   assert.match(spoken, /button "Option B: wide header \(couldn'?'t load\)" \[disabled\]/);

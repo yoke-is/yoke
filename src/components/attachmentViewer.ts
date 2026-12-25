@@ -1,13 +1,13 @@
 // An attachment or a message's image, shown large over the window. A PDF opens on the picture
 // of its first page and fills in the rest, a few pages at a time, as the person scrolls.
-import { Copy, Download, MessageSquare, Video } from "lucide";
+import { Copy, Download, MessageSquare } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
 import { callOwner } from "../role";
 import { cameraToggle } from "./cameraBubble";
 import { writeClipboard } from "./copyButton";
 import { blogShare } from "./blogShare";
-import { CanvasIcon, iconButton, ShareBoxIcon } from "./icons";
+import { iconButton, ScreenRecordIcon, ShareBoxIcon, SketchPencilIcon } from "./icons";
 import { topLayer } from "./modal";
 import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
 import { createViewerAnnotation } from "./viewerAnnotation";
@@ -180,7 +180,7 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     return true;
   }, "Image copied.", "Couldn't copy the image. Try again."), "viewer-action");
   const download = iconButton(Download, "Download", () => void run(() => actions.download(image.src), "Image saved.", "Couldn't save the image. Try again."), "viewer-action");
-  const annotate = iconButton(CanvasIcon, "Annotate", () => { if (!busy) startAnnotation(); }, "viewer-action");
+  const annotate = iconButton(SketchPencilIcon, "Sketch", () => { if (!busy) startAnnotation(); }, "viewer-action");
   const original = image.src;
   const canChat = () => !actions.requiresAnnotationToChat || image.src !== original;
   const chat = iconButton(MessageSquare, "Chat", () => {
@@ -198,7 +198,7 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     note.textContent = available ? "" : explanation;
   };
   updateChat();
-  const video = actions.video && iconButton(Video, "Video", () => {
+  const video = actions.video && iconButton(ScreenRecordIcon, "Video", () => {
     if (busy) return;
     close();
     actions.video?.();

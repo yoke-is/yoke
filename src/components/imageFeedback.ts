@@ -1,4 +1,4 @@
-// The toolbar on an image in a chat message: thumbs up, thumbs down and Annotate. Each one
+// The toolbar on an image in a chat message: thumbs up, thumbs down and Sketch. Each one
 // answers with a reply quoting that image, so the thread keeps it and the agent gets it.
 import { Check, ThumbsDown, ThumbsUp } from "lucide";
 import { render } from "../app";
@@ -15,7 +15,7 @@ import { openThread } from "../threadOpen";
 import { draw, moveSketch } from "./attachments";
 import { currentChannel } from "./channelsPanel";
 import { replyTo } from "./composer";
-import { CanvasIcon, icon, iconButton } from "./icons";
+import { icon, iconButton, SketchPencilIcon } from "./icons";
 import type { ImageTools } from "./messageImage";
 
 const NAMES: Record<Reaction, string> = { up: "thumbs up", down: "thumbs down" };
@@ -76,7 +76,7 @@ export function imageTools(p: Project, key: string): ImageTools {
     }
     // Attaching a drawing is the host's: a guest's window attaches nothing.
     const annotate = roleIn(p.id) === "host"
-      ? iconButton(CanvasIcon, "Annotate", () => void annotateImage(p, ref, src, img), "image-tool")
+      ? iconButton(SketchPencilIcon, "Sketch", () => void annotateImage(p, ref, src, img), "image-tool")
       : null;
     const bar = h("div", { class: "image-tools", role: "toolbar", "aria-label": `${alt || "Image"}: feedback` }, ...buttons, annotate);
     const shown = (["up", "down"] as Reaction[]).filter((r) => counts[r] > 0);
@@ -104,7 +104,7 @@ async function annotateImage(p: Project, ref: Parameters<typeof replyTo>[1], src
     moveSketch(p.id, openThread(p.id)?.root ?? "");
     render();
   } catch (e) {
-    chat.sendError.set(p.id, "Couldn't open that image to annotate. Try again once it has loaded.");
+    chat.sendError.set(p.id, "Couldn't open that image to sketch on. Try again once it has loaded.");
     console.error("annotate failed", e);
     render();
   }

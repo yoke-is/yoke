@@ -1,4 +1,4 @@
-// Headless check of an image's feedback toolbar in the mock: hover, react, keyboard, annotate, choose an option.
+// Headless check of an image's feedback toolbar in the mock: hover, react, keyboard, sketch, choose an option.
 //   python3 scripts/check-ui.py -- node dev/imageFeedback.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -50,7 +50,7 @@ try {
 
   await page.keyboard.press('Tab');
   await page.keyboard.press('Tab');
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Annotate');
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Sketch');
   await page.keyboard.press('Enter');
   await page.locator('.inline-sketch').waitFor({ timeout: 15000 });
   await page.locator('.inline-sketch .excalidraw').waitFor({ timeout: 20000 });

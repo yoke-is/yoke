@@ -40,11 +40,11 @@ describe("an image's feedback toolbar", () => {
     document.body.replaceChildren();
   });
 
-  it("offers thumbs up, thumbs down and Annotate as labelled buttons on the image", async () => {
+  it("offers thumbs up, thumbs down and Sketch as labelled buttons on the image", async () => {
     const el = await toolbar();
     const bar = el.querySelector('[role="toolbar"]')!;
     expect(bar.getAttribute("aria-label")).toBe("After: feedback");
-    expect([...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Thumbs up", "Thumbs down", "Annotate"]);
+    expect([...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Thumbs up", "Thumbs down", "Sketch"]);
     expect(bar.querySelectorAll('[aria-pressed="false"]')).toHaveLength(2);
   });
 
@@ -88,7 +88,7 @@ describe("an image's feedback toolbar", () => {
     const el = await toolbar();
     Object.defineProperty(el.querySelector("img")!, "naturalWidth", { value: 400 });
     Object.defineProperty(el.querySelector("img")!, "naturalHeight", { value: 300 });
-    el.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!.click();
+    el.querySelector<HTMLButtonElement>('[aria-label="Sketch"]')!.click();
     await flush();
     expect(replyTo).toHaveBeenCalledWith(p, expect.objectContaining({ id: "m1", source, image: 2 }), "general");
     expect(moveSketch).toHaveBeenCalledWith("p", "");
@@ -104,7 +104,7 @@ describe("an image's feedback toolbar", () => {
     const el = await toolbar();
     Object.defineProperty(el.querySelector("img")!, "naturalWidth", { value: 400 });
     Object.defineProperty(el.querySelector("img")!, "naturalHeight", { value: 300 });
-    el.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!.click();
+    el.querySelector<HTMLButtonElement>('[aria-label="Sketch"]')!.click();
     await flush();
     expect(draw).toHaveBeenCalledOnce();
     expect(replyTo).not.toHaveBeenCalled();
@@ -120,16 +120,16 @@ describe("an image's feedback toolbar", () => {
     expect(el.querySelector<HTMLButtonElement>('[aria-label="Thumbs down"]')!.disabled).toBe(false);
   });
 
-  it("gives a guest reactions but not Annotate, which attaches from the host's Mac", async () => {
+  it("gives a guest reactions but not Sketch, which attaches from the host's Mac", async () => {
     app.state.role = "guest";
     const el = await toolbar();
-    expect(el.querySelector('[aria-label="Annotate"]')).toBeNull();
+    expect(el.querySelector('[aria-label="Sketch"]')).toBeNull();
     expect(el.querySelector('[aria-label="Thumbs up"]')).not.toBeNull();
   });
 
   it("offers Choose first on an image captioned as an option, and nowhere else", async () => {
     const el = await toolbar(2, "B: Dark header");
-    expect([...el.querySelectorAll('[role="toolbar"] button')].map((b) => b.getAttribute("aria-label"))).toEqual(["Choose option B", "Thumbs up", "Thumbs down", "Annotate"]);
+    expect([...el.querySelectorAll('[role="toolbar"] button')].map((b) => b.getAttribute("aria-label"))).toEqual(["Choose option B", "Thumbs up", "Thumbs down", "Sketch"]);
     expect(el.querySelector('[aria-label="Choose option B"]')!.getAttribute("aria-pressed")).toBe("false");
     expect(el.querySelector(".media-caption")?.textContent).toBe("B: Dark header");
     expect((await toolbar(2, "After")).querySelector(".image-choose")).toBeNull();
@@ -176,7 +176,7 @@ describe("an image's feedback toolbar", () => {
     const el = await toolbar(2, "Option B");
     Object.defineProperty(el.querySelector("img")!, "naturalWidth", { value: 400 });
     Object.defineProperty(el.querySelector("img")!, "naturalHeight", { value: 300 });
-    el.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!.click();
+    el.querySelector<HTMLButtonElement>('[aria-label="Sketch"]')!.click();
     await flush();
     expect(replyTo).toHaveBeenCalledWith(p, expect.objectContaining({ image: 2, option: "B", text: "[Option B, image 2]" }), "general");
   });

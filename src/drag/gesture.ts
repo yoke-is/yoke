@@ -258,7 +258,7 @@ export function installDragToChat(): void {
         const attachment = shown === picture ? undefined : (text: string) => attachQuestionImage(current, text, name, shown);
         if (block === null && !attachment) return;
         if (rect.left < window.innerWidth && rect.top < window.innerHeight) topLayer().append(outline);
-        const context = block ?? contextBlock([{ kind: "region", text: "Image of the annotated selection" }], location);
+        const context = block ?? contextBlock([{ kind: "region", text: "Sketch on the selected image" }], location);
         const pop = openPopover(current, rect, context, () => {
           outline.remove();
           if (popover === pop) popover = null;

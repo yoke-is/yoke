@@ -14,7 +14,7 @@ const box = (page, sel) => page.locator(sel).first().evaluate((el) => { const r 
 const reaches = (locator) => locator.evaluate((el) => { const r = el.getBoundingClientRect(); const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!hit && (hit === el || el.contains(hit)); });
 
 async function run(name, browser) {
-  // quote: Annotate on an image, which opens the sketch above a reply quote of it.
+  // quote: Sketch on an image, which opens the sketch above a reply quote of it.
   const open = async (width, height, { quote = true } = {}) => {
     const page = await browser.newPage({ viewport: { width, height } });
     const errors = [];
@@ -25,7 +25,7 @@ async function run(name, browser) {
     const media = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
     await media.waitFor();
     await media.locator('img').hover();
-    await media.getByRole('button', { name: 'Annotate' }).click();
+    await media.getByRole('button', { name: 'Sketch' }).click();
     await page.locator('.inline-sketch .excalidraw').waitFor({ timeout: 20000 });
     if (!quote) await page.locator('.reply-quote button.reply-cancel').click();
     await page.waitForTimeout(1000);

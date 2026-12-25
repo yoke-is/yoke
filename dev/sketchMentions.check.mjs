@@ -20,7 +20,7 @@ async function run(name, browser) {
   const media = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
   await media.waitFor();
   await media.locator('img').hover();
-  await media.getByRole('button', { name: 'Annotate' }).click();
+  await media.getByRole('button', { name: 'Sketch' }).click();
   await page.locator('.inline-sketch .excalidraw').waitFor({ timeout: 20000 });
   await page.waitForTimeout(1000);
 
