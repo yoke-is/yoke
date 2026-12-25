@@ -301,7 +301,10 @@ describe("a person's card", () => {
     const theirs = line(me, 300);
     over(theirs.pill);
     rest();
-    expect(card()!.querySelector("button")!.textContent).toBe("Message Mo");
+    const message = card()!.querySelector("button")!;
+    expect(message.textContent).toBe("Message Mo");
+    message.click();
+    expect(dm.openDm).toHaveBeenLastCalledWith("p", "h1");
     leave();
     // This person's id in the other project is someone else here.
     const other = line(ana, 200);
