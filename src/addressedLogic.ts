@@ -2,7 +2,6 @@
 // "@dune, …". What it asks is then not theirs to answer. src-tauri/src/addressed.rs decides the
 // same for Away (test-fixtures/agent-addressed-posts.json).
 
-import { mentionsAny } from "./peopleMentionLogic";
 import { markerLines, mentionKey, stripMarkers } from "./thread";
 
 export interface AgentNames {
@@ -11,31 +10,38 @@ export interface AgentNames {
   leads: readonly string[];
   /** What else reaches an agent after an @. */
   agents: readonly string[];
-  /** The viewer's own handles. They win over an agent's, so nothing asked of the viewer is missed. */
+  /** The viewer's own handles, and the groups' that reach them. They win over an agent's, so nothing asked of the viewer is missed. */
   viewer: readonly string[];
 }
 
 // Who wrote it, the tasks it is about and an ARCI letter can come first.
 const BEFORE = /^\s*(?:\*\*[^*\n]+:\*\*\s+)?(?:re: \S+\s+)*[*_]*(?:\[[ARCI]\]\s*)?[*_]*/;
-const BY_NAME = /^for\s+([^\n:,—–*]{1,80}?)[*_]*\s*[:,—–][*_]*\s*([^\s:,]*)/i;
+const BY_NAME = /^for\s+([^\n:,—–]{1,80})[:,—–]/i;
 // A bare "@dune is stuck" or "@dune can't" is about the agent, not to it.
 const BY_HANDLE = /^(?:for\s+)?@([\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])?)(?:[\s,]+@[\p{L}\p{M}\p{N}_.-]+)*[*_]*(?:\s*[:,—–]|\s+(?:please|what|which|who|when|where|why|how|(?:can|could|will|would|do|did|are|were|have|should|shall|may)\s+(?:you|we|i))(?![\p{L}\p{N}_]))/iu;
 
-/** Whether `text` opens by speaking to an agent and @-mentions the viewer nowhere. */
+const MENTION = /(?:^|[^\p{L}\p{M}\p{N}@])@([\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])?)/gu;
+const AND = /^\s*for\s|,|\s(?:and|&)\s/i;
+const bare = (name: string) => name.replace(/^[\s*_]+|[\s*_]+$/g, "");
+
+/** Whether `text` opens by speaking to an agent and not to the viewer too, and @-mentions the
+ *  viewer nowhere, in bold and brackets included. */
 export function speaksToAgent(text: string, names: AgentNames): boolean {
   if (!/for\s|@/i.test(text)) return false;
   const words = markerLines(stripMarkers(text)).filter((line) => !line.startsWith(">")).join("\n");
-  if (mentionsAny(words, names.viewer)) return false;
   const viewer = new Set(names.viewer.map(mentionKey));
   const leads = new Set(names.leads.map(mentionKey));
   const agents = new Set(names.agents.map(mentionKey));
-  const lead = (name: string) => leads.has(mentionKey(name.trim())) && !viewer.has(mentionKey(name.trim()));
-  const agent = (handle: string) => lead(handle) || (agents.has(mentionKey(handle)) && !viewer.has(mentionKey(handle)));
+  const isViewer = (name: string) => viewer.has(mentionKey(name));
+  const lead = (name: string) => leads.has(mentionKey(name)) && !isViewer(name);
+  const agent = (handle: string) => lead(handle) || (agents.has(mentionKey(handle)) && !isViewer(handle));
+  if ([...words.matchAll(MENTION)].some((m) => isViewer(m[1].replace(/^_+|_+$/g, "")))) return false;
   // "**For Dragon:**" is written as a signature is, so the start is tried as it stands too.
   return [words.replace(/^[\s*_]+/, ""), words.replace(BEFORE, "")].some((said) => {
-    const handle = BY_HANDLE.exec(said);
-    if (handle && agent(handle[1])) return true;
-    const name = BY_NAME.exec(said);
-    return !!name && name[1].split(" and ").every(lead) && !viewer.has(mentionKey(name[2]));
+    const handle = BY_HANDLE.exec(said)?.[1];
+    const name = BY_NAME.exec(said)?.[1];
+    if (!(handle && agent(handle)) && !name?.split(AND).every((n) => lead(bare(n)))) return false;
+    // Everyone it opens by naming: "For Dragon, AP and DROdio: …".
+    return !said.split(/[:—–\n]/)[0].split(AND).some((n) => isViewer(bare(n)));
   });
 }

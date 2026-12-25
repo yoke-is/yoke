@@ -2063,6 +2063,29 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         post_as_written(&s, "o1", 2_000, &format!("For Dragon: {ask}"));
         assert_eq!(tick(&s, 3_000, true).pending, 0);
         assert!(sends(&s.plow).is_empty());
+        // An agent here, by its own name, its shown name or a session's, and another project's lead.
+        let store = s.rig.bridge.store();
+        let me = crate::owners::Who {
+            name: "Pat".into(),
+            user_id: None,
+        };
+        crate::owners::hired(store, &s.project, "eng1", Some(me)).unwrap();
+        crate::agents::set_alias(store, &s.project, "eng1", "Fern").unwrap();
+        store::write_json(
+            &store.dir().join("session-members.json"),
+            &serde_json::json!({ &s.project: [{"name": "laptop", "by": "Pat", "at": 1}] }),
+        )
+        .unwrap();
+        bots::set_alias(store, "grok", "cht_grok").unwrap();
+        for (i, name) in ["eng1", "Fern", "laptop", "grok", "yoke"]
+            .iter()
+            .enumerate()
+        {
+            let text = format!("@{name} can you rebase #12?");
+            post_as_written(&s, &format!("a{i}"), 3_100, &text);
+            assert_eq!(tick(&s, 3_200, true).pending, 0, "{name}");
+        }
+        assert!(sends(&s.plow).is_empty());
         // The same question asked of no agent is the person's.
         post_as_written(&s, "o2", 4_000, ask);
         tick(&s, 5_000, true);

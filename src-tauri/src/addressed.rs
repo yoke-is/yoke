@@ -60,46 +60,61 @@ impl Names {
     }
 
     fn lead(&self, name: &str) -> bool {
-        let key = mention_key(name.trim());
-        self.leads.contains(&key) && !self.host.contains(&key)
+        self.leads.contains(&mention_key(name)) && !self.is_host(name)
     }
 
     fn agent(&self, handle: &str) -> bool {
-        let key = mention_key(handle);
-        (self.leads.contains(&key) || self.agents.contains(&key)) && !self.host.contains(&key)
+        self.lead(handle) || (self.agents.contains(&mention_key(handle)) && !self.is_host(handle))
+    }
+
+    fn is_host(&self, name: &str) -> bool {
+        self.host.contains(&mention_key(name))
+    }
+
+    /// Whether `@handle` reaches the host: their own, or a group's that no agent has as its name.
+    fn reaches_host(&self, handle: &str) -> bool {
+        let handle = handle.trim_matches('_');
+        self.is_host(handle)
+            || (matches!(mention_key(handle).as_str(), "all" | "all-people") && !self.agent(handle))
     }
 
     /// Whether `words`, without Yoke's markers, code or quotes, open by speaking to an agent and
-    /// @-mention the host nowhere.
+    /// not to the host too, and @-mention the host nowhere.
     pub fn speaks_to_agent(&self, words: &str) -> bool {
-        static RE: OnceLock<[Regex; 4]> = OnceLock::new();
-        let [before, by_name, by_handle, mention] = RE.get_or_init(|| {
+        static RE: OnceLock<[Regex; 5]> = OnceLock::new();
+        let [before, by_name, by_handle, mention, and] = RE.get_or_init(|| {
             const HANDLE: &str = r"@([\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])?)";
             [
                 // Who wrote it, the tasks it is about and an ARCI letter can come first.
                 r"\A\s*(?:\*\*[^*\n]+:\*\*\s+)?(?:re: \S+\s+)*[*_]*(?:\[[ARCI]\]\s*)?[*_]*".into(),
-                r"\A(?i:for)\s+([^\n:,—–*]{1,80}?)[*_]*\s*[:,—–][*_]*\s*([^\s:,]*)".into(),
+                r"\A(?i:for)\s+([^\n:,—–]{1,80})[:,—–]".into(),
                 // A bare "@dune is stuck" or "@dune can't" is about the agent, not to it.
                 format!(
                     r"\A(?i:for\s+)?{HANDLE}(?:[\s,]+@[\w.-]+)*[*_]*(?:\s*[:,—–]|\s+(?i:please|what|which|who|when|where|why|how|(?:can|could|will|would|do|did|are|were|have|should|shall|may)\s+(?:you|we|i))\b)"
                 ),
-                format!(r"(?:^|[^\w@]){HANDLE}"),
+                format!(r"(?:^|[^\p{{L}}\p{{M}}\p{{N}}@]){HANDLE}"),
+                r"(?i)\A\s*for\s|,|\s(?:and|&)\s".into(),
             ]
             .map(|p: String| Regex::new(&p).expect("valid"))
         });
-        if (mention.captures_iter(words)).any(|m| self.host.contains(&mention_key(&m[1]))) {
+        if (mention.captures_iter(words)).any(|m| self.reaches_host(&m[1])) {
             return false;
         }
+        let bare = |name: &str| {
+            name.trim_matches(|c: char| c.is_whitespace() || "*_".contains(c))
+                .to_string()
+        };
         // "**For Dragon:**" is written as a signature is, so the start is tried as it stands too.
-        let bare = words.trim_start().trim_start_matches(['*', '_']);
-        [bare, &words[before.find(words).map_or(0, |m| m.end())..]]
-            .into_iter()
-            .any(|said| {
-                by_handle.captures(said).is_some_and(|m| self.agent(&m[1]))
-                    || by_name.captures(said).is_some_and(|m| {
-                        m[1].split(" and ").all(|name| self.lead(name))
-                            && !self.host.contains(&mention_key(&m[2]))
-                    })
-            })
+        let as_written = words.trim_start_matches(|c: char| c.is_whitespace() || "*_".contains(c));
+        let after = &words[before.find(words).map_or(0, |m| m.end())..];
+        [as_written, after].into_iter().any(|said| {
+            let to_agent = by_handle.captures(said).is_some_and(|m| self.agent(&m[1]))
+                || by_name
+                    .captures(said)
+                    .is_some_and(|m| and.split(&m[1]).all(|name| self.lead(&bare(name))));
+            // Everyone it opens by naming: "For Dragon, AP and DROdio: …".
+            let named = said.split([':', '—', '–', '\n']).next().unwrap_or_default();
+            to_agent && !and.split(named).any(|name| self.is_host(&bare(name)))
+        })
     }
 }
