@@ -580,7 +580,7 @@ impl Threads {
             let mut tickets = Vec::new();
             if has {
                 tickets.extend(latest_reminder(bridge, &project, events, message));
-                tickets.extend(ticket.map(|t| (t, words_went(events, message, at))));
+                tickets.extend(ticket.iter().map(|t| (t.clone(), words_went(events, message, at))));
             }
             if self.at_work(bridge, thread, &project, events, message, &tickets, now) != Some(false)
             {
