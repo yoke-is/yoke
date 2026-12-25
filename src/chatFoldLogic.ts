@@ -1,5 +1,7 @@
 import { isUrgent, needsAnswer, stripMarkers, type ReplyPart } from "./thread";
 
+import { offersOption } from "./imageFeedbackLogic";
+
 /** One piece of a turn's replies as the main chat draws them: a reply shown as it is, or a run of
  *  routine progress updates folded under one disclosure (`at`: the replies' indexes, in order). */
 export type FoldPiece = { kind: "reply"; at: number } | { kind: "fold"; at: number[] };
@@ -14,9 +16,10 @@ const QUESTION = /\?[*_~`"'\u201d\u2019)\]]*(\s|$)/;
 
 /** Whether a reply is a routine progress update, which folds away while the work runs: not a
  *  final answer or status line, not edited by a reviewer, and carrying nothing that asks for a
- *  person's attention (a question, an urgent or needs-answer mark, an @-mention, a blocker or an
- *  approval). One that may ask or warn of something stays even once the answer is in, since the
- *  answer might not repeat it, or might have come before it. */
+ *  person's attention (a question, an urgent or needs-answer mark, an @-mention, a blocker, an
+ *  approval, or a picture captioned as an option to choose). One that may ask or warn of something
+ *  stays even once the answer is in, since the answer might not repeat it, or might have come
+ *  before it. */
 export function routine(r: ReplyPart): boolean {
   if (r.isFinal || r.note || r.review || needsAnswer(r.text) || isUrgent(r.text)) return false;
   // Any other mark is for Yoke to act on, so it isn't routine.
@@ -24,7 +27,7 @@ export function routine(r: ReplyPart): boolean {
   const text = stripMarkers(r.text);
   if (text.startsWith("_Reviewer objected:")) return false;
   if (QUESTION.test(text) || /(^|[\s(])@\S/.test(text) || ATTENTION.test(text)) return false;
-  return true;
+  return !offersOption(text);
 }
 
 /** How to draw a turn's replies. While the work runs, each run of two or more routine updates folds

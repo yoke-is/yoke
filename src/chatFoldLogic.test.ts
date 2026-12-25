@@ -3,6 +3,7 @@ import { foldLabel, foldReplies, routine } from "./chatFoldLogic";
 import { turns, type ChatEvent, type ReplyPart } from "./thread";
 
 const progress = (text: string, n = 0): ReplyPart => ({ key: `reply|t|t.${n}.md`, at: n, text, isFinal: false });
+const picture = (caption: string) => `![${caption}](data:image/png;base64,iVBORw0KGgo=)`;
 const final = (text: string, n = 9): ReplyPart => ({ key: `reply|t|t.md`, at: n, text, isFinal: true });
 
 describe("routine", () => {
@@ -58,6 +59,15 @@ describe("routine", () => {
       expect(routine(progress(text))).toBe(false);
     });
 
+  it("never folds an update whose picture is captioned as an option", () => {
+    for (const caption of ["Option A", "B: Dark header", "(C) Wide"]) expect(routine(progress(`Two looks so far.\n\n${picture(caption)}`)), caption).toBe(false);
+  });
+
+  it("folds one whose picture is no option, or that only quotes or shows the code of one", () => {
+    for (const text of [picture("The pricing page"), picture("Option A vs Option B"), picture(""), `> ${picture("Option A")}`, `\`\`\`\n${picture("Option A")}\n\`\`\``, "Drew Option A."])
+      expect(routine(progress(text)), text).toBe(true);
+  });
+
   it("never folds a line Yoke marked for the person", () => {
     expect(routine(progress("<!-- yoke:needs-answer -->\nPick one."))).toBe(false);
     expect(routine(progress("<!-- yoke:urgent -->\nThe site is down."))).toBe(false);
@@ -80,6 +90,11 @@ describe("foldReplies", () => {
     expect(foldReplies([progress("Reading.", 0), final("Done.", 1)])).toEqual([{ kind: "fold", at: [0] }, { kind: "reply", at: 1 }]);
     expect(foldReplies([progress("Reading.", 0)])).toEqual([{ kind: "reply", at: 0 }]);
     expect(foldReplies([progress("Reading.", 0), progress("Writing.", 1)])).toEqual([{ kind: "reply", at: 0 }, { kind: "reply", at: 1 }]);
+  });
+
+  it("leaves option pictures in view once the answer is in, and folds the other updates", () => {
+    const replies = [progress("Reading.", 0), progress(picture("Option A"), 1), progress(picture("Option B"), 2), progress("Checking.", 3), final("Which do you prefer?", 4)];
+    expect(foldReplies(replies)).toEqual([{ kind: "fold", at: [0] }, { kind: "reply", at: 1 }, { kind: "reply", at: 2 }, { kind: "fold", at: [3] }, { kind: "reply", at: 4 }]);
   });
 
   it("leaves a question among the updates in view, folding the runs either side of it apart", () => {

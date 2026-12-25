@@ -3,6 +3,7 @@
 import type { ReplyReference } from "./replyLogic";
 import { decodeReply } from "./replyLogic";
 import type { Author, Turn } from "./thread";
+import { parseMarkdown } from "./markdown";
 
 export type Reaction = "up" | "down";
 export const REACTION_TEXT: Record<Reaction, string> = { up: "👍", down: "👎" };
@@ -22,6 +23,12 @@ export function captionOption(alt: string): { option: string; rest: string } | n
   // Only "Option x" may be lower case: a bare "a." or "(b)" is as likely a list mark as a choice.
   if (!m || !letter || (!m[1] && letter !== letter.toUpperCase())) return null;
   return COMPARES.test(alt) ? null : { option: letter.toUpperCase(), rest: alt.slice(m[0].length).trim() };
+}
+
+/** Whether a message shows a picture captioned as an option, so one a person can choose. */
+export function offersOption(text: string): boolean {
+  // Most messages hold no picture, so they aren't parsed.
+  return text.includes("![") && parseMarkdown(text).some((b) => b.kind === "image" && captionOption(b.alt) !== null);
 }
 
 /** What a person sends to choose an option: the reply quoting its image carries the letter too. */
