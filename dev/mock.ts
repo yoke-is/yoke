@@ -235,7 +235,7 @@
 //   unreachable         remote hosts are unreachable
 //   update=ready|error  an update is ready (its prompt opens a second after load), or the
 //                       check fails; default: none is offered, so no prompt covers a shot
-//   updated             the page reloaded after an update (the mock sets it)
+//   updated             the page reloaded after an update (the mock sets it); `updated=slow` takes 2.5 s to find What's new
 //   visual-work         the production media renderer fixture
 //   voice[=denied|notyou|unchecked]  the mock's voice replay: mic denied, or a voice judged not
 //                       the person's or not checked
@@ -2846,6 +2846,7 @@ mockIPC(async (cmd, args) => {
         return (a.again || seen !== releasedNotes.version) ? releasedNotes : null;
       }
       // After the mock's restart (`updated=1`), once until "Got it"; from the label, always.
+      if (params.get("updated") === "slow") await new Promise((r) => setTimeout(r, 2500));
       if (!updated || (!a.again && localStorage.getItem("yoke-mock-seen") === "0.2.0")) return null;
       // The mock updates to 0.2.0; its notes are v0.1.10's, the first written with demos.
       return { version: "0.2.0", notes: WHATS_NEW_NOTES };

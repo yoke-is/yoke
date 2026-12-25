@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { onUsed } from "./called";
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, openBead, POLL_MS, stopBoard } from "./board";
 import { room, beads } from "./boardTestFixtures";
@@ -20,8 +21,11 @@ it("lets someone who may work add a task, hand it over and write about it", asyn
   const { el, call } = await board(true);
   const holder = el.querySelector<HTMLSelectElement>(".drawer .server-task-holder")!;
   expect([...holder.options].map((o) => o.value)).toEqual(expect.arrayContaining(["", "Hana", "Vera"]));
+  const counted: string[] = [];
+  onUsed((f) => counted.push(f));
   holder.value = "Vera";
   holder.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(counted).toEqual(["task_changed"]));
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_write", { id: room.id, bead: beads[0].id, write: { kind: "assignee", assignee: "Vera" } }));
   const title = el.querySelector<HTMLInputElement>(".new-task-title")!;
   title.value = "Water";

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { onUsed } from "./called";
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
 import { optionTexts, peopleBox, peoplePicker, removePerson, selectPerson, selectedPerson } from "./boardPeopleTestHelpers";
@@ -72,10 +73,13 @@ it("keeps the draft, caret and keyboard choice when a poll redraws the picker", 
 
 it("assigns the task to the person picked, with an Undo", async () => {
   const { pick, call, el } = await setup();
+  const counted: string[] = [];
+  onUsed((f) => counted.push(f));
   await vi.waitFor(() => expect(optionTexts(pick())).toContain("DROdio"));
   selectPerson(pick(), "DROdio");
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_write", { id: "p", bead: "demo-1", write: { kind: "assignee", assignee: "DROdio" } }));
   await vi.waitFor(() => expect(el.textContent).toContain("Assigned to DROdio."));
+  expect(counted).toEqual(["task_changed"]);
   expect(selectedPerson(pick())).toBe("DROdio");
   [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Undo")!.click();
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_write", { id: "p", bead: "demo-1", write: { kind: "assignee", assignee: "" } }));

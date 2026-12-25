@@ -226,40 +226,77 @@ describe("the note", () => {
     vi.useFakeTimers();
     mac = { ...mac, on: true };
     await startUsage();
-    const min = (n: number) => vi.advanceTimersByTime(n * 60_000);
+    const min = (n: number) => vi.advanceTimersByTimeAsync(n * 60_000);
     const note = usageNote(false)!;
     const at = onPage(note);
-    min(5);
+    await min(5);
     // A dialog over it.
     at.mockReturnValue(document.body);
-    min(60);
+    await min(60);
     // Another screen in its place, without a draw of its own.
     at.mockReturnValue(note);
     note.remove();
-    min(60);
+    await min(60);
     document.body.append(note);
     const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-    min(60);
+    await min(60);
     seen.mockReturnValue("visible");
     // Another app in front.
     vi.mocked(document.hasFocus).mockReturnValue(false);
-    min(60);
+    await min(60);
     vi.mocked(document.hasFocus).mockReturnValue(true);
-    min(4);
+    await min(4);
     expect(sent("usage_noted")).toEqual([{ readable: false }]);
-    min(1);
+    await min(1);
     expect(sent("usage_noted")).toEqual([{ readable: false }, { readable: true }]);
-    min(60);
+    await min(60);
     expect(sent("usage_noted")).toHaveLength(2);
+  });
+
+  it("tells the Mac again when it couldn't be told, and then counts", async () => {
+    vi.useFakeTimers();
+    mac = { ...mac, on: true };
+    await startUsage();
+    onPage(usageNote(false)!);
+    invoke.mockRejectedValueOnce("no");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sent("usage_count")).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect([sent("usage_noted").length, sent("usage_count")]).toEqual([2, [{ feature: "chat" }]]);
+  });
+
+  it("isn't seen under a toast, which presses go through", async () => {
+    vi.useFakeTimers();
+    mac = { ...mac, on: true };
+    await startUsage();
+    const note = usageNote(false)!;
+    onPage(note);
+    const toast = document.createElement("div");
+    toast.className = "toast";
+    document.body.append(toast);
+    const at = (x: number, y: number) => () => new DOMRect(x, y, 100, 50);
+    note.getBoundingClientRect = at(100, 100);
+    toast.getBoundingClientRect = at(150, 140);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(sent("usage_noted")).toEqual([]);
+    toast.getBoundingClientRect = at(150, 151);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sent("usage_noted")).toEqual([{ readable: false }]);
   });
 
   it("stays when Turn off couldn't be saved, and says so, until it is or the note is closed", async () => {
     mac = { ...mac, on: true };
     refuse = OFF_UNSAVED;
     await startUsage();
-    press(usageNote(false)!, "Turn off");
+    const first = usageNote(false)!;
+    document.body.replaceChildren(first);
+    const off = [...first.querySelectorAll("button")].find((b) => b.textContent === "Turn off")!;
+    off.focus();
+    off.click();
     await flush();
     const note = usageNote(false)!;
+    expect(note, "drawn again as it was, so the keyboard stays").toBe(first);
+    expect(document.activeElement).toBe(off);
     expect(note.querySelector('[role="alert"]')!.textContent).toBe(OFF_UNSAVED);
     refuse = null;
     press(note, "Turn off");
@@ -285,7 +322,7 @@ describe("the note", () => {
     const note = usageNote(false)!;
     press(note, "Share");
     press(note, "Don't share");
-    expect([...usageNote(false)!.querySelectorAll<HTMLButtonElement>(".actions button")].every((b) => b.disabled)).toBe(true);
+    expect([...usageNote(false)!.querySelectorAll<HTMLButtonElement>(".actions button")].every((b) => b.getAttribute("aria-disabled") === "true")).toBe(true);
     await flush();
     expect(sent("usage_set")).toEqual([{ on: true }]);
     expect(usageNote(false)!.querySelector('[role="alert"]')!.textContent).toBe("That couldn't be saved. Try again.");

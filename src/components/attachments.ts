@@ -1,6 +1,7 @@
 // The composer's Attach file, Screenshot and Canvas icons, what is attached to the next message (inside
 // the message box, images as thumbnails), and the notes above the box about attaching. Each
 // project keeps its own, like its draft.
+import { used } from "../called";
 import { open } from "@tauri-apps/plugin-dialog";
 import { heldAt, placeOf } from "../threadOpen";
 import { Paperclip, SquareDashed, X } from "lucide";
@@ -367,7 +368,11 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         // One whose channel nobody knows counts as written in the channel on screen as it is
         // attached, and Send asks where it goes.
         const writtenIn = () => (unknown ? { ...drawnIn, channel: currentChannel(p.id) } : drawnIn);
-        if (isGuestIn(p.id)) return await attach(p, frozen.path, writtenIn(), sketchName(draft), false, unknown);
+        if (isGuestIn(p.id)) {
+          await attach(p, frozen.path, writtenIn(), sketchName(draft), false, unknown);
+          used("sketch_attached");
+          return;
+        }
         const image = frozen.image ??= await call<Attachment>("chat_attach", { id: p.id, path: frozen.path });
         if (!connectionsRunning()) throw new Error("stopped");
         const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });

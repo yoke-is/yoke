@@ -374,6 +374,7 @@ it("attaches an invited person's sketch as its picture alone, inside the message
   if(cmd==="chat_attach"){const path=String(args?.path);attached.push(path);return{path,name:path.split("/").pop(),image:"data:image/png;base64,CCCC"};}
   return null;
  });
+ const counted:string[]=[];(await import("../called")).onUsed((f)=>counted.push(f));
  Object.assign(app.state,{role:"guest",joined:{room:"p",name:"Sam",access:"collaborator"}});
  const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
  try{
@@ -381,6 +382,7 @@ it("attaches an invited person's sketch as its picture alone, inside the message
   document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
   expect(attached).toEqual(["/tmp/Sketch-1.png"]);
   expect(at.messageFor(p.id,"").sent.map(f=>f.path)).toEqual([undefined]);
+  expect(counted).toEqual(["sketch_attached"]);
   expect(at.messageFor(p.id,"").message).toBe("![Sketch feedback](data:image/png;base64,CCCC)");
   expect(call.mock.calls.some(([cmd])=>String(cmd).startsWith("library_"))).toBe(false);
  }finally{Object.assign(app.state,{role:"host",joined:undefined});at.resetAttachments();}

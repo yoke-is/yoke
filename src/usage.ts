@@ -21,7 +21,7 @@ const LOADING_MS = 60_000;
 
 let view: UsageView | null = null;
 let page: Page | null = null;
-let noted = false;
+let telling = false;
 /** The Mac knows the note is up; until then it counts nothing, so nothing is reported. */
 let seen = false;
 let readFor = 0;
@@ -39,7 +39,7 @@ let problem: string | null = null;
 let closed = false;
 /** Whether sharing was on when the note came up, which is what it says and asks. */
 let was: boolean | null = null;
-let built: { shows: string; el: HTMLElement } | null = null;
+let built: { el: HTMLElement } | null = null;
 let timer: ReturnType<typeof setInterval> | undefined;
 
 const quietly = (cmd: string, args?: Record<string, unknown>) => void call(cmd, args).catch(() => {});
@@ -78,6 +78,10 @@ function across(from: number, to: number, step: number): number[] {
  *  Another app's window can too, and the page can't tell, so Yoke has to be in front. */
 function inSight(note: HTMLElement): boolean {
   if (!note.isConnected || document.visibilityState !== "visible" || !document.hasFocus()) return false;
+  // Presses go through a toast, so asking what is at a point doesn't find it.
+  const box = note.getBoundingClientRect();
+  const under = (t: DOMRect) => t.left < box.right && t.right > box.left && t.top < box.bottom && t.bottom > box.top;
+  if ([...document.querySelectorAll(".toast")].some((t) => under(t.getBoundingClientRect()))) return false;
   return [...note.children].every((part) => {
     const { left, right, top, bottom } = part.getBoundingClientRect();
     // Closer together than two lines of text, so nothing can hide one between them.
@@ -88,17 +92,16 @@ function inSight(note: HTMLElement): boolean {
 function look() {
   if (!view?.ask) return clearInterval(looking);
   if (!built || !inSight(built.el)) return;
-  if (!noted) {
-    noted = true;
-    void call("usage_noted", { readable: false }).then(() => {
-      seen = true;
-      pageDrawn();
-    }, () => {});
-  }
   readFor += LOOK_MS;
-  if (readFor < READING_MS) return;
-  clearInterval(looking);
-  quietly("usage_noted", { readable: true });
+  const readable = readFor >= READING_MS;
+  if (telling || (seen && !readable)) return;
+  telling = true;
+  // One that fails is told again at the next look.
+  void call("usage_noted", { readable }).then(() => {
+    if (readable) clearInterval(looking);
+    seen = true;
+    pageDrawn();
+  }, () => {}).finally(() => (telling = false));
 }
 
 function inUse() {
@@ -157,15 +160,21 @@ export const USAGE_NEVER = "It never sends messages, names, files, tasks, projec
 export function usageNote(covered: boolean): HTMLElement | null {
   if (covered || closed || !view?.available || !(view.ask || problem)) return null;
   const on = (was ??= view.on);
-  // The same element until something in it changes, so a redraw keeps the keyboard's place.
-  const shows = JSON.stringify([on, saving, problem]);
-  if (built?.shows === shows) return built.el;
-  const choice = (label: string, to: boolean) => {
-    const b = button(label, () => void answer(to), "btn");
-    b.disabled = saving;
-    return b;
-  };
-  const el = h(
+  // The same element throughout, so a redraw or a save that failed keeps the keyboard's place.
+  built ??= { el: noteEl(on) };
+  const actions = built.el.querySelector<HTMLElement>(".actions")!;
+  for (const b of actions.children) b.setAttribute("aria-disabled", String(saving));
+  const said = built.el.querySelector(".notice");
+  if ((said?.textContent ?? null) !== problem) {
+    said?.remove();
+    if (problem) actions.before(h("p", { class: "notice", role: "alert" }, problem));
+  }
+  return built.el;
+}
+
+function noteEl(on: boolean): HTMLElement {
+  const choice = (label: string, to: boolean) => button(label, () => void answer(to), "btn");
+  return h(
     "div",
     { class: "update-prompt usage-note", role: "dialog", "aria-label": "Anonymous usage" },
     // Closing it keeps things as they are.
@@ -177,11 +186,8 @@ export function usageNote(covered: boolean): HTMLElement | null {
     h("p", {}, h("strong", {}, on ? "Yoke shares anonymous usage." : "Share anonymous usage?"), " It shows the Yoke team what helps and what to fix."),
     h("p", {}, USAGE_SENT),
     h("p", {}, `${USAGE_NEVER} You can change this in Settings under Anonymous usage.`),
-    problem ? h("p", { class: "notice", role: "alert" }, problem) : null,
     h("div", { class: "actions" }, on ? choice("Turn off", false) : choice("Don't share", false), on ? choice("OK", true) : choice("Share", true)),
   );
-  built = { shows, el };
-  return el;
 }
 
 /** Settings' section, or none in a copy of Yoke that never shares. */
@@ -251,7 +257,7 @@ export function resetUsage(): void {
   onUsed(null);
   view = null;
   page = null;
-  noted = seen = told = saving = closed = false;
+  telling = seen = told = saving = closed = false;
   was = null;
   problem = null;
   built = null;

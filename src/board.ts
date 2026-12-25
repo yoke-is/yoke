@@ -2251,7 +2251,10 @@ class Board {
     } while (seen !== this.rankQueue);
     if (!byId) return this.toast("Couldn't read the board, so the epics' order was left as it is.");
     const back = writes.filter((w) => byId.get(w.id)?.rank === w.rank);
-    if (back.length && !(await this.writeRanks(undoRankWrites(back, before)))) return;
+    if (back.length) {
+      if (!(await this.writeRanks(undoRankWrites(back, before)))) return;
+      used("task_moved");
+    }
     const left = writes.length - back.length;
     if (!left) return;
     const put = back.length ? `Put back the rank of ${back.length} ${back.length === 1 ? "epic" : "epics"}.` : "Put back no ranks.";

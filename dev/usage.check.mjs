@@ -48,7 +48,7 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
       await section.screenshot({ path: join(output, `${name}-settings-${width}.png`) });
     }
     // Right after an update, one notice at a time: What's new, the autonomy card, then this note.
-    const updated = await open("ask&updated=1");
+    const updated = await open("ask&updated=slow");
     const cards = updated.locator(".autonomy-review, .usage-note");
     await updated.locator(".whats-new").waitFor();
     const quiet = async (when) => assert.deepEqual([await told(updated, "usage_noted"), await told(updated, "usage_day"), await told(updated, "usage_count")], [[], [], []], `the note was never up ${when}`);
@@ -78,7 +78,16 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
       d.style.cssText = `position:fixed;left:${box.left + 60}px;width:60px;height:14px;top:${box.top + box.height / 4}px;z-index:50;background:#fff`;
       document.body.append(d);
     }).observe(document.body, { childList: true, subtree: true }));
-    for (const [what, over] of Object.entries({ dialog, card })) {
+    // Presses go through a toast, so it isn't what the page says is there.
+    const toast = () => addEventListener("DOMContentLoaded", () => {
+      const d = document.createElement("div");
+      d.id = "over";
+      d.className = "toast";
+      d.style.cssText = "left:auto;right:0;transform:none;top:120px";
+      d.textContent = "Copied.";
+      document.body.append(d);
+    });
+    for (const [what, over] of Object.entries({ dialog, card, toast })) {
       const under = await open("ask", 1180, over);
       await under.locator(".usage-note").waitFor();
       await under.locator("#over").waitFor({ state: "attached" });
@@ -89,8 +98,11 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
     }
     // A "Turn off" that couldn't be saved stays on screen with its reason.
     const stuck = await open("stuck");
-    await stuck.locator(".usage-note").getByRole("button", { name: "Turn off" }).click();
+    const turnOff = stuck.locator(".usage-note").getByRole("button", { name: "Turn off" });
+    await turnOff.focus();
+    await stuck.keyboard.press("Enter");
     await stuck.locator('.usage-note [role="alert"]').waitFor();
+    assert.ok(await turnOff.evaluate((e) => e === document.activeElement), "the keyboard stays on Turn off");
     await stuck.screenshot({ path: join(output, `${name}-note-stuck.png`) });
     await stuck.locator(".usage-note .dialog-x").click();
     await stuck.locator(".usage-note").waitFor({ state: "detached" });

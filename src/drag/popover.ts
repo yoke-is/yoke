@@ -136,7 +136,6 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       throw { kind: "send", message: `${channelName(p.id, was)} is gone, or you’re not in it any more.` };
     }
     if (await sendMessage(p, text, block, true, undefined, [], to)) {
-      used("message_sent");
       refresh();
       return;
     }
@@ -183,7 +182,10 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
         const to = channel;
         await openingQuestion();
         // Text a closing flushes (Esc, ×) is dropped on purpose: closing means send nothing.
-        if (!closed) return ask(text, to);
+        if (closed) return;
+        await ask(text, to);
+        // The opening question goes by itself, so only what the person said counts.
+        used("message_sent");
       },
     });
     // While this composer has the mic, the project's marked answers are counted here.

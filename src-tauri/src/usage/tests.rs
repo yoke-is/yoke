@@ -219,6 +219,43 @@ fn turning_it_off_deletes_the_id_and_what_waits_and_on_again_makes_another() {
 }
 
 #[test]
+fn an_on_that_fails_too_leaves_the_off_before_it_still_to_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let day = now(T, "2027-03-01");
+    let u = open(dir.path(), true, "0.1.36");
+    u.set(true, &day, false).unwrap();
+    let file = dir.path().join(FILE);
+    let kept = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    u.set(false, &day, false).unwrap_err();
+    u.set(true, &day, false).unwrap_err();
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, &kept).unwrap();
+    assert!(open(dir.path(), true, "0.1.36").view().on, "on in the file");
+    assert_eq!(send(&u, &day), None);
+    assert!(!open(dir.path(), true, "0.1.36").view().on);
+}
+
+#[test]
+fn turned_off_while_the_record_is_written_the_batch_does_not_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let u = open(dir.path(), false, "0.1.36");
+    let day = now(T, "2027-03-01");
+    u.set(true, &day, false).unwrap();
+    let looks = std::cell::Cell::new(0);
+    let stopped = || {
+        looks.set(looks.get() + 1);
+        if looks.get() == 2 {
+            u.set(false, &day, false).unwrap();
+        }
+        false
+    };
+    let sent = u.send_once(&day, &stopped, &|_| panic!("sent after Turn off"));
+    assert_eq!((sent, looks.get()), (None, 2));
+}
+
+#[test]
 fn turned_off_while_a_batch_is_on_its_way_nothing_comes_back() {
     let dir = tempfile::tempdir().unwrap();
     let u = open(dir.path(), false, "0.1.36");

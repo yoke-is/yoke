@@ -520,8 +520,9 @@ impl Usage {
             self.begin(&mut next, now);
         }
         let kept = self.keep(&next);
-        self.unsaved.store(kept.is_err() && !on, SeqCst);
+        // An "on" that failed too leaves an earlier "off" still to be saved.
         if kept.is_ok() || !on {
+            self.unsaved.store(kept.is_err(), SeqCst);
             *s = next;
         } else {
             self.launched.store(launched, SeqCst);
