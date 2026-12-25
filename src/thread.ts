@@ -566,7 +566,7 @@ function endsName(text: string, end: number): boolean {
 /** The longest of `phrases` written at `at` in `text`, on one line, as written there. */
 function phraseAt(text: string, at: number, phrases: readonly string[]): string | undefined {
   for (const key of phrases) {
-    const run = new RegExp(String.raw`\S+(?:[ \t]+\S+){${key.split(" ").length - 1}}`, "uy");
+    const run = new RegExp(String.raw`\S+(?:[ \t\u00a0]+\S+){${key.split(" ").length - 1}}`, "uy");
     run.lastIndex = at;
     const written = run.exec(text)?.[0];
     if (!written || !nameKey(written).startsWith(key)) continue;

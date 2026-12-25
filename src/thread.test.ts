@@ -234,6 +234,9 @@ describe("an agent's given name", () => {
     expect(who("is it @Fern Helper's?")).toEqual(["cx-9"]);
     expect(who("_ask @Fern Helper_")).toEqual(["cx-9"]);
     expect(who("@Fern Helper帮我看看")).toEqual(["cx-9"]);
+    // WebKit types a no-break space after a word.
+    expect(who("@Fern\u00a0Helper can you look?")).toEqual(["cx-9"]);
+    expect(who("ask @Fern\u00a0Helper")).toEqual(["cx-9"]);
     expect(who("@Remote One hi")).toEqual(["cx-7"]);
   });
 
