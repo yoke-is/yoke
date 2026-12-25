@@ -1,6 +1,6 @@
 {
   "version": "0.1.36",
-  "source": "ee28c6b95961ee229c8110d6b8555f6fb34a2c5a",
+  "source": "12e53bb3c3d10449253a053226467a9807fdbb8b",
   "images": [
     {
       "id": "threads-list",
@@ -65,8 +65,8 @@
         },
         {
           "text": "Click it and ask your question in the chat.",
-          "x": 56.1,
-          "y": 63.1
+          "x": 53,
+          "y": 59.3
         }
       ]
     },
