@@ -14,8 +14,9 @@ export interface CardComposer {
   /** Hear the talk key now that the card is on the page. Speak waits for a click in the box: a card
    *  opened to read must not start listening, or post what the room says. */
   shown(): void;
-  /** Put words written for this card before back in the box, where they wait for Send. */
-  handBack(words: string): void;
+  /** Put words written for this card before back in the box, where they wait for Send: ahead of
+   *  what it has, or with `last` after it. */
+  handBack(words: string, last?: boolean): void;
   /** Close it. `keep` has its words; those still being transcribed come back once they are in. */
   release(): Promise<string>;
   destroy(): void;
@@ -26,30 +27,19 @@ export function cardComposer(opts: {
   card: string;
   epic: boolean;
   draft: string;
-  /** Told the box's words each time they change, with a post's until it has gone. */
+  /** Told the box's words each time they change. */
   keep: (words: string) => void;
   /** Post the words; throwing hands them back to the box, which says why. */
   send: (words: string) => Promise<void>;
 }): CardComposer {
   const about = `Message about this ${opts.epic ? "epic" : "task"}`;
-  // The post on its way: the box is empty, but these aren't sent yet.
-  let going = "";
   const vc: VoiceComposer = createVoiceComposer({
     placeholder: `${about}. @ an agent to ask it`,
     prefs: voicePrefs(() => opts.project),
     thread: () => opts.project,
     onlyOnScreen: true,
     standsBy: true,
-    send: async (words) => {
-      going = words;
-      keep();
-      try {
-        await opts.send(words);
-      } finally {
-        going = "";
-        if (listening) keep();
-      }
-    },
+    send: opts.send,
   });
   vc.el.classList.add("card-composer");
   const text = vc.el.querySelector<TextBox>(".vc-text")!;
@@ -57,9 +47,8 @@ export function cardComposer(opts: {
   // An update waits for the words in it, as for any draft.
   text.dataset.updateDraft = "";
   let listening = true;
-  const keep = () => opts.keep([going, text.value].filter(Boolean).join(" "));
   vc.controller.handBack(opts.draft);
-  for (const change of ["input", DRAFT_REPLACED]) text.addEventListener(change, () => listening && keep());
+  for (const change of ["input", DRAFT_REPLACED]) text.addEventListener(change, () => listening && opts.keep(text.value));
   // The chat's box may not have been built yet, so the card listens for these answers too.
   const before = chat.onRoomConversation;
   const heard = (id: string) => {
@@ -77,12 +66,10 @@ export function cardComposer(opts: {
       if (vc.controller.view().mode !== "speak") takeVoice(vc.el);
       vc.refreshFront();
     },
-    handBack: (words) => vc.controller.handBack(words),
+    handBack: (words, last) => vc.controller.handBack(words, last),
     async release() {
       forget();
-      // A post on its way comes back only if it fails.
       const typed = text.value;
-      if (going) opts.keep(typed);
       listening = false;
       try {
         const words = await vc.controller.release();

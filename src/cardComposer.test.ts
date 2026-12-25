@@ -46,8 +46,10 @@ it("puts words handed back ahead of the card's draft, and sends them all with Se
   expect(box.value).toBe("Then tell Ana.");
   card!.handBack("Ship the memo.");
   expect(box.value).toBe("Ship the memo. Then tell Ana.");
+  card!.handBack("And Bo.", true);
+  expect(box.value).toBe("Ship the memo. Then tell Ana. And Bo.");
   el.querySelector<HTMLButtonElement>(".vc-send")!.click();
-  await vi.waitFor(() => expect(send).toHaveBeenCalledWith("Ship the memo. Then tell Ana."));
+  await vi.waitFor(() => expect(send).toHaveBeenCalledWith("Ship the memo. Then tell Ana. And Bo."));
 });
 
 it("gives back only the words still being heard when it closes: the typed ones are kept already", async () => {

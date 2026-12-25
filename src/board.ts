@@ -28,7 +28,7 @@ import { informedNote, type ArciLists } from "./arciNotice";
 import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
-import { cardDraft, keepCardDraft } from "./cardDrafts";
+import { cardDraft, cardPostGoing, keepCardDraft } from "./cardDrafts";
 import { taskTextRuns } from "./taskTextLogic";
 import { prReferences } from "./prReferenceLogic";
 import { chiclet } from "./components/chiclet";
@@ -3291,11 +3291,14 @@ class Board {
         const bead = this.beads?.find((b) => b.id === id);
         const data = this.detail?.id === id ? this.detail.data : null;
         const holder = (data && !("kind" in data) ? data.bead.assignee : null) || bead?.assignee || null;
+        const settled = cardPostGoing(this.project.id, id, words);
         let failure: string | null;
         try {
           failure = await this.links.discuss!(id, words, epic, holder);
         } catch {
           failure = "Not sent.";
+        } finally {
+          settled();
         }
         if (!failure) return;
         if (this.composer === made) throw { kind: "send", message: failure };
@@ -3323,9 +3326,9 @@ class Board {
   }
 
   /** Words for `card` go in its open box; false when it has none. */
-  takeBack(card: string, words: string): boolean {
+  takeBack(card: string, words: string, last: boolean): boolean {
     if (this.composer?.card !== card) return false;
-    this.composer.handBack(words);
+    this.composer.handBack(words, last);
     return true;
   }
 
@@ -3422,7 +3425,7 @@ const cardAt = (project: string, card: string) => `${project}\n${card}`;
  *  until it opens. `last` puts them after what the draft has, as words said after those. */
 function giveBack(project: string, card: string, words: string, last = false) {
   if (!words.trim()) return;
-  if (current?.project.id === project && current.takeBack(card, words)) return;
+  if (current?.project.id === project && current.takeBack(card, words, last)) return;
   const draft = cardDraft(project, card);
   keepCardDraft(project, card, (last ? [draft, words] : [words, draft]).filter(Boolean).join(" "));
 }

@@ -2,8 +2,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { boardTask, boardView, filterBoardLabel, landOn, leaveBoard, openBead, stopBoard, type ChatLinks } from "./board";
 import { room, beads, cardBox, cardSend, typeInCard } from "./boardTestFixtures";
+import * as composers from "./cardComposer";
 import { cardDraft, forgetCardDrafts } from "./cardDrafts";
 import type { DiscussionLine } from "./epicDiscussionLogic";
+const savedDrafts = () => localStorage.getItem(`yoke.card-drafts.${room.id}`);
 afterEach(() => {
   stopBoard();
   forgetCardDrafts(room.id);
@@ -318,6 +320,8 @@ it.each([[null, "", undefined], ["The chat is stopped.", "Going now", "The chat 
   cardSend(el).click();
   await vi.waitFor(() => expect(discuss).toHaveBeenCalled());
   leaveBoard();
+  // Saved until it has gone, in case Yoke quits first.
+  expect(savedDrafts()).toBe('{"demo-2":"Going now"}');
   const call = async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: other, comments: [] } : []);
   const back = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, { mentions: () => [], show: () => {}, discussion: () => [], discuss });
   await vi.waitFor(() => expect(cardBox(back)).not.toBeNull());
@@ -328,6 +332,7 @@ it.each([[null, "", undefined], ["The chat is stopped.", "Going now", "The chat 
   await new Promise((r) => setTimeout(r, 0));
   await vi.waitFor(() => expect(cardBox(back)!.value).toBe(left));
   expect(cardDraft(room.id, "demo-2")).toBe(left);
+  expect(savedDrafts()).toBe(left ? '{"demo-2":"Going now"}' : null);
   expect(back.querySelector(".discussion-error")?.textContent).toBe(why);
   typeInCard(back, "Another way");
   expect(back.querySelector(".discussion-error")).toBeNull();
@@ -342,8 +347,27 @@ it("keeps a post's words until it has gone, and gives them back when it fails", 
   cardSend(el).click();
   await vi.waitFor(() => expect(discuss).toHaveBeenCalled());
   expect(cardBox(el)!.value).toBe("");
-  expect(cardDraft(room.id, "demo-2")).toBe("Going now");
+  expect(savedDrafts()).toBe('{"demo-2":"Going now"}');
   finish("The chat is stopped.");
   await vi.waitFor(() => expect(cardBox(el)!.value).toBe("Going now"));
   expect(cardDraft(room.id, "demo-2")).toBe("Going now");
+});
+
+it("adds words still being heard when the card closed after its earlier ones, in the box opened meanwhile", async () => {
+  let heard!: (words: string) => void;
+  const real = composers.cardComposer;
+  const made = vi.spyOn(composers, "cardComposer").mockImplementationOnce((opts) => {
+    const card = real(opts);
+    return { ...card, release: () => new Promise((done) => (heard = done)) };
+  });
+  const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
+  await ready;
+  typeInCard(el, "Ship the memo.");
+  await openBead("demo-ep");
+  await openBead("demo-2");
+  await vi.waitFor(() => expect(cardBox(el)!.value).toBe("Ship the memo."));
+  heard("Then tell Ana.");
+  await vi.waitFor(() => expect(cardBox(el)!.value).toBe("Ship the memo. Then tell Ana."));
+  expect(cardDraft(room.id, "demo-2")).toBe("Ship the memo. Then tell Ana.");
+  made.mockRestore();
 });

@@ -24,7 +24,29 @@ export function keepCardDraft(project: string, card: string, words: string) {
   const all = draftsOf(project);
   if (words.trim()) all[card] = words;
   else delete all[card];
-  if (!browserGuest) try {
+  save(project);
+}
+
+/** The posts on their way, which aren't drafts: a card opened meanwhile mustn't offer them again. */
+const going = new Set<{ project: string; card: string; words: string }>();
+
+/** A post about a card is on its way. Until the returned function is called, its words are saved
+ *  with the card's draft, so they come back with it if Yoke quits first. */
+export function cardPostGoing(project: string, card: string, words: string): () => void {
+  const post = { project, card, words };
+  going.add(post);
+  save(project);
+  return () => {
+    if (going.delete(post)) save(project);
+  };
+}
+
+function save(project: string) {
+  if (browserGuest) return;
+  const all: Record<string, string> = {};
+  for (const post of going) if (post.project === project) all[post.card] = [all[post.card], post.words].filter(Boolean).join(" ");
+  for (const [card, words] of Object.entries(draftsOf(project))) all[card] = [all[card], words].filter(Boolean).join(" ");
+  try {
     if (Object.keys(all).length) localStorage.setItem(key(project), JSON.stringify(all));
     else localStorage.removeItem(key(project));
   } catch { /* kept until Yoke quits */ }
@@ -33,5 +55,6 @@ export function keepCardDraft(project: string, card: string, words: string) {
 /** A project removed from Yoke, or left, takes its unsent words with it. */
 export function forgetCardDrafts(project: string) {
   cache.delete(project);
+  for (const post of [...going]) if (post.project === project) going.delete(post);
   try { localStorage.removeItem(key(project)); } catch { /* nothing kept */ }
 }
