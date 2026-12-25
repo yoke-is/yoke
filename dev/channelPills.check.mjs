@@ -1,7 +1,7 @@
 // Headless check of the Channels list's pills: a channel's pill is the same size and in the same
 // place open or not, with its gear inside it; the pills stand apart; nothing about a channel's
-// agents, people or Undo sits under them, and Undo is in the settings the gear opens. From the
-// keyboard too, in a wide window and a narrow chat. All fixture data. SHOT_TAG=before only takes
+// agents, people or Undo sits under them, and Undo is in the settings the gear opens. A private
+// channel's short name shows whole beside a count of unread mentions. From the keyboard too, in a wide window and a narrow chat. All fixture data. SHOT_TAG=before only takes
 // the pictures.
 //   python3 scripts/check-ui.py --timeout 400 --base origin/main -- node dev/channelPills.check.mjs [OUT_DIR]
 import { chromium, webkit } from 'playwright-core';
@@ -29,7 +29,29 @@ async function run(engine, width) {
     await panel.getByRole('button', { name: 'Add', exact: true }).click();
     await panel.locator('.channel-row.current', { hasText: LONG }).waitFor();
     if (out) await page.locator('.thread-box').screenshot({ path: `${out}/channel-pills-${name}${tag}.png` });
+    // "design" is private: beside a mention count, who it is for gives way, not its name. `count` as
+    // channelMentions draws it.
+    const mentioned = (count) => page.evaluate((count) => {
+      const row = document.querySelector('.channel-row[data-channel="c-design"]');
+      row.querySelector('.channel-mentions')?.remove();
+      row.append(Object.assign(document.createElement('span'), { className: 'channel-mentions', textContent: count }));
+      const cut = (el) => el.scrollWidth - el.clientWidth;
+      return { name: cut(row.querySelector('.channel-name')), count: cut(row.lastElementChild) };
+    }, count);
+    if (out) {
+      await mentioned('@12');
+      await page.locator('.channels').screenshot({ path: `${out}/channel-pills-mention-${name}${tag}.png` });
+    }
     if (process.env.SHOT_TAG === 'before') return;
+    for (const open of ['general', 'c-design']) {
+      await panel.locator(`.channel-row[data-channel="${open}"]`).click();
+      await panel.locator(`.channel-row.current[data-channel="${open}"]`).waitFor();
+      for (const count of ['@', '@12']) {
+        const cut = await mentioned(count);
+        assert.ok(cut.name <= 0 && cut.count <= 0, `${name}: with ${open} open, "design" and its ${count} show whole (${JSON.stringify(cut)} px cut)`);
+      }
+    }
+    await page.evaluate(() => document.querySelector('.channel-row[data-channel="c-design"] .channel-mentions')?.remove());
 
     const boxes = () => page.evaluate(() => {
       const at = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map((n) => Math.round(n * 10) / 10); };
