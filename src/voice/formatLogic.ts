@@ -330,7 +330,9 @@ export function offFence(text: string, at: number, words: string, gone = ""): (D
   const past = at - from - fence.length;
   const broke = !opens && at <= from && words && /\n[ >]*$/.exec(gone)?.[0];
   if (broke) {
-    const code = (at === line.start && !words.startsWith(">") ? lead : "") + words.replace(/\n$/, "");
+    const { quote } = fenceTail(lead);
+    // In a quote, each line keeps its mark; the first one's can have stayed.
+    const code = words.replace(/\n$/, "").split("\n").map((l, i) => (/^ {0,3}>/.test(l) || (!i && at > line.start) ? l : quote + l)).join("\n");
     return { start: at, end: at, insert: code + broke, from: at + code.length, to: at + code.length, beside: null };
   }
   // Ahead of the fence, a space, a quote mark and a whole line of its own leave it a fence.

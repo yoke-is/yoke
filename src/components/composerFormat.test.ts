@@ -200,6 +200,8 @@ it("pastes words at the top of a code block above it, and a language or code whe
   expect(paste("> ```\n¦> npm ci\n¦> ```", "> npm i\n")).toBe("> ```\n> npm i¦\n> ```");
   expect(paste("```\n¦  return a\n¦```", "  return b")).toBe("```\n  return b¦\n```");
   expect(paste("```\n¦npm ci\n¦```", "npm i", "<p><code>npm i</code></p>")).toBe("```\nnpm i¦\n```");
+  for (const draft of ["> ```\n¦> npm ci\n¦> ```", "> ```\n> ¦npm ci\n> ¦```"]) expect(paste(draft, "npm i\nnpm test")).toBe("> ```\n> npm i\n> npm test¦\n> ```");
+  expect(paste("- Run:\n  ```\n¦  npm ci\n¦  ```", "  npm i")).toBe("- Run:\n  ```\n  npm i¦\n  ```");
   // Over a selection, as with its words gone.
   expect(paste("```¦js¦\nnpm ci\n```", "Please run:\nthen tell me")).toBe("Please run:\nthen tell me¦\n```\nnpm ci\n```");
   expect(paste("```\nls\n```¦\nfoo¦", "Owner: Sam", "<p><b>Owner:</b> Sam</p>")).toBe("```\nls\n```\n**Owner:** Sam¦");
