@@ -278,9 +278,10 @@ impl Bd {
         Ok((tasks, memories))
     }
 
-    /// The tasks made with `--ephemeral`, which bd's plain export and its lists leave out.
-    fn ephemeral(&self) -> Result<BTreeMap<String, Task>, String> {
-        let mut tasks = BTreeMap::new();
+    /// The tasks made with `--ephemeral`, which bd's plain export and its lists leave out, and the ids
+    /// of the other records made so, which aren't tasks.
+    fn ephemeral(&self) -> Result<(BTreeMap<String, Task>, BTreeSet<String>), String> {
+        let (mut tasks, mut others) = (BTreeMap::new(), BTreeSet::new());
         for line in self.run(&["export", "--all"], None)?.lines() {
             if !line.trim_start().starts_with('{') {
                 continue;
@@ -288,19 +289,40 @@ impl Bd {
             let row: Row = serde_json::from_str(line).map_err(|e| format!("bd export: {e}"))?;
             let is = |k: &str| row.get(k) == Some(&Value::Bool(true));
             let kind = row.get("issue_type").and_then(Value::as_str);
-            if !is("ephemeral") || is("is_template") || kind.is_some_and(|k| BDS_OWN.contains(&k)) {
+            if !is("ephemeral") {
+                continue;
+            }
+            if is("is_template") || kind.is_some_and(|k| BDS_OWN.contains(&k)) {
+                others.extend(row.get("id").and_then(Value::as_str).map(str::to_string));
                 continue;
             }
             let task = Task::from_bd(row)?;
             tasks.insert(task.id.clone(), task);
         }
-        Ok(tasks)
+        Ok((tasks, others))
     }
 
-    /// Everything that moves: what `export` gives, and the tasks it leaves out.
-    fn all(&self) -> Result<Held, String> {
+    /// Everything that moves: what `export` gives, and the tasks it leaves out. bd takes an ordinary
+    /// task and an ephemeral record under one id, and gives each the other's comments, so that is
+    /// refused unless the ordinary one is the copy an earlier move left. `was_locked` is whether Yoke
+    /// had locked bd before this move. Known limit: if only a move cut short had, two tasks made
+    /// under one id by one person in the same second pass as a copy.
+    fn all(&self, was_locked: bool) -> Result<Held, String> {
         let (tasks, memories) = self.export()?;
-        let mut all = self.ephemeral()?;
+        let (mut all, others) = self.ephemeral()?;
+        let copy = |t: &Task, of: &Task| {
+            MADE.iter().all(|k| t.fields.get(*k) == of.fields.get(*k)) && (was_locked || t.same(of))
+        };
+        let shared: Vec<&str> = (tasks.iter())
+            .filter(|(id, t)| others.contains(*id) || all.get(*id).is_some_and(|of| !copy(t, of)))
+            .map(|(id, _)| id.as_str())
+            .collect();
+        if !shared.is_empty() {
+            return Err(format!(
+                "bd has both an ordinary and an ephemeral record under the same id: {}. Nothing was moved. Leave one under each id, then try again.",
+                few(&shared)
+            ));
+        }
         all.extend(tasks);
         Ok((all, memories))
     }
@@ -325,16 +347,17 @@ impl Bd {
         Ok(Path::new(at).join("config.yaml"))
     }
 
-    /// Makes bd refuse writes, and checks that it does.
-    fn lock(&self) -> Result<(), String> {
+    /// Makes bd refuse writes, and checks that it does. Gives whether Yoke had locked it already.
+    fn lock(&self) -> Result<bool, String> {
         let config = self.config()?;
         let now = std::fs::read_to_string(&config).unwrap_or_default();
+        let was_locked = now.lines().any(|l| l.trim_end() == LOCK);
         if let Some(locked) = locked(&now)? {
             std::fs::write(&config, locked).map_err(|e| format!("{}: {e}", config.display()))?;
         }
         // No task has this id, so a bd that doesn't refuse still changes nothing.
         match self.run(&["update", "yoke-no-such-task", "--title", "x"], None) {
-            Err(e) if e.contains("read-only") => Ok(()),
+            Err(e) if e.contains("read-only") => Ok(was_locked),
             _ => Err("This bd can't be made read-only. Update bd, then try again.".into()),
         }
     }
@@ -597,7 +620,7 @@ pub struct Moved {
 pub fn import(bd: &Bd, server: &dyn Server) -> Result<Moved, String> {
     // Asked before bd is touched: it may have moved already, or the server be out of reach.
     server.ask("GET", "/import?after=0", None)?;
-    let held = match bd.lock().and_then(|()| bring(bd, server)) {
+    let held = match bd.lock().and_then(|was| bring(bd, server, was)) {
         Ok(held) => held,
         Err(e) => {
             return Err(match bd.unlock() {
@@ -637,9 +660,9 @@ pub(crate) fn finished(server: &dyn Server) -> Result<bool, String> {
 }
 
 /// Sends every task and memory to the server and compares what it holds with bd. Returns its counts of them.
-fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
+fn bring(bd: &Bd, server: &dyn Server, was_locked: bool) -> Result<Value, String> {
     let as_sent = |(key, text): (&String, &String)| json!({ "key": key, "text": text });
-    let (tasks, memories) = bd.all()?;
+    let (tasks, memories) = bd.all(was_locked)?;
     let tasks: Vec<Value> = tasks.values().map(Task::to_send).collect();
     let memories: Vec<Value> = memories.iter().map(as_sent).collect();
     let mut held = json!({});
@@ -671,7 +694,7 @@ fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
         }
         after = page["next"].clone();
     }
-    let (here, memories) = bd.all()?;
+    let (here, memories) = bd.all(was_locked)?;
     let here: BTreeMap<String, Value> = here
         .iter()
         .map(|(id, t)| (id.clone(), t.to_send()))
@@ -901,7 +924,7 @@ pub fn mirror_while(
                 // One made with `--ephemeral` gets its ordinary copy here: nobody changed it in bd.
                 None if !changed => {
                     if ephemeral.is_none() {
-                        ephemeral = Some(bd.ephemeral()?);
+                        ephemeral = Some(bd.ephemeral()?.0);
                     }
                     !(ephemeral.as_ref()).is_some_and(|e| e.contains_key(&task.id))
                 }

@@ -754,6 +754,70 @@ fn a_task_made_ephemeral_moves_too_and_is_an_ordinary_one_from_then_on() {
     assert!(now["tt-4"].labels().is_empty());
 }
 
+#[test]
+fn an_id_an_ordinary_task_shares_with_an_ephemeral_record_moves_nothing() {
+    let ordinary = &["create", "Ordinary", "--id", "tt-4"][..];
+    let ephemeral = &["create", "Scratch", "--id", "tt-4", "--ephemeral"][..];
+    let message = &[
+        "create",
+        "Note",
+        "--id",
+        "tt-4",
+        "--ephemeral",
+        "-t",
+        "message",
+    ][..];
+    let hidden = &["comment", "tt-4", "Hidden words"][..];
+    for made in [
+        &[ordinary, ephemeral][..],
+        &[ephemeral, ordinary],
+        &[message, hidden, ordinary],
+    ] {
+        let Some((_dir, bd)) = tracker_with(made) else {
+            return;
+        };
+        let server = Fake::default();
+        assert_eq!(
+            import(&bd, &server).unwrap_err(),
+            "bd has both an ordinary and an ephemeral record under the same id: tt-4. Nothing was moved. Leave one under each id, then try again."
+        );
+        assert!(server.staged.borrow().is_empty(), "nothing was sent");
+        bd.run(&["create", "Still open"], None).unwrap();
+    }
+}
+
+#[test]
+fn a_repeat_move_takes_the_copies_the_last_one_left() {
+    let Some((_dir, bd)) = tracker_with(&[
+        &["create", "Scratch", "--id", "tt-4", "--ephemeral"],
+        &["comment", "tt-4", "Said on it"],
+    ]) else {
+        return;
+    };
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    server.change(
+        "tt-4",
+        json!({ "title": "Kept", "updated_at": "2099-01-01T00:00:00Z" }),
+    );
+    mirror(&bd, &server, moved.seq).unwrap();
+
+    let again = Fake::default();
+    let moved = import(&bd, &again).unwrap();
+    assert_eq!((moved.tasks, moved.comments), (1, 1));
+    assert_eq!(again.task("tt-4")["title"], "Kept");
+    assert_eq!(again.comments("tt-4"), ["Said on it"]);
+
+    // One made since under a moved task's id is not its copy.
+    let made = ["create", "Other", "--id", "tt-5"];
+    bd.write(&made, None).unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    bd.write(&[&made[..], &["--ephemeral"]].concat(), None)
+        .unwrap();
+    let why = import(&bd, &Fake::default()).unwrap_err();
+    assert!(why.contains("under the same id: tt-5."), "{why}");
+}
+
 /// Gets a task into a locked bd behind Yoke's back, as `bd dolt pull` or an older bd's plain
 /// `bd import` can.
 fn slip_in(bd: &Bd, task: &Task, comments: &[Value]) {
