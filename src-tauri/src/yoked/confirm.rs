@@ -93,11 +93,12 @@ impl Levels {
     }
 }
 
-/// What the prompt for `start` at `level` says after "Yoke wants to". A yes covers later starts
-/// too, so it says so, and names all of the [`Scope`] it covers. `name` is the project's name in
-/// the app ([`project_name`]). Any agent could write the file it comes from, so it follows the id
-/// and the folder, which a yes covers, and a long one is cut short. Each space in the folder shows
-/// as `\u{2423}`, since one where a line ends would not be seen.
+/// What the prompt for `start` at `level` says after "Yoke wants to", also when a message wakes an
+/// agent. A yes covers later starts and wakes too, so it says so, and names all of the [`Scope`] it
+/// covers. `name` is the project's name in the app ([`project_name`]). Any agent could write the
+/// file it comes from, so it follows the id and the folder, which a yes covers, and a long one is
+/// cut short. Each space in the folder shows as `\u{2423}`, since one where a line ends would not
+/// be seen.
 pub fn start_reason(start: &Start, level: Autonomy, name: Option<&str>) -> String {
     let who = match start.role {
         Role::Agent => format!("agents act at {}", level.name()),
