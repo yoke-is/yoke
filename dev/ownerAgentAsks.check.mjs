@@ -50,9 +50,16 @@ for (const type of [chromium, webkit]) {
       await page.keyboard.type('check the signup page');
       await page.getByText(`Goes to finch (${person}'s agent)`, { exact: true }).waitFor();
       await shot(page.locator('.vc-box'), `owner-agent-draft-${who}`);
+      await page.evaluate(() => {
+        window.roomChanges = [];
+        const t = window.__TAURI_INTERNALS__;
+        return t.invoke('plugin:event|listen', { event: 'guest-changed', target: { kind: 'Any' }, handler: t.transformCallback((e) => window.roomChanges.push(e.payload)) });
+      });
       await page.keyboard.press('Enter');
       const note = page.getByText('Waiting for Sam Ortiz to approve this for finch.');
       await note.waitFor();
+      // A joined project's window reads its chat again on this; without it, only its look every 15 s does.
+      if (who === 'guest') assert.deepEqual(await page.evaluate(() => window.roomChanges), ['01SEEDLOCAL'], 'the room says it changed, once');
       assert.deepEqual(await calls(page), [['ask', member, 'finch', '@finch check the signup page', null]]);
       await shot(page.locator('main'), `owner-agent-sent-${who}`);
       // One that is refused comes back to the box with the reason.

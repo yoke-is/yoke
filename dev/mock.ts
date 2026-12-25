@@ -3162,6 +3162,8 @@ mockIPC(async (cmd, args) => {
       record(a.id, { type: "bot", id, at: Date.now(), alias: a.agent, role: "me", from: "me", text: a.text, ...author });
       placeInChannel(a.id, id, a.channel);
       record(a.id, { type: "bot", id, at: Date.now() + 1, alias: a.agent, role: "note", from: "", text: `Waiting for Sam Ortiz to approve this for ${a.agent}.` });
+      // A joined project's window reads its thread again when the room changes, not on thread-changed.
+      if (guestIn(a.id)) void emit("guest-changed", a.id);
       return null;
     }
     case "guest_dismiss": {
