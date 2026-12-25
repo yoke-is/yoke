@@ -309,12 +309,13 @@ export const trackSending = (carried: typeof onItsWay) => void (onItsWay = carri
 const isSketch = (f: DraftAttachment, sketch: string) => !!f.path?.includes(`Sketch-${sketch}.`);
 
 /** Open the attached sketch `sketch` in the editor again, with its drawing and its note (`name`).
- *  Attaching the new version takes the place of the old one when that is still in the composer. */
-export async function editSketch(p: Project, sketch: string, name: string) {
+ *  Attaching the new version takes the place of the old one when that is still in the composer.
+ *  `file` is the attached one it was pressed on, which may have been sent by the time it opens. */
+export async function editSketch(p: Project, sketch: string, name: string, file?: DraftAttachment) {
   const { channel, thread } = here(p);
   try {
     const scene = await call<string>("sketch_scene", { id: p.id, sketch });
-    await draw(p, scene, channel, { sketch, note: name === UNNAMED ? "" : name, thread });
+    await draw(p, scene, channel, { sketch, note: name === UNNAMED ? "" : name, thread, file });
   } catch (e) {
     notes.set(heldFor(p, { channel, thread }), { kind: "error", text: `Couldn't open that sketch: ${why(e)}` });
     render();
@@ -326,7 +327,7 @@ export async function editSketch(p: Project, sketch: string, name: string) {
  *  already under way is kept and shown instead. True when the canvas is opening on `start` (the inline
  *  sketch reports a later failure to load in its own status line). `from`: the attached sketch
  *  `start` is the drawing of, its note, and the thread whose box it was opened in. */
-export async function draw(p: Project, start?: string, channel = currentChannel(p.id), from?: { sketch: string; note: string; thread: string }): Promise<boolean> {
+export async function draw(p: Project, start?: string, channel = currentChannel(p.id), from?: { sketch: string; note: string; thread: string; file?: DraftAttachment }): Promise<boolean> {
   const to = { channel, thread: from?.thread ?? placeOf(p.id) };
   if (viewing(p.id)) {
     notes.set(p.id, { kind: "error", text: "Viewers can't attach sketches." });
@@ -358,7 +359,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       else seed = { scene: start, note: from?.note ?? "" };
       // A new version of an attached sketch is for the same channel, wherever the chat is now, or for
       // one nobody knows.
-      const old = seed && from && boxesOf(p.id).flatMap(attached).find((f) => isSketch(f, from.sketch));
+      const old = seed && from && (from.file ?? boxesOf(p.id).flatMap(attached).find((f) => isSketch(f, from.sketch)));
       const was = old ? sketchChannels.get(first(old)) : undefined;
       if (was !== undefined) drewIn(p.id, was);
     }
@@ -552,7 +553,7 @@ export function attachmentChips(p: Project): HTMLElement | null {
       render();
     }, "attach-x");
     const sketch = f.path === undefined ? undefined : f.sketch;
-    if (f.thumb) return attachmentTile({ project: p.id, name: f.name, picture: f.thumb, large: f.image, pdf: !!f.path && /\.pdf$/i.test(f.path), path: f.path, remove, edit: sketch ? () => void editSketch(p, sketch, f.name) : undefined });
+    if (f.thumb) return attachmentTile({ project: p.id, name: f.name, picture: f.thumb, large: f.image, pdf: !!f.path && /\.pdf$/i.test(f.path), path: f.path, remove, edit: sketch ? () => void editSketch(p, sketch, f.name, f) : undefined });
     return h("span", { class: "attach-chip", title: f.path ?? f.name }, h("span", { class: "attach-name" }, f.name), remove);
   });
   return h("div", { class: "attach-strip" }, ...chips);

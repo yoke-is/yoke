@@ -1569,6 +1569,45 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     }
   });
 
+  it.each([["while its drawing is read", false], ["before Edit is pressed", true]])("a new version of secret's sketch still asks about secret when the message with the old one goes %s", async (_, early) => {
+    const saved = ["01JF0000000000000000000001", "01JF0000000000000000000002"].map((id) => `/tmp/Sketch-${id}.png`);
+    const usual = call.getMockImplementation()!;
+    let saves = 0;
+    let read!: (scene: string) => void;
+    call.mockImplementation((cmd, a) => (cmd === "drawing_save" ? Promise.resolve(saved[saves++]) : cmd === "sketch_scene" ? new Promise((yes) => (read = yes)) : usual(cmd, a)));
+    try {
+      keptSketch = { scene, note: "Logo", channel: "c1" };
+      await launch();
+      await go("c1");
+      await canvas();
+      await attach();
+      type("the logo");
+      let take!: (e: unknown) => void;
+      answer = () => new Promise((yes) => (take = yes));
+      await enter();
+      await go("general");
+      document.querySelector<HTMLButtonElement>(".attach-strip .attach-open")!.click();
+      const edit = document.querySelector<HTMLButtonElement>(".viewer-edit")!;
+      const gone = async () => {
+        take(null);
+        await settled();
+        expect(document.querySelector(".attach-strip")).toBeNull();
+      };
+      if (early) await gone();
+      edit.click();
+      await flush();
+      if (!early) await gone();
+      read(scene);
+      await flush();
+      await attach();
+      expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+      await enter();
+      expect(went()).toHaveLength(1);
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
   it("a new version of secret's sketch, attached in General and edited into a third channel, still asks about secret", async () => {
     const saved = ["01JF0000000000000000000001", "01JF0000000000000000000002"].map((id) => `/tmp/Sketch-${id}.png`);
     const usual = call.getMockImplementation()!;
