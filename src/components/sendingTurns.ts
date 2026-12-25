@@ -1,6 +1,7 @@
 import { sentAttachments } from "../attachLogic";
 import { chat, stillSending } from "../chat";
 import { h } from "../dom";
+import { sendingHostOnly } from "../imessageLogic";
 import type { Project } from "../logic";
 import { sentAttachmentStrip } from "./attachmentTile";
 import { currentChannel } from "./channelsPanel";
@@ -18,7 +19,7 @@ export function sendingTurns(p: Project, here: (context: string | undefined) => 
     return [
       h(
         "div",
-        { class: "msg spoken me pending" },
+        { class: "msg spoken me pending", ...sendingHostOnly(chat.threads.get(p.id), m) },
         h("div", { class: "who mine" }, ...ownSpeaker(viewerIn(p.id)), h("span", { class: "who-at" }, time(m.at))),
         m.context && !plain(m.context)
           ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
