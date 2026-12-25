@@ -915,6 +915,11 @@ pub trait Tools {
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String>;
     /// Take `task` in `by`'s project from the project server, for `by` to work on.
     fn take(&self, by: &Agent, task: &str) -> Result<(), String>;
+    /// What an earlier agent left on `task`, which `by` just took, for it to start from; null for
+    /// nothing.
+    fn earlier(&self, _by: &Agent, _task: &str) -> Value {
+        Value::Null
+    }
     /// Say `by` has finished `task`, which it took.
     fn finish(&self, by: &Agent, task: &str) -> Result<(), String>;
     /// Whether the agent `by` started as request `id` is live, or `None` when it never used `id`.
@@ -982,7 +987,16 @@ pub fn answer(
                 tools.finish(agent, text("task"))
             };
             match done {
-                Ok(()) => Message::ok(id, json!({"task": text("task")})),
+                Ok(()) => {
+                    let mut body = json!({"task": text("task")});
+                    if method == "take_task" {
+                        let earlier = tools.earlier(agent, text("task"));
+                        if !earlier.is_null() {
+                            body["earlier_work"] = earlier;
+                        }
+                    }
+                    Message::ok(id, body)
+                }
                 Err(e) => Message::error(id, &e),
             }
         }

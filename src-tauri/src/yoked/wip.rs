@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const LOCAL: Duration = Duration::from_secs(60);
@@ -66,7 +67,15 @@ pub fn branch(task: &str) -> Option<String> {
     ok.then(|| format!("yoke/{task}"))
 }
 
-/// An https address without a name or password in it, `ssh://`, or `git@host:path`.
+/// Whether an address after its `ssh://` has a password beside its name.
+fn names_password(rest: &str) -> bool {
+    let host = rest.split('/').next().unwrap_or_default();
+    host.rsplit_once('@')
+        .is_some_and(|(who, _)| who.contains(':'))
+}
+
+/// An https address without a name or password in it, `ssh://` without a password, or
+/// `git@host:path`.
 fn good_remote(remote: &str) -> bool {
     !remote.contains(|c: char| c.is_whitespace() || c.is_control())
         && (remote
@@ -74,7 +83,7 @@ fn good_remote(remote: &str) -> bool {
             .is_some_and(|r| !r.is_empty() && !r.contains('@'))
             || remote
                 .strip_prefix("ssh://")
-                .is_some_and(|r| !r.is_empty() && !r.starts_with('-'))
+                .is_some_and(|r| !r.is_empty() && !r.starts_with('-') && !names_password(r))
             || remote
                 .strip_prefix("git@")
                 .is_some_and(|r| !r.starts_with('-') && r.contains(':')))
@@ -123,11 +132,30 @@ fn borrows(git_dir: &Path) -> bool {
         || holds_link(objects)
 }
 
+/// Held while a project's repository is made, so two agents' first pushes don't make it at once.
+static MAKING: Mutex<()> = Mutex::new(());
+
+/// Work already on a task's branch when an agent takes the task.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Earlier {
+    pub commit: String,
+    /// The commits the agent's checkout lacks, as a git bundle holding [`earlier_ref`]; none when
+    /// it has them all.
+    pub bundle: Option<PathBuf>,
+}
+
+/// The ref a task's earlier work has in its bundle.
+pub fn earlier_ref(task: &str) -> String {
+    format!("refs/earlier/{task}")
+}
+
 pub struct Wip {
     dir: PathBuf,
     path: String,
     /// What git may push over: `https:ssh`.
-    protocols: &'static str,
+    pub(super) protocols: &'static str,
+    /// Asked while each git command runs: once it says yes, the command is ended.
+    give_up: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl Wip {
@@ -139,7 +167,14 @@ impl Wip {
             dir,
             path: path.into(),
             protocols: "https:ssh",
+            give_up: Arc::new(|| false),
         })
+    }
+
+    /// This one, ending each git command it runs once `give_up` says yes.
+    pub fn until(mut self, give_up: impl Fn() -> bool + Send + Sync + 'static) -> Wip {
+        self.give_up = Arc::new(give_up);
+        self
     }
 
     fn git(
@@ -166,15 +201,17 @@ impl Wip {
         all.push("git");
         all.extend(args);
         let all: Vec<String> = all.iter().map(|s| s.to_string()).collect();
-        exec::run(Spec {
+        let spec = Spec {
             program: "/usr/bin/env",
             args: &all,
             cwd,
             path: &self.path,
             stdin: None,
             timeout,
-        })
-        .map_err(|e| format!("git {}: {e}", args[0]))
+        };
+        exec::run_until(spec, &*self.give_up)
+            .map_err(|e| format!("git {}: {e}", args[0]))?
+            .ok_or_else(|| format!("git {} was ended before it was done", args[0]))
     }
 
     fn ok(out: Output, what: &str) -> Result<String, String> {
@@ -216,9 +253,206 @@ impl Wip {
     pub fn allow_public(&mut self, project: &str, remote: &str) -> io::Result<()> {
         let mut all = self.allowed();
         all.insert(project.into(), remote.into());
+        self.save_allowed(&all)
+    }
+
+    fn save_allowed(&self, all: &BTreeMap<String, String>) -> io::Result<()> {
         let tmp = self.dir.join("public.json.tmp");
-        fs::write(&tmp, serde_json::to_vec(&all).expect("serializable"))?;
+        fs::write(&tmp, serde_json::to_vec(all).expect("serializable"))?;
         fs::rename(tmp, self.dir.join("public.json"))
+    }
+
+    /// The owner took their yes back, so nothing more goes there while anyone may read it.
+    pub fn forbid_public(&mut self, project: &str) -> io::Result<()> {
+        let mut all = self.allowed();
+        if all.remove(project).is_none() {
+            return Ok(());
+        }
+        self.save_allowed(&all)
+    }
+
+    /// The public remote the project's owner said yes to.
+    pub fn public(&self, project: &str) -> Option<String> {
+        self.allowed().remove(project)
+    }
+
+    /// Whether `remote` answers with this Mac's own git sign-in.
+    pub fn reaches(&self, remote: &str) -> bool {
+        let over = format!("GIT_ALLOW_PROTOCOL={}", self.protocols);
+        self.git(
+            &self.dir,
+            &[&over],
+            &["ls-remote", "--", remote, "HEAD"],
+            NETWORK,
+        )
+        .is_ok_and(|out| out.success())
+    }
+
+    /// The commit `folder` has checked out.
+    pub fn head(&self, folder: &Path) -> Result<String, String> {
+        let commit = Self::ok(
+            self.git(
+                folder,
+                &[],
+                &["rev-parse", "--verify", "HEAD^{commit}"],
+                LOCAL,
+            )?,
+            "reading the agent's commit",
+        )?;
+        if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("the agent's folder gave no commit".into());
+        }
+        Ok(commit)
+    }
+
+    /// The git directory of the project in `folder`, and the address of its `origin`, if it has
+    /// one that can be pushed to.
+    pub fn project(&self, folder: &Path) -> Result<(PathBuf, Option<String>), String> {
+        let dir = Self::ok(
+            self.git(
+                folder,
+                &[],
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+                LOCAL,
+            )?,
+            "reading the project's git directory",
+        )?;
+        let out = self.git(
+            folder,
+            &[],
+            &["config", "--local", "--get", "remote.origin.url"],
+            LOCAL,
+        )?;
+        let remote = out.stdout.trim().to_string();
+        Ok((
+            PathBuf::from(dir),
+            Some(remote).filter(|r| out.success() && self.takes(r)),
+        ))
+    }
+
+    fn takes(&self, remote: &str) -> bool {
+        // Tests push to a folder.
+        good_remote(remote) || (cfg!(test) && self.protocols == "file" && !remote.is_empty())
+    }
+
+    fn repo(&self, project: &str) -> PathBuf {
+        self.dir.join(format!("{project}.git"))
+    }
+
+    /// The node's own repository for `project`, made when there is none.
+    fn made(&self, project: &str) -> Result<PathBuf, String> {
+        let repo = self.repo(project);
+        let _one = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+        let arg = repo.to_string_lossy();
+        Self::ok(
+            self.git(&self.dir, &[], &["init", "-q", "--bare", "--", &arg], LOCAL)?,
+            "making the node's repository",
+        )?;
+        Ok(repo)
+    }
+
+    /// Bring `commit` from the project's repository into the node's.
+    fn bring(&self, repo: &Path, git_dir: &Path, commit: &str) -> Result<(), String> {
+        let borrowed =
+            "the project's repository borrows another's objects, so its work isn't pushed";
+        if borrows(git_dir) {
+            return Err(borrowed.into());
+        }
+        let from = git_dir.to_string_lossy();
+        Self::ok(
+            self.git(
+                repo,
+                &["GIT_ALLOW_PROTOCOL=file"],
+                &["fetch", "-q", "--no-tags", "--", &from, commit],
+                LOCAL,
+            )?,
+            "reading the commit from the project's repository",
+        )?;
+        if borrows(git_dir) {
+            return Err(borrowed.into());
+        }
+        Ok(())
+    }
+
+    /// An agent takes `task`. What an earlier one pushed from here is no longer this Mac's to
+    /// replace.
+    pub fn begin(&self, project: &str, task: &str) -> Result<(), String> {
+        let repo = self.repo(project);
+        if !repo.exists() {
+            return Ok(());
+        }
+        let sent = format!("refs/sent/{task}");
+        Self::ok(
+            self.git(&repo, &[], &["update-ref", "-d", &sent], LOCAL)?,
+            "forgetting an earlier push",
+        )
+        .map(|_| ())
+    }
+
+    /// The work on `task`'s branch at `remote`, if there is any. What a checkout at `base` lacks of
+    /// it is written to `bundle`, for an agent that can't read the node's folder or the network.
+    pub fn earlier(
+        &self,
+        work: &Work,
+        base: Option<&str>,
+        bundle: &Path,
+    ) -> Result<Option<Earlier>, String> {
+        let branch = branch(work.task).ok_or("that task's id can't name a branch")?;
+        if !valid_id(work.project) || !self.takes(work.remote) {
+            return Err("the project's remote can't be read".into());
+        }
+        let over = format!("GIT_ALLOW_PROTOCOL={}", self.protocols);
+        let from = format!("refs/heads/{branch}");
+        let there = Self::ok(
+            self.git(
+                &self.dir,
+                &[&over],
+                &["ls-remote", "--", work.remote, &from],
+                NETWORK,
+            )?,
+            "looking for earlier work",
+        )?;
+        if there.is_empty() {
+            return Ok(None);
+        }
+        let repo = self.made(work.project)?;
+        let kept = earlier_ref(work.task);
+        let to = format!("+{from}:{kept}");
+        Self::ok(
+            self.git(
+                &repo,
+                &[&over],
+                &["fetch", "-q", "--no-tags", "--", work.remote, &to],
+                NETWORK,
+            )?,
+            "reading the earlier work",
+        )?;
+        let commit = Self::ok(
+            self.git(&repo, &[], &["rev-parse", "--verify", &kept], LOCAL)?,
+            "reading the earlier work",
+        )?;
+        let file = bundle.to_string_lossy();
+        let mut args = vec!["bundle", "create", "-q", &file, &kept];
+        let without = base.map(|b| format!("^{b}"));
+        if let (Some(base), Some(without)) = (base, &without) {
+            self.bring(&repo, work.git_dir, base)?;
+            let has = ["merge-base", "--is-ancestor", &commit, base];
+            if self.git(&repo, &[], &has, LOCAL)?.success() {
+                return Ok(Some(Earlier {
+                    commit,
+                    bundle: None,
+                }));
+            }
+            args.push(without);
+        }
+        Self::ok(
+            self.git(&repo, &[], &args, LOCAL)?,
+            "writing out the earlier work",
+        )?;
+        Ok(Some(Earlier {
+            commit,
+            bundle: Some(bundle.into()),
+        }))
     }
 
     /// Push what `work`'s agent has committed, if anything is new. `visibility` is
@@ -234,23 +468,11 @@ impl Wip {
         if !valid_id(work.project) {
             return Err("a project id is 1 to 64 of A-Z, a-z, 0-9, _ and -".into());
         }
-        // Tests push to a folder.
-        if !good_remote(work.remote) && !(cfg!(test) && self.protocols == "file") {
+        if !self.takes(work.remote) {
             return Err("the project's remote isn't an https or ssh address".into());
         }
-        let commit = Self::ok(
-            self.git(
-                work.folder,
-                &[],
-                &["rev-parse", "--verify", "HEAD^{commit}"],
-                LOCAL,
-            )?,
-            "reading the agent's commit",
-        )?;
-        if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("the agent's folder gave no commit".into());
-        }
-        let repo = self.dir.join(format!("{}.git", work.project));
+        let commit = self.head(work.folder)?;
+        let repo = self.repo(work.project);
         let sent = format!("refs/sent/{}", work.task);
         let mut last = None;
         if repo.exists() {
@@ -265,34 +487,8 @@ impl Wip {
         {
             return Ok(Pushed::Ask);
         }
-        let borrowed =
-            "the project's repository borrows another's objects, so its work isn't pushed";
-        if borrows(work.git_dir) {
-            return Err(borrowed.into());
-        }
-        let repo_arg = repo.to_string_lossy();
-        Self::ok(
-            self.git(
-                &self.dir,
-                &[],
-                &["init", "-q", "--bare", "--", &repo_arg],
-                LOCAL,
-            )?,
-            "making the node's repository",
-        )?;
-        let from = work.git_dir.to_string_lossy();
-        Self::ok(
-            self.git(
-                &repo,
-                &["GIT_ALLOW_PROTOCOL=file"],
-                &["fetch", "-q", "--no-tags", "--", &from, &commit],
-                LOCAL,
-            )?,
-            "reading the commit from the project's repository",
-        )?;
-        if borrows(work.git_dir) {
-            return Err(borrowed.into());
-        }
+        self.made(work.project)?;
+        self.bring(&repo, work.git_dir, &commit)?;
         if !holds() {
             return Ok(Pushed::Lost);
         }
@@ -586,6 +782,7 @@ mod tests {
             "http://h/r",
             "https://me:token@h/r",
             "--upload-pack=x",
+            "ssh://me:secret@host/r",
             "ssh://-oProxyCommand=x/r",
             "git@-oProxyCommand=x:r",
             "git@host",

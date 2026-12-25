@@ -1,0 +1,793 @@
+//! Saves what an agent commits as it goes: each commit on the task it took goes to the task's own
+//! branch on the project's git remote ([`super::wip`]) within moments, and one that didn't go is
+//! tried again every [`Every::again`]. The next agent to take the task is given that branch's work
+//! to start from.
+//!
+//! Kept in `backup.json`: where each project's repository and remote are, as they were when the app
+//! first named the project; what its owner was asked about a remote anyone may read; and each take's
+//! commits, with why the last one isn't on the remote while it isn't. An agent can write its
+//! project's `.git`, so a remote that changed since is asked about too, whoever can read it.
+//!
+//! What can't be told apart isn't sent: two agents at work in one checkout share its commits, so
+//! neither one's go. Nothing goes while everything is stopped, or once this Mac lost the task. An
+//! agent that ended by itself has its last commit sent while the lease still stands.
+
+use super::agents::Agent;
+use super::contract::{valid_id, IDS_KEPT_DAYS};
+use super::log::now_secs;
+use super::pairing::write_atomic;
+use super::wip::{self, Pushed, Visibility, Wip};
+use super::Shared;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub const BACKUP_FILE: &str = "backup.json";
+/// How long an agent's call waits for the remote: before it hears it has the task, and before the
+/// server hears it is done.
+const CALL: Duration = Duration::from_secs(60);
+const POLL: Duration = Duration::from_millis(50);
+
+/// How often the node looks.
+#[derive(Clone, Copy, Debug)]
+pub struct Every {
+    /// For a new commit.
+    pub look: Duration,
+    /// To try again a commit that didn't go.
+    pub again: Duration,
+}
+
+impl Every {
+    /// The default, with `again` as `machine.json` sets it.
+    pub fn new(again: Option<u64>) -> Every {
+        Every {
+            look: Duration::from_secs(2),
+            again: Duration::from_secs(again.unwrap_or(super::contract::PUSH_EVERY_SECS)),
+        }
+    }
+}
+
+const ASKED: &str = "The project's git remote may be public, and you haven't said yet whether agents' work may go there.";
+const REFUSED: &str = "You chose not to save agents' work to the project's git remote.";
+const NO_REPO: &str = "The project's folder isn't a git repository this Mac's node can read.";
+const NO_REMOTE: &str =
+    "The project has no git remote named origin with an https or ssh address, or its address has a password in it.";
+const NO_FOLDER: &str = "The app hasn't told this Mac's node where the project is.";
+const MOVED: &str = "The project's folder now belongs to another git repository.";
+const SHARED: &str =
+    "Another agent works in the same folder, so whose commits are whose can't be told.";
+const BEHIND: &str =
+    "The task's branch holds earlier work this agent didn't start from, and it is never overwritten.";
+const FAILED: &str =
+    "The last push to the project's git remote didn't go through. It is tried again.";
+const UNREACHED: &str = "The project's git remote couldn't be reached. It is tried again.";
+const STOPPED: &str = "Everything was stopped before the last commit was pushed.";
+const ENDED: &str = "The agent's hold on the task ended before its last commit was pushed.";
+
+/// A project's repository and remote, as first read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Repo {
+    /// The project's folder as the app named it then.
+    folder: String,
+    git_dir: PathBuf,
+    remote: String,
+}
+
+/// What a project's owner was asked: whether work may go to `remote`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Question {
+    remote: String,
+    /// They said no.
+    no: bool,
+}
+
+/// One take of a task, and how much of its work was sent.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Take {
+    project: String,
+    task: String,
+    name: String,
+    folder: String,
+    at: u64,
+    /// What the checkout held when the agent took the task: none of it is the agent's work on it.
+    base: Option<String>,
+    /// Whether the task's branch was read for earlier work.
+    looked: bool,
+    /// The earlier work it was told of.
+    earlier: Option<String>,
+    bundle: Option<PathBuf>,
+    sent: Option<String>,
+    tried: Option<String>,
+    /// Why its last commit isn't on the remote.
+    why: Option<String>,
+    /// This Mac no longer has the task under this take.
+    over: bool,
+}
+
+impl Take {
+    /// Whether `head` is the agent's own work on the task.
+    fn made(&self, head: &str) -> bool {
+        ![&self.base, &self.earlier].contains(&&Some(head.to_string()))
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Saved {
+    /// Each project's folder, as the app last named it.
+    folders: BTreeMap<String, String>,
+    repos: BTreeMap<String, Repo>,
+    asks: BTreeMap<String, Question>,
+    takes: BTreeMap<String, Take>,
+}
+
+/// A take whose agent may have work to send.
+pub(super) struct Working {
+    pub id: String,
+    pub project: String,
+    pub task: String,
+    pub agent: Agent,
+    /// Its agent hasn't ended.
+    pub runs: bool,
+}
+
+pub struct Backup {
+    dir: PathBuf,
+    saved: Saved,
+    /// The takes being looked at or pushed now, and those whose agent hasn't heard yet that it has
+    /// the task.
+    busy: HashSet<String>,
+    /// When each take's commit was last tried; none since the node started, or since something
+    /// changed that it waited for.
+    tried: HashMap<String, Instant>,
+    pub(super) open: fn(&Path, &str) -> io::Result<Wip>,
+    pub(super) seen: fn(&Wip, &str) -> Visibility,
+}
+
+impl Backup {
+    pub fn open(dir: &Path) -> io::Result<Backup> {
+        let file = dir.join(BACKUP_FILE);
+        let saved = match std::fs::read(&file) {
+            Ok(b) => serde_json::from_slice(&b).or_else(|e| {
+                let aside = dir.join(format!("{BACKUP_FILE}.bad-{}", ulid::Ulid::new()));
+                std::fs::rename(&file, &aside)?;
+                eprintln!(
+                    "yoked: {BACKUP_FILE} didn't read ({e}); kept as {}",
+                    aside.display()
+                );
+                Ok::<_, io::Error>(Saved::default())
+            })?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Saved::default(),
+            Err(e) => return Err(e),
+        };
+        Ok(Backup {
+            dir: dir.to_path_buf(),
+            saved,
+            busy: HashSet::new(),
+            tried: HashMap::new(),
+            open: Wip::open,
+            seen: Wip::visibility,
+        })
+    }
+
+    fn save(&self) -> io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(&self.saved)?;
+        write_atomic(&self.dir, BACKUP_FILE, &bytes)
+    }
+
+    fn keep(&self) {
+        if let Err(e) = self.save() {
+            eprintln!("yoked: couldn't save {BACKUP_FILE}: {e}");
+        }
+    }
+
+    /// The app says where projects are: a room's id and the project's folder. One it doesn't name
+    /// keeps what was said before.
+    pub(super) fn told(&mut self, folders: BTreeMap<String, String>) {
+        let was = self.saved.folders.clone();
+        let good = |(p, f): &(String, String)| valid_id(p) && f.starts_with('/');
+        self.saved.folders.extend(folders.into_iter().filter(good));
+        if self.saved.folders != was {
+            self.tried.clear();
+            self.keep();
+        }
+    }
+
+    /// Take `id` is about to be told to its agent: nothing is looked at until it has been.
+    pub(super) fn hold(&mut self, id: &str) {
+        self.busy.insert(id.into());
+    }
+
+    pub(super) fn release(&mut self, id: &str) {
+        self.busy.remove(id);
+    }
+
+    /// Everything may be tried again now.
+    pub(super) fn resume(&mut self) {
+        self.tried.clear();
+    }
+
+    /// Set why take `id`'s last commit isn't on the remote: what to log when that changed.
+    fn because(&mut self, id: &str, why: Option<&str>) -> Option<Value> {
+        let t = self.saved.takes.get_mut(id)?;
+        if t.why.as_deref() == why {
+            return None;
+        }
+        t.why = why.map(str::to_string);
+        let said = json!({"kind": "work.not_saved", "name": t.name, "project": t.project,
+                          "task": t.task, "why": why});
+        self.keep();
+        why.is_some().then_some(said)
+    }
+
+    /// The owner is to be asked whether work may go to `remote`, unless they were: what to log.
+    fn ask(&mut self, project: &str, remote: &str) -> Option<Value> {
+        if (self.saved.asks.get(project)).is_some_and(|q| q.remote == remote) {
+            return None;
+        }
+        let q = Question {
+            remote: remote.into(),
+            no: false,
+        };
+        self.saved.asks.insert(project.into(), q);
+        self.keep();
+        Some(json!({"kind": "work.ask_public", "project": project, "remote": remote}))
+    }
+
+    fn unanswered(&self, project: &str) -> &'static str {
+        match self.saved.asks.get(project) {
+            Some(q) if q.no => REFUSED,
+            _ => ASKED,
+        }
+    }
+
+    /// What the app shows of `project`: the remote its owner is asked about or said no to, and
+    /// each task whose last commit isn't on the remote.
+    pub(super) fn shown(&self, project: &str, public: Option<String>) -> Value {
+        let q = self.saved.asks.get(project);
+        let not_saved: Vec<Value> = (self.saved.takes.values())
+            .filter(|t| t.project == project)
+            .filter_map(|t| Some(json!({"task": t.task, "name": t.name, "why": t.why.as_ref()?})))
+            .collect();
+        json!({
+            "ask": q.filter(|q| !q.no).map(|q| &q.remote),
+            "refused": q.filter(|q| q.no).map(|q| &q.remote),
+            "public": public,
+            "not_saved": not_saved,
+        })
+    }
+
+    /// Whether `remote` is what the owner of `project` was asked about, or said yes to.
+    fn asked(&self, project: &str, remote: &str, public: Option<&str>) -> bool {
+        let q = self.saved.asks.get(project);
+        q.is_some_and(|q| q.remote == remote) || public == Some(remote)
+    }
+}
+
+/// [`Wip`] over this node's folder, giving up once `give_up` says yes.
+fn wip(
+    shared: &Arc<Shared>,
+    give_up: impl Fn() -> bool + Send + Sync + 'static,
+) -> Result<Wip, String> {
+    let (open, dir) = {
+        let s = shared.lock();
+        (s.backup.open, s.dir().to_path_buf())
+    };
+    let w = open(&dir, &shared.path).map_err(|e| format!("couldn't open the node's work: {e}"))?;
+    Ok(w.until(give_up))
+}
+
+/// Where `project`'s work goes, and whether its owner must say so first because the remote isn't
+/// the one first read.
+fn repo(shared: &Shared, wip: &Wip, project: &str) -> Result<(Repo, bool), &'static str> {
+    let (folder, first) = {
+        let s = shared.lock();
+        let b = &s.backup.saved;
+        let folder = b.folders.get(project).cloned().ok_or(NO_FOLDER)?;
+        (folder, b.repos.get(project).cloned())
+    };
+    let (git_dir, remote) = wip.project(Path::new(&folder)).map_err(|_| NO_REPO)?;
+    let now = Repo {
+        folder,
+        git_dir,
+        remote: remote.ok_or(NO_REMOTE)?,
+    };
+    match first {
+        // The app names another folder: the person moved the project.
+        Some(f) if f.folder == now.folder && f.git_dir != now.git_dir => Err(MOVED),
+        Some(f) if f.remote != now.remote => {
+            let changed = wip.public(project).as_deref() != Some(now.remote.as_str());
+            Ok((now, changed))
+        }
+        Some(f) if f == now => Ok((now, false)),
+        _ => {
+            let mut s = shared.lock();
+            s.backup.saved.repos.insert(project.into(), now.clone());
+            s.backup.save().map_err(|_| FAILED)?;
+            Ok((now, false))
+        }
+    }
+}
+
+/// Take `id` is told to its agent: note what its checkout holds, and what an earlier agent left on
+/// the task's branch, as the agent is told of it.
+pub(super) fn begin(shared: &Arc<Shared>, by: &Agent, id: &str, task: &str) -> Value {
+    let known = {
+        let s = shared.lock();
+        s.backup.saved.takes.get(id).cloned()
+    };
+    // Asked again: the same answer, so long as what it names is still there.
+    if let Some(t) = known {
+        let gone = t.bundle.as_ref().is_some_and(|b| !b.exists());
+        if t.looked && !gone {
+            return told_of(task, t.earlier.as_deref(), t.bundle.as_deref());
+        }
+    }
+    let until = Instant::now() + CALL;
+    let give_up = {
+        let (shared, id) = (shared.clone(), id.to_string());
+        move || {
+            let s = shared.lock();
+            Instant::now() >= until || s.stopped() || !s.work.holds(&id)
+        }
+    };
+    let Ok(wip) = wip(shared, give_up) else {
+        return unknown();
+    };
+    let base = wip.head(Path::new(&by.folder)).ok();
+    {
+        let mut s = shared.lock();
+        let t = (s.backup.saved.takes.entry(id.into())).or_insert_with(|| Take {
+            project: by.project.clone(),
+            task: task.into(),
+            name: by.name.clone(),
+            folder: by.folder.clone(),
+            at: now_secs(),
+            base,
+            looked: false,
+            earlier: None,
+            bundle: None,
+            sent: None,
+            tried: None,
+            why: None,
+            over: false,
+        });
+        t.bundle = None;
+        s.backup.keep();
+    }
+    let found = (|| {
+        let (repo, ask) = match repo(shared, &wip, &by.project) {
+            Ok(r) => r,
+            // Nothing was ever pushed from a project with nowhere to push to.
+            Err(NO_REPO | NO_REMOTE) => return Ok(None),
+            Err(why) => return Err(why.to_string()),
+        };
+        if ask {
+            return Err("the remote changed".to_string());
+        }
+        let first = {
+            let s = shared.lock();
+            let t = &s.backup.saved.takes[id];
+            t.sent.is_none().then(|| t.base.clone())
+        };
+        if first.is_some() {
+            wip.begin(&by.project, task)?;
+        }
+        let dir = std::env::temp_dir().join(format!("yoke-earlier-{}", ulid::Ulid::new()));
+        std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
+        let work = wip::Work {
+            project: &by.project,
+            task,
+            folder: Path::new(&by.folder),
+            git_dir: &repo.git_dir,
+            remote: &repo.remote,
+        };
+        let base = first.flatten();
+        let found = wip.earlier(&work, base.as_deref(), &dir.join("work.bundle"));
+        if !matches!(&found, Ok(Some(e)) if e.bundle.is_some()) {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        found
+    })();
+    match found {
+        Ok(found) => {
+            let (commit, bundle) = found.map(|e| (e.commit, e.bundle)).unzip();
+            let bundle = bundle.flatten();
+            let mut s = shared.lock();
+            if let Some(t) = s.backup.saved.takes.get_mut(id) {
+                (t.looked, t.earlier, t.bundle) = (true, commit.clone(), bundle.clone());
+            }
+            s.backup.keep();
+            told_of(task, commit.as_deref(), bundle.as_deref())
+        }
+        Err(e) => {
+            log(task, &e);
+            unknown()
+        }
+    }
+}
+
+fn unknown() -> Value {
+    json!({"note": "Whether an earlier agent left work on this task couldn't be read. Look for its branch before you start over."})
+}
+
+/// The earlier work, as its next agent is told to start from it.
+fn told_of(task: &str, commit: Option<&str>, bundle: Option<&Path>) -> Value {
+    let (Some(commit), Some(branch)) = (commit, wip::branch(task)) else {
+        return Value::Null;
+    };
+    match bundle {
+        None => json!({"branch": branch, "commit": commit,
+            "note": "An earlier agent's committed work on this task is already in your checkout. Go on from it."}),
+        Some(b) => {
+            json!({"branch": branch, "commit": commit, "bundle": b, "ref": wip::earlier_ref(task),
+            "note": "An earlier agent worked on this task. Start from its committed work: run git fetch with this bundle and ref, then git checkout --detach FETCH_HEAD, and commit on top of it. Don't start over."})
+        }
+    }
+}
+
+/// What went wrong, for the node's own log.
+fn log(task: &str, e: &str) {
+    eprintln!(
+        "yoked: saving work on {task}: {}",
+        crate::secrets::redact(e)
+    );
+}
+
+/// Whether another agent is at work in `folder`, that of take `id`.
+fn shares(id: &str, folder: &str, working: &[Working]) -> bool {
+    let real = |f: &str| std::fs::canonicalize(f).unwrap_or_else(|_| f.into());
+    let mine = real(folder);
+    (working.iter()).any(|w| w.id != id && w.runs && real(&w.agent.folder) == mine)
+}
+
+/// Look at take `id` once: push its agent's last commit when it is new, or when it didn't go
+/// before and `again` has passed. Ended at `until`.
+fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>) {
+    let (take, working, waited) = {
+        let s = shared.lock();
+        let Some(t) = s.backup.saved.takes.get(id).cloned() else {
+            return;
+        };
+        let waited = (s.backup.tried.get(id)).is_none_or(|t| t.elapsed() >= again);
+        (t, s.work.at_work(), waited)
+    };
+    let stop = {
+        let (shared, id) = (shared.clone(), id.to_string());
+        move || {
+            let s = shared.lock();
+            until.is_some_and(|u| Instant::now() >= u) || s.stopped() || !s.work.holds(&id)
+        }
+    };
+    let Ok(wip) = wip(shared, stop) else {
+        return;
+    };
+    // A folder with no commit has nothing to save.
+    let Ok(head) = wip.head(Path::new(&take.folder)) else {
+        return;
+    };
+    let say = |why: Option<&str>| {
+        let mut s = shared.lock();
+        if let Some(said) = s.backup.because(id, why) {
+            let _ = s.record(said);
+        }
+    };
+    if take.sent.as_deref() == Some(&head) || take.sent.is_none() && !take.made(&head) {
+        return say(None);
+    }
+    if shares(id, &take.folder, &working) {
+        return say(Some(SHARED));
+    }
+    if take.tried.as_deref() == Some(&head) && !waited {
+        return;
+    }
+    {
+        let mut s = shared.lock();
+        s.backup.tried.insert(id.into(), Instant::now());
+        if let Some(t) = s.backup.saved.takes.get_mut(id) {
+            t.tried = Some(head);
+        }
+    }
+    let (repo, changed) = match repo(shared, &wip, &take.project) {
+        Ok(r) => r,
+        Err(why) => return say(Some(why)),
+    };
+    let unreached = std::cell::Cell::new(false);
+    let seen = shared.lock().backup.seen;
+    let who = |remote: &str| {
+        let who = if changed {
+            Visibility::Unknown
+        } else {
+            seen(&wip, remote)
+        };
+        // Not knowing for want of a network is no reason to ask the owner.
+        if who == Visibility::Unknown && !wip.reaches(remote) {
+            unreached.set(true);
+        }
+        who
+    };
+    let work = wip::Work {
+        project: &take.project,
+        task: &take.task,
+        folder: Path::new(&take.folder),
+        git_dir: &repo.git_dir,
+        remote: &repo.remote,
+    };
+    let holds = || {
+        let s = shared.lock();
+        !s.stopped() && s.work.holds(id)
+    };
+    let done = wip.push(&work, &who, &holds);
+    let mut s = shared.lock();
+    let why = match done {
+        Ok(Pushed::Commit(commit)) => {
+            let Some(t) = s.backup.saved.takes.get_mut(id) else {
+                return;
+            };
+            (t.sent, t.why) = (Some(commit.clone()), None);
+            s.backup.keep();
+            let _ = s.record(
+                json!({"kind": "work.saved", "name": take.name, "project": take.project,
+                "task": take.task, "branch": wip::branch(&take.task), "commit": commit}),
+            );
+            return;
+        }
+        Ok(Pushed::Nothing) => None,
+        _ if s.stopped() => {
+            // Tried again as soon as everything is resumed.
+            s.backup.tried.remove(id);
+            Some(STOPPED)
+        }
+        Ok(Pushed::Ask) if unreached.get() => Some(UNREACHED),
+        Ok(Pushed::Ask) => {
+            if let Some(said) = s.backup.ask(&take.project, &repo.remote) {
+                let _ = s.record(said);
+            }
+            Some(s.backup.unanswered(&take.project))
+        }
+        Ok(Pushed::Behind) => Some(BEHIND),
+        Ok(Pushed::Lost) => Some(ENDED),
+        Err(e) => {
+            log(&take.task, &e);
+            Some(if s.work.holds(id) { FAILED } else { ENDED })
+        }
+    };
+    if let Some(said) = s.backup.because(id, why) {
+        let _ = s.record(said);
+    }
+}
+
+/// `by` says `task` is done: its last commit goes first, while the task is still this Mac's. It is
+/// given up after [`CALL`], and then shown as not saved.
+pub(super) fn last(shared: &Arc<Shared>, by: &Agent, task: &str) {
+    let Some(id) = shared.lock().work.holding(&by.id, task) else {
+        return;
+    };
+    let until = Instant::now() + CALL;
+    loop {
+        let mut s = shared.lock();
+        if s.stopped() || !s.work.holds(&id) {
+            return;
+        }
+        if s.backup.busy.insert(id.clone()) {
+            break;
+        }
+        drop(s);
+        if Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(POLL);
+    }
+    let _free = Free(shared.clone(), id.clone());
+    look(shared, &id, Duration::ZERO, Some(until));
+}
+
+/// A take being looked at, until this is dropped.
+struct Free(Arc<Shared>, String);
+
+impl Drop for Free {
+    fn drop(&mut self) {
+        self.0.lock().backup.release(&self.1);
+    }
+}
+
+/// Settle the takes this Mac no longer has: one with nothing left to save is forgotten, and one
+/// whose last commit didn't go says so.
+fn settle(shared: &Arc<Shared>, working: &[Working]) {
+    let over: Vec<(String, Take, bool)> = {
+        let s = shared.lock();
+        (s.backup.saved.takes.iter())
+            .filter(|(id, _)| !working.iter().any(|w| w.id == **id))
+            .filter(|(id, _)| !s.backup.busy.contains(*id))
+            .map(|(id, t)| (id.clone(), t.clone(), s.work.finished(id)))
+            .collect()
+    };
+    let old = now_secs().saturating_sub(IDS_KEPT_DAYS * 86_400);
+    for (id, t, finished) in over {
+        // It isn't tried again now, whatever is answered or resumed.
+        let waited = [FAILED, UNREACHED, STOPPED, ASKED].map(Some);
+        let gave_up = !t.over && waited.contains(&t.why.as_deref());
+        // What was finished had its last push before the server heard, and its agent may since have
+        // gone on to another task in the same folder.
+        let left = !t.over && !finished && t.why.is_none() && {
+            let head = wip(shared, || false).and_then(|w| w.head(Path::new(&t.folder)));
+            head.is_ok_and(|h| t.made(&h) && t.sent.as_deref() != Some(&h))
+        };
+        let mut s = shared.lock();
+        if left || gave_up {
+            if let Some(said) = s.backup.because(&id, Some(ENDED)) {
+                let _ = s.record(said);
+            }
+        }
+        if let Some(dir) = t.bundle.as_ref().and_then(|b| b.parent()) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        let b = &mut s.backup;
+        if t.at < old || !left && t.why.is_none() {
+            b.saved.takes.remove(&id);
+            b.tried.remove(&id);
+            b.keep();
+        } else if let Some(t) = b.saved.takes.get_mut(&id).filter(|t| !t.over) {
+            (t.over, t.bundle) = (true, None);
+            b.keep();
+        }
+    }
+}
+
+/// Save agents' work for as long as the node runs.
+pub fn backup_loop(shared: &Arc<Shared>, every: Every, quit: &AtomicBool) {
+    while !quit.load(Ordering::SeqCst) {
+        let stopped = shared.lock().stopped();
+        if !stopped {
+            round(shared, every);
+        }
+        let next = Instant::now() + every.look;
+        while Instant::now() < next && !quit.load(Ordering::SeqCst) {
+            std::thread::sleep(POLL.min(every.look));
+        }
+    }
+}
+
+fn round(shared: &Arc<Shared>, every: Every) {
+    let working = shared.lock().work.at_work();
+    settle(shared, &working);
+    for w in working {
+        let free = {
+            let mut s = shared.lock();
+            if !s.backup.busy.insert(w.id.clone()) {
+                continue;
+            }
+            // One whose agent was told before the node could note its take: all it has goes.
+            (s.backup.saved.takes.entry(w.id.clone())).or_insert_with(|| Take {
+                project: w.project,
+                task: w.task,
+                name: w.agent.name,
+                folder: w.agent.folder,
+                at: now_secs(),
+                base: None,
+                looked: false,
+                earlier: None,
+                bundle: None,
+                sent: None,
+                tried: None,
+                why: None,
+                over: false,
+            });
+            Free(shared.clone(), w.id.clone())
+        };
+        let shared = shared.clone();
+        // one-shot: one look at one agent's commits, so a slow push holds up no other's.
+        std::thread::spawn(move || {
+            let free = free;
+            look(&shared, &free.1, every.again, None);
+        });
+    }
+}
+
+/// `work.public {project, remote, allow}`: the owner's answer to whether agents' work may go to a
+/// remote anyone may read. A yes asks their Touch ID or password; a no, its undo, doesn't. What was
+/// pushed stays there.
+pub(super) fn answer(
+    shared: &Arc<Shared>,
+    params: &serde_json::Map<String, Value>,
+) -> Result<String, String> {
+    let text = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("");
+    let (remote, allow) = (
+        text("remote"),
+        params.get("allow") == Some(&Value::Bool(true)),
+    );
+    let gone = "That git remote isn't the one this project's work would go to now.";
+    let (project, folder) = {
+        let s = shared.lock();
+        let project = s.follow.room(text("project")).unwrap_or(text("project"));
+        let folder = s.backup.saved.folders.get(project).cloned();
+        (project.to_string(), folder.unwrap_or_default())
+    };
+    let mut wip = wip(shared, || false)?;
+    if !(shared.lock().backup).asked(&project, remote, wip.public(&project).as_deref()) {
+        return Err(gone.into());
+    }
+    if allow {
+        shared.confirm.confirm(&reason(&folder, &project, remote))?;
+    }
+    let mut s = shared.lock();
+    // The prompt can stay open a long time.
+    if !s
+        .backup
+        .asked(&project, remote, wip.public(&project).as_deref())
+    {
+        return Err(gone.into());
+    }
+    let kept = if allow {
+        wip.allow_public(&project, remote)
+    } else {
+        wip.forbid_public(&project)
+    };
+    kept.map_err(|e| format!("couldn't save the answer: {e}"))?;
+    if allow {
+        s.backup.saved.asks.remove(&project);
+    } else {
+        let q = Question {
+            remote: remote.into(),
+            no: true,
+        };
+        s.backup.saved.asks.insert(project.clone(), q);
+    }
+    s.backup.tried.clear();
+    (s.backup.save()).map_err(|e| format!("couldn't save the answer: {e}"))?;
+    let _ = s.record(
+        json!({"kind": "work.public", "project": project, "remote": remote, "allow": allow}),
+    );
+    Ok(String::new())
+}
+
+/// What the owner confirms, naming all a yes covers. Written out in plain letters, so no name can
+/// pass for another.
+fn reason(folder: &str, project: &str, remote: &str) -> String {
+    let plain = |s: &str| s.escape_default().to_string();
+    format!(
+        "send what agents commit to {}, where anyone may be able to read it, from now on, for the project in {} ({})",
+        plain(remote),
+        plain(folder),
+        plain(project)
+    )
+}
+
+/// `work.backup {project}`: what the app shows of it.
+pub(super) fn shown(s: &super::server::Server, project: &str) -> Value {
+    let project = s.follow.room(project).unwrap_or(project);
+    let public = Wip::open(s.dir(), "").ok().and_then(|w| w.public(project));
+    s.backup.shown(project, public)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_two_projects_or_remotes_get_the_same_confirm() {
+        let odd = [
+            "a",
+            "a\u{202e}",
+            "a\n",
+            "\u{430}",
+            "a, where",
+            "a (b)",
+            "a\\n",
+        ];
+        let mut all = HashSet::new();
+        for remote in odd {
+            for folder in odd {
+                for project in ["p", "q"] {
+                    assert!(all.insert(reason(folder, project, remote)));
+                }
+            }
+        }
+        assert!(all.iter().all(|r| r.is_ascii() && !r.contains('\n')));
+    }
+}

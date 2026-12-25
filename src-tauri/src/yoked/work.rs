@@ -106,6 +106,9 @@ struct Held {
     /// The server has it as done.
     #[serde(default)]
     finished: bool,
+    /// It was stopped, given out again or taken back, so nothing more of it is this Mac's to send.
+    #[serde(default)]
+    lost: bool,
     /// How the agent's work on it ended.
     #[serde(default)]
     outcome: Option<Outcome>,
@@ -163,7 +166,7 @@ impl Held {
     /// The agent can no longer count on the task.
     fn lose(&mut self, why: &str) {
         if self.told {
-            self.end = true;
+            (self.end, self.lost) = (true, true);
         } else {
             self.refuse(why);
         }
@@ -443,6 +446,7 @@ impl Work {
                 end: false,
                 stop: false,
                 finished: false,
+                lost: false,
                 outcome: None,
                 ask: Some(ask),
                 denied: false,
@@ -496,6 +500,40 @@ impl Work {
             return Err(e);
         }
         Ok(id)
+    }
+
+    /// The take under which `agent` has `task`.
+    pub(super) fn holding(&self, agent: &str, task: &str) -> Option<String> {
+        (self.held.iter())
+            .find(|(_, h)| h.agent == agent && h.task == task && h.told && !h.over())
+            .map(|(id, _)| id.clone())
+    }
+
+    /// Whether the task of take `id` is still this Mac's under it, its agent ended or not: no other
+    /// Mac may have it yet.
+    pub(super) fn holds(&self, id: &str) -> bool {
+        (self.held.get(id))
+            .is_some_and(|h| h.told && !h.lost && !h.finished && !h.runs_out((self.clock)()))
+    }
+
+    pub(super) fn finished(&self, id: &str) -> bool {
+        self.held.get(id).is_some_and(|h| h.finished)
+    }
+
+    /// The takes that are still this Mac's.
+    pub(super) fn at_work(&self) -> Vec<super::backup::Working> {
+        (self.held.iter())
+            .filter(|(id, _)| self.holds(id))
+            .filter_map(|(id, h)| {
+                Some(super::backup::Working {
+                    id: id.clone(),
+                    project: h.project.clone(),
+                    task: h.task.clone(),
+                    agent: h.record.clone()?,
+                    runs: h.outcome.is_none(),
+                })
+            })
+            .collect()
     }
 
     /// Whether take `id` waits only for the agent that had the task before to end.
@@ -979,12 +1017,28 @@ pub fn take(shared: &Shared, by: &super::Agent, task: &str) -> Result<(), String
         if !s.follow.projects.contains_key(&by.project) {
             return Err("This project's tasks aren't on the project server.".into());
         }
-        s.work.take(&by.project, &by.id, &by.name, task)?
+        let id = s.work.take(&by.project, &by.id, &by.name, task)?;
+        s.backup.hold(&id);
+        id
     };
     let late = "The project server hasn't answered yet, so this agent doesn't have the task. Don't start on it; ask again.";
-    wait(shared, by, &id, false, late)?;
+    if let Err(why) = wait(shared, by, &id, false, late) {
+        shared.lock().backup.release(&id);
+        return Err(why);
+    }
     let _ = shared.lock().record(json!({"kind": "work.taken", "agent": by.id, "name": by.name, "project": by.project, "task": task}));
     Ok(())
+}
+
+/// What `by` is told of earlier work on `task`, which it just took. Its own work on it is saved from
+/// here on.
+pub fn earlier(shared: &Arc<Shared>, by: &super::Agent, task: &str) -> Value {
+    let Some(id) = shared.lock().work.holding(&by.id, task) else {
+        return Value::Null;
+    };
+    let told = super::backup::begin(shared, by, &id, task);
+    shared.lock().backup.release(&id);
+    told
 }
 
 /// `finish_task`: the server has `task` as done once this returns.

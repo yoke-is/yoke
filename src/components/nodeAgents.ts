@@ -6,10 +6,10 @@ import { button, h } from "../dom";
 import { SOON } from "../renderSoon";
 import { isGuestIn } from "../role";
 import type { Project, UiError } from "../logic";
-import { nodeLife, stoppable, type NodeAgent } from "../nodeAgentsLogic";
+import { backupChoice, nodeLife, stoppable, type NodeAgent, type NodeBackup } from "../nodeAgentsLogic";
 
 const READ_EVERY_MS = 5_000;
-const read = new Map<string, { at: number; agents: NodeAgent[]; unanswered?: boolean }>();
+const read = new Map<string, { at: number; agents: NodeAgent[]; backup: NodeBackup; unanswered?: boolean }>();
 const reading = new Set<string>();
 const next = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -19,23 +19,30 @@ const showing = (project: string) =>
   typeof document !== "undefined" &&
   [...document.querySelectorAll<HTMLElement>(".node-agents")].some((e) => e.dataset.project === project);
 
-/** What the section shows of `project`'s last read. With no agents it is hidden, whether nothing is
- *  read yet, the node didn't answer or it runs none. */
+/** Whether there is anything of `b` to show. */
+const says = (b?: NodeBackup) => !!b && (!!backupChoice(b) || !!b.not_saved?.length);
+
+/** What the section shows of `project`'s last read. With no agents, and nothing to say of their
+ *  work, it is hidden, whether nothing is read yet, the node didn't answer or it runs none. */
 const shown = (project: string) => {
   const got = read.get(project);
-  return got?.agents.length ? JSON.stringify([got.agents, !!got.unanswered]) : "";
+  return got?.agents.length || says(got?.backup) ? JSON.stringify([got!.agents, got!.backup, !!got!.unanswered]) : "";
 };
 
 async function load(project: string) {
   reading.add(project);
   const before = shown(project);
   try {
-    const agents = await call<NodeAgent[] | null>("node_agents", { id: project });
-    read.set(project, { at: Date.now(), agents: Array.isArray(agents) ? agents : [] });
+    const [agents, backup] = await Promise.all([
+      call<NodeAgent[] | null>("node_agents", { id: project }),
+      call<NodeBackup | null>("node_backup", { id: project }),
+    ]);
+    read.set(project, { at: Date.now(), agents: Array.isArray(agents) ? agents : [], backup: backup ?? {} });
   } catch {
     // The node can't be asked now: keep what was read, with Stop, but not its states, and ask
     // again later.
-    read.set(project, { at: Date.now(), agents: read.get(project)?.agents ?? [], unanswered: true });
+    const was = read.get(project);
+    read.set(project, { at: Date.now(), agents: was?.agents ?? [], backup: was?.backup ?? {}, unanswered: true });
   } finally {
     reading.delete(project);
     if (shown(project) !== before) render(SOON);
@@ -59,9 +66,35 @@ export function nodeAgents(p: Project): HTMLElement | null {
     { class: "node-agents", "data-project": p.id },
     h("h3", {}, "On this Mac's node"),
     h("ul", {}, ...agents.map((a) => row(p, a, !!got?.unanswered))),
+    ...saved(p, got?.backup ?? {}),
   );
-  el.hidden = !agents.length;
+  el.hidden = !agents.length && !says(got?.backup);
   return el;
+}
+
+/** Where agents' commits are saved, with the owner's choice, and each task whose last commit isn't. */
+function saved(p: Project, b: NodeBackup): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const choice = backupChoice(b);
+  if (choice) {
+    const buttons = choice.actions.map(({ label, allow }) =>
+      button(label, async () => {
+        for (const other of buttons) other.disabled = true;
+        try {
+          await call<void>("node_backup_public", { id: p.id, remote: choice.remote, allow });
+        } catch (e) {
+          showNotice(`Your choice wasn't saved: ${(e as UiError).message}`);
+          for (const other of buttons) other.disabled = false;
+        }
+        await load(p.id);
+      }, "btn"));
+    out.push(h("div", { class: "node-backup" }, h("p", {}, choice.text), h("div", { class: "node-backup-acts" }, ...buttons)));
+  }
+  if (b.not_saved?.length) {
+    out.push(h("ul", { class: "node-not-saved" }, ...b.not_saved.map((t) =>
+      h("li", {}, h("strong", {}, "Not backed up"), ` ${t.task} (${t.name}). ${t.why}`))));
+  }
+  return out;
 }
 
 function row(p: Project, a: NodeAgent, unanswered: boolean): HTMLElement {

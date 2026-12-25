@@ -186,6 +186,19 @@ pub(crate) fn project_ids(app_dir: &std::path::Path, rooms: &[String]) -> BTreeM
         .collect()
 }
 
+/// The folder of each room's project that is on this Mac, for the node to save its agents' commits
+/// from.
+fn folders(app_dir: &std::path::Path, ids: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let projects = crate::store::Store::new(app_dir.to_path_buf()).load_projects();
+    let projects = projects.ok().flatten().unwrap_or_default();
+    (ids.iter())
+        .filter_map(|(room, id)| {
+            let p = projects.iter().find(|p| p.id == *id)?;
+            (p.kitchen.host == "local").then(|| (room.clone(), p.folder.clone()))
+        })
+        .collect()
+}
+
 /// [`follow`] on a thread of its own, for a change in this Mac's rooms. The node keeps what it
 /// was told in `follow.json`, but sends no output by it after a restart until it is told again;
 /// one that isn't running is told once [`follow_each_node`] sees it start.
@@ -284,7 +297,7 @@ pub fn follow(app_dir: &std::path::Path, home: &std::path::Path) -> Result<(), S
     let told = crate::node_local::ask(
         &dir,
         "node.follow",
-        json!({ "projects": projects, "project_ids": ids }),
+        json!({ "projects": projects, "project_ids": ids, "folders": folders(app_dir, &ids) }),
     )
     .map(|_| ());
     OWED.store(told.is_err(), std::sync::atomic::Ordering::SeqCst);
@@ -655,5 +668,24 @@ mod tests {
         assert_eq!(followed(), vec![kept.clone(), gone.clone()]);
         std::fs::remove_file(&list).unwrap();
         assert_eq!(followed(), vec![kept, gone]);
+    }
+
+    #[test]
+    fn the_node_is_told_the_folders_of_projects_on_this_mac_only() {
+        let d = tempfile::tempdir().unwrap();
+        let (here, there, gone) = ("a".repeat(32), "b".repeat(32), "c".repeat(32));
+        std::fs::write(
+            d.path().join("projects.json"),
+            r#"{"projects": [
+                {"id": "HERE", "name": "Here", "folder": "/here",
+                 "kitchen": {"host": "local", "name": "k"}},
+                {"id": "THERE", "name": "There", "folder": "/there",
+                 "kitchen": {"host": "other-mac", "name": "k"}}]}"#,
+        )
+        .unwrap();
+        let ids = [(&here, "HERE"), (&there, "THERE"), (&gone, "GONE")];
+        let ids = ids.map(|(room, id)| (room.clone(), id.to_string())).into();
+        let told: Vec<_> = folders(d.path(), &ids).into_iter().collect();
+        assert_eq!(told, [(here, "/here".to_string())]);
     }
 }

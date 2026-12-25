@@ -6,6 +6,8 @@ use crate::yoked::contract::CALL_NOT_RUNNING;
 use crate::yoked::done::State;
 use crate::yoked::{tree, uplink, work};
 
+mod backup;
+
 /// A stand-in `claude` that leaves a background child, then sends its node each request a test
 /// puts in `ask1`, `ask2`... of its folder, with each answer in `answer1`, `answer2`...
 pub(super) const ASKER: &str = r#"#!/bin/sh
@@ -749,9 +751,13 @@ fn whoever_takes_over_a_task_gets_only_its_own_folder_and_tools() {
     keys.sort();
     assert_eq!(
         keys,
-        ["ok", "response", "task"],
+        ["earlier_work", "ok", "response", "task"],
         "nothing of A's comes with it"
     );
+    // The node wasn't told where the project is, so it can't look for A's branch, and says only that.
+    let note = yes["earlier_work"].as_object().unwrap();
+    assert_eq!(note.keys().collect::<Vec<_>>(), ["note"]);
+    assert!(note["note"].as_str().unwrap().contains("couldn't be read"));
     assert_eq!(r.n.shared.lock().agents.get("b1").unwrap(), &before);
     assert_eq!(
         fs::read_to_string(b.folder.join("args.txt")).unwrap(),

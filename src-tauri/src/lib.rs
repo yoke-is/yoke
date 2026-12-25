@@ -236,6 +236,8 @@ const HOST_ONLY: &[&str] = &[
     "node_agent_start",
     "node_agent_stop",
     "node_agents",
+    "node_backup",
+    "node_backup_public",
     "node_macs",
     "node_pair",
     "node_unpair",
@@ -8751,6 +8753,54 @@ async fn node_agents(b: State<'_, Bridge>, id: String) -> R<Vec<serde_json::Valu
     .await
 }
 
+/// How far the work of the project's agents on this Mac's node is saved to its git remote, and what
+/// its owner was asked about that.
+#[tauri::command]
+async fn node_backup(b: State<'_, Bridge>, id: String) -> R<serde_json::Value> {
+    blocking(&b, move |_| {
+        node_local::backup(&store::home(), &id).map_err(|e| BridgeError::Failed(e).into())
+    })
+    .await
+}
+
+/// The owner's answer to whether agents' work may be saved to `remote`, which anyone may be able to
+/// read. A yes asks their Touch ID or password at the node's own prompt; a no is its undo.
+#[tauri::command]
+async fn node_backup_public(
+    b: State<'_, Bridge>,
+    id: String,
+    remote: String,
+    allow: bool,
+) -> R<()> {
+    blocking(&b, move |b| {
+        node_local::backup_public(&store::home(), &id, &remote, allow)
+            .map_err(BridgeError::Failed)?;
+        let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The owner".into());
+        let said = if allow {
+            format!(
+                "Let agents' commits be saved to {remote}, where anyone may be able to read them"
+            )
+        } else {
+            format!("Chose not to save agents' commits to {remote}")
+        };
+        let fact = audit::Fact::new(
+            yoked::log::now_secs(),
+            if allow { "share" } else { "stop" },
+            said,
+            audit::Actor {
+                name: host,
+                kind: "person".into(),
+                id: None,
+            },
+        );
+        if let Err(e) = audit::record(b.store().dir(), &id, &[fact]) {
+            applog::write(&format!("audit log for {id} not written: {e}"));
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// What a moved project's bd copy found, for the Board: the loop's last pass when it is recent,
 /// else one run now (`bd_mirror::for_board`). None for a project whose bd isn't a copy of a server
 /// this Mac keeps. While a pass is already under way, or everything is stopped, the copy is as the
@@ -10697,6 +10747,8 @@ pub fn run() {
             node_unpair,
             node_agent_stop,
             node_agents,
+            node_backup,
+            node_backup_public,
             bd_mirror_now,
             bd_mirror_seen,
             agent_models,

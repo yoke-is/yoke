@@ -131,6 +131,8 @@
 //   noauto              automatic updates are off
 //   nobatch             background reads redraw at the next frame (benchmarks)
 //   nocred              Plow has no agent credential on this Mac
+//   nodebackup=ask      Agents: this Mac's node asks whether agents' commits may go to a remote anyone
+//                       may read, and one task's last commit isn't backed up
 //   nodeagents=running  this Mac's node runs two agents, Atlas and Birch
 //   nodeagents=unconfirmed  Agents: this Mac's node lists two agents that may not have started, one
 //                       saved before spawns had tags of their own (so it has no Stop)
@@ -481,6 +483,14 @@ const mockNodeAgents: { id: string; name: string; project: string; life: string;
     : params.get("nodeagents") === "running"
       ? [{ id: "mock-Atlas", name: "Atlas", project: "01SEEDLOCAL", life: "running", runtime: "claude", at: Date.now() }, { id: "mock-Birch", name: "Birch", project: "01SEEDLOCAL", life: "running", runtime: "codex", at: Date.now() - 1 }]
       : [];
+/** Whether the node's agents have their work saved (`?nodebackup=ask`), as node_backup says it. */
+const mockBackup: { ask?: unknown; refused?: unknown; public?: unknown; not_saved: { task: string; name: string; why: string }[] } =
+  params.get("nodebackup") === "ask"
+    ? {
+        ask: "https://github.com/example/garden.git",
+        not_saved: [{ task: "yoke-7k2.4", name: "Atlas", why: "The project's git remote may be public, and you haven't said yet whether agents' work may go there." }],
+      }
+    : { not_saved: [] };
 const mockModels = new Map<string, { model?: string; effort?: string }>();
 /** The first project's bd copy of its project server (`bdcopy`), or none: it hasn't moved. */
 const mockCopy = params.has("bdcopy")
@@ -3703,6 +3713,11 @@ mockIPC(async (cmd, args) => {
         stand_in: 0,
         raced: 0,
       };
+    case "node_backup":
+      return a.id === "01SEEDLOCAL" ? { ...mockBackup } : null;
+    case "node_backup_public":
+      Object.assign(mockBackup, { ask: null, refused: a.allow ? null : a.remote, public: a.allow ? a.remote : null, not_saved: [] });
+      return null;
     case "node_agents":
       return mockNodeAgents.filter((n) => n.project === a.id);
     // A project moved to its server: its bd copy, as the app's last pass left it.

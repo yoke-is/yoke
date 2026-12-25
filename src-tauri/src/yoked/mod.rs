@@ -10,6 +10,7 @@
 //! app's SSH scripts do today, for agents still run by kitchen.
 
 pub mod agents;
+pub mod backup;
 pub mod budget;
 pub mod call;
 pub mod confirm;
@@ -187,6 +188,10 @@ pub fn run(
             stop_agent(shared, agent)
         }
         "agent.autonomy" => match agent_autonomy(shared, params) {
+            Ok(text) => (State::Done, text),
+            Err(e) => (State::Failed, e),
+        },
+        "work.public" => match backup::answer(shared, params) {
             Ok(text) => (State::Done, text),
             Err(e) => (State::Failed, e),
         },
@@ -803,7 +808,12 @@ impl agents::Tools for NodeTools {
         work::take(&self.0, by, task)
     }
 
+    fn earlier(&self, by: &Agent, task: &str) -> Value {
+        work::earlier(&self.0, by, task)
+    }
+
     fn finish(&self, by: &Agent, task: &str) -> Result<(), String> {
+        backup::last(&self.0, by, task);
         work::finish(&self.0, by, task)
     }
 

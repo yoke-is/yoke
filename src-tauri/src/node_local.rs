@@ -827,6 +827,25 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
     }
 }
 
+/// How far `project`'s agents' work is saved to its git remote, as `work.backup` gives it. Null
+/// from a node that isn't running, or that is too old to save any.
+pub fn backup(home: &Path, project: &str) -> Result<Value, String> {
+    let asked = json!({"project": project});
+    match ask(&contract::dir(home), "work.backup", asked) {
+        Ok(body) => Ok(Value::Object(body)),
+        Err(e) if e == NOT_RUNNING || doesnt_know(&e, "work.backup") => Ok(Value::Null),
+        Err(e) => Err(e),
+    }
+}
+
+/// Tell the node whether `project`'s agents' work may go to `remote`.
+pub fn backup_public(home: &Path, project: &str, remote: &str, allow: bool) -> Result<(), String> {
+    let answer = json!({"project": project, "remote": remote, "allow": allow});
+    ask(&contract::dir(home), "work.public", answer)
+        .map(|_| ())
+        .map_err(|e| e.strip_prefix(REFUSED).map_or(e.clone(), str::to_string))
+}
+
 /// The own agent on this Mac that had the id `pinned` when its person added it, running or ended:
 /// its id now and the project it works in. None while the node doesn't answer.
 pub fn own_run(home: &Path, pinned: &str) -> Option<Result<(String, String), String>> {

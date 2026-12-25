@@ -59,3 +59,36 @@ export function stopOutcome(name: string, outcome: string): string {
       return `This Mac's node didn't say what this Stop did, so ${name} may still run.`;
   }
 }
+
+/** How far the work of a project's agents is saved to its git remote, as the node says it. */
+export interface NodeBackup {
+  /** A remote anyone may read, which the owner hasn't answered about yet. */
+  ask?: string | null;
+  /** One they said no to. */
+  refused?: string | null;
+  /** One they said yes to. */
+  public?: string | null;
+  not_saved?: { task: string; name: string; why: string }[];
+}
+
+/** What the section says about saving agents' work: the question, or the answer with its undo. */
+export function backupChoice(b: NodeBackup): { text: string; remote: string; actions: { label: string; allow: boolean }[] } | null {
+  if (b.ask) {
+    return {
+      text: `Save agents' commits to ${b.ask} as they work? Anyone may be able to read it. Recommended if this project's code is public anyway: another agent can then go on from where one stopped.`,
+      remote: b.ask,
+      actions: [{ label: "Save them there", allow: true }, { label: "Don't save", allow: false }],
+    };
+  }
+  if (b.refused) {
+    return { text: `Agents' commits aren't saved to ${b.refused}, as you chose.`, remote: b.refused, actions: [{ label: "Save them there", allow: true }] };
+  }
+  if (b.public) {
+    return {
+      text: `Agents' commits are saved to ${b.public}, where anyone may be able to read them.`,
+      remote: b.public,
+      actions: [{ label: "Stop saving", allow: false }],
+    };
+  }
+  return null;
+}

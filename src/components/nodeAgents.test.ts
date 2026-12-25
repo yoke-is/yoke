@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const listed = vi.hoisted(() => ({ agents: [] as { id: string; name: string; life: string; at: number }[] }));
+const listed = vi.hoisted(() => ({ agents: [] as { id: string; name: string; life: string; at: number }[], backup: null as unknown }));
 const app = vi.hoisted(() => ({
-  call: vi.fn(async (cmd: string) => (cmd === "node_agents" ? structuredClone(listed.agents) : null)),
+  call: vi.fn(async (cmd: string) => (cmd === "node_agents" ? structuredClone(listed.agents) : cmd === "node_backup" ? structuredClone(listed.backup) : null)),
   render: vi.fn(),
   showNotice: vi.fn(),
 }));
@@ -20,6 +20,7 @@ beforeEach(() => {
   app.call.mockClear();
   app.render.mockClear();
   listed.agents = [];
+  listed.backup = null;
   document.body.replaceChildren();
 });
 afterEach(() => vi.useRealTimers());
@@ -103,4 +104,44 @@ it("leaves its next read alone once the page is gone, as after a test file's env
     vi.unstubAllGlobals();
   }
   expect(reads()).toBe(1);
+});
+
+it("asks about a public remote with no agent running, sends the answer for that remote, and offers its undo", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  const remote = "https://github.com/o/r.git";
+  listed.backup = { ask: remote, not_saved: [{ task: "t-1", name: "Atlas", why: "You haven't said yet." }] };
+  nodeAgents(p);
+  await settle();
+  const el = nodeAgents(p)!;
+  expect(el.hidden).toBe(false);
+  expect(el.querySelector(".node-backup p")!.textContent).toContain(`${remote} as they work? Anyone may be able to read it. Recommended`);
+  expect(el.querySelector(".node-not-saved")!.textContent).toBe("Not backed up t-1 (Atlas). You haven't said yet.");
+  const buttons = () => [...nodeAgents(p)!.querySelectorAll<HTMLButtonElement>(".node-backup button")];
+  expect(buttons().map((b) => b.textContent)).toEqual(["Save them there", "Don't save"]);
+
+  listed.backup = { public: remote, not_saved: [] };
+  buttons()[0].click();
+  await settle();
+  expect(app.call).toHaveBeenCalledWith("node_backup_public", { id: "p", remote, allow: true });
+  expect(buttons().map((b) => b.textContent)).toEqual(["Stop saving"]);
+  buttons()[0].click();
+  await settle();
+  expect(app.call).toHaveBeenCalledWith("node_backup_public", { id: "p", remote, allow: false });
+});
+
+it("keeps the question open when the answer couldn't be saved", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  listed.backup = { ask: "https://github.com/o/r.git" };
+  nodeAgents(p);
+  await settle();
+  const el = nodeAgents(p)!;
+  const [yes] = el.querySelectorAll<HTMLButtonElement>(".node-backup button");
+  app.call.mockImplementationOnce(async () => {
+    throw { message: "Not confirmed with Touch ID or your password." };
+  });
+  yes.click();
+  await settle();
+  expect(app.showNotice).toHaveBeenCalledWith("Your choice wasn't saved: Not confirmed with Touch ID or your password.");
+  expect(yes.disabled).toBe(false);
+  expect(nodeAgents(p)!.querySelectorAll(".node-backup button")).toHaveLength(2);
 });

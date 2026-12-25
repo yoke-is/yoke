@@ -267,6 +267,11 @@
 .node-agent { display: flex; align-items: center; gap: 7px; padding: 4px 0; font-size: 13px; }
 .node-agent .node-agent-state { color: var(--muted); font-size: 12px; }
 .node-agent .node-agent-row-stop { margin-inline-start: auto; }
+.node-backup, .node-not-saved { font-size: 12.5px; }
+.node-backup p { margin: 6px 0; overflow-wrap: anywhere; }
+.node-backup-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+.node-agents .node-not-saved li { padding: 4px 0; overflow-wrap: anywhere; }
+.node-not-saved strong { color: var(--warn-ink); font-weight: 600; }
 .node-life { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--idle); }
 .node-life.green { background: var(--ok); }
 .node-life.amber { background: var(--warn); }

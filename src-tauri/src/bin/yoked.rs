@@ -149,6 +149,12 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
     let s = shared.clone();
     // process-lifetime: ends the agents of tasks stopped or lost, whether or not that connection is up.
     std::thread::spawn(move || yoked::work::work_loop(&s, &QUIT));
+    let (s, every) = (
+        shared.clone(),
+        yoked::backup::Every::new(machine.push_every_secs),
+    );
+    // process-lifetime: pushes what agents commit; it sends nothing while everything is stopped.
+    std::thread::spawn(move || yoked::backup::backup_loop(&s, every, &QUIT));
     let s = shared.clone();
     // process-lifetime: the node's data connection, for agent output, apart from the control one.
     std::thread::spawn(move || yoked::data::data_loop(&s, &QUIT));
