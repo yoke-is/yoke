@@ -1921,7 +1921,7 @@ impl KitchenBridge {
         self.ticket_from_yoke(project, agent, &format!("Yoke, not a person, asks: {text}"))
     }
 
-    fn ticket_from_yoke(
+    pub(crate) fn ticket_from_yoke(
         &self,
         project: &Project,
         agent: &str,

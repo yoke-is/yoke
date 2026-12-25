@@ -20,6 +20,7 @@ pub(crate) use front_desk::HANDOFF;
 mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
 pub(crate) use agent::slug as project_handle;
+pub(crate) use agent::{is_line_break, ACK_MARKER};
 /// The limits on agent thread posts, for the preamble's test that agents are told the real ones.
 #[cfg(test)]
 pub(crate) mod agent_limits {
@@ -2925,9 +2926,11 @@ struct OpenIndex {
     noted: HashSet<String>,
     /// Messages whose pickup is settled: the agent has replied on it, or Yoke's last word stands.
     settled: HashSet<String>,
-    /// Answers to connected sessions (event id, when, session), until one is known to be in its
-    /// inbox.
-    answers: Vec<(String, u64, String)>,
+    /// Requests that agents, not sessions, sent to another project's, outside the agent thread.
+    asked_elsewhere: HashSet<String>,
+    /// Answers to give to who asked (event id, when, who): a connected session's, and an agent's
+    /// from another project. Each is kept until it is known to have been given.
+    answers: Vec<(String, u64, AgentPeer)>,
     /// The thread is a moved project's, whose messages read from its server no agent here was
     /// given (`project_chat`).
     on_server: bool,
@@ -2980,13 +2983,32 @@ impl OpenIndex {
             id,
             at,
             to,
-            reply_to: Some(_),
+            reply_to: Some(request),
             file: Some(_),
+            is_final,
+            text,
             ..
         } = event
         {
-            if to.session {
-                self.answers.push((id.clone(), *at, to.name.clone()));
+            let wanted = *is_final
+                && self.asked_elsewhere.contains(request)
+                && !agent::only_acknowledges(text);
+            if to.session || wanted {
+                self.answers.push((id.clone(), *at, to.clone()));
+            }
+        }
+        if let Event::AgentChat {
+            id,
+            from,
+            to,
+            reply_to: None,
+            activity: None,
+            thread: None,
+            ..
+        } = event
+        {
+            if !from.session && from.project != to.project {
+                self.asked_elsewhere.insert(id.clone());
             }
         }
         match event {
@@ -3148,15 +3170,19 @@ impl OpenIndex {
             .collect()
     }
 
-    /// The answers to connected sessions that aren't `known` to be in their inbox, each with its
-    /// session's name.
-    fn unsent(&mut self, now: u64, known: impl Fn(&str) -> bool) -> HashMap<String, String> {
-        self.answers
-            .retain(|(id, at, _)| now.saturating_sub(*at) < POLL_FOR_MS && !known(id));
+    /// The answers not `known` to have been given to who asked, each with who that is. An agent's
+    /// from before `since` are left out.
+    fn unsent(
+        &mut self,
+        now: u64,
+        since: u64,
+        known: impl Fn(&str) -> bool,
+    ) -> HashMap<String, AgentPeer> {
+        self.answers.retain(|(id, at, to)| {
+            now.saturating_sub(*at) < POLL_FOR_MS && (to.session || *at >= since) && !known(id)
+        });
         let unsent = self.answers.iter();
-        unsent
-            .map(|(id, _, name)| (id.clone(), name.clone()))
-            .collect()
+        unsent.map(|(id, _, to)| (id.clone(), to.clone())).collect()
     }
 }
 
@@ -5435,7 +5461,13 @@ exit 5
                 .len(),
             4
         );
-        assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
+        let tickets = |kitchen: &str| {
+            let calls = rig.calls();
+            let to = calls.iter().filter(|a| a[0] == "ticket" && a[2] == kitchen);
+            to.count()
+        };
+        assert_eq!(tickets("ap"), 1);
+        assert_eq!(tickets("ad"), 1, "the answer, to the agent that asked");
     }
 
     #[test]

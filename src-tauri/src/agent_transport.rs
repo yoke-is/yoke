@@ -44,6 +44,18 @@ impl Message {
         }
     }
 
+    /// What the agent that asked `request`, message `id`, is sent with this answer. It names no
+    /// reply file, so nothing it writes about the answer goes back to the one who gave it.
+    pub(crate) fn answer_ticket(&self, (id, request): (&str, &str)) -> String {
+        format!(
+            "Yoke hands you the answer to a message you sent another project's agent. {} It needs no answer: don't write one, or ask {} anything only to acknowledge it. Use it in the work you asked for, and tell whoever is waiting on it. If nothing is left to do, make your entire final message exactly SILENT.\n\nYou asked (msg-{id}):\n{}\n\nThe answer:\n{}",
+            self.origin("answer"),
+            self.from.name,
+            quoted(request),
+            quoted(&self.text),
+        )
+    }
+
     /// What goes with a post to the agent thread: its origin, the thread so far and `answer` (how
     /// to answer it), or `None` for a one-shot request.
     pub(crate) fn thread_context(&self, answer: &str) -> Option<String> {
@@ -55,6 +67,16 @@ impl Message {
         };
         Some(format!("{} {earlier}\n{answer} Even a short answer helps: it goes into this project's agent thread, where every participant can read it. To bring another participant in, post to the thread with \"thread\":true and @their-name.", self.origin("thread post")))
     }
+}
+
+/// `text` with every line marked as a quote, so none can pass for Yoke's own words.
+fn quoted(text: &str) -> String {
+    text.trim()
+        .replace("\r\n", "\n")
+        .split(crate::chat::is_line_break)
+        .map(|line| format!("> {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 impl TryFrom<Event> for Message {
@@ -127,7 +149,14 @@ impl Transport for Ssh<'_> {
             return crate::session_inbox::leave_request(self.bridge, target, message)
                 .map(|()| None);
         }
-        let context = message.thread_context("Write your answer in the reply file below.").unwrap_or_else(|| message.request_context("Write replies to the reply file below; Yoke returns them to the sending project's chat."));
+        let context = message.thread_context("Write your answer in the reply file below.").unwrap_or_else(|| {
+            let answer = if message.from.project == message.to.project {
+                "Write replies to the reply file below; Yoke returns them to the sending project's chat.".to_string()
+            } else {
+                format!("Write replies to the reply file below. Yoke gives your final answer to {} and shows it in that project's agent log. If it only acknowledges the message, start it with the line {}, so that it interrupts no one.", message.from.name, crate::chat::ACK_MARKER)
+            };
+            message.request_context(&answer)
+        });
         let author = Author {
             name: message.from.name.clone(),
             role: if message.from.person {
