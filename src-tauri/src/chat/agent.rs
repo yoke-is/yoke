@@ -869,7 +869,12 @@ impl Threads {
         let since = self.answers_since()?;
         let mut unsent =
             self.open_index(&source.id, |index| index.unsent(now_ms(), since, known))?;
-        let mut swarm_away = self.swarm_is_closed(&source.id);
+        let mut swarm_away = self
+            .answers_paused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&source.id)
+            .is_some_and(|until| std::time::Instant::now() < *until);
         unsent.retain(|_, to| {
             if to.session {
                 crate::session_members::connected(bridge.store(), &source.id, &to.name)
@@ -895,7 +900,6 @@ impl Threads {
             let Some(to) = unsent.get(id) else {
                 continue;
             };
-            // Each try is a process to start, over SSH for another Mac.
             if swarm_away && !to.session {
                 continue;
             }
@@ -954,10 +958,10 @@ impl Threads {
         };
         match bridge.ticket_from_yoke(source, cook, &answer.answer_ticket(request)) {
             Ok(_) => crate::store::write_json(&receipt, &true)?,
-            Err(error) if crate::bridge::nothing_queued(&error) => {
+            Err(error) if nothing_queued(&error) => {
                 fs::remove_file(&receipt)?;
-                if crate::bridge::swarm_closed(&error) {
-                    self.swarm_found_closed(&source.id);
+                if swarm_closed(&error) {
+                    self.pause_answers(&source.id);
                     return Ok(false);
                 }
                 return Err(error);
@@ -966,11 +970,22 @@ impl Threads {
                 crate::report::record(&format!(
                     "an answer may not have reached the agent that asked: {error}"
                 ));
-                // A swarm that didn't confirm this one could lose the others their only try.
-                return Ok(matches!(error, BridgeError::NotDelivered(_)));
+                // A refusal is about this agent. A swarm that didn't confirm could lose the other
+                // answers their only try.
+                if !matches!(error, BridgeError::NotDelivered(_)) {
+                    self.pause_answers(&source.id);
+                    return Ok(false);
+                }
             }
         }
         Ok(true)
+    }
+
+    fn pause_answers(&self, project: &str) {
+        self.answers_paused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(project.into(), std::time::Instant::now() + ANSWERS_PAUSE);
     }
 
     /// When this Mac's Yoke began to give agents their answers. Older ones stay in the log, so the
@@ -1165,6 +1180,26 @@ fn agent_posts_in_a_row(events: &[Event]) -> (usize, Option<&str>) {
         }
     }
     (posts.len(), None)
+}
+
+/// How long a swarm that isn't open, or didn't confirm a ticket, is left alone before the next
+/// answer for its agents: each try is a process to start, and an answer may get only one.
+const ANSWERS_PAUSE: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Whether `ticket_from_yoke` failed before anything was queued, for a reason that can pass: no
+/// `kitchen` to run, or a swarm that isn't open or isn't there.
+fn nothing_queued(error: &BridgeError) -> bool {
+    match error {
+        BridgeError::MissingTool(_) => true,
+        BridgeError::NotDelivered(detail) => detail.contains("ERR_KITCHEN unknown kitchen"),
+        _ => swarm_closed(error),
+    }
+}
+
+/// Whether `ticket_from_yoke` failed because the swarm isn't open.
+fn swarm_closed(error: &BridgeError) -> bool {
+    matches!(error, BridgeError::Unconfirmed(detail)
+        if crate::kitchen_revive::not_open(&BridgeError::Failed(detail.clone())).is_some())
 }
 
 /// Whether `ticket` is one that handed an agent an answer `events` holds.
@@ -2838,20 +2873,60 @@ mod tests {
     }
 
     #[test]
+    fn a_ticket_can_go_again_only_when_nothing_was_queued() {
+        let closed = "ERR_KITCHEN supervisor unavailable: k is not open; run kitchen open --resume";
+        for (error, again) in [
+            (BridgeError::MissingTool("kitchen on box".into()), true),
+            (
+                BridgeError::NotDelivered("ERR_KITCHEN unknown kitchen k".into()),
+                true,
+            ),
+            (BridgeError::Unconfirmed(closed.into()), true),
+            (
+                BridgeError::NotDelivered("ERR_KITCHEN unknown cook eng".into()),
+                false,
+            ),
+            (BridgeError::Unconfirmed("no answer in 30 s".into()), false),
+        ] {
+            assert_eq!(nothing_queued(&error), again, "{error:?}");
+        }
+    }
+
+    /// Two of AD's requests, answered, with neither answer handed over yet.
+    fn two_answers_waiting(
+        rig: &crate::bridge::tests::Rig,
+        source: &Project,
+        t: &Threads,
+    ) -> [String; 2] {
+        let asked = ["one.md", "two.md"].map(|file| {
+            request(rig, source, file, "AD", &format!("@AP how is {file}?"));
+            t.outbox(&rig.bridge, &source.id).unwrap();
+            last_message(t, &source.id)
+        });
+        asked.map(|asked| {
+            answer(rig, &format!("{asked}.md"), "Green.");
+            t.poll(&rig.bridge, &source.id).unwrap();
+            last_message(t, &source.id)
+        })
+    }
+
+    #[test]
+    fn an_answer_the_swarm_refuses_doesnt_hold_back_the_next() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        two_answers_waiting(&rig, &source, &t);
+        rig.kitchen_cases("  ticket) echo 'ERR_KITCHEN unknown cook sous' >&2; exit 1 ;;");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(tickets_to(&rig, "ad").len(), 2);
+    }
+
+    #[test]
     fn answers_wait_for_a_swarm_that_isnt_ready_or_there_or_open() {
         let rig = crate::bridge::tests::Rig::new();
         let source = pair(&rig);
         let t = Threads::new(rig.bridge.store().dir());
-        let asked = ["one.md", "two.md"].map(|file| {
-            request(&rig, &source, file, "AD", &format!("@AP how is {file}?"));
-            t.outbox(&rig.bridge, &source.id).unwrap();
-            last_message(&t, &source.id)
-        });
-        let got = asked.map(|asked| {
-            answer(&rig, &format!("{asked}.md"), "Green.");
-            t.poll(&rig.bridge, &source.id).unwrap();
-            last_message(&t, &source.id)
-        });
+        let got = two_answers_waiting(&rig, &source, &t);
         let tried = || tickets_to(&rig, "ad").len();
         let waiting = || got.iter().all(|id| !t.dispatch_path(id).exists());
 
@@ -2883,12 +2958,15 @@ mod tests {
 
         // No answer from the swarm: that ticket may have arrived, and the other waits.
         rig.kitchen_cases("  ticket) echo boom >&2; exit 1 ;;");
-        t.closed_swarms.lock().unwrap().clear();
-        t.outbox(&rig.bridge, &source.id).unwrap();
-        assert_eq!(tried(), 4);
+        t.answers_paused.lock().unwrap().clear();
+        for _ in 0..2 {
+            t.outbox(&rig.bridge, &source.id).unwrap();
+            assert_eq!(tried(), 4);
+        }
         assert!(t.dispatch_path(&got[0]).exists() && !t.dispatch_path(&got[1]).exists());
 
         rig.kitchen_cases("");
+        t.answers_paused.lock().unwrap().clear();
         for _ in 0..2 {
             t.outbox(&rig.bridge, &source.id).unwrap();
             assert_eq!(tried(), 5);

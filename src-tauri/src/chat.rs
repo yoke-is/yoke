@@ -819,9 +819,10 @@ pub struct Threads {
     remote_activity: Mutex<HashMap<String, std::time::Instant>>,
     /// When each project on this Mac may next have its agent activity read.
     local_activity: Mutex<HashMap<String, std::time::Instant>>,
-    /// When each project whose swarm wasn't open may be asked again: for its agents' activity, or
-    /// to take an answer.
+    /// When each project whose swarm wasn't open may have its agent activity read again.
     closed_swarms: Mutex<HashMap<String, std::time::Instant>>,
+    /// When each project whose swarm didn't take an answer may next be given one.
+    answers_paused: Mutex<HashMap<String, std::time::Instant>>,
     /// When each thread's ended front-desk messages were last swept for reply files left behind.
     desk_swept: Mutex<HashMap<String, std::time::Instant>>,
     /// Each project's latest failure to read its agents' activity, until a read works.
@@ -864,6 +865,7 @@ impl Threads {
             remote_activity: Mutex::new(HashMap::new()),
             local_activity: Mutex::new(HashMap::new()),
             closed_swarms: Mutex::new(HashMap::new()),
+            answers_paused: Mutex::new(HashMap::new()),
             desk_swept: Mutex::new(HashMap::new()),
             activity_errors: Mutex::new(HashMap::new()),
             activity_stale: Mutex::new(HashSet::new()),

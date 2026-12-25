@@ -288,7 +288,13 @@ impl Threads {
         let Some(_capturing) = self.start_capture(thread) else {
             return;
         };
-        if self.swarm_is_closed(thread) {
+        if self
+            .closed_swarms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread)
+            .is_some_and(|at| Instant::now() < *at)
+        {
             return;
         }
         // Looked at before either turn is taken, so a read that must wait uses up neither.
@@ -342,7 +348,10 @@ impl Threads {
         // read until it may have opened.
         if crate::kitchen_revive::not_open(&error).is_some() {
             errors.remove(thread);
-            self.swarm_found_closed(thread);
+            self.closed_swarms
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(thread.into(), Instant::now() + CLOSED_RECHECK);
             return;
         }
         // The runtime's own words can name another Mac's paths: the log keeps only the kind.
@@ -389,22 +398,6 @@ impl Threads {
     #[cfg(test)]
     pub(crate) fn local_read_due(&self) {
         self.local_activity.lock().unwrap().clear();
-    }
-
-    /// Whether this project's swarm was found not open too recently to ask it again.
-    pub(super) fn swarm_is_closed(&self, project: &str) -> bool {
-        self.closed_swarms
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(project)
-            .is_some_and(|at| Instant::now() < *at)
-    }
-
-    pub(super) fn swarm_found_closed(&self, project: &str) {
-        self.closed_swarms
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(project.into(), Instant::now() + CLOSED_RECHECK);
     }
 
     /// Whether a project on this Mac may have its activity read now, and if so, when next.

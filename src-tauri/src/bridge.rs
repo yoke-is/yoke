@@ -257,22 +257,6 @@ pub(crate) fn unknown_cook(error: &BridgeError) -> bool {
     matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown cook "))
 }
 
-/// Whether `ticket_from_yoke` failed before anything was queued, for a reason that can pass: no
-/// `kitchen` to run, or a swarm that isn't open or isn't there.
-pub(crate) fn nothing_queued(error: &BridgeError) -> bool {
-    match error {
-        BridgeError::MissingTool(_) => true,
-        BridgeError::NotDelivered(detail) => detail.contains("ERR_KITCHEN unknown kitchen"),
-        _ => swarm_closed(error),
-    }
-}
-
-/// Whether `ticket_from_yoke` failed because the swarm isn't open.
-pub(crate) fn swarm_closed(error: &BridgeError) -> bool {
-    matches!(error, BridgeError::Unconfirmed(detail)
-        if crate::kitchen_revive::not_open(&BridgeError::Failed(detail.clone())).is_some())
-}
-
 /// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
 /// that doesn't exist. The message certainly wasn't delivered.
 fn refused_before_queueing(detail: &str) -> bool {
@@ -7485,26 +7469,6 @@ esac
             Err(BridgeError::Invalid(_))
         ));
         assert!(rig.calls().is_empty());
-    }
-
-    #[test]
-    fn a_ticket_can_go_again_only_when_nothing_was_queued() {
-        let closed = "ERR_KITCHEN supervisor unavailable: k is not open; run kitchen open --resume";
-        for (error, again) in [
-            (BridgeError::MissingTool("kitchen on box".into()), true),
-            (
-                BridgeError::NotDelivered("ERR_KITCHEN unknown kitchen k".into()),
-                true,
-            ),
-            (BridgeError::Unconfirmed(closed.into()), true),
-            (
-                BridgeError::NotDelivered("ERR_KITCHEN unknown cook eng".into()),
-                false,
-            ),
-            (BridgeError::Unconfirmed("no answer in 30 s".into()), false),
-        ] {
-            assert_eq!(nothing_queued(&error), again, "{error:?}");
-        }
     }
 
     #[test]
