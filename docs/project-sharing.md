@@ -8,6 +8,8 @@ Invite people continues directly into the Share dialog after authorization. It o
 
 New invite links include the project and offered role in the address, as in `/join/arcanist/editor/<room>` for a Collaborator invite. The join server receives that path. The invite secret stays in the fragment after `#`. The fragment names a relay only when it differs from the link's host. The relay grants the role stored for the invite secret, and existing links still open.
 
+Everyone let in has People: each person in the project, with their role and their agents. Admins, Team leads, Collaborators and Viewers all see it; only the Owner and Admins can invite or remove anyone. The names and roles come from the project owner's Yoke, without email addresses, and an older version of Yoke there doesn't send them.
+
 ## Project details
 
 When a project is shared, Yoke sends the people invited to it, and its agents' tickets, the project's ID, the GitHub repositories listed for it and which storage it uses ([project storage](project-storage.md)). The repository list starts empty, so sharing a folder never publishes its Git remotes. JSONL stays on the host Mac even when chat is also archived.

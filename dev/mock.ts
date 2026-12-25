@@ -46,6 +46,7 @@
 //   code                a Concierge post with inline code and a code block
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
+//   crowd               a guest who isn't an Admin sees People say 12 more are in the project than it lists
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
 //   doclinks            a Concierge post linking to files in the project's folder: documents, one of them missing, and code by its line
 //   domains             a project on the project server: Share's Domain row lists ibm.com (4 joined), and
@@ -996,7 +997,16 @@ const guestHires: { id: string; name: string; state: "waiting" }[] = [];
 const guestOffers: { name: string; runtime: string; state: string; error?: string }[] = params.has("myagents")
   ? [{ name: "scout", runtime: "claude", state: "waiting" }, { name: "probe", runtime: "codex", state: "approved" }, { name: "ranger", runtime: "gemini", state: "removed" }]
   : [];
-const guestView = () => ({ hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(joined && !firstRun ? INVITED : load()[0].id) });
+/** Who the host let in, as its app sends every member (`roster` in room.rs); `?crowd` has more than fit. */
+const mockRoster = () => ({
+  people: [
+    { id: "user_ana", name: "Ana Lee", role: "owner" }, { id: "user_kim", name: "Kim Park", role: "lead" },
+    { id: "user_noname", name: "Someone with no name", role: "collaborator" }, { id: "user_vera", name: "Vera Cruz", role: "viewer" },
+    { id: "user_sam", name: "Sam", role: params.get("access") ?? "collaborator" },
+  ],
+  more: params.has("crowd") ? 12 : 0,
+});
+const guestView = () => ({ hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", roster: params.has("oldhost") ? null : mockRoster(), channels: params.has("oldhost") ? null : channelsForGuest(joined && !firstRun ? INVITED : load()[0].id) });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.filter((e) => !(mockChannels(id).placed[e.id] && !params.has("oldhost") && !channelsForGuest(id).placed[e.id])).map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));

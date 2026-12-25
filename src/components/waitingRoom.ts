@@ -7,7 +7,7 @@ import type { Project } from "../logic";
 import { isGuestIn, shutOut } from "../role";
 
 /** Whether this guest joined the project but isn't let in yet. */
-function waitsForAdmit(v: GuestView): boolean {
+export function waitsForAdmit(v: GuestView): boolean {
   return !v.admitted && !shutOut(v) && !v.other_account && !v.not_let_in && !v.problem;
 }
 

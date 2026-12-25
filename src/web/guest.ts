@@ -6,6 +6,7 @@ import { isLibrary, LibraryAsks, LIBRARY_OFFLINE, type LibraryAsk } from './libr
 import { channelRefusal, channelsView, noteJoined, readsDue, readsFrame, takeHandout, takePrivate } from './channels';
 import { GENERAL } from '../channelsLogic';
 import { NO_NAME } from '../peopleMentionLogic';
+import type { GuestView } from '../app';
 import type { Member } from '../room';
 import type { Part } from '../canvas/canvasSync';
 import type { Seen } from '../canvas/presence';
@@ -593,6 +594,14 @@ export class GuestRoom {
   }
   /** The host's own name and photo, sent with their agents; null from a Yoke that doesn't (`shared_host` in guest.rs). */
   sharedHost() { const h = (this.record.agents as any)?.host; return typeof h?.name === 'string' && h.name.trim() ? { name: h.name as string, photo: h.photo as string | null } : null; }
+  /** Everyone let in, with their roles, sent with the agents (`roster` in room.rs); null from a Yoke that doesn't, and
+   *  once this person is out. */
+  private sharedRoster(): GuestView['roster'] {
+    const sent = (this.record.agents as any)?.roster;
+    if (!this.record.admitted || this.waiting() || this.removed || this.deleted || this.left_org || !Array.isArray(sent?.people)) return null;
+    const people = sent.people.filter((m: any) => [m?.id, m?.name, m?.role].every(x => typeof x === 'string' && x));
+    return { people: people.map(({ id, name, role }: any) => ({ id, name, role })), more: Number.isSafeInteger(sent.more) && sent.more > 0 ? sent.more : 0 };
+  }
   /** Who else is in the project by name, sent with the tasks, which come even while its agents can't be read; none from
    *  a Yoke that doesn't. The host is there under their Mac's name, left out once `sharedHost` names them. `choices` has
    *  each member's id, so this person is left out under a new name too; an older Yoke sends the names alone. */
@@ -612,5 +621,5 @@ export class GuestRoom {
     const now = Array.isArray(choices) ? choices.find((c: any) => c?.id && c.id === this.record.member)?.name : null;
     return typeof now === 'string' && now.trim() && now !== NO_NAME ? now : this.record.name;
   }
-  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
+  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), roster: this.sharedRoster(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
 }

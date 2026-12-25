@@ -471,6 +471,9 @@ pub struct GuestView {
     pub outbox: Vec<Pending>,
     /// The host's own name and photo; `None` until they send them, as an older Yoke never does.
     pub host: Option<SharedHost>,
+    /// Who else the host let in, with their roles; `None` until the host's app sends them, as an
+    /// older Yoke never does, and once this person is no longer let in.
+    pub roster: Option<crate::room::Roster>,
     /// The host's member id, as the relay named it: whom a direct message to the host goes to.
     /// `None` until the relay has said.
     pub host_id: Option<String>,
@@ -2662,9 +2665,7 @@ impl GuestRoom {
 
     pub fn view(&self, now: Instant) -> GuestView {
         GuestView {
-            registry: self.j.registry.clone().filter(|_| {
-                self.let_in().is_ok() && !self.j.removed && !self.other_account && !self.not_let_in
-            }),
+            registry: self.j.registry.clone().filter(|_| self.still_in()),
             room: self.j.room.clone(),
             member: self.j.member.clone(),
             name: self.j.name.clone(),
@@ -2693,6 +2694,7 @@ impl GuestRoom {
                 .unwrap_or(0),
             outbox: self.j.outbox.clone(),
             host: self.shared_host(),
+            roster: self.shared_roster(),
             host_id: self.j.host.clone(),
             channels: self.j.shared.as_ref().map(|s| GuestChannels {
                 view: crate::channels::view_from(&s.channels, self.placed()),
@@ -2717,6 +2719,19 @@ impl GuestRoom {
             offers: self.offers(),
             agent_asks: self.ask_views(),
         }
+    }
+
+    /// Whether the host let this person in and, as far as this Yoke knows, still does.
+    fn still_in(&self) -> bool {
+        self.let_in().is_ok() && !self.j.removed && !self.other_account && !self.not_let_in
+    }
+
+    fn shared_roster(&self) -> Option<crate::room::Roster> {
+        if !self.still_in() {
+            return None;
+        }
+        let sent = self.j.agents.as_ref()?.get("roster")?;
+        crate::room::Roster::deserialize(sent).ok()
     }
 
     fn shared_host(&self) -> Option<SharedHost> {
@@ -6079,6 +6094,124 @@ pub(crate) mod tests {
             let host = host.unwrap();
             assert_eq!(host.name, shown);
             assert_eq!(host.photo.as_deref(), shared["photo"].as_str());
+        }
+    }
+
+    #[test]
+    fn every_role_let_in_is_sent_who_else_is_with_their_role_and_never_an_email() {
+        use crate::room::RoomRole::{Collaborator, Lead, Owner, Viewer};
+        use crate::room::{Member, RoomRole};
+        for own in [Owner, Lead, Collaborator, Viewer] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g) = pair(d.path());
+            let sous = FakeSous::default();
+            let relay = people(own, Viewer);
+            h.refresh(&relay).unwrap();
+            h.admit("m1", &sous, &relay).1.unwrap();
+            g.hello(true, None, Some(own));
+            let mut seq = 0;
+            let mut sent = |h: &mut HostRoom, g: &mut GuestRoom| {
+                let snap = serde_json::json!({"kitchen_id": "k", "agents": []});
+                let f = h.snapshot("agents", &snap).expect("who is let in changed");
+                for f in relayed(vec![f], HOST, &mut seq) {
+                    g.on_frame(f, Instant::now());
+                }
+                serde_json::json!(g.view(Instant::now()).roster)
+            };
+            let sam = serde_json::json!({"id": "m1", "name": "Sam", "role": own});
+            assert_eq!(
+                sent(&mut h, &mut g),
+                serde_json::json!({"people": [sam], "more": 0}),
+                "Kim still waits"
+            );
+            let member = |id: &str, name: &str, role: RoomRole, admitted: bool| Member {
+                id: id.into(),
+                name: name.into(),
+                photo: Some("https://img.clerk.com/x".into()),
+                role,
+                admitted,
+                ..Default::default()
+            };
+            h.room.members = vec![
+                member("m2", "Kim", Viewer, true),
+                member("m1", "Sam", own, true),
+                member("m3", " Lee Park ", Owner, true),
+                member("m4", "Waiting", Collaborator, false),
+                member("m5", "ann@example.com", Collaborator, true),
+                member("m6", "", Lead, true),
+                member("m9", "Removed", Collaborator, true),
+            ];
+            h.room.revoked.push("m9".into());
+            let all = sent(&mut h, &mut g);
+            let mut expected = vec![
+                sam.clone(),
+                serde_json::json!({"id": "m3", "name": "Lee Park", "role": "owner"}),
+                serde_json::json!({"id": "m5", "name": "Someone with no name", "role": "collaborator"}),
+                serde_json::json!({"id": "m6", "name": "Someone with no name", "role": "lead"}),
+            ];
+            let kim = serde_json::json!({"id": "m2", "name": "Kim", "role": "viewer"});
+            // Viewers go last, in the order they came.
+            if own == Viewer {
+                expected.remove(0);
+                expected.extend([kim, sam]);
+            } else {
+                expected.push(kim);
+            }
+            assert_eq!(all, serde_json::json!({"people": expected, "more": 0}));
+            // Once this person is out, nobody is listed.
+            g.j.removed = true;
+            assert_eq!(g.view(Instant::now()).roster, None);
+        }
+    }
+
+    #[test]
+    fn a_crowd_in_the_project_is_counted_past_what_fits_beside_its_agents() {
+        use crate::room::{Member, RoomRole};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        let relay = people(RoomRole::Collaborator, RoomRole::Viewer);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, None);
+        let viewer = |i: usize| Member {
+            id: format!("user_{i:028}"),
+            name: format!("Viewer {i}"),
+            role: RoomRole::Viewer,
+            admitted: true,
+            ..Default::default()
+        };
+        h.room.members.splice(0..0, (0..4000).map(viewer));
+        let snap = serde_json::json!({"kitchen_id": "k", "agents": []});
+        let f = h.snapshot("agents", &snap).unwrap();
+        for f in relayed(vec![f], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        let roster = g.view(Instant::now()).roster.unwrap();
+        assert_eq!(roster.people[0].name, "Sam", "Viewers give way first");
+        assert_eq!(roster.people.len() + roster.more, 4001);
+        assert!(roster.people.len() > 150);
+        assert!(serde_json::json!(roster.people).to_string().len() <= 16_001);
+    }
+
+    #[test]
+    fn a_host_on_an_older_yoke_sends_no_one() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        let relay = people(crate::room::RoomRole::Viewer, crate::room::RoomRole::Viewer);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, None);
+        let snap = serde_json::json!({"kitchen_id": "k", "agents": []});
+        let f = h.snapshot("agents", &snap).unwrap();
+        for f in relayed(vec![f], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.view(Instant::now()).roster.is_some());
+        for older in [snap, serde_json::json!({"agents": [], "roster": 7})] {
+            g.j.agents = Some(older);
+            assert_eq!(g.view(Instant::now()).roster, None);
         }
     }
 

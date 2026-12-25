@@ -171,6 +171,30 @@ it('names the project’s people from its tasks, before and after the host’s o
   } finally { f.bridge.dispose(); f.store.db.close(); }
 });
 
+it('shows a Viewer who else is in the project, as the host sent it with the agents', async () => {
+  const f = await rosterBridge('viewer', true);
+  let seq = 0;
+  const say = (body: unknown) => f.frame({ type: 'agents', from: f.host, seq: ++seq,
+    body: seal(f.key, 'host', 'agents', f.room, `r${seq}`, new TextEncoder().encode(JSON.stringify(body))) });
+  const roster = async () => (await f.bridge.invoke<{ roster?: unknown }>('guest_view')).roster;
+  const kim = { id: 'm1', name: 'Kim', role: 'owner' };
+  try {
+    expect(await roster()).toBeNull();
+    // Only the id, name and role are shown, whatever else a host sent, and never half a person.
+    say({ agents: [], roster: { people: [{ ...kim, email: 'kim@example.com' }, { id: 'm2', role: 'viewer' }, null], more: 3 } });
+    await vi.waitFor(async () => expect(await roster()).toEqual({ people: [kim], more: 3 }));
+    say({ agents: [], roster: { people: [kim], more: -1 } });
+    await vi.waitFor(async () => expect(await roster()).toEqual({ people: [kim], more: 0 }));
+    f.frame({ type: 'hello', host: f.host, member: 'me', admitted: false, access: 'viewer' });
+    await vi.waitFor(async () => expect(await roster()).toBeNull());
+    f.frame({ type: 'hello', host: f.host, member: 'me', admitted: true, access: 'viewer' });
+    await vi.waitFor(async () => expect(await roster()).toEqual({ people: [kim], more: 0 }));
+    // A host on an older Yoke sends no one.
+    say({ agents: [] });
+    await vi.waitFor(async () => expect(await roster()).toBeNull());
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
 it('refuses a roster that names a role this browser doesn’t know', async () => {
   const f = await rosterBridge('owner', true);
   f.send.mockImplementation(text => {

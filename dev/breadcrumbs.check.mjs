@@ -5,7 +5,7 @@
 // pressed; a project's People, Library and Memory a "Project › Page" breadcrumb; every other screen
 // "Yoke › Page". Every crumb is a button. The host's checks open Site, so the project's name and
 // Yoke's own can't be confused. Search (⌘K), Hands and Agent conversations open over a screen rather
-// than replace it, and an invited person's sidebar has no Inbox or People. Memory is an Owner's too
+// than replace it, and an invited person's sidebar has no Inbox. Memory is an Owner's too
 // (src/roleFeaturesLogic.ts): an invited Collaborator or Viewer who lands on it gets the chat.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
@@ -41,8 +41,8 @@ const screens = {
     ['settings', 'Yoke › Settings', { mode: 'settings' }],
     ['add-project', 'Yoke › Add project', { mode: 'add' }],
   ],
-  collaborator: [['memory', chat, { view: 'memory' }]],
-  viewer: [['memory', chat, { view: 'memory' }]],
+  collaborator: [['people', 'P › People', { mode: 'people' }], ['memory', chat, { view: 'memory' }]],
+  viewer: [['people', 'P › People', { mode: 'people' }], ['memory', chat, { view: 'memory' }]],
 };
 
 function readBar() {

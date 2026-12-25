@@ -1654,7 +1654,8 @@ describe("toolbar", () => {
       expect(!!byLabel(bar, label), label).toBe(owner);
     }
     expect(!!(await addAgentsButton()), "Add agents").toBe(owner);
-    expect(!!withText(sidebar(), "People"), "People").toBe(owner);
+    // Everyone has People; only an Owner can invite from it.
+    expect(!!withText(sidebar(), "People"), "People").toBe(true);
     const invite = sidebar().querySelector<HTMLElement>(".people-invite");
     expect(!!invite, "Invite people").toBe(owner);
     const add = (await openSidebar()).querySelector<HTMLElement>(".add-proj")!;

@@ -18,7 +18,8 @@ import { inboxView } from "./inboxView";
 import { personDetails } from "./personPanel";
 import { authorOf } from "../personPanelLogic";
 import { shippingSection } from "./shippingStats";
-import { callOwner, featuresIn, isGuestIn } from "../role";
+import { admittedOwner, callOwner, featuresIn, isGuestIn, shutOut } from "../role";
+import { waitsForAdmit } from "./waitingRoom";
 import type { Project, UiError } from "../logic";
 
 /** Each project's room members, read when the directory opens on it; a project without a room has none. */
@@ -37,9 +38,11 @@ async function readPeople() {
   readFor = shown?.id ?? null;
   try {
     if (shown && isGuestIn(shown.id)) {
-      // An Owner's Yoke asks the host's app for the room's people, as Share does.
-      hostName = state.joined?.host?.name.trim() ?? "";
-      try {
+      // Their name comes with the project (`currentDirectory`); this one is for projects on this Mac.
+      hostName ??= "";
+      // An Owner's Yoke asks the host's app for the room's people, as Share does. Anyone else's
+      // already has their names and roles (`joinedPeople`), and the host's app refuses that ask.
+      if (admittedOwner(shown.id)) try {
         const list = await askMembers(shown.id, "list");
         members.set(shown.id, Array.isArray(list) ? list : []);
         failed.delete(shown.id);
@@ -61,10 +64,30 @@ async function readPeople() {
   render();
 }
 
-/** The project People lists: the selected one, when the viewer's role there includes People. */
+/** The project People lists: the selected one, when the viewer's role there includes People and, in
+ *  someone else's project, they are let in. */
 function shownProject(): Project | null {
   const p = selectedProject();
-  return p && featuresIn(p.id).people ? p : null;
+  if (!p || !featuresIn(p.id).people) return null;
+  const v = state.joined;
+  return !isGuestIn(p.id) || (v && v.room === p.id && v.admitted && !shutOut(v)) ? p : null;
+}
+
+/** The people of a joined project: for an Owner, as the host's app last answered; for anyone else,
+ *  the names and roles it sent, and always this person, under the role they have here. */
+function joinedPeople(id: string): DirMember[] {
+  const v = state.joined;
+  if (!v || admittedOwner(id)) return members.get(id) ?? [];
+  const others = (v.roster?.people ?? []).filter((m) => m.id !== v.member);
+  return [...others.map((m) => ({ ...m, admitted: true })), { id: v.member, name: v.name, admitted: true, role: v.access }];
+}
+
+/** How many people of a joined project didn't fit in what the host's app sent. This person is listed
+ *  whether or not they did. */
+function unlisted(id: string): number {
+  const v = state.joined;
+  if (!v?.roster || !isGuestIn(id) || admittedOwner(id)) return 0;
+  return Math.max(0, v.roster.more - (v.roster.people.some((m) => m.id === v.member) ? 0 : 1));
 }
 
 /** Who the directory lists now for the selected project, from its status and the room last read. */
@@ -72,7 +95,7 @@ export function currentDirectory(): Person[] {
   const shown = shownProject();
   const v = shown && isGuestIn(shown.id) ? state.joined : null;
   return directory(
-    hostName ?? "",
+    v ? v.host?.name.trim() ?? "" : hostName ?? "",
     signedInPerson(),
     (shown ? [shown] : []).map((p) => {
       const st = state.status.get(p.id);
@@ -84,7 +107,7 @@ export function currentDirectory(): Person[] {
         return { ...a, shown: agentName(p, a, agentsState.aliases[p.id]), on: bead ? beadTitle(p.id, bead) ?? null : null };
       });
       const local = p.kitchen.host === "local";
-      return { id: p.id, name: p.name, members: members.get(p.id) ?? [], agents, remote: isRemoteAgent(p), mac: v ? "the project owner's Mac" : local ? "this Mac" : p.kitchen.host };
+      return { id: p.id, name: p.name, members: v ? joinedPeople(p.id) : members.get(p.id) ?? [], agents, remote: isRemoteAgent(p), mac: v ? "the project owner's Mac" : local ? "this Mac" : p.kitchen.host };
     }),
     v ? { member: v.member, hostId: v.host_id ?? null, hostPhoto: v.host?.photo ?? null } : undefined,
   );
@@ -193,8 +216,11 @@ function personPage(project: Project, p: Person, people: readonly Person[]): HTM
   );
 }
 
-/** Why the room's people couldn't be read for `project`, with Try again; null when they could. */
+/** Why the room's people couldn't be read for `project`, with Try again when asking again can help;
+ *  null when they could. */
 function unread(project: string): HTMLElement | null {
+  if (isGuestIn(project) && !admittedOwner(project))
+    return state.joined?.roster ? null : h("p", { class: "note dir-failed" }, callOwner("The project owner's Yoke hasn't sent who else is here yet. An older version of Yoke doesn't send it.", project));
   const why = failed.get(project);
   if (why === undefined) return null;
   return h("p", { class: "note dir-failed" }, `${callOwner("Couldn't ask the project owner's Yoke who's here", project)}: ${why} `, button("Try again", () => {
@@ -210,8 +236,12 @@ export function directoryView(): HTMLElement {
   if (hostName === null || readFor !== (shownProject()?.id ?? null)) void readPeople();
   const p = selectedProject();
   if (!p) return h("main", { class: "form-view directory", "aria-label": "People" }, h("p", { class: "muted" }, "Add a project to see who's in it."));
-  if (!shownProject())
-    return h("main", { class: "form-view directory", "aria-label": `People in ${p.name}` }, h("p", { class: "muted" }, `You can't see who's in ${p.name} here.`));
+  if (!shownProject()) {
+    const waits = isGuestIn(p.id) && state.joined?.room === p.id && featuresIn(p.id).people && waitsForAdmit(state.joined);
+    return h("main", { class: "form-view directory", "aria-label": `People in ${p.name}` }, h("p", { class: "muted" }, waits
+      ? `You'll see who's in ${p.name} once you're let in.`
+      : `You can't see who's in ${p.name} here.`));
+  }
   const people = currentDirectory();
   const key = state.mode.kind === "people" ? state.mode.person : undefined;
   if (key !== undefined) {
@@ -219,15 +249,17 @@ export function directoryView(): HTMLElement {
     if (person) return state.mode.kind === "people" && state.mode.inbox ? inboxPage(p, person, people) : personPage(p, person, people);
     // Still reading the room, couldn't read it, or they left it.
     return h("main", { class: "form-view directory person-page", "aria-label": `People in ${p.name}` },
-      unread(p.id) ?? h("p", { class: "muted" }, members.has(p.id) ? `This person isn't in ${p.name} now.` : "Reading who's in this project…"),
+      unread(p.id) ?? h("p", { class: "muted" }, members.has(p.id) || (isGuestIn(p.id) && !admittedOwner(p.id)) ? `This person isn't in ${p.name} now.` : "Reading who's in this project…"),
       h("p", {}, button("All people", () => setMode({ kind: "people" }), "btn")));
   }
+  const more = unlisted(p.id);
   return h(
     "main",
     { class: "form-view directory", "aria-label": `People in ${p.name}` },
     // Without the room's list only the host and their agents show: say so rather than look complete.
     unread(p.id),
     ...people.map((x) => personCard(x, p.id)),
+    more ? h("p", { class: "muted dir-more" }, `${more} more ${more === 1 ? "person is" : "people are"} in ${p.name}, too many to list here.`) : null,
   );
 }
 

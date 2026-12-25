@@ -73,6 +73,9 @@ export interface GuestView {
   outbox: Pending[];
   /** The host's own name, and where their photo is when they have one; none from an older Yoke. */
   host?: { name: string; photo?: string | null } | null;
+  /** Everyone the host let in, this person included, with their roles, and how many more didn't fit;
+   *  none from an older Yoke, or while this person isn't let in. */
+  roster?: { people: { id: string; name: string; role: string }[]; more: number } | null;
   /** Who else is in the project by name, as the host sent them with the tasks: the host too while
    *  `host` is missing. Only the web app gives it. */
   people?: string[];

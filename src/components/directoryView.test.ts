@@ -113,7 +113,7 @@ it("lists only the selected project's people, their role there and their agents 
   } finally { app.state.selected = "p"; }
 });
 
-it("says a joined project's people are the owner's to list, and asks to add a project when there is none", async () => {
+it("lists no one in a joined project before this person is let in, and asks to add a project when there is none", async () => {
   const { directoryView } = await import("./directoryView");
   try {
     app.state.joined = { room: "q" };
@@ -121,7 +121,7 @@ it("says a joined project's people are the owner's to list, and asks to add a pr
     const joined = directoryView();
     expect(joined.getAttribute("aria-label")).toBe("People in Site");
     expect(joined.querySelector("section.dir-person")).toBeNull();
-    expect(joined.textContent).toBe("You can't see who's in Site here.");
+    expect(joined.textContent).toBe("You'll see who's in Site once you're let in.");
     app.state.joined = null;
     app.state.selected = null;
     const none = directoryView();
@@ -162,6 +162,91 @@ it("lists an admitted Owner's joined project from the host's member list: the ho
   }
 });
 
+it.each(["collaborator", "lead", "viewer"])("lists a %s's joined project from the names and roles the host's app sent, without asking it", async (access) => {
+  const { directoryView, leaveDirectory } = await import("./directoryView");
+  const says: Record<string, string> = {
+    collaborator: "Collaborator in Site: messages the agents and adds to the Library",
+    lead: "Team lead in Site: messages the agents and adds to the Library",
+    viewer: "Viewer in Site: can look, not act",
+  };
+  leaveDirectory();
+  app.call.mockClear();
+  try {
+    app.state.joined = {
+      room: "q", member: "u1", name: "Sam", access, admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: "host-id",
+      roster: { more: 0, people: [
+        { id: "ana", name: "Ana Lee", role: "owner" }, { id: "kim", name: "Kim", role: "collaborator" },
+        { id: "x1", name: "Someone with no name", role: "viewer" }, { id: "x2", name: "Someone with no name", role: "viewer" }, { id: "u1", name: "Sam", role: access },
+      ] },
+    };
+    app.state.selected = "q";
+    directoryView();
+    await new Promise((r) => setTimeout(r, 0));
+    const el = directoryView();
+    expect([...el.querySelectorAll("section.dir-person")].map((s) => [s.querySelector("h2")!.textContent, s.querySelector(".dir-roles")!.textContent])).toEqual([
+      ["DDROdio", "Owner in Site: manages the project and approves what ships"],
+      ["ALAna Lee", "Admin in Site: invites people, sets the project's jobs and edits the Library"],
+      ["KKim", "Collaborator in Site: messages the agents and adds to the Library"],
+      ["Sam (you)Away", says[access]],
+      ["SNSomeone with no name", "Viewer in Site: can look, not act"],
+      ["SNSomeone with no name", "Viewer in Site: can look, not act"],
+    ]);
+    // Their agents too: the Concierge is the host's, and moss is Kim's.
+    expect([...el.querySelectorAll(".dir-agent-count")].map((n) => n.textContent)).toEqual(["1 agent", "No agents", "1 agent", "No agents", "No agents", "No agents"]);
+    expect(el.querySelector(".dir-failed, .dir-more")).toBeNull();
+    expect(app.call.mock.calls.map(([c]) => c).filter((c) => ["guest_members", "room_view", "host_name"].includes(c))).toEqual([]);
+  } finally {
+    app.state.joined = null;
+    app.state.selected = "p";
+  }
+});
+
+it("says how many more people there are than the host's app sent, this person not among them", async () => {
+  const { directoryView } = await import("./directoryView");
+  const joined = (more: number, own: boolean) => ({
+    room: "q", member: "u1", name: "Sam", access: "viewer", admitted: true, removed: false, host: { name: "DROdio", photo: null },
+    roster: { more, people: [{ id: "kim", name: "Kim", role: "viewer" }, ...(own ? [{ id: "u1", name: "Sam", role: "viewer" }] : [])] },
+  });
+  try {
+    app.state.selected = "q";
+    const said = (more: number, own: boolean) => {
+      app.state.joined = joined(more, own);
+      const el = directoryView();
+      expect(el.querySelectorAll("section.dir-person")).toHaveLength(3);
+      return el.querySelector(".dir-more")?.textContent ?? null;
+    };
+    expect(said(4, true)).toBe("4 more people are in Site, too many to list here.");
+    expect(said(2, false)).toBe("1 more person is in Site, too many to list here.");
+    expect(said(1, false)).toBeNull();
+  } finally {
+    app.state.joined = null;
+    app.state.selected = "p";
+  }
+});
+
+it("says when the host's app sent no one, and shows no one to a person waiting to be let in or taken out", async () => {
+  const { directoryView } = await import("./directoryView");
+  const roster = { more: 0, people: [{ id: "kim", name: "Kim", role: "viewer" }] };
+  const joined = { room: "q", member: "u1", name: "Sam", access: "viewer", admitted: true, removed: false, host: { name: "DROdio", photo: null }, roster };
+  try {
+    app.state.selected = "q";
+    app.state.joined = { ...joined, roster: null };
+    const older = directoryView();
+    expect(older.querySelector(".dir-failed")!.textContent).toBe("DROdio's Yoke hasn't sent who else is here yet. An older version of Yoke doesn't send it.");
+    expect(older.querySelector(".dir-failed button")).toBeNull();
+    expect(older.querySelector('section[aria-label="Sam"] .dir-roles')!.textContent).toBe("Viewer in Site: can look, not act");
+    app.state.joined = { ...joined, admitted: false };
+    expect(directoryView().textContent).toBe("You'll see who's in Site once you're let in.");
+    app.state.joined = { ...joined, admitted: false, removed: true };
+    expect(directoryView().textContent).toBe("You can't see who's in Site here.");
+    app.state.joined = { ...joined, removed: true };
+    expect(directoryView().textContent).toBe("You can't see who's in Site here.");
+  } finally {
+    app.state.joined = null;
+    app.state.selected = "p";
+  }
+});
+
 it("says when the host's app couldn't list the people, and asks again on Try again", async () => {
   const { directoryView, leaveDirectory } = await import("./directoryView");
   leaveDirectory();
@@ -191,7 +276,7 @@ it("says when the host's app couldn't list the people, and asks again on Try aga
 
 it("opens a person's page from their name, and shows that person alone with what they shipped", async () => {
   const { directoryView, shownPerson } = await import("./directoryView");
-  await vi.waitFor(() => expect(directoryView().querySelectorAll("section.dir-person")).toHaveLength(3));
+  await vi.waitFor(() => expect([...directoryView().querySelectorAll("section.dir-person")].map((s) => s.getAttribute("aria-label"))).toEqual(["DROdio", "Ana Lee", "Ana Lee"]));
   const names = [...directoryView().querySelectorAll<HTMLButtonElement>(".dir-person-name")];
   expect(names.map((n) => n.textContent)).toEqual(["DROdio", "Ana Lee", "Ana Lee"]);
   // Two people share a name: each name opens its own person's page.

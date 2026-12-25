@@ -16,8 +16,8 @@ describe("featuresFor", () => {
     expect(featuresFor("owner")).toEqual({ deploy: true, shipped: true, people: true, library: true, memory: true, invite: true, addAgents: true });
   });
 
-  it("gives Collaborators and Viewers Build and the Library only", () => {
+  it("gives Collaborators and Viewers People and the Library beyond Build, with nothing to invite or add", () => {
     for (const access of ["collaborator", "viewer"] as const)
-      expect(featuresFor(access)).toEqual({ deploy: false, shipped: false, people: false, library: true, memory: false, invite: false, addAgents: false });
+      expect(featuresFor(access)).toEqual({ deploy: false, shipped: false, people: true, library: true, memory: false, invite: false, addAgents: false });
   });
 });

@@ -4405,6 +4405,35 @@ impl HostRoom {
             .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == id))
     }
 
+    /// Everyone let in, by member id, name and role, for each member's People page: never an email
+    /// or a photo, and someone whose only name is an address has none. Viewers go last, so where
+    /// `ROSTER_BYTES` runs out it is they who are only counted.
+    fn roster(&self) -> Roster {
+        let mut members: Vec<_> = (self.room.members.iter())
+            .filter(|m| self.let_in(&m.id))
+            .collect();
+        members.sort_by_key(|m| m.role == RoomRole::Viewer);
+        let mut roster = Roster::default();
+        let mut left = ROSTER_BYTES;
+        for m in members {
+            let name = crate::chat::display_name(&m.name);
+            let named = !name.is_empty() && !holds_address(&name);
+            let person = RosterPerson {
+                id: m.id.clone(),
+                name: if named { name } else { NO_NAME.into() },
+                role: m.role,
+            };
+            let size = serde_json::json!(person).to_string().len() + 1;
+            if size > left {
+                roster.more += 1;
+                continue;
+            }
+            left -= size;
+            roster.people.push(person);
+        }
+        roster
+    }
+
     /// The people let in whose Yoke has said it can read private channels; `None` until the relay
     /// is known to carry both that and those channels, as silence says nothing before.
     pub fn channel_readers(&self) -> Option<Vec<String>> {
@@ -6694,14 +6723,17 @@ impl HostRoom {
             }
             fitted = v;
             &fitted
-        } else if kind == "agents" && !self.room.owner_agents.is_empty() {
-            // Owners' approved agents, each under its person, for every member's panel.
+        } else if kind == "agents" {
             let mut v = value.clone();
             if let Some(o) = v.as_object_mut() {
-                o.insert(
-                    "owner_agents".into(),
-                    serde_json::json!(self.shared_owner_agents(false)),
-                );
+                // Owners' approved agents, each under its person, for every member's panel.
+                if !self.room.owner_agents.is_empty() {
+                    o.insert(
+                        "owner_agents".into(),
+                        serde_json::json!(self.shared_owner_agents(false)),
+                    );
+                }
+                o.insert("roster".into(), serde_json::json!(self.roster()));
             }
             fitted = v;
             &fitted
@@ -7516,6 +7548,25 @@ pub struct SharedHost {
     #[serde(skip)]
     pub user: Option<String>,
 }
+
+/// Who is in the project, as each member's Yoke shows it on People.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Roster {
+    pub people: Vec<RosterPerson>,
+    /// How many more were let in than fit.
+    #[serde(default)]
+    pub more: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RosterPerson {
+    pub id: String,
+    pub name: String,
+    pub role: RoomRole,
+}
+
+/// The most the people take of the frame they share with the agents: about 200 of them.
+const ROSTER_BYTES: usize = 16_000;
 
 /// What guests are told for a person whose only name is an email address.
 const NO_NAME: &str = "Someone with no name";
