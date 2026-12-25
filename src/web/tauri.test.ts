@@ -428,6 +428,54 @@ it.each([false, true])('leaves a stored browser room and tells its relay, when a
   } finally { bridge.dispose(); }
 });
 
+describe('the window reloads as soon as a leave returns', () => {
+  /** A saved project someone is still waiting to be let in to, open, with its sign-in token held back. */
+  async function waitingRoom() {
+    const store = await BrowserStore.open(new IDBFactory());
+    const sub = 'A', room = 'a'.repeat(32), relay = 'https://yoke.is';
+    await store.signIn({ sub, name: sub, signedIn: true });
+    await store.write(sub, { room, relay, key: 'key', name: 'A', member: 'm', admitted: false });
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(null, { status: 204 }));
+    const token = vi.fn(async () => 'test');
+    const bridge = createGuestBridge(store, { fetch, token, socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, relay, [relay]);
+    await bridge.invoke('guest_open', { room });
+    let renew!: (token: string) => void, ask!: () => void;
+    const asked = new Promise<void>(resolve => { ask = resolve; });
+    token.mockImplementation(() => new Promise(resolve => { renew = resolve; ask(); }));
+    const left = vi.fn();
+    const leaving = bridge.invoke('guest_leave').then(left);
+    await asked;
+    const told = () => fetch.mock.calls.filter(([url]) => url === `${relay}/api/rooms/${room}/leave`).length;
+    return { store, sub, renew: () => renew('new'), left, leaving, told, end: () => { bridge.dispose(); store.db.close(); } };
+  }
+
+  it('so a leave waits for a sign-in token that is being renewed, and the relay hears of it', async () => {
+    const f = await waitingRoom();
+    try {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(f.left).not.toHaveBeenCalled();
+      f.renew();
+      await f.leaving;
+      expect(f.told()).toBe(1);
+    } finally { f.end(); }
+  });
+
+  it('but a token that never comes holds a leave for two seconds at most', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const f = await waitingRoom();
+      try {
+        await vi.advanceTimersByTimeAsync(1_999);
+        expect(f.left).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await f.leaving;
+        expect(f.told()).toBe(0);
+        expect(await f.store.rooms(f.sub)).toEqual([]);
+      } finally { f.end(); }
+    } finally { vi.useRealTimers(); }
+  });
+});
+
 it('notifies another tab to forget a room and closes its old socket', async () => {
   const store = await BrowserStore.open(new IDBFactory());
   const sub = 'A', room = 'a'.repeat(32), relay = 'https://yoke.is';
