@@ -1,3 +1,4 @@
+import { readableEvents } from './channels';
 import fixture from '../../test-fixtures/guest-channels.json';
 import { afterEach, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
@@ -133,4 +134,9 @@ it.each([{ admitted: false }, { dm: false }])('says nothing to a host who has no
   const g = await joined(over);
   g.frame('event', 'e1', { type: 'sent', id: 's1' }); await g.settled();
   expect(g.said()).toEqual([]);
+});
+it("shows no Help ticket's link, in General or a channel", () => {
+  const line = { type: 'bot', id: 'm1', alias: 'help', role: 'bot', text: 'Filed. Your ticket is at https://yoke.is/support/t/#0123456789abcdef.' };
+  const shown = readableEvents({ events: { e1: line, e2: { ...line, channel: 'c1' } } } as never);
+  expect(shown.map(e => e.text)).toEqual(Array(2).fill('Filed. Your ticket is at a private link.'));
 });
