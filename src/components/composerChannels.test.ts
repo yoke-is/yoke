@@ -154,7 +154,7 @@ afterEach(() => void vi.useRealTimers());
 const LOSSES: [string, () => void][] = [
   ["they are taken out of it", () => (app.state.joined = view([general, other]))],
   ["it is removed, and no other is left", () => (app.state.joined = view([general]))],
-  ["the host stops sharing channels", () => (app.state.joined = view(null))],
+  ["the owner stops sharing channels", () => (app.state.joined = view(null))],
 ];
 
 describe("an invited person's words, when their channel goes", () => {
@@ -1273,6 +1273,20 @@ describe("the host's words", () => {
   });
 });
 
+it("puts words that didn't go back in the box of the channel on screen, and only over nothing drafted there", async () => {
+  await go("general");
+  type("for everyone");
+  await go("c1");
+  expect(composer.editAgain(p as never, "@finch look")).toBeNull();
+  await settled();
+  expect(box().value).toBe("@finch look");
+  expect(composer.editAgain(p as never, "@finch again")).toBe("Send or clear what's in the channel's message box first, then press Edit.");
+  expect(box().value).toBe("@finch look");
+  await go("general");
+  expect(box().value).toBe("for everyone");
+  expect(composer.editAgain(p as never, "@finch again")).toBe("Send or clear what's in the channel's message box first, then press Edit.");
+});
+
 describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
   const scene = JSON.stringify({ type: "excalidraw", elements: [{ id: "stroke" }], files: {} });
   let change: (value: { text: string; empty: boolean }) => void = () => {};
@@ -1390,6 +1404,74 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     await settled();
     expect(document.querySelector(".attach-strip")).not.toBeNull();
     expect(asks()).toBe(unknown);
+  });
+
+  it("a new version of an attached sketch whose channel nobody knows asks too, in its place", async () => {
+    pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
+    const saved = ["01JF0000000000000000000001", "01JF0000000000000000000002"].map((id) => `/tmp/Sketch-${id}.png`);
+    const answer = call.getMockImplementation()!;
+    let saves = 0;
+    call.mockImplementation(async (cmd, a) => (cmd === "drawing_save" ? saved[saves++] : cmd === "sketch_scene" ? scene : answer(cmd, a)));
+    try {
+      await launch();
+      const { editSketch, messageFor } = await import("./attachments");
+      const pictures = () => messageFor("p", "").sent.map((f) => f.path).filter((path) => path?.endsWith(".png"));
+      await canvas();
+      document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
+      await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Secret plan"));
+      await attach();
+      expect(asks()).toBe(unknown);
+      await editSketch(p as never, "01JF0000000000000000000001", "Secret plan");
+      await flush();
+      document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
+      await vi.waitFor(() => expect(pictures()).toEqual([saved[1]]));
+      expect(asks()).toBe(unknown);
+      await enter();
+      expect(went()).toEqual([]);
+    } finally {
+      call.mockImplementation(answer);
+    }
+  });
+
+  it("a new version of an attached sketch takes its place from another channel's box, and says there why one can't be opened", async () => {
+    const saved = ["01JF0000000000000000000001", "01JF0000000000000000000002"].map((id) => `/tmp/Sketch-${id}.png`);
+    const answer = call.getMockImplementation()!;
+    let saves = 0;
+    let lost = false;
+    call.mockImplementation(async (cmd, a) => {
+      if (cmd === "drawing_save") return saved[saves++];
+      if (cmd !== "sketch_scene") return answer(cmd, a);
+      if (lost) throw { kind: "invalid", message: "its drawing isn't on this Mac." };
+      return scene;
+    });
+    try {
+      await launch();
+      const { attachmentNote, editSketch, messageFor } = await import("./attachments");
+      const pictures = () => messageFor("p", "").sent.map((f) => f.path).filter((path) => path?.endsWith(".png"));
+      await go("c1");
+      await canvas();
+      change({ text: scene, empty: false });
+      await attach();
+      expect(pictures()).toEqual([saved[0]]);
+      await editSketch(p as never, "01JF0000000000000000000001", "Logo");
+      await go("general");
+      expect(pictures()).toEqual([]);
+      document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
+      await vi.waitFor(() => expect(pictures()).toEqual([saved[1]]));
+      expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+      await enter();
+      expect(went()).toEqual([]);
+      await go("c1");
+      expect(pictures()).toEqual([]);
+      lost = true;
+      const opening = editSketch(p as never, "01JF0000000000000000000001", "Logo");
+      await opening;
+      expect(attachmentNote(p as never)?.textContent).toBe("Couldn't open that sketch: its drawing isn't on this Mac.");
+      await go("general");
+      expect(attachmentNote(p as never)).toBeNull();
+    } finally {
+      call.mockImplementation(answer);
+    }
   });
 
   it("a past sketch in a thread's box can go only where the thread is", async () => {
@@ -1816,6 +1898,8 @@ describe("unsent words, after Yoke quits and opens again", () => {
     await attach(null);
     call.mockRejectedValueOnce({ kind: "failed", message: "no" });
     await attach(["/Users/dan/broken.png"]);
+    // Before the relaunch, whose first call would take the failure on a busy Mac.
+    await vi.waitFor(() => expect(note()).toContain("Couldn't attach that"));
     await relaunch();
     for (const name of ["old.png", "shot.png", "plan.pdf"]) expect(note()).toContain(name);
     await attach(["/Users/dan/shot.png"]);

@@ -13,6 +13,17 @@ export function dropThread(): boolean {
   return was;
 }
 
+/** The project whose list of threads is shown in place of its channel. */
+let listed: string | null = null;
+export const threadsListed = (project: string) => listed === project;
+export function listThreads(project: string) {
+  open = null;
+  listed = project;
+}
+export function closeThreadList() {
+  listed = null;
+}
+
 /** Where each project's message box writes: a thread, by its first message's id, or a channel
  *  (`channelSpot`). What the box holds is kept under the project's id; what it holds elsewhere there
  *  waits under `parked`. */
@@ -69,6 +80,7 @@ export function markThreadRead(project: string, root: string, last: number) {
 }
 export function resetThreads() {
   open = null;
+  listed = null;
   places.clear();
   cache.clear();
 }

@@ -59,7 +59,7 @@ it("loads only after requesting a scoped wrapper, then returns to its still",asy
 it("never connects guests to a host-only server",async()=>{
  const io={...access(),guest:true};const root=pagePreview({...page,src:"http://localhost:3000/"},io);document.body.append(root);
  action(root,"Load live page").click();action(root,"Reload").click();action(root,"Open externally").click();await flush();
- expect(root.textContent).toContain("Host only");expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).toBeNull();expect(io.open).not.toHaveBeenCalled();expect(io.frame).not.toHaveBeenCalled();
+ expect(root.textContent).toContain("Owner only");expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).toBeNull();expect(io.open).not.toHaveBeenCalled();expect(io.frame).not.toHaveBeenCalled();
 });
 it("removes frames on Stop and requires another explicit load after Resume",async()=>{
  let running=true;const root=pagePreview(page,{...access(),running:()=>running});document.body.append(root);

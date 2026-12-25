@@ -13,7 +13,7 @@ const app = vi.hoisted(() => ({
   },
   call: vi.fn(async (cmd: string, args?: { photo?: string; id?: string }) => {
     if (cmd === "host_name") return "DROdio";
-    if (cmd === "guest_members" && membersFail.on) throw { message: "The project owner's Yoke didn't answer." };
+    if (cmd === "guest_members" && membersFail.on) throw { message: "DROdio's Yoke didn't answer." };
     if (cmd === "guest_members") return [
       { id: "u1", name: "Sam", admitted: true, role: "owner" },
       { id: "kim", name: "Kim", admitted: true, role: "collaborator" },
@@ -61,7 +61,7 @@ it("reads the selected project's room once, then lists each person with their ro
   await vi.waitFor(() => expect([...directoryView().querySelectorAll("h2 .member-avatar")].map((a) => a.querySelector("img")?.getAttribute("src") ?? a.textContent)).toEqual(["data:me", "data:ana", "data:another"]));
   expect(people[0].textContent).toContain("Away");
   expect(people[0].querySelector(".dir-roles")!.textContent).toBe("Owner in Yoke: manages the project and approves what ships");
-  expect(people[1].textContent).toContain("Owner in Yoke: invites people, sets the project's jobs and edits the Library");
+  expect(people[1].textContent).toContain("Admin in Yoke: invites people, sets the project's jobs and edits the Library");
   expect(people[2].textContent).toContain("Viewer in Yoke: can look, not act");
   // The list shows the person: an agent keeps its row only when it needs a person; the rest are a count
   // that opens their page.
@@ -145,7 +145,7 @@ it("lists an admitted Owner's joined project from the host's member list: the ho
     expect([...el.querySelectorAll(".dir-roles li")].map((r) => r.textContent)).toEqual([
       "Owner in Site: manages the project and approves what ships",
       "Collaborator in Site: messages the agents and adds to the Library",
-      "Owner in Site: invites people, sets the project's jobs and edits the Library",
+      "Admin in Site: invites people, sets the project's jobs and edits the Library",
     ]);
     expect(el.querySelector('section[aria-label="Sam"] h2')!.textContent).toContain("(you)");
     expect(el.querySelector('section[aria-label="DROdio"] h2')!.textContent).not.toContain("(you)");
@@ -176,7 +176,7 @@ it("says when the host's app couldn't list the people, and asks again on Try aga
     expect(directoryView().textContent).not.toContain("Reading who's in this project");
     app.state.mode = { kind: "people" };
     const note = directoryView().querySelector<HTMLElement>(".dir-failed")!;
-    expect(note.textContent).toBe("Couldn't ask the project owner's Yoke who's here: The project owner's Yoke didn't answer. Try again");
+    expect(note.textContent).toBe("Couldn't ask DROdio's Yoke who's here: DROdio's Yoke didn't answer. Try again");
     membersFail.on = false;
     note.querySelector("button")!.click();
     await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Sam"]')).not.toBeNull());
@@ -217,6 +217,8 @@ it("opens a person's page from their name, and shows that person alone with what
     expect(mine.getAttribute("aria-label")).toBe("DROdio in Yoke");
     expect(mine.textContent).toContain("Away");
     expect(mine.querySelector(".dir-agent")!.textContent).toContain("Concierge");
+    // The graph comes right after their name, above their roles and agents.
+    expect([...mine.querySelector(".dir-person")!.children].map((c) => c.className || c.tagName)).toEqual(["H2", "ship-stats", "dir-roles", "dir-agents", "dir-links"]);
     expect(mine.querySelector(".ship-stats")!.textContent).toBe("Shipped by DROdio");
     expect(shippingSection).toHaveBeenLastCalledWith(expect.objectContaining({ id: "p" }), "DROdio");
     expect(mine.querySelector(".person-stub")!.textContent).toBe("host:");
