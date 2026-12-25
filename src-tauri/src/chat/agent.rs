@@ -50,7 +50,7 @@ pub(super) fn channel_post(
     Some((channel.trim().to_string(), text, from))
 }
 
-pub(super) fn chief(project: &Project) -> &str {
+pub(crate) fn chief(project: &Project) -> &str {
     if project.chief.trim().is_empty() {
         "Concierge"
     } else {

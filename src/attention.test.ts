@@ -46,6 +46,29 @@ describe("itemsIn", () => {
     });
 });
 
+describe("what one agent asks another", () => {
+  // presence.rs reads the same cases, so Away and this Mac's banners leave out the same questions.
+  const f = JSON.parse(readFileSync(new URL("../test-fixtures/agent-addressed-posts.json", import.meta.url), "utf8")) as { host: string; leads: string[]; agents: string[]; cases: { name: string; text: string; notifies: boolean }[] };
+  const known = { leads: f.leads, agents: f.agents, viewer: [f.host] };
+  const news = (before: ChatEvent[], after: ChatEvent[]) => {
+    const a = new Attention();
+    a.observe("p", before, HOST, { ...away, known });
+    return { a, banner: a.observe("p", after, HOST, { ...away, known }) };
+  };
+  it.each(f.cases)("$name", ({ text, notifies }) => {
+    for (const { a, banner } of [news([], [posted("p1", text)]), news([sent("a")], [sent("a"), reply("a", text)])]) {
+      expect(a.count()).toBe(notifies ? 1 : 0);
+      expect(!!banner).toBe(notifies);
+    }
+  });
+  it("stays no news once the agent it was for is gone", () => {
+    const events = [posted("p1", "@dune can you rebase #12?")];
+    const { a } = news([], events);
+    expect(a.observe("p", [...events], HOST, { ...away, known: { ...known, agents: [] } })).toBeNull();
+    expect(a.count()).toBe(0);
+  });
+});
+
 describe("firstLine", () => {
   it("takes the first line or heading as plain text, cut to fit", () => {
     expect(firstLine("\n## **Done**: the board pages now\n\nMore.")).toBe("Done: the board pages now");

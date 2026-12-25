@@ -1,0 +1,31 @@
+{
+  "host": "DROdio",
+  "leads": ["Dragon", "AP", "Concierge"],
+  "agents": ["dune", "researcher-1", "drodio", "pool-house-imac"],
+  "cases": [
+    {"name": "a lead's question for another lead", "text": "For Dragon: since DROdio asked for fewer things built on shared memory and RACI, I've held epic-4ofxh on the iMac. mini-322 opened a design PR, #3231 (\"try a task two ways, and keep one\"), with three questions for DROdio. [C] Do you want Flint to hold epic-4ofxh tasks too, until the revised plan says which ones stay?", "notifies": false},
+    {"name": "the same question, marked", "text": "<!-- yoke:needs-answer -->\nFor Dragon: [C] should Flint hold them too?", "notifies": false},
+    {"name": "after a review notice", "text": "_Unreviewed: reply review is paused._\n\nFor Dragon: should Flint hold them too?", "notifies": false},
+    {"name": "in bold", "text": "**For Dragon:** should Flint hold them too?", "notifies": false},
+    {"name": "with a comma", "text": "For Dragon, before you merge: is #12 yours?", "notifies": false},
+    {"name": "to two leads", "text": "For Dragon and AP: who takes #12?", "notifies": false},
+    {"name": "signed by the agent that wrote it", "text": "**dune:**\n\nFor Dragon: is #12 yours?", "notifies": false},
+    {"name": "@agent with a colon", "text": "@dune: is #12 yours?", "notifies": false},
+    {"name": "@agent after a letter", "text": "[C] @Dragon, is #12 yours?", "notifies": false},
+    {"name": "@agent spoken to", "text": "@dune can you rebase #12?", "notifies": false},
+    {"name": "@project's lead", "text": "@pool-house-imac should we hold #12?", "notifies": false},
+    {"name": "two agents", "text": "@Dragon @dune what goes first?", "notifies": false},
+    {"name": "for an agent, with a letter before the person's @mention", "text": "For Dragon: I've held it. [C] @DROdio, do you want it dropped?", "notifies": true},
+    {"name": "for the person, whose name a project has too", "text": "@DROdio, should I ship it?", "notifies": true},
+    {"name": "for the person by name", "text": "For DROdio: should I ship it?", "notifies": true},
+    {"name": "for an agent and the person", "text": "For Dragon and DROdio: should we ship it?", "notifies": true},
+    {"name": "for an agent, then the person", "text": "For Dragon, DROdio: should we ship it?", "notifies": true},
+    {"name": "a letter before the person's @mention", "text": "[A] @DROdio Two choices. Should I ship it?", "notifies": true},
+    {"name": "a letter with no @mention, to no one", "text": "I held it. [C] Do you want it dropped?", "notifies": true},
+    {"name": "about an agent, not to it", "text": "@researcher-1 is stuck. Can you sign in for it?", "notifies": true},
+    {"name": "about an agent that can't go on", "text": "@dune can't sign in. Can you?", "notifies": true},
+    {"name": "for something that isn't an agent", "text": "For review: should I ship it?", "notifies": true},
+    {"name": "an agent named later", "text": "Should I give this to @dune, or wait?", "notifies": true},
+    {"name": "the person's @mention only in code", "text": "For Dragon: is `@DROdio` drawn right?", "notifies": false}
+  ]
+}
