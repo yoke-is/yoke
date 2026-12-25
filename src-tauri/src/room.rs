@@ -601,6 +601,10 @@ pub struct Room {
     /// Devices the last key change couldn't wrap its key to, by member and device id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     key_missed: Vec<(String, String)>,
+    /// Devices, by member and device id, whose addition waited for the Keychain until a key
+    /// change released it, and whose countersignature the relay doesn't have yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsent_additions: Vec<(String, String)>,
     /// The host removed someone, or a domain took them out, since the last key change began:
     /// another one is due.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -7649,6 +7653,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         // migrated like any other once key changes start.
         migrated: false,
         key_missed: Vec::new(),
+        unsent_additions: Vec::new(),
         rekey: false,
         taken_out: Vec::new(),
         listed: Vec::new(),
@@ -13864,19 +13869,18 @@ pub(crate) mod tests {
         let events: Vec<Event> = ["A", "B", "C", "D", "E"].map(shot).into();
         // A deadline already spent (or a stop already pressed) starts no conversion at all.
         assert_eq!(shrunk(events.clone(), &|| true), events);
-        // One that runs out mid-batch cuts the conversion short.
-        let start = std::time::Instant::now();
-        let deadline = start + std::time::Duration::from_millis(150);
-        let out = shrunk(events, &|| std::time::Instant::now() >= deadline);
-        assert!(
-            start.elapsed() < std::time::Duration::from_millis(800),
-            "{:?}",
-            start.elapsed()
-        );
-        let Event::Posted { text, .. } = fit_event(out[4].clone()).unwrap() else {
-            panic!("posted event");
-        };
-        assert_eq!(text, "[Image not shown: too large to share]");
+        // One that runs out mid-batch cuts the conversion short and starts no other. Counted, not
+        // timed: it is asked before the first image, before that image's conversion, and then
+        // while the conversion runs.
+        let asked = std::cell::Cell::new(0);
+        let out = shrunk(events.clone(), &|| asked.replace(asked.get() + 1) >= 2);
+        assert_eq!(out, events);
+        for event in out {
+            let Event::Posted { text, .. } = fit_event(event).unwrap() else {
+                panic!("posted event");
+            };
+            assert_eq!(text, "[Image not shown: too large to share]");
+        }
     }
 
     #[test]

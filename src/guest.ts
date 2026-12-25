@@ -2,6 +2,7 @@
 // invite link, and what the window shows about the joined room. A joined
 // project is the host's room; this Mac runs no tools for it.
 
+import { forgetCardDrafts } from "./cardDrafts";
 import { roleLabel } from "./room";
 import { listen } from "@tauri-apps/api/event";
 import logoUrl from "./assets/yoke-logo.svg";
@@ -945,6 +946,7 @@ async function leaveRoom(room: string): Promise<"left" | "reloading" | "failed">
   try {
     await call("guest_leave", { id: room });
     forgetBox(room);
+    forgetCardDrafts(room);
     if (browserGuest || (state.role === "guest" && state.joined.length === 1)) {
       location.reload();
       return "reloading";

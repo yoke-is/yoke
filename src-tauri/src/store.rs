@@ -3,7 +3,7 @@
 //! first-run projects.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -49,14 +49,27 @@ pub struct Project {
     pub improving: bool,
 }
 
-/// The window's split of agents across its projects: whole-percent shares by project id
-/// that add up to 100, and the agent total the person typed, if any.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct Allocation {
+/// The split of agents across projects that earlier versions kept, as much of it as is still
+/// read.
+#[derive(Default, Deserialize)]
+struct OldSplit {
     #[serde(default)]
-    pub shares: BTreeMap<String, u32>,
+    shares: BTreeMap<String, u32>,
     #[serde(default)]
-    pub agents: Option<u32>,
+    agents: Option<u32>,
+}
+
+impl OldSplit {
+    /// The projects whose Concierge was told of a share: none with a single project, and a
+    /// share above 0% only once the person had typed a total.
+    fn told(self) -> impl Iterator<Item = String> {
+        let several = self.shares.len() > 1;
+        let total = self.agents.is_some();
+        self.shares
+            .into_iter()
+            .filter(move |(_, share)| several && (*share == 0 || total))
+            .map(|(id, _)| id)
+    }
 }
 
 impl Project {
@@ -496,31 +509,23 @@ impl Store {
         fs::rename(tmp, path)
     }
 
-    /// How the person split the agents across projects; the default (no shares) until the
-    /// window first saves one, or when the file can't be read.
-    pub fn allocation(&self) -> Allocation {
-        read_json(&self.path("allocation.json"))
-            .unwrap_or_else(|e| {
-                eprintln!("yoke: allocation.json unreadable, sending without it: {e}");
-                None
-            })
-            .unwrap_or_default()
+    /// The projects whose Concierge earlier versions told a share of agents. Their two files are only read: an
+    /// older Yoke opened again still finds them.
+    pub(crate) fn projects_once_shared(&self) -> BTreeSet<String> {
+        ["allocation.json", "allocation-announced.json"]
+            .iter()
+            .filter_map(|f| read_json::<OldSplit>(&self.path(f)).ok().flatten())
+            .flat_map(OldSplit::told)
+            .collect()
     }
 
-    pub fn set_allocation(&self, a: &Allocation) -> io::Result<()> {
-        write_json(&self.path("allocation.json"), a)
+    /// The projects whose Concierge has been told that shares of agents are gone.
+    pub(crate) fn told_shares_gone(&self) -> io::Result<BTreeSet<String>> {
+        Ok(read_json(&self.path("shares-gone.json"))?.unwrap_or_default())
     }
 
-    /// The split each project's sous was last told about; empty before the first notice.
-    pub fn announced_allocation(&self) -> Allocation {
-        read_json(&self.path("allocation-announced.json"))
-            .ok()
-            .flatten()
-            .unwrap_or_default()
-    }
-
-    pub fn set_announced_allocation(&self, a: &Allocation) -> io::Result<()> {
-        write_json(&self.path("allocation-announced.json"), a)
+    pub(crate) fn set_told_shares_gone(&self, told: &BTreeSet<String>) -> io::Result<()> {
+        write_json(&self.path("shares-gone.json"), told)
     }
 
     fn load_projects_file(&self) -> io::Result<Option<ProjectsFile>> {

@@ -2,6 +2,7 @@
 // actions; every action ends by asking for a render.
 
 import { forgetBox } from "./boxDrafts";
+import { forgetCardDrafts } from "./cardDrafts";
 import { holdForPress } from "./pressHold";
 import { invoke } from "@tauri-apps/api/core";
 import { rememberRemote } from "./remoteStatus";
@@ -404,6 +405,7 @@ export async function removeProject(p: Project) {
   try {
     note = await call<string | null>("remove_project", { id: p.id });
     forgetBox(p.id);
+    forgetCardDrafts(p.id);
   } catch (e) {
     showNotice((e as UiError).message);
     return;
@@ -422,6 +424,7 @@ export async function forgetMac(p: Project): Promise<boolean> {
   try {
     note = await call<string | null>("remove_project", { id: p.id });
     forgetBox(p.id);
+    forgetCardDrafts(p.id);
   } catch (e) {
     showNotice((e as UiError).message);
     return false;
