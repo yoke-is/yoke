@@ -123,7 +123,7 @@ try {
     await frames(page);
     assert.ok(!(await calls()).includes(ids.shared), 'Scrolling a room item into view does not decode it');
     await shared.getByRole('button', { name: `Preview ${titles.shared}` }).click();
-    assert.ok((await decoded(shared)).fits, 'The host can preview a room item');
+    assert.ok((await decoded(shared)).fits, 'The owner can preview a room item');
     await show(page, 'Compact');
     await show(page, 'Normal');
     await item(page, titles.pdf).scrollIntoViewIfNeeded();
@@ -147,7 +147,7 @@ try {
     await open(guest);
     await show(guest, 'Expanded');
     assert.ok((await decoded(item(guest, titles.image))).fits, 'Existing guest image preview still works');
-    assert.equal(await guest.evaluate(() => window.guestPreviewCalls), 0, 'Guest does not invoke the host-local raster preview command');
+    assert.equal(await guest.evaluate(() => window.guestPreviewCalls), 0, 'Guest does not invoke the owner-local raster preview command');
     await guest.close();
   }
   console.log(`Library previews ${tag}: OK`);
