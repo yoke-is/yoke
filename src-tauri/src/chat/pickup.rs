@@ -310,12 +310,15 @@ pub(super) struct Turn {
 }
 
 /// The turn on the first of `tickets` that its agent took up and isn't known to have ended. `None`
-/// when there is none, when that agent is blocked or paused, or when the swarm can't be read.
-pub(super) fn turn(bridge: &KitchenBridge, project: &Project, tickets: &[String]) -> Option<Turn> {
+/// when there is none, or when that agent is blocked or paused.
+pub(super) fn turn(
+    bridge: &KitchenBridge,
+    project: &Project,
+    tickets: &[String],
+) -> Result<Option<Turn>> {
     let record = record(bridge, project, tickets.to_vec())
-        .inspect_err(|e| eprintln!("yoke: reading who is at work in {}: {e}", project.id))
-        .ok()?;
-    tickets.iter().enumerate().find_map(|(ticket, id)| {
+        .inspect_err(|e| eprintln!("yoke: reading who is at work in {}: {e}", project.id))?;
+    Ok(tickets.iter().enumerate().find_map(|(ticket, id)| {
         let t = record.tickets.iter().find(|t| t.id == *id)?;
         let agent = (record.agents.iter().map(|v| &v.agent)).find(|a| a.name == t.cook)?;
         if agent.blocked.is_some() || agent.paused.is_some() {
@@ -335,7 +338,7 @@ pub(super) fn turn(bridge: &KitchenBridge, project: &Project, tickets: &[String]
             busy: agent.busy,
             named,
         })
-    })
+    }))
 }
 
 fn held(pickup: &Pickup) -> bool {

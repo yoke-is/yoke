@@ -8,8 +8,7 @@
 //! Yoke also asks again on its own for the host's unanswered messages, after gaps that double from
 //! 10 seconds ([`retry_gap`]), each counted from the last ask, until the agent answers, the message
 //! is cancelled, its agent is interrupted, or the retries run out about a day after it was sent.
-//! A person's Ask again starts the gaps over. While the agent is at work on the message
-//! ([`Threads::at_work`]) nothing goes, and the gap counts from when it was last seen at it.
+//! A person's Ask again starts the gaps over.
 //! On its own it only reminds an agent that has the message, or sends the words again when the
 //! swarm says their delivery failed, or a pause cut off the turn on them, and the agent is free to
 //! take them now. It sends nothing while delivery isn't known, the agent is paused, held or was
@@ -18,6 +17,9 @@
 //! follows. Once a copy of the words arrived before a pause cut it off, or may have arrived, they
 //! say from then on that they may be a second copy (known limit: not after Yoke restarts, which
 //! forgets it).
+//!
+//! While the agent is at work on the message ([`Threads::at_work`]), or the swarm can't be read to
+//! tell, no retry goes, and the gap counts from when it was last seen at work on it.
 
 use super::*;
 
@@ -42,7 +44,8 @@ const LOOK_MS: u64 = 5 * 60 * 1000;
 const LOOKS_A_POLL: usize = 2;
 
 /// How long a busy lead agent counts as at work on a message after taking it up, or after its last
-/// word on it. Its turns don't say what they are on, and can follow one another for hours.
+/// word on it. Its turns don't say what they are on, and can follow one another for hours. Counted
+/// from the first look that saw it taken up, so again from Yoke's next start.
 const LEAD_TURN_MS: u64 = 60 * 60 * 1000;
 
 /// After this many retries in a row failed to send, the person is told rather than left to wait.
@@ -72,6 +75,8 @@ pub(super) struct Held {
     worked: u64,
     /// The tickets the lead agent took it up with, and when it was seen done with each one's turn.
     ended: HashMap<String, u64>,
+    /// The tickets the lead agent took it up with, and when each was first seen taken up.
+    taken: HashMap<String, u64>,
 }
 
 /// The host's unanswered messages in a thread that Yoke goes on asking about by itself.
@@ -196,6 +201,8 @@ impl Threads {
     /// is on it, or a busy lead agent that took it up. The lead's turns name no ticket, so it no
     /// longer counts once it was seen idle since, has answered something asked later, or has said
     /// nothing on it for [`LEAD_TURN_MS`]. `tickets`: those it went with, the latest first, and when.
+    /// `None` when the swarm can't be read: one seen at work lately still counts for the window, and
+    /// for any other Yoke can't go on by itself.
     #[allow(clippy::too_many_arguments)]
     fn at_work(
         &self,
@@ -206,11 +213,16 @@ impl Threads {
         message: &str,
         tickets: &[(String, u64)],
         now: u64,
-    ) -> bool {
+    ) -> Option<bool> {
         let ids: Vec<String> = tickets.iter().map(|(id, _)| id.clone()).collect();
         let turn = pickup::turn(bridge, project, &ids);
         let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
         let held = all.entry(format!("{thread}/{message}")).or_default();
+        let Ok(turn) = turn else {
+            held.working &= now.saturating_sub(held.worked) < LOOK_MS;
+            held.stuck = !held.working;
+            return None;
+        };
         held.working = turn.is_some_and(|turn| {
             let (ticket, asked) = &tickets[turn.ticket];
             if turn.named {
@@ -224,16 +236,17 @@ impl Threads {
             if !turn.busy {
                 return false;
             }
+            let taken = *held.taken.entry(ticket.clone()).or_insert(now);
             let word = last_word(events, message).max(*asked);
             let ended = held.ended.get(ticket).is_some_and(|at| *at >= word);
             !ended
-                && now.saturating_sub(word) < LEAD_TURN_MS
+                && now.saturating_sub(word.max(taken)) < LEAD_TURN_MS
                 && !answered_later(events, message, *asked, word)
         });
         if held.working {
             held.worked = now;
         }
-        held.working
+        Some(held.working)
     }
 
     /// Whether the wait before retry `retry` has passed since the agent was last seen at work.
@@ -266,12 +279,13 @@ impl Threads {
         let asking: Vec<String> = (left.unwrap_or_default().into_iter())
             .filter(|id| !held(id).is_some_and(|h| h.stuck || h.failed >= FAILS_TO_TELL))
             .collect();
-        let those = |is: fn(&Held) -> bool| {
+        let those = |is: &dyn Fn(&Held) -> bool| {
             (asking.iter().filter(|id| held(id).is_some_and(is)).cloned()).collect()
         };
         StillAsking {
-            at_prompt: those(|h| h.prompt),
-            at_work: those(|h| h.working),
+            at_prompt: those(&|h| h.prompt),
+            // Not once no look has shown it for a while, as when its Mac stopped answering.
+            at_work: those(&|h| h.working && now.saturating_sub(h.worked) < LOOK_MS),
             asking,
         }
     }
@@ -312,6 +326,7 @@ impl Threads {
                 let last = held.map_or(0, |h| h.looked).max(*asked);
                 now.saturating_sub(last) >= if soon { HELD_MS } else { LOOK_MS }
             });
+            left.sort_by_key(|(id, ..)| all.get(&key(id)).map_or(0, |h| h.looked));
             left.truncate(LOOKS_A_POLL);
             // Also when the look fails, so it doesn't take another message's turn every poll.
             for (id, ..) in &left {
@@ -544,7 +559,8 @@ impl Threads {
                 tickets.extend(latest_reminder(bridge, &project, events, message));
                 tickets.extend(ticket.map(|t| (t, words_went(events, message, at))));
             }
-            if self.at_work(bridge, thread, &project, events, message, &tickets, now) {
+            if self.at_work(bridge, thread, &project, events, message, &tickets, now) != Some(false)
+            {
                 return Ok(None);
             }
             if retry.is_some_and(|n| !self.quiet_long_enough(thread, message, n, now))
@@ -1423,6 +1439,68 @@ mod tests {
     }
 
     #[test]
+    fn a_swarm_that_cannot_be_read_for_a_moment_sends_no_reminder_to_an_agent_at_work() {
+        let s = Swarm::on(LOCAL);
+        to_basil(&s);
+        s.says(&[("basil", on("t0"))], &[("t0", "basil", "delivered")]);
+        assert_eq!(retries(&s, 0, 70), Vec::<u64>::new());
+        // Only the second read of the next look fails: that it has the message is known.
+        let dir = s.rig.dir.path();
+        let hook = format!(
+            "echo x >> {0}/reads; [ $(wc -l < {0}/reads) -eq 2 ] && echo down > {0}/status-fails",
+            dir.display()
+        );
+        fs::write(dir.join("on-status"), hook).unwrap();
+        assert_eq!(went(&s, [100]), Vec::<u64>::new());
+        assert!(dir.join("status-fails").exists());
+        assert_eq!(at_work(&s, 100), ["m1"], "as last seen");
+
+        // It wrote a note, which shows it has the message without a read; then none works for long.
+        fs::remove_file(dir.join("on-status")).unwrap();
+        reply(&s, "m1", 101, false);
+        assert_eq!(retries(&s, 110, 600), Vec::<u64>::new());
+        assert!(at_work(&s, 600).is_empty(), "nobody can tell any more");
+        assert!(asking(&s, 600).is_empty(), "so the person can ask");
+        s.unreadable(false);
+        assert_eq!(retries(&s, 610, 700), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 700), ["m1"]);
+    }
+
+    #[test]
+    fn at_work_is_not_said_long_after_the_last_look_that_showed_it() {
+        let s = Swarm::on(LOCAL);
+        to_basil(&s);
+        s.says(&[("basil", on("t0"))], &[("t0", "basil", "delivered")]);
+        assert_eq!(retries(&s, 0, 100), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 100), ["m1"]);
+        // Its Mac doesn't answer, so nothing looks.
+        assert_eq!(at_work(&s, 300), ["m1"]);
+        assert!(at_work(&s, 500).is_empty());
+    }
+
+    #[test]
+    fn a_lead_that_takes_a_message_up_hours_after_it_was_sent_is_at_work_on_it() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        let says = |t0, t1| {
+            s.says(
+                &[("sous", busy())],
+                &[("t0", "sous", t0), ("t1", "sous", t1)],
+            )
+        };
+        says("queued", "queued");
+        assert_eq!(retries(&s, 0, 7200), vec![10]);
+        says("completed", "queued");
+        assert_eq!(retries(&s, 7210, 7600), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 7600), ["m1"]);
+        says("completed", "completed");
+        assert_eq!(retries(&s, 7610, 11_000), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 11_000), ["m1"]);
+        // An hour after it took the reminder up, with no word, it no longer counts.
+        assert_eq!(retries(&s, 11_010, 11_400).len(), 1);
+    }
+
+    #[test]
     fn a_message_whose_reminder_waits_behind_a_busy_agents_work_is_still_being_asked_about() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
@@ -1545,6 +1623,13 @@ mod tests {
         assert_eq!(asking(&s, 400), ["m3"]);
         went(&s, [403]);
         assert!(asking(&s, 403).is_empty());
+        // The one looked at longest ago goes first, whatever its place in the thread.
+        s.says(&[("sous", idle())], &[("t0", "sous", "completed")]);
+        went(&s, [702]);
+        assert_eq!(asking(&s, 702), ["m1", "m2"]);
+        s.says(&[("sous", idle())], &[]);
+        went(&s, [1003]);
+        assert_eq!(asking(&s, 1003), ["m2"]);
     }
 
     #[test]
