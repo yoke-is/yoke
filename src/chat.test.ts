@@ -62,6 +62,39 @@ describe("replaceThread", () => {
 });
 
 describe("startPolling", () => {
+  it("reads an invited person's channels after the messages a poll brings, before drawing them", async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    const app = await import("./app");
+    const state = app.state as unknown as Record<string, unknown>;
+    const was = { projects: state.projects, joined: state.joined };
+    try {
+      const { chat, startPolling } = await import("./chat");
+      const joined = (channels: object | null) => ({ room: "g", member: "m1", name: "Sam", admitted: true, outbox: [], channels });
+      state.projects = [{ id: "g", name: "Yoke", path: "" }];
+      state.joined = joined(null);
+      chat.threads.set("g", []);
+      const channels = { channels: [], placed: { secret: "c-plans" }, names: {} };
+      let landed = false;
+      vi.mocked(app.call).mockImplementation((async (cmd: string) => {
+        if (cmd === "guest_view") return joined(landed ? channels : null);
+        if (cmd !== "chat_outbox") return null;
+        landed = true;
+        return { events: [{ type: "sent", id: "secret", at: 1, to: "g", label: "AD", text: "Hi" }], errors: [], agent_requests: [], cursor: null, full: true };
+      }) as never);
+      const drawn: unknown[] = [];
+      vi.mocked(app.render).mockImplementation((() => void (chat.threads.get("g")?.length && drawn.push((state.joined as { channels: unknown }).channels))) as never);
+      startPolling();
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(drawn[0]).toEqual(channels);
+    } finally {
+      Object.assign(state, was);
+      vi.mocked(app.render).mockReset();
+      vi.mocked(app.call).mockReset();
+      vi.useRealTimers();
+    }
+  });
+
   it("reads the outbox on its own call, so a slow kitchen doesn't hold back a thread's replies", async () => {
     vi.useFakeTimers();
     try {
@@ -434,10 +467,13 @@ describe("sendMessage", () => {
     setupFanout();
     chat.threads.delete(fanHome.id);
     const text = "@AP are you there? @Dragon, can you check? @ph-1 take a look. Thanks @ap.";
-    const sent: { to: string; cook?: string; groupId?: string; text: string }[] = [];
+    const sent: { to: string; cook?: string; groupId?: string; text: string; message?: string }[] = [];
+    // Each send takes a second, so a time taken at a later one would show.
+    const pressed = 1797984000000, clock = vi.spyOn(Date, "now").mockReturnValue(pressed);
     app.call.mockImplementation(async (cmd: string, a) => {
       if (cmd !== "chat_send") return null;
       sent.push(a);
+      clock.mockReturnValue(pressed + sent.length * 1000);
       const event = { type: "sent" as const, id: `fan-${sent.length}`, at: sent.length, text: a.text, to: a.to, cook: a.cook, label: a.cook ?? "AP", group_id: a.groupId };
       // The poll can pick up the persisted event before the command returns.
       if (sent.length === 1) chat.threads.set(fanHome.id, [event]);
@@ -450,7 +486,13 @@ describe("sendMessage", () => {
       expect(sent[0].groupId).toEqual(expect.any(String));
       expect(sent.map((a) => a.groupId)).toEqual([sent[0].groupId, sent[0].groupId, sent[0].groupId]);
       expect(chat.threads.get(fanHome.id)?.map((e) => e.id)).toEqual(["fan-1", "fan-2", "fan-3"]);
-    } finally { app.call.mockReset(); }
+      // An id of its own for each, all begun at the press, so no wait leaves out the sends before it.
+      expect(sent.map((a) => a.message?.slice(0, 10))).toEqual(["01MAG35600", "01MAG35600", "01MAG35600"]);
+      expect(new Set(sent.map((a) => a.message)).size).toBe(3);
+    } finally {
+      clock.mockRestore();
+      app.call.mockReset();
+    }
   });
 
   it("shows a message from the press until the thread has it, once, and in the channel it was said in", async () => {
@@ -676,7 +718,7 @@ describe("sendMessage", () => {
 
   it("sends a guest's @agent to that agent in the room's project, and anything else to its Concierge", async () => {
     const { sendMessage } = await import("./chat");
-    const room = { id: "rm", name: "Sparkle", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: "AD" };
+    const room = { id: "rm", name: "Sparkle", folder: "", kitchen: { host: "the owner's Mac", name: "kitchen" }, chief: "AD" };
     const other = { id: "ot", name: "Other", folder: "/o", kitchen: { host: "local", name: "o" }, chief: "BE" };
     const agents = { agents: [{ name: "sous", role: "sous" }, { name: "app", role: "eng" }] };
     const sent: unknown[] = [];
