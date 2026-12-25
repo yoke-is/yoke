@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { boardTask, boardView, filterBoardLabel, landOn, leaveBoard, openBead, stopBoard, type ChatLinks } from "./board";
-import { room, beads } from "./boardTestFixtures";
-import { forgetCardDrafts } from "./cardDrafts";
+import { room, beads, cardBox, cardSend, typeInCard } from "./boardTestFixtures";
+import { cardDraft, forgetCardDrafts } from "./cardDrafts";
 import type { DiscussionLine } from "./epicDiscussionLogic";
 afterEach(() => {
   stopBoard();
@@ -20,7 +20,7 @@ const lines: DiscussionLine[] = [
 ];
 
 function open(links: Partial<ChatLinks>, id = "demo-ep", comments: { author: string; text: string; created_at: string | null }[] = []) {
-  const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: list.find((b) => b.id === id), comments } : []));
+  const call = vi.fn(async (cmd: string, args?: { bead: string }) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: list.find((b) => b.id === args!.bead), comments: args!.bead === id ? comments : [] } : []));
   const el = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, { mentions: () => [], show: () => {}, ...links });
   return { el, ready: (async () => {
     await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
@@ -33,7 +33,7 @@ it("shows an epic's discussion with each message's replies and the tasks filed f
   const { el, ready } = open({ discussion: () => lines, discuss: async () => null, show });
   await ready;
   const section = el.querySelector<HTMLElement>(".drawer .card-discussion")!;
-  expect(section.querySelector("h3")?.textContent).toBe("Discussion (2)");
+  expect(section.querySelectorAll(".discussion-line")).toHaveLength(2);
   expect([...section.querySelectorAll(".discussion-line")].map((li) => [li.classList.contains("reply"), li.querySelector(".who b")?.textContent])).toEqual([[false, "Owner"], [true, "Otter"]]);
   // The task citing the message sits under it, as a pill that opens the task; the other child doesn't.
   const pills = [...section.querySelectorAll<HTMLElement>(".discussion-tasks [data-bead], .discussion-tasks .task-id-pill")];
@@ -51,29 +51,24 @@ it("posts the words to the epic's discussion and clears the box once sent", asyn
   const { el, ready } = open({ discussion: () => [], discuss });
   await ready;
   expect(el.querySelector(".drawer .card-discussion")?.textContent).toContain("No messages about this epic yet.");
-  const box = el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
-  box.value = "@otter what's left?";
-  box.dispatchEvent(new Event("input"));
-  el.querySelector<HTMLFormElement>(".drawer .discussion-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  typeInCard(el, "@otter what's left?");
+  cardSend(el).click();
   await vi.waitFor(() => expect(discuss).toHaveBeenCalledWith("demo-ep", "@otter what's left?", true, null));
-  await vi.waitFor(() => expect(el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!.value).toBe(""));
+  await vi.waitFor(() => expect(cardBox(el)!.value).toBe(""));
 });
 
 it("keeps the words and says why when the send fails, and gives a Viewer no box", async () => {
   const { el, ready } = open({ discussion: () => [], discuss: async () => "Say something after @otter." });
   await ready;
-  const box = el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
-  box.value = "keep me";
-  box.dispatchEvent(new Event("input"));
-  el.querySelector<HTMLFormElement>(".drawer .discussion-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
-  await vi.waitFor(() => expect(el.querySelector(".drawer .discussion-box button")?.textContent).toBe("Send"));
-  expect(el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!.value).toBe("keep me");
-  expect(el.querySelector(".drawer .discussion-error")?.textContent).toBe("Say something after @otter.");
+  typeInCard(el, "keep me");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(el.querySelector(".drawer .vc-banner")?.textContent).toContain("Say something after @otter."));
+  expect(cardBox(el)!.value).toBe("keep me");
   stopBoard();
   const viewer = open({ discussion: () => lines, discuss: async () => null, mayDiscuss: () => false });
   await viewer.ready;
-  expect(viewer.el.querySelector(".drawer .card-discussion h3")?.textContent).toBe("Discussion (2)");
-  expect(viewer.el.querySelector(".drawer .discussion-box")).toBeNull();
+  expect(viewer.el.querySelectorAll(".drawer .discussion-line")).toHaveLength(2);
+  expect(cardBox(viewer.el)).toBeNull();
 });
 
 it("gives a task the same discussion, its comments placed by time, and keeps log notes in the audit log", async () => {
@@ -84,7 +79,7 @@ it("gives a task the same discussion, its comments placed by time, and keeps log
   const discuss = vi.fn(async (): Promise<string | null> => null);
   const { el, ready } = open({ discussion: () => lines, discuss }, "demo-2", comments);
   await ready;
-  await vi.waitFor(() => expect(el.querySelector(".drawer .card-discussion h3")?.textContent).toBe("Discussion (3)"));
+  await vi.waitFor(() => expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(3));
   const section = el.querySelector<HTMLElement>(".drawer .card-discussion")!;
   // The comment came after the message but its reply stays under the message.
   expect([...section.querySelectorAll(".discussion-line")].map((li) => [li.classList.contains("card-comment"), li.querySelector(".who b")?.textContent, !!li.querySelector(".msg-pill")]))
@@ -92,11 +87,9 @@ it("gives a task the same discussion, its comments placed by time, and keeps log
   expect(section.textContent).not.toContain("tests green");
   expect(el.querySelector('.drawer [data-task-section="comments"], .drawer .mentions-none, .drawer .mentions-toggle')).toBeNull();
   expect(el.querySelector(".drawer .task-audit")?.textContent).toContain("tests green");
-  expect(section.querySelector("textarea")?.getAttribute("aria-label")).toBe("Message about this task");
-  const box = section.querySelector<HTMLTextAreaElement>("textarea")!;
-  box.value = "is this done?";
-  box.dispatchEvent(new Event("input"));
-  section.querySelector<HTMLFormElement>(".discussion-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  expect(cardBox(el)!.getAttribute("aria-label")).toBe("Message about this task");
+  typeInCard(el, "is this done?");
+  cardSend(el).click();
   await vi.waitFor(() => expect(discuss).toHaveBeenCalledWith("demo-2", "is this done?", false, "otter"));
 });
 
@@ -108,25 +101,31 @@ it("draws a new message about the epic when the chat brings one", async () => {
   shown.push(lines[1]);
   boardView({ ...room, folder: "/work" }, vi.fn() as never, false);
   expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(2);
-  expect(el.querySelector(".drawer .card-discussion h3")?.textContent).toBe("Discussion (2)");
+  expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(2);
 });
 
-it("keeps the writer's place in the box when a reply redraws the panel", async () => {
+it("never takes the box or the chat's scroller off the page while the card is redrawn", async () => {
   const shown = [lines[0]];
   const { el, ready } = open({ discussion: () => [...shown], discuss: async () => null });
   await ready;
   document.body.append(el);
-  const box = el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
-  box.value = "half a thought";
-  box.dispatchEvent(new Event("input"));
+  const box = cardBox(el)!;
+  const list = el.querySelector(".drawer .task-chat")!;
+  typeInCard(el, "half a thought");
   box.focus();
-  box.setSelectionRange(4, 6);
+  // Leaving the page, even to come straight back, ends a word being composed and a scroll under way.
+  const left: Node[] = [];
+  const watch = new MutationObserver((all) => all.forEach((m) => left.push(...m.removedNodes)));
+  watch.observe(el, { childList: true, subtree: true });
   shown.push(lines[1]);
   boardView({ ...room, folder: "/work" }, vi.fn() as never, false);
-  const after = el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
-  expect(after).not.toBe(box);
-  expect(document.activeElement).toBe(after);
-  expect([after.value, after.selectionStart, after.selectionEnd]).toEqual(["half a thought", 4, 6]);
+  expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(2);
+  left.push(...watch.takeRecords().flatMap((m) => [...m.removedNodes]));
+  expect(left.length).toBeGreaterThan(0);
+  expect(left.some((n) => n.contains(box) || n.contains(list))).toBe(false);
+  expect(cardBox(el)).toBe(box);
+  expect(document.activeElement).toBe(box);
+  expect(box.value).toBe("half a thought");
   el.remove();
 });
 
@@ -144,20 +143,13 @@ it("keeps the keyboard on a message's pill when the panel redraws", async () => 
   el.remove();
 });
 
-it("says a post didn't go when sending throws, and drops the reason once the words change", async () => {
+it("says a post didn't go when sending throws, and keeps its words", async () => {
   const { el, ready } = open({ discussion: () => [], discuss: async () => { throw new Error("bridge down"); } });
   await ready;
-  const box = el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
-  box.value = "try me";
-  box.dispatchEvent(new Event("input"));
-  el.querySelector<HTMLFormElement>(".drawer .discussion-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
-  await vi.waitFor(() => expect(el.querySelector(".drawer .discussion-error")?.textContent).toBe("Not sent."));
-  const send = el.querySelector<HTMLButtonElement>(".drawer .discussion-box button")!;
-  expect([send.textContent, send.disabled]).toEqual(["Send", false]);
-  const again = el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
-  again.value = "try me again";
-  again.dispatchEvent(new Event("input"));
-  expect(el.querySelector(".drawer .discussion-error")).toBeNull();
+  typeInCard(el, "try me");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(el.querySelector(".drawer .vc-banner")?.textContent).toContain("Not sent."));
+  expect([cardBox(el)!.value, cardSend(el).disabled]).toEqual(["try me", false]);
 });
 
 it("draws an agent's line about the epic with a pill that opens the agent-to-agent chat log", async () => {
@@ -167,7 +159,7 @@ it("draws an agent's line about the epic with a pill that opens the agent-to-age
   const { el, ready } = open({ discussion: () => [...lines, agentLine], discuss: async () => null, show });
   await ready;
   const section = el.querySelector<HTMLElement>(".drawer .card-discussion")!;
-  expect(section.querySelector("h3")?.textContent).toBe("Discussion (3)");
+  expect(section.querySelectorAll(".discussion-line")).toHaveLength(3);
   const pill = section.querySelector<HTMLElement>(`.discussion-line[data-msg="${CSS.escape(key)}"] .msg-pill`)!;
   expect(pill.title).toBe("Show in the agent-to-agent chat log");
   pill.click();
@@ -188,20 +180,78 @@ it("draws a line's Markdown, not its markers, with the board's ids as pills", as
 it("keeps a card's unsent post while it stays open, when it closes and on this Mac, until it is sent", async () => {
   const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
   await ready;
-  const box = () => el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
-  box().value = "unsent";
-  box().dispatchEvent(new Event("input"));
+  typeInCard(el, "unsent");
   window.dispatchEvent(new Event("focus"));
-  await vi.waitFor(() => expect(box().value).toBe("unsent"));
+  await vi.waitFor(() => expect(cardBox(el)!.value).toBe("unsent"));
   el.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
   await vi.waitFor(() => expect(el.querySelector(".drawer")).toBeNull());
   await openBead("demo-2");
-  await vi.waitFor(() => expect(box()).not.toBeNull());
-  expect(box().value).toBe("unsent");
+  await vi.waitFor(() => expect(cardBox(el)).not.toBeNull());
+  expect(cardBox(el)!.value).toBe("unsent");
   expect(localStorage.getItem(`yoke.card-drafts.${room.id}`)).toBe('{"demo-2":"unsent"}');
-  el.querySelector<HTMLFormElement>(".drawer .discussion-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
-  await vi.waitFor(() => expect(box().value).toBe(""));
-  expect(localStorage.getItem(`yoke.card-drafts.${room.id}`)).toBeNull();
+  cardSend(el).click();
+  await vi.waitFor(() => expect(localStorage.getItem(`yoke.card-drafts.${room.id}`)).toBeNull());
+  expect(cardBox(el)!.value).toBe("");
+});
+
+it("gives each card its own box: words left in one wait there while another card is open", async () => {
+  const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
+  await ready;
+  typeInCard(el, "for the task");
+  await openBead("demo-ep");
+  expect(cardBox(el)!.value).toBe("");
+  expect(cardBox(el)!.getAttribute("aria-label")).toBe("Message about this epic");
+  await openBead("demo-2");
+  await vi.waitFor(() => expect(cardBox(el)!.value).toBe("for the task"));
+});
+
+it("says on the card a post was about why it didn't go, when another was opened meanwhile", async () => {
+  let answer = (_: string) => {};
+  const discuss = vi.fn(() => new Promise<string | null>((r) => (answer = r)));
+  const { el, ready } = open({ discussion: () => [], discuss }, "demo-2");
+  await ready;
+  typeInCard(el, "is it done?");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalled());
+  await openBead("demo-ep");
+  answer("You're offline.");
+  await new Promise((r) => setTimeout(r, 0));
+  expect(cardBox(el)!.value).toBe("");
+  await openBead("demo-2");
+  await vi.waitFor(() => expect(cardBox(el)!.value).toBe("is it done?"));
+  expect(el.querySelector(".drawer .discussion-error")?.textContent).toBe("You're offline.");
+});
+
+it("puts a post that failed back in its card's box when the card was closed and opened again meanwhile", async () => {
+  let answer = (_: string) => {};
+  const discuss = vi.fn(() => new Promise<string | null>((r) => (answer = r)));
+  const { el, ready } = open({ discussion: () => [], discuss }, "demo-2");
+  await ready;
+  typeInCard(el, "is it done?");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalled());
+  await openBead("demo-ep");
+  await openBead("demo-2");
+  typeInCard(el, "and this");
+  answer("You're offline.");
+  await vi.waitFor(() => expect(cardBox(el)!.value).toBe("is it done? and this"));
+  expect(el.querySelector(".drawer .discussion-error")?.textContent).toBe("You're offline.");
+});
+
+it.each([["epic", "demo-ep"], ["task", "demo-2"]])("shows the %s's description under its title, then ARCI, its chat and the full message box", async (_kind, id) => {
+  const { el, ready } = open({ discussion: () => lines, discuss: async () => null }, id);
+  await ready;
+  const panel = el.querySelector(".drawer .task-panel-content")!;
+  expect([...panel.children].map((n) => n.className)).toEqual(["task-top", "task-meta", "task-chat", "task-compose"]);
+  const meta = panel.querySelector(".task-meta")!;
+  expect(meta.firstElementChild?.getAttribute("data-task-section")).toBe("description");
+  expect(panel.querySelector(".arci-rows > h3")?.textContent).toBe("ARCI");
+  expect(panel.querySelector('[data-task-section="details"], dl')).toBeNull();
+  // Only the chat's messages are in the part that scrolls.
+  expect(panel.querySelector(".task-chat")!.children).toHaveLength(1);
+  expect(panel.querySelectorAll(".task-chat .discussion-line")).toHaveLength(2);
+  expect([...panel.querySelectorAll(".task-compose .vc-row button")].map((b) => b.textContent!.trim())).toEqual(expect.arrayContaining(["Send", "Speak"]));
+  expect(panel.querySelector(".task-compose .vc-row")!.textContent).toMatch(/to talk/);
 });
 
 it("marks a message on its way as Sending…, then gives it its pill once it has gone", async () => {
@@ -219,13 +269,14 @@ it("marks a message on its way as Sending…, then gives it its pill once it has
 });
 
 it("comes back with the card and unsent post it had when the person left, without taking the focus", async () => {
-  const { ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
+  const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
   await ready;
+  typeInCard(el, "unsent");
   leaveBoard();
   const call = async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: other, comments: [] } : []);
   const back = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, { mentions: () => [], show: () => {}, discussion: () => [], discuss: async () => null });
   document.body.append(back);
-  await vi.waitFor(() => expect(back.querySelector(".drawer .discussion-box")).not.toBeNull());
+  await vi.waitFor(() => expect(cardBox(back)?.value).toBe("unsent"));
   expect(document.activeElement).toBe(document.body);
   back.remove();
 });
@@ -263,35 +314,36 @@ it.each([[null, "", undefined], ["The chat is stopped.", "Going now", "The chat 
   const discuss = vi.fn(() => new Promise<string | null>((done) => (finish = done)));
   const { el, ready } = open({ discussion: () => [], discuss }, "demo-2");
   await ready;
-  const boxIn = (on: HTMLElement) => on.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
-  const send = (on: HTMLElement) => on.querySelector<HTMLFormElement>(".drawer .discussion-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
-  boxIn(el).value = "Going now";
-  boxIn(el).dispatchEvent(new Event("input"));
-  send(el);
+  typeInCard(el, "Going now");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalled());
   leaveBoard();
   const call = async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: other, comments: [] } : []);
   const back = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, { mentions: () => [], show: () => {}, discussion: () => [], discuss });
-  await vi.waitFor(() => expect(boxIn(back)).not.toBeNull());
-  expect(back.querySelector<HTMLButtonElement>(".drawer .discussion-box .post")!.disabled).toBe(true);
-  send(back);
+  await vi.waitFor(() => expect(cardBox(back)).not.toBeNull());
+  expect(cardBox(back)!.value).toBe("");
+  cardSend(back).click();
   expect(discuss).toHaveBeenCalledTimes(1);
   finish(answer);
-  await vi.waitFor(() => expect(back.querySelector<HTMLButtonElement>(".drawer .discussion-box .post")!.disabled).toBe(false));
-  expect(boxIn(back).value).toBe(left);
+  await new Promise((r) => setTimeout(r, 0));
+  await vi.waitFor(() => expect(cardBox(back)!.value).toBe(left));
+  expect(cardDraft(room.id, "demo-2")).toBe(left);
   expect(back.querySelector(".discussion-error")?.textContent).toBe(why);
+  typeInCard(back, "Another way");
+  expect(back.querySelector(".discussion-error")).toBeNull();
 });
 
-it("empties the box once a post sent from the keyboard has gone", async () => {
-  const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
-  document.body.append(el);
+it("keeps a post's words until it has gone, and gives them back when it fails", async () => {
+  let finish!: (failure: string | null) => void;
+  const discuss = vi.fn(() => new Promise<string | null>((done) => (finish = done)));
+  const { el, ready } = open({ discussion: () => [], discuss }, "demo-2");
   await ready;
-  const box = () => el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
-  box().focus();
-  box().value = "Going now";
-  box().dispatchEvent(new Event("input"));
-  box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true }));
-  await vi.waitFor(() => expect(localStorage.getItem(`yoke.card-drafts.${room.id}`)).toBeNull());
-  await vi.waitFor(() => expect(el.querySelector<HTMLButtonElement>(".drawer .discussion-box .post")!.disabled).toBe(false));
-  expect(box().value).toBe("");
-  el.remove();
+  typeInCard(el, "Going now");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalled());
+  expect(cardBox(el)!.value).toBe("");
+  expect(cardDraft(room.id, "demo-2")).toBe("Going now");
+  finish("The chat is stopped.");
+  await vi.waitFor(() => expect(cardBox(el)!.value).toBe("Going now"));
+  expect(cardDraft(room.id, "demo-2")).toBe("Going now");
 });

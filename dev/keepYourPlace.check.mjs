@@ -59,7 +59,8 @@ for (const engine of [chromium, webkit]) {
 
     await go('board');
     const card = page.locator('.card:not(.epic-card)').first();
-    const words = page.locator('.drawer textarea[name="discussion"]');
+    const words = page.locator('.drawer .task-compose .vc-text');
+    const said = () => words.evaluate((box) => box.value);
     await card.click();
     await words.fill('Half a thought');
     await go('chat');
@@ -67,16 +68,16 @@ for (const engine of [chromium, webkit]) {
     await go('board');
     await page.waitForTimeout(1500);
     check('the card left open is open', await words.count(), 1);
-    check('with its unsent words', await words.count() ? await words.inputValue() : null, 'Half a thought');
+    check('with its unsent words', await words.count() ? await said() : null, 'Half a thought');
     if (out) await page.screenshot({ path: `${out}/${name}-${tag}.png` });
     if (!await words.count()) await card.click();
     await page.locator('.drawer button.close').click();
     await card.click();
-    check('words after closing the card', await words.inputValue(), 'Half a thought');
+    check('words after closing the card', await said(), 'Half a thought');
     await load();
     await go('board');
     await card.click();
-    check('words after a restart', await words.inputValue(), 'Half a thought');
+    check('words after a restart', await said(), 'Half a thought');
   } finally {
     await browser.close();
   }
