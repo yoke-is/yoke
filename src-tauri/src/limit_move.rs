@@ -2344,6 +2344,7 @@ pub(crate) fn release_for_test(b: &KitchenBridge, project: &str, cook: &str) -> 
         lead_stays: false,
         kept: false,
         busy: false,
+        unsaved_used: None,
     })
 }
 
