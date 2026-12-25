@@ -134,7 +134,7 @@ impl HostRoom {
     }
 
     /// Whether `member`'s Yoke takes messages for their agents, as far as this app knows. Where it
-    /// can't tell, they go: one that is too old leaves them, and the thread says so within a day.
+    /// can't tell, they go: one that is too old leaves them, and the thread says so after a day.
     fn takes_asks(&self, member: &str) -> bool {
         self.room.channel_readers.contains(member) && !self.room.ask_refusers.contains(member)
     }
