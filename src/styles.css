@@ -1542,9 +1542,11 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 /* A project row's pill sits on its subtitle line, under the trash button. */
 .side .proj[data-shortcut]::after { right: 8px; bottom: 7px; }
 .side .add-proj[data-shortcut]::after { right: calc(100% + 6px); top: 50%; transform: translateY(-50%); }
-/* Folded, a pill is right of the rail, clear of its icon. Fixed, so the scrolling list can't cut it off, at the height
-   `levelPills` (src/components/sidebar.ts) gives its control; half its width and half the rail move it out. */
-.side.collapsed [data-shortcut]::after { position: fixed; inset: var(--pill-y) auto auto; transform: translate(calc(50% + var(--side-w) / 2 + 4px), -50%); z-index: 20; }
+/* Folded, a pill is right of the rail, clear of its icon. Fixed, so the scrolling list can't cut it off, at its
+   control's height, which `levelPills` (src/components/sidebar.ts) keeps; half its width and half the rail move it out. */
+.side.collapsed [data-shortcut]::after { position: fixed; inset: auto; transform: translate(calc(50% + var(--side-w) / 2 + 4px), -50%); z-index: 20; }
+.side.collapsed [data-shortcut]:focus-visible::after { top: var(--pill-focus-visible-y); }
+.side.collapsed [data-shortcut]:hover::after { top: var(--pill-hover-y); }
 .app-bar [data-shortcut]::after, .sub-bar [data-shortcut]::after { left: 50%; top: calc(100% + 6px); transform: translateX(-50%); z-index: 20; }
 .view-toggle button:not([aria-pressed="true"]):hover { background: rgb(var(--tint) / 0.06); color: var(--ink); }
 .shortcut-sheet section { display: grid; gap: 6px; margin-top: 12px; }

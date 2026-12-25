@@ -147,7 +147,6 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     ...(rail ? sections : []),
     accountMenu(),
   );
-  if (rail) for (const on of ["pointerover", "focusin", "scroll"]) nav.addEventListener(on, () => levelPills(nav), true);
   // Folded, each row's hidden label is its tooltip.
   if (rail) for (const b of nav.querySelectorAll<HTMLElement>("button")) {
     const label = b.querySelector(".label")?.textContent;
@@ -156,14 +155,20 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   return nav;
 }
 
-/** Folded, puts each shortcut pill on show level with its control: a pill fixed to the window, so the scrolling
- *  list can't cut it off, doesn't move with that list by itself. */
-function levelPills(nav: HTMLElement): void {
-  for (const el of nav.querySelectorAll<HTMLElement>("[data-shortcut]:is(:hover, :focus-visible)")) {
+/** Folded, puts the shortcut pill of the control pointed at, and of the one focused, level with it: fixed to the
+ *  window so the scrolling list can't cut them off, they don't move with it by themselves. One whose row is scrolled
+ *  out of the list goes off screen. Kept on the root, as a style on a row would read as a changed sidebar. */
+function levelPills(): void {
+  for (const how of ["hover", "focus-visible"]) {
+    const el = document.querySelector(`nav.side.collapsed [data-shortcut]:${how}`);
+    if (!el) continue;
     const { top, height } = el.getBoundingClientRect();
-    el.style.setProperty("--pill-y", `${top + height / 2}px`);
+    const y = top + height / 2;
+    const list = el.closest(".side-lists")?.getBoundingClientRect();
+    document.documentElement.style.setProperty(`--pill-${how}-y`, list && (y < list.top || y > list.bottom) ? "-99px" : `${y}px`);
   }
 }
+for (const on of ["pointerover", "focusin", "scroll", "resize"]) window.addEventListener(on, levelPills, true);
 
 /** Opens a project picked in the sidebar and closes the menu. */
 function openProject(id: string): void {

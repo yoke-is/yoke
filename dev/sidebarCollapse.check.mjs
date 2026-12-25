@@ -101,15 +101,15 @@ try {
   const list = page.locator('nav.side .side-lists');
   const scrollBy = (by) => list.evaluate((el, y) => { const was = el.scrollTop; el.scrollTop += y; return el.scrollTop - was; }, by);
   // How far the shortcut's middle is from its icon's.
-  const off = () => row.evaluate((el) => {
+  const off = (control = row, picture = '.mono') => control.evaluate((el, picture) => {
     const pill = getComputedStyle(el, '::after');
-    const icon = el.querySelector('.mono').getBoundingClientRect();
+    const icon = el.querySelector(picture).getBoundingClientRect();
     const moved = new DOMMatrix(pill.transform).f;
     return pill.display === 'none' ? 'no shortcut' : Math.round(Math.abs(parseFloat(pill.top) + moved + parseFloat(pill.height) / 2 - icon.top - icon.height / 2));
-  });
-  const level = async (when) => {
+  }, picture);
+  const level = async (when, ...what) => {
     await page.waitForTimeout(300);
-    const by = await off();
+    const by = await off(...what);
     assert.ok(by <= 1, `${when}: the shortcut is at its icon's row (off by ${by})`);
   };
   const lengthen = await page.addStyleTag({ content: 'nav.side .projects { padding: 90px 0 600px; }' });
@@ -119,18 +119,32 @@ try {
   await page.screenshot({ path: join(output, `sidebar-collapsed-scrolled${tag}.png`) });
   assert.equal(await scrollBy(-10), -10);
   await level('scrolled under the pointer');
-  await row.evaluate((el) => el.replaceWith(Object.assign(el.cloneNode(true), { style: '' })));
+  // A row the pill had marked would read as changed, and the next message would replace the sidebar and lose focus.
+  assert.equal(await page.locator('nav.side [data-shortcut][style]').count(), 0, 'the sidebar itself is left as it was');
+  await row.evaluate((el) => el.replaceWith(el.cloneNode(true)));
   await level('drawn again');
   await page.mouse.move(640, 400);
   // Nothing left from the pointer, as for someone who only uses the keyboard.
-  await row.evaluate((el) => el.removeAttribute('style'));
+  await page.evaluate(() => document.documentElement.style.removeProperty('--pill-hover-y'));
   await projects.first().focus();
   await page.keyboard.press('Tab');
   assert.ok(await row.evaluate((el) => el.matches(':focus-visible')), 'Tab reaches the project');
   await level('focused');
+  // Just past the list's top, beside the Projects head, where a shortcut would look like that row's.
+  const past = await row.evaluate((el) => Math.ceil(el.getBoundingClientRect().bottom - el.closest('.side-lists').getBoundingClientRect().top));
+  assert.equal(await scrollBy(past), past);
+  await page.waitForTimeout(300);
+  assert.ok(await row.evaluate((el) => parseFloat(getComputedStyle(el, '::after').top) < 0), 'a focused row scrolled out of the list shows no shortcut');
+  await scrollBy(-past);
+  await level('scrolled back');
+  // At the foot of the sidebar, it moves with the window's height.
+  const memory = page.locator('nav.side .add[data-shortcut]');
+  await memory.focus();
+  await page.setViewportSize({ width: 1280, height: 700 });
+  await level('after the window grew', memory, 'svg');
   await lengthen.evaluate((el) => el.remove());
   await page.setViewportSize({ width: 1280, height: 800 });
-  await row.blur();
+  await memory.blur();
   // The account menu opens whole beside the rail.
   await page.locator('nav.side :is(.account-row[aria-haspopup], .account-more)').first().click();
   const menu = page.locator('.account-menu');
