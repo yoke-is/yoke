@@ -8,7 +8,8 @@ import logoUrl from "./assets/yoke-logo.svg";
 import { call, loadProjects, render, select, setMode, state, type GuestView, type Pending } from "./app";
 import { tellGuest } from "./arciTell";
 import { forgetList } from "./beadLists";
-import { cancelMessage, chat, forgetThread, isCancelling, replaceThread } from "./chat";
+import { tellOfAgentAsks } from "./components/agentAsks";
+import { cancelMessage, chat, forgetThread, isCancelling, readJoined, replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
 import { plainWords, type KitchenStatus, type Project, type UiError } from "./logic";
@@ -17,9 +18,9 @@ import { quotedContext } from "./components/chatReply";
 import { channelGone, channelName, channelTurns } from "./components/channelsPanel";
 import { dropScrollers, showInChat, time } from "./components/chatView";
 import { ownSpeaker } from "./components/messageFace";
-import { dropComposers } from "./components/composer";
+import { dropComposers, editAgain } from "./components/composer";
 import { openJobs } from "./components/dialogs";
-import { admittedOwner, isGuestIn, onServer, shutOut, viewerIn, viewerOf } from "./role";
+import { callOwner, admittedOwner, isGuestIn, onServer, shutOut, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
@@ -117,10 +118,10 @@ export async function takeJoinLink() {
     // The relay lets a removed person back in through a reusable link the host hasn't revoked;
     // a single-use invite is spent once used.
     if (state.joined?.removed && !gone && parsed?.kind === "reusable") {
-      return toast(`The owner removed you from ${joinedName()}. To come back, leave it from the top of its chat, then open this link again. If the owner has revoked the link, ask them for a new invite.`);
+      return toast(`${callOwner("The owner removed you from", v?.room)} ${joinedName()}. ${callOwner("To come back, leave it from the top of its chat, then open this link again. If the owner has revoked the link, ask them for a new invite.", v?.room)}`);
     }
     return toast(state.joined?.removed || gone
-      ? `${joinedName()} no longer lets you in. Leave it from the top of its chat, then ask the owner for a new invite.`
+      ? `${joinedName()} no longer lets you in. ${callOwner("Leave it from the top of its chat, then ask the owner for a new invite.", v?.room)}`
       : `You're already in ${joinedName()}. Yoke opened it.`);
   }
   if (joined) {
@@ -166,9 +167,12 @@ export async function watchJoinLinks() {
 }
 
 const WEB_MAC = "Join or create a project here. To run agents, or keep a project on your Mac, use Yoke for Mac.";
+let macBanner: HTMLElement | null = null;
+/** One element for every draw: while a new one took its place, WebKit could lay the window below it
+ *  out as tall as without it. */
 export function browserMacBanner() {
   if (isClosed("web-mac", WEB_MAC)) return null;
-  return h("aside", { class: "web-mac-banner", "aria-label": "Yoke for Mac" },
+  return macBanner ??= h("aside", { class: "web-mac-banner", "aria-label": "Yoke for Mac" },
     WEB_MAC,
     downloadMac(),
     closeControl("web-mac", WEB_MAC, "Close Yoke for Mac banner"));
@@ -556,7 +560,7 @@ export function addOrJoin(own: HTMLElement): HTMLElement[] {
     // The same check as Leave in the project's own chat.
     const off = (b: HTMLButtonElement) => ((b.disabled = leavePending), b);
     const leave = leavingFor
-      ? h("p", { class: "note" }, `Leave? ${COME_BACK} `,
+      ? h("p", { class: "note" }, `Leave? ${callOwner(COME_BACK, room)} `,
         off(button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(room), "btn danger")), " ",
         off(button("Stay", () => ((leavingFor = false), render()), "link")))
       : off(button(`Leave ${joinedName()}…`, () => ((leavingFor = true), render()), "btn primary"));
@@ -640,7 +644,9 @@ async function refreshGuest() {
   }
   const began = Date.now();
   const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: v.room }), call<KitchenStatus>("kitchen_status", { id: v.room })]);
+  await readJoined(room);
   if (state.joined?.room !== room || (browserGuest && state.selected !== room)) return;
+  tellOfAgentAsks(state.joined);
   if (thread.status === "fulfilled") replaceThread(v.room, thread.value);
   if (status.status === "fulfilled") {
     state.status.set(v.room, status.value);
@@ -695,11 +701,14 @@ export function guestBanner(p?: Project): HTMLElement | null {
   if (!why) forgetBanner(slot);
   // A close saved by an older build that let it be closed doesn't hide the way out.
   if (!why || (!shutOut(v) && isClosed(slot, why))) return null;
+  // Closing it is remembered by the words without the name, which can arrive after the notice shows.
+  const name = v.host?.name?.trim();
+  const named = name && why.startsWith("Owner offline.") ? why.replace("Owner offline.", () => `${name} is offline.`) : callOwner(why, p?.id);
   // Nothing is left to do in a project the guest is shut out of but leave it, so the notice does that in one press.
   const out = shutOut(v) ? button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(p?.id ?? v.room), "btn danger") : null;
   if (out) (out as HTMLButtonElement).disabled = leavePending;
   // Shut out, the notice is the way out, so it stays until they leave.
-  return h("div", { class: "banner" }, h("span", {}, why), h("span", { class: "spacer" }), out, out ? null : closeControl(slot, why, "Close this notice"));
+  return h("div", { class: "banner" }, h("span", {}, named), h("span", { class: "spacer" }), out, out ? null : closeControl(slot, why, "Close this notice"));
 }
 
 /** The sidebar's Leave for the joined project: a press asks first, unless the guest is shut out already. */
@@ -709,7 +718,7 @@ export function guestLeaveButton(p: Project): HTMLElement | null {
   const label = `Leave ${p.name}`;
   const go = () => void leaveRoom(p.id);
   const b = withContext(
-    button(icon(LogOut, 14), () => (shutOut(v) ? go() : confirmDialog({ title: `Leave ${p.name}?`, detail: COME_BACK, yes: "Leave project", from: b, act: go })), "trash leave"),
+    button(icon(LogOut, 14), () => (shutOut(v) ? go() : confirmDialog({ title: `Leave ${p.name}?`, detail: callOwner(COME_BACK, p.id), yes: "Leave project", from: b, act: go })), "trash leave"),
     controlContext("Leave this project"),
   );
   (b as HTMLButtonElement).disabled = leavePending;
@@ -739,7 +748,7 @@ export function guestFacts(p?: Project): HTMLElement {
     ? h(
         "span",
         {},
-        `Leave? ${COME_BACK} `,
+        `Leave? ${callOwner(COME_BACK)} `,
         confirmLeave,
         " · ",
         stay,
@@ -916,20 +925,20 @@ function forgetBrowserRoom(room: string) {
 function ackLine(p: Pending, v: GuestView): string {
   switch (p.ack?.status) {
     case "waiting":
-      return "Waiting for the owner to let you in";
+      return callOwner("Waiting for the owner to let you in", v.room);
     case "held":
-      return p.ack.error ? `Waiting: ${p.ack.error}` : "Waiting for the owner's approval";
+      return callOwner(p.ack.error ? `Waiting: ${p.ack.error}` : "Waiting for the owner's approval", v.room);
     case "refused":
       // Sent in the words released apps look for; the Mac app rewords it before it gets here (`in_words`).
-      return `Not sent: ${p.ack.error?.replace(/^the host declined it/i, "the owner declined it") ?? "the owner refused it"}`;
+      return callOwner(`Not sent: ${p.ack.error?.replace(/^the host declined it/i, "the owner declined it") ?? "the owner refused it"}`, v.room);
     case "failed":
-      return `May not have gone: ${p.ack.error ?? "it failed"}. Send it again if no answer comes.`;
+      return callOwner(`May not have gone: ${p.ack.error ?? "it failed"}. Send it again if no answer comes.`, v.room);
     case "sent":
       return "Sent";
     default:
       if (!v.connected) return "Not sent yet: it goes when the project is reachable";
-      if (!v.admitted) return "Waiting for the owner to let you in";
-      return v.host_online ? "Sending…" : "Not sent yet: it goes when the owner is back";
+      if (!v.admitted) return callOwner("Waiting for the owner to let you in", v.room);
+      return v.host_online ? "Sending…" : callOwner("Not sent yet: it goes when the owner is back", v.room);
   }
 }
 
@@ -950,6 +959,15 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
       ? withContext(button("Cancel this message", () => void cancelMessage(p, m).then(refreshGuest), "link"), controlContext("Cancel this message", p))
       : null;
     if (cancel && isCancelling(m.id)) (cancel as HTMLButtonElement).disabled = true;
+    const dismiss = () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest, (error: unknown) => toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't dismiss that message." })));
+    // An Owner's own agent takes words alone, so the box can hold all of what was sent.
+    const edit = done && m.agent && v.access !== "viewer" && !shutOut(v)
+      ? button("Edit", () => {
+          const why = editAgain(p, m.text);
+          if (why) toast(why);
+          else dismiss();
+        }, "link")
+      : null;
     return h(
       "div",
       { class: "msg spoken me pending" },
@@ -965,7 +983,9 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
         ackLine(m, v),
         done || cancel ? " · " : null,
         cancel,
-        done ? button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest, (error: unknown) => toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't dismiss that message." }))), "link") : null,
+        edit,
+        edit ? " · " : null,
+        done ? button("Dismiss", dismiss, "link") : null,
       ),
     );
   });
