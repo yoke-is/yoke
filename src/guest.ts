@@ -677,12 +677,24 @@ interface Watched {
   telling?: ReturnType<typeof setTimeout>;
   /** When the guest is told of tasks at the latest, while that is waiting; else 0. */
   tellBy: number;
+  /** The newest chat and status reads shown, by their place in `reads`. */
+  shown: { thread: number; status: number };
 }
+/** How many times this window has read a joined room's chat and status. */
+let reads = 0;
 const watchedRooms = new Map<string, Watched>();
 function watched(room: string): Watched {
   let w = watchedRooms.get(room);
-  if (!w) watchedRooms.set(room, (w = { hostWasOnline: true, wasViewer: false, tellBy: 0 }));
+  if (!w) watchedRooms.set(room, (w = { hostWasOnline: true, wasViewer: false, tellBy: 0, shown: { thread: 0, status: 0 } }));
   return w;
+}
+
+/** Whether read number `read` may show: refreshes overlap, and an older read can be answered last. */
+function showsRead(room: string, what: "thread" | "status", read: number): boolean {
+  const { shown } = watched(room);
+  if (read < shown[what]) return false;
+  shown[what] = read;
+  return true;
 }
 
 /** The joined rooms are not the ones this window knows: a host moved a project to a new room, whose
@@ -728,12 +740,13 @@ async function refreshGuest(room: string) {
     void import("./canvas/live").then((m) => m.guestHostOnline(room, v.host_online));
   }
   const began = Date.now();
+  const read = ++reads;
   const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: room }), call<KitchenStatus>("kitchen_status", { id: room })]);
   await readJoined(room);
   if (!joinedIn(room) || (browserGuest && state.selected !== room)) return;
   tellOfAgentAsks(joinedIn(room)!);
-  if (thread.status === "fulfilled") replaceThread(room, thread.value);
-  if (status.status === "fulfilled") {
+  if (thread.status === "fulfilled" && showsRead(room, "thread", read)) replaceThread(room, thread.value);
+  if (status.status === "fulfilled" && showsRead(room, "status", read)) {
     state.status.set(room, status.value);
     state.statusReadAt?.set(room, began);
   }
