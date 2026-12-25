@@ -222,6 +222,7 @@
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
 //   support=fail        Help's Create ticket fails: yoke.is support can't be reached
+//   support=replaced    a ticket's link stops working once it is made, as after Replace link on yoke.is
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
 //   stopsharing=lost    Stop sharing gets no answer, and doesn't go through
 //   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
@@ -2418,8 +2419,9 @@ mockIPC(async (cmd, args) => {
       record(a.id, e);
       return e;
     }
+    // The mock sends no retries: `yoke-mock-still-asking` lists the messages one says Yoke still asks about, `yoke-mock-at-prompt` those at a prompt.
     case "chat_poll":
-      return agentSnapshot("chat_poll", a.id, asRead(a.id, due(a.id)), (args as { since?: unknown }).since);
+      return { ...agentSnapshot("chat_poll", a.id, asRead(a.id, due(a.id)), (args as { since?: unknown }).since), still_asking: JSON.parse(localStorage.getItem("yoke-mock-still-asking") ?? "[]") as string[], at_prompt: JSON.parse(localStorage.getItem("yoke-mock-at-prompt") ?? "[]") as string[] };
     case "chat_outbox":
       return agentSnapshot("chat_outbox", a.id, asRead(a.id, thread(a.id)), (args as { since?: unknown }).since);
     // As the core does: one copy for each agent the post's leading @mentions name, from the host.
@@ -2824,14 +2826,16 @@ mockIPC(async (cmd, args) => {
       return mockTicket;
     }
     case "support_ticket_read":
-      if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "That ticket isn't on yoke.is any more." };
+      if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "Yoke doesn't have that ticket's link on this Mac any more." };
+      if (params.get("support") === "replaced") throw { kind: "support", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
       if (mockTicket.messages.at(-1)?.role === "user") {
         mockTicket.messages.push({ role: "admin", body: "Thanks, we're looking into it. Which version of Yoke are you on?", created_at: new Date().toISOString() });
         mockTicket.status = "awaiting_user";
       }
       return mockTicket;
     case "support_ticket_send":
-      if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "That ticket isn't on yoke.is any more." };
+      if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "Yoke doesn't have that ticket's link on this Mac any more." };
+      if (params.get("support") === "replaced") throw { kind: "support", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
       mockTicket.messages.push({ role: "user", body: String(a.message).trim(), created_at: new Date().toISOString() });
       mockTicket.status = "awaiting_support";
       return mockTicket;
