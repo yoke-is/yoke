@@ -25,6 +25,9 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long Stop waits for a host to say which swarms it runs. A host that misses it is named
 /// in Stop's warning, so a slow or sleeping Mac doesn't hold up the global stop.
 pub const STOP_LIST_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a message waits for the look at whether its agent has the standing instructions
+/// ([`KitchenBridge::dress`]), SSH and its fallbacks included. Past it they go in full.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(5);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
 const SSH_UNREACHABLE: i32 = 255;
 /// Exit code the remote wrapper uses when the project folder is missing.
@@ -377,6 +380,8 @@ pub struct KitchenBridge {
     /// the real ~/.yoke.
     #[cfg(test)]
     local_home: Option<PathBuf>,
+    /// [`LOOK_TIMEOUT`], which a test shortens, or stretches for a busy Mac.
+    pub(crate) look_timeout: Duration,
 }
 
 /// How long a bead read may say a project is idle before its share stops being lent.
@@ -451,6 +456,7 @@ impl KitchenBridge {
             tailnet_routes: Mutex::new(HashMap::new()),
             #[cfg(test)]
             local_home: None,
+            look_timeout: LOOK_TIMEOUT,
         }
     }
 
@@ -2150,14 +2156,15 @@ impl KitchenBridge {
     }
 
     /// `body` without its standing instructions when `agent`'s conversation has them already, else
-    /// whole ([`crate::standing`]). Best effort: a look that fails sends them again.
+    /// whole ([`crate::standing`]). Best effort: a look that fails or takes longer than
+    /// [`LOOK_TIMEOUT`] sends them again.
     fn dress(&self, k: &KitchenRef, agent: &str, body: &str) -> String {
         let Some(parts) = crate::standing::parts(body) else {
             return body.to_string();
         };
         let root = (k.host == LOCAL).then(|| self.local_kitchen_root());
         let script = crate::standing::look_script(root.as_deref(), &k.name, agent, &parts);
-        match self.run_script(&k.host, &script) {
+        match self.run_script_within(&k.host, &script, self.look_timeout) {
             Ok(out) => crate::standing::dress(body, &crate::standing::Look::read(&out.stdout)),
             Err(e) => {
                 crate::report::record(&format!(
@@ -2286,11 +2293,15 @@ impl KitchenBridge {
     pub(crate) fn copy_waiting(&self, k: &KitchenRef, e: &crate::waiting::Entry) {
         use crate::waiting::Copied;
         let dir = self.store.dir();
+        let body = self.dress(k, &e.agent, &e.body);
+        // Stop may have been pressed during that look: the copy waits for Resume.
+        if crate::remote_recovery::running(self).is_err() {
+            return;
+        }
         // Said first: a file nothing here knows of would never be deleted.
         if !matches!(crate::waiting::set_copied(dir, e, Copied::Maybe), Ok(true)) {
             return;
         }
-        let body = self.dress(k, &e.agent, &e.body);
         match self.write_waiting(k, &e.project, &e.agent, e.at, &e.id, &body) {
             Ok(()) => drop(crate::waiting::set_copied(dir, e, Copied::Yes)),
             // Once, not at every look that tries again.
@@ -2820,6 +2831,10 @@ impl KitchenBridge {
     }
 
     pub(crate) fn run_script(&self, host: &str, script: &str) -> Result<Output> {
+        self.run_script_within(host, script, CALL_TIMEOUT)
+    }
+
+    fn run_script_within(&self, host: &str, script: &str, timeout: Duration) -> Result<Output> {
         if host == LOCAL {
             let args = vec!["-s".to_string()];
             #[cfg(test)]
@@ -2836,11 +2851,11 @@ impl KitchenBridge {
                 cwd: Path::new("/"),
                 path: &local_path(&self.tools(LOCAL)?),
                 stdin: Some(script),
-                timeout: CALL_TIMEOUT,
+                timeout,
             })
             .map_err(|e| exec_error("/bin/sh", e));
         }
-        self.ssh(host, script, CALL_TIMEOUT)
+        self.ssh(host, script, timeout)
     }
 
     /// Worker bootstrap uses the same SSH connection and quoting, with cancellation for Stop.

@@ -177,6 +177,7 @@ pub(crate) mod tests {
     use crate::store::Project;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
 
     /// `body` as an agent whose conversation has its standing part gets it.
     pub(crate) fn already_there(body: &str) -> String {
@@ -202,7 +203,9 @@ pub(crate) mod tests {
 
     impl Swarm {
         fn new(host: &str, codex: bool) -> Swarm {
-            let rig = Rig::new();
+            let mut rig = Rig::new();
+            // The look's answer is under test here, not how fast a busy Mac gives it.
+            rig.bridge.look_timeout = Duration::from_secs(60);
             let project = rig.project(host, "k", "/work/p");
             let s = Swarm {
                 rig,
@@ -296,6 +299,15 @@ pub(crate) mod tests {
                     r#"{"type":"system","subtype":"compact_boundary","content":"Conversation compacted"}"#
                 }
             });
+        }
+
+        /// Each look runs `first` before its first `jq`.
+        fn look_first(&self, first: &str) {
+            use std::os::unix::fs::PermissionsExt;
+            let jq = self.home().join("jq");
+            let script = format!("#!/bin/sh\n{first}\nPATH=/usr/bin:/opt/homebrew/bin:/usr/local/bin exec jq \"$@\"\n");
+            fs::write(&jq, script).unwrap();
+            fs::set_permissions(&jq, fs::Permissions::from_mode(0o755)).unwrap();
         }
 
         /// The ticket a message from the host becomes.
@@ -544,6 +556,45 @@ pub(crate) mod tests {
             assert!(!is_full(&resent()), "{host}");
             s.compacts();
             assert!(is_full(&resent()), "{host}");
+        }
+    }
+
+    #[test]
+    fn a_slow_look_is_given_up_and_the_message_goes_in_full() {
+        assert_eq!(Rig::new().bridge.look_timeout, Duration::from_secs(5));
+        for host in ["local", "box"] {
+            let mut s = Swarm::told(host, false);
+            s.look_first("sleep 90");
+            s.rig.bridge.look_timeout = Duration::from_secs(1);
+            let from = Instant::now();
+            assert!(is_full(&s.send()), "{host}");
+            assert!(from.elapsed() < Duration::from_secs(25), "{host}");
+        }
+    }
+
+    #[test]
+    fn a_stop_during_the_look_keeps_a_waiting_copy_from_being_written() {
+        for host in ["local", "box"] {
+            let s = Swarm::told(host, false);
+            let b = &s.rig.bridge;
+            let author = b.host_author();
+            s.rig
+                .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t1"}' ;;"#);
+            b.send_ticket_with_id(&s.project, "sous", "hello", None, &author, "01JFIRST")
+                .unwrap();
+            let kept = || crate::waiting::kept(b.store().dir(), "01JFIRST").unwrap();
+            let k = b.kitchen_of(&s.project).unwrap();
+            let stopped = b.store().dir().join(crate::stop::FILE);
+            let folder = s.home().join(crate::waiting::folder(&s.project.id, "sous"));
+            s.look_first(&format!("touch {}", sh_quote(&stopped.to_string_lossy())));
+            b.copy_waiting(&k, &kept());
+            assert!(stopped.exists(), "{host}: the look ran");
+            assert!(!folder.exists(), "{host}");
+            // After Resume it is written.
+            s.look_first("");
+            fs::remove_file(&stopped).unwrap();
+            b.copy_waiting(&k, &kept());
+            assert_eq!(fs::read_dir(&folder).unwrap().count(), 1, "{host}");
         }
     }
 
