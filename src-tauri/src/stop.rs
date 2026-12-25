@@ -1207,6 +1207,11 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("screen_video_reveal", "show a video in Finder"),
     ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),
+    ("server_move", "move a project to its server"),
+    (
+        "server_move_state",
+        "check whether a project can move to its server",
+    ),
     ("set_environment", "change the project environment"),
     ("set_improving", "change Keep improving"),
     ("setup_install", "install setup tools"),

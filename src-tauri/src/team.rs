@@ -479,6 +479,10 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
             "the project has changed since, so this can't be undone".into(),
         ));
     }
+    if a.kind == ActionKind::Added {
+        // Before the Library: Remove, which its refusal sends people to, refuses this one too.
+        crate::server_move::keep_room(b.store().dir(), &a.project).map_err(BridgeError::Refused)?;
+    }
     match (&a.kind, &a.before) {
         (ActionKind::OwnTeam, Some(before)) if before.name.is_empty() => {
             return Err(BridgeError::Invalid(
@@ -875,6 +879,59 @@ mod tests {
         let left = rig.bridge.store().load_projects().unwrap().unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].id, "yoke");
+    }
+
+    #[test]
+    fn undoing_an_add_never_forgets_a_project_that_moved_to_its_server() {
+        use crate::project_forget::tests::{assert_kept, seed, seed_sketch};
+        for held in [false, true] {
+            let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+            let p = crate::setup::open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+            let a = last_undoable(&rig.bridge, &p.id).unwrap().unwrap();
+            seed(&rig.bridge, &p.id, held);
+            seed_sketch(&rig.bridge, &p.id);
+            crate::server_move::keep_moved(rig.bridge.store().dir(), &p.id);
+            let why = undo(&rig.bridge, &a.id).unwrap_err().to_string();
+            assert!(why.contains(crate::server_move::KEPT), "{held}: {why}");
+            assert!(rig.bridge.store().get_project(&p.id).is_ok());
+            assert_kept(&rig.bridge, &p.id, held);
+        }
+    }
+
+    #[test]
+    fn a_moved_projects_folder_isnt_changed_to_one_with_another_bd() {
+        let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
+        crate::server_move::keep_moved(rig.bridge.store().dir(), "yoke");
+        let edit = |name: &str, folder: &str| {
+            crate::setup::edit_project(&rig.bridge, "yoke", name, None, Some(folder))
+        };
+        let why = edit("Other", "/elsewhere").unwrap_err().to_string();
+        assert!(why.contains(crate::server_move::SAME_BD), "{why}");
+        let kept = rig.bridge.store().get_project("yoke").unwrap();
+        assert_eq!((kept.name.as_str(), kept.folder.as_str()), ("YOKE", "/y"));
+        // Its name still changes.
+        assert_eq!(edit("Other", "/y").unwrap().name, "Other");
+
+        // Where the folder is now has the bd its move shut, and another folder has one of its own.
+        let bd = rig.dir.path().join("bd");
+        let at = "#!/bin/sh\nprintf '{\"path\":\"%s/.beads\"}' \"$PWD\"\n";
+        std::fs::write(&bd, at).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let folder = |name: &str, settings: &str| {
+            let beads = rig.dir.path().join(name).join(".beads");
+            std::fs::create_dir_all(&beads).unwrap();
+            std::fs::write(beads.join("config.yaml"), settings).unwrap();
+            rig.dir.path().join(name).display().to_string()
+        };
+        let own = folder("own", "");
+        assert!(edit("Other", &own).is_err());
+        let shut =
+            "readonly: true # Yoke: the project server holds these tasks, and bd is a copy of it";
+        let another = folder("another", &format!("{shut} (room r2)\n"));
+        assert!(edit("Other", &another).is_err());
+        let now = folder("now", &format!("{shut} (room room)\n"));
+        assert_eq!(edit("Other", &now).unwrap().folder, now);
     }
 
     #[test]

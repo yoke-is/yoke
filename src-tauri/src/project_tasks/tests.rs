@@ -113,6 +113,14 @@ impl Fake {
     }
 }
 
+/// A first import, with why it didn't go through.
+fn import(bd: &Bd, server: &dyn Server) -> Result<Moved, String> {
+    super::import(bd, server, false).map_err(|f| match f {
+        Failed::Unmoved { why, .. } => why,
+        end => format!("{end:?}"),
+    })
+}
+
 /// A server that makes every write and answers it with something Yoke can't read.
 pub(crate) struct Unread(pub std::rc::Rc<Fake>);
 
@@ -450,14 +458,12 @@ fn batches_stay_within_what_the_server_takes() {
 
 #[test]
 fn the_lock_never_overrides_a_setting_someone_made() {
-    let locked_once = locked("actor: x").unwrap().unwrap();
-    assert_eq!(locked_once, format!("actor: x\n{LOCK}\n"));
-    assert_eq!(locked(&locked_once).unwrap(), None);
-    assert_eq!(
-        locked("# readonly: false\nreadonly: true # mine\n").unwrap(),
-        None
-    );
-    assert!(locked("readonly: false\n").is_err());
+    let locked_once = locked("actor: x", "r1").unwrap().unwrap();
+    assert_eq!(locked_once, format!("actor: x\n{LOCK} (room r1)\n"));
+    assert_eq!(locked(&locked_once, "r1").unwrap(), None);
+    assert_eq!(locked(&locked_once, "r2").unwrap_err(), TAKEN);
+    assert!(locked("# readonly: false\nreadonly: true # mine\n", "r1").is_err());
+    assert!(locked("readonly: false\n", "r1").is_err());
 }
 
 #[test]
@@ -507,6 +513,7 @@ pub(crate) fn tracker_with(made: &[&[&str]]) -> Option<(tempfile::TempDir, Bd)> 
     let bd = Bd {
         folder: dir.path().into(),
         path: exec::path_for(&[tool.to_str().unwrap()]),
+        room: "r1".into(),
     };
     let git = std::process::Command::new("git")
         .args(["init", "-q"])
@@ -798,6 +805,7 @@ fn bd_stays_in_the_projects_folder_whatever_the_environment_says() {
         let bd = Bd {
             folder: folder.into(),
             path: var_path(),
+            room: "r1".into(),
         };
         assert_eq!(
             bd.tasks().unwrap().into_keys().collect::<Vec<_>>(),
@@ -858,9 +866,21 @@ fn an_import_that_does_not_match_moves_nothing_and_leaves_bd_open() {
     );
     server.offline.set(false);
 
+    // An answer that couldn't be read says what became of the move, not only of that one write.
+    let unread = UnreadBatch(&server, Cell::new(false));
+    assert_eq!(
+        import(&bd, &unread).unwrap_err(),
+        "Yoke couldn't read the project server's answer, so nothing was moved. Try again in a moment."
+    );
+    assert!(unread.1.get() && !server.moved.get());
+    assert_eq!(
+        std::fs::read_to_string(bd.config().unwrap()).unwrap(),
+        config
+    );
+
     // Run again, it moves. When the answer to that is lost, bd stays shut.
     server.lose_answer.set(true);
-    assert_eq!(import(&bd, &server).unwrap_err(), "lost");
+    assert_eq!(import(&bd, &server).unwrap_err(), "OnServer");
     assert!(server.moved.get());
     assert!(bd
         .run(&["close", "tt-3"], None)
@@ -957,6 +977,7 @@ fn a_whole_tracker_moves_to_a_live_server() {
     let bd = Bd {
         folder: var("YOKE_LIVE_TRACKER").into(),
         path: var("PATH"),
+        room: var("YOKE_LIVE_ROOM"),
     };
     let start = std::time::Instant::now();
     let memories = bd.export().unwrap().1;
@@ -979,7 +1000,7 @@ fn a_whole_tracker_moves_to_a_live_server() {
     };
     assert_eq!(done, nothing);
     let again = import(&bd, &server).unwrap_err();
-    assert!(again.contains("tasks_on_server"), "{again}");
+    assert_eq!(again, "OnServer");
     let refused = bd.run(&["create", "x"], None).unwrap_err();
     assert!(refused.contains("read-only"), "{refused}");
 }
@@ -1065,6 +1086,61 @@ fn a_status_with_no_code_is_still_an_answer_but_a_busy_server_or_a_refused_sign_
     assert_eq!(asked(&seen), 3);
 }
 
+#[test]
+fn a_refusal_is_said_without_the_servers_code() {
+    use crate::site_deploy::tests::{relay, token};
+    const LOG: &str = "Yoke's log says why.";
+    for (status, body, said) in [
+        (
+            "403 Forbidden",
+            r#"{"error":"not_member"}"#,
+            NOT_THEIRS.to_string(),
+        ),
+        (
+            "403 Forbidden",
+            r#"{"error":"host_only"}"#,
+            NOT_THEIRS.to_string(),
+        ),
+        (
+            "400 Bad Request",
+            r#"{"error":"bad_labels","task":"tt-2"}"#,
+            "The project server can't take the labels of tt-2. Change it in bd, then try again."
+                .into(),
+        ),
+        (
+            "400 Bad Request",
+            r#"{"error":"bad_field","task":"tt-2"}"#,
+            format!("The project server didn't take tt-2. {LOG}"),
+        ),
+        (
+            "400 Bad Request",
+            r#"{"error":"bad_text"}"#,
+            "The project server can't take the text it was sent.".into(),
+        ),
+        (
+            "409 Conflict",
+            r#"{"error":"new_code","task":"tt-2"}"#,
+            format!("The project server didn't take tt-2. {LOG}"),
+        ),
+        (
+            "413 Payload Too Large",
+            "",
+            "What Yoke sent is too big for the project server.".into(),
+        ),
+        (
+            "409 Conflict",
+            r#"{"error":"import_differs"}"#,
+            format!("The project server refused what Yoke asked. {LOG}"),
+        ),
+    ] {
+        let (url, _) = relay(vec![(status, body)]);
+        let server = Project::new(&url, "r1", token());
+        let r = server.ask("POST", "/import", Some(json!({}))).unwrap_err();
+        assert_eq!(r.why, said);
+        assert!(r.code.is_some());
+    }
+}
+
 /// Records each write and answers it as `answer` says.
 struct Records {
     sent: RefCell<Vec<(String, String, Value)>>,
@@ -1139,33 +1215,6 @@ fn remember_forgets_with_a_null_text_and_names_a_missing_memory() {
     assert_eq!(why.why, "No memory is saved under mem-gone.");
     assert_eq!(why.code.as_deref(), Some("no_memory"));
     assert_eq!(server.sent.take()[0].2["text"], Value::Null);
-}
-
-#[test]
-fn moved_reads_yokes_read_only_line_and_follows_a_redirect() {
-    let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().join("p");
-    std::fs::create_dir_all(project.join(".beads")).unwrap();
-    assert!(!moved(&project), "no config: not moved");
-    std::fs::write(project.join(".beads/config.yaml"), "readonly: true\n").unwrap();
-    assert!(
-        !moved(&project),
-        "someone else's read-only line isn't a move"
-    );
-    std::fs::write(
-        project.join(".beads/config.yaml"),
-        format!("issue-prefix: p\n{LOCK}\n"),
-    )
-    .unwrap();
-    assert!(moved(&project));
-
-    let elsewhere = dir.path().join("shared/.beads");
-    std::fs::create_dir_all(&elsewhere).unwrap();
-    std::fs::write(elsewhere.join("config.yaml"), format!("{LOCK}\n")).unwrap();
-    let other = dir.path().join("q");
-    std::fs::create_dir_all(other.join(".beads")).unwrap();
-    std::fs::write(other.join(".beads/redirect"), "../shared/.beads\n").unwrap();
-    assert!(moved(&other));
 }
 
 #[test]
@@ -1336,4 +1385,212 @@ fn what_a_mirror_found_is_kept_when_bd_wont_take_a_memory() {
         done.error.as_deref(),
         Some("bd didn't take the project server's version of empty.")
     );
+}
+
+#[test]
+fn an_ask_made_once_isnt_sent_again_when_no_answer_comes() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = seen.clone();
+    // one-shot: a stand-in server that ends with the test run.
+    std::thread::spawn(move || {
+        // More than an ask sent once makes, so a second would be counted.
+        for connection in listener.incoming().take(3) {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut connection = connection.unwrap();
+            // Read, so the ask got there, and hung up on.
+            let _ = std::io::Read::read(&mut connection, &mut [0; 1024]);
+        }
+    });
+    let server = Project::new(&at, "r1", std::sync::Arc::new(|| Ok("t".into())));
+    let why = server.ask_once("POST", "/import/finish", Some(json!({})));
+    assert_eq!(why.unwrap_err().code, None);
+    assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// Loses what it answers to the first batch with anything in it, and nothing after.
+struct UnreadBatch<'a>(&'a Fake, Cell<bool>);
+
+impl Server for UnreadBatch<'_> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        let batch = body.as_ref().is_some_and(|b| b.get("tasks").is_some());
+        let said = self.0.ask(method, path, body)?;
+        if batch && !self.1.replace(true) {
+            return Err(Refusal {
+                code: None,
+                why: UNREAD_WRITE.into(),
+            });
+        }
+        Ok(said)
+    }
+}
+
+/// Set for the copy of this test program that runs with no room to write.
+const FULL: &str = "YOKE_TEST_FULL_DISK";
+
+#[test]
+fn a_full_disk_leaves_bds_settings_as_they_were() {
+    let bd_in = |folder: &std::path::Path| Bd {
+        folder: folder.into(),
+        path: folder.join("bin").display().to_string() + ":/usr/bin:/bin",
+        room: "r1".into(),
+    };
+    if let Some(folder) = std::env::var_os(FULL) {
+        let bd = bd_in(folder.as_ref());
+        let shut = bd.shut_here().unwrap();
+        let why = if shut { bd.unlock() } else { bd.lock() }.unwrap_err();
+        assert!(why.contains("bd's settings"), "{why}");
+        assert!(!why.contains("os error"), "{why}");
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, config) = (dir.path().join("bin"), dir.path().join("config.yaml"));
+    std::fs::create_dir(&bin).unwrap();
+    // Says where its files are, which is all that is asked of it before the settings are written.
+    let says = format!(
+        "#!/bin/sh\necho '{}'\n",
+        serde_json::json!({ "path": dir.path() })
+    );
+    std::fs::write(bin.join("bd"), says).unwrap();
+    std::fs::set_permissions(bin.join("bd"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let theirs = "issue-prefix: tt\nsync.remote: theirs\n";
+    for held in [theirs.to_string(), format!("{theirs}{}\n", lock_line("r1"))] {
+        std::fs::write(&config, &held).unwrap();
+        // No file this copy writes may hold a byte, as on a full disk.
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"trap "" XFSZ; ulimit -f 0; exec "$0" "$@""#])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "project_tasks::tests::a_full_disk_leaves_bds_settings_as_they_were",
+            ])
+            .env(FULL, dir.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), held, "{said}");
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
+        assert_eq!(left.len(), 2, "only bin and config.yaml: {left:?}");
+    }
+}
+
+#[test]
+fn bds_settings_keep_their_mode_and_stay_a_link_where_they_were_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some((dir, bd)) = tracker_with(&[]) else {
+        return;
+    };
+    let config = dir.path().join(".beads/config.yaml");
+    let real = dir.path().join("kept.yaml");
+    std::fs::rename(&config, &real).unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&real, &config).unwrap();
+    bd.lock().unwrap();
+    assert!(std::fs::read_to_string(&real).unwrap().contains(LOCK));
+    bd.unlock().unwrap();
+    assert!(config.symlink_metadata().unwrap().is_symlink());
+    let mode = real.metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn a_bd_that_doesnt_refuse_writes_isnt_taken_for_one_that_does() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("read-only-api");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("config.yaml"), "a: b\n").unwrap();
+    let at = folder.display();
+    let script = format!(
+        r#"#!/bin/sh
+case $1 in
+where) echo '{{"path":"{at}"}}' ;;
+export) echo '{{"title":"Words of a task"}}'; echo 'Error: locked' >&2; exit 1 ;;
+*) echo 'Error: no task in {at}' >&2; exit 1 ;;
+esac
+"#
+    );
+    std::fs::write(dir.path().join("bd"), script).unwrap();
+    let mode = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(dir.path().join("bd"), mode).unwrap();
+    let bd = Bd {
+        folder: folder.clone(),
+        path: format!("{}:/usr/bin:/bin", dir.path().display()),
+        room: "r1".into(),
+    };
+    assert_eq!(
+        bd.lock().unwrap_err(),
+        "This bd can't be made read-only. Yoke's log says what it answered. Update bd, then try again."
+    );
+    // The log has why bd failed, never the tasks it gave, and once an hour while it stays the same.
+    let out = bd.ask(&["export"], None).unwrap();
+    assert!(out.stdout.contains("Words of a task"));
+    assert_eq!(
+        bd.failure("export", &out),
+        format!("bd export in {at}: exit Some(1): Error: locked")
+    );
+    let (mut said, start) = (BTreeMap::new(), Instant::now());
+    let mut at = |line, minutes: u64| {
+        let now = start + Duration::from_secs(minutes * 60);
+        say_again(&mut said, line, now)
+    };
+    assert!(at("one", 0) && at("two", 1));
+    assert!(!at("one", 59));
+    assert!(at("one", 61));
+}
+
+#[test]
+fn a_bd_that_fails_is_told_in_plain_words() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let stand_in = |name: &str, script: &str| {
+        let bin = dir.path().join(name);
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(bin.join("bd"), format!("#!/bin/sh\n{script}\nexit 3\n")).unwrap();
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(bin.join("bd"), mode).unwrap();
+        bin
+    };
+    let fails = stand_in("fails", "echo 'Error: panic' >&2");
+    let other = stand_in("other", r#"echo '{"error":"other"}'"#);
+    let bd = Bd {
+        folder: dir.path().into(),
+        path: fails.to_str().unwrap().into(),
+        room: String::new(),
+    };
+    assert_eq!(
+        bd.export().err().unwrap(),
+        format!(
+            "bd couldn't do what Yoke asked in {}. Yoke's log says why.",
+            dir.path().display()
+        )
+    );
+    // One that fails, one that answers something else, and none at all.
+    for path in [&fails, &other, &dir.path().join("none")] {
+        let bd = Bd {
+            folder: dir.path().into(),
+            path: path.to_str().unwrap().into(),
+            room: String::new(),
+        };
+        let whys = [
+            bd.home().unwrap_err(),
+            bd.shut_here().unwrap_err(),
+            bd.lock().unwrap_err(),
+            bd.unlock().unwrap_err(),
+        ];
+        let [why, ..] = &whys;
+        assert!(whys.iter().all(|other| other == why), "{whys:?}");
+        assert!(
+            why.starts_with("Yoke couldn't ask bd where it keeps its files for "),
+            "{why}"
+        );
+        assert!(
+            why.ends_with(". Check that bd works there, then try again."),
+            "{why}"
+        );
+    }
 }

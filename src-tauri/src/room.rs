@@ -7118,10 +7118,11 @@ impl Sous for AppSous<'_> {
             .map_err(|e| e.to_string())
     }
     fn on_server(&self) -> bool {
-        // bd is read-only from the start of a move that can still fail, so the server's own word is
-        // needed too, which the chat's first pass there gets.
+        // The server carries the chat once the project has moved and its chat has a place to go on
+        // from there: the move saves one, and when it couldn't, the chat's first pass does. Until
+        // then the room carries it, so nothing said meanwhile is left out of both.
         self.project().is_ok_and(|p| {
-            crate::bd_mirror::kept_here(&p)
+            crate::bd_mirror::may_be_kept_here(self.bridge.store().dir(), &p)
                 && crate::project_chat::synced(self.bridge.store().dir(), &p.id)
         })
     }
@@ -8704,9 +8705,8 @@ pub(crate) mod tests {
             shared: None,
         };
         assert!(!sous.on_server());
-        // bd is read-only from the start of a move, which can still fail.
-        let config = folder.join(".beads/config.yaml");
-        std::fs::write(&config, crate::project_tasks::LOCK).unwrap();
+        // The move's record says it finished; the server's chat hasn't had its first pass yet.
+        crate::server_move::keep_moved(rig.bridge.store().dir(), &p.id);
         assert!(!sous.on_server());
         let place = rig.bridge.store().dir().join("project-chat");
         std::fs::create_dir_all(&place).unwrap();
@@ -8716,7 +8716,18 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(sous.on_server());
-        std::fs::write(&config, "").unwrap();
+        // One that can't be read doesn't say the project came back.
+        let record = rig.bridge.store().dir();
+        let record = record.join(format!("project-server/{}.json", p.id));
+        std::fs::write(record, "{").unwrap();
+        assert!(sous.on_server());
+        (std::fs::remove_file(
+            rig.bridge
+                .store()
+                .dir()
+                .join(format!("project-server/{}.json", p.id)),
+        ))
+        .unwrap();
         assert!(!sous.on_server());
     }
 

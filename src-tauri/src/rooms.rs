@@ -163,6 +163,9 @@ fn saved(
                     eprintln!("yoke: the room for {project} is on a relay this app no longer uses; not connecting")
                 }
             }
+            // A room that is a project's server holds the only live copy of it: never closed for
+            // want of the project here.
+            Ok(Some(_)) if crate::server_move::keep_room(dir, project).is_err() => {}
             Ok(Some(h)) => close.push(h),
             Ok(None) => {}
             Err(e) => eprintln!("yoke: room for {project}: {e}"),
@@ -551,6 +554,7 @@ impl Rooms {
         if self.halted.load(Ordering::SeqCst) {
             return Err("Everything is stopped. Resume to move sharing.".into());
         }
+        crate::server_move::keep_room(&self.dir, project)?;
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         let (room, _, _) = self.live(project).ok_or("this project isn't shared")?;
         let (old, me) = {
@@ -877,6 +881,7 @@ impl Rooms {
                 "That project is shared on a server Yoke doesn't know.",
             ));
         }
+        crate::server_move::keep_room_id(&self.dir, room).map_err(RoomError::refused)?;
         let here = self
             .shared_here()
             .into_iter()
@@ -901,6 +906,17 @@ impl Rooms {
                 "That project is no longer shared on that server.",
             ));
         }
+        // Every room this deletes is checked before the first goes: a project's server refused
+        // after its old room was deleted would still have lost that one. Asked for the old room of
+        // a project that lives in the new one, only the old one goes.
+        if let Some(f) = &from {
+            crate::server_move::keep_room_id(&self.dir, &f.room).map_err(RoomError::refused)?;
+        }
+        let new = crate::server_move::keep_room_id(&self.dir, &now);
+        let only_old = now != room && new.as_ref().is_err_and(|e| e == crate::server_move::KEPT);
+        if !only_old {
+            new.map_err(RoomError::refused)?;
+        }
         let old = from.as_ref().filter(|f| self.trusts(&f.relay));
         if let Some(f) = old {
             relay::delete_room(&f.relay, &self.token, &f.room).map_err(|e| match e.kind {
@@ -911,6 +927,22 @@ impl Rooms {
                     RoomError::new(RoomErrorKind::OldRoomKept, OLD_ROOM_KEPT)
                 }
             })?;
+        }
+        if only_old {
+            return Ok(Ended {
+                rooms: vec![room.to_string()],
+                still_shared: true,
+            });
+        }
+        // A move may have started while the old room was being deleted. That one ended all the same.
+        match crate::server_move::keep_room_id(&self.dir, &now) {
+            Err(_) if old.is_some() => {
+                return Ok(Ended {
+                    rooms: old.map(|f| f.room.clone()).into_iter().collect(),
+                    still_shared: true,
+                });
+            }
+            kept => kept.map_err(RoomError::refused)?,
         }
         match relay::delete_room(&relay, &self.token, &now) {
             Err(e) if e.message == relay::KEPT_ON_SERVER && old.is_some() => {
@@ -1116,6 +1148,31 @@ impl Rooms {
                 })
                 .collect(),
         })
+    }
+
+    /// Refuses when `project`'s room is its server, which stopping sharing would erase.
+    pub fn keep_server(&self, project: &str) -> Result<(), String> {
+        crate::server_move::keep_room(&self.dir, project)
+    }
+
+    /// `project`'s room as a server it can move to: none while it isn't shared.
+    pub fn as_server(&self, project: &str) -> Option<crate::server_move::Room> {
+        let (room, _, _) = self.live(project)?;
+        let h = room.lock().unwrap_or_else(|e| e.into_inner());
+        if h.is_closed() || h.is_cut_off() {
+            return None;
+        }
+        Some(crate::server_move::Room {
+            relay: h.room.relay.clone(),
+            room: h.room.room.clone(),
+            on_test_server: movable(&h.room, &self.relay),
+            people: h.room.members.iter().filter(|m| m.admitted).count(),
+        })
+    }
+
+    /// The API of the project server in `room`, asked with this app's sign-in.
+    pub fn server(&self, room: &crate::server_move::Room) -> crate::project_tasks::Project {
+        crate::project_tasks::Project::new(&room.relay, &room.room, self.token.clone())
     }
 
     /// Send `text` from the host to `to`, an invited person let in to `project`.
@@ -1560,6 +1617,7 @@ impl Rooms {
         if removed {
             crate::node_server::follow_later(self.dir.clone());
         }
+        crate::server_move::keep_room(&self.dir, project)?;
         let items = close_item_room(&self.dir, &self.relay, &self.token, project);
         let moved_from = self.moved_from(project);
         // The room it moved from goes first, so its links let no one in anywhere: while it can't
@@ -1575,6 +1633,8 @@ impl Rooms {
         if old_gone.is_err() && !removed {
             return old_gone.and(items);
         }
+        // A move may have started while those were asked.
+        crate::server_move::keep_room(&self.dir, project)?;
         // A removed project's record goes with it, so nothing can try its old room again: that
         // stays logged, not promised.
         let closed = self.close_project_room(project, removed, shares);
@@ -2749,6 +2809,117 @@ mod tests {
             "the other server's room stays"
         );
         assert!(!room::path(d.path(), "Test").exists(), "forgotten here");
+    }
+
+    #[test]
+    fn a_project_that_lives_in_its_new_room_loses_only_the_old_one_and_only_when_asked() {
+        let d = tempfile::tempdir().unwrap();
+        let (own_down, test_down) = (Arc::default(), Arc::default());
+        let (own, own_held) = server(&[ROOM], &own_down);
+        let (test, test_held) = server(&[OLD_ROOM, TEST_ROOM], &test_down);
+        let r = on_servers(d.path(), &own, &test);
+        let old = room::new_room("Moved", &test, OLD_ROOM, "org_1", 0);
+        HostRoom::new(d.path(), old.moved_to(&own, ROOM, "org_1", "host", 0)).unwrap();
+        // The move's record names the new room alone.
+        let record = d.path().join("project-server/Moved.json");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let binding = serde_json::json!({"relay": own, "room": ROOM, "by": "Ada", "asked": 1,
+            "moved": 2, "nothing_there": false, "chat_from": null});
+        std::fs::write(&record, binding.to_string()).unwrap();
+        assert_eq!(
+            r.delete(ROOM, &own),
+            Err(RoomError::refused(crate::server_move::KEPT))
+        );
+        assert_eq!(
+            *test_held.lock().unwrap(),
+            [OLD_ROOM, TEST_ROOM],
+            "the old room is still there"
+        );
+        assert_eq!(*own_held.lock().unwrap(), [ROOM]);
+        // Settings offers to end the old sharing by itself.
+        assert_eq!(r.delete(OLD_ROOM, &test), Ok(ended(&[OLD_ROOM], true)));
+        assert_eq!(*test_held.lock().unwrap(), [TEST_ROOM]);
+        assert_eq!(*own_held.lock().unwrap(), [ROOM], "the new one is kept");
+        assert!(room::path(d.path(), "Moved").exists());
+    }
+
+    #[test]
+    fn a_move_that_starts_while_the_old_room_goes_keeps_the_new_one() {
+        let d = tempfile::tempdir().unwrap();
+        let (own_down, test_down) = (Arc::default(), Arc::default());
+        let (own, own_held) = server(&[ROOM], &own_down);
+        let (test, test_held) = server(&[OLD_ROOM, TEST_ROOM], &test_down);
+        let mut r = on_servers(d.path(), &own, &test);
+        let old = room::new_room("Moved", &test, OLD_ROOM, "org_1", 0);
+        HostRoom::new(d.path(), old.moved_to(&own, ROOM, "org_1", "host", 0)).unwrap();
+        // The move writes its record once Stop sharing has asked for the old room to go.
+        let record = d.path().join("project-server/Moved.json");
+        let binding = serde_json::json!({"relay": own, "room": ROOM, "by": "Ada", "asked": 1,
+            "moved": null, "nothing_there": false, "chat_from": null});
+        let token = Arc::clone(&r.token);
+        r.token = Arc::new(move || {
+            std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+            std::fs::write(&record, binding.to_string()).unwrap();
+            token()
+        });
+        // The caller ends the streams of each room named here, and says the project is still shared.
+        let ended = r.delete(ROOM, &own).unwrap();
+        assert_eq!(ended.rooms, [OLD_ROOM]);
+        assert!(ended.still_shared);
+        assert_eq!(*test_held.lock().unwrap(), [TEST_ROOM], "the old room went");
+        assert_eq!(*own_held.lock().unwrap(), [ROOM], "the new one didn't");
+        assert!(room::path(d.path(), "Moved").exists());
+    }
+
+    #[test]
+    fn a_move_that_starts_while_a_projects_sharing_stops_keeps_its_room() {
+        let d = tempfile::tempdir().unwrap();
+        let down = Arc::default();
+        let (own, held) = server(&[ROOM, OLD_ROOM], &down);
+        let mut r = on_servers(d.path(), &own, NOWHERE);
+        let old = room::new_room("Moved", &own, OLD_ROOM, "org_1", 0);
+        HostRoom::new(d.path(), old.moved_to(&own, ROOM, "org_1", "host", 0)).unwrap();
+        let record = d.path().join("project-server/Moved.json");
+        let binding = serde_json::json!({"relay": own, "room": ROOM, "by": "Ada", "asked": 1});
+        let token = Arc::clone(&r.token);
+        r.token = Arc::new(move || {
+            std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+            std::fs::write(&record, binding.to_string()).unwrap();
+            token()
+        });
+        let shares = crate::item_shares::Shares::new(d.path().to_path_buf());
+        assert_eq!(
+            r.close("Moved", false, &shares),
+            Err(crate::server_move::MAYBE_KEPT.to_string())
+        );
+        assert_eq!(*held.lock().unwrap(), [ROOM], "only the old one went");
+        assert!(room::path(d.path(), "Moved").exists());
+    }
+
+    #[test]
+    fn a_move_that_starts_while_only_the_old_room_goes_still_says_that_one_ended() {
+        let d = tempfile::tempdir().unwrap();
+        let (own_down, test_down) = (Arc::default(), Arc::default());
+        let (own, own_held) = server(&[ROOM], &own_down);
+        let (test, test_held) = server(&[OLD_ROOM, TEST_ROOM], &test_down);
+        let mut r = on_servers(d.path(), &own, &test);
+        let old = room::new_room("Moved", &test, OLD_ROOM, "org_1", 0);
+        HostRoom::new(d.path(), old.moved_to(&own, ROOM, "org_1", "host", 0)).unwrap();
+        let record = d.path().join("project-server/Moved.json");
+        let binding = serde_json::json!({"relay": own, "room": ROOM, "by": "Ada", "asked": 1,
+            "moved": null, "nothing_there": false, "chat_from": null});
+        let token = Arc::clone(&r.token);
+        r.token = Arc::new(move || {
+            std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+            std::fs::write(&record, binding.to_string()).unwrap();
+            token()
+        });
+        // The caller ends the streams of each room named here.
+        let ended = r.delete(OLD_ROOM, &test).unwrap();
+        assert_eq!(ended.rooms, [OLD_ROOM]);
+        assert!(ended.still_shared);
+        assert_eq!(*test_held.lock().unwrap(), [TEST_ROOM], "the old room went");
+        assert_eq!(*own_held.lock().unwrap(), [ROOM], "the new one didn't");
     }
 
     #[test]
@@ -4305,5 +4476,29 @@ mod tests {
             assert!(start.is_empty() && close.is_empty());
         }
         assert!(room::path(d.path(), "GONE").exists());
+    }
+
+    #[test]
+    fn a_room_that_is_a_projects_server_is_never_deleted_or_left() {
+        let d = tempfile::tempdir().unwrap();
+        HostRoom::new(d.path(), room::new_room("P", NOWHERE, ROOM, "t", 0)).unwrap();
+        crate::server_move::keep_moved(d.path(), "P");
+        let r = rooms(d.path());
+        let shares = crate::item_shares::Shares::new(d.path().to_path_buf());
+        let kept = Err(crate::server_move::KEPT.to_string());
+        assert_eq!(r.close("P", false, &shares), kept);
+        assert_eq!(r.close("P", true, &shares), kept);
+        // Known by the move's own record, which names its room.
+        assert_eq!(
+            r.delete("room", NOWHERE),
+            Err(RoomError::refused(crate::server_move::KEPT))
+        );
+        assert_eq!(r.move_room("P").map(|_| ()), kept);
+        assert_eq!(r.keep_server("P"), kept);
+        assert_eq!(r.keep_server("Q"), Ok(()));
+        // Nor closed at launch when the project isn't on this Mac's list.
+        let (start, close) = saved(d.path(), Ok(Some(Vec::new())), NOWHERE);
+        assert!(start.is_empty() && close.is_empty());
+        assert!(room::path(d.path(), "P").exists());
     }
 }

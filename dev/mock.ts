@@ -193,6 +193,8 @@
 //   researchers         the lead's two researchers: researcher 1 working on a question, researcher 2 idle
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
+//   servermove[=share_first|live_server_first|unfinished|fails|shared|unreadable]  Project details offers the first project's
+//                       move to a project server; fails: the move is refused
 //   restart=starting|failed  the local project's kitchen went down on its own (a Mac restart) and
 //                       Yoke is starting its agents again, or couldn't; Try again then brings them back;
 //                       mac-starting|mac-failed: the same for the other Mac's agents
@@ -482,6 +484,12 @@ const mockNodeAgents: { id: string; name: string; project: string; life: string;
       ? [{ id: "mock-Atlas", name: "Atlas", project: "01SEEDLOCAL", life: "running", runtime: "claude", at: Date.now() }, { id: "mock-Birch", name: "Birch", project: "01SEEDLOCAL", life: "running", runtime: "codex", at: Date.now() - 1 }]
       : [];
 const mockModels = new Map<string, { model?: string; effort?: string }>();
+const serverMoveMode = params.get("servermove");
+let mockServerMove: Record<string, unknown> = serverMoveMode === null ? { state: "hidden" }
+  : serverMoveMode === "shared" ? { state: "ready", people: 2, refused: "Blue uses the same bd as this project, so moving this one would make bd read-only for Blue too, for good. Remove Blue from Yoke or give it a bd of its own, then try again." }
+  : serverMoveMode === "unreadable" ? { state: "unreadable", why: "Yoke can't read its record of whether this project moved to its project server (project-server/p1.json in Yoke's data folder), so it can't tell whether its tasks and chat here are current. Until it can, nothing here is sent there or changed." }
+  : ["share_first", "live_server_first", "unfinished"].includes(serverMoveMode) ? { state: serverMoveMode, people: 2 }
+  : { state: "ready", people: 2 };
 /** The first project's bd copy of its project server (`bdcopy`), or none: it hasn't moved. */
 const mockCopy = params.has("bdcopy")
   ? { seq: 12, matched: Date.now(), put_back: ["yoke-7k2.4"], only_in_bd: ["yoke-7k2", "crawl-rate-cap"], comments_only_in_bd: [], status_bd_lacks: [], not_taken: [] }
@@ -2963,6 +2971,15 @@ mockIPC(async (cmd, args) => {
       const r = { online: !cutOff, cut_off: cutOff, movable: params.has("testserver"), members: [{ id: "m1", name: "Sam", admitted: false, role: "collaborator" }, { id: "m2", name: "Ada", admitted: true, role: "viewer" }], held: [] };
       rooms.set(a.id, r);
       return r;
+    }
+    // ?servermove: where Project details says the first project stands; pressing the move moves it.
+    case "server_move_state":
+      if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped." };
+      return a.id === "01SEEDLOCAL" ? mockServerMove : { state: "hidden" };
+    case "server_move": {
+      await new Promise((r) => setTimeout(r, 400));
+      if (params.get("servermove") === "fails") throw { kind: "failed", message: "Yoke can't reach the project server: it answered 503." };
+      return (mockServerMove = { state: "moved", by: "DROdio", at: Date.UTC(2026, 11, 20, 12) });
     }
     case "room_move": {
       const r = rooms.get(a.id) as Record<string, unknown> | undefined;

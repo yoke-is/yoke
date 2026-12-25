@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::bridge::{KitchenBridge, Result};
+use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::project_tasks::{self, Bd, Mirrored, NotMirrored};
 use crate::store::{read_json, write_json, Project};
 
@@ -50,6 +50,9 @@ pub struct Copy {
     pub status_bd_lacks: Vec<(String, String)>,
     #[serde(default)]
     pub not_taken: Vec<String>,
+    /// Why Yoke can't tell whether bd here is a copy at all. Never kept in the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<String>,
 }
 
 fn path(dir: &Path, project: &str) -> PathBuf {
@@ -153,10 +156,11 @@ pub(crate) fn mirror_project(
         return read(dir, &project.id);
     }
     let before = read(dir, &project.id)?;
-    let room = project_tasks::room_of(dir, &project.id);
+    let room = project_tasks::room_of(dir, &project.id).map_err(BridgeError::Refused)?;
     let bd = Bd {
         folder: project.folder.clone().into(),
         path,
+        room: room.clone().unwrap_or_default(),
     };
     let (copy, put_back) = pass(dir, &project.id, room.as_deref(), now, |since| {
         let server = server(&project.id)?;
@@ -182,11 +186,40 @@ pub(crate) fn mirror_project(
 }
 
 /// Whether `project` is one whose bd is a copy this Mac keeps from the server.
-pub(crate) fn kept_here(project: &Project) -> bool {
-    project.is_local() && project_tasks::moved(Path::new(&project.folder))
+/// An error, for the person, when its record can't be read: it may be one.
+pub(crate) fn kept_here(dir: &Path, project: &Project) -> std::result::Result<bool, String> {
+    Ok(project.is_local() && crate::server_move::moved(dir, &project.id)?.is_some())
 }
 
-/// The server of a moved project whose room this Mac keeps.
+/// `kept_here` for what is safe to hold back: a project whose record can't be read may have moved.
+pub(crate) fn may_be_kept_here(dir: &Path, project: &Project) -> bool {
+    kept_here(dir, project).unwrap_or(true)
+}
+
+/// What the Board says of `project`'s bd: what `copy` finds when it is a copy, that Yoke can't tell
+/// when its record can't be read, that a move of it was cut off, and nothing for any other project.
+pub(crate) fn on_board(
+    dir: &Path,
+    project: &Project,
+    copy: impl FnOnce() -> Result<Copy>,
+) -> Result<Option<Copy>> {
+    match kept_here(dir, project) {
+        Ok(true) => copy().map(Some),
+        Ok(false) => {
+            Ok(crate::server_move::unsettled(dir, &project.id).map(|why| unread(why.into())))
+        }
+        Err(why) => Ok(Some(unread(why))),
+    }
+}
+
+fn unread(why: String) -> Copy {
+    Copy {
+        unread: Some(why),
+        ..Copy::default()
+    }
+}
+
+/// The server of a moved project.
 pub(crate) fn server_of(
     dir: &Path,
 ) -> impl Fn(&str) -> std::result::Result<Box<dyn project_tasks::Server>, String> + '_ {
@@ -200,6 +233,10 @@ pub(crate) fn tick(
     running: &dyn Fn() -> bool,
 ) -> Result<()> {
     let dir = bridge.store().dir();
+    let mut search = || bridge.local_search_path();
+    if let Err(e) = crate::server_move::open_left(dir, running, &crate::chat::now_ms, &mut search) {
+        crate::applog::write(&format!("bd left read-only by a move: {e}"));
+    }
     let projects = bridge.store().load_projects()?.unwrap_or_default();
     tick_with(
         dir,
@@ -224,7 +261,8 @@ pub(crate) fn tick_with(
         if !running() {
             break;
         }
-        if !hosts(&project.id) || !kept_here(project) {
+        // One whose record can't be read has no server to ask; the Board says so.
+        if !hosts(&project.id) || kept_here(dir, project) != Ok(true) {
             continue;
         }
         let path = match &path {
@@ -306,8 +344,13 @@ mod tests {
         let Some((folder, bd)) = tracker() else {
             return;
         };
+        // The room `keep_moved` says it went to.
+        let bd = Bd {
+            room: "room".into(),
+            ..bd
+        };
         let fake = Rc::new(Fake::default());
-        let moved = project_tasks::import(&bd, fake.as_ref()).unwrap();
+        let moved = project_tasks::import(&bd, fake.as_ref(), false).unwrap();
         assert_eq!(moved.seq, 4);
         fake.change(
             "tt-3",
@@ -327,6 +370,9 @@ mod tests {
             project("p-joined", folder.path(), "local"),
         ];
         let dir = tempfile::tempdir().unwrap();
+        for id in ["p-moved", "p-remote", "p-joined"] {
+            crate::server_move::keep_moved(dir.path(), id);
+        }
         let asked = RefCell::new(Vec::new());
         let server = |id: &str| -> std::result::Result<Box<dyn project_tasks::Server>, String> {
             asked.borrow_mut().push(id.to_string());
@@ -361,6 +407,24 @@ mod tests {
         assert_eq!(bd.title("tt-3"), "Renamed on the server");
         let copy = read(dir.path(), "p-moved").unwrap();
         assert_eq!((copy.seq, copy.error), (5, None));
+    }
+
+    #[test]
+    fn the_board_says_when_yoke_cant_tell_whether_bd_is_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let project: Project = serde_json::from_value(serde_json::json!({ "id": "P",
+            "name": "Site", "folder": dir.path(), "kitchen": { "host": "local", "name": "k" } }))
+        .unwrap();
+        let board = |copy: fn() -> Result<Copy>| on_board(dir.path(), &project, copy).unwrap();
+        assert_eq!(board(|| unreachable!()), None);
+        crate::server_move::keep_moved(dir.path(), "P");
+        assert_eq!(board(|| Ok(Copy::default())), Some(Copy::default()));
+        std::fs::write(dir.path().join("project-server/P.json"), "{").unwrap();
+        let said = board(|| unreachable!()).unwrap().unread.unwrap();
+        assert!(
+            said.starts_with("Yoke can't read its record of whether this project moved"),
+            "{said}"
+        );
     }
 
     #[test]

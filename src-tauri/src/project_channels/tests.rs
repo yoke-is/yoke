@@ -238,13 +238,9 @@ fn the_window_is_told_when_a_projects_channels_change_and_only_then() {
     let d = rig.dir.path();
     let folder = d.join("project");
     std::fs::create_dir_all(folder.join(".beads")).unwrap();
-    std::fs::write(
-        folder.join(".beads/config.yaml"),
-        crate::project_tasks::LOCK,
-    )
-    .unwrap();
     let project = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
-    assert!(crate::bd_mirror::kept_here(&project));
+    crate::server_move::keep_moved(d, &project.id);
+    assert_eq!(crate::bd_mirror::kept_here(d, &project), Ok(true));
     struct Shared(std::rc::Rc<Log>);
     impl Server for Shared {
         fn ask(&self, m: &str, p: &str, b: Option<Value>) -> std::result::Result<Value, Refusal> {
@@ -397,7 +393,7 @@ fn an_answer_said_in_another_channel_leaves_the_question_in_its_own() {
 }
 
 #[test]
-fn no_channel_changes_while_the_folder_that_says_the_project_moved_cant_be_read() {
+fn no_channel_changes_while_the_record_that_says_the_project_moved_cant_be_read() {
     let rig = crate::bridge::tests::Rig::new();
     let d = rig.dir.path();
     let project = rig.project(
@@ -409,6 +405,14 @@ fn no_channel_changes_while_the_folder_that_says_the_project_moved_cant_be_read(
     let log = Log::new();
     add(d, &project.id, Some(&log), "Plans", None, None, "Hana").unwrap();
     assert!(server_of(d, &project).is_err());
+    // A record of the move that can't be read: the server's channels are still not changed here.
+    let record = d.join(format!("project-server/{}.json", project.id));
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, "not json").unwrap();
+    assert!(
+        server_of(d, &project).is_err(),
+        "a record that can't be read"
+    );
 }
 
 #[test]
@@ -965,11 +969,7 @@ fn a_moved_projects_channels_dont_change_while_everything_is_stopped() {
     let project = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
     std::fs::write(d.join(crate::stop::FILE), "{}").unwrap();
     assert!(server_of(d, &project).unwrap().is_none(), "not moved");
-    std::fs::write(
-        folder.join(".beads/config.yaml"),
-        crate::project_tasks::LOCK,
-    )
-    .unwrap();
+    crate::server_move::keep_moved(d, &project.id);
     let why = server_of(d, &project).err().unwrap().to_string();
     assert!(why.contains("Everything is stopped"), "{why}");
 }

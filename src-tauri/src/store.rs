@@ -771,6 +771,7 @@ impl Store {
         let memory = self.memory_lock(id);
         let _memory = memory.lock().unwrap_or_else(|e| e.into_inner());
         let _g = self.lock();
+        crate::server_move::keep_room(self.dir(), id).map_err(io::Error::other)?;
         let mut file = self.load_projects_file()?.unwrap_or_default();
         let project = file
             .projects

@@ -1640,7 +1640,7 @@ fn moved_to(
     project: &Project,
     servers: &Servers,
 ) -> Result<Option<Box<dyn project_tasks::Server>>> {
-    if !crate::bd_mirror::kept_here(project) {
+    if !crate::bd_mirror::kept_here(b.store().dir(), project).map_err(BridgeError::Refused)? {
         return Ok(None);
     }
     if b.store().dir().join(crate::stop::FILE).try_exists()? {
@@ -4469,14 +4469,10 @@ mod tests {
         let rig = crate::bridge::tests::Rig::new();
         let folder = rig.dir.path().join("project");
         std::fs::create_dir_all(folder.join(".beads")).unwrap();
-        if moved {
-            std::fs::write(
-                folder.join(".beads/config.yaml"),
-                format!("{}\n", project_tasks::LOCK),
-            )
-            .unwrap();
-        }
         let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        if moved {
+            crate::server_move::keep_moved(rig.bridge.store().dir(), &p.id);
+        }
         let server = std::rc::Rc::new(project_tasks::tests::Fake::default());
         server.change(
             "p-1",
@@ -4484,6 +4480,25 @@ mod tests {
                 "labels": ["needs-you", "ui"], "metadata": { "team": "x" } }),
         );
         (rig, p, server)
+    }
+
+    #[test]
+    fn a_change_is_refused_while_the_record_of_a_move_cant_be_read() {
+        let (rig, p, server) = on_server(true);
+        let record = format!("project-server/{}.json", p.id);
+        std::fs::write(rig.bridge.store().dir().join(record), "{").unwrap();
+        let why = moved_to(&rig.bridge, &p, &the(&server)).err().unwrap();
+        let why = why.to_string();
+        assert!(
+            why.contains("can't read its record of whether this project moved"),
+            "{why}"
+        );
+        // An agent isn't told to save memories in a bd that may be a copy.
+        assert!(
+            crate::storage::brief(rig.bridge.store(), &p)
+                .unwrap()
+                .server_memory
+        );
     }
 
     fn the(

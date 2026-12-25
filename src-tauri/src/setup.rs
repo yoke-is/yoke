@@ -521,6 +521,15 @@ pub fn edit_project(
                 "The project folder must be an absolute path.".into(),
             ));
         }
+        let new = Path::new(folder.trim());
+        crate::server_move::keep_folder(b.store().dir(), id, new, &|room| {
+            b.local_search_path().is_ok_and(|path| {
+                let (folder, room) = (new.into(), room.into());
+                let bd = crate::project_tasks::Bd { folder, path, room };
+                bd.shut_here().unwrap_or(false)
+            })
+        })
+        .map_err(crate::bridge::BridgeError::Refused)?;
         let all = b.store().load_projects()?.unwrap_or_default();
         if all.iter().any(|p| {
             p.id != id

@@ -732,6 +732,7 @@ describe("Stop sharing that gets no clear answer", () => {
   it.each([
     [{ kind: "signed_out", message: "signed out; sign in again" }, "Stop sharing didn't go through for Website: you're signed out. Log in, then try again."],
     [{ kind: "sign_in_unreachable", message: "Yoke can't reach its sign-in service. Check your connection, then try again." }, "Stop sharing didn't go through for Website: Yoke can't reach its sign-in service. Check your connection, then try again."],
+    [{ kind: "refused", message: "A move of this project to its project server isn't settled, so that server may hold the only live copy of its tasks. Finish the move in Project details first." }, "Stop sharing didn't go through for Website: A move of this project to its project server isn't settled, so that server may hold the only live copy of its tasks. Finish the move in Project details first."],
     [{ kind: "old_room_kept", message: "Sharing didn't stop: the project's room on Yoke's test server couldn't be deleted, so its links would still let people in. Try again in a minute." }, "Stop sharing didn't finish for Website: Yoke couldn't confirm that its share on Yoke's test server was deleted. Try again in a minute."],
   ])("says plainly that it didn't go through, and why (%#)", async (why, says) => {
     const h = byHand();

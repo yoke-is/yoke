@@ -82,6 +82,7 @@ import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
 import { firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
+import { readServerMove, serverMoveFact } from "../serverMove";
 import { channelsFrom } from "../attention";
 import { mentionChannels } from "./channelsPanel";
 import { admittedMembers, needsYokeUpdate, roomMembers, waitingCards } from "../room";
@@ -2123,17 +2124,25 @@ function facts(p: Project): HTMLElement {
       ]),
       h("dt", {}, "Accountable"),
       h("dd", {}, projectAccountableHost(p)),
+      ...serverMoveFact(p),
     ),
     factsContext(p, label),
   );
   const saved = scroller(p.id);
   const details = h("details", { class: "project-facts" }, h("summary", {}, "Project details"), content);
   details.open = saved.factsOpen || beads === false || (beads !== undefined && typeof beads === "object");
-  details.addEventListener("toggle", () => { if (details.isConnected) saved.factsOpen = details.open; });
+  if (saved.factsOpen) readServerMove(p);
+  details.addEventListener("toggle", () => {
+    if (!details.isConnected) return;
+    if (details.open && !saved.factsOpen) readServerMove(p, true);
+    saved.factsOpen = details.open;
+  });
   // The press is kept at once, as updatesFold does: a redraw held during it comes before the toggle
   // event and rebuilds this.
   details.querySelector("summary")?.addEventListener("click", (e) => {
-    if (!e.defaultPrevented) saved.factsOpen = !details.open;
+    if (e.defaultPrevented) return;
+    saved.factsOpen = !details.open;
+    if (!details.open) readServerMove(p, true);
   });
   return details;
 }

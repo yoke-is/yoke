@@ -1,14 +1,15 @@
 //! Moves a project's tasks and memories from bd on its creator's Mac to the project server, once, and from then on
 //! keeps bd there as a read-only copy of the server's log. bd refuses direct writes; what gets into it
-//! some other way is put back to what the server says, and named. The app doesn't move a project
-//! yet; for one that has moved, it keeps bd's copy current (`bd_mirror`) and sends the Board's
+//! some other way is put back to what the server says, and named. No released build moves a project
+//! yet (`OFFERED` in `server_move`); for one that has moved, the app keeps bd's copy current (`bd_mirror`) and sends the Board's
 //! writes ([`board`]) and agents' memories ([`remember`]) to the server.
 
 use crate::exec::{self, Spec};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 pub mod board;
 
@@ -21,9 +22,13 @@ const BATCH_BYTES: usize = 1_500_000;
 const COMMENT_MAX: usize = 1024 * 1024;
 /// What stands in for a picture in a comment too long to send.
 const PICTURE_NOTE: &str = "[picture: kept in bd on the Mac this project came from]";
-/// The line that makes bd refuse writes, marked so only Yoke's own is ever taken out again.
-pub(crate) const LOCK: &str =
+/// The start of the line that makes bd refuse writes, which ends by naming the room it was shut for:
+/// projects can share one bd (git worktrees do), and only the one that shut it may open it.
+const LOCK: &str =
     "readonly: true # Yoke: the project server holds these tasks, and bd is a copy of it";
+
+/// Why a bd shut for another project isn't used.
+pub const TAKEN: &str = "Another project that uses the same bd is on its project server, or a move of it there isn't settled, so bd is read-only for that one. If no other project uses it, take the readonly line out of config.yaml in bd's folder (.beads), then try again.";
 
 type Row = Map<String, Value>;
 
@@ -67,12 +72,19 @@ const MADE: &[&str] = &["created_at", "created_by"];
 /// The project server's API for one project.
 pub trait Server {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal>;
+    /// `ask`, sent once and never again when no answer comes.
+    fn ask_once(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        self.ask(method, path, body)
+    }
 
     /// The id of the person it is asked as, when that is known.
     fn person(&self) -> Option<String> {
         None
     }
 }
+
+/// The code of a refusal made on this Mac, before anything was sent.
+pub const NOT_SENT: &str = "not_sent";
 
 /// Why the server didn't do something: its own code for it (`http_NNN` when it answered with a
 /// status but named none), or none when it couldn't be asked or its answer couldn't be read.
@@ -89,6 +101,16 @@ impl Refusal {
         self.code.is_none() && self.why == UNREAD_WRITE
     }
 
+    /// What to say when the server holds nothing of the project any more: its room was deleted, or
+    /// the account that made it was.
+    pub(crate) fn gone(&self) -> Option<&'static str> {
+        match self.code.as_deref()? {
+            "no_room" => Some(ROOM_GONE),
+            "project_erased" => Some(ERASED),
+            _ => None,
+        }
+    }
+
     /// Whether the server answered and may have done what was asked all the same. A write that got
     /// no answer at all may have been made too; that one still counts as not made here.
     pub(crate) fn maybe_done(&self) -> bool {
@@ -102,6 +124,33 @@ impl From<Refusal> for String {
     }
 }
 
+/// Said when the person signed in isn't the one whose project it is.
+pub(crate) const NOT_THEIRS: &str = "Only the person who shared this project can do that on its server. Sign in to Yoke as them, then try again.";
+
+/// What the person is told when the server refused with `code`, naming the `task` it did, if any.
+/// The code itself goes to Yoke's log.
+fn refused(code: &str, task: Option<&str>) -> String {
+    match (code, code.strip_prefix("bad_"), task) {
+        ("not_member" | "host_only" | "owner_only", ..) => NOT_THEIRS.into(),
+        ("http_413", ..) => "What Yoke sent is too big for the project server.".into(),
+        // A field the server doesn't know: which one isn't said, so nobody can change it.
+        (_, Some(field), Some(task)) if field != "field" => format!(
+            "The project server can't take the {} of {task}. Change it in bd, then try again.",
+            field.replace('_', " ")
+        ),
+        (_, Some(field), None) if field != "field" => {
+            format!(
+                "The project server can't take the {} it was sent.",
+                field.replace('_', " ")
+            )
+        }
+        (_, _, Some(task)) => {
+            format!("The project server didn't take {task}. Yoke's log says why.")
+        }
+        _ => "The project server refused what Yoke asked. Yoke's log says why.".into(),
+    }
+}
+
 /// Said when the server doesn't take the sign-in Yoke sent.
 pub(crate) const SIGN_IN_AGAIN: &str =
     "The project server didn't accept your sign-in. Sign out, log in again, then try again.";
@@ -110,15 +159,6 @@ pub(crate) const SIGN_IN_AGAIN: &str =
 pub struct Project {
     url: String,
     token: crate::relay::Token,
-}
-
-impl Project {
-    pub fn new(relay: &str, room: &str, token: crate::relay::Token) -> Project {
-        Project {
-            url: format!("{}/api/projects/{room}", relay.trim_end_matches('/')),
-            token,
-        }
-    }
 }
 
 /// Said when the server answered a write and its answer couldn't be read.
@@ -140,12 +180,21 @@ fn retried(status: u16) -> bool {
     matches!(status, 408 | 425 | 429)
 }
 
-impl Server for Project {
-    fn person(&self) -> Option<String> {
-        crate::auth::sub_claim(&(self.token)().ok()?)
+impl Project {
+    pub fn new(relay: &str, room: &str, token: crate::relay::Token) -> Project {
+        Project {
+            url: format!("{}/api/projects/{room}", relay.trim_end_matches('/')),
+            token,
+        }
     }
 
-    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+    fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        most: u64,
+    ) -> Result<Value, Refusal> {
         let unasked = |why: String| Refusal { code: None, why };
         let agent = ureq::AgentBuilder::new().timeout(SERVER_TIMEOUT).build();
         // A write carries an id the server runs once, so one whose answer was lost can go again.
@@ -183,28 +232,41 @@ impl Server for Project {
                 // A timeout or a busy server is worth asking again, like a 5xx.
                 Err(ureq::Error::Status(code, r)) if code < 500 && !retried(code) => {
                     let said: Value = r.into_json().unwrap_or_default();
-                    let named = said["task"].as_str().map(|t| format!(" for {t}"));
-                    let error = said["error"].as_str().unwrap_or("no reason given");
+                    let task = said["task"].as_str();
                     // It answered, so it has a code even when its body names none.
-                    let named_code = said["error"].as_str().map(str::to_string);
+                    let named = said["error"].as_str().map(str::to_string);
+                    let named = named.unwrap_or_else(|| format!("http_{code}"));
+                    log_failure(&format!(
+                        "the project server refused {method} {path}: {code} {named}{}",
+                        task.map(|t| format!(" for {t}")).unwrap_or_default()
+                    ));
                     return Err(Refusal {
-                        code: Some(named_code.unwrap_or_else(|| format!("http_{code}"))),
-                        why: format!(
-                            "The project server refused ({code} {error}){}.",
-                            named.unwrap_or_default()
-                        ),
+                        why: refused(&named, task),
+                        code: Some(named),
                     });
                 }
                 Err(ureq::Error::Status(code, _)) => format!("it answered {code}"),
                 Err(ureq::Error::Transport(t)) => t.kind().to_string(),
             };
-            if tries == 3 {
+            if tries == most {
                 return Err(unasked(format!(
                     "Yoke can't reach the project server: {failed}."
                 )));
             }
             std::thread::sleep(Duration::from_secs(tries));
         }
+    }
+}
+
+impl Server for Project {
+    fn person(&self) -> Option<String> {
+        crate::auth::sub_claim(&(self.token)().ok()?)
+    }
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        self.send(method, path, body, 3)
+    }
+    fn ask_once(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        self.send(method, path, body, 1)
     }
 }
 
@@ -215,14 +277,16 @@ type Held = (BTreeMap<String, Task>, BTreeMap<String, String>);
 pub struct Bd {
     pub folder: PathBuf,
     pub path: String,
+    /// The room of the project server this project moves to, or moved to.
+    pub room: String,
 }
 
 impl Bd {
-    fn run(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
+    fn ask(&self, args: &[&str], stdin: Option<&str>) -> Result<exec::Output, String> {
         // Either would point bd at some other project's tracker, whatever folder it runs in.
         let here = ["-u", "BEADS_DIR", "-u", "BEADS_DB", "bd"];
         let args: Vec<String> = here.iter().chain(args).map(|s| s.to_string()).collect();
-        let out = exec::run(Spec {
+        exec::run(Spec {
             program: "/usr/bin/env",
             args: &args,
             cwd: &self.folder,
@@ -230,14 +294,49 @@ impl Bd {
             stdin,
             timeout: BD_TIMEOUT,
         })
-        .map_err(|e| format!("bd: {e}"))?;
+        .map_err(|e| {
+            crate::applog::write(&format!("bd in {}: {e}", self.folder.display()));
+            match e {
+                exec::ExecError::Spawn(_) => format!(
+                    "Yoke couldn't run bd in {}. Check that the folder is there.",
+                    self.folder.display()
+                ),
+                exec::ExecError::Timeout { .. } => {
+                    "bd took too long to answer. Try again in a moment.".into()
+                }
+            }
+        })
+    }
+
+    fn run(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
+        let out = self.ask(args, stdin)?;
         if out.success() {
             return Ok(out.stdout);
         }
-        let said = [&out.stderr, &out.stdout]
-            .into_iter()
-            .find_map(|s| s.lines().find(|l| !l.trim().is_empty()));
-        Err(format!("bd: {}", said.unwrap_or("it failed")))
+        // Never all it was given: a task's words may be in it.
+        let what = args.iter().find(|a| !a.starts_with('-') && **a != "yoke");
+        self.failed(what.unwrap_or(&""), &out);
+        let folder = self.folder.display();
+        Err(if read_only(&out) {
+            format!("bd is read-only in {folder}.")
+        } else {
+            format!("bd couldn't do what Yoke asked in {folder}. Yoke's log says why.")
+        })
+    }
+
+    /// Puts in Yoke's log why bd failed. Never bd's output, which may hold tasks.
+    fn failed(&self, what: &str, out: &exec::Output) {
+        log_failure(&self.failure(what, out));
+    }
+
+    fn failure(&self, what: &str, out: &exec::Output) -> String {
+        let why = out.stderr.lines().find(|l| !l.trim().is_empty());
+        format!(
+            "bd {what} in {}: exit {:?}: {}",
+            self.folder.display(),
+            out.code,
+            why.unwrap_or("it gave no reason")
+        )
     }
 
     /// Yoke's own write to the copy. It stays on this Mac: every Mac's copy comes from the server.
@@ -255,7 +354,7 @@ impl Bd {
             if !line.trim_start().starts_with('{') {
                 continue;
             }
-            let row: Row = serde_json::from_str(line).map_err(|e| format!("bd export: {e}"))?;
+            let row: Row = serde_json::from_str(line).map_err(|e| unread("bd export", &e))?;
             if row.get("_type").is_some_and(|t| t == "memory") {
                 let (Some(key), Some(text)) = (row["key"].as_str(), row["value"].as_str()) else {
                     return Err("bd gave a memory Yoke can't read.".into());
@@ -276,7 +375,7 @@ impl Bd {
     /// Every status bd takes: its own and any the project configured.
     fn statuses(&self) -> Result<BTreeSet<String>, String> {
         let said = self.run(&["statuses", "--json"], None)?;
-        let all: Value = serde_json::from_str(&said).map_err(|e| format!("bd statuses: {e}"))?;
+        let all: Value = serde_json::from_str(&said).map_err(|e| unread("bd statuses", &e))?;
         Ok(["built_in_statuses", "custom_statuses"]
             .into_iter()
             .flat_map(|k| all[k].as_array().cloned().unwrap_or_default())
@@ -284,66 +383,228 @@ impl Bd {
             .collect())
     }
 
-    fn config(&self) -> Result<PathBuf, String> {
-        let said = self.run(&["where", "--json"], None)?;
-        let at: Value = serde_json::from_str(&said).map_err(|e| format!("bd where: {e}"))?;
-        let at = at["path"]
-            .as_str()
-            .ok_or("bd doesn't say where it keeps its files")?;
-        Ok(Path::new(at).join("config.yaml"))
+    /// Where bd says it keeps its files here. None where there is no bd.
+    fn at(&self) -> Result<Option<PathBuf>, String> {
+        let out = self.ask(&["where", "--json"], None)?;
+        let said: Value = serde_json::from_str(&out.stdout).unwrap_or_default();
+        if said["error"] == "no_beads_directory" {
+            return Ok(None);
+        }
+        if let Some(at) = said["path"].as_str() {
+            return Ok(Some(at.into()));
+        }
+        self.failed("where", &out);
+        let folder = self.folder.display();
+        Err(format!("Yoke couldn't ask bd where it keeps its files for {folder}. Check that bd works there, then try again."))
     }
 
-    /// Makes bd refuse writes, and checks that it does.
-    fn lock(&self) -> Result<(), String> {
+    /// `at` and its settings file, whichever names lead to them.
+    pub(crate) fn home(&self) -> Result<Option<Home>, String> {
+        let Some(at) = self.at()? else {
+            return Ok(None);
+        };
+        let real = |path: &Path| {
+            path.canonicalize().map_err(|e| {
+                let at = path.display().to_string();
+                format!("Yoke couldn't find {at}: {}.", why_not(&at, &e))
+            })
+        };
+        let folder = real(&at)?;
+        let settings = folder.join("config.yaml");
+        // bd does without one.
+        let settings = match settings.exists() {
+            true => real(&settings)?,
+            false => settings,
+        };
+        Ok(Some(Home { folder, settings }))
+    }
+
+    fn config(&self) -> Result<PathBuf, String> {
+        let at = self.at()?.ok_or_else(|| {
+            let folder = self.folder.display();
+            format!("bd has no files for {folder}.")
+        })?;
+        Ok(at.join("config.yaml"))
+    }
+
+    /// bd's settings file and what it says: nothing when bd does without it. One that can't be read
+    /// is an error, so it is never taken for empty and written over.
+    fn settings(&self) -> Result<(PathBuf, String), String> {
         let config = self.config()?;
-        let now = std::fs::read_to_string(&config).unwrap_or_default();
-        if let Some(locked) = locked(&now)? {
-            std::fs::write(&config, locked).map_err(|e| format!("{}: {e}", config.display()))?;
+        match std::fs::read_to_string(&config) {
+            Ok(now) => Ok((config, now)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && config.is_symlink() => {
+                Err(format!(
+                    "bd's settings file {} is a link to a file that isn't there, so Yoke left it alone. Put that file back or remove the link, then try again.",
+                    config.display()
+                ))
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && config.parent().is_some_and(Path::is_dir) =>
+            {
+                Ok((config, String::new()))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Err(format!(
+                "Yoke can't read bd's settings in {}, so it left them alone. Save it as UTF-8, then try again.",
+                config.display()
+            )),
+            Err(e) => Err(format!(
+                "Yoke couldn't read bd's settings in {}: {}.",
+                config.display(),
+                why_not("bd's settings", &e)
+            )),
+        }
+    }
+
+    /// Replaces bd's settings in `config` with `text`, whole or not at all.
+    fn set_settings(config: &Path, text: &str) -> Result<(), String> {
+        replace(config, text).map_err(|e| {
+            format!(
+                "Yoke couldn't change bd's settings in {}, so they are as they were: {}.",
+                config.display(),
+                why_not("bd's settings", &e)
+            )
+        })
+    }
+
+    /// Whether bd refuses writes because it was shut for this project.
+    pub(crate) fn shut_here(&self) -> Result<bool, String> {
+        let (_, config) = self.settings()?;
+        Ok(config
+            .lines()
+            .any(|l| l.trim_end() == lock_line(&self.room)))
+    }
+
+    /// Makes bd refuse writes for this project, and checks that it does. A bd shut for another one is
+    /// refused.
+    pub(crate) fn lock(&self) -> Result<(), String> {
+        let (config, now) = self.settings()?;
+        if let Some(locked) = locked(&now, &self.room)? {
+            Self::set_settings(&config, &locked)?;
         }
         // No task has this id, so a bd that doesn't refuse still changes nothing.
-        match self.run(&["update", "yoke-no-such-task", "--title", "x"], None) {
-            Err(e) if e.contains("read-only") => Ok(()),
-            _ => Err("This bd can't be made read-only. Update bd, then try again.".into()),
+        let out = self.ask(&["update", "yoke-no-such-task", "--title", "x"], None)?;
+        if !read_only(&out) {
+            self.failed("update", &out);
+            return Err("This bd can't be made read-only. Yoke's log says what it answered. Update bd, then try again.".into());
         }
+        Ok(())
     }
 
-    fn unlock(&self) -> Result<(), String> {
-        let config = self.config()?;
-        let now =
-            std::fs::read_to_string(&config).map_err(|e| format!("{}: {e}", config.display()))?;
+    /// Lets bd take writes again, if it was shut for this project.
+    pub(crate) fn unlock(&self) -> Result<(), String> {
+        let (config, now) = self.settings()?;
         let open: String = now
             .split_inclusive('\n')
-            .filter(|l| l.trim_end() != LOCK)
+            .filter(|l| l.trim_end() != lock_line(&self.room))
             .collect();
         if open != now {
-            std::fs::write(&config, open).map_err(|e| format!("{}: {e}", config.display()))?;
+            Self::set_settings(&config, &open)?;
         }
         Ok(())
     }
 }
 
-/// bd's settings with writes refused, or none when they already are.
-fn locked(config: &str) -> Result<Option<String>, String> {
+/// Where a bd keeps its files, and the file its settings are in, which may be a link's target.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Home {
+    pub folder: PathBuf,
+    pub settings: PathBuf,
+}
+
+/// Logs `line`, unless it was lately.
+fn log_failure(line: &str) {
+    static SAID: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if say_again(&mut said, line, Instant::now()) {
+        crate::applog::write(line);
+    }
+}
+
+/// Whether to log this again: at most once an hour, since a copy that can't be brought up to date fails
+/// every 30 seconds.
+fn say_again(said: &mut BTreeMap<String, Instant>, line: &str, now: Instant) -> bool {
+    said.retain(|_, at| now.duration_since(*at) < Duration::from_secs(3600));
+    let new = !said.contains_key(line);
+    if new {
+        said.insert(line.into(), now);
+    }
+    new
+}
+
+/// bd refused a write because it is shut, in its own words: another error may name a folder called
+/// read-only.
+fn read_only(out: &exec::Output) -> bool {
+    !out.success() && out.stderr.contains("not allowed in read-only mode")
+}
+
+/// bd answered something that isn't what it was asked for. What was wrong with it goes to Yoke's log.
+fn unread(what: &str, e: &serde_json::Error) -> String {
+    crate::applog::write(&format!("{what}: {e}"));
+    "bd gave an answer Yoke can't read. Yoke's log says more.".into()
+}
+
+/// Why a file couldn't be read or written, for the person. The system's own words go to Yoke's log,
+/// after `what` it was.
+pub(crate) fn why_not(what: &str, e: &std::io::Error) -> &'static str {
+    log_failure(&format!("{what}: {e}"));
+    match e.kind() {
+        std::io::ErrorKind::StorageFull => "this Mac's disk is full",
+        std::io::ErrorKind::PermissionDenied => "macOS doesn't let Yoke use it",
+        _ => "Yoke's log says why",
+    }
+}
+
+/// Puts `text` in the place of what `file` holds, once all of it is on the disk: a write that fails
+/// part way leaves the file as it was. One that is a link stays one.
+fn replace(file: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let real = match file.canonicalize() {
+        Ok(real) => real,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => file.into(),
+        Err(e) => return Err(e),
+    };
+    let next = real.with_extension(format!("yoke-{}.tmp", std::process::id()));
+    let done = (|| {
+        let mut to = std::fs::File::create(&next)?;
+        if let Ok(now) = real.metadata() {
+            to.set_permissions(now.permissions())?;
+        }
+        to.write_all(text.as_bytes())?;
+        to.sync_all()?;
+        std::fs::rename(&next, &real)
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(&next);
+    }
+    done
+}
+
+fn lock_line(room: &str) -> String {
+    format!("{LOCK} (room {room})")
+}
+
+/// bd's settings with writes refused for the project in `room`, or none when they already are.
+fn locked(config: &str, room: &str) -> Result<Option<String>, String> {
     if let Some(line) = config.lines().find(|l| l.starts_with("readonly:")) {
-        let value = line["readonly:".len()..]
-            .split('#')
-            .next()
-            .unwrap_or("")
-            .trim();
-        return match value {
-            "true" => Ok(None),
-            _ => Err(
-                "bd's config.yaml already sets readonly. Take that line out, then try again."
-                    .into(),
-            ),
-        };
+        if line.trim_end() == lock_line(room) {
+            return Ok(None);
+        }
+        if line.starts_with(LOCK) {
+            return Err(TAKEN.into());
+        }
+        // Even one that says true: it wouldn't say whose bd this is, and could be taken out any time.
+        return Err(
+            "bd's config.yaml already sets readonly. Take that line out, then try again.".into(),
+        );
     }
     let gap = if config.is_empty() || config.ends_with('\n') {
         ""
     } else {
         "\n"
     };
-    Ok(Some(format!("{config}{gap}{LOCK}\n")))
+    Ok(Some(format!("{config}{gap}{}\n", lock_line(room))))
 }
 
 /// A task as the server keeps it, with nothing in it that is empty, and its comments apart.
@@ -559,39 +820,149 @@ pub struct Moved {
     pub seq: u64,
 }
 
+/// How an import that didn't go through ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Failed {
+    /// Nothing moved, and nothing sent so far can still finish it. bd is as it was.
+    Unmoved {
+        why: String,
+        /// Whether copies already sent may still be on the server, out of every member's sight.
+        left: bool,
+        /// bd couldn't be opened again, which `why` says.
+        shut: bool,
+    },
+    /// The server has the tasks: this import's answer was lost, or an earlier one finished. bd is
+    /// read-only.
+    OnServer,
+    /// Only the server knows, and it didn't say, for this reason. bd is read-only, since two places
+    /// that both take writes is what must not happen.
+    Unknown(String),
+}
+
 /// Moves the project's tasks and memories from bd to the server, once. bd is made read-only first, so nothing changes
 /// under it, and stays so. The server's copy is compared with bd before it counts; when anything
-/// fails before that, bd is as it was and the import can be run again.
-pub fn import(bd: &Bd, server: &dyn Server) -> Result<Moved, String> {
-    // Asked before bd is touched: it may have moved already, or the server be out of reach.
-    server.ask("GET", "/import?after=0", None)?;
-    let held = match bd.lock().and_then(|()| bring(bd, server)) {
-        Ok(held) => held,
-        Err(e) => {
-            return Err(match bd.unlock() {
-                Ok(()) => e,
-                Err(shut) => format!("{e} bd is still read-only: {shut}"),
-            });
+/// fails before that, bd is as it was and the import can be run again. `earlier` is whether an import
+/// was started before and how it ended isn't known.
+pub fn import(bd: &Bd, server: &dyn Server, earlier: bool) -> Result<Moved, Failed> {
+    let earlier = match bd.shut_here() {
+        // Shut for this project already: an import was started, whatever is known of it.
+        Ok(shut) => earlier || shut,
+        Err(_) if earlier => true,
+        Err(why) => {
+            return Err(Failed::Unmoved {
+                why,
+                left: false,
+                shut: false,
+            })
         }
     };
+    let mut sent = false;
+    let mut finishing = false;
+    let why = match try_import(bd, server, &mut sent, &mut finishing) {
+        Ok(moved) => return Ok(moved),
+        Err(r) if r.code.as_deref() == Some("tasks_on_server") => {
+            return Err(keep_shut(bd, Failed::OnServer))
+        }
+        Err(r) => match r.gone() {
+            Some(why) => return Err(gone(bd, why)),
+            None => r.why,
+        },
+    };
+    let unsure = earlier || finishing;
+    Err(match unsure || sent {
+        true => take_back(bd, server, unsure, why),
+        false => unmoved(bd, why, false),
+    })
+}
+
+/// Settles an import started before without going on with it, for this reason. The server has it all,
+/// or drops what it was sent.
+pub fn settle(bd: &Bd, server: &dyn Server, why: String) -> Failed {
+    take_back(bd, server, true, why)
+}
+
+/// Drops what an import that failed for this reason sent. `unsure` is whether the server may have
+/// finished it all the same.
+fn take_back(bd: &Bd, server: &dyn Server, unsure: bool, why: String) -> Failed {
+    // An empty first batch drops what was sent and the import it belonged to. So once it is taken, a
+    // finish still on its way finds nothing to finish.
+    let left = match server.ask("POST", "/import", Some(json!({ "first": true }))) {
+        Ok(_) => false,
+        Err(r) if r.code.as_deref() == Some("tasks_on_server") => {
+            return keep_shut(bd, Failed::OnServer)
+        }
+        Err(r) => match r.gone() {
+            Some(why) => return gone(bd, why),
+            None if unsure => return keep_shut(bd, Failed::Unknown(r.why)),
+            None => true,
+        },
+    };
+    // Said of one write; by here it is known that none of it counts.
+    let why = match why == UNREAD_WRITE {
+        true => UNREAD_MOVE.to_string(),
+        false => why,
+    };
+    unmoved(bd, why, left)
+}
+
+/// Nothing moved, for this reason: bd takes writes again, when it can be made to.
+fn unmoved(bd: &Bd, why: String, left: bool) -> Failed {
+    let (why, shut) = match bd.unlock() {
+        Ok(()) => (why, false),
+        Err(_) if !bd.folder.exists() => (NO_FOLDER.to_string(), true),
+        Err(e) => (format!("{why} bd may still be read-only: {e}"), true),
+    };
+    Failed::Unmoved { why, left, shut }
+}
+
+const ROOM_GONE: &str = "Sharing for this project was stopped, so its project server holds nothing of it, and nothing was moved. To move the project, share it again first.";
+
+const ERASED: &str = "The account this project was being moved with was deleted, and what its project server held with it, so nothing was moved. The only copy is the one on this Mac.";
+
+/// The server holds nothing of the project for good, for this reason: no import can finish there any
+/// more, whatever became of an earlier one, so bd here has the only copy.
+fn gone(bd: &Bd, why: &str) -> Failed {
+    unmoved(bd, why.into(), false)
+}
+
+const UNREAD_MOVE: &str =
+    "Yoke couldn't read the project server's answer, so nothing was moved. Try again in a moment.";
+
+pub(crate) const NO_FOLDER: &str = "Nothing was moved, but Yoke can't find the project's folder, so bd there may still be read-only. Once the folder is back, Yoke opens it.";
+
+/// `end`, with bd read-only.
+fn keep_shut(bd: &Bd, end: Failed) -> Failed {
+    if let Err(e) = bd.lock() {
+        crate::applog::write(&format!("bd in {}: {e}", bd.folder.display()));
+    }
+    end
+}
+
+/// The import itself. `sent` is set once anything was sent, `finishing` once the finish was asked for.
+fn try_import(
+    bd: &Bd,
+    server: &dyn Server,
+    sent: &mut bool,
+    finishing: &mut bool,
+) -> Result<Moved, Refusal> {
+    let here = |why| Refusal { code: None, why };
+    // Asked before bd is touched: it may have moved already, or the server be out of reach.
+    server.ask("GET", "/import?after=0", None)?;
+    bd.lock().map_err(here)?;
+    let held = bring(bd, server, sent).map_err(here)?;
     let count = |of: &str| held[of].as_u64().unwrap_or_default();
     let (tasks, comments, memories) = (count("tasks"), count("comments"), count("memories"));
-    match server.ask("POST", "/import/finish", Some(held)) {
-        Ok(done) => Ok(Moved {
-            tasks,
-            comments,
-            memories,
-            seq: done["seq"].as_u64().unwrap_or_default(),
-        }),
-        Err(e) => {
-            // Only the server knows whether it finished. Unless it says the tasks are still bd's, bd stays
-            // shut, since two places that both take writes is what must not happen.
-            if server.ask("GET", "/import?after=0", None).is_ok() {
-                bd.unlock()?;
-            }
-            Err(e.why)
-        }
-    }
+    // Once: sent again, it could finish the move long after everything was stopped. Without an
+    // answer, `import` finds out how it ended.
+    let done = server.ask_once("POST", "/import/finish", Some(held));
+    *finishing = !matches!(&done, Err(r) if r.code.as_deref() == Some(NOT_SENT));
+    let done = done?;
+    Ok(Moved {
+        tasks,
+        comments,
+        memories,
+        seq: done["seq"].as_u64().unwrap_or_default(),
+    })
 }
 
 /// Whether an import finished, so the project is the server's. bd's own read-only line can't say: it
@@ -605,12 +976,13 @@ pub(crate) fn finished(server: &dyn Server) -> Result<bool, String> {
 }
 
 /// Sends every task and memory to the server and compares what it holds with bd. Returns its counts of them.
-fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
+fn bring(bd: &Bd, server: &dyn Server, sent: &mut bool) -> Result<Value, String> {
     let as_sent = |(key, text): (&String, &String)| json!({ "key": key, "text": text });
     let (tasks, memories) = bd.export()?;
     let tasks: Vec<Value> = tasks.values().map(Task::to_send).collect();
     let memories: Vec<Value> = memories.iter().map(as_sent).collect();
     let mut held = json!({});
+    *sent = true;
     for (n, batch) in batches(&tasks).into_iter().enumerate() {
         let mut body = json!({ "tasks": batch });
         if n == 0 {
@@ -1038,50 +1410,19 @@ fn prepare(bd: &Bd, held: &Task, next: &Task) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the project in `folder` has moved to the server: its bd carries Yoke's read-only line,
-/// so `bd remember` is refused there. It follows a `.beads/redirect` as bd does.
-pub fn moved(folder: &Path) -> bool {
-    let mut beads = folder.join(".beads");
-    if let Ok(to) = std::fs::read_to_string(beads.join("redirect")) {
-        let to = Path::new(to.trim());
-        beads = if to.is_absolute() {
-            to.to_path_buf()
-        } else {
-            folder.join(to)
-        };
-    }
-    std::fs::read_to_string(beads.join("config.yaml"))
-        .is_ok_and(|c| c.lines().any(|l| l.trim_end() == LOCK))
+/// The id of the room that is `project`'s server, once it has moved there.
+pub fn room_of(dir: &Path, project: &str) -> Result<Option<String>, String> {
+    Ok(crate::server_move::moved(dir, project)?.map(|b| b.room))
 }
 
-#[derive(serde::Deserialize)]
-struct SavedRoom {
-    relay: String,
-    room: String,
-}
-
-fn saved_room(dir: &Path, project: &str) -> Option<SavedRoom> {
-    crate::store::read_json::<SavedRoom>(&crate::room::path(dir, project))
-        .ok()
-        .flatten()
-}
-
-/// The id of the room this Mac keeps for `project`, whose log its server is.
-pub fn room_of(dir: &Path, project: &str) -> Option<String> {
-    saved_room(dir, project).map(|s| s.room)
-}
-
-/// The server of `project`, whose room this Mac keeps, asked with the signed-in person's token.
+/// The server `project` moved to, asked with the signed-in person's token.
 pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
-    let saved = saved_room(dir, project).ok_or(
-        "This Mac doesn't keep this project's sharing details, so Yoke can't reach its server.",
-    )?;
-    if !crate::relay::trusted(&saved.relay, &crate::relay::base()) {
+    let b = crate::server_move::moved(dir, project)?
+        .ok_or("This project isn't on a project server.")?;
+    if !crate::relay::trusted(&b.relay, &crate::relay::base()) {
         return Err(crate::rooms::UNTRUSTED.into());
     }
-    let token: crate::relay::Token =
-        std::sync::Arc::new(|| crate::auth::access_token().map_err(|e| e.to_string()));
-    Ok(Project::new(&saved.relay, &saved.room, token))
+    Ok(Project::new(&b.relay, &b.room, crate::relay::clerk_token()))
 }
 
 /// Saves `text` under `key` on the project server for `agent` (none for the person signed in), or

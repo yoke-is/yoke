@@ -1587,10 +1587,12 @@ fn an_ask_whose_agent_left_the_channel_is_set_aside_in_words() {
 }
 
 /// This Mac keeps `room` as the project's: its log is the server's.
+/// The project moved to its server in `room`, as the move's record says.
 fn in_room(dir: &Path, room: &str) {
     write_json(
-        &crate::room::path(dir, PROJECT),
-        &json!({"relay": "https://yoke.is", "room": room}),
+        &dir.join(format!("project-server/{PROJECT}.json")),
+        &json!({"relay": "https://yoke.is", "room": room, "by": "Ada", "asked": 1, "moved": 2,
+            "nothing_there": false, "chat_from": null}),
     )
     .unwrap();
 }
@@ -1651,6 +1653,131 @@ fn a_place_kept_for_another_room_starts_over() {
     assert!(old.posted.borrow().is_empty());
 }
 
+const OPENED: &str = "Yoke couldn't put a message on the project server, so no one there sees it: \
+     Its channel was private when it was written, and is open to everyone now.";
+
+#[test]
+fn what_was_written_in_private_isnt_posted_once_its_channel_is_open_to_everyone() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    let only = Some(vec!["user_web".to_string()]);
+    let (channel, _) = channels::add(dir.path(), PROJECT, "Design", None, only, "Hana").unwrap();
+    // Said while the end of a move wasn't known, so the chat starts before it.
+    start(dir.path(), &threads, PROJECT, Some(0)).unwrap();
+    let say = |id: &str, text: &str| {
+        channels::place(dir.path(), PROJECT, id, &channel.id).unwrap();
+        let said = [host_message(id, text, None)];
+        threads.add_from_server(PROJECT, &said).unwrap();
+    };
+    say(ASKED, "private words");
+    channels::set_people(dir.path(), PROJECT, &channel.id, None, "Hana").unwrap();
+    threads
+        .add_from_server(PROJECT, &[reply(ASKED, "r1.md", "answer to them")])
+        .unwrap();
+    say("01HOSTMESSAGE0000000000002", "open words");
+
+    let log = Log::new();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(posted_texts(&log), [json!("open words")]);
+    assert_eq!(notices(&threads), [OPENED]);
+}
+
+#[test]
+fn a_request_whose_answer_was_written_in_private_is_done_and_the_answer_stays_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    let (channel, _) = channels::add(dir.path(), PROJECT, "Design", None, None, "Hana").unwrap();
+    start(dir.path(), &threads, PROJECT, Some(0)).unwrap();
+    channels::place(dir.path(), PROJECT, ASKED, &channel.id).unwrap();
+    let people = |only: Option<&str>| {
+        let only = only.map(|p| vec![p.to_string()]);
+        channels::set_people(dir.path(), PROJECT, &channel.id, only, "Hana").unwrap();
+    };
+    let ask = [host_message(ASKED, "Ship the fix", Some("ada"))];
+    threads.add_from_server(PROJECT, &ask).unwrap();
+    people(Some("user_web"));
+    let answer = [reply(ASKED, "r1.md", "Shipped, privately")];
+    threads.add_from_server(PROJECT, &answer).unwrap();
+    people(None);
+
+    let log = Log::new();
+    // The answers to adding the channel, the take and the end are each lost once, so each goes again
+    // under its id; the host is still told once.
+    for _ in 0..3 {
+        log.lose_answer.set(true);
+        if sync(dir.path(), &threads, PROJECT, &log, &always).is_err() {
+            waited(dir.path());
+        }
+    }
+    log.lose_answer.set(false);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    let mut posted = posted_texts(&log);
+    posted.dedup();
+    assert_eq!(posted, [json!("Ship the fix")]);
+    let states: Vec<String> = changes(&log).into_iter().map(|(_, s)| s).collect();
+    assert_eq!(states, ["taken", "done"]);
+    assert_eq!(notices(&threads), [OPENED]);
+}
+
+#[test]
+fn a_private_channel_goes_to_the_server_private_with_what_was_written_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let only = Some(vec!["user_web".to_string()]);
+    let (channel, _) = channels::add(dir.path(), PROJECT, "Design", None, only, "Hana").unwrap();
+    channels::place(dir.path(), PROJECT, ASKED, &channel.id).unwrap();
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "private words", None)])
+        .unwrap();
+    let log = Log::new();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(posted_texts(&log), [json!("private words")]);
+    assert_eq!(log.channels.borrow()[0]["people"], json!(["user_web"]));
+    assert!(notices(&threads).is_empty());
+}
+
+/// [`Log`], where the host opens a channel to everyone as another is being added.
+struct Opens<'a> {
+    log: Log,
+    open: &'a dyn Fn(),
+    done: Cell<bool>,
+}
+
+impl Server for Opens<'_> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        if (method, path) == ("POST", "/channels") && !self.done.replace(true) {
+            (self.open)();
+        }
+        self.log.ask(method, path, body)
+    }
+}
+
+#[test]
+fn a_channel_opened_while_the_channels_are_added_there_keeps_its_private_words_here() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    channels::add(dir.path(), PROJECT, "Launch", None, None, "Hana").unwrap();
+    let only = Some(vec!["user_web".to_string()]);
+    let (channel, _) = channels::add(dir.path(), PROJECT, "Design", None, only, "Hana").unwrap();
+    channels::place(dir.path(), PROJECT, ASKED, &channel.id).unwrap();
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "private words", None)])
+        .unwrap();
+    let server = Opens {
+        log: Log::new(),
+        open: &|| {
+            channels::set_people(dir.path(), PROJECT, &channel.id, None, "Hana").unwrap();
+        },
+        done: Cell::new(false),
+    };
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    assert_eq!(server.log.channels.borrow()[1]["people"], json!(null));
+    assert_eq!(posted_texts(&server.log), [] as [Value; 0]);
+    assert_eq!(notices(&threads), [OPENED]);
+}
+
 /// A project server that holds both the tasks and the chat, with a chat pass while each batch of an
 /// import is under way, as the app's loop makes one: bd is read-only by then.
 struct Moving<'a> {
@@ -1685,7 +1812,7 @@ impl Server for Both<'_> {
 
 #[test]
 fn a_move_that_fails_and_is_made_again_posts_nothing_said_before_it_worked() {
-    let Some((folder, bd)) = crate::project_tasks::tests::tracker() else {
+    let Some((_folder, bd)) = crate::project_tasks::tests::tracker() else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
@@ -1699,7 +1826,7 @@ fn a_move_that_fails_and_is_made_again_posts_nothing_said_before_it_worked() {
     let n = Cell::new(0);
     let looks = Cell::new(0);
     let pass = |server: &dyn Server| {
-        assert!(crate::project_tasks::moved(folder.path()));
+        assert!(bd.shut_here().unwrap());
         // Said while the move is under way, which may yet fail.
         n.set(n.get() + 1);
         say(&format!("01DURING{}", n.get()), "during a move");
@@ -1713,14 +1840,14 @@ fn a_move_that_fails_and_is_made_again_posts_nothing_said_before_it_worked() {
     };
     say("01BEFORE", "before any move");
     server.tasks.spoil.set(true);
-    crate::project_tasks::import(&bd, &server).unwrap_err();
+    crate::project_tasks::import(&bd, &server, false).unwrap_err();
     assert!(looks.get() > 0);
-    assert!(!crate::project_tasks::moved(folder.path()));
+    assert!(!bd.shut_here().unwrap());
     assert!(!synced(dir.path(), PROJECT));
 
     say("01LOCAL", "while the project is local only");
     server.tasks.spoil.set(false);
-    crate::project_tasks::import(&bd, &server).unwrap();
+    crate::project_tasks::import(&bd, &server, false).unwrap();
     sync(dir.path(), &threads, PROJECT, &Both(&server), &always).unwrap();
     assert_eq!(posted_texts(&server.chat), Vec::<Value>::new());
 

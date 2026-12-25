@@ -784,6 +784,27 @@ it("folds project facts without dropping them and keeps them open across redraw"
   } finally { view.remove(); next?.remove(); }
 });
 
+it("asks again whether the project can move to its server each time its details are opened", async () => {
+  const { chatView } = await import("./chatView");
+  const { chat } = await import("../chat");
+  const project = { ...p, id: "facts-move" };
+  app.state.projects = [project]; app.state.role = "host"; app.state.beads.set(project.id, true);
+  chat.threads.set(project.id, []);
+  const view = chatView(project as never); document.body.append(view);
+  try {
+    const summary = view.querySelector<HTMLElement>(".project-facts summary")!;
+    const asked = () => (app.call.mock.calls as unknown as [string, { id?: string }?][]).filter(([c, a]) => c === "server_move_state" && a?.id === project.id).length;
+    const press = async () => { summary.click(); await new Promise((r) => setTimeout(r, 20)); };
+    app.call.mockClear();
+    await press();
+    expect(asked()).toBe(1);
+    await press();
+    expect(asked()).toBe(1);
+    await press();
+    expect(asked()).toBe(2);
+  } finally { view.remove(); }
+});
+
 it("shows the project's ID with a copy button and opens Local web from project facts", async () => {
   const { chatView } = await import("./chatView");
   const { chat } = await import("../chat");
