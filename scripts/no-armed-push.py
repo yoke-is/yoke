@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Claude Code PreToolUse hook (.claude/settings.json): refuse a `git push` to a branch whose open PR
 has auto-merge on or is in the merge queue. Auto-merge stays on through a push, so commits nobody
-reviewed could land.
+reviewed could land. It also refuses one to a PR in a review loop (scripts/review_loop.py), until the
+lead settles it.
 
 It asks GitHub once per branch, read-only, through gh, for at most YOKE_PUSH_CHECK_SECONDS (8) in all.
 When it can't tell (gh missing, signed out, offline or slow, or a branch the text doesn't give) the
@@ -17,6 +18,9 @@ import subprocess
 import sys
 import time
 
+sys.dont_write_bytecode = True
+import review_loop
+
 QUOTED = r"'[^']*'|\"(?:\\.|[^\"\\])*\""
 HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1(.*)\n(?:.*\n)*?[ \t]*\2[ \t]*(?=\n|$)")
 # Quoted text is matched first and kept, so a # or > inside it is neither a comment nor a redirect.
@@ -29,7 +33,8 @@ PREFIXES = {"exec", "nohup", "time", "timeout", "command", "env", "sudo", "caffe
             "if", "elif", "while", "until", "then", "do", "else", "!", "{"}
 QUERY = """query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){
 ref(qualifiedName:$ref){associatedPullRequests(states:OPEN,first:20){nodes{
-number id isInMergeQueue autoMergeRequest{enabledAt} repository{nameWithOwner}}}}}}"""
+number id isInMergeQueue autoMergeRequest{enabledAt} repository{nameWithOwner}
+comments(last:100){nodes{authorAssociation body}}}}}}}"""
 
 
 class Unknown(Exception):
@@ -200,13 +205,19 @@ def main():
                     if pr["isInMergeQueue"] or pr["autoMergeRequest"]:
                         print(refusal(branch, pr), file=sys.stderr)
                         return 2
+                    repo, number = pr["repository"]["nameWithOwner"], pr["number"]
+                    why = review_loop.loop(repo, number, pr["comments"]["nodes"])
+                    if why:
+                        print(f"Refused: {branch}'s {review_loop.advice(repo, number, why)}", file=sys.stderr)
+                        return 2
         except Unknown as why:
             unchecked.append(str(why))
         except (OSError, subprocess.TimeoutExpired):
             unchecked.append("git couldn't be run")
     if unchecked:
         note = (f"no-armed-push: could not check this push ({'; '.join(dict.fromkeys(unchecked))}). It was not"
-                " stopped, but its PR may have auto-merge on or be in the merge queue: check before relying on it.")
+                " stopped, but its PR may have auto-merge on, be in the merge queue or be in a review loop: check"
+                " before relying on it.")
         # Claude Code shows an allowed call's stderr to nobody; these two fields reach person and agent.
         print(json.dumps({"systemMessage": note, "hookSpecificOutput": {
             "hookEventName": "PreToolUse", "additionalContext": note}}))
