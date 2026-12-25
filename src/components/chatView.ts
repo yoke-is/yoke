@@ -33,7 +33,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiErro
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, deliveryDetail, unconfirmedSend, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, deliveryDetail, deliveryUnconfirmed, unconfirmedSend, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -1717,7 +1717,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // its day no poll says otherwise, so what the last one said no longer counts.
   const asking = chat.stillAsking.get(p.id);
   const looked = (waited === "slow" || !!tried) && lookedFor(t, Date.now());
-  const trying = looked && !!asking?.has(t.id);
+  // One it couldn't confirm arrived, and hasn't asked about since, the person is told of all the same:
+  // while the agent's Mac doesn't answer, Yoke can't ask.
+  const trying = looked && !!asking?.has(t.id) && !deliveryUnconfirmed(chat.threads.get(p.id) ?? [], t);
   // Just opened, Yoke hasn't said yet: only the wait shows, not that no answer came. Yoke doesn't
   // ask about an interrupted message, so nothing is left to hear.
   const unknown = looked && !asking && !tried?.stopped && roleIn(p.id) === "host" && !(t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t));

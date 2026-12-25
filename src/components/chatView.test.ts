@@ -351,7 +351,16 @@ describe("a message Yoke couldn't confirm was delivered", () => {
       chat.threads.set("p", [{ type: "sent", id: "m1", at: at - 11 * 60_000, text: "Fix the login page", to: "p", label: "Concierge" }, { type: "posted", id: "n1", at, file: "send-unconfirmed-m1.md", text: words }]);
       expect(line().textContent).toBe("No answer from Concierge after 10 minutes.Ask again");
       expect(line().title).toBe(words);
+      // Also while Yoke still means to ask by itself: it can't, as long as the agent's Mac doesn't answer.
+      chat.stillAsking.set("p", new Set(["m1"]));
+      expect(line().textContent).toBe("No answer from Concierge after 10 minutes.Ask again");
+      expect(line().title).toBe(words);
+      // Once it has asked again, the wait goes on.
+      chat.threads.set("p", [...chat.threads.get("p")!, { type: "asked_again", id: "m1", at, resent: true, ticket: "t2", retry: 1 }]);
+      expect(line()).not.toBeNull();
+      expect(chatView(p as never).textContent).not.toContain("No answer");
     } finally {
+      chat.stillAsking.set("p", new Set());
       app.state.status = new Map();
     }
   });
