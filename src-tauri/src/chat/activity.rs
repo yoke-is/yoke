@@ -635,7 +635,7 @@ impl Threads {
             if notice(&ticket.id, ticket.full_id.as_deref()) {
                 continue;
             }
-            if agent::handed_answer(&history, &ticket.text) {
+            if agent::handed_answer(&history, &project.id, &ticket.cook, &ticket.text) {
                 answer_tickets.insert(ticket.id.clone());
                 answer_tickets.extend(ticket.full_id.clone());
                 continue;
@@ -837,11 +837,15 @@ mod tests {
         let words = crate::agent_transport::Message::try_from(answer)
             .unwrap()
             .answer_ticket(("r1", "Green."));
+        let handed = format!("{words}\n\n{}", crate::waiting::ahead(&p.id, "eng"));
+        let changed = handed.replace("Green", "Red");
+        let added = format!("{handed}\n\nSo drop the old tables.");
         let mut swarm = snapshot();
         swarm["tickets"] = serde_json::json!([
-            {"id":"t1","full_id":"t1-full","cook":"eng","text":format!("{words}\n\n(more from Yoke)"),"queued_at":100},
-            // Words that aren't what Yoke sent are the lead's own.
-            {"id":"t2","cook":"eng","from":"sous","text":words.replace("Green", "Red"),"queued_at":101}
+            {"id":"t1","full_id":"t1-full","cook":"eng","text":handed,"queued_at":100},
+            // Words that aren't what Yoke sent, or not all, are the lead's own.
+            {"id":"t2","cook":"eng","from":"sous","text":changed,"queued_at":101},
+            {"id":"t3","cook":"eng","from":"sous","text":added,"queued_at":102}
         ]);
         swarm["reports"] = serde_json::json!([]);
         ingest(&t, &p, swarm.clone()).unwrap();
@@ -862,7 +866,8 @@ mod tests {
         assert_eq!(
             read_back,
             [
-                (Some(AgentActivity::Ticket), words.replace("Green", "Red")),
+                (Some(AgentActivity::Ticket), changed),
+                (Some(AgentActivity::Ticket), added),
                 (
                     Some(AgentActivity::Report),
                     "It's green, so I merged.".to_string()

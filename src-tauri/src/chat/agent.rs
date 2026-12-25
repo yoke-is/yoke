@@ -696,6 +696,13 @@ impl Threads {
         }
         let id = crate::store::new_id();
         let _active = self.agent_enter(&source.id, &id)?;
+        if !route.from.person && route.from.name == chief(source) {
+            if let Err(error) = crate::store::write_json(&self.from_lead_path(&id), &true) {
+                crate::report::record(&format!(
+                    "a request couldn't be kept as the Concierge's: {error}"
+                ));
+            }
+        }
         let message = crate::agent_transport::Message {
             id: id.clone(),
             at: now_ms(),
@@ -951,7 +958,7 @@ impl Threads {
         let receipt = self.dispatch_path(&answer.id);
         // Before the ticket, so that no later poll repeats one that may have arrived.
         crate::store::write_json(&receipt, &false)?;
-        let cook = if answer.to.name == chief(source) {
+        let cook = if answer.to.name == chief(source) || self.from_lead(request.0) {
             crate::bridge::CHIEF_OF_STAFF
         } else {
             &answer.to.name
@@ -995,9 +1002,8 @@ impl Threads {
         if let Some(at) = crate::store::read_json(&path)? {
             return Ok(at);
         }
-        let at = now_ms();
-        crate::store::write_json(&path, &at)?;
-        Ok(at)
+        crate::store::write_json(&path, &self.started)?;
+        Ok(self.started)
     }
 
     fn answers_since_path(&self) -> PathBuf {
@@ -1056,6 +1062,16 @@ impl Threads {
     /// attempt is under way. An answer given to the agent or session that asked has one too.
     pub(super) fn dispatch_path(&self, id: &str) -> PathBuf {
         self.dir.join("agent-dispatches").join(format!("{id}.json"))
+    }
+
+    /// Kept for a request the project's Concierge sent, so that its answer finds it under a new
+    /// name too.
+    fn from_lead_path(&self, id: &str) -> PathBuf {
+        self.dispatch_path(&format!("{id}.lead"))
+    }
+
+    fn from_lead(&self, id: &str) -> bool {
+        self.from_lead_path(id).exists()
     }
 
     fn not_delivered_note(&self, thread: &str, request: &str, attention: bool) -> Result<()> {
@@ -1202,8 +1218,9 @@ fn swarm_closed(error: &BridgeError) -> bool {
         if crate::kitchen_revive::not_open(&BridgeError::Failed(detail.clone())).is_some())
 }
 
-/// Whether `ticket` is one that handed an agent an answer `events` holds.
-pub(super) fn handed_answer(events: &[Event], ticket: &str) -> bool {
+/// Whether `ticket`, given to `cook` in `project`'s swarm, is one that handed it an answer
+/// `events` holds. One that says anything more is somebody else's.
+pub(super) fn handed_answer(events: &[Event], project: &str, cook: &str, ticket: &str) -> bool {
     let Some(asked) = crate::agent_transport::answered_request(ticket) else {
         return false;
     };
@@ -1218,7 +1235,8 @@ pub(super) fn handed_answer(events: &[Event], ticket: &str) -> bool {
             |e| matches!(e, Event::AgentChat { reply_to: Some(request), .. } if request == asked),
         )
         .filter_map(|e| crate::agent_transport::Message::try_from(e.clone()).ok())
-        .any(|answer| ticket.starts_with(&answer.answer_ticket(words)))
+        .filter_map(|answer| ticket.strip_prefix(&answer.answer_ticket(words)))
+        .any(|rest| rest.trim() == crate::waiting::ahead(project, cook))
 }
 
 /// How many thread copies still wait for an answer.
@@ -2991,6 +3009,41 @@ mod tests {
     }
 
     #[test]
+    fn the_first_answer_read_after_an_update_is_handed_on() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "ask.md", "AD", "@AP is it green?");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let asked = last_message(&t, &source.id);
+        fs::remove_file(t.answers_since_path()).unwrap();
+        answer(&rig, &format!("{asked}.md"), "Green.");
+        // Replies are read more often than the outbox, so the answer is recorded first.
+        let t = Threads::new(rig.bridge.store().dir());
+        t.poll(&rig.bridge, &source.id).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(tickets_to(&rig, "ad").len(), 1);
+    }
+
+    #[test]
+    fn a_renamed_concierge_still_gets_its_answer() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "ask.md", "AD", "@AP is it green?");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let asked = last_message(&t, &source.id);
+        rig.bridge.store().set_chief(&source.id, "Nova").unwrap();
+        answer(&rig, &format!("{asked}.md"), "Green.");
+        t.poll(&rig.bridge, &source.id).unwrap();
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let sent = tickets_to(&rig, "ad");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "sous");
+    }
+
+    #[test]
     fn answers_from_before_yoke_handed_them_on_and_thread_answers_arent_sent() {
         let rig = crate::bridge::tests::Rig::new();
         let source = pair(&rig);
@@ -3003,6 +3056,7 @@ mod tests {
         // As an update from a version that kept answers in the log leaves it.
         fs::remove_file(t.answers_since_path()).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
+        let t = Threads::new(rig.bridge.store().dir());
         t.outbox(&rig.bridge, &source.id).unwrap();
         assert!(tickets_to(&rig, "ad").is_empty());
 

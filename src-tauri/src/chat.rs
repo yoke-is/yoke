@@ -793,6 +793,8 @@ type Changed = Box<dyn Fn(&str) + Send + Sync>;
 
 pub struct Threads {
     dir: PathBuf,
+    /// When this was made, in Unix milliseconds.
+    started: u64,
     write: Mutex<()>,
     /// Projects whose agent activity is being read now; each is read by one poll at a time.
     audit: Mutex<HashSet<String>>,
@@ -851,6 +853,7 @@ impl Threads {
     pub fn new(app_dir: &Path) -> Self {
         Threads {
             dir: app_dir.join("threads"),
+            started: now_ms(),
             write: Mutex::new(()),
             audit: Mutex::new(HashSet::new()),
             polling: Mutex::new(HashSet::new()),
