@@ -548,14 +548,19 @@ impl Threads {
             crate::report::record(&format!("waiting message {}: {what}", e.id));
         };
         for (e, (answered, shown)) in kept.iter().zip(answered) {
-            // Its project was removed from Yoke, or its Mac didn't answer this poll.
-            let Ok(project) = bridge.store().get_project(&e.project) else {
-                let _ = waiting::forget(dir, e);
-                continue;
+            let project = match bridge.store().get_project(&e.project) {
+                Ok(project) => project,
+                // Its project was removed from Yoke.
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    let _ = waiting::forget(dir, e);
+                    continue;
+                }
+                Err(_) => continue,
             };
             let Ok(k) = bridge.kitchen_of(&project) else {
                 continue;
             };
+            // Its Mac didn't answer this poll.
             if unanswered.contains(&e.project) {
                 continue;
             }
@@ -731,7 +736,8 @@ impl Threads {
                 let at = asked.map_or(e.at, |m| m.at);
                 !index.answered.contains(&e.id) && now.saturating_sub(at) < POLL_FOR_MS
             })
-            .unwrap_or(true)
+            // Its thread can't be read, so only its age says whether it is over.
+            .unwrap_or_else(|_| now.saturating_sub(e.at) < POLL_FOR_MS)
         };
         (kept.iter()).any(|e| waits(e) && in_swarm_of(bridge, project, &e.project))
     }
@@ -2240,6 +2246,22 @@ pub(crate) mod tests {
         assert!(!waiting_file(&s).exists());
         assert!(!kept(&s).contains(&"m2".to_string()));
         assert_eq!(tickets_sent(&s).len(), 1);
+    }
+
+    #[test]
+    fn a_joined_message_outlasts_a_project_list_that_cant_be_read_but_not_its_project() {
+        let s = Swarm::on("box");
+        two_sent(&s);
+        s.message("m2", "t1");
+        let list = s.rig.bridge.store().dir().join("projects.json");
+        let saved = fs::read(&list).unwrap();
+        fs::write(&list, "not json").unwrap();
+        settle(&s, now_ms());
+        assert!(kept(&s).contains(&"m2".to_string()));
+        fs::write(&list, saved).unwrap();
+        s.rig.bridge.store().save_projects(&[]).unwrap();
+        settle(&s, now_ms());
+        assert!(kept(&s).is_empty());
     }
 
     #[test]
