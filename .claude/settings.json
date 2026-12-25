@@ -24,6 +24,10 @@
           {
             "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/no-piped-commit.sh\"",
             "type": "command"
+          },
+          {
+            "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/no-loud-roborev-review.sh\"",
+            "type": "command"
           }
         ],
         "matcher": "Bash"
