@@ -225,6 +225,7 @@ struct ProjectLook {
     id: String,
     name: String,
     agents: Result<Vec<AgentState>, String>,
+    /// Every prompt on its agents' screens, those its lead has included.
     prompts: Vec<Ask>,
     beads: Result<Vec<crate::beads::Bead>, String>,
     thread: Option<Vec<Event>>,
@@ -261,13 +262,11 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
                 match host.held_prompts(&id, &held) {
                     Ok(read) => {
                         unread |= !read.unread.is_empty();
-                        prompts.extend(read.prompts.into_iter().filter(Ask::for_person));
+                        prompts = read.prompts;
                     }
                     Err(_) => unread = true,
                 }
             }
-            // The lead's words about a prompt stay on this Mac.
-            prompts.iter_mut().for_each(|a| a.route = None);
             let beads = host.beads(&id);
             unread |= beads.is_err();
             let thread = host.thread(&id).ok();
@@ -1064,7 +1063,12 @@ impl Control {
             .filter(|a| !read(&a.project) && !found.iter().any(|f| f.id == a.id))
             .cloned()
             .collect();
-        let now: Vec<Ask> = found.into_iter().chain(kept).collect();
+        // One known to be the lead's is closed here even when the rest of its project couldn't be
+        // read, so the phone is notified afresh if the lead passes it on.
+        let (theirs, others): (Vec<Ask>, Vec<Ask>) = found.into_iter().partition(Ask::for_person);
+        let mut now: Vec<Ask> = theirs.into_iter().chain(kept).collect();
+        // The lead's words about a prompt stay on this Mac.
+        now.iter_mut().for_each(|a| a.route = None);
         let mut out = Vec::new();
         for a in &now {
             if self.sent.insert(a.id.clone()) {
@@ -1088,7 +1092,8 @@ impl Control {
             .rec
             .announced
             .iter()
-            .filter(|(id, p)| read(p) && !now.iter().any(|a| &a.id == id))
+            .filter(|(id, p)| read(p) || others.iter().any(|a| &a.id == id))
+            .filter(|(id, _)| !now.iter().any(|a| &a.id == id))
             .map(|(id, _)| id.clone())
             .collect();
         for id in closed {
@@ -2302,6 +2307,10 @@ mod tests {
         calls: RefCell<Vec<String>>,
         fail_beads: RefCell<bool>,
         fail_screen: RefCell<bool>,
+        /// An agent whose screen alone can't be read.
+        unread_agent: RefCell<Option<&'static str>>,
+        /// Where eng1's prompt is, when its project has a lead.
+        route: RefCell<Option<crate::prompt_route::Route>>,
         fail_press: RefCell<bool>,
         fail_move: RefCell<bool>,
         move_error: RefCell<Option<String>>,
@@ -2376,8 +2385,8 @@ mod tests {
                 .push(format!("comment {p} {bead} {text}"));
             Ok(())
         }
-        fn screen(&self, _: &str, _: &str) -> Result<Vec<String>, String> {
-            if *self.fail_screen.borrow() {
+        fn screen(&self, _: &str, agent: &str) -> Result<Vec<String>, String> {
+            if *self.fail_screen.borrow() || *self.unread_agent.borrow() == Some(agent) {
                 return Err("kitchen peek failed".into());
             }
             Ok(self.screen.borrow().lines().map(String::from).collect())
@@ -2394,6 +2403,9 @@ mod tests {
                 let backend = || roster.iter().find(|a| a.name == *name)?.backend.clone();
                 let found = asks::prompt(&s).map(|x| x.answerable(backend));
                 prompts.extend(found.map(|x| asks::prompt_ask(p, name, &x)));
+            }
+            for a in prompts.iter_mut().filter(|a: &&mut Ask| a.agent == "eng1") {
+                a.route = self.route.borrow().clone();
             }
             Ok(PromptRead { prompts, unread })
         }
@@ -3547,6 +3559,56 @@ mod tests {
         let [first, second] = prompt_looks("", |_| {});
         assert_eq!(kinds(&first), ["ask", "notify"], "no lead runs");
         assert!(second.is_empty(), "{second:?}");
+    }
+
+    #[test]
+    fn a_prompt_a_new_lead_takes_leaves_the_phone_though_the_rest_of_its_project_cant_be_read() {
+        use crate::prompt_route::{Escalation, Route};
+        for board in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut c, h) = (control(d.path()), Fake::new());
+            h.blocked(PROMPT);
+            let held = |name: &str| serde_json::json!({"name": name, "state": "busy", "blocked": {"reason": "permission prompt"}});
+            *h.agents.borrow_mut() = serde_json::json!([held("eng1"), held("eng2")]);
+            c.tick(&h);
+            let id = |c: &Control, agent: &str| {
+                let mut asks = c.asks().iter().filter(|a| a.agent == agent);
+                asks.next().map(|a| a.id.clone())
+            };
+            let (taken, other) = (id(&c, "eng1").unwrap(), id(&c, "eng2").unwrap());
+
+            *h.route.borrow_mut() = Some(Route::Lead);
+            *h.fail_beads.borrow_mut() = board;
+            *h.unread_agent.borrow_mut() = (!board).then_some("eng2");
+            let out = c.tick(&h);
+            let sent = |c: &Control, out: &[Wire], kind: &str| -> Vec<serde_json::Value> {
+                let of = out.iter().filter(|f| f.kind == kind);
+                of.map(|f| open(c, f)).collect()
+            };
+            assert_eq!(
+                sent(&c, &out, "ask"),
+                [serde_json::json!({"id": taken, "open": false})],
+                "board unread: {board}"
+            );
+            assert_eq!(id(&c, "eng2"), Some(other), "the other one stays");
+
+            *h.fail_beads.borrow_mut() = false;
+            *h.unread_agent.borrow_mut() = None;
+            *h.route.borrow_mut() = Some(Route::Escalated(Escalation {
+                doing: "Clear the build".into(),
+                why: "It deletes".into(),
+                recommendation: "Yes".into(),
+            }));
+            let out = c.tick(&h);
+            assert_eq!(
+                sent(&c, &out, "notify"),
+                [serde_json::json!({"project": "P", "ask": taken})],
+                "passed on, board unread: {board}"
+            );
+            let asks = sent(&c, &out, "ask");
+            assert_eq!((asks.len(), &asks[0]["open"]), (1, &true.into()));
+            assert!(asks[0]["ask"].get("route").is_none(), "{asks:?}");
+        }
     }
 
     #[test]
