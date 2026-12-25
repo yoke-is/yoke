@@ -905,8 +905,10 @@ impl Threads {
                         crate::session_inbox::leave_answer(
                             bridge, source, &answer, words, *is_final,
                         )?;
-                        return Ok(true);
+                        return Ok(serde_json::Value::Bool(true));
                     }
+                    // A swarm that isn't ready was sent nothing: a later poll tries again.
+                    bridge.kitchen_of(source)?;
                     // Before the ticket, so that no later poll repeats one that may have arrived.
                     crate::store::write_json(&self.dispatch_path(id), &false)?;
                     let cook = if to.name == chief(source) {
@@ -921,13 +923,13 @@ impl Threads {
                             "an answer may not have reached the agent that asked: {error}"
                         ));
                     }
-                    Ok(sent.is_ok())
+                    Ok(match sent {
+                        Ok(Some(ticket)) => serde_json::json!({ "ticket": ticket }),
+                        sent => sent.is_ok().into(),
+                    })
                 })
-                .and_then(|given| {
-                    if given {
-                        crate::store::write_json(&self.dispatch_path(id), &true)?;
-                    }
-                    Ok(())
+                .and_then(|receipt| {
+                    Ok(crate::store::write_json(&self.dispatch_path(id), &receipt)?)
                 });
             if let Err(error) = left {
                 let away = matches!(error, BridgeError::Unreachable(_) | BridgeError::Timeout(_));
@@ -938,6 +940,25 @@ impl Threads {
             }
         }
         failed.map_or(Ok(()), Err)
+    }
+
+    /// Whether the ticket `text`, with any of `ids`, is the one that handed an agent its answer,
+    /// which `events` holds already.
+    pub(super) fn handed_answer(&self, events: &[Event], text: &str, ids: &[&str]) -> bool {
+        let Some(asked) = crate::agent_transport::answered_request(text) else {
+            return false;
+        };
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::AgentChat {
+                    id,
+                    reply_to: Some(request),
+                    ..
+                } if request == asked => self.dispatch_ticket(id),
+                _ => None,
+            })
+            .any(|ticket| ids.contains(&ticket.as_str()))
     }
 
     /// When this Mac's Yoke began to give agents their answers. Older ones stay in the log, so the
@@ -2783,6 +2804,24 @@ mod tests {
         assert_eq!(tickets_to(&rig, "ad").len(), 1);
         let got = last_message(&t, &source.id);
         assert!(!t.dispatch_confirmed(&got));
+    }
+
+    #[test]
+    fn an_answer_waits_for_a_swarm_that_isnt_ready() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "ask.md", "AD", "@AP is it green?");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let asked = last_message(&t, &source.id);
+        answer(&rig, &format!("{asked}.md"), "Green.");
+        t.poll(&rig.bridge, &source.id).unwrap();
+        rig.bridge.swarm_pending(&source.id, true);
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert!(tickets_to(&rig, "ad").is_empty());
+        rig.bridge.swarm_pending(&source.id, false);
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(tickets_to(&rig, "ad").len(), 1);
     }
 
     #[test]

@@ -48,7 +48,7 @@ impl Message {
     /// reply file, so nothing it writes about the answer goes back to the one who gave it.
     pub(crate) fn answer_ticket(&self, (id, request): (&str, &str)) -> String {
         format!(
-            "Yoke hands you the answer to a message you sent another project's agent. {} It needs no answer: don't write one, or ask {} anything only to acknowledge it. Use it in the work you asked for, and tell whoever is waiting on it. If nothing is left to do, make your entire final message exactly SILENT.\n\nYou asked (msg-{id}):\n{}\n\nThe answer:\n{}",
+            "{ANSWER} {} It needs no answer: don't write one, or ask {} anything only to acknowledge it. Use it in the work you asked for, and tell whoever is waiting on it. If nothing is left to do, make your entire final message exactly SILENT.\n\n{ASKED}{id}):\n{}\n\nThe answer:\n{}",
             self.origin("answer"),
             self.from.name,
             quoted(request),
@@ -67,6 +67,16 @@ impl Message {
         };
         Some(format!("{} {earlier}\n{answer} Even a short answer helps: it goes into this project's agent thread, where every participant can read it. To bring another participant in, post to the thread with \"thread\":true and @their-name.", self.origin("thread post")))
     }
+}
+
+/// How the ticket that hands an agent its answer starts, and how it names the request.
+const ANSWER: &str = "Yoke hands you the answer to a message you sent another project's agent.";
+const ASKED: &str = "You asked (msg-";
+
+/// The request that ticket `text` says it brings the answer to, if it is such a ticket.
+pub(crate) fn answered_request(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix(ANSWER)?.split_once(ASKED)?.1;
+    rest.split_once(')').map(|(id, _)| id)
 }
 
 /// `text` with every line marked as a quote, so none can pass for Yoke's own words.
