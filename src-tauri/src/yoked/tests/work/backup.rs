@@ -835,6 +835,15 @@ fn a_yes_given_during_the_last_look_lets_that_last_commit_go() {
     assert_eq!(s.hears(&a)["ok"], true);
 }
 
+/// Until nothing is said to be unsaved.
+fn comes_to_nothing_unsaved(s: &mut Srv, r: &mut Rig) {
+    let until = Instant::now() + HANG;
+    while r.shown()["not_saved"] != json!([]) {
+        assert!(Instant::now() < until, "{}", r.shown());
+        s.next();
+    }
+}
+
 /// A few looks later.
 fn looks(s: &mut Srv) {
     for _ in 0..25 {
@@ -931,11 +940,7 @@ fn an_agent_that_starts_over_never_replaces_the_earlier_ones_work() {
     let said = takes(&mut s, &mut b, "t-1", 2);
     assert!(said["earlier_work"]["note"].is_string(), "{said}");
     // The first one's work did go, so nothing says it didn't.
-    let until = Instant::now() + HANG;
-    while r.shown()["not_saved"] != json!([]) {
-        assert!(Instant::now() < until, "{}", r.shown());
-        s.next();
-    }
+    comes_to_nothing_unsaved(&mut s, &mut r);
     commit(&b.folder, "over");
     s.sees_why(&mut r, "haven't said yet");
     assert_eq!(r.may_go("w1", true)["ok"], true);
@@ -1048,11 +1053,7 @@ fn work_saved_before_the_remote_changed_isnt_said_to_be_lost_when_the_new_one_fa
     git(&a.folder, &["remote", "set-url", "origin", &nowhere]);
     s.sees_why(&mut r, "couldn't be reached");
     finishes(&mut s, &mut a, "t-1");
-    let until = Instant::now() + HANG;
-    while r.shown()["not_saved"] != json!([]) {
-        assert!(Instant::now() < until, "{}", r.shown());
-        s.next();
-    }
+    comes_to_nothing_unsaved(&mut s, &mut r);
 }
 
 #[test]
@@ -1138,22 +1139,14 @@ fn a_folder_that_reads_again_is_no_longer_said_not_to() {
     fs::rename(&dot, &aside).unwrap();
     s.sees_why(&mut r, "couldn't be read");
     fs::rename(&aside, &dot).unwrap();
-    let until = Instant::now() + HANG;
-    while r.shown()["not_saved"] != json!([]) {
-        assert!(Instant::now() < until, "{}", r.shown());
-        s.next();
-    }
+    comes_to_nothing_unsaved(&mut s, &mut r);
     // The same once something was saved.
     let c = commit(&a.folder, "one");
     s.sees(&r, "t-1", &c);
     fs::rename(&dot, &aside).unwrap();
     s.sees_why(&mut r, "couldn't be read");
     fs::rename(&aside, &dot).unwrap();
-    let until = Instant::now() + HANG;
-    while r.shown()["not_saved"] != json!([]) {
-        assert!(Instant::now() < until, "{}", r.shown());
-        s.next();
-    }
+    comes_to_nothing_unsaved(&mut s, &mut r);
 }
 
 /// The server ends `a`'s hold on `task`.
@@ -1161,15 +1154,6 @@ fn lost(r: &Rig, s: &mut Srv, a: &Asker, task: &str, fence: u64) {
     let stops = json!([{"task": task, "fence": fence}]);
     s.send(json!({"type": "leases", "project": r.room, "lost": [], "stops": stops}));
     s.sees_end(a);
-}
-
-/// Until nothing is said to be unsaved.
-fn comes_to_nothing_unsaved(s: &mut Srv, r: &mut Rig) {
-    let until = Instant::now() + HANG;
-    while r.shown()["not_saved"] != json!([]) {
-        assert!(Instant::now() < until, "{}", r.shown());
-        s.next();
-    }
 }
 
 #[test]
@@ -1189,9 +1173,18 @@ fn a_push_that_landed_unheard_doesnt_stop_the_ones_after_it() {
     git(&a.folder, &["commit", "-q", "--amend", "-m", "again"]);
     s.serve_until("the push to land", &|| r.on_remote("t-1") != one);
     s.sees_why(&mut r, "didn't go through");
-    fs::remove_file(&hook).unwrap();
-    comes_to_nothing_unsaved(&mut s, &mut r);
     let tip = r.on_remote("t-1");
+    // The next one doesn't even land.
+    fs::remove_file(&hook).unwrap();
+    let hook = hook.with_file_name("pre-receive");
+    let tried = r.at("tried");
+    let refuse = format!("#!/bin/sh\ntouch '{}'\nexit 1\n", tried.display());
+    fs::write(&hook, refuse).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&a.folder, &["commit", "-q", "--amend", "-m", "once more"]);
+    s.serve_until("the next push to be refused", &|| tried.exists());
+    assert_eq!(r.on_remote("t-1"), tip);
+    fs::remove_file(&hook).unwrap();
     git(&a.folder, &["commit", "-q", "--amend", "-m", "and again"]);
     let last = git(&a.folder, &["rev-parse", "HEAD"]);
     s.sees_joined(&r, "t-1", &tip, &last);

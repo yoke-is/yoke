@@ -68,10 +68,11 @@ const FAILED: &str =
     "The last push to the project's git remote didn't go through. It is tried again.";
 const UNREACHED: &str = "The project's git remote couldn't be reached. It is tried again.";
 const STOPPED: &str = "Everything was stopped before the last commit was pushed.";
-const ENDED: &str = "The agent's hold on the task ended before its last commit was pushed.";
+const ENDED: &str =
+    "The agent's hold on the task ended before its last commit was seen to be saved.";
 
 const FINISHED: &str =
-    "The agent finished before its last commit was saved. It isn't tried again: the commit is only in the agent's folder on this Mac.";
+    "The agent finished before its last commit was seen to be saved, and it isn't tried again. The commit is in the agent's folder on this Mac.";
 const UNREAD: &str = "The agent's folder couldn't be read, so its last commit may not be saved.";
 const MIDWAY: &str = "The agent's folder is in the middle of a rebase or a bisect. Its commits are saved once that is done.";
 const PARTIAL: &str =
@@ -697,11 +698,14 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
             .filter(|(remote, _)| *remote == repo.remote)
             .map(|(_, tip)| &**tip),
     };
-    let holds = |tip: &str| {
+    let holds = |tip: &str, landed: Option<&str>| {
         let mut s = shared.lock();
         let may =
             !s.stopped() && s.work.holds(id) && !s.backup.refused(&take.project, &repo.remote);
         if let Some(t) = s.backup.saved.takes.get_mut(id).filter(|_| may) {
+            if let Some(landed) = landed {
+                (t.sent_to, t.tip) = (Some(repo.remote.clone()), Some(landed.into()));
+            }
             t.unheard = Some((repo.remote.clone(), tip.into()));
             s.backup.keep();
         }
