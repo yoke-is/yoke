@@ -105,6 +105,7 @@ mod tests {
                 host: Some("Hollis Quent".into()),
                 names: vec!["Dana Example".into()],
                 agents: vec!["otter".into()],
+                ..People::default()
             };
             let r = Redaction::for_link(&audience, true).with_people(people);
             assert_eq!(r.level(), Level::Full);

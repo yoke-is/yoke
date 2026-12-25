@@ -25,7 +25,7 @@ vi.mock("../chat", () => ({
   beadPriority: (p: string, id: string) => chat.priorities.get(`${p}/${id}`),
 }));
 const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[], hide: false }));
-vi.mock("./hands", () => ({ markTaskHandled: () => null, handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
+vi.mock("./hands", () => ({ handledTaskIds: () => new Set<string>(), markTaskHandled: () => null, handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
   if (hands.hide) return null;
   const s = document.createElement("section");
   s.setAttribute("aria-label", "Only you can do");
@@ -806,6 +806,35 @@ it("counts and lists a held request beside what only you can do and the tasks th
   expect(inboxBadge()).toBe(5);
   // The held request is unread until answered; Hands items and tasks need acting on, not seeing.
   expect(inboxUnreadCount()).toBe(unread + 1);
+});
+
+it("counts and lists a message to this person's own agent in a project they joined, with Approve and Deny", async () => {
+  const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
+  const before = [inboxBadge(), inboxUnreadCount()];
+  const state = app.state as unknown as Record<string, unknown>;
+  const mine = app.state.projects;
+  state.projects = [...mine, { id: "r", name: "Garden", chief: "", kitchen: { host: "x" } }];
+  const ask = { id: "a1", agent: "finch", text: "@finch check the page", name: "Kim", at: Date.now(), waiting: true };
+  state.joined = { room: "r", agent_asks: [ask, { ...ask, id: "a2", waiting: false }] };
+  try {
+    expect([inboxBadge(), inboxUnreadCount()]).toEqual([before[0] + 1, before[1] + 1]);
+    const section = inboxView().querySelector("section[aria-label='Requests to your agents']")!;
+    expect(section.querySelector(".inbox-count")!.textContent).toBe("1");
+    expect([...section.querySelectorAll("li")].map((li) => [".inbox-project", ".inbox-who", ".inbox-request-text"].map((c) => li.querySelector(c)!.textContent))).toEqual([["Garden", "Kim → @finch", "@finch check the page"]]);
+    expect([...section.querySelectorAll("li button")].map((b) => b.textContent)).toEqual(["Approve", "Deny"]);
+    // The filter can't name a joined project, so picking one of this person's own hides none.
+    const pickProject = (value: string) => {
+      const pick = [...inboxView().querySelectorAll("select")].find((x) => [...x.options].some((o) => o.value === "p"))!;
+      pick.value = value;
+      pick.dispatchEvent(new Event("change"));
+    };
+    pickProject("p");
+    expect(inboxView().querySelector("section[aria-label='Requests to your agents'] .inbox-who")!.textContent).toBe("Kim → @finch");
+    pickProject("");
+  } finally {
+    state.projects = mine;
+    state.joined = undefined;
+  }
 });
 
 it("leaves Requests to your agents out when nobody you invited is waiting on your Approve", async () => {

@@ -22,8 +22,8 @@ try {
     assert.ok(wide <= 0, `the rows fit at ${width}px (${wide}px over)`);
     await page.locator('main.inbox').screenshot({ path: `${out}/inbox-${news ? 'news' : 'plain'}-${width}.png` });
     await row.click();
-    // Blocked news opens its decision first; the task is one press on.
-    if (news) await page.locator('.inbox-card').getByRole('button', { name: 'Open on the Board' }).click();
+    // Blocked news opens its decision first; the task is two presses on.
+    if (news) for (const name of ['Discuss', 'Open on the Board']) await page.locator('.inbox-card').getByRole('button', { name }).click();
     const top = page.locator('.drawer .task-blocked-for').first();
     await top.waitFor({ timeout: 15000 }).catch(async (e) => { await page.screenshot({ path: `${out}/failed.png` }); throw e; });
     assert.equal(await top.textContent(), 'Blocked for 3 h', 'the open task says the same');

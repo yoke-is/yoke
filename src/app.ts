@@ -9,7 +9,7 @@ import { ensureBeadIds, loadThreads } from "./chat";
 import { Arrival, SAVED_MS, SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
-import { isGuestIn } from "./role";
+import { callOwner, isGuestIn } from "./role";
 import { plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 import { closeThreadList, openThread } from "./threadOpen";
 
@@ -35,6 +35,8 @@ export interface Pending {
   id: string;
   text: string;
   context?: string;
+  /** The Owner's own agent it is for, in place of the project's. */
+  agent?: { member: string; name: string };
   /** The channel it is sent in; none for General. */
   channel?: string;
   at: number;
@@ -85,6 +87,8 @@ export interface GuestView {
   hires?: import("./addAgent").HeldHire[];
   /** This Mac's own agents offered to the project, and how each stands; none from an older Yoke. */
   offers?: import("./ownerAgentsLogic").OwnerOffer[];
+  /** Messages to this person's own agents that wait for their Approve or are under way; none from an older Yoke. */
+  agent_asks?: import("./ownerAgentsLogic").AgentAsk[];
 }
 
 export const state = {
@@ -219,7 +223,10 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
   try {
     return await invoke<T>(cmd, args);
   } catch (e) {
-    throw toUiError(e);
+    const error = toUiError(e);
+    // Joining and opening are about a project other than the one on screen.
+    const room = cmd === "guest_join" || cmd === "guest_open" ? null : args.id ?? (cmd.startsWith("guest_") ? state.joined?.room : null);
+    throw typeof room === "string" ? { ...error, message: callOwner(error.message, room) } : error;
   }
 }
 
