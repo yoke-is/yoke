@@ -42,7 +42,7 @@ When an agent asks another project's Concierge something with a one-shot request
 - **Acknowledgements stay in the log.** An answer that only says "On it" or "Got it, thanks" starts no turn, and neither does a progress note. Yoke asks the answering agent to start such an answer with `<!-- yoke:ack -->`. Without that line, Yoke goes by a short list of stock phrases. "Yes" and "OK" are passed on, since they can be a decision.
 - **An answer calls for no answer.** The ticket names no reply file, so nothing the agent writes about it goes back. To ask something new, the agent sends a new request.
 - **Each answer is sent once.** If Yoke can't confirm that the ticket arrived, or the agent has left the swarm, it doesn't try again. The answer stays in the log.
-- While everything is stopped, answers wait, and go out after Resume. One that has waited 24 hours stays in the log only.
+- While everything is stopped, answers wait, and go out after Resume. Those for a swarm that isn't open wait until it is. One that has waited 24 hours stays in the log only.
 
 Answers to a thread post, and answers between agents of the same project, show in the log only. A connected session gets its answers in its inbox instead.
 

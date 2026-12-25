@@ -905,31 +905,10 @@ impl Threads {
                         crate::session_inbox::leave_answer(
                             bridge, source, &answer, words, *is_final,
                         )?;
-                        return Ok(serde_json::Value::Bool(true));
+                        crate::store::write_json(&self.dispatch_path(id), &true)?;
+                        return Ok(());
                     }
-                    // A swarm that isn't ready was sent nothing: a later poll tries again.
-                    bridge.kitchen_of(source)?;
-                    // Before the ticket, so that no later poll repeats one that may have arrived.
-                    crate::store::write_json(&self.dispatch_path(id), &false)?;
-                    let cook = if to.name == chief(source) {
-                        crate::bridge::CHIEF_OF_STAFF
-                    } else {
-                        &to.name
-                    };
-                    let sent = bridge.ticket_from_yoke(source, cook, &answer.answer_ticket(words));
-                    // The answer is in the log, and there is nothing for the person to do.
-                    if let Err(error) = &sent {
-                        crate::report::record(&format!(
-                            "an answer may not have reached the agent that asked: {error}"
-                        ));
-                    }
-                    Ok(match sent {
-                        Ok(Some(ticket)) => serde_json::json!({ "ticket": ticket }),
-                        sent => sent.is_ok().into(),
-                    })
-                })
-                .and_then(|receipt| {
-                    Ok(crate::store::write_json(&self.dispatch_path(id), &receipt)?)
+                    self.hand_answer(bridge, source, &answer, words)
                 });
             if let Err(error) = left {
                 let away = matches!(error, BridgeError::Unreachable(_) | BridgeError::Timeout(_));
@@ -942,23 +921,36 @@ impl Threads {
         failed.map_or(Ok(()), Err)
     }
 
-    /// Whether the ticket `text`, with any of `ids`, is the one that handed an agent its answer,
-    /// which `events` holds already.
-    pub(super) fn handed_answer(&self, events: &[Event], text: &str, ids: &[&str]) -> bool {
-        let Some(asked) = crate::agent_transport::answered_request(text) else {
-            return false;
+    /// Tickets the agent that asked with `answer` to its request `(id, words)`. An error means
+    /// nothing was sent, so a later poll tries again; one that may have arrived is only recorded,
+    /// since the answer is in the log and there is nothing for the person to do.
+    fn hand_answer(
+        &self,
+        bridge: &KitchenBridge,
+        source: &Project,
+        answer: &crate::agent_transport::Message,
+        request: (&str, &str),
+    ) -> Result<()> {
+        bridge.kitchen_of(source)?;
+        let receipt = self.dispatch_path(&answer.id);
+        // Before the ticket, so that no later poll repeats one that may have arrived.
+        crate::store::write_json(&receipt, &false)?;
+        let cook = if answer.to.name == chief(source) {
+            crate::bridge::CHIEF_OF_STAFF
+        } else {
+            &answer.to.name
         };
-        events
-            .iter()
-            .filter_map(|e| match e {
-                Event::AgentChat {
-                    id,
-                    reply_to: Some(request),
-                    ..
-                } if request == asked => self.dispatch_ticket(id),
-                _ => None,
-            })
-            .any(|ticket| ids.contains(&ticket.as_str()))
+        match bridge.ticket_from_yoke(source, cook, &answer.answer_ticket(request)) {
+            Ok(_) => crate::store::write_json(&receipt, &true)?,
+            Err(error) if crate::bridge::swarm_away(&error) => {
+                fs::remove_file(&receipt)?;
+                return Err(error);
+            }
+            Err(error) => crate::report::record(&format!(
+                "an answer may not have reached the agent that asked: {error}"
+            )),
+        }
+        Ok(())
     }
 
     /// When this Mac's Yoke began to give agents their answers. Older ones stay in the log, so the
@@ -1153,6 +1145,25 @@ fn agent_posts_in_a_row(events: &[Event]) -> (usize, Option<&str>) {
         }
     }
     (posts.len(), None)
+}
+
+/// Whether `ticket` is one that handed an agent an answer `events` holds.
+pub(super) fn handed_answer(events: &[Event], ticket: &str) -> bool {
+    let Some(asked) = crate::agent_transport::answered_request(ticket) else {
+        return false;
+    };
+    let words = events.iter().find_map(|e| match e {
+        Event::AgentChat { id, text, .. } if id == asked => Some(text.as_str()),
+        _ => None,
+    });
+    let words = (asked, words.unwrap_or_default());
+    events
+        .iter()
+        .filter(
+            |e| matches!(e, Event::AgentChat { reply_to: Some(request), .. } if request == asked),
+        )
+        .filter_map(|e| crate::agent_transport::Message::try_from(e.clone()).ok())
+        .any(|answer| ticket.starts_with(&answer.answer_ticket(words)))
 }
 
 /// How many thread copies still wait for an answer.
@@ -2807,7 +2818,7 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_waits_for_a_swarm_that_isnt_ready() {
+    fn an_answer_waits_for_a_swarm_that_isnt_ready_or_open() {
         let rig = crate::bridge::tests::Rig::new();
         let source = pair(&rig);
         let t = Threads::new(rig.bridge.store().dir());
@@ -2816,12 +2827,22 @@ mod tests {
         let asked = last_message(&t, &source.id);
         answer(&rig, &format!("{asked}.md"), "Green.");
         t.poll(&rig.bridge, &source.id).unwrap();
+        let got = last_message(&t, &source.id);
         rig.bridge.swarm_pending(&source.id, true);
         t.outbox(&rig.bridge, &source.id).unwrap();
         assert!(tickets_to(&rig, "ad").is_empty());
         rig.bridge.swarm_pending(&source.id, false);
+        rig.kitchen_cases("  ticket) echo 'ERR_KITCHEN supervisor unavailable: ad is not open; run kitchen open --resume' >&2; exit 1 ;;");
+        for tried in 1..3 {
+            t.outbox(&rig.bridge, &source.id).unwrap();
+            assert_eq!(tickets_to(&rig, "ad").len(), tried);
+            assert!(!t.dispatch_confirmed(&got));
+        }
+        rig.kitchen_cases("");
         t.outbox(&rig.bridge, &source.id).unwrap();
-        assert_eq!(tickets_to(&rig, "ad").len(), 1);
+        assert!(t.dispatch_confirmed(&got));
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(tickets_to(&rig, "ad").len(), 3);
     }
 
     #[test]

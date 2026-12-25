@@ -21,6 +21,9 @@ struct Checkpoint {
     source_lifecycle: bool,
     #[serde(default)]
     external_tickets: BTreeSet<String>,
+    /// Tickets that handed an agent an answer.
+    #[serde(default)]
+    answer_tickets: BTreeSet<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -623,16 +626,18 @@ impl Threads {
         };
         // An answer Yoke handed an agent is there too, as the other agent's. What the agent then
         // reports is its own work, unless it says nothing.
-        let mut answers = HashSet::new();
+        let mut answer_tickets = previous
+            .as_ref()
+            .filter(|p| p.kitchen == snapshot.kitchen_id)
+            .map(|p| p.answer_tickets.clone())
+            .unwrap_or_default();
         for ticket in &snapshot.tickets {
             if notice(&ticket.id, ticket.full_id.as_deref()) {
                 continue;
             }
-            let ids: Vec<&str> = std::iter::once(ticket.id.as_str())
-                .chain(ticket.full_id.as_deref())
-                .collect();
-            if self.handed_answer(&history, &ticket.text, &ids) {
-                answers.extend(ids);
+            if agent::handed_answer(&history, &ticket.text) {
+                answer_tickets.insert(ticket.id.clone());
+                answer_tickets.extend(ticket.full_id.clone());
                 continue;
             }
             if ticket.origin.is_some() {
@@ -660,7 +665,7 @@ impl Threads {
                 || report.ticket.as_ref().is_some_and(|id| {
                     external_tickets.contains(id)
                         || notice(id, None)
-                        || (report.text.trim() == "SILENT" && answers.contains(id.as_str()))
+                        || (report.text.trim() == "SILENT" && answer_tickets.contains(id))
                 })
             {
                 continue;
@@ -781,6 +786,7 @@ impl Threads {
                 roster,
                 source_lifecycle,
                 external_tickets,
+                answer_tickets,
             },
         )?;
         Ok(())
@@ -828,17 +834,19 @@ mod tests {
         let answer = line("a1", ap.clone(), eng.clone(), Some("r1"));
         t.append(&p.id, &[line("r1", eng, ap, None), answer.clone()])
             .unwrap();
-        crate::store::write_json(&t.dispatch_path("a1"), &serde_json::json!({"ticket":"t1"}))
-            .unwrap();
         let words = crate::agent_transport::Message::try_from(answer)
             .unwrap()
-            .answer_ticket(("r1", "@AP is it green?"));
+            .answer_ticket(("r1", "Green."));
         let mut swarm = snapshot();
         swarm["tickets"] = serde_json::json!([
-            {"id":"t1","full_id":"t1-full","cook":"eng","text":words,"queued_at":100},
-            // The same words in a ticket Yoke didn't send are the lead's own.
-            {"id":"t2","cook":"eng","from":"sous","text":words,"queued_at":101}
+            {"id":"t1","full_id":"t1-full","cook":"eng","text":format!("{words}\n\n(more from Yoke)"),"queued_at":100},
+            // Words that aren't what Yoke sent are the lead's own.
+            {"id":"t2","cook":"eng","from":"sous","text":words.replace("Green", "Red"),"queued_at":101}
         ]);
+        swarm["reports"] = serde_json::json!([]);
+        ingest(&t, &p, swarm.clone()).unwrap();
+        // The report can come in a later read, without its ticket.
+        swarm["tickets"] = serde_json::json!([]);
         swarm["reports"] = serde_json::json!([
             {"ticket":"t1","id":"report1","cook":"eng","text":"SILENT","received_at":102},
             {"ticket":"t1","id":"report2","cook":"eng","text":"It's green, so I merged.","received_at":103}
@@ -854,7 +862,7 @@ mod tests {
         assert_eq!(
             read_back,
             [
-                (Some(AgentActivity::Ticket), words),
+                (Some(AgentActivity::Ticket), words.replace("Green", "Red")),
                 (
                     Some(AgentActivity::Report),
                     "It's green, so I merged.".to_string()

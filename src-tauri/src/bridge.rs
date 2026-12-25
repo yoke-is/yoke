@@ -257,6 +257,16 @@ pub(crate) fn unknown_cook(error: &BridgeError) -> bool {
     matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown cook "))
 }
 
+/// Whether `ticket_from_yoke` failed because the swarm isn't open or isn't there, so nothing was
+/// queued and it can be tried again once it is.
+pub(crate) fn swarm_away(error: &BridgeError) -> bool {
+    let (BridgeError::NotDelivered(detail) | BridgeError::Unconfirmed(detail)) = error else {
+        return false;
+    };
+    detail.contains("ERR_KITCHEN unknown kitchen")
+        || crate::kitchen_revive::not_open(&BridgeError::Failed(detail.clone())).is_some()
+}
+
 /// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
 /// that doesn't exist. The message certainly wasn't delivered.
 fn refused_before_queueing(detail: &str) -> bool {
