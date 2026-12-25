@@ -87,9 +87,9 @@ fn put(
     let (events, version) = saved(dir, c, provider, id, offset, batch.len() as u64)?
         .ok_or_else(|| refused(CONFLICT))?;
     let n = acknowledged(batch, &events)?;
-    let kept = &batch[..events.len()];
-    if kept != events {
-        replace(dir, c, provider, id, offset, (&events, &version), kept)?;
+    let clean = cleaned(&events);
+    if clean != events {
+        replace(dir, c, provider, id, offset, (&events, &version), &clean)?;
     }
     Ok(n)
 }
