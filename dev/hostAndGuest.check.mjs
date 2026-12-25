@@ -65,16 +65,17 @@ try {
   await sharing.getByRole('button', { name: 'Close', exact: true }).click();
   // An admitted Owner adds agents through the host's app; the command scan below covers what it asks for.
   await page.locator('.panel-add-agent').click();
+  await page.getByText('Add one on the Mac that runs Launch instead', { exact: true }).click();
   const hire = page.getByRole('form', { name: 'New agent' });
   await hire.getByRole('button', { name: 'Add', exact: true }).click();
-  await hire.getByText(/^Added .* on the owner.s Mac/).waitFor();
+  await hire.getByText(/^Added .* on DROdio.s Mac/).waitFor();
   await page.keyboard.press('Escape');
   await hire.waitFor({ state: 'detached' });
   assert.equal(await page.locator('.app-bar, aside.panel').getByRole('button', { name: 'Terminal', exact: true }).count(), 0);
   await page.getByRole('button', { name: 'Ship', exact: true }).click();
-  await page.locator('main').getByText('Deploy settings for this project are on the owner’s Mac.').waitFor();
+  await page.locator('main').getByText('Deploy settings for this project are on DROdio’s Mac.').waitFor();
   await page.getByRole('button', { name: 'Use', exact: true }).click();
-  await page.locator('main').getByText('Shipped products for this project are listed on the owner’s Mac.').waitFor();
+  await page.locator('main').getByText('Shipped products for this project are listed on DROdio’s Mac.').waitFor();
   await page.getByRole('button', { name: 'Discuss', exact: true }).click();
   await page.locator('.view-toggle button[aria-label^="Build"]').click();
   await page.getByText('Pick a launch day').waitFor();
@@ -87,7 +88,9 @@ try {
   await page.locator('.view-toggle button[aria-label="Discuss"]').click();
 
   const asked = await page.evaluate(() => window.__asked);
-  const refused = asked.filter(([cmd, args]) => args.includes(ROOM) && !guestSafe.has(cmd)).map(([cmd]) => cmd);
+  // Tauri's own event calls never reach the backend's guest check, and here the mock makes them: it stands in for
+  // the backend, which announces a changed thread by its project's id.
+  const refused = asked.filter(([cmd, args]) => args.includes(ROOM) && !cmd.startsWith('plugin:event|') && !guestSafe.has(cmd)).map(([cmd]) => cmd);
   assert.deepEqual([...new Set(refused)], [], 'the backend would refuse these for the joined project');
 
   await page.getByRole('button', { name: 'Leave project…' }).click();

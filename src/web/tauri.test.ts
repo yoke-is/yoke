@@ -4,6 +4,9 @@ import { BrowserStore } from './store';
 import { createGuestBridge } from './tauri';
 import { encode, open, parseKey, seal } from './seal';
 
+/** No test here reaches the real server: opening a project asks it for the project list. */
+const fetch = (async () => { throw new Error('offline'); }) as typeof globalThis.fetch;
+
 async function rosterBridge(access: string, admitted: boolean, send = vi.fn()) {
   const room = 'a'.repeat(32), relay = 'https://yoke.is', person = 'owner';
   const key = new Uint8Array(32).fill(7), host = 'fixture-host';
@@ -204,7 +207,7 @@ it('returns shared UI command shapes and hides rooms after an account switch', a
   const socket = { close: () => {} } as WebSocket;
   const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
   await bridge.invoke('guest_open', { room: 'r' });
-  expect(await bridge.invoke('app_mode')).toMatchObject({ mode: 'guest', room: { room: 'r' } });
+  expect(await bridge.invoke('app_mode')).toMatchObject({ mode: 'guest', rooms: [{ room: 'r' }] });
   expect(await bridge.invoke('chat_poll')).toMatchObject({ events: [{ text: 'A private' }], full: true, errors: [], cursor: null });
   expect(await bridge.invoke('stop_state')).toMatchObject({ stopped: false, running: [] });
   sub = 'B';
@@ -222,6 +225,21 @@ it('stores the named agent with a browser message queued for reconnect', async (
     await bridge.invoke('guest_open', { room });
     await bridge.invoke('chat_send', { text: '@app review the chart', cook: 'app' });
     expect((await store.rooms(sub))[0].outbox).toMatchObject([{ text: '@app review the chart', cook: 'app' }]);
+  } finally { bridge.dispose(); }
+});
+
+it("queues a message to an Owner's own agent for that agent, and none in the project's place", async () => {
+  const store = await BrowserStore.open(new IDBFactory());
+  const sub = 'A', room = 'r';
+  await store.signIn({ sub, name: sub, signedIn: true });
+  await store.write(sub, { room, relay: 'https://yoke.is', key: 'key', name: 'A', member: 'm', admitted: true, access: 'collaborator' });
+  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+  try {
+    await bridge.invoke('guest_open', { room });
+    await bridge.invoke('owner_agent_ask', { id: room, member: 'm-dana', agent: 'finch', text: '@finch check the page' });
+    const [kept] = (await store.rooms(sub))[0].outbox!;
+    expect(kept).toMatchObject({ text: '@finch check the page', agent: { member: 'm-dana', name: 'finch' } });
+    expect(kept.cook).toBeUndefined();
   } finally { bridge.dispose(); }
 });
 
@@ -299,10 +317,11 @@ for (const alreadyOpen of [false, true]) it(`opens a stored room from a used inv
   const id = 'a'.repeat(32), key = encode(new Uint8Array(32));
   const saved = { room: id, relay: 'https://yoke.is', key, name: 'A', member: 'member', last_seq: 42, events: { e1: { text: 'saved chat' } }, beads: { beads: [{ id: 'card' }] }, outbox: [{ id: 'queued', text: 'unsent', at: 1 }] };
   await store.write(sub, saved); let closes = 0, calls = 0;
-  const bridge = createGuestBridge(store, { fetch: (async () => {
-    calls++; expect(await store.rooms(sub)).toEqual([saved]);
+  const bridge = createGuestBridge(store, { fetch: (async (url: string) => {
+    if (url.endsWith('/redeem')) calls++;
+    expect(await store.rooms(sub)).toEqual([saved]);
     return new Response(JSON.stringify({ error: 'invite_used_or_unknown' }), { status: 403 });
-  }) as typeof fetch, token: async () => 'test', socket: () => ({ close: () => { closes++; } }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+  }) as unknown as typeof fetch, token: async () => 'test', socket: () => ({ close: () => { closes++; } }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
   try {
     if (alreadyOpen) await bridge.invoke('guest_open', { room: id });
     await expect(bridge.invoke('guest_join', { link: `https://yoke.is/join/${id}#k=${key}&i=used`, name: 'A' })).resolves.toMatchObject({ room: id, member: 'member' });
@@ -366,7 +385,7 @@ it('connects a stored pending invite before redeeming when the link is reopened'
   await store.signIn({ sub, name: sub, signedIn: true });
   const pending = { room, relay: 'https://yoke.is', key, name: 'A', secret: 'spent-invite' }; await store.write(sub, pending);
   let redeems = 0, sockets = 0;
-  const bridge = createGuestBridge(store, { fetch: (async () => { redeems++; throw new Error('must recover first'); }) as typeof fetch, token: async () => 'test', socket: () => { sockets++; return { close: () => {} } as WebSocket; }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+  const bridge = createGuestBridge(store, { fetch: (async (url: string) => { if (url.endsWith('/redeem')) redeems++; throw new Error('must recover first'); }) as unknown as typeof fetch, token: async () => 'test', socket: () => { sockets++; return { close: () => {} } as WebSocket; }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
   try {
     await bridge.invoke('guest_join', { link: `https://yoke.is/join/${room}#k=${key}&i=spent-invite`, name: 'new display name' });
     expect(sockets).toBe(1); expect(redeems).toBe(0); expect(await store.rooms(sub)).toEqual([pending]);
@@ -468,7 +487,7 @@ it('recovers membership from the old invite before using a newer link for the sa
   await store.signIn({ sub, name: sub, signedIn: true });
   await store.write(sub, { room, relay: 'https://yoke.is', key, name: 'A', secret: 'landed-invite' });
   let redeems = 0; const sockets: WebSocket[] = [];
-  const bridge = createGuestBridge(store, { fetch: (async () => { redeems++; throw new Error('must recover first'); }) as typeof fetch, token: async () => 'test', socket: () => { const socket = { close: () => {}, send: () => {} } as unknown as WebSocket; sockets.push(socket); return socket; }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+  const bridge = createGuestBridge(store, { fetch: (async (url: string) => { if (url.endsWith('/redeem')) redeems++; throw new Error('must recover first'); }) as unknown as typeof fetch, token: async () => 'test', socket: () => { const socket = { close: () => {}, send: () => {} } as unknown as WebSocket; sockets.push(socket); return socket; }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
   try {
     await bridge.invoke('guest_join', { link: `https://yoke.is/join/${room}#k=${key}&i=newer-invite`, name: 'A' });
     sockets[0].onmessage!({ data: JSON.stringify({ type: 'hello', member: 'member-A', host: 'host', admitted: true, access: 'collaborator' }) } as MessageEvent);
@@ -531,11 +550,21 @@ describe('projects on the server', () => {
           net.asked.push(JSON.parse(String(init?.body)));
           return Response.json(net.join === 201 ? { role: 'viewer', admitted: true } : { error: net.refusal }, { status: net.join });
         }
-        return Response.json({ seq: 1, host: 'hana', channels: [{ id: 'general', name: 'General', agents: null, people: null }], tasks: [], requests: [], members: [], messages: [{ seq: 1, at: 1, by: 'hana', ref: 'general', data: { id: 'm1', text: 'hi' } }] });
+        return Response.json({ seq: 1, host: 'hana', channels: [{ id: 'general', name: 'General', agents: null, people: null }], tasks: [], requests: [], leases: [], members: [], messages: [{ seq: 1, at: 1, by: 'hana', ref: 'general', data: { id: 'm1', text: 'hi' } }] });
       }) as typeof fetch,
     }, () => person, 'https://yoke.is', ['https://yoke.is']);
     return { bridge, net, store, as: (p: string) => { person = p; }, end: () => { bridge.dispose(); store.db.close(); } };
   }
+
+  it('opens on a project of theirs with an invite waiting, and still offers the invite', async () => {
+    const f = await serverBridge();
+    const mine = { project: 'o'.repeat(32), name: 'Orchard', role: 'owner', admitted: true, host: 'Alice' };
+    f.net.list = async () => ({ projects: [mine], invites: [garden] });
+    try {
+      expect(await f.bridge.invoke('app_mode', {})).toMatchObject({ rooms: [{ room: mine.project }] });
+      expect(await f.bridge.invoke('web_invites', {})).toMatchObject({ invites: [garden] });
+    } finally { f.end(); }
+  });
 
   it("passes on which of the person's own addresses can't use an invite", async () => {
     const f = await serverBridge();
@@ -659,7 +688,7 @@ describe('projects on the server', () => {
     f.net.list = async () => ({ projects: [kept], invites: [] });
     try {
       // Arriving opens no project: the only one listed can't open here yet.
-      expect(await f.bridge.invoke('app_mode', {})).toMatchObject({ room: null });
+      expect(await f.bridge.invoke('app_mode', {})).toMatchObject({ rooms: [] });
       expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: kept.project, name: "Project on Alice's Mac", on_mac: true, subtitle: "Opens fully here once it moves to Yoke's server" }]);
       await expect(f.bridge.invoke('guest_open', { room: kept.project })).rejects.toMatchObject({ message: "This project is still on Alice's Mac. It opens fully here once it moves to Yoke's server." });
       expect(await f.bridge.invoke('guest_view', {})).toBeNull();

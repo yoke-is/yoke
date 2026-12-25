@@ -2,6 +2,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { onRender, state } from "../app";
 import { button, focusKeyed } from "../dom";
+import { openViewer } from "./attachmentViewer";
 import { closeDialog, dialogOverlay, openDialog } from "./dialogs";
 
 vi.mock("../room", () => ({ prepareInvite: vi.fn(), roomFacts: () => document.createElement("div") }));
@@ -44,4 +45,17 @@ it("leaves focus alone when what closed the dialog moved it on purpose", () => {
   onRender(() => { draw(); document.body.append(elsewhere); elsewhere.focus(); });
   closeDialog();
   expect(document.activeElement).toBe(elsewhere);
+});
+
+it("Escape closes a picture opened from the dialog first, then the dialog", () => {
+  shown().click();
+  const picture = button("Enlarge", () => {});
+  document.querySelector('[aria-modal="true"]')!.append(picture);
+  openViewer({ name: "Totals.png", picture: "data:image/png;base64,iVBORw0KGgo=" }, picture);
+  const escape = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+  escape();
+  expect(document.querySelector(".image-scrim")).toBeNull();
+  expect(document.querySelector(".whats-new.dialog")).not.toBeNull();
+  escape();
+  expect(document.querySelector(".whats-new.dialog")).toBeNull();
 });

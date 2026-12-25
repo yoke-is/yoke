@@ -388,11 +388,11 @@ All of these are under `/api/rooms/<room>/videos/<id>` on a project room, and ev
 
 | Method | Who | Result |
 |---|---|---|
-| POST `{visibility, sealed, bytes}` | Host | 201, ready for its chunks. `visibility` is `anyone` or `members`, `sealed` the description, `bytes` the video's own size. 400 `bad_video`, 403 `video_quota` (below), 409 `share_id_used`, 413 `video_too_large` over 250 MiB, 429 `rate_limited` per client address |
-| PUT `/chunks/<n>` | Host | 204. 400 `bad_chunk` when it isn't exactly its size. A chunk already here is kept, not written again, so one whose answer was lost can be resent. The last one missing makes the link live |
+| POST `{visibility, sealed, bytes}` | Host | 201, ready for its chunks. `visibility` is `anyone` or `members`, `sealed` the description, `bytes` the video's own size. 400 `bad_video`, 403 `video_quota` (below), 409 `share_id_used`, 413 `video_too_large` over 250 MiB, 429 `rate_limited` per client address, 429 `video_day_limit` (below) |
+| PUT `/chunks/<n>` | Host | 204. 429 `video_day_limit`. 400 `bad_chunk` when it isn't exactly its size. A chunk already here is kept, not written again, so one whose answer was lost can be resent. The last one missing makes the link live |
 | GET `/upload` | Host | `{missing: [<n>, …]}`, to go on after a dropped connection; empty once live |
 | GET | Anyone for `anyone`; the host and currently admitted members for `members`, a same-origin browser session included, as for a shared item | `{sealed, bytes}` once live. 401, 403 `not_member`, 404 until then or once it ended |
-| GET `/chunks/<n>` | The same, checked again on every chunk | The sealed chunk |
+| GET `/chunks/<n>` | The same, checked again on every chunk | The sealed chunk. 429 `video_day_limit` |
 | PATCH `{visibility}` | Host | 204 |
 | DELETE | Host | 204. Nothing reads the link from then on, and its id can't be used again |
 
@@ -401,6 +401,12 @@ the size each was made with. A link ends 90 days after it was last opened (noted
 a day after its last chunk. An ended link's chunks are deleted at once; when the bucket won't, the room's
 alarm tries again every minute, and the quota counts them until they are gone. Deleting the room or its
 host's account ends every link in it, and isn't done until their chunks are deleted.
+
+In a UTC day, one person's links over all their rooms may ask the bucket to keep 10,000 times (each link
+made and each chunk sent), to read 25,000 chunks (about 24 GiB) for the host and admitted members, and
+25,000 for everyone else. Past one of these, the relay answers 429 `video_day_limit` to that kind of request
+without asking the bucket, until the next day. They are counted apart, so one running out
+doesn't stop the others. A delete is never refused.
 
 The chunks are in an R2 bucket bound as `VIDEOS`, under `videos/<room object id>/<id>/<n>`. While none
 is bound every route but DELETE answers 503 `videos_unavailable`. `npm run test:shared-item -- sharedVideo`
@@ -608,7 +614,7 @@ deleted room (404 `no_room`).
 | `POST /tasks` | 201 `{id, seq}`. Takes `title` and any of `description`, `status`, `issue_type`, `priority`, `assignee`, `labels`, `parent`, `dependencies` (each `{depends_on_id, type}`; `parent` alone says which epic it is in), `close_reason`, `defer_until`, `due_at`, `design`, `notes`, `acceptance_criteria`, `external_ref`, `metadata`. Times are UTC to the second, `2027-01-05T09:00:00Z` |
 | `PATCH /tasks/<id>` | `{id, seq}`. The same fields. With `if_seq`, 409 `changed` unless that is the task's newest change, so two agents can't both claim it |
 | `POST /tasks/<id>/comments` | 201. Takes `text` |
-| `GET /leases` | `{leases, seq}`: each task a Mac took and hasn't finished ([below](#leases-takeover-and-stop)), `{task, state, user, node, agent, requester, expires, outcome}` |
+| `GET /leases` | `{leases, seq}`: each task a Mac took and hasn't finished ([below](#leases-takeover-and-stop)), `{task, state, user, node, agent, requester, expires, outcome}`, and `takeover` `{at, from: {user, node, agent}}` when its holder took it over |
 | `POST /tasks/<id>/stop` | `{task, outcome}`. Stops the work on it; `outcome` is null until its Mac says how it ended. 403 `not_yours` unless the caller put the task here or owns the agent on it |
 | `POST /tasks/<id>/allow` | `{task}`. Puts stopped work back on the board, for those who may stop it, or the project's creator once neither of them can. 409 `not_stopped` |
 | `GET /memories` | `{memories, seq}`: what agents are to remember about the project, each `{key, seq, text}` |
@@ -1275,6 +1281,10 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    channels, messages and requests, which everyone let in loses. Such a room checks the mark on every project route
    too, erases its log the first time it finds it, and from then on answers 404 `not_found`, so no log is made there
    again. What the person wrote in projects others created stays in those projects' logs, under their user id.
+   The room's key rows, epoch announcements, device chains and pending device revocations are erased too,
+   for everyone in it. `/keys`, `/epochs` and `/chain` answer 404 `not_found` and accept no new rows,
+   including a write already waiting for its identity check or body. An older closed room clears any
+   leftover key data when it next checks the deletion mark.
    If that fails the answer is 502 `item_shares_revoke_failed` and Clerk is not
    touched; a retry finishes the rest.
 5. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,

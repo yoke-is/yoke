@@ -1,12 +1,12 @@
 // The chat's Channels panel: General, which every project starts with, the channels the host
 // added, and + to add one. An invited person has the ones they can read, as the host's app shares
-// them (`state.joined.channels`), and can't change them, only join and leave the public ones.
+// them (`GuestView.channels`), and can't change them, only join and leave the public ones.
 import { listen } from "@tauri-apps/api/event";
 import { call, render, state, type GuestView } from "../app";
 import { button, focusKeyed, h } from "../dom";
 import { refusedWhilePreparing, type Project, type UiError } from "../logic";
 import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, joinedIn, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
-import { isGuestIn } from "../role";
+import { isGuestIn, joinedIn as joinedProject } from "../role";
 import type { ChatEvent } from "../thread";
 import { Settings, Lock, Hash } from "lucide";
 import { closeThreadList, listThreads, setThread, threadsListed } from "../threadOpen";
@@ -40,7 +40,8 @@ const RETRY_MS = 30_000;
 const again = new Set<string>();
 /** Each project's latest read, with the one `again` adds to it. */
 const reading = new Map<string, Promise<void>>();
-/** By project, the invited people's messages a read has looked for: one it didn't place is in General. */
+/** Per project, the messages the core places (`placeArrivals`) that a read has looked for: invited
+ *  people's, and anyone's kept as a `bot` line, such as one to an Owner's own agent. */
 const lookedFor = new Map<string, Set<string>>();
 /** The channel the host added last in each project, which Undo removes while nothing was sent in it. */
 const added = new Map<string, string>();
@@ -83,16 +84,17 @@ const pickOf = (list: readonly string[] | undefined): Pick => (list ? { every: f
 /** Why the last Undo in a project was refused. */
 const problems = new Map<string, string>();
 
-/** The joined project's channels, worked out once per answer from the backend. */
-let guest: { of: GuestView; shared: ReturnType<typeof guestChannels> } | null = null;
+/** Each joined project's channels, worked out once per answer from the backend. */
+const guests = new Map<string, { of: GuestView; shared: ReturnType<typeof guestChannels> }>();
 /** Where an invited Owner's steers went, until the host's app says so. */
 const steered = new Map<string, Record<string, string>>();
 
 function guestShared(project: string) {
-  const of = state.joined;
-  if (!of || of.room !== project) return null;
+  const of = joinedProject(project);
+  if (!of) return null;
+  let guest = guests.get(project);
   if (guest?.of !== of) {
-    guest = { of, shared: guestChannels(of) };
+    guests.set(project, (guest = { of, shared: guestChannels(of) }));
     noteNames(project, guest.shared?.view);
   }
   return guest.shared;
@@ -105,8 +107,8 @@ export const hasChannels = (project: string) => !isGuestIn(project) || guestShar
 /** The panel for someone let in whose channels haven't come: they are on their way, or the project's
  *  Mac runs a Yoke too old to share them. A project on the server has no Mac to wait for. */
 export function missingChannels(project: string): HTMLElement | null {
-  const v = state.joined;
-  if (!v || v.room !== project || hasChannels(project)) return null;
+  const v = joinedProject(project);
+  if (!v || hasChannels(project)) return null;
   if (!v.admitted || v.server || shutOut(v) || v.not_let_in || v.other_account) return null;
   return h("nav", { class: "channels", "aria-label": "Channels" },
     h("div", { class: "channels-head" }, h("span", {}, "Channels")),
@@ -244,7 +246,7 @@ export const channelName = (project: string, channel: string): string =>
 function oneChannel(project: string): boolean {
   if (everSeveral(project)) return false;
   if (!isGuestIn(project)) return views.get(project)?.channels.length === 1;
-  return state.joined?.room === project && (guestShared(project)?.view.channels.length ?? 1) === 1;
+  return !!joinedProject(project) && (guestShared(project)?.view.channels.length ?? 1) === 1;
 }
 
 /** The channel the message box's words are for, when Send has to wait for the person to choose
@@ -333,6 +335,16 @@ export function channelTurns<T extends { id: string }>(project: string, turns: r
   return inChannel(turns, channelsOf(project), currentChannel(project));
 }
 
+/** The thread's messages the person may read. An invited person's thread can be older than their
+ *  channels: what was said in one they were since taken out of is left out, not taken as said in
+ *  General. */
+export function readableTurns<T extends { id: string }>(project: string, turns: readonly T[]): readonly T[] {
+  if (!isGuestIn(project)) return turns;
+  const { channels, placed } = channelsOf(project);
+  const readable = new Set(channels.map((c) => c.id));
+  return turns.filter((t) => !placed[t.id] || readable.has(placed[t.id]!));
+}
+
 /** The channel message `key` (a message id, or a reply's `id#n`) is in, reading the channels first
  *  when they weren't yet; null when they can't be read, or its channel is gone. */
 export async function channelOfMessage(project: string, key: string): Promise<string | null> {
@@ -357,8 +369,8 @@ export const mentionChannels = {
       if (loading.has(project)) again.add(project);
       return loadChannels(project);
     }
-    const joined = await call<GuestView | null>("guest_view");
-    if (joined?.room === project && state.joined?.room === project) state.joined = joined;
+    const joined = await call<GuestView | null>("guest_view", { id: project });
+    if (joined?.room === project) state.joined = state.joined.map((v) => (v.room === project ? joined : v));
   },
 };
 
@@ -368,14 +380,15 @@ export function forChosenPeople(project: string, id: string): boolean {
 }
 
 /** Read a project's channels again when `events`, about to be shown, bring an invited person's
- *  message no read has looked for: until then it would show in General. The answer says whether
- *  they were read. */
+ *  message, or anyone's to an Owner's own agent, that no read has looked for: until then it would
+ *  show in General. The answer says whether they were read. */
 export async function placeArrivals(project: string, events: readonly ChatEvent[]): Promise<boolean> {
   // Not read yet: the first read, still to start, has the message.
   if (isGuestIn(project) || !(views.has(project) || loading.has(project))) return false;
   const before = views.get(project);
   const seen = lookedFor.get(project) ?? new Set<string>();
-  const fresh = events.flatMap((e) => (e.type === "sent" && e.author?.role === "guest" && !before?.placed[e.id] && !seen.has(e.id) ? [e.id] : []));
+  const placedByCore = (e: ChatEvent) => (e.type === "sent" ? e.author?.role === "guest" : e.type === "bot" && e.role === "me");
+  const fresh = events.flatMap((e) => (placedByCore(e) && !before?.placed[e.id] && !seen.has(e.id) ? [e.id] : []));
   if (!fresh.length) return false;
   if (loading.has(project)) {
     // The read under way may have started before the message was placed.
@@ -542,8 +555,8 @@ async function setJoined(project: string, c: Channel, join: boolean) {
   try {
     await call("guest_channel_join", { id: project, channel: c.id, join });
     // Done either way: a view that can't be read now comes with the next change.
-    const view = await call<GuestView | null>("guest_view").catch(() => null);
-    if (view?.room === project && state.joined?.room === project) state.joined = view;
+    const view = await call<GuestView | null>("guest_view", { id: project }).catch(() => null);
+    if (view?.room === project) state.joined = state.joined.map((v) => (v.room === project ? view : v));
   } catch (e) {
     problems.set(project, `${c.name}: ${(e as UiError | null)?.message ?? (join ? "Couldn't join the channel." : "Couldn't leave the channel.")}`);
   } finally {
@@ -604,7 +617,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     const titles = [whom ? (invited ? `Only ${whom.full} can read what's said here.` : `Meant for ${whom.full}. ${ONLY_THEM}`) : "", only ? `Only ${only} can be asked here.` : ""].filter(Boolean);
     if (titles.length) row.title = titles.join(" ");
     if (c.id === current) row.setAttribute("aria-current", "true");
-    const mine = invited ? joinedIn(c, state.joined?.member ?? "") : null;
+    const mine = invited ? joinedIn(c, joinedProject(p.id)?.member ?? "") : null;
     const leave = mine && c.id === current ? leaveButton(p.id, c) : null;
     const gear = !invited && c.id === current && c.id !== GENERAL ? button([icon(Settings)], () => openChannelSettings(p.id, c.id), "channel-settings") : null;
     if (gear) {
