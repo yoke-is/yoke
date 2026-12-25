@@ -205,7 +205,7 @@ function mergeLines(checks: MergeCheck[] | "many" | null, card: InboxCard | null
         return one && c.state !== "open" ? { text: [checkedPill(c), ", so there's nothing to merge"], ok: false } : { text: [checkedPill(c)], ok: true };
       // An invited person's Yoke can't read GitHub, so whether it is still open isn't known there either.
       case "unchecked":
-        return { text: [named, ` · ${callOwner("only the owner's Mac reads GitHub, so it isn't checked here")}`], ok: true };
+        return { text: [named, ` · ${callOwner("only the owner's Mac reads GitHub, so it isn't checked here", projectId)}`], ok: true };
       case "stopped":
         return { text: [named, " · not checked on GitHub while everything is stopped"], ok: false };
       case "missing":

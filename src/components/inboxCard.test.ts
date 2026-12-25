@@ -904,6 +904,17 @@ it("an invited person gets a link only where the repository is named, and no lea
   }
 });
 
+it("names the owner of the card's own project, not the one on screen, as whose Mac reads GitHub", async () => {
+  // Someone else's project, beside this Mac's own, which is the one selected.
+  Object.assign(app.state, { selected: "own", joined: { room: "p", host: { name: "Lena Ortiz" } } });
+  try {
+    await openWithPrs("Approve merging yoke-is/yoke#913.", () => { throw { kind: "host_only" }; });
+    await vi.waitFor(async () => expect((await shown()).textContent).toContain("only Lena Ortiz's Mac reads GitHub, so it isn't checked here"));
+  } finally {
+    Object.assign(app.state, { selected: undefined, joined: undefined });
+  }
+});
+
 it("links nothing on a task whose project is gone", async () => {
   await openWithPrs("Approve merging yoke-is/yoke#913.", () => ({ repo: "yoke-is/yoke", state: null, url: "" }), "gone");
   await vi.waitFor(async () => expect((await shown()).textContent).toContain("didn't confirm it"));
