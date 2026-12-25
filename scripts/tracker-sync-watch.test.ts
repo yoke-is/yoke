@@ -1,8 +1,12 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { promisify } from "node:util";
+import { it } from "vitest";
 
-it("tells the leads when a Mac's task list stops syncing, and stays quiet when it syncs", () => {
+const run = promisify(execFile);
+
+// Awaited, not run in step: a worker blocked for over a minute can't answer Vitest, which then fails the run.
+it("tells the leads when a Mac's task list stops syncing, and stays quiet when it syncs", async () => {
   const root = fileURLToPath(new URL("../", import.meta.url));
-  expect(() => execFileSync("python3", ["-B", "-m", "unittest", "discover", "-s", "scripts/tests", "-p", "test_tracker_sync_watch.py"], { cwd: root, stdio: "pipe", timeout: 170_000 })).not.toThrow();
+  await run("python3", ["-B", "-m", "unittest", "discover", "-s", "scripts/tests", "-p", "test_tracker_sync_watch.py"], { cwd: root, timeout: 170_000 });
 }, 180_000);

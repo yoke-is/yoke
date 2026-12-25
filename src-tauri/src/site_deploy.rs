@@ -205,7 +205,7 @@ const SECRET_WORDS: [&str; 4] = ["secret", "secrets", "credential", "credentials
 /// is media, a page or a stylesheet; `env` files other than page assets; and separate source maps
 /// (`app.js.map`, `types.d.ts.map`), though a numbered data map (`level.1.map`) is sent. Folders
 /// are judged only by the files in them, so `credentials/index.html` is sent.
-fn secret(name: &str) -> bool {
+pub(crate) fn secret(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     // "types.d.ts.map": stem "types", ext "map", inner "ts". "credentials": no ext, no inner.
     let parts: Vec<&str> = lower.split('.').collect();
@@ -487,7 +487,7 @@ fn rollback_reason(status: u16, error: &str) -> String {
         (402, _) => {
             "This preview is paused because there weren't enough credits to renew it. Deploy it again once you have credits.".into()
         }
-        (404, _) => "This preview isn't live, so there's nothing to roll back.".into(),
+        (404, _) => "This preview isn't live for the account you're logged in with. If another account deployed it, log in with that one to roll it back.".into(),
         (409, _) => "There's no earlier upload to roll back to.".into(),
         (429, _) => "Too many requests at once. Wait a minute and try again.".into(),
         (503, _) => "Deploys are switched off right now. Try again later.".into(),
@@ -601,6 +601,10 @@ pub enum Plan {
 const UNCHECKED: &str =
     "Yoke couldn't check whether its server can host this project's Worker. Check that you're signed in and online, then try again.";
 
+/// The same, while everything is stopped: the relay isn't asked then.
+const UNCHECKED_STOPPED: &str =
+    "Everything is stopped. Resume to check whether Yoke's server can host this project's Worker.";
+
 /// What a deploy of `folder` sends (`Plan`). A project whose wrangler config names a Worker
 /// (`main`) deploys as that Worker only when `hosts_workers` says the relay hosts one; when the
 /// relay says it can't, it deploys as a static site, as every other project does; when the relay
@@ -608,6 +612,16 @@ const UNCHECKED: &str =
 /// refused, not taken for one with no Worker: deploying its static files alone would say Deployed
 /// for a site without its Worker. `hosts_workers` is asked only for a Worker project.
 pub fn plan(id: &str, folder: &Path, hosts_workers: &dyn Fn() -> Option<bool>) -> Plan {
+    plan_or(id, folder, hosts_workers, UNCHECKED)
+}
+
+/// `plan`, saying `unchecked` when `hosts_workers` has no answer for a Worker project.
+fn plan_or(
+    id: &str,
+    folder: &Path,
+    hosts_workers: &dyn Fn() -> Option<bool>,
+    unchecked: &str,
+) -> Plan {
     use crate::worker_deploy as wd;
     let settings = match wd::config_of(folder).map(|c| (wd::read_settings(&c), c)) {
         Some((Err(e), _)) => return Plan::WorkerRefused(e),
@@ -624,7 +638,7 @@ pub fn plan(id: &str, folder: &Path, hosts_workers: &dyn Fn() -> Option<bool>) -
         let assets = settings.assets.as_ref().and_then(|a| a.directory.clone());
         // Without the relay's word either way, neither the Worker nor its static files alone go.
         if hosted.is_none() {
-            return Plan::WorkerRefused(UNCHECKED.into());
+            return Plan::WorkerRefused(unchecked.into());
         }
         return Plan::Worker {
             config,
@@ -717,6 +731,24 @@ pub fn shown(plan: Plan, source: &Path, project: &Path) -> Shown {
         },
         Plan::Refused(_) => Shown::default(),
     }
+}
+
+/// What the Deploy tab shows for `source`, with `hosts` the relay's word on whether it hosts
+/// Workers (None when it wasn't read). While everything is stopped that word isn't asked for, so a
+/// Worker project says it is stopped rather than to check the sign-in and connection.
+pub fn tab_shown(
+    id: &str,
+    source: &Path,
+    project: &Path,
+    hosts: Option<bool>,
+    stopped: bool,
+) -> Shown {
+    let unchecked = if stopped {
+        UNCHECKED_STOPPED
+    } else {
+        UNCHECKED
+    };
+    shown(plan_or(id, source, &|| hosts, unchecked), source, project)
 }
 
 /// What adding the folder `picked` as a product of `project` would send, said before the product
@@ -1214,13 +1246,8 @@ pub fn roll_back_at(base: &str, token: &Token, id: &str) -> Outcome {
         return refused("Yoke's server address isn't one it can deploy through.");
     };
     let token = match token(base) {
-        Ok(t) => t,
-        Err(e) => {
-            return refused(crate::relay::token_refusal(
-                e,
-                "Log in to Yoke to roll the preview back.",
-            ))
-        }
+        Ok(token) => token,
+        Err(e) => return not_rolled_back(e),
     };
     match agent()
         .post(&url)
@@ -1258,19 +1285,43 @@ pub struct Who {
     pub product: Option<Named>,
 }
 
-const OTHER_ACCOUNT: &str = "Someone else signed in to Yoke after you pressed Deploy, so nothing was deployed. Deploy again to publish it from the account signed in now.";
+/// `DeployAccount`'s error once another account signed in; the two below word it for the person.
+const OTHER_ACCOUNT: &str = "someone else signed in";
 
 /// Why a deploy without a token to send isn't sent. Only someone signed out is told to log in, and
 /// a server this sign-in isn't for is named.
-fn no_token(e: String) -> String {
-    if e == OTHER_ACCOUNT || e.starts_with(crate::auth::NOT_COVERED) {
-        e
-    } else if e == crate::auth::SIGNED_OUT {
-        "Sign up or log in to Yoke to deploy.".into()
-    } else {
-        "Yoke couldn't check your sign-in, so nothing was deployed. Check the connection and deploy again.".into()
+pub(crate) fn no_token(e: String) -> String {
+    use crate::auth::NoToken;
+    if e == OTHER_ACCOUNT {
+        return "Someone else signed in to Yoke after you pressed Deploy, so nothing was deployed. Deploy again to publish it from the account signed in now.".into();
     }
+    match crate::auth::no_token(&e) {
+        NoToken::NotCovered => return e,
+        NoToken::SignedOut => "Sign up or log in to Yoke to deploy.",
+        NoToken::NotSetUp => "This copy of Yoke isn't set up for signing in, so it can't deploy.",
+        NoToken::Keychain => "Yoke couldn't read or save your sign-in in the Keychain, so nothing was deployed. Deploy again, and allow Yoke if your Mac asks. If it keeps happening, log in again.",
+        NoToken::Unchecked => "Yoke couldn't check your sign-in, so nothing was deployed. Check the connection and deploy again.",
+    }
+    .into()
 }
+
+/// `no_token` for Roll back.
+pub(crate) fn not_rolled_back(e: String) -> Outcome {
+    use crate::auth::NoToken;
+    if e == OTHER_ACCOUNT {
+        return refused("Someone else signed in to Yoke after you pressed Roll back, so nothing was rolled back. Log in with the account that deployed this preview to roll it back.");
+    }
+    refused(match crate::auth::no_token(&e) {
+        NoToken::NotCovered => return refused(e),
+        NoToken::SignedOut => "Log in to Yoke to roll the preview back.",
+        NoToken::NotSetUp => "This copy of Yoke isn't set up for signing in, so it can't roll the preview back.",
+        NoToken::Keychain => "Yoke couldn't read or save your sign-in in the Keychain, so nothing was rolled back. Try again, and allow Yoke if your Mac asks. If it keeps happening, log in again.",
+        NoToken::Unchecked => "Yoke couldn't check your sign-in, so nothing was rolled back. Check the connection and try again.",
+    })
+}
+
+/// Who is signed in, as their id and the name the log shows.
+pub(crate) type SignedIn = Arc<dyn Fn() -> Option<(String, String)> + Send + Sync>;
 
 /// The account one change to a preview is made with. Every request takes a current token for the
 /// server it goes to, since a build can outlast the one before it, and only a token of the account
@@ -1281,17 +1332,19 @@ pub(crate) struct DeployAccount {
     source: Token,
     /// Who this Mac knows is signed in, without asking anyone.
     known: fn() -> Option<String>,
+    person: SignedIn,
 }
 
 impl Default for DeployAccount {
     fn default() -> Self {
-        Self::asking(
-            crate::relay::clerk_token(),
-            || match crate::auth::local_user() {
-                crate::auth::LocalUser::Known(user) => Some(user),
-                _ => None,
-            },
-        )
+        let known = || match crate::auth::local_user() {
+            crate::auth::LocalUser::Known(user) => Some(user),
+            _ => None,
+        };
+        Self {
+            person: Arc::new(crate::signed_in),
+            ..Self::asking(crate::relay::clerk_token(), known)
+        }
     }
 }
 
@@ -1301,18 +1354,32 @@ impl DeployAccount {
             began: Arc::default(),
             source,
             known,
+            person: Arc::new(|| None),
         }
     }
 
-    /// Settle now whose change this is, or say why nobody can be named: left open, it would be
-    /// whoever is signed in by the first request.
+    #[cfg(test)]
+    pub(crate) fn named(self, person: SignedIn) -> Self {
+        Self { person, ..self }
+    }
+
+    /// The settled account's name for the log: nobody's, if someone else is signed in by now or the
+    /// token didn't say whose it is.
+    pub(crate) fn by(&self) -> Option<String> {
+        let began = self.began.get()?;
+        let (user, name) = (self.person)()?;
+        (began.as_ref() == Some(&user)).then_some(name)
+    }
+
+    /// Settle now whose change this is, or give the error that kept anyone from being named: left
+    /// open, it would be whoever is signed in by the first request.
     pub(crate) fn settle(&self, relay: &str) -> Result<(), String> {
         match (self.known)() {
             Some(user) => {
                 self.began.get_or_init(|| Some(user));
                 Ok(())
             }
-            None => self.token()(relay).map(drop).map_err(no_token),
+            None => self.token()(relay).map(drop),
         }
     }
 
@@ -1902,6 +1969,36 @@ pub(crate) mod tests {
         for folder in [site.path(), worker.path()] {
             let said = deploy_at("http://127.0.0.1:9", &unchecked, "01P", folder, &|| false);
             assert_eq!(said, words, "{folder:?}");
+        }
+    }
+
+    #[test]
+    fn a_missing_sign_in_is_told_apart_from_a_bad_connection() {
+        use crate::auth::AuthError;
+        let not_set_up = AuthError::NotConfigured("write /Users/x/clerk.json".into()).to_string();
+        let keychain = AuthError::Failed("Keychain read failed (-128)".into()).to_string();
+        let not_covered = AuthError::NotCovered("https://keychain.example".into()).to_string();
+        let names_it = "This Mac's sign-in isn't for https://keychain.example, ";
+        assert!(not_covered.starts_with(names_it), "{not_covered}");
+        for (error, deploy, roll_back) in [
+            (
+                not_covered.clone(),
+                not_covered.as_str(),
+                not_covered.as_str(),
+            ),
+            (
+                not_set_up,
+                "This copy of Yoke isn't set up for signing in, so it can't deploy.",
+                "This copy of Yoke isn't set up for signing in, so it can't roll the preview back.",
+            ),
+            (
+                keychain,
+                "Yoke couldn't read or save your sign-in in the Keychain, so nothing was deployed. Deploy again, and allow Yoke if your Mac asks. If it keeps happening, log in again.",
+                "Yoke couldn't read or save your sign-in in the Keychain, so nothing was rolled back. Try again, and allow Yoke if your Mac asks. If it keeps happening, log in again.",
+            ),
+        ] {
+            assert_eq!(no_token(error.clone()), deploy);
+            assert_eq!(not_rolled_back(error), refused(roll_back));
         }
     }
 
@@ -2951,6 +3048,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_stopped_deploy_tab_says_so_for_a_worker_project() {
+        let d = site(&[
+            (
+                "wrangler.jsonc",
+                "{ \"main\": \"src/index.ts\", \"compatibility_date\": \"2026-10-01\" }",
+            ),
+            ("src/index.ts", "export default {}"),
+        ]);
+        assert_eq!(
+            tab_shown("01P", d.path(), d.path(), None, true),
+            Shown {
+                refused: Some(
+                    "Everything is stopped. Resume to check whether Yoke's server can host this project's Worker.".into()
+                ),
+                ..Shown::default()
+            }
+        );
+        // Not stopped, the relay's word just couldn't be read: check and try again.
+        let unread = tab_shown("01P", d.path(), d.path(), None, false)
+            .refused
+            .unwrap();
+        assert!(
+            unread.starts_with("Yoke couldn't check whether its "),
+            "{unread}"
+        );
+        assert!(
+            unread.ends_with("Check that you're signed in and online, then try again."),
+            "{unread}"
+        );
+        // A word read before the stop still counts.
+        assert_eq!(
+            tab_shown("01P", d.path(), d.path(), Some(true), true),
+            Shown {
+                site: Some(String::new()),
+                worker: Some("wrangler.jsonc".into()),
+                ..Shown::default()
+            }
+        );
+    }
+
+    #[test]
     fn plans_what_the_deploy_tab_shows_as_the_deploy_does() {
         // A Worker whose build writes its assets: nothing in the usual site folders yet.
         let d = site(&[
@@ -3338,7 +3476,7 @@ pub(crate) mod tests {
             .starts_with("POST /api/deploys/01PROJECT/rollback "));
         for want in [
             "There's no earlier upload to roll back to.",
-            "This preview isn't live, so there's nothing to roll back.",
+            "This preview isn't live for the account you're logged in with. If another account deployed it, log in with that one to roll it back.",
             "Deploys are switched off for this account. Ask for help at yoke.is/support.",
             "This preview is paused because there weren't enough credits to renew it. Deploy it again once you have credits.",
         ] {
