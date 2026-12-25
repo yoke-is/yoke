@@ -54,11 +54,21 @@ On a Board that uses Linear, add the `epic` label to an issue to represent an ep
 
 ## Chat delivery and recovery
 
-Chat remains a local append-only JSONL delivery log, including images, context and agent messages. When Postgres or WebDAV is selected, Yoke also archives complete lines during project polling. Anyone with access to the destination can read the full log. Stop pauses new copies. A failed copy leaves the local log intact and shows a retry notice in Chat.
+Chat remains a local append-only JSONL delivery log, including images, context and agent messages. When Postgres or WebDAV is selected, Yoke also archives complete lines during project polling. Anyone with access to the destination can read everything archived there. Stop pauses new copies. A failed copy leaves the local log intact and shows a retry notice in Chat.
 
-The archive never gets the link of a support ticket that Help filed. Versions before that rule may have copied one, so Yoke reads each older batch once and puts “a private link” in its place, filled with spaces to the same length so the offsets still hold. Links people wrote themselves stay. Your iMessages, which are never archived, leave gaps that Yoke looks past. If any other WebDAV file or Postgres row is missing, Yoke stops there and doesn’t look at the ones after it.
+**What stays out.** Your iMessages, your messages that quote one, and the lines about them (answers, cancels, deliveries, reactions and Yoke’s notes) are never copied. Neither is the link of a support ticket that Help filed: “a private link” goes in its place, filled with spaces to the same length. Links people wrote themselves stay.
 
-To recover the archive, concatenate WebDAV files named `<project id>-<zero-padded byte offset>.jsonl` in filename order. For Postgres, concatenate the `events` bytes returned by the following query in order. Check that every offset equals the length of the data recovered so far. Keep the original log until you have verified the recovery.
+**Offsets.** The number in a WebDAV file’s name, or a Postgres row’s `byte_offset`, is where that batch starts in the log on this Mac, not in the archive. Yoke keeps how far it has got in the log in `chat-archive/<project id>.json`, in its data folder (`~/Library/Application Support/is.yoke.app/`), and the next batch starts there. That checkpoint counts the lines left out as well as the ones saved (`local_bytes` in `src-tauri/src/storage/chat.rs`). So a batch that left some out is shorter than the part of the log it covers, and the next offset is higher than the length saved so far. When a stretch of the log holds only lines that stay out, the checkpoint moves on and nothing is saved for it.
+
+**Older batches.** Earlier versions may have copied ticket links, but none copied iMessages: Yoke has left them out of the archive since it first brought them into the log. Yoke goes through the batches saved before it took ticket links out, once and in order, and replaces the links. To find where the next batch starts, it matches each batch with the log from that offset, first against every line, then against only the lines that may be copied. One that matches neither way is left as it is, and Chat shows a retry notice. Where nothing is saved at an offset, Yoke steps past the lines that stay out, one at a time, looking for a batch after each. If the next line is one that should have been saved, a batch is missing, and Yoke doesn’t look at the ones after it.
+
+**To recover the archive,** concatenate WebDAV files named `<project id>-<zero-padded byte offset>.jsonl` in filename order. For Postgres, concatenate the `events` bytes returned by the query below in order. The result is the log without the lines that stayed out, so it can be shorter than the log, and offsets don’t point into it. To check it:
+
+- Each offset must be at least the previous offset plus the length of the previous batch. A lower one means the batches overlap.
+- A higher one means lines were left out or a batch is missing, and the archive alone can’t say which. Compare the log on this Mac from the previous offset up to this one with the previous batch: every line the batch lacks should be one that stays out. Check the first batch’s offset, if it isn’t 0, and the log after the last batch up to the checkpoint the same way.
+- A line that held a ticket link differs from the log only in that link and the spaces at its end.
+
+Keep the original log until you have verified the recovery. It is the only copy of the lines that stayed out.
 
 ```sql
 SELECT byte_offset, events FROM yoke.chat
