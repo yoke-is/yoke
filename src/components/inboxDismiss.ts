@@ -55,9 +55,9 @@ let note: { from: string; el: HTMLElement } | null = null;
 export function dismissedNote(at = INBOX): HTMLElement | null {
   const { latest, problem } = dismissNotice(at);
   if (!latest.length && !problem) return null;
-  const from = JSON.stringify([latest.map((i) => [i.key, i.title]), problem]);
+  const from = JSON.stringify([at, latest.map((i) => [i.key, i.title]), problem]);
   if (note?.from === from) return note.el;
-  const undo = latest.length ? focusKeyed(button("Undo", () => void restore(latest), "link"), "inbox-dismiss-undo") : null;
+  const undo = latest.length ? focusKeyed(button("Undo", () => void restore(dismissNotice(at).latest), "link"), "inbox-dismiss-undo") : null;
   const el = h("p", { class: "inbox-dismissed-note", role: "status" }, problem || `Dismissed ${named(latest)}.`, undo ? " " : null, undo);
   note = { from, el };
   return el;

@@ -289,7 +289,23 @@ it("an Undo that wasn't saved is offered again, for all it undoes", async () => 
   core.fail = true;
   $(".inbox-dismissed-note button")!.click();
   await w.settle();
-  expect([w.badge(), $(".inbox-dismissed-note")?.textContent]).toEqual([0, "2 items weren't put back. Try again. Undo"]);
+  const failed = [0, "2 items weren't put back. Try again. Undo"];
+  expect([w.badge(), $(".inbox-dismissed-note")?.textContent]).toEqual(failed);
+  for (let i = 0; i < 2; i++) {
+    $(".inbox-dismissed-note button")!.click();
+    await w.settle();
+    expect([w.badge(), $(".inbox-dismissed-note")?.textContent]).toEqual(failed);
+  }
+  // The same dismissal made again reads the same as the first.
+  core.fail = false;
+  $(".inbox-dismissed-note button")!.click();
+  await w.settle();
+  dismissAll().click();
+  await w.settle();
+  core.fail = true;
+  $(".inbox-dismissed-note button")!.click();
+  await w.settle();
+  expect([w.badge(), $(".inbox-dismissed-note")?.textContent]).toEqual(failed);
   core.fail = false;
   $(".inbox-dismissed-note button")!.click();
   await w.settle();
@@ -324,6 +340,18 @@ it("a checklist item dismissed in the person's own panel has its Undo and its fa
   noteInboxSeen();
   document.body.replaceChildren(inboxView());
   expect($(".inbox-dismissed-note")).toBeNull();
+
+  // The same words in the Inbox are its own, with an Undo that works there.
+  pick("dismissed");
+  await w.settle();
+  $(".inbox-put-back")!.click();
+  await w.settle();
+  dismissButtons()[0].click();
+  await w.settle();
+  expect($(".inbox-dismissed-note")?.textContent).toBe("Dismissed “Sign in”. Undo");
+  $(".inbox-dismissed-note button")!.click();
+  await w.settle();
+  expect([w.badge(), $(".inbox-dismissed-note")]).toEqual([1, null]);
 });
 
 it("a panel's Undo ends once the panel is closed", async () => {
