@@ -62,6 +62,39 @@ describe("replaceThread", () => {
 });
 
 describe("startPolling", () => {
+  it("reads an invited person's channels after the messages a poll brings, before drawing them", async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    const app = await import("./app");
+    const state = app.state as unknown as Record<string, unknown>;
+    const was = { projects: state.projects, joined: state.joined };
+    try {
+      const { chat, startPolling } = await import("./chat");
+      const joined = (channels: object | null) => ({ room: "g", member: "m1", name: "Sam", admitted: true, outbox: [], channels });
+      state.projects = [{ id: "g", name: "Yoke", path: "" }];
+      state.joined = [joined(null)];
+      chat.threads.set("g", []);
+      const channels = { channels: [], placed: { secret: "c-plans" }, names: {} };
+      let landed = false;
+      vi.mocked(app.call).mockImplementation((async (cmd: string) => {
+        if (cmd === "guest_view") return joined(landed ? channels : null);
+        if (cmd !== "chat_outbox") return null;
+        landed = true;
+        return { events: [{ type: "sent", id: "secret", at: 1, to: "g", label: "AD", text: "Hi" }], errors: [], agent_requests: [], cursor: null, full: true };
+      }) as never);
+      const drawn: unknown[] = [];
+      vi.mocked(app.render).mockImplementation((() => void (chat.threads.get("g")?.length && drawn.push((state.joined as { channels: unknown }[])[0].channels))) as never);
+      startPolling();
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(drawn[0]).toEqual(channels);
+    } finally {
+      Object.assign(state, was);
+      vi.mocked(app.render).mockReset();
+      vi.mocked(app.call).mockReset();
+      vi.useRealTimers();
+    }
+  });
+
   it("reads the outbox on its own call, so a slow kitchen doesn't hold back a thread's replies", async () => {
     vi.useFakeTimers();
     try {

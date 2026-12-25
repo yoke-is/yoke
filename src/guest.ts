@@ -8,7 +8,7 @@ import logoUrl from "./assets/yoke-logo.svg";
 import { call, loadProjects, render, select, setMode, state, type GuestView, type Pending } from "./app";
 import { tellGuest } from "./arciTell";
 import { forgetList } from "./beadLists";
-import { cancelMessage, chat, forgetThread, isCancelling, replaceThread } from "./chat";
+import { cancelMessage, chat, forgetThread, isCancelling, readJoined, replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
 import { plainWords, type KitchenStatus, type Project, type UiError } from "./logic";
@@ -657,6 +657,7 @@ async function refreshGuest(room: string) {
   }
   const began = Date.now();
   const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: room }), call<KitchenStatus>("kitchen_status", { id: room })]);
+  await readJoined(room);
   if (!joinedIn(room) || (browserGuest && state.selected !== room)) return;
   if (thread.status === "fulfilled") replaceThread(room, thread.value);
   if (status.status === "fulfilled") {

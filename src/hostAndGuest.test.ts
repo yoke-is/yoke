@@ -451,7 +451,7 @@ describe("a Mac in two shared projects at once", TESTS, () => {
     listeners.get("guest-changed")!({ payload: OTHER });
     await waitFor(() => expect(chat.threads.get(OTHER)?.at(-1)).toMatchObject({ text: "The coast is mapped." }));
     // The event names the project that changed: the others aren't read again for it.
-    expect(asked.filter((a) => a.cmd === "guest_view").map((a) => a.args.id)).toEqual([OTHER]);
+    expect(new Set(asked.filter((a) => a.cmd === "guest_view").map((a) => a.args.id))).toEqual(new Set([OTHER]));
   });
 
   it("leaves one and stays in the other, also after a restart", async () => {
