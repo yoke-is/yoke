@@ -37,28 +37,28 @@ On one agents' Mac and this repo, on 2026-12-25. Only counts were read out.
 | The commit id printed in the conversation | 943 (57%) | 0 | 942 of them only because agents here run `git log` after committing. Git's own output line gave 1 |
 | The commit's author time falls inside a `git commit` call | Not usable alone | | At 1,008 of the commits' times, two or more sessions were committing |
 | The same, and the subject is in that call | 1,389 (83%) | 0 | Of the 280 missed, 167 used `git commit -F file` |
-| **The same, and the subject is a line in anything the session wrote before then** | **1,504 (90%)** | **0** | Finds the message file being written |
+| **The same, and the subject is in that call or, failing that, a whole line of an earlier tool input in that session** | **1,504 (90%)** | **0** | Also finds the message file being written |
 
 The last is the one to use. **"0 wrong" is weaker than it looks:**
 - Subjects here hardly ever repeat: 9 of the commits had one that another session also used. A project whose commits are all called "wip" would get "not known" more often, since two matches count as none.
 - 3,635 more commits name a session that isn't on this Mac, and none was matched. Only 1,534 of them could have been, because a session here was committing at that moment.
 - These agents all commit in much the same way.
 
-It also matched 36 commits that have no link, which nothing else can confirm. A rebase keeps a commit's author time and subject: of 88 commits whose commit time had changed, the third way still found 73.
+It also matched 36 commits that have no link, which nothing else can confirm. A rebase keeps a commit's author time and subject: of 88 commits whose commit time had changed, the last way found 78.
 
-**Few conversations made commits.** Of about 10,500 Claude Code conversations touched in those 7 days (5.6 GB), 188 finished a `git commit`, 2.4 GB in all. Reading all of them for the table took 10 to 19 seconds on three cores, so neither the match nor a search needs an index.
+**Few conversations made commits.** Of about 10,500 Claude Code conversations touched in those 7 days (5.6 GB), 146 finished a `git commit`, 2.1 GB in all. Reading all of them for the table took 10 to 19 seconds on three cores, so neither the match nor a search needs an index.
 
 **Not tested:**
 - **Codex.** 204 Codex sessions were on this Mac, and none had run `git commit`. Slice 1 has to try it on a Mac where Codex does.
 - **A Mac whose sessions leave no links.** That is where matching by time and subject matters most: on this repo it adds only those 36 commits.
-- **Subagents.** Claude Code keeps their conversations in files of their own. The 951 touched in those 7 days had no commit that could be matched, so Yoke doesn't read them, and a commit made by one is not known.
+- **Subagents.** Claude Code keeps their conversations in files of their own, which Yoke doesn't read. Of the 951 touched in those 7 days, one held a commit that time and subject could match. A subagent's commit that carries its session's link still counts as that session's.
 - **Other repos.** This one keeps each commit's message in a squash merge. One that doesn't loses the links.
 
 ## 3. How a commit finds its session
 
 Yoke looks for the sessions of each pull request's own commits, which GitHub lists with their ids, author times and messages:
 
-1. **By its links.** Each `Claude-Session:` id is looked up in the ids Claude Code itself recorded (its `bridge_status` lines), never in what was said, since any conversation can quote another's link. An id recorded in two sessions counts as no match. A commit with several links gets every session found, and the ones that aren't found count as not known.
+1. **By its links.** Each `Claude-Session:` id is looked up in the ids Claude Code itself recorded (its `bridge_status` lines), never in what was said, since any conversation can quote another's link. An id recorded in two sessions counts as no match. Files with the same session id are one session, since moving an agent to another account copies its conversation; the newest is read. A commit with several links gets every session found, and the ones that aren't found count as not known.
 2. **By time and subject,** when it has no link: the last way in the table above. Two sessions that match count as no match.
 3. Otherwise **not known.** Never the nearest session, nor the agent the task is assigned to.
 
@@ -76,28 +76,41 @@ Ways that were considered and left out:
 
 ## 4. What is kept
 
-One file per project on the host's Mac, `commits/<project>.jsonl`, one line per commit and session. Two whole lines, an agent's commit found by its link and one found by time from a session Yoke can't name:
+One file per project on the host's Mac, `commits/<project>.jsonl`, one line per commit Yoke looked for. A later line for the same commit replaces the earlier one. Three whole lines: an agent's commit with two links of which one was found, one matched by time to a session Yoke can't name, and one not found:
 
 ```json
-{"v":1,"commit":"3f6d9ace42681872f6b5da784adcef8507996cea","at":1798225200,"cli":"claude","session":"32a75959-adc3-4268-a202-7f4c0134ad46","place":48211904,"mac":null,"swarm":"41174d01d2e62f85","agent":"finch","ticket":"17c2e0aa","how":"link"}
-{"v":1,"commit":"b0aa5fb874baf70cc56a7edb175cd4a68e771589","at":1798228800,"cli":"codex","session":"0198a2c4-5b1e-7d02-9c3f-6a7be1d2f340","place":90112,"mac":null,"swarm":null,"agent":null,"ticket":null,"how":"time"}
+{"v":1,"commit":"3f6d9ace42681872f6b5da784adcef8507996cea","pr":3209,"at":1798225200,"looked":1798227000,"links":2,"unread":[],"sessions":[{"cli":"claude","session":"32a75959-adc3-4268-a202-7f4c0134ad46","mac":null,"place":48211904,"swarm":"41174d01d2e62f85","agent":"finch","ticket":"17c2e0aa","how":"link"}]}
+{"v":1,"commit":"b0aa5fb874baf70cc56a7edb175cd4a68e771589","pr":3209,"at":1798228800,"looked":1798230600,"links":0,"unread":[],"sessions":[{"cli":"codex","session":"0198a2c4-5b1e-7d02-9c3f-6a7be1d2f340","mac":null,"place":90112,"swarm":null,"agent":null,"ticket":null,"how":"time"}]}
+{"v":1,"commit":"83f9620cf40e4a05c366e49ce0cd95937a70ad02","pr":3208,"at":1798232400,"looked":1798234200,"links":0,"unread":["studio"],"sessions":[]}
 ```
 
-- `at` is the author time in Unix seconds. `place` is the byte in the session's file where the first line after `at` starts, or its end. `mac` is null for the host's Mac, else the id Yoke has for the other one. `how` is `link` or `time`.
-- `swarm` and `agent` come from the swarm runtime's list of its agents, which holds each one's session, read when the line is written. Both are null when no open swarm has that session. That can be the host's own session or an agent of a closed swarm, and Yoke can't tell which, so it says "a session on this Mac" and never "you".
+- `at` is the author time and `looked` the time of the look, in Unix seconds. `links` is how many session links the commit has. `unread` lists the Macs with agents of this project that weren't read, by the id Yoke has for each.
+- `mac` is null for the host's Mac. `place` is the byte in the session's file where the first line after `at` starts, or its end. `how` is `link` or `time`.
+- `agent` is the name of the agent that had this session when Yoke looked, from the swarm runtime or from Yoke's own node (`yoked/agents.rs`, which keeps each agent's session). `swarm` is the runtime's id of its swarm, and null for a node's agent. Both are null when neither knows the session: it can be the host's own, or an agent that has gone. Yoke can't tell which, so it says "a session on this Mac" and never "you".
 - `ticket` is the last one delivered to that session before `at`, or null.
 - **No text is kept:** not the subject, a prompt, a reply or a path.
 - **Who asked** is not here. It belongs to the run, in the run attribution design (yoke-is/yoke#3220), and `ticket` joins the two. Neither needs the other to land. Both read tickets out of conversations, so the second to land uses the first one's reader.
 
-**When it looks.** Once an hour while Yoke runs, and only when a pull request has a commit from the last 7 days with no line yet. It reads whole conversations again, those changed since the oldest such commit was made, instead of keeping how far it got: a commit can reach GitHub long after its conversation was read. After 7 days it stops looking.
+So each commit is in one of these states:
 
-**What it can miss.** Claude Code deletes conversations after 30 days unless told otherwise ([data usage](https://code.claude.com/docs/en/data-usage)), and closing a swarm deletes its agents'. A swarm closed within the hour, or while Yoke isn't running, takes its last commits with it, and they stay not known. A line already written outlives its conversation. Yoke doesn't change how long a CLI keeps its files, and makes no copy.
+| The commit | Is shown as |
+|---|---|
+| Has no line: too new, too old, or Yoke was stopped, closed or switched off | Not checked |
+| Has as many sessions as links, and at least one | Its agents |
+| Has fewer or none, and `unread` names a Mac | The agents it has, and not checked |
+| Has fewer or none, and every Mac was read | The agents it has, and not known |
 
-**Its own switch, off until the host turns it on.** Settings promises today that Yoke reads each session's start time, folder and message count, "never what was said" (`src/settings.ts`). This read looks at commands and what the agent wrote, so it can't go under that switch. The new one, below it: "Match commits to agent sessions on this Mac. Yoke looks through your agents' conversations for the commits in your pull requests. It keeps which session and agent made each one, never the words, and only on this Mac. Turning this off deletes what it kept." Nothing is read while everything is stopped, and Stop ends a read under way. Removing the project deletes its file.
+**When it looks.** Once an hour while Yoke runs, for the commits of pull requests that are open or were merged in the last 30 days. It looks for a commit when it has no line, and once more a day later when that line isn't complete. When nothing is due, nothing is read. When something is, Yoke reads the conversations changed since the oldest such commit was made: on a Mac as busy as the one measured, several GB and 10 to 19 seconds, at most once an hour.
+
+A rebase gives a commit a new id, so it is looked for again. If its conversation has gone by then, it takes the sessions of the commit with the same `at` in the same pull request.
+
+**What it can miss.** Claude Code deletes conversations after 30 days unless told otherwise ([data usage](https://code.claude.com/docs/en/data-usage)), and closing a swarm deletes its agents'. An agent that goes within the hour, or while Yoke isn't running, takes the names of its last commits with it, and the conversations too when its swarm was closed. A line already written outlives its conversation. Yoke doesn't change how long a CLI keeps its files, and makes no copy.
+
+**Its own switch, off until the host turns it on.** Settings promises today that Yoke reads each session's start time, folder and message count, "never what was said" (`src/settings.ts`). This read looks at commands and what the agent wrote, so it can't go under that switch. The new one, below it: "Match commits to agent sessions on this Mac. Yoke looks through your agents' conversations for the commits in your pull requests. It keeps which session and agent made each one, never the words, and only on this Mac. Turning this off deletes what it kept." Nothing is read while everything is stopped, and Stop ends a read under way without writing lines for it. Removing the project deletes its file.
 
 ## 5. What the person sees
 
-**On a pull request in the task panel,** in the host's window only, one line: "Made by finch and otter · Dec 25". Commits that weren't found are counted in it: "2 of 9 commits not known". With none found it says "Not known which session made this". When the project has agents on a Mac that Yoke hasn't looked at, those commits are "not checked" instead: until slice 5, that is every other Mac. While the switch is off there is no line.
+**On a pull request in the task panel,** in the host's window only, one line: "Made by finch and otter · Dec 25". The rest are counted in it: "2 of 9 commits not known, 1 not checked". With no agent to name it says only that. While the switch is off there is no line.
 
 **Read the conversation,** for the host only, opens the words around that commit: what the agent was told and what it said, without tool calls or their output. That is the same cut `kitchen transcript` makes. When the file is gone it says "This conversation is no longer on this Mac", and still names the agent and task it has.
 
@@ -117,9 +130,9 @@ A conversation holds more than the work: other tasks, what the host typed in pas
 - **Undo is Delete,** as for any message no agent has replied to. It can't take back what someone has read, or what Memory was sent: in a project whose chat goes to Memory, the preview says that this will go to Sparkle too, which keeps it.
 - The project's activity log gets a line: who posted, from which session, to which channel, never the words.
 
-**The host's iMessages stay with the host.** Yoke keeps them out of the room and out of Memory, and an agent's conversation can repeat them. So nothing can be posted from a session whose line has a `swarm` on the list of swarms that took one (`imessage_swarms` in `store.rs`, which is never cleared), nor from one whose `swarm` is null. It checks the swarm the session ran in, not the one the project has now, and doesn't depend on Memory being on. This also means the host can't post from their own sessions, only read them.
+**The host's iMessages stay with the host.** Yoke keeps them out of the room and out of Memory, and an agent's conversation can repeat them. So nothing can be posted from a session whose line has a `swarm` on the list of swarms that took one (`imessage_swarms` in `store.rs`, which is never cleared), nor from one whose `swarm` is null. It checks the swarm the session ran in, not the one the project has now, and doesn't depend on Memory being on. This also means the host can only read, not post from, their own sessions and those of agents that Yoke's node runs, until those have a check of their own.
 
-**Private channels.** Each selected turn belongs to the last ticket before it. When any of those came from a private channel, or can't be placed, the preview says so and names the channel it is about to go to.
+**Private channels.** Most tickets reach an agent through the lead, so Yoke can't tell whether a turn repeats something said in a private channel. The preview always says so, beside the name of the channel it is about to go to and who can read it. When a ticket that session got before the last selected turn came straight from a private channel, it names that channel too.
 
 This makes the team's searchable past the parts someone judged worth keeping, which is also what makes a search result worth reading.
 
@@ -129,11 +142,11 @@ Left out for now: putting a question to a finished session, as `gt seance` does.
 
 In this order. 2 and 3 need 1; 4 needs 3; 5 needs 1.
 
-1. **The record and its switch.** Rules 1 to 3 for the host's Mac, the lines of section 4, the switch with its words, and a read-only dev command that prints counts. `ship_board.rs` reads only each commit's message today, so it also has to ask GitHub for the id and author time. Done when tests on made-up sessions cover: two links, a quoted link, a message file, a rebased commit, two sessions committing the same subject at once, a commit that reaches GitHub after its conversation was read, one pull request with a linked Claude commit and an unlinked Codex one, a torn last line, a deleted conversation, and turning the switch off. The counts for one real project on a Mac where Codex commits are added to section 2. **If matching by time and subject finds fewer than half of the Codex commits made there, or any wrong one, stop** and come back to this design.
-2. **The line on a pull request.** Done when a pull request that two agents worked on names both, one with an unknown commit counts it, one in a project with agents on another Mac says "not checked", and a merged one shows the same as before its merge.
-3. **Read the conversation, and post part of it.** First needs a change in drodio/kitchen-plow, as a task of its own: `kitchen transcript` reads only an agent that is still in the swarm, and has to read a session by its id. `AGENTS.md`, under "What leaves the Mac", gets a line on posted turns. Done when the host can go from a merged pull request to the words around one of its commits, no tool output is shown, what is posted is what the preview showed, no agent gets it, and posting is refused for a session of a closed swarm that took an iMessage after the project moved to another swarm. **Then count for two weeks how often it is opened** (dates only, in `commits/opened.json` on the host's Mac). **Under five times, stop here.**
+1. **The record and its switch.** Rules 1 to 3 for the host's Mac, the lines of section 4, the switch with its words, and a read-only dev command that prints counts. First needs a change in drodio/kitchen-plow, as a task of its own: `kitchen status` has to print each agent's session, which the runtime stores but shows nowhere. With an older Kitchen, `agent` and `swarm` stay null. `ship_board.rs` reads only each commit's message today, so it also has to ask GitHub for the id and author time. Done when tests on made-up sessions cover: every row of the table in section 4, two links with one found a day later, an agent of a swarm and one of the node, one session in two files, a quoted link, a message file, a rebased commit, two sessions committing the same subject at once, a commit that reaches GitHub after its conversation was read, turning the switch on with an older pull request open, one pull request with a linked Claude commit and an unlinked Codex one, a torn last line, a deleted conversation, and turning the switch off. `AGENTS.md`, under "What leaves the Mac", gets a line on this read of pull requests. **Then try it on Codex, whose commits have no link:** in a throwaway repo, five Codex sessions make 20 commits in ways agents here commit, with the session of each written down as it is made. The result goes into section 2. **If fewer than 10 are found, or any wrongly, stop** and come back to this design.
+2. **The line on a pull request.** Done when a pull request that two agents worked on names both, each row of the table in section 4 reads as it says, and a merged one shows the same as before its merge.
+3. **Read the conversation, and post part of it.** First needs a change in drodio/kitchen-plow, as a task of its own: `kitchen transcript` reads only an agent that is still in the swarm, and has to read a session by its id. `AGENTS.md`, under "What leaves the Mac", gets a line on posted turns, which a project on the project server keeps there in plain text like the rest of its chat. Done when the host can go from a merged pull request to the words around one of its commits, no tool output is shown, what is posted is what the preview showed, the preview names a private channel a ticket came from, no agent gets the post, and posting is refused for a session of a closed swarm that took an iMessage after the project moved to another swarm. **Then count for two weeks how often it is opened** (dates only, in `commits/opened.json` on the host's Mac). **Under five times, stop here.**
 4. **Search past sessions.** Done when a word said in a made-up session is found, one that appears only in tool output isn't, and Stop ends a search under way.
-5. **Agents on other Macs.** The same read runs there over the existing SSH connection, and only the lines of section 4 come back. Done when the same made-up sessions give the same lines both ways, and a Mac that can't be reached makes its commits "not checked" rather than "not known".
+5. **Agents on other Macs.** The same read runs there over the existing SSH connection, and only the lines of section 4 come back. Done when the same made-up sessions give the same lines both ways, and a Mac that can't be reached is in `unread`.
 
 ## 8. Proposed defaults, awaiting DROdio
 
