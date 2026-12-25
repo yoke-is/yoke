@@ -4,6 +4,15 @@ import { BrowserStore } from './store';
 const person = (sub: string) => ({ sub, name: sub, signedIn: true });
 const record = { room: 'room', relay: 'https://yoke.is', key: 'test-key', name: 'Project', member: 'member', events: { e1: 'private' }, beads: {}, agents: {}, outbox: [{ id: 'message', text: 'unsent', at: 1 }] };
 describe('browser ownership transactions', () => {
+  it("a Help ticket's link saved before is gone from the saved room, and people's own words stay", async () => {
+    const s = await BrowserStore.open(new IDBFactory()); await s.signIn(person('A'));
+    const text = 'Filed. Your ticket is at https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef. The Yoke team replies.';
+    const mine = { type: 'bot', id: 'm1', alias: 'help', role: 'me', text };
+    await s.write('A', { ...record, events: { e1: { type: 'bot', id: 'm1', alias: 'help', role: 'bot', text }, e2: mine } });
+    const clean = { e1: expect.objectContaining({ text: 'Filed. Your ticket is at a private link. The Yoke team replies.' }), e2: mine };
+    expect((await s.rooms('A'))[0].events).toEqual(clean);
+    expect((await s.snapshot()).rooms[0].events).toEqual(clean);
+  });
   it('purges content, preserves keys, and refuses stale writes', async () => {
     const s = await BrowserStore.open(new IDBFactory()); await s.signIn(person('A')); await s.write('A', record);
     await s.signOut('A'); await expect(s.write('A', record)).rejects.toThrow('Log in again');
