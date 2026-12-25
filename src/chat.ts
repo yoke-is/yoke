@@ -1090,6 +1090,13 @@ export function replaceThread(id: string, events: ChatEvent[]) {
   noteThread(id, copy, viewerIn(id));
 }
 
+/** Read a joined project's channels again, after its messages: a message that came since the last
+ *  read would show in General until the next one. */
+export async function readJoined(id: string) {
+  const joined = await call<GuestView | null>("guest_view").catch(() => null);
+  if (joined?.room === id && state.joined?.room === id) state.joined = joined;
+}
+
 /** Drop a project's thread once this Mac has left it: joined again, it is read afresh. */
 export function forgetThread(id: string) {
   for (const m of [chat.threads, savedCopies, held, roomCounted]) m.delete(id);
@@ -1193,6 +1200,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     const requests = isGuestIn(id) ? [] : agent_requests;
     const requestChanged = requests !== undefined && JSON.stringify(chat.agentRequests.get(id) ?? []) !== JSON.stringify(requests);
     if (requests) chat.agentRequests.set(id, requests);
+    if (isGuestIn(id)) await readJoined(id);
     const took = takeLines(id, sent, polled);
     const events = took.copy;
     let errorsChanged = activityChanged;

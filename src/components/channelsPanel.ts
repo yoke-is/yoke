@@ -334,6 +334,16 @@ export function channelTurns<T extends { id: string }>(project: string, turns: r
   return inChannel(turns, channelsOf(project), currentChannel(project));
 }
 
+/** The thread's messages the person may read. An invited person's thread can be older than their
+ *  channels: what was said in one they were since taken out of is left out, not taken as said in
+ *  General. */
+export function readableTurns<T extends { id: string }>(project: string, turns: readonly T[]): readonly T[] {
+  if (!isGuestIn(project)) return turns;
+  const { channels, placed } = channelsOf(project);
+  const readable = new Set(channels.map((c) => c.id));
+  return turns.filter((t) => !placed[t.id] || readable.has(placed[t.id]!));
+}
+
 /** The channel message `key` (a message id, or a reply's `id#n`) is in, reading the channels first
  *  when they weren't yet; null when they can't be read, or its channel is gone. */
 export async function channelOfMessage(project: string, key: string): Promise<string | null> {

@@ -9,7 +9,7 @@ import { call, loadProjects, render, select, setMode, state, type GuestView, typ
 import { tellGuest } from "./arciTell";
 import { forgetList } from "./beadLists";
 import { tellOfAgentAsks } from "./components/agentAsks";
-import { cancelMessage, chat, forgetThread, isCancelling, replaceThread } from "./chat";
+import { cancelMessage, chat, forgetThread, isCancelling, readJoined, replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
 import { plainWords, type KitchenStatus, type Project, type UiError } from "./logic";
@@ -644,8 +644,9 @@ async function refreshGuest() {
   }
   const began = Date.now();
   const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: v.room }), call<KitchenStatus>("kitchen_status", { id: v.room })]);
+  await readJoined(room);
   if (state.joined?.room !== room || (browserGuest && state.selected !== room)) return;
-  tellOfAgentAsks(v);
+  tellOfAgentAsks(state.joined);
   if (thread.status === "fulfilled") replaceThread(v.room, thread.value);
   if (status.status === "fulfilled") {
     state.status.set(v.room, status.value);

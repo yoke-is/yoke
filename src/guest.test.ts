@@ -987,6 +987,24 @@ describe("tasks that concern the guest", () => {
     expect(asked()).toHaveLength(1);
   });
 
+  it("aren't told of a message to their own agent that was answered while the chat was read", async () => {
+    const heard = vi.fn();
+    vi.doMock("./attention", async (real) => ({ ...(await real<object>()), tellAboutRequest: heard }));
+    vi.resetModules();
+    const { watchGuest } = await import("./guest");
+    watchGuest();
+    const ask = (id: string, waiting: boolean) => ({ id, member: "m-kim", name: "Kim", agent: "finch", text: "Look", at: Date.now() + 60_000, waiting });
+    let reads = 0;
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ admitted: true, agent_asks: [ask("a1", reads++ === 0), ask("a2", true)] }) : []));
+    try {
+      await frames(1);
+      expect(reads).toBeGreaterThan(1);
+      expect(heard).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.doUnmock("./attention");
+    }
+  });
+
   it("aren't told to someone who turns out to be removed", async () => {
     await frames(1);
     app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ admitted: true, removed: true }) : []));
@@ -999,6 +1017,24 @@ describe("tasks that concern the guest", () => {
     window.dispatchEvent(new Event("focus"));
     await vi.advanceTimersByTimeAsync(2_000);
     expect(asked()).toHaveLength(1);
+  });
+
+  it("files a message that comes while the thread is read, by channels read after it", async () => {
+    const { chat } = await import("./chat");
+    const said = { type: "sent", id: "secret", at: 1, to: "r", label: "AD", text: "Let us settle the icon." };
+    const channels = { channels: [{ id: "general", name: "General" }, { id: "c-plans", name: "plans" }], placed: { secret: "c-plans" }, names: {} };
+    // The host's hand-out, which opens the message, lands between the two reads.
+    let landed = false;
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "guest_view") return view({ admitted: true, ...(landed ? { channels } : {}) });
+      if (cmd === "chat_history") { landed = true; return [said]; }
+      return [];
+    });
+    const drawn: unknown[] = [];
+    app.render.mockImplementation(() => void drawn.push([chat.threads.get("r")?.length, (app.state.joined as { channels?: unknown }).channels]));
+    frame();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drawn).toEqual([[1, channels]]);
   });
 
   it("ignores a guest view that resolves after another project was joined", async () => {
