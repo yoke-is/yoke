@@ -2045,7 +2045,24 @@ impl KitchenBridge {
         let sent = match joined {
             Some(sent) => sent,
             None => {
-                let sent = self.queue_message(&k, agent, id, &body)?;
+                let sent = self.queue_message(&k, agent, id, &body);
+                let unknown = match &sent {
+                    Ok(sent) => sent.ticket_id().is_none(),
+                    Err(e) => matches!(
+                        e,
+                        BridgeError::Unconfirmed(_)
+                            | BridgeError::Unreachable(_)
+                            | BridgeError::Timeout(_)
+                    ),
+                };
+                if person && unknown {
+                    if let Err(e) = crate::waiting::may_have_gone(self.store.dir(), id) {
+                        crate::report::record(&format!(
+                            "waiting messages: {id} may have gone, and that wasn't kept: {e}"
+                        ));
+                    }
+                }
+                let sent = sent?;
                 if let Some(ticket) = sent.ticket_id().filter(|_| person) {
                     if let Err(e) = crate::waiting::set_last_ticket(
                         self.store.dir(),
@@ -2218,9 +2235,16 @@ impl KitchenBridge {
             crate::report::record(&format!(
                 "waiting messages: {id} went as its own ticket: {e}"
             ));
-            // Sent before, it may have a file there, which only what was kept can name.
+            // Sent before, it may have a file there, which only what was kept can name. The write
+            // may have landed too, though it failed.
             let _ = match before {
-                Some(e) => crate::waiting::keep(dir, e),
+                Some(e) => crate::waiting::keep(
+                    dir,
+                    crate::waiting::Entry {
+                        copy: crate::waiting::Copied::Maybe,
+                        ..e
+                    },
+                ),
                 None => crate::waiting::take(dir, id).map(drop),
             };
             return None;

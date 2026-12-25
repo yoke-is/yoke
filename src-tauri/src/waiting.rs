@@ -180,6 +180,17 @@ pub fn set_copied(dir: &Path, entry: &Entry, copy: Copied) -> io::Result<bool> {
     })
 }
 
+/// Message `id` may have gone as a ticket of its own that Yoke has no id for. One that joined
+/// another is no longer sent again from here, which could ask twice; its file still goes once the
+/// ticket it joined is over.
+pub fn may_have_gone(dir: &Path, id: &str) -> io::Result<()> {
+    change(dir, |s| {
+        if let Some(e) = s.entries.iter_mut().find(|e| e.id == id && !e.first) {
+            (e.resent, e.copy) = (true, Copied::Maybe);
+        }
+    })
+}
+
 /// What is kept of message `id`, as far as that can be read.
 pub fn kept(dir: &Path, id: &str) -> Option<Entry> {
     try_kept(dir, id).ok()?
