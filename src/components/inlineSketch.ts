@@ -338,10 +338,16 @@ class Sketch {
       // A Remove under way may be about to say this drawing is the one removed.
       await this.keeping;
       // A draft read from disk whose entry was removed: what the entry held tells whether it changed.
-      const removed = this.kept ? undefined : this.gone.find(gone => gone.id === this.entry);
-      const held = removed && await history.scene(removed.id).catch(() => null);
-      if (this.disposed) return false;
-      if (removed && held && !this.kept) this.kept = draftOf(removed, held);
+      // One opened from an attached sketch names no entry, so any removed one of its title may be it.
+      const open = this.draft();
+      const title = open.name?.trim() || open.note.trim();
+      const removed = this.kept ? [] : this.gone.filter(gone => this.entry ? gone.id === this.entry : gone.kind === "attached" && (gone.name || gone.note || "") === title);
+      for (const item of removed) {
+        const scene = await history.scene(item.id).catch(() => null);
+        if (this.disposed) return false;
+        const held = scene && draftOf(item, scene);
+        if (held && !this.kept && unchanged(this.draft(), held)) this.kept = held;
+      }
       const current = this.draft();
       return !draftInProgress(current) || unchanged(current, this.kept) || await this.remember("draft", current);
     };
@@ -563,6 +569,19 @@ function unchanged(draft: SketchDraft, kept: SketchDraft | null): boolean {
     .filter((e: { isDeleted?: boolean }) => !e.isDeleted)
     .map((e: { id?: string; version?: number }) => [e.id, e.version ?? 0]));
   try { return drawn(draft.scene) === drawn(kept.scene); } catch { return false; }
+}
+
+/** The name and note of the attached sketch drawn as `scene` and listed as `title`. Its history entry
+ *  tells them apart; without one, `title` is its note. */
+export async function namedAs(history: SketchHistory, title: string, scene: string): Promise<{ name: string; note: string }> {
+  const lists = await Promise.all([history.list().catch(() => null), history.removed().catch(() => null)]);
+  for (const item of lists.flatMap((list): RemovedSketch[] => list ?? [])) {
+    if (item.kind !== "attached" || !item.name || titleOf(item) !== title) continue;
+    const { note, name = "" } = draftOf(item, scene);
+    const held = await history.scene(item.id).catch(() => null);
+    if (held && unchanged({ scene, note, name }, { scene: held, note, name })) return { name, note };
+  }
+  return { name: "", note: title };
 }
 
 /** Whether `draft` has anything on its canvas. */

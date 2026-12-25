@@ -14,6 +14,7 @@ let setupFails = "";
 /** Holds `setup_install` until it settles, for a step still running. */
 let setupGate: Promise<void> | null = null;
 let accounts: unknown = null;
+let codexAccounts: unknown = null;
 /** What `agent_models` offers; null as a core without it answers. */
 let modelOffer: unknown = null;
 /** What `account_signin_poll` answers next; `account_signin_start` answers "starting". */
@@ -43,6 +44,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   }
   if (cmd === "room_view") return null;
   if (cmd === "accounts_list") return accounts;
+  if (cmd === "codex_accounts") return codexAccounts;
   if (cmd === "account_signin_start") return { state: "starting", provider: a!.provider };
   if (cmd === "account_signin_poll") {
     if (signinNext instanceof Error) throw { kind: "failed", message: signinNext.message };
@@ -821,6 +823,26 @@ describe("toolbar", () => {
     }
   });
 
+  it("offers a saved Codex account once the project's swarm can run agents on it", async () => {
+    const before = accounts;
+    const option = (d: HTMLElement) => [...(byLabel(d, "Account") as HTMLSelectElement).options].find((o) => o.value === "01cx");
+    accounts = [{ id: "01cx", provider: "codex", label: "Second", dir: "/c", email: null, logged_in: true, meter: null }];
+    try {
+      for (const [ready, disabled] of [[null, true], [{ supported: true, sign_in_again: [] }, false]] as const) {
+        codexAccounts = ready;
+        const { d } = await openAddAgent(false);
+        document.body.append(d);
+        withText(d, "Codex")!.click();
+        await vi.waitFor(() => expect(option(d)?.disabled).toBe(disabled));
+        expect(call).toHaveBeenCalledWith("codex_accounts", { id: "p" });
+        d.remove();
+      }
+    } finally {
+      accounts = before;
+      codexAccounts = null;
+    }
+  });
+
   it("adds a Codex agent: a free default name, the project folder, then kitchen hire", async () => {
     app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "codex-1", role: "eng", state: "idle", active: null }] }]]);
     const { d } = await openAddAgent(false);
@@ -1336,6 +1358,75 @@ describe("toolbar", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_bot_alias", { alias: "me", chat: "cht_me" }));
   });
 
+  it("keeps a press on Other chats and Add when the list redraws during it", async () => {
+    const { installPressHold, resetPressHold } = await import("../pressHold");
+    installPressHold(document);
+    bots = { grok: "cht_g" };
+    chatList = {
+      state: "ready",
+      chats: [
+        { uid: "cht_g", name: "Grok", members: ["You", "Grok"], kind: "agent", people: [] },
+        { uid: "cht_c", name: "Codex Bot", members: ["You", "Codex"], kind: "agent", people: [] },
+        { uid: "cht_p", name: "Patrick", members: ["You", "Patrick"], kind: "people", people: ["Patrick"] },
+      ],
+    };
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    const others = () => d.querySelector<HTMLDetailsElement>("details.other-chats")!;
+    const codex = () => [...d.querySelectorAll<HTMLElement>(".pick")].find((b) => b.textContent!.startsWith("Codex Bot"))!;
+    const down = (on: Element) => on.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    const up = (on: Element) => on.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }));
+    // Browsers send toggle in a later task than the click, by when a redraw has replaced the fold.
+    const late = (e: Event) => e.stopImmediatePropagation();
+    document.addEventListener("toggle", late, true);
+    try {
+      // The answer lands while the button is down: the list waits for the click.
+      codex().click();
+      const summary = others().querySelector("summary")!;
+      down(summary);
+      const stale = codex();
+      await flush();
+      await flush();
+      expect([summary.isConnected, d.querySelectorAll(".aliases > li").length]).toEqual([true, 1]);
+      up(summary);
+      summary.click();
+      await vi.waitFor(() => expect(d.querySelectorAll(".aliases > li").length).toBe(2));
+      expect([summary.isConnected, others().open]).toEqual([false, true]);
+
+      // The answer lands right after the click: the fold stays as the press left it.
+      others().querySelector("summary")!.click();
+      withText(d, "Enter a chat ID manually")!.click();
+      expect(others().open).toBe(false);
+
+      // Add on a row drawn before that chat was added doesn't add it a second time.
+      stale.click();
+      await flush();
+      expect(call.mock.calls.filter(([c]) => c === "set_bot_alias")).toEqual([["set_bot_alias", { alias: "codex-bot", chat: "cht_c" }]]);
+    } finally {
+      document.removeEventListener("toggle", late, true);
+      resetPressHold();
+      d.remove();
+    }
+  });
+
+  it("Remove on a row whose agent was renamed during the press removes nothing and doesn't say it did", async () => {
+    bots = { grok: "cht_g" };
+    chatList = { state: "ready", chats: [{ uid: "cht_g", name: "Grok", members: ["You", "Grok"], kind: "agent", people: [] }] };
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    const stale = withText(d.querySelector(".aliases")!, "Remove")!;
+    withText(d, "@grok")!.click();
+    const field = d.querySelector<HTMLInputElement>("input.rename")!;
+    field.value = "helper";
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await vi.waitFor(() => expect(d.querySelector(".aliases")!.textContent).toContain("@helper"));
+    stale.click();
+    await flush();
+    expect(call.mock.calls.filter(([c]) => c === "remove_bot_alias")).toEqual([]);
+    expect(d.textContent).toContain("Renamed @grok to @helper.");
+    d.remove();
+  });
+
   it("renames an added agent inline", async () => {
     bots = { "codex-bot": "cht_c" };
     chatList = { state: "ready", chats: [{ uid: "cht_c", name: "Codex Bot", members: ["You", "Codex"], kind: "agent", people: [] }] };
@@ -1591,8 +1682,11 @@ describe("toolbar", () => {
     expect(call).not.toHaveBeenCalledWith("agent_hire", expect.anything());
     // It says it waits for the host's approval, and lists how the host answered once they do.
     await vi.waitFor(() => expect(adding.querySelector(".hire-status")?.textContent).toContain("Nothing starts until they approve it"));
-    app.state.joined.hires = [{ id: "a1", name: "helper", state: "refused", error: "the host declined it." }];
-    await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("helper wasn't added: the host declined it."), { timeout: 3000 });
+    app.state.joined.hires = [{ id: "a1", name: "helper", state: "refused", error: "the owner declined it." }];
+    await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("helper wasn't added: the owner declined it."), { timeout: 3000 });
+    // Once the owner's name is known, their answer names them too.
+    app.state.joined.host = { name: "Lena Ortiz" };
+    await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("helper wasn't added: Lena Ortiz declined it."), { timeout: 3000 });
     adding.querySelector<HTMLButtonElement>(".held-agent-dismiss")!.click();
     expect(call).toHaveBeenCalledWith("guest_dismiss", { id: p.id, msg: "a1" });
     app.state.joined.access = "collaborator";
