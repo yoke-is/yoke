@@ -2,7 +2,7 @@
 //! lead what the prompt asks; the lead answers it, or escalates it to the person in its own words,
 //! through the outbox. The person's window hides a prompt while the lead has it, and each outcome
 //! is a line in the project's audit log. The lead's own prompts, those of a project with no lead
-//! running, and questions that aren't permission prompts go to the person as before.
+//! able to act, and questions that aren't permission prompts go to the person as before.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -38,7 +38,7 @@ static WRITE: Mutex<()> = Mutex::new(());
 #[serde(tag = "at", rename_all = "snake_case")]
 pub enum Route {
     Lead,
-    /// The lead couldn't be told, or hasn't answered in [`LEAD_MS`].
+    /// The lead couldn't be told, can't act, or hasn't answered in [`LEAD_MS`].
     Unanswered,
     Escalated(Escalation),
     Answered,
@@ -262,11 +262,34 @@ fn route(
     let mut lead = None;
     for ask in found.prompts.iter_mut().filter(|a| permission(a)) {
         ask.route = edit(b, |kept| kept.get(&ask.id).map(|k| k.route.clone()))?;
-        if ask.route.is_some() {
+        if ask.route.is_some() && ask.route != Some(Route::Lead) {
             continue;
         }
         if lead.is_none() {
-            lead = Some(b.status(project)?.sous().map(|s| s.name.clone()));
+            lead = Some(
+                b.status(project)?
+                    .sous()
+                    .filter(|s| {
+                        s.paused.is_none()
+                            && s.state != "paused"
+                            && s.blocked.is_none()
+                            && s.state != "blocked"
+                    })
+                    .map(|s| s.name.clone()),
+            );
+        }
+        if ask.route == Some(Route::Lead) {
+            if lead == Some(None) && !stopped() {
+                ask.route = edit(b, |kept| {
+                    kept.get_mut(&ask.id).map(|k| {
+                        if k.route == Route::Lead {
+                            k.route = Route::Unanswered;
+                        }
+                        k.route.clone()
+                    })
+                })?;
+            }
+            continue;
         }
         let Some(lead) = lead.iter().flatten().find(|l| **l != ask.agent) else {
             continue;
@@ -592,6 +615,70 @@ mod tests {
         kept.values_mut().for_each(|k| k.since -= LEAD_MS + 1_000);
         write_json(&path, &kept).unwrap();
         assert_eq!(look(&quiet, &p)[0].route, Some(Route::Unanswered));
+    }
+
+    fn lead_status(rig: &Rig, fields: serde_json::Value) {
+        let mut status: serde_json::Value =
+            serde_json::from_str(&format!(r#"{{"agents":[{BOTH}]}}"#)).unwrap();
+        status["agents"][0].as_object_mut().unwrap().extend(
+            fields
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
+        let path = rig.dir.path().join("lead-status.json");
+        std::fs::write(&path, status.to_string()).unwrap();
+        rig.kitchen_cases(&format!("status) cat '{}' ;;", path.display()));
+    }
+
+    fn unavailable_leads() -> Vec<serde_json::Value> {
+        vec![
+            serde_json::json!({"state": "paused"}),
+            serde_json::json!({"state": "busy", "paused": "rate_limit: wait"}),
+            serde_json::json!({"state": "busy", "blocked": {"reason": "permission prompt"}}),
+            serde_json::json!({"state": "blocked"}),
+        ]
+    }
+
+    #[test]
+    fn a_prompt_goes_to_the_person_when_the_lead_is_paused_or_held() {
+        for state in unavailable_leads() {
+            let (rig, p) = rig(BOTH);
+            lead_status(&rig, state.clone());
+            assert_eq!(look(&rig, &p)[0].route, None, "{state}");
+            assert!(calls(&rig, "ticket").is_empty(), "{state}");
+            assert!(routes(&rig).is_empty(), "{state}");
+        }
+    }
+
+    #[test]
+    fn a_routed_prompt_returns_to_the_person_when_the_lead_becomes_unavailable() {
+        for state in unavailable_leads() {
+            let (rig, p) = rig(BOTH);
+            assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead));
+            lead_status(&rig, state.clone());
+            assert_eq!(look(&rig, &p)[0].route, Some(Route::Unanswered), "{state}");
+            assert_eq!(
+                routes(&rig).values().next().unwrap().route,
+                Route::Unanswered
+            );
+            lead_status(&rig, serde_json::json!({"state": "busy"}));
+            assert_eq!(look(&rig, &p)[0].route, Some(Route::Unanswered));
+            assert_eq!(calls(&rig, "ticket").len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_busy_lead_still_gets_the_prompt_once() {
+        let (rig, p) = rig(BOTH);
+        lead_status(
+            &rig,
+            serde_json::json!({"state": "busy", "active": "working", "queued": 2}),
+        );
+        assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead));
+        assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead));
+        assert_eq!(calls(&rig, "ticket").len(), 1);
     }
 
     #[test]
