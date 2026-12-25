@@ -361,8 +361,8 @@ pub struct KitchenBridge {
     /// pinned name, so both ways of reaching one lead take the same recovery lock.
     pinned_names: Mutex<HashMap<(String, String), String>>,
     /// The Macs this launch has written the next-task script to (`publish_keep_busy`), so a
-    /// ticket there can name it.
-    next_task_hosts: Mutex<std::collections::BTreeSet<String>>,
+    /// ticket there can name it, each with the kitchen its scheduled checks were given.
+    next_task_hosts: Mutex<HashMap<String, Option<String>>>,
     /// Whether each project was idle (`beads::is_idle`) at its latest bead read, and when.
     idle: Mutex<HashMap<String, (bool, Instant)>>,
     /// Each local project's latest bead list, under the key of the bd store it was read from
@@ -2915,7 +2915,27 @@ impl KitchenBridge {
         self.next_task_hosts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains(host)
+            .contains_key(host)
+    }
+
+    /// The kitchen the app runs on `host`, as far as it knows without asking that Mac.
+    fn known_kitchen(&self, host: &str) -> Option<String> {
+        let c = self.config.lock().unwrap();
+        if host == LOCAL {
+            c.tools.kitchen.clone()
+        } else {
+            c.remote_tools.get(host).and_then(|t| t.kitchen.clone())
+        }
+    }
+
+    /// Whether `host` has this version's scripts, naming the kitchen the app runs there now.
+    pub fn keep_busy_is_current(&self, host: &str) -> bool {
+        let now = self.known_kitchen(host);
+        self.next_task_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(host)
+            .is_some_and(|given| now.is_none() || *given == now)
     }
 
     /// Writes the next-task, idle check and backlog drain scripts (`keep_busy::install`) on `host`.
@@ -2923,7 +2943,7 @@ impl KitchenBridge {
         self.no_guest()?;
         // Bounded as presence's write is: both run on the presence loop.
         // The checks run with the swarm's PATH, which may lack this kitchen or have another first.
-        let kitchen = self.tools_within(host, PRESENCE_TIMEOUT)?.kitchen;
+        let kitchen = self.known_kitchen(host);
         let script = format!(
             "YOKE_KITCHEN={}\n{}",
             sh_quote(kitchen.as_deref().unwrap_or_default()),
@@ -2943,7 +2963,7 @@ impl KitchenBridge {
         self.next_task_hosts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(host.to_string());
+            .insert(host.to_string(), kitchen);
         Ok(())
     }
 
@@ -4910,13 +4930,40 @@ pub(crate) mod tests {
         fs::remove_file(&home).unwrap();
         rig.bridge.publish_keep_busy(LOCAL).unwrap();
         assert!(home.join(".yoke/keep-busy/pull-next.sh").is_file());
-        assert_eq!(
-            fs::read_to_string(home.join(".yoke/keep-busy/kitchen")).ok(),
-            rig.bridge.tools(LOCAL).unwrap().kitchen,
-            "the scheduled checks call the app's kitchen"
-        );
         assert_eq!(command(&rig, &here), "named");
         assert_eq!(command(&rig, &there), "spelled out");
+    }
+
+    #[test]
+    fn the_scheduled_checks_follow_the_kitchen_the_app_runs() {
+        let mut rig = Rig::new();
+        let home = rig.dir.path().join("agents-home");
+        fs::create_dir(&home).unwrap();
+        rig.bridge.local_home = Some(home.clone());
+        let given = || fs::read_to_string(home.join(".yoke/keep-busy/kitchen")).ok();
+        let first = rig.bridge.tools(LOCAL).unwrap().kitchen;
+        assert!(!rig.bridge.keep_busy_is_current(LOCAL));
+        rig.bridge.publish_keep_busy(LOCAL).unwrap();
+        assert!(rig.bridge.keep_busy_is_current(LOCAL));
+        assert_eq!(given(), first);
+        // Another one installed or chosen while Yoke runs.
+        rig.bridge.set_tool("kitchen", Some("/bin/echo")).unwrap();
+        assert!(!rig.bridge.keep_busy_is_current(LOCAL));
+        rig.bridge.publish_keep_busy(LOCAL).unwrap();
+        assert!(rig.bridge.keep_busy_is_current(LOCAL));
+        assert_eq!(given().as_deref(), Some("/bin/echo"));
+        // Another Mac's kitchen isn't known until something asks that Mac.
+        let tools = &rig.bridge.config;
+        let box_tools = tools.lock().unwrap().remote_tools.remove("box").unwrap();
+        rig.bridge.publish_keep_busy("box").unwrap();
+        assert!(rig.bridge.keep_busy_is_current("box"));
+        assert!(box_tools.kitchen.is_some());
+        let mut known = tools.lock().unwrap();
+        known.remote_tools.insert("box".into(), box_tools);
+        drop(known);
+        assert!(!rig.bridge.keep_busy_is_current("box"));
+        rig.bridge.publish_keep_busy("box").unwrap();
+        assert!(rig.bridge.keep_busy_is_current("box"));
     }
 
     #[test]
