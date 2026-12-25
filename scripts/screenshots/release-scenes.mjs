@@ -169,7 +169,7 @@ export const SCENES = {
     query: 'needs=3',
     steps: [
       { text: 'This counts the tasks that need you, as the Inbox row in the sidebar does.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-count" },
-      { text: 'Each task that needs you is listed here. Click one to open it on its Board.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-item" },
+      { text: 'Each task that needs you is listed here. Click one to open it beside the Inbox.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-item" },
     ],
     run: async ({ page }) => {
       await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
@@ -1280,7 +1280,7 @@ export const SCENES = {
     query: 'hands&needs=2',
     steps: [
       { text: 'Only you can do: the steps no agent can take for you. Mark each one handled.', at: 'section[aria-label="Only you can do"] button:text-is("Mark handled")' },
-      { text: 'Tasks that need you, in all your projects. Click one to open it on its Board.', at: 'section[aria-label="Tasks that need you"] .inbox-item' },
+      { text: 'Tasks that need you, in all your projects. Click one to open it beside the Inbox.', at: 'section[aria-label="Tasks that need you"] .inbox-item' },
     ],
     run: async ({ page }) => {
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));

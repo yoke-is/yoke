@@ -211,6 +211,12 @@ function asUiError(e: unknown): UiError {
 export interface DetailPresentation {
   close(): void;
   showLabel(label: string): void;
+  /** Called before a link in the task opens another view of its project. */
+  leave?(): void;
+  /** What a blocked task needs leads the card, above its description, whoever it waits on. */
+  needsFirst?: boolean;
+  /** An approval was posted on this task and the Concierge was told. */
+  approved?(id: string): void;
 }
 
 const NOBODY_RESPONSIBLE = "Pick who is Responsible to start it.";
@@ -1075,7 +1081,10 @@ class Board {
       this.postedHere.set(b.id, [...(this.postedHere.get(b.id) ?? []), mine]);
       this.render();
       void this.tell(commentTicket(b, actor, text)).then(
-        (told) => told || this.toast("Posted, but couldn't tell the Concierge."),
+        (told) => {
+          if (!told) this.toast("Posted, but couldn't tell the Concierge.");
+          else if (text === APPROVED) this.presentation?.approved?.(b.id);
+        },
         () => this.toast("Posted, but couldn't tell the Concierge."),
       );
       await this.reload(b.id);
@@ -2752,12 +2761,15 @@ class Board {
       const unblock = this.unblockSection(known, byId, newer ?? data.comments, !!fromList && !newer);
       const waitsForPerson = needsYou(known);
       // What only the person can clear stays on the card; any other block is a button away.
-      this.blockedDetail = waitsForPerson || !unblock ? null : { el: unblock, drawn: unblock.outerHTML };
+      const needsFirst = !!this.presentation?.needsFirst;
+      const inline = waitsForPerson || needsFirst;
+      this.blockedDetail = inline || !unblock ? null : { el: unblock, drawn: unblock.outerHTML };
       state = this.stateRow(known, byId, status, this.blockedDetail && this.blockedButton(b.id, blockedWhy(known, byId)));
       talk = this.discussionSection(assignee, byId, this.server ? this.withPosted(b.id, data.comments) : this.room ? [] : fromList ? null : splitComments(this.withPosted(b.id, data.comments)).comments);
       body = [
+        needsFirst ? unblock : null,
         b.description ? this.description(b.description) : null,
-        waitsForPerson ? unblock : null,
+        inline && !needsFirst ? unblock : null,
         h("div", { class: `task-labels labels${chips.length ? "" : " narrow-only"}`, role: "group", "aria-label": "Risk, agents and labels" }, ...narrow, ...chips),
         this.peopleRows(assignee, byId, responsible),
         this.mediaSection(data),

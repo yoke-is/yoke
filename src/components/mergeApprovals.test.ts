@@ -101,6 +101,15 @@ it("Review opens the approval card, whose Discuss opens the task; the list itsel
   expect(board.landOn).toHaveBeenCalledWith("t-1", false);
 });
 
+it("a merge's title opens its task over the Inbox, in its own project", async () => {
+  const { inboxView } = await inbox();
+  const { inboxTaskRequest, clearChatTask } = await import("./chatTaskPanel");
+  press(inboxView().querySelectorAll(".merge-ask")[0], "Sort the list");
+  expect(inboxTaskRequest()).toMatchObject({ project: "q", id: "u-1" });
+  expect([card.openInboxCard.mock.calls, app.setMode.mock.calls, app.select.mock.calls]).toEqual([[], [], []]);
+  clearChatTask();
+});
+
 it("an approved merge leaves the section once its task is read again", async () => {
   const { inboxView } = await inbox();
   press(inboxView().querySelectorAll(".merge-ask")[1], "Review");

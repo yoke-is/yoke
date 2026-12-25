@@ -1745,6 +1745,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .merge-ask-about { flex: 1; min-width: 0; }
 .merge-ask-where { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .merge-ask-title { display: block; margin-top: 4px; font-size: 14px; overflow-wrap: anywhere; }
+/* A task's title in the Inbox, which opens the task beside it. */
+.task-open { font: inherit; color: inherit; text-align: left; text-decoration: inherit; cursor: pointer; }
+.task-open:hover { text-decoration: underline; }
+.task-open:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
 .merge-ask-why { margin: 2px 0 0; overflow-wrap: anywhere; }
 .merge-ask-actions { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .merge-review, .merge-source { padding: 6px 14px; border-radius: var(--radius-control); font-weight: 600; background: var(--ink); color: var(--white); }
