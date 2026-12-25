@@ -247,7 +247,7 @@ pub enum MemoryState {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         ask_transcripts: bool,
         /// The host allowed agents' terminal sessions, but this Mac can't keep them: their log
-        /// can't be read, so no screen is.
+        /// can't be read or written.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         sessions_unkept: bool,
     },
