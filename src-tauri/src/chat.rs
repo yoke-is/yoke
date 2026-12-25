@@ -4230,6 +4230,7 @@ mod tests {
         let items = library.list().unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].added_by, host.name);
+        assert!(items[0].sketch);
         assert_eq!(
             library.bytes(&items[0].id).unwrap(),
             ("image/png".into(), png.to_vec())
@@ -4282,6 +4283,7 @@ mod tests {
         assert_eq!(kept.title, "Match v1.2");
         // The title's ending isn't the file's, or Open wouldn't be offered.
         assert_eq!(kept.file.clone(), Some(format!("{}.png", kept.id)));
+        assert!(kept.sketch, "it gets the Sketch label");
         assert!(kept.shown(true).opens);
         assert!(attach(&first, "Again").is_none());
         send(&first);
