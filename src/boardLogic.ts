@@ -137,9 +137,25 @@ function ancestorWaits(b: Bead, byId: Map<string, Bead>): boolean {
   return false;
 }
 
+/** A chat message cited in a description: "msg" and its id, Yoke's or Plow's. An id alone may be
+ *  a project's or a reply's. `WORK_ORDER` tests the same pattern. */
+export const CITES_A_MESSAGE = /\bmsg[-_: ]+[\w-]{20}/;
+
+/** Whether a person asked for `b`, as far as the tracker shows: it, or a bead above it, cites a
+ *  message. A closed parent isn't read, as the claim command's list has only the open ones. */
+function asked(b: Bead, byId: Map<string, Bead>): boolean {
+  const seen = new Set<string>();
+  for (let at: Bead | undefined = b; at && at.status !== "closed" && !seen.has(at.id); at = byId.get(at.parent ?? "")) {
+    if (CITES_A_MESSAGE.test(at.description)) return true;
+    seen.add(at.id);
+  }
+  return false;
+}
+
 /** Each claimable task's place in the line agents claim from, 1 first. It is the claim command's
- *  sort (`WORK_ORDER` in src-tauri/src/preamble.rs): priority, then its epic's place among open
- *  epics (a task outside an open epic after every epic's), then oldest first. */
+ *  sort (`WORK_ORDER` in src-tauri/src/preamble.rs): priority, then what people asked for, then
+ *  its epic's place among open epics (a task outside an open epic after every epic's), then
+ *  oldest first. */
 export function workOrder(all: Bead[]): Map<string, number> {
   const byId = new Map(all.map((b) => [b.id, b]));
   // A task marked blocked by label is still in bd's ready list, but the Board shows it in Blocked
@@ -148,8 +164,10 @@ export function workOrder(all: Bead[]): Map<string, number> {
   const at = (b: Bead) => epicAt.get(b.parent ?? "") ?? Infinity;
   // jq compares strings by code point, so a missing date ("~") sorts after every real one.
   const age = (b: Bead) => b.created_at ?? "~";
-  const line = all.filter((b) => claimableNow(b, byId) && columnOf(b, byId) === "backlog").sort((a, b) =>
-    (a.priority ?? 9) - (b.priority ?? 9) || (at(a) === at(b) ? 0 : at(a) < at(b) ? -1 : 1)
+  const line = all.filter((b) => claimableNow(b, byId) && columnOf(b, byId) === "backlog");
+  const first = new Set(line.filter((b) => asked(b, byId)));
+  line.sort((a, b) =>
+    (a.priority ?? 9) - (b.priority ?? 9) || Number(first.has(b)) - Number(first.has(a)) || (at(a) === at(b) ? 0 : at(a) < at(b) ? -1 : 1)
     || (age(a) === age(b) ? 0 : age(a) < age(b) ? -1 : 1));
   return new Map(line.map((b, i) => [b.id, i + 1]));
 }
