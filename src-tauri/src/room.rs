@@ -3519,7 +3519,7 @@ impl HostRoom {
     fn join_unasked(&mut self, member: &str, name: &str, runtime: &str) -> Result<Answer, String> {
         let who = self.name_of(member);
         let mut f = crate::audit::Fact::new(
-            crate::yoked::log::now_secs(),
+            crate::chat::now_ms(),
             "join",
             format!("{who} brought their own agent {name}, which runs on their Mac"),
             crate::audit::Actor::person(&Author::guest(member, &who)),

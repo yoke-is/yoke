@@ -8767,16 +8767,10 @@ async fn node_agent_start(
             &unstopped,
         )
         .map_err(BridgeError::Failed)?;
-        let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The owner".into());
-        let mut fact = audit::Fact::new(
-            yoked::log::now_secs(),
+        let mut fact = audit::Fact::by_host(
+            b.store().dir(),
             "start",
             format!("Started {name} on this Mac's node; Stop it ends it"),
-            audit::Actor {
-                name: host,
-                kind: "person".into(),
-                id: None,
-            },
         );
         fact.agent = Some(name.clone());
         fact.workspace = Some(folder.to_string());
@@ -8953,16 +8947,10 @@ async fn node_agent_stop(b: State<'_, Bridge>, id: String, agent: String) -> R<S
     blocking(&b, move |b| {
         let outcome =
             node_local::stop_agent(&store::home(), &agent).map_err(BridgeError::Failed)?;
-        let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The owner".into());
-        let mut fact = audit::Fact::new(
-            yoked::log::now_secs(),
+        let mut fact = audit::Fact::by_host(
+            b.store().dir(),
             "stop",
             format!("Stopped an agent on this Mac's node ({outcome})"),
-            audit::Actor {
-                name: host,
-                kind: "person".into(),
-                id: None,
-            },
         );
         fact.link = Some(format!("node-agent:{agent}"));
         if let Err(e) = audit::record(b.store().dir(), &id, &[fact]) {
