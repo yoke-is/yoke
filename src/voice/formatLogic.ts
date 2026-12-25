@@ -343,7 +343,7 @@ export function press(text: string, start: number, end: number, f: Format, ends:
   const kinds = new Set([f, ...settled(inEdit, left).map((x) => x.span?.kind)]);
   let last = e.start + e.insert.length;
   while (marked(now, last)) last++;
-  const put = start !== end && isInline(f) ? formatSpans(now).filter((s) => kinds.has(s.kind) && isInline(s.kind) && s.end - s.close >= e.start && s.end <= last) : [];
+  const put = start !== end ? formatSpans(now).filter((s) => kinds.has(s.kind) && isInline(s.kind) && s.end - s.close >= e.start && s.end <= last) : [];
   still = settled(nested([...put.map((s) => s.end - s.close), ...endsAfter(still, e, now, f !== "ul" && f !== "ol" && f !== "fence"), ...movedEnds(inEdit, left, now)], now, e.to), now).map((x) => x.at);
   if (left === text) return { edit: e, ends: still };
   const { same, after } = unchanged(text, now);

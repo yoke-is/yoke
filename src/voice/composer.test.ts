@@ -686,6 +686,14 @@ describe("the format buttons", () => {
     type(" more ");
     await send();
     expect(sent.at(-1)).toBe("**one more** \n**two**");
+    // A list put on them all moves each one's marks along.
+    await pick("one\ntwo", 0, 7, bold, "**one**\n**two**");
+    list.click();
+    expect(box.value).toBe("- **one**\n- **two**");
+    box.setSelectionRange(7, 7);
+    type(" more ");
+    await send();
+    expect(sent.at(-1)).toBe("- **one more** \n- **two**");
     for (const [one, two] of [[bold, italic], [italic, bold]]) {
       box.setRangeText("ship", 0, box.value.length, "end");
       box.setSelectionRange(0, 4);
