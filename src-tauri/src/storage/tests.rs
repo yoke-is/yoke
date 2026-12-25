@@ -524,8 +524,8 @@ fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
         Some((all.len() + more.len()) as u64)
     );
     assert!(rx.try_iter().next().is_none());
-    // Nor does the line that says it was asked again, Yoke's note about it or a reaction to it, each alone in its
-    // batch.
+    // Nor does the line that says it was asked again, Yoke's note about it, a reaction to it or what
+    // came of sending it, each alone in its batch.
     let again =
         line(serde_json::json!({"type":"asked_again","id":"i","at":6,"resent":false,"ticket":"t"}));
     let peer = |name: &str| serde_json::json!({"name":name,"project":"I"});
@@ -537,8 +537,11 @@ fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
         serde_json::json!({"type":"reaction","id":"e","at":8,"target":"reply|i|i.md","emoji":"👍",
         "on":true}),
     );
+    let came = line(
+        serde_json::json!({"type":"delivery","id":"i","at":9,"attempt":1,"state":"queued","ticket":"t"}),
+    );
     let mut log = format!("{all}{more}");
-    for new in [again, waits, reacted] {
+    for new in [again, waits, reacted, came] {
         serde_json::from_str::<crate::chat::Event>(&new).unwrap();
         log.push_str(&new);
         std::fs::write(tmp.path().join("threads/I.jsonl"), &log).unwrap();

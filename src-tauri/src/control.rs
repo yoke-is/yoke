@@ -396,7 +396,8 @@ fn phone_event(e: &Event) -> Event {
         Event::Interrupted { .. }
         | Event::Cancelled { .. }
         | Event::Reaction { .. }
-        | Event::AskedAgain { .. } => {}
+        | Event::AskedAgain { .. }
+        | Event::Delivery { .. } => {}
     }
     e
 }
