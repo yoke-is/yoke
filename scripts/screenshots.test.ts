@@ -307,7 +307,7 @@ describe("captureScene", () => {
     };
     const shot = async (page: { n: number }, id: string, selector: string, pad: number) => { await sceneClip(page as never, id, selector, pad); return page.n; };
     const flaky: string[] = [];
-    await expect(captureScene("card", still, pages((n) => n > 0), shot, flaky)).resolves.toBe(1);
+    await expect(captureScene("card", still, pages((n) => n > 0), shot, { flaky })).resolves.toBe(1);
     expect(flaky).toEqual(["card: something in it had no size when it was measured (Nothing to capture for card)"]);
     await expect(captureScene("card", still, pages(() => false), shot)).rejects.toThrow(/^Scene card: Nothing to capture for card$/);
     let runs = 0;

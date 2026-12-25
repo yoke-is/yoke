@@ -288,6 +288,14 @@ describe("an agent whose kitchen says which kind of block it is", () => {
     expect(read("stopped", STALLED)[0]).toBe("blocked");
   });
 
+  it("says the lead has an approval, but never that a stalled agent waits on the lead", () => {
+    const a = (kind: string, reason: string) => ({ blocked: { id: "x", kind, reason, since: 1, reported: true } }) as never;
+    const quoted = a("approval", "Needs approval: rg 'stopped picking up tickets'");
+    expect(heldLine(quoted, false, true)).toBe("Waits on the lead's answer to its permission prompt");
+    expect(heldLine(quoted)).toBe("Needs your OK: rg 'stopped picking up tickets'");
+    expect(heldLine(a("unclaimed", "It took no ticket"), false, true)).toBe("Not taking tickets: It took no ticket");
+  });
+
   it("goes by the words when an older kitchen sends no kind, or a newer one sends a kind Yoke doesn't know", () => {
     for (const kind of [undefined, null, "elsewhere", 3]) {
       expect(read(kind, STALLED)[0], String(kind)).toBe("not taking tickets");

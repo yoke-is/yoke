@@ -99,7 +99,7 @@ it("shows a guest each claimable card's place in line, and how the line is order
   expect(el.querySelector('.card[data-bead="marked"]')?.getAttribute("data-status")).toBe("blocked");
   expect(place("marked")).toBeNull();
   const note = el.querySelector('[data-column="backlog"] .lane-order-note')?.textContent ?? "";
-  expect(note).toContain("share one line with the host's");
+  expect(note).toContain("share one line with the owner's");
   expect(note).toContain("highest priority first, then by epic order, then the oldest");
   // The Backlog lane reads top to bottom in that order.
   const lane = [...el.querySelectorAll('[data-column="backlog"] .card .work-order')].map((p) => p.textContent);
