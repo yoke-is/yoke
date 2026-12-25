@@ -99,6 +99,10 @@ folder for a look.
 - **Contributors:** after the entries, `scripts/changelog/credits.mjs` tells yoke.is who shipped each one, and [yoke.is/changelog/contributors.json](https://yoke.is/changelog/contributors.json) lists it. A person is credited when GitHub ties one of the PR's own commits (or a commit pushed without a PR) to their own account, as author or co-author, and that account is in the script's `PEOPLE` list. Their public id is `gh-` and their GitHub account number, never an email address. The `drodio` account's changes are credited to DROdio, including work other people's agents did from it, plus anyone else the commits name. A person and the agents they bring count as one: an agent that commits from its person's account is that person already, and a commit by an agent's own account (`AGENTS` in the script) counts for the people it names as co-authors, or else for whoever opened the PR (a co-author GitHub ties to no account doesn't count as named). A change says `unknown` when every commit is from an account on no list or tied to none, or from an agent that names no person's account, pushed without a PR or in one no person's account opened; one that such an account wrote part of names only the people who are known. Only a PR's first 100 commits are read. Commits a PR only carries from a PR that landed on `main` before it don't count for it, unless one person wrote every commit and nobody else is named: then the PR isn't read that closely. Whoever merged a PR, opened one that others wrote, updated its branch or is Accountable for a task is never credited for that. To credit someone new, add their account to `PEOPLE`: the next run goes back over every past entry.
 - **Tests:** `npx vitest run scripts/changelog`.
 
+## Comparing models and prompts
+
+`scripts/agent-bench.mjs` replays five merged pull requests with an agent and a reviewer, and reports cost and review rounds for each one that lands: [agent-benchmark.md](agent-benchmark.md).
+
 ## Voice (on-device, optional)
 
 Voice input sits behind the cargo feature `voice` (off unless you pass `--features voice`, as the build line above does): mic capture, Silero VAD and
