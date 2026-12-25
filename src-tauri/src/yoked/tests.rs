@@ -463,28 +463,41 @@ fn a_client_that_stops_reading_is_dropped_after_the_timeout() {
     // Far more than a socket's buffers hold, so the node's send blocks on a client not reading.
     let reply = "x".repeat(2 * 1024 * 1024);
     fs::write(y.join("replies/big.md"), &reply).unwrap();
+    // Long enough that a busy Mac's stall while connecting isn't taken for a silent client.
     let t = Timing {
         ping: Duration::from_millis(100),
-        offline: Duration::from_millis(500),
+        offline: Duration::from_secs(3),
     };
-    let n = node(y, Arc::default(), t.clone());
+    let n = node(y, Arc::default(), t);
     let mut c = Client::connected(&n);
-    c.input
-        .get_ref()
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    // A node that never gives up reads no pings either, so they can fill the socket.
+    c.out.set_write_timeout(Some(HANG)).unwrap();
     c.send(&Message::request("a1", "attach", json!({"since": 0})));
-    // The client keeps talking but reads nothing for well past the timeout.
-    let until = Instant::now() + t.offline * 4;
-    while Instant::now() < until {
-        let _ = writeln!(c.out, "{}", Message::Ping.to_line());
+    // The client keeps talking but reads nothing until the node has closed the connection. How
+    // long that takes isn't timed: a busy Mac can be seconds late to start sending the event.
+    let until = Instant::now() + HANG;
+    let closed = loop {
+        match writeln!(c.out, "{}", Message::Ping.to_line()) {
+            Err(e) => break e.kind(),
+            Ok(()) => assert!(Instant::now() < until, "the node kept the connection"),
+        }
         std::thread::sleep(Duration::from_millis(50));
-    }
+    };
+    assert!(
+        matches!(
+            closed,
+            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+        ),
+        "the node kept the connection: {closed:?}"
+    );
     // What the node sent before it gave up, then the end: never the whole event.
     let mut got = Vec::new();
-    let read = std::io::Read::read_to_end(&mut c.input, &mut got);
-    assert!(read.is_ok(), "the node kept the connection: {read:?}");
+    std::io::Read::read_to_end(&mut c.input, &mut got).unwrap();
     let text = String::from_utf8_lossy(&got);
+    assert!(
+        text.contains("xxx"),
+        "the node closed before sending any of it"
+    );
     let whole = text
         .lines()
         .any(|l| Message::parse(l).is_ok_and(|m| event(&m)));
@@ -3263,13 +3276,13 @@ fn a_project_the_server_cant_read_is_attached_again_after_a_growing_wait() {
         }
     }
     let gaps: Vec<Duration> = tries.windows(2).map(|w| w[1] - w[0]).collect();
+    // Each against its own least wait, never the gap before it, which a busy Mac can stretch.
     for (i, g) in gaps.iter().enumerate() {
         assert!(
             *g >= Duration::from_millis(300 << i),
             "wait {i} before attaching again was {g:?}: {gaps:?}"
         );
     }
-    assert!(gaps.windows(2).all(|w| w[1] > w[0]), "{gaps:?}");
     // The other project caught up on the same connection, and `a` is still followed.
     assert_eq!(n.shared.lock().follow.projects[&b], 5);
     assert_eq!(n.shared.lock().follow.projects[&a], 0);
