@@ -1,8 +1,9 @@
 //! A permission prompt an agent is stopped at goes to the project's lead first. Yoke tickets the
 //! lead what the prompt asks; the lead answers it, or escalates it to the person in its own words,
 //! through the outbox. The person's window hides a prompt while the lead has it, and each outcome
-//! is a line in the project's audit log. The lead's own prompts, those of a project with no lead
-//! running, and questions that aren't permission prompts go to the person as before.
+//! is a line in the project's audit log. The lead's own prompts, those of a project whose
+//! lead isn't running, is paused or is held at its own prompt, and questions that aren't permission
+//! prompts go to the person as before.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::agents::{self, Answered, PromptRead};
 use crate::asks::Ask;
 use crate::audit::{self, Actor, Fact};
-use crate::bridge::{BridgeError, KitchenBridge, Outgoing, Result};
+use crate::bridge::{AgentState, BridgeError, KitchenBridge, Outgoing, Result};
 use crate::store::{read_json, write_json, Project};
 
 /// The first line of an outbox file that settles a prompt.
@@ -277,6 +278,14 @@ fn end_gone(
     Ok(())
 }
 
+/// Whether `lead` can get to a ticket: a busy one does after its turn, but one paused (on a usage
+/// limit, say) or held at its own prompt may not until the person acts.
+fn takes_turns(lead: &AgentState) -> bool {
+    lead.paused.is_none()
+        && lead.blocked.is_none()
+        && !matches!(lead.state.as_str(), "paused" | "blocked")
+}
+
 fn route(
     b: &KitchenBridge,
     project: &Project,
@@ -292,20 +301,18 @@ fn route(
                 .map(|k| (k.route.clone(), k.again, k.person))
         })?;
         let persons = known.as_ref().is_some_and(|(_, _, person)| *person);
-        if let Some((route, again, _)) = known {
-            let waits = route != Route::Lead || crate::chat::now_ms() < again;
+        let due = (known.as_ref()).is_none_or(|(_, again, _)| crate::chat::now_ms() >= *again);
+        if let Some((route, _, _)) = known {
+            let settled = route != Route::Lead;
             ask.route = Some(route);
-            if waits {
+            if settled {
                 continue;
             }
         }
         if lead.is_none() {
             lead = match b.status(project) {
                 // One kitchen lists as gone isn't running, so nobody would read its tickets.
-                Ok(status) => {
-                    let running = status.sous().filter(|s| s.state != "gone");
-                    Some(running.map(|s| s.name.clone()))
-                }
+                Ok(status) => Some(status.sous().filter(|s| s.state != "gone").cloned()),
                 // Whether there is a lead isn't known: the next read asks again, and until then a
                 // prompt stays where it was, and a new one doesn't come to the person.
                 Err(e) => {
@@ -315,8 +322,15 @@ fn route(
                 }
             };
         }
-        let Some(lead) = lead.iter().flatten().find(|l| **l != ask.agent) else {
-            // Its lead has gone since, or there was none: there is nobody else to answer it.
+        let running = lead.iter().flatten().find(|l| l.name != ask.agent);
+        // A lead that isn't running may only be restarting: it keeps what it was sent until it is
+        // next due.
+        if running.is_none() && !due && !persons {
+            continue;
+        }
+        let Some(lead) = running.filter(|l| takes_turns(l)).map(|l| &l.name) else {
+            // Its lead has gone or can't take a turn, or there was none: there is nobody else to
+            // answer it.
             ask.route = None;
             edit(b, |kept| {
                 let k = kept.entry(ask.id.clone());
@@ -767,6 +781,59 @@ mod tests {
         assert_eq!(look(&rig, &p)[0].route, None);
         status(&rig, None);
         assert_eq!(look(&rig, &p)[0].route, None, "its lead has gone");
+    }
+
+    /// The lead in ways it takes no turn: on a usage limit, paused with no reason given, and held at
+    /// its own prompt, with and without kitchen's word on why.
+    const STUCK: [&str; 4] = [
+        r#""state":"busy","paused":"rate_limit: weekly limit reached""#,
+        r#""state":"paused""#,
+        r#""state":"busy","blocked":{"reason":"needs approval: Bash"}"#,
+        r#""state":"blocked""#,
+    ];
+
+    fn with_lead(lead: &str) -> String {
+        format!(r#"{{"name":"sous","role":"sous",{lead}}},{WILLOW}"#)
+    }
+
+    #[test]
+    fn a_prompt_goes_to_the_person_at_once_when_the_lead_is_paused_or_held() {
+        for stuck in STUCK {
+            let (rig, p) = rig(&with_lead(stuck));
+            assert_eq!(look(&rig, &p)[0].route, None, "{stuck}");
+            assert!(calls(&rig, "ticket").is_empty(), "{stuck}");
+            // Able again, it is sent the prompt.
+            status(&rig, Some(BOTH));
+            assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead), "{stuck}");
+            assert_eq!(calls(&rig, "ticket").len(), 1, "{stuck}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_the_lead_has_comes_to_the_person_once_the_lead_is_paused_or_held() {
+        for stuck in STUCK {
+            let (rig, p) = rig(BOTH);
+            let id = look(&rig, &p)[0].id.clone();
+            assert_eq!(calls(&rig, "ticket").len(), 1);
+            status(&rig, Some(&with_lead(stuck)));
+            assert_eq!(look(&rig, &p)[0].route, None, "{stuck}");
+            status(&rig, None);
+            assert_eq!(look(&rig, &p)[0].route, None, "status unread: {stuck}");
+            // Able again, it has its first ticket still: no second one, and that one's key answers.
+            status(&rig, Some(BOTH));
+            assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead), "{stuck}");
+            assert_eq!(calls(&rig, "ticket").len(), 1, "{stuck}");
+            assert_eq!(say(&rig, &p, "sous", &id, r#""answer":1"#), None);
+        }
+    }
+
+    #[test]
+    fn a_busy_lead_still_gets_a_prompt_and_keeps_it() {
+        let busy = with_lead(r#""state":"busy","active":"t1","queued":3"#);
+        let (rig, p) = rig(&busy);
+        assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead));
+        assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead));
+        assert_eq!(calls(&rig, "ticket").len(), 1);
     }
 
     #[test]
