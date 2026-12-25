@@ -1304,11 +1304,12 @@ function build(): Built {
     const to = text.selectionEnd;
     // The chat draws no words on a code block's fences, so they get a line of their own.
     const rest = text.value.slice(0, from) + text.value.slice(to);
-    const off = offFence(rest, from, plain);
+    const gone = text.value.slice(from, to);
+    const off = offFence(rest, from, plain, gone);
     const words = pastedWords(plain, e.clipboardData?.getData("text/html") ?? "", off ? rest : text.value, off?.beside ?? from);
     if (!current) return;
     if (!isLongPaste(words)) {
-      const put = off && offFence(rest, from, words);
+      const put = off && offFence(rest, from, words, gone);
       if (put) {
         e.preventDefault();
         text.setRangeText(put.insert, put.start, put.end + to - from, "end");
