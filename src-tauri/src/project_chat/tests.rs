@@ -1683,6 +1683,43 @@ fn what_was_written_in_private_isnt_posted_once_its_channel_is_open_to_everyone(
 }
 
 #[test]
+fn a_request_whose_answer_was_written_in_private_is_done_and_the_answer_stays_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    let (channel, _) = channels::add(dir.path(), PROJECT, "Design", None, None, "Hana").unwrap();
+    start(dir.path(), &threads, PROJECT, Some(0)).unwrap();
+    channels::place(dir.path(), PROJECT, ASKED, &channel.id).unwrap();
+    let people = |only: Option<&str>| {
+        let only = only.map(|p| vec![p.to_string()]);
+        channels::set_people(dir.path(), PROJECT, &channel.id, only, "Hana").unwrap();
+    };
+    let ask = [host_message(ASKED, "Ship the fix", Some("ada"))];
+    threads.add_from_server(PROJECT, &ask).unwrap();
+    people(Some("user_web"));
+    let answer = [reply(ASKED, "r1.md", "Shipped, privately")];
+    threads.add_from_server(PROJECT, &answer).unwrap();
+    people(None);
+
+    let log = Log::new();
+    // The answers to adding the channel, the take and the end are each lost once, so each goes again
+    // under its id; the host is still told once.
+    for _ in 0..3 {
+        log.lose_answer.set(true);
+        if sync(dir.path(), &threads, PROJECT, &log, &always).is_err() {
+            waited(dir.path());
+        }
+    }
+    log.lose_answer.set(false);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    let mut posted = posted_texts(&log);
+    posted.dedup();
+    assert_eq!(posted, [json!("Ship the fix")]);
+    let states: Vec<String> = changes(&log).into_iter().map(|(_, s)| s).collect();
+    assert_eq!(states, ["taken", "done"]);
+    assert_eq!(notices(&threads), [OPENED]);
+}
+
+#[test]
 fn a_private_channel_goes_to_the_server_private_with_what_was_written_in_it() {
     let dir = tempfile::tempdir().unwrap();
     moved(dir.path());

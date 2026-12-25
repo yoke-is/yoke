@@ -538,7 +538,15 @@ fn post_each(
             }
             // Written for a private channel's people, and everyone reads that channel now.
             if channels::private_at(&view, &written, i, e).is_some_and(|c| c.people.is_none()) {
-                set_aside(threads, project, place, id, refused("opened"))?;
+                if !place.not_posted.iter().any(|(set, _)| *set == id) {
+                    set_aside(threads, project, place, id, refused("opened"))?;
+                }
+                // An answer still ends the request it is to, which everyone there may see.
+                if let Some((asked, state)) = outgoing.change(e) {
+                    if !place.not_posted.iter().any(|(set, _)| set == asked) {
+                        change_request(server, asked, state)?;
+                    }
+                }
                 place.posted = i + 1;
                 continue;
             }
