@@ -1856,9 +1856,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .card-chat-foot p { margin: 0; }
 /* Reactions: chips under a message, and the toolbar's picker (reactions.ts). */
 /* Under a response, as wide as its words: chips, then Add reaction and the thumbs at the right. */
-.msg .response-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 62ch; font-size: 14px; }
+.msg .response-foot { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 62ch; font-size: 14px; }
 .msg .response-foot > .reactions { margin-top: 0; }
-.msg .response-foot > .reaction-add { margin-left: auto; }
+/* The picker hangs from the row's right end, not the button's, so a narrow chat holds it. */
+.msg .response-foot > .reaction-add { position: static; margin-left: auto; }
 .msg .response-foot .reaction-add > summary { opacity: 1; }
 .msg .response-foot .reaction-picker { top: auto; bottom: calc(100% + 4px); left: auto; right: 0; }
 .msg .response-thumb { display: inline-flex; align-items: center; gap: 4px; min-height: 22px; padding: 3px 5px; border: 1px solid transparent; border-radius: 5px; background: none; color: var(--muted); font: 12px/1 var(--text); cursor: pointer; }

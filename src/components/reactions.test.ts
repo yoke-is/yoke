@@ -25,14 +25,15 @@ async function view(events: unknown[] = base) {
 const thumbs = (el: Element) => [...el.querySelectorAll('[data-msg="m1#0"] .response-thumb')].map((c) => `${c.textContent} ${c.getAttribute("aria-pressed")} ${c.getAttribute("aria-label")}`);
 const press = (el: Element, kind: "up" | "down") => el.querySelector<HTMLButtonElement>(`[data-msg="m1#0"] .response-thumb.${kind}`)!.click();
 const reacted = () => app.call.mock.calls.filter(([cmd]) => cmd === "chat_react").map(([, a]) => { const { emoji, on } = a as { emoji: string; on: boolean }; return `${emoji} ${on}`; });
+const guestAt = (room: string, access: string, more: object = {}) => ({ room, member: "m1", name: "Sam", access, admitted: true, removed: false, outbox: [], ...more });
 /** The project joined as Sam, at `access`, on a Mac that hosts others. */
-const asGuest = (access: string, more: object = {}) => Object.assign(app.state, { joined: { room: "p", member: "m1", name: "Sam", access, admitted: true, removed: false, outbox: [], ...more } });
+const asGuest = (access: string, more: object = {}) => Object.assign(app.state, { joined: [guestAt("p", access, more)] });
 const chips = (el: Element | null | undefined) => [...(el?.querySelectorAll(".reaction-chip") ?? [])].map((c) => `${c.textContent} ${c.getAttribute("aria-pressed")} ${c.getAttribute("title")}`);
 
 describe("reactions in the chat", () => {
   beforeEach(() => {
     app.call.mockClear();
-    Object.assign(app.state, { role: "host", joined: null });
+    Object.assign(app.state, { role: "host", joined: [] });
     document.querySelectorAll(".toast").forEach((t) => t.remove());
   });
 
@@ -127,6 +128,13 @@ describe("reactions in the chat", () => {
       expect(thumbs(el), access).toEqual([]);
       expect(el.querySelector(".reaction-add"), access).toBeNull();
       expect(chips(el.querySelector('[data-msg="m1#0"]')), access).toEqual(["👍2 false 👍 from atlas and Owner"]);
+    }
+  });
+
+  it("goes by the role in this project, not in another one joined too", async () => {
+    for (const [here, there, shown] of [["viewer", "collaborator", 0], ["collaborator", "viewer", 2]] as const) {
+      Object.assign(app.state, { joined: [guestAt("q", there), guestAt("p", here)] });
+      expect(thumbs(await view()), here).toHaveLength(shown);
     }
   });
 

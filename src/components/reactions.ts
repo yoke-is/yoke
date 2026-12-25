@@ -5,11 +5,10 @@ import { SmilePlus, ThumbsDown, ThumbsUp } from "lucide";
 import { chat, react } from "../chat";
 import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
-import { state } from "../app";
 import { browserGuest } from "../platform";
 import { reactable, reactionLabel, reactionsOn, REACTIONS } from "../reactionLogic";
 import { sourceAt } from "../replySources";
-import { isGuestIn, onServer, roleIn, viewerIn } from "../role";
+import { isGuestIn, joinedIn, onServer, roleIn, viewerIn } from "../role";
 import { mayCancel } from "../steerLogic";
 import { maskUrl } from "./icons";
 import { toast } from "./toast";
@@ -45,7 +44,7 @@ async function reactOrSay(p: Project, target: string, ...changes: [emoji: string
 
 /** Who may react is who may cancel their own message: the host, and the Owners and Collaborators
  *  they let in, whose reactions the host's app records. A project on the server keeps none. */
-export const canReact = (p: Project) => mayCancel(roleIn(p.id), isGuestIn(p.id) ? state.joined : null, browserGuest) && !onServer(p.id);
+export const canReact = (p: Project) => mayCancel(roleIn(p.id), isGuestIn(p.id) ? joinedIn(p.id) : null, browserGuest) && !onServer(p.id);
 
 const THUMBS = [
   { emoji: "👍", other: "👎", label: "Approve", kind: "up" },
