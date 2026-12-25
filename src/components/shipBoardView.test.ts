@@ -241,7 +241,8 @@ it("shows an answer that comes after Stop, and reads once more after Resume", as
   stop.state = { stopped: false }; draw();
   const second = held();
   press("Refresh"); await flush();
-  stop.state = { stopped: true }; stop.state = { stopped: false }; resumed(); await flush();
+  stop.state = { stopped: true }; draw();
+  stop.state = { stopped: false }; resumed(); await flush();
   expect(reads()).toBe(2);
   await second.answer(board);
   expect(reads()).toBe(3);
@@ -268,4 +269,14 @@ it("keeps what a read brings after the view is left, without reading again there
     expect(document.querySelectorAll(".ship-pr")).toHaveLength(settle === "answer" ? 4 : 0);
     expect(text(".ship-message p")).toEqual(settle === "answer" ? [] : ["Couldn't read pull requests from GitHub"]);
   }
+});
+
+it("makes no read again for a Resume once the view is left", async () => {
+  const first = held();
+  draw(); await flush();
+  resumed();
+  document.body.replaceChildren();
+  app.render.mockImplementation(() => {});
+  await first.answer(board);
+  expect(reads()).toBe(1);
 });
