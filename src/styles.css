@@ -972,6 +972,7 @@ main.chat:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box { min-he
 .words-for .words-for-channel:hover { background: var(--side); }
 .words-for-channels { display: flex; flex-wrap: wrap; gap: 6px; max-height: 30vh; overflow-y: auto; }
 .composer-view-only { box-sizing: border-box; width: 100%; resize: none; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--side); color: var(--faint); font: inherit; }
+.composer-view-only::placeholder { color: var(--faint); opacity: 1; }
 .vc-box { position: relative; }
 :is(.mentions, .emoji-suggestions) { position: absolute; bottom: 100%; left: 10px; margin: 0 0 6px; padding: 4px; list-style: none; background: var(--white); border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 4px 14px rgb(var(--shade) / 0.1); min-width: 220px; max-height: min(70vh, 520px); overflow-y: auto; width: min(360px, calc(100% - 20px)); box-sizing: border-box; }
 :is(.mentions, .emoji-suggestions) ul { list-style: none; margin: 0; padding: 0; }

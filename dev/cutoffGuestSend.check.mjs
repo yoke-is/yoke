@@ -26,6 +26,9 @@ try {
   const greyed = page.locator('main.chat .composer-wrap').getByRole('textbox', { name: GREYED, exact: true });
   await greyed.waitFor({ timeout: 5000 });
   assert.equal(await greyed.isDisabled(), true);
+  // The browsers' own grey for a placeholder is too faint to read here.
+  const [words, faint] = await greyed.evaluate((e) => [getComputedStyle(e, '::placeholder').color, getComputedStyle(e).color]);
+  assert.equal(words, faint, 'the reason is in the theme\'s own grey');
   assert.equal(await page.locator('main.chat .composer-wrap button').count(), 0);
   assert.equal(await page.getByRole('textbox', { name: 'Message', exact: true }).count(), 0);
   await page.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? 'after'}-${kind}-cutoff-cannot-send.png` });
