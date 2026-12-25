@@ -425,6 +425,17 @@ const silent = params.has("silent");
 let shots = 0;
 // The starter-CI pull request the mock "opened", so Open pull request shows it.
 let mockCiOpen = false;
+/** The recent log as `log_copy::text` cleans it. */
+const cleanLog = () => [
+  `Yoke ${version}`, "macos 15.1 aarch64", "",
+  "Yoke's recent log (5 lines). It keeps only what Yoke knows to be safe: the fixed words of its own log lines, times, counts, durations, its own ids and the kinds of errors. Everything else reads [hidden]: chat, names, projects, file contents, paths, links, keys and tokens, email addresses, phone numbers, street and IP addresses, the rest of an error, and any line Yoke doesn't recognize.",
+  "",
+  "2026-12-21 10:02:11 -0800 yoke: kitchen [hidden] on [hidden] is not open; starting it again",
+  "2026-12-21 10:02:14 -0800 stop: couldn't reach [hidden] to reopen kitchen [hidden], trying again in 30s: [hidden] (connection refused)",
+  "2026-12-21 10:03:40 -0800 yoke: joined room: no word from the relay; reconnecting",
+  "2026-12-21 10:04:12 -0800 yoke ui: slow redraw: 412 ms, 2210 events in the thread on screen",
+  "2026-12-21 10:05:02 -0800 [hidden]",
+].join("\n");
 // Log links made from Copy logs in this page, newest first (log_link.rs keeps them in log-links.json).
 let mockLogLinks: { url: string; expires_at: string }[] = [];
 let mockKwInstalled = false;
@@ -2774,31 +2785,12 @@ mockIPC(async (cmd, args) => {
     case "help_tickets":
       return JSON.parse(localStorage.getItem("yoke-mock-help-tickets") ?? "{}");
     case "report_preview":
-      // The shape src-tauri/src/report.rs builds; the log lines are already redacted there.
-      return {
-        version,
-        os: "macos 15.1 aarch64",
-        diagnostics: [
-          `Yoke ${version}`, "macos 15.1 aarch64", "", "Recent log (4 lines, secrets removed):",
-          "yoke: kitchen status for ~/Plow/agents/yoke: ok",
-          "yoke: relay connect failed: Authorization: «redacted»",
-          "yoke: bot send via https://pat:«redacted»@relay.example/c/1",
-          "yoke: closing the removed project's room: connection reset",
-        ].join("\n"),
-      };
+      // The shape src-tauri/src/report.rs builds.
+      return { version, os: "macos 15.1 aarch64", diagnostics: cleanLog() };
     case "log_copy_text":
       // What src-tauri/src/log_copy.rs builds: only what is known to be safe.
       await new Promise((r) => setTimeout(r, 300));
-      return [
-        `Yoke ${version}`, "macos 15.1 aarch64", "",
-        "Yoke's recent log (5 lines). It keeps only what Yoke knows to be safe: the fixed words of its own log lines, times, counts, durations, its own ids and the kinds of errors. Everything else reads [hidden]: chat, names, projects, file contents, paths, links, keys and tokens, email addresses, phone numbers, street and IP addresses, the rest of an error, and any line Yoke doesn't recognize.",
-        "",
-        "2026-12-21 10:02:11 -0800 yoke: kitchen [hidden] on [hidden] is not open; starting it again",
-        "2026-12-21 10:02:14 -0800 stop: couldn't reach [hidden] to reopen kitchen [hidden], trying again in 30s: [hidden] (connection refused)",
-        "2026-12-21 10:03:40 -0800 yoke: joined room: no word from the relay; reconnecting",
-        "2026-12-21 10:04:12 -0800 yoke ui: slow redraw: 412 ms, 2210 events in the thread on screen",
-        "2026-12-21 10:05:02 -0800 [hidden]",
-      ].join("\n");
+      return cleanLog();
     case "log_links":
       return mockLogLinks;
     case "log_link_make": {
