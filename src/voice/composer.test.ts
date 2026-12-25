@@ -813,6 +813,14 @@ describe("the format buttons", () => {
       ["```\na\n``` @app look", "```\na\n``` @app look"],
       ["```\na\n``` then this\n```\nb\n``` @app look", "```\na\n```\nthen this\n```\nb\n``` @app look"],
       ["```\na\n````", "```\na\n````"],
+      // Pasted or composed on the opening line, they go above, but not what can be a block's own.
+      ["```Please run:\nthen tell me\nnpm ci\n```", "Please run:\n```\nthen tell me\nnpm ci\n```"],
+      ["```これを実行してください\nnpm ci\n``` then this", "これを実行してください\n```\nnpm ci\n```\nthen this"],
+      ["> ``` **Run** this\n> a\n> ```", "> **Run** this\n> ```\n> a\n> ```"],
+      ["```run this\na\n```\nand\n~~~run that\nb\n~~~", "run this\n```\na\n```\nand\nrun that\n~~~\nb\n~~~"],
+      ["```@app look\na\n```", "```@app look\na\n```"],
+      ['```js title="a b"\na\n```', '```js title="a b"\na\n```'],
+      ["```12:20:src/a.ts\na\n```", "```12:20:src/a.ts\na\n```"],
       ["```\nnever closed", "```\nnever closed"],
     ]) {
       sent.length = 0;
@@ -858,6 +866,7 @@ describe("the format buttons", () => {
       ["> ¦```\n> a\n> ```", "R", "> R¦\n> ```\n> a\n> ```"],
       ["¦```\nnpm ci\n```", "`", "`¦```\nnpm ci\n```"],
       ["¦```\nnpm ci\n```", " ", " ¦```\nnpm ci\n```"],
+      ["`¦```\nnpm ci\n```", "n", "`n¦\n```\nnpm ci\n```"],
       ["¦```\nnpm ci", "R", "R¦```\nnpm ci"],
       ["Hi```¦\nnpm ci\n```", "j", "Hi```j¦\nnpm ci\n```"],
       ["```\nnpm ci\n¦```", "x", "```\nnpm ci\nx¦```"],

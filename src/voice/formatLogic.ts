@@ -275,10 +275,10 @@ export function unpaired(ends: Ends, was: string, now: string, caret: number): F
 
 /** The draft to send: `tidied`, and without an empty item on its last line, whose marker would show as
  *  words once the space after it is trimmed. A number alone can be words ("2024. "), so it goes only
- *  where it carries on the list above. Words after a code block's fence go below it, where that
+ *  where it carries on the list above. Words on a code block's fences go below or above it, where that
  *  mentions no one new and leaves `goesTo` as it was. */
 export function toSend(text: string, ends: Ends, goesTo: (draft: string) => string = () => ""): string {
-  const now = belowFences(tidied(text, ends), goesTo);
+  const now = offFences(tidied(text, ends), goesTo);
   const last = now.lastIndexOf("\n");
   const next = last < 0 ? "" : nextMarker(now.slice(now.lastIndexOf("\n", last - 1) + 1, last));
   const line = now.slice(last + 1);
@@ -304,7 +304,10 @@ export function endsInFence(text: string): boolean {
 
 /** A code block's opening line, with any words ahead of its fence: its quote and indent, those words,
  *  the fence, and what comes after. */
-const OPENS = /^((?: {0,3}>(?: |$))*\s*)([^\s`~][^`~]*)?(`{3,}|~{3,})([^`]*)$/;
+const OPENS = /^((?: {0,3}>(?: |$))*\s*)([`~]{0,2}[^\s`~][^`~]*)?(`{3,}|~{3,})([^`]*)$/;
+
+/** Whether what comes after an opening fence can be the block's own: a language, a file, or attributes. */
+const isInfo = (after: string) => /[={]/.test(after) || (/^\s*[!-~]*\s*$/.test(after) && !/[@,;!?]|:\s*$/.test(after));
 
 /** What typing at `caret` leaves to do on a code block's opening line, for the words to go above it.
  *  Ahead of the fence they would break the block. After it the chat reads one word as the language and
@@ -323,7 +326,7 @@ function aboveFence(text: string, caret: number, ends: Ends): Followed | null {
   };
   if (ahead) return caret === from + ahead.length ? put(ahead, fence + after, caret) : null;
   const words = after.trimStart();
-  if (/^[^\s@,:;!?]*\s*$/.test(words) || caret <= line.end - words.length) return null;
+  if (isInfo(words) || caret <= line.end - words.length) return null;
   return put(words, fence, from + words.length - (line.end - caret));
 }
 
@@ -343,12 +346,21 @@ export function belowFence(text: string, caret: number, ends: Ends): Followed | 
   return { edit: { ...edit, from: to, to }, ends: endsAfter(ends, edit, "", false) };
 }
 
-/** `text` with the words after each code block's fence below it, but for those with a name the fence
- *  hid: one that would then be mentioned, or change who it goes to. The box showed neither. */
-function belowFences(text: string, goesTo: (text: string) => string): string {
+/** The words on the opening line of `block` moved above it. */
+function openBreak(text: string, block: FormatSpan): DraftEdit | null {
+  if (block.kind !== "fence" || !block.close) return null;
+  const line = linesAt(text, block.start, block.start)[0];
+  const [, lead, ahead, fence, after] = OPENS.exec(text.slice(line.start, line.end)) ?? [];
+  if (!fence || ahead || isInfo(after)) return null;
+  return { ...line, insert: `${lead}${after.trim()}\n${lead}${fence}`, from: line.end, to: line.end };
+}
+
+/** `text` with the words on each code block's fences on lines of their own, but for those with a name
+ *  the fence hid: one that would then be mentioned, or change who it goes to. The box showed neither. */
+function offFences(text: string, goesTo: (text: string) => string): string {
   let out = text;
-  for (const s of [...formatSpans(text)].reverse()) {
-    const edit = fenceBreak(text, s);
+  // Last first, so that a move leaves the places of those before it as they were.
+  for (const edit of formatSpans(text).flatMap((s) => [openBreak(text, s), fenceBreak(text, s)]).reverse()) {
     if (!edit) continue;
     const moved = out.slice(0, edit.start) + edit.insert + out.slice(edit.end);
     if (authoredMentions(moved).join() === authoredMentions(out).join() && goesTo(moved) === goesTo(out)) out = moved;
