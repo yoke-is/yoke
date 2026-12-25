@@ -32,7 +32,7 @@ import { Laptop, Plus, SquareTerminal } from "lucide";
 import { icon } from "./icons";
 import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers";
 import { jobsForm } from "./jobsDialog";
-import { auditForm } from "./auditDialog";
+import { auditForm, refreshAudit } from "./auditDialog";
 import { autonomyForm } from "./autonomyDialog";
 import { macOverChat } from "./macOverChat";
 
@@ -240,7 +240,10 @@ export function dialogOverlay(inSettings = false): HTMLElement | null {
     })));
   }
   if (open.kind === "jobs") return (jobsEl ??= modal(`Jobs in ${p.name}`, jobsForm(p)));
-  if (open.kind === "audit") return (auditEl ??= modal(`Audit log for ${p.name}`, auditForm(p)));
+  if (open.kind === "audit") {
+    if (auditEl) refreshAudit();
+    return (auditEl ??= modal(`Audit log for ${p.name}`, auditForm(p, closeDialog)));
+  }
   if (open.kind === "autonomy") return (autonomyEl ??= modal(`${open.shown}'s autonomy`, autonomyForm(p, open.cook, open.shown)));
   if (open.kind === "mac-agents") return (botsEl ??= modal(isRemoteAgent(p) ? `Add agents on ${p.name}` : `Add agents to ${p.name} on ${p.kitchen.host}`, addAgentForm(p, open.part)));
   if (open.kind === "session") return (sessionEl ??= modal(`Set up ${open.name}`, sessionSetup(p, open.name)));
@@ -406,7 +409,7 @@ function askForAgentForm(p: Project): HTMLElement {
     const n = name.value.trim();
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(n)) return say("A name is letters, digits, - or _, with no spaces.");
     busy = add.disabled = true;
-    out.replaceChildren(h("p", { class: "muted" }, `Asking the host's Yoke to add ${n}…`));
+    out.replaceChildren(h("p", { class: "muted" }, `Asking the owner's Yoke to add ${n}…`));
     try {
       const r = await call<GuestHire>("guest_hire", { id: p.id, name: n, backend });
       taken.add(r.name);
@@ -426,7 +429,7 @@ function askForAgentForm(p: Project): HTMLElement {
   });
   // The new agents the host kept for their Approve, kept current while the dialog is open: the
   // host may answer at any time.
-  const held = h("ul", { class: "held-agents", "aria-label": "Waiting for the host" });
+  const held = h("ul", { class: "held-agents", "aria-label": "Waiting for the owner" });
   const drawHeld = () => {
     const hires = (state.joined?.room === p.id ? state.joined.hires : null) ?? [];
     held.replaceChildren(...hires.map((x) => h(
@@ -450,7 +453,7 @@ function askForAgentForm(p: Project): HTMLElement {
   return h(
     "div",
     { class: "add-agent" },
-    h("p", { class: "help" }, `The host's Yoke starts it on their Mac and their agent login, and notes that you asked. While the host approves requests to their agents first, it waits for their approval.`),
+    h("p", { class: "help" }, `The owner's Yoke starts it on their Mac and their agent login, and notes that you asked. While the owner approves requests to their agents first, it waits for their approval.`),
     h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...tiles.map((t) => h("li", {}, t))),
     form,
     held,
