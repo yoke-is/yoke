@@ -91,6 +91,7 @@ it("says the video is starting while the Mac starts it", async () => {
   const starting = startSelectionVideo(call as never, rect, say);
   expect(bar()?.textContent).toBe("Starting the video…");
   await startSelectionVideo(call as never, rect, say);
+  await flush();
   expect(calls("screen_video_start")).toHaveLength(1);
   started({ cap: 180, sound: true });
   await starting;

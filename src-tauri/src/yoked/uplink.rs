@@ -145,8 +145,13 @@ impl Follow {
             .map(|(room, _)| room.as_str())
     }
 
-    /// The room `agent`'s output goes to in the pairing `to`, and from where in it.
+    /// The room `agent`'s output goes to in the pairing `to`, and from where in it. What an agent
+    /// says when a message woke it goes nowhere: the message can come from another project, whose
+    /// people alone may read the answer.
     pub fn output(&self, to: &Paired, agent: &Agent) -> Option<(&str, u64)> {
+        if !agent.was.is_empty() {
+            return None;
+        }
         let room = self
             .room(&agent.project)
             .filter(|_| self.to.as_ref() == Some(to))?;
@@ -535,6 +540,10 @@ fn follow_loop(
     // The lock is held only to read or change what is followed: socket writes and the disk's
     // syncs happen outside it, so a stalled server or a slow disk never holds up Stop or status.
     let mut attached: BTreeMap<String, bool> = BTreeMap::new();
+    // The projects this connection attached and the server hasn't ended. The server doesn't answer
+    // a detach, so events of one unfollowed since can still come. They are kept: one left out
+    // would be missing for good if the project is followed again and a later one is kept.
+    let mut sent: BTreeSet<String> = BTreeSet::new();
     // The first attach goes through the loop's refollow like every later one, so a project
     // still waiting out an unread backoff isn't attached at once.
     shared.lock().refollow = true;
@@ -574,6 +583,7 @@ fn follow_loop(
                     ws,
                     json!({"type": "attach", "project": project, "since": since}),
                 )?;
+                sent.insert(project.clone());
                 attached.insert(project, false);
             }
             for project in gone {
@@ -619,7 +629,9 @@ fn follow_loop(
         let project = v["project"].as_str().unwrap_or_default().to_string();
         match v["type"].as_str().unwrap_or_default() {
             "event" => {
-                let since = shared.lock().follow.projects.get(&project).copied();
+                let followed = shared.lock().follow.projects.get(&project).copied();
+                let since =
+                    followed.or_else(|| sent.contains(&project).then(|| last_kept(dir, &project)));
                 if let (Some(n), Some(since)) = (v["seq"].as_u64(), since) {
                     if n > since {
                         // Only this loop appends events, so keeping one needs no lock.
@@ -627,7 +639,8 @@ fn follow_loop(
                             return Err(End::Dropped(format!("couldn't keep an event: {e}")));
                         }
                         let mut s = shared.lock();
-                        // Unfollowed meanwhile: its number isn't kept.
+                        // One not followed now has no number to save: [`Follow::set`] reads it from
+                        // the events kept.
                         if s.follow.projects.contains_key(&project) {
                             s.follow.projects.insert(project.clone(), n);
                             if let Err(e) = s.follow.save(dir) {
@@ -656,6 +669,7 @@ fn follow_loop(
             // Only for a project this connection has attached: a late answer to the node's own
             // detach doesn't undo a follow made since.
             "detached" if attached.remove(&project).is_some() => {
+                sent.remove(&project);
                 unread.forget(&project);
                 let mut s = shared.lock();
                 s.follow.projects.remove(&project);

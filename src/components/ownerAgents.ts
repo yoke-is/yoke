@@ -9,7 +9,7 @@ import { button, h } from "../dom";
 import type { Project } from "../logic";
 import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
 import { avatar } from "../photos";
-import { isGuestIn, joinedIn } from "../role";
+import { callOwner, isGuestIn, joinedIn } from "../role";
 import { hostOwnerAgents, removeOwnerAgent } from "../room";
 import { confirmDialog } from "./confirmDialog";
 import { kindIcon } from "./kindIcon";
@@ -39,7 +39,7 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
   return h(
     "section",
     { class: "owner-agents-group" },
-    h("h2", {}, "Owners' agents"),
+    h("h2", {}, "Admins' agents"),
     h(
       "ul",
       { class: "owner-agents" },
@@ -66,7 +66,7 @@ function row(p: Project, a: SharedOwnerAgent, host: boolean): HTMLElement {
       from: ask,
       act: () => void removeOwnerAgent(p, a).then((why) => why && showNotice(`Couldn't remove ${a.name}: ${why}`)),
     }), "btn danger owner-agent-remove");
-    remove = withContext(ask, controlContext(`Remove ${a.name}, ${a.owner || "an Owner"}'s agent, from ${p.name}`, p));
+    remove = withContext(ask, controlContext(`Remove ${a.name}, ${a.owner || "an Admin"}'s agent, from ${p.name}`, p));
   }
   return h(
     "li",
@@ -100,6 +100,6 @@ function offerRow(p: Project, o: OwnerOffer): HTMLElement {
     "li",
     { class: `owner-agent owner-offer ${o.state}` },
     h("span", { class: "owner-agent-who" }, kind ? kindIcon(kind) : null, h("span", { class: "name" }, o.name), h("span", { class: "owner-offer-actions" }, withdraw, again)),
-    h("span", { class: "note" }, offerLine(o)),
+    h("span", { class: "note" }, callOwner(offerLine(o), p.id)),
   );
 }

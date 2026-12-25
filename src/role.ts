@@ -5,6 +5,7 @@
 import { state, type GuestView } from "./app";
 import { chat } from "./chat";
 import type { Project } from "./logic";
+import { ownerWords } from "./ownerWords";
 import { featuresFor, ON_SERVER, type Access, type Features } from "./roleFeaturesLogic";
 import type { Author } from "./thread";
 
@@ -23,6 +24,13 @@ export const onServer = (id: Id) => joinedIn(id)?.server;
 export function roleIn(id: Id): typeof state.role {
   return isGuestIn(id) ? "guest" : state.role;
 }
+
+/** `text` with the owner of shared project `id` called by name, once this Yoke has the name. Text
+ *  about a project this Mac didn't join stays as it is: its owner is someone else. */
+export const callOwner = (text: string, id: Id = state.selected): string => {
+  const room = isGuestIn(id) ? joinedIn(id) : undefined;
+  return room ? ownerWords(text, room.host?.name) : text;
+};
 
 /** Whether the project on screen is someone else's. */
 export const guestHere = () => isGuestIn(state.selected);

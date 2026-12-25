@@ -197,7 +197,7 @@ export function dmName(p: string, member: string): string {
     const m = roomMembers(project)?.find((x) => x.id === member);
     if (m?.name.trim()) return m.name.trim();
   }
-  if (isGuestIn(p) && joinedIn(p)?.host_id === member) return joinedIn(p)?.host?.name.trim() || "The host";
+  if (isGuestIn(p) && joinedIn(p)?.host_id === member) return joinedIn(p)?.host?.name.trim() || "The owner";
   // An invited person knows the others by the names on their messages.
   const events = chat.threads.get(p) ?? [];
   for (let i = events.length - 1; i >= 0; i--) {

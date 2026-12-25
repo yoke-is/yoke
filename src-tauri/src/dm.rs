@@ -23,7 +23,7 @@ pub const VIEWER_STARTS: &str = "A Viewer can answer a direct message but can't 
 pub const NOT_MEMBER: &str = "That person isn't let in to this project";
 pub const NO_RELAY: &str =
     "This project's server can't carry direct messages yet; try again after it's updated";
-pub const NOT_IN: &str = "Wait for the host to let you in first.";
+pub const NOT_IN: &str = "Wait for the owner to let you in first.";
 pub const NO_SUCH: &str = "That message isn't one you sent here";
 pub const NOTHING_TO_DELETE: &str = "There's no conversation with them here to delete";
 
@@ -66,8 +66,80 @@ pub enum Sealed {
     Reads {
         from: String,
         to: String,
+        /// It also takes messages for that person's own agents (`Ask`).
+        #[serde(default)]
+        asks: bool,
+    },
+    /// From the host's app, to the person whose own agent it names: a message for that agent.
+    Ask(Ask),
+    /// Back to the host's app: how message `id` to their agent `agent` stands.
+    Stands {
+        from: String,
+        to: String,
+        id: String,
+        agent: String,
+        state: AskState,
+    },
+    /// The host's app has recorded what `Stands` said of message `id`; `ended`: its last word.
+    Heard {
+        from: String,
+        to: String,
+        id: String,
+        ended: bool,
+    },
+    /// From the host's app: message `id` is over there. End the run it has their agent in, or
+    /// drop it if it waits.
+    Halt {
+        from: String,
+        to: String,
+        id: String,
     },
 }
+
+/// Someone's message to a person's own agent, as the host's app passes it to that person's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ask {
+    /// The message's id in the project's thread.
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub agent: String,
+    pub text: String,
+    /// Who wrote it: their member id and the name the project shows.
+    pub sender: String,
+    pub name: String,
+}
+
+/// How a message to a person's own agent stands on that person's Mac.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case")]
+pub enum AskState {
+    /// Kept for that person's Approve.
+    Waiting,
+    Working,
+    Declined,
+    /// Stopped before it answered, by the project's owner or with the agent's place there.
+    Stopped,
+    Failed {
+        error: String,
+    },
+    Answered {
+        text: String,
+    },
+}
+
+impl AskState {
+    pub fn ended(&self) -> bool {
+        !matches!(self, AskState::Waiting | AskState::Working)
+    }
+}
+
+/// The longest message to someone's own agent, in characters: words, not pictures.
+pub const MAX_ASK: usize = 20_000;
+/// The longest answer of theirs one frame carries, in bytes; a longer one is cut.
+pub const MAX_ANSWER: usize = 100_000;
+/// The longest reason why one didn't answer, in characters.
+pub const MAX_WHY: usize = 500;
 
 /// The project's channels as one invited person may see them: never one they can't read.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -110,7 +182,11 @@ impl Sealed {
             Sealed::Receipt { from, to, .. }
             | Sealed::Moved { from, to, .. }
             | Sealed::Channels { from, to, .. }
-            | Sealed::Reads { from, to } => (from, to),
+            | Sealed::Reads { from, to, .. }
+            | Sealed::Stands { from, to, .. }
+            | Sealed::Heard { from, to, .. }
+            | Sealed::Halt { from, to, .. } => (from, to),
+            Sealed::Ask(a) => (&a.from, &a.to),
         }
     }
 }
@@ -152,6 +228,10 @@ pub fn seal(key: &RoomKey, sender: Sender, room: &str, s: &Sealed) -> Frame {
         Sealed::Moved { .. } => new_id("dv-"),
         Sealed::Channels { .. } => new_id("dk-"),
         Sealed::Reads { .. } => new_id("dc-"),
+        Sealed::Ask(_) => new_id("da-"),
+        Sealed::Stands { .. } => new_id("ds-"),
+        Sealed::Heard { .. } => new_id("dg-"),
+        Sealed::Halt { .. } => new_id("dh-"),
     };
     let plain = serde_json::to_vec(s).expect("a direct message serializes");
     Frame {
@@ -205,6 +285,21 @@ pub fn open(
         {
             Err("channel keys that aren't keys".into())
         }
+        Sealed::Ask(a)
+            if !crate::seal::valid_id(&a.id)
+                || a.text.trim().is_empty()
+                || a.text.chars().count() > MAX_ASK =>
+        {
+            Err("a message for an agent that isn't one".into())
+        }
+        Sealed::Stands {
+            state: AskState::Failed { error },
+            ..
+        } if error.chars().count() > MAX_WHY => Err("a reason longer than any app writes".into()),
+        Sealed::Stands {
+            state: AskState::Answered { text },
+            ..
+        } if text.len() > MAX_ANSWER => Err("an answer longer than any app sends".into()),
         _ => Ok(s),
     }
 }

@@ -1,5 +1,4 @@
 import { availabilityControl } from "./availability";
-import { roleLabel } from "../directoryLogic";
 import { boardFilters } from "../board";
 import { lastBuildView, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, withContext } from "../context";
@@ -19,6 +18,7 @@ import { memberAvatars, type Member } from "../room";
 import { personPanelOpen, togglePersonPanel } from "./personPanel";
 import type { Author } from "../thread";
 import { admittedOwner, featuresIn, guestHere, guestShutOut, joinedIn } from "../role";
+import { roleName } from "../roleNames";
 import { shownPerson } from "./directoryView";
 
 /** A project's bar: the Discuss | Build | Ship | Use tabs in its middle, "Project › Section" before
@@ -67,7 +67,7 @@ export function toolbar(): HTMLElement {
         : h("h1", { class: "visually-hidden" }, p.name)),
     toggle,
     h("div", { class: "bar-side bar-end" },
-      guest && room ? h("span", { class: "meta" }, h("span", { class: "meta-name" }, `You're ${room.name}`), room.access ? `, ${roleLabel(room.access)}` : null) : null,
+      guest && room ? h("span", { class: "meta" }, h("span", { class: "meta-name" }, `You're ${room.name}`), room.access ? `, ${roleName(room.access)}` : null) : null,
       guest ? null : memberAvatars(p, {
         open: (m) => togglePersonPanel(p, memberAuthor(m)),
         pressed: (m) => personPanelOpen(p.id, memberAuthor(m)),
