@@ -2,6 +2,7 @@
 // conversation open in the side panel, and Help's Send DM, which opens it. The Rust side
 // (support_dm.rs) makes each request with the person's own sign-in.
 import { call, render } from "./app";
+import { toast } from "./components/toast";
 import { provideHelpOffer } from "./help";
 import { plainSentence } from "./logic";
 import { SOON } from "./renderSoon";
@@ -115,6 +116,17 @@ export function markSupportRead(id: number): void {
 
 const failed = (e: unknown, words: string) => plainSentence(call, e, { from: "Yoke", failed: words });
 
+/** Forget what people wrote to this person as one of the group, once they have left it. */
+function leaveGroup(): void {
+  const gone = conversations.filter((c) => c.as === "member");
+  if (!gone.length) return;
+  conversations = conversations.filter((c) => c.as !== "member");
+  const shown = gone.find((c) => c.id === open?.conversation);
+  if (!shown) return;
+  open = null;
+  toast(`You're no longer on the Yoke team, so your conversation with ${shown.with.name} closed.`, { plain: true });
+}
+
 /** Read what came since the last read. Resolves with an error sentence, or null. */
 export async function refreshSupport(): Promise<string | null> {
   const me = sameAccount();
@@ -126,8 +138,15 @@ export async function refreshSupport(): Promise<string | null> {
       const page = await call<SupportPage | null>("support_dm_list", { expectedUser: me, after: last });
       // Signed out, or in as someone else, while the read was out: it isn't theirs.
       if (!page || sameAccount() !== me) return null;
+      const joined = member === null && page.member !== null && last > 0;
       member = page.member;
       conversations = mergePage(conversations, page.conversations);
+      if (!member) leaveGroup();
+      // Back in the group: what was forgotten on leaving comes only with a read from the start.
+      if (joined) {
+        last = 0;
+        continue;
+      }
       last = Math.max(last, page.last);
       if (page.next === null) break;
     }
