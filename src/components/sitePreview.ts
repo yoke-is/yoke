@@ -4,6 +4,7 @@ import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
 import { askPublic } from "./askPublic";
 import { packLine, type Pack } from "./deployPackLogic";
+import { onResume } from "../stopSignal";
 import { historyLines, undoesRollBack, type DeployEntry } from "./deployHistoryLogic";
 import { sendsLine, type Sends } from "./deployPlanLogic";
 
@@ -23,8 +24,11 @@ type Busy = Action | null;
 const COMMAND: Record<Action, string> = { deploying: "site_deploy", taking_down: "site_take_down", rolling_back: "site_roll_back" };
 /** `skipped`: the files the latest deploy left out because they look private. `asking`: the person
  * chose Public and hasn't confirmed it. */
-export type Preview = { value?: SiteState; loading: boolean; request?: symbol; busy: Busy; accessBusy?: boolean; asking?: boolean; error?: string; skipped?: string[] };
+export type Preview = { value?: SiteState; loading: boolean; request?: symbol; busy: Busy; accessBusy?: boolean; asking?: boolean; error?: string; skipped?: string[]; stale?: boolean };
 const previews = new Map<string, Preview>();
+// What was read while stopped says so, and the stop held back the relay's answers: each one is read
+// again the next time it is shown (Resume draws the window again). So is a picked folder's plan.
+onResume(() => { for (const s of [...previews.values(), ...drafts.values()]) s.stale = true; });
 const projectOf = (id: string) => id.split(".", 1)[0];
 
 /** Changes to access for any preview in a project; settles once the relay has answered them all,
@@ -128,6 +132,10 @@ export function noteAccess(id: string, access: "public" | "permissioned" | null)
 
 function previewFor(id: string): Preview {
   const existing = previews.get(id);
+  if (existing?.stale && !existing.busy && !existing.accessBusy && !existing.loading) {
+    existing.stale = false;
+    queueMicrotask(() => void load(id, existing));
+  }
   if (existing) return existing;
   const state: Preview = { loading: true, busy: null };
   previews.set(id, state);
@@ -146,7 +154,7 @@ function productSection(id: string, state: Preview, title: string, checks?: Head
 }
 
 /** `sends`: what the picked folder's deploy sends, once read; `asked`: how many reads were asked. */
-type Draft = { name: string; folder: string; busy?: boolean; choosing?: boolean; error?: string; sends?: string; asked?: number };
+type Draft = { name: string; folder: string; busy?: boolean; choosing?: boolean; error?: string; sends?: string; asked?: number; stale?: boolean };
 const drafts = new Map<string, Draft>();
 
 /** Read what `folder` would deploy as a product of `p`, for the form to say before a name is given.
@@ -155,6 +163,7 @@ const drafts = new Map<string, Draft>();
 async function readSends(p: Project, draft: Draft, folder: string, keep = false) {
   const asked = (draft.asked ?? 0) + 1;
   draft.asked = asked;
+  draft.stale = false;
   if (!keep) draft.sends = undefined;
   let line: string;
   try { line = sendsLine(await call<Sends>("site_product_plan", { id: p.id, folder })); }
@@ -192,6 +201,10 @@ function addProduct(p: Project, state: Preview): HTMLElement {
     drafts.set(p.id, { name: "", folder: "" });
     render();
   }, "btn deploy-add-product"), "deploy-add-product", "deploy-product-name");
+  if (draft.stale && draft.folder && !draft.busy) {
+    draft.stale = false;
+    queueMicrotask(() => void readSends(p, draft, draft.folder, true));
+  }
   const name = focusKeyed(h("input", { type: "text", required: "", autocomplete: "off" }), "deploy-product-name");
   name.value = draft.name;
   name.readOnly = !!draft.busy;

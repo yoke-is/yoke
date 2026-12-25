@@ -19,7 +19,10 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod key_change;
+mod owner_asks;
+
 pub use key_change::{HostKeys, KeyChange, KeyRelay, KeyState, Why, CHANGING};
+pub use owner_asks::OwnerAgentRef;
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -628,6 +631,12 @@ pub struct Room {
     /// The members whose Yoke has said it can read private channels (`dm::Sealed::Reads`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     channel_readers: BTreeSet<String>,
+    /// The members whose Yoke has said it takes messages for their own agents (`Reads::asks`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    ask_takers: BTreeSet<String>,
+    /// The messages to Owners' own agents whose answers haven't come (`owner_asks`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    asked: Vec<owner_asks::Asked>,
     /// Message id → channel, for what the room was sent before each message said its channel
     /// (`Placed`); none until the first round of a Yoke that says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1009,6 +1018,11 @@ pub trait Sous {
     fn today(&self) -> String {
         crate::request_cap::today()
     }
+    /// Keep `line` of an exchange with an Owner's own agent (an [`Event::Bot`]) in the thread.
+    fn record_line(&self, line: &Event) -> Result<(), String> {
+        let _ = line;
+        Err("This project's chat can't be written to here.".into())
+    }
     /// The room's thread after collecting replies.
     fn thread(&self) -> Result<Vec<Event>, String>;
     /// Whether the project moved to its server, which then carries its chat
@@ -1214,6 +1228,9 @@ struct GuestSend {
     /// The channel it is sent in, which the host checks they can read; none for General.
     #[serde(default)]
     channel: Option<String>,
+    /// An Owner's own agent it is for, in place of the project's agents.
+    #[serde(default)]
+    agent: Option<OwnerAgentRef>,
     #[serde(default, rename = "id")]
     _id: Option<IgnoredAny>,
     #[serde(default, rename = "to")]
@@ -1639,6 +1656,8 @@ pub struct HostRoom {
     /// None until a `hello` names it: then everything counts as backlog. The relay sends
     /// `hello` before a connection's replay, so it always comes first.
     backlog_until: Option<u64>,
+    /// The messages to Owners' own agents sent on this connection.
+    asks_sent: BTreeSet<String>,
     /// How many removals, Admits, returnees' leaves and new members this app has seen since it
     /// opened the room: a member list read without the room held counts someone as back only if
     /// none came in between.
@@ -1841,6 +1860,7 @@ impl HostRoom {
             cursors: Vec::new(),
             cursor_at: std::collections::HashMap::new(),
             backlog_until: None,
+            asks_sent: BTreeSet::new(),
             changes: 0,
             unchecked_leaves: Vec::new(),
             missing: Vec::new(),
@@ -2164,6 +2184,7 @@ impl HostRoom {
             "hello" => {
                 self.lost_track();
                 self.backlog_until = f.seq;
+                self.asks_sent.clear();
                 self.library_unicast = f.library_unicast == Some(true);
                 self.registry_supported = f.registry == Some(true);
                 self.dm_relay = f.dm == Some(true);
@@ -2338,7 +2359,7 @@ impl HostRoom {
             }
             "yjs" => Vec::new(),
             crate::dm::KIND if from != HOST && !from.is_empty() => {
-                self.on_dm(from, f.body.as_deref().unwrap_or(""))
+                self.on_dm(from, f.body.as_deref().unwrap_or(""), sous)
             }
             other => {
                 eprintln!("yoke: refused a {other:?} frame from room member {from:?}");
@@ -2462,6 +2483,7 @@ impl HostRoom {
             canvas: None,
             cook: None,
             channel: None,
+            agent: None,
             _id: None,
             _to: None,
             _role: None,
@@ -2640,6 +2662,9 @@ impl HostRoom {
         members: &dyn Members,
     ) -> Vec<Frame> {
         let id = id.to_string();
+        if let Some(to) = &msg.agent {
+            return self.take_owner_ask(member, &id, to, &msg, sous);
+        }
         if let Some(c) = &msg.canvas {
             let known = crate::canvas::canvas_path(&c.bead, &c.canvas).is_ok()
                 && self.beads.as_ref().is_some_and(|b| b.contains(&c.bead));
@@ -4313,7 +4338,7 @@ impl HostRoom {
     }
 
     /// A direct message, or a receipt for one, from an invited person to the host.
-    fn on_dm(&mut self, from: &str, body: &str) -> Vec<Frame> {
+    fn on_dm(&mut self, from: &str, body: &str, sous: &dyn Sous) -> Vec<Frame> {
         use crate::dm;
         let Some(me) = self.me.clone() else {
             return Vec::new();
@@ -4350,14 +4375,29 @@ impl HostRoom {
                 }
                 Vec::new()
             }
-            Ok(dm::Sealed::Reads { .. }) => {
-                if self.room.channel_readers.insert(from.into()) {
+            Ok(dm::Sealed::Reads { asks, .. }) => {
+                let reads = self.room.channel_readers.insert(from.into());
+                // One who went back to an older Yoke doesn't take them any more.
+                let takes = match asks {
+                    true => self.room.ask_takers.insert(from.into()),
+                    false => self.room.ask_takers.remove(from),
+                };
+                if reads || takes {
                     self.persist();
                 }
                 Vec::new()
             }
+            Ok(dm::Sealed::Stands {
+                id, agent, state, ..
+            }) => self.on_stands(from, &id, &agent, state, sous),
             // Only the host's app sends these.
-            Ok(dm::Sealed::Moved { .. } | dm::Sealed::Channels { .. }) => Vec::new(),
+            Ok(
+                dm::Sealed::Moved { .. }
+                | dm::Sealed::Channels { .. }
+                | dm::Sealed::Ask(_)
+                | dm::Sealed::Heard { .. }
+                | dm::Sealed::Halt { .. },
+            ) => Vec::new(),
             Err(e) => {
                 eprintln!("yoke: a direct message from room member {from:?} was refused: {e}");
                 Vec::new()
@@ -6387,6 +6427,9 @@ impl HostRoom {
         let mut readers = std::mem::take(&mut self.room.channel_readers);
         readers.retain(|m| self.let_in(m));
         self.room.channel_readers = readers;
+        let mut takers = std::mem::take(&mut self.room.ask_takers);
+        takers.retain(|m| self.let_in(m));
+        self.room.ask_takers = takers;
         out
     }
 
@@ -6917,6 +6960,9 @@ impl Sous for AppSous<'_> {
             .ok()?;
         st.agents.into_iter().find(|a| a.name == name)?.backend
     }
+    fn record_line(&self, line: &Event) -> Result<(), String> {
+        (self.threads.record(&self.project, line)).map_err(|e| e.to_string())
+    }
     fn thread(&self) -> Result<Vec<Event>, String> {
         self.threads
             .poll(self.bridge, &self.project)
@@ -7425,6 +7471,8 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         channel_keys: BTreeMap::new(),
         channel_told: BTreeMap::new(),
         channel_readers: BTreeSet::new(),
+        ask_takers: BTreeSet::new(),
+        asked: Vec::new(),
         placed_before: Some(BTreeMap::new()),
     }
 }
@@ -7728,6 +7776,13 @@ pub(crate) mod tests {
     }
 
     impl Sous for FakeSous {
+        fn record_line(&self, line: &Event) -> Result<(), String> {
+            if let Some(e) = self.fail.borrow().clone() {
+                return Err(e);
+            }
+            self.events.borrow_mut().push(line.clone());
+            Ok(())
+        }
         fn on_server(&self) -> bool {
             if let Some(n) = self.moved_for.get() {
                 self.moved_for.set(Some(n.saturating_sub(1)));

@@ -25,7 +25,7 @@ const WEB = "https://app.yoke.test";
 const item = { kind: "task", id: "fixture-2.5", title: "Public fixture task", text: "One selected item." };
 const target = new URLSearchParams({ room: ROOM, kind: item.kind, id: item.id });
 
-let answers: ((token: string | null) => Response)[] = [];
+let answers: ((token: string | null) => Response | Promise<Response>)[] = [];
 const fetched: (string | null)[] = [];
 /** Each call to the relay: where, how, and with whose session. */
 const calls: { url: string; method: string; token: string | null }[] = [];
@@ -175,9 +175,11 @@ const json = (body: unknown, code = 200) => () => new Response(JSON.stringify(bo
 const notMemberOf = () => new Response(JSON.stringify({ error: "not_member" }), { status: 403 });
 const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === name);
 const dialog = () => document.querySelector("dialog")!;
+/** The X in the join prompt's corner. */
+const closeButton = () => dialog().querySelector<HTMLButtonElement>('button[aria-label="Close"]');
 
 /** Sign in from the page's own link, as a reader who isn't a member, standing as `standing` says. */
-async function signedInNonMember(standing: string, ...after: ((token: string | null) => Response)[]) {
+async function signedInNonMember(standing: string, ...after: typeof answers) {
   answers = [() => new Response(JSON.stringify({ sealed: (globalThis as { __seal?: string }).__seal }), { status: 200 }), notMember, json({ status: standing }), ...after];
   await open();
   await vi.waitFor(() => expect(link("Open in browser")).toBeDefined());
@@ -196,11 +198,38 @@ it("sends a reader who isn't signed in to sign in before they can ask to join", 
   await open();
   await vi.waitFor(() => expect(button("Post")).toBeDefined());
   const prompt = pressPost();
-  expect(prompt.textContent).toContain("Only project members can post here.");
+  // The whole prompt: a link sealed before snapshots named their project says "this project".
+  expect(prompt.textContent).toBe("Join this project to commentSign upLog in");
   expect([...prompt.querySelectorAll("a")].map((a) => a.textContent)).toEqual(["Sign up", "Log in"]);
   expect(button("Request to join")).toBeUndefined();
   // Nobody signed in: the page never asks the relay about joining.
   expect(calls.some((c) => c.url === JOIN)).toBe(false);
+});
+
+it("names the project in the join prompt, which closes with the X in its corner and keeps the draft", async () => {
+  snapshot = { ...item, project: "Garden planner" };
+  await open();
+  await vi.waitFor(() => expect(button("Post")).toBeDefined());
+  const prompt = pressPost();
+  expect(prompt.open).toBe(true);
+  expect(prompt.querySelector("h2")!.textContent).toBe("Join Garden planner to comment");
+  expect(prompt.textContent).toBe("Join Garden planner to commentSign upLog in");
+  // Set apart, so a name written right to left can't reorder the words around it.
+  expect(prompt.querySelector("h2 bdi")!.textContent).toBe("Garden planner");
+  expect(button("Not now")).toBeUndefined();
+  closeButton()!.click();
+  expect(prompt.open).toBe(false);
+  expect(document.querySelector<HTMLTextAreaElement>(".reply textarea")!.value).toBe("Can I help?");
+});
+
+it("blurs what was hidden in the project's name in the join prompt too", async () => {
+  snapshot = { ...item, level: "full", project: "\uE000n6\uE001 planner" };
+  await open();
+  await vi.waitFor(() => expect(button("Post")).toBeDefined());
+  const heading = pressPost().querySelector("h2")!;
+  expect(heading.querySelector(".redacted")!.getAttribute("aria-label")).toBe("Hidden name");
+  expect(heading.textContent).not.toMatch(/[\uE000\uE001]/);
+  expect(heading.textContent).toMatch(/^Join .* planner to comment$/);
 });
 
 it("lets a signed-in reader who isn't a member ask the owners, once, with their session", async () => {
@@ -287,13 +316,13 @@ it("sends the request after a fresh sign-in when the page's session had expired"
   expect(again()).toHaveLength(0);
 });
 
-it("sends nothing after a later sign-in once the reader said Not now", async () => {
+it("sends nothing after a later sign-in once the reader closed the prompt with its X", async () => {
   await signedInNonMember("none", json({ error: "unauthorized" }, 401), notMember, json({ status: "none" }));
   pressPost();
   button("Request to join")!.click();
   await vi.waitFor(() => expect(again()).toHaveLength(1));
   const through = again()[0];
-  button("Not now")!.click();
+  closeButton()!.click();
   expect(again()).toHaveLength(0);
   signIn(through);
   await vi.waitFor(() => expect(calls.filter((c) => c.url === JOIN && c.method === "GET")).toHaveLength(2));
@@ -315,12 +344,38 @@ it("takes the request back when the reader closes the prompt with Esc", async ()
   button("Request to join")!.click();
   await vi.waitFor(() => expect(again()).toHaveLength(1));
   const through = again()[0];
-  // Esc fires the dialog's cancel, not Not now.
+  // Esc fires the dialog's cancel, not the X's click.
   dialog().dispatchEvent(new Event("cancel"));
   expect(again()).toHaveLength(0);
   signIn(through);
   await vi.waitFor(() => expect(calls.filter((c) => c.url === JOIN && c.method === "GET")).toHaveLength(2));
   expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+});
+
+it.each([
+  // The prompt's last button is the one that closes it.
+  ["its button", () => [...dialog().querySelectorAll("button")].at(-1)!.click()],
+  // The browser fires cancel on Esc, then closes the prompt.
+  ["Esc", () => { dialog().dispatchEvent(new Event("cancel")); dialog().close(); }],
+])("sends nothing later when the reader closed the prompt with %s before the relay said their session had expired", async (_how, close) => {
+  let answer!: (response: Response) => void;
+  const held = new Promise<Response>((done) => { answer = done; });
+  await signedInNonMember("none", () => held, notMember, json({ status: "none" }), json({ status: "requested" }, 201));
+  const prompt = pressPost();
+  button("Request to join")!.click();
+  const posts = () => calls.filter((c) => c.method === "POST").length;
+  await vi.waitFor(() => expect(posts()).toBe(1));
+  close();
+  expect(prompt.open).toBe(false);
+  answer(json({ error: "unauthorized" }, 401)());
+  await vi.waitFor(() => expect(prompt.querySelector("p")!.textContent).toMatch(/^Your sign-in here expired/));
+  const offered = again();
+  if (offered[0]) {
+    signIn(offered[0]);
+    await vi.waitFor(() => expect(status()).toBe("Requested: the owners will see it in Yoke."));
+  }
+  expect({ offered: offered.length, posts: posts() }).toEqual({ offered: 0, posts: 1 });
+  expect(prompt.querySelector("p")!.textContent).toBe("Your sign-in here expired, so the request wasn't sent.");
 });
 
 it("tells an admitted member whose request finds them listed to open the item in Yoke", async () => {
