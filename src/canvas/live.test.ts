@@ -50,24 +50,24 @@ describe("a guest's live canvas tab", () => {
       return els;
     };
     try {
-      guestViewer(true);
+      guestViewer("room", true);
       const viewing = guestPanel("room", call, "yoke-7", "c1");
       expect(viewing.link.viewOnly).toBe(true);
       await viewing.initial();
       viewing.link.edit([box], {});
       expect(scene(viewing)).toEqual([]);
-      guestViewer(false);
+      guestViewer("room", false);
       const editing = guestPanel("room", call, "yoke-8", "c1");
       expect(editing.link.viewOnly).toBe(false);
       await editing.initial();
       const box2: El = { ...box, id: "box2" };
       editing.link.edit([box2], {});
       expect(scene(editing)).toEqual([box2]);
-      guestViewer(true);
+      guestViewer("room", true);
       editing.link.edit([box], {});
       expect(scene(editing)).toEqual([box2]);
     } finally {
-      guestViewer(false);
+      guestViewer("room", false);
     }
   });
 
@@ -92,10 +92,10 @@ describe("a guest's live canvas tab", () => {
       if (cmd === "guest_canvas_send") asked.push(...a.parts!.filter((p) => p.op === "sync1"));
       return null;
     }) as never;
-    live.guestHostOnline(false);
+    live.guestHostOnline("room", false);
     await live.guestPanel("room", call, "yoke-2", "c1").initial();
     expect(asked).toHaveLength(1);
-    live.guestHostOnline(true);
+    live.guestHostOnline("room", true);
     expect(asked).toHaveLength(2);
   });
 

@@ -163,9 +163,7 @@ impl Two {
 
     /// Sam's Yoke quits and opens again, on what it saved; what it then says of what it can read.
     fn sams_yoke_restarts(&mut self) -> Vec<Frame> {
-        let mut g = GuestRoom::load(&self.d.path().join("guest"))
-            .unwrap()
-            .unwrap();
+        let mut g = load_first(&self.d.path().join("guest")).unwrap().unwrap();
         g.hello(true, Some("host-1"), Some(Owner));
         g.set_dm_relay(true);
         let said = g.say_reads();
@@ -406,7 +404,7 @@ fn a_message_sent_twice_and_a_restart_run_it_once() {
     t.deliver(frames.clone());
     t.step(&node);
     // Sam's Yoke restarts while the agent works.
-    let g = GuestRoom::load(&t.d.path().join("guest")).unwrap().unwrap();
+    let g = load_first(&t.d.path().join("guest")).unwrap().unwrap();
     t.g = Mutex::new(g);
     {
         let mut g = t.g.lock().unwrap();
@@ -580,9 +578,14 @@ fn an_agent_this_mac_didnt_add_never_runs_for_the_host_who_lists_it() {
     assert_eq!(t.thread().len(), 1);
     // Once Sam adds the one on this Mac, through the app's own call, it takes messages.
     let app = Guest::new(t.d.path().join("guest"));
-    let kept = GuestRoom::load(&t.d.path().join("guest")).unwrap().unwrap();
+    let kept = load_first(&t.d.path().join("guest")).unwrap().unwrap();
     let g = Arc::new(std::mem::replace(&mut t.g, Mutex::new(kept)));
-    *app.live.lock().unwrap() = Some((Arc::clone(&g), Arc::default()));
+    app.rooms.lock().unwrap().push(Live {
+        id: ROOM.into(),
+        path: t.d.path().join("guest").join(FILE),
+        room: Arc::clone(&g),
+        stop: Arc::default(),
+    });
     let own = || vec![("scout".to_string(), "claude".to_string())];
     let offers = app.offer_from(ROOM, "scout", own, || Ok(Some("node-1".into())));
     let offers = offers.unwrap();
@@ -591,7 +594,7 @@ fn an_agent_this_mac_didnt_add_never_runs_for_the_host_who_lists_it() {
     // Added already: what this Mac runs isn't read again.
     app.offer_from(ROOM, "scout", || panic!("read again"), || Ok(None))
         .unwrap();
-    app.live.lock().unwrap().take();
+    app.rooms.lock().unwrap().clear();
     t.g = Arc::into_inner(g).unwrap();
     let node_id = t.g.lock().unwrap().j.offers[0].node.clone();
     assert_eq!(node_id.as_deref(), Some("node-1"));
@@ -618,9 +621,14 @@ fn an_agent_added_before_its_id_was_kept_takes_no_message_until_it_is_added_agai
         )
     );
     let app = Guest::new(t.d.path().join("guest"));
-    let kept = GuestRoom::load(&t.d.path().join("guest")).unwrap().unwrap();
+    let kept = load_first(&t.d.path().join("guest")).unwrap().unwrap();
     let g = Arc::new(std::mem::replace(&mut t.g, Mutex::new(kept)));
-    *app.live.lock().unwrap() = Some((Arc::clone(&g), Arc::default()));
+    app.rooms.lock().unwrap().push(Live {
+        id: ROOM.into(),
+        path: t.d.path().join("guest").join(FILE),
+        room: Arc::clone(&g),
+        stop: Arc::default(),
+    });
     // The window offers Add for it.
     let shown = || g.lock().unwrap().offers()[0].chosen;
     assert!(!shown());
@@ -648,7 +656,7 @@ fn an_agent_added_before_its_id_was_kept_takes_no_message_until_it_is_added_agai
         (offers[0].chosen, offers[0].runtime.as_str()),
         (true, "codex")
     );
-    app.live.lock().unwrap().take();
+    app.rooms.lock().unwrap().clear();
     t.g = Arc::into_inner(g).unwrap();
     t.kim_asks("two", None).unwrap();
     t.step(&node);
@@ -677,7 +685,7 @@ fn a_message_never_reaches_an_agent_added_under_its_name_after_it_came() {
     );
     // One that came for node-2 is for node-2 after a restart and a newer scout too.
     t.kim_asks("two", None).unwrap();
-    let kept = GuestRoom::load(&t.d.path().join("guest")).unwrap().unwrap();
+    let kept = load_first(&t.d.path().join("guest")).unwrap().unwrap();
     *t.g.lock().unwrap() = kept;
     add(&t, "node-3");
     t.step(&node);
@@ -961,5 +969,71 @@ fn an_agent_that_cant_answer_says_why_without_its_macs_details() {
     assert_eq!(
         t.last(),
         pair_of("note", "scout didn't answer: it ended without an answer.")
+    );
+}
+
+#[test]
+fn what_waits_for_this_persons_agent_comes_along_when_two_copies_become_one() {
+    let d = tempfile::tempdir().unwrap();
+    let g = moving_beside(d.path(), None);
+    let node = FakeNode::new(true);
+    let ask = |id: &str| crate::dm::Ask {
+        id: id.into(),
+        from: "host-me".into(),
+        to: "m1".into(),
+        agent: "scout".into(),
+        text: id.into(),
+        sender: "m2".into(),
+        name: "Kim".into(),
+    };
+    g.with(ROOM, |r| {
+        r.j.access = Owner;
+        r.j.offers.push(Offer {
+            name: "scout".into(),
+            runtime: "claude".into(),
+            state: OfferState::Approved,
+            chosen: true,
+            node: Some("node-1".into()),
+            ask: None,
+        });
+        r.j.asks_ended.push("over".into());
+        assert!(r.on_ask(ask("one")) && r.on_ask(ask("two")));
+    })
+    .unwrap();
+    g.with(NEW_ROOM, |r| {
+        r.j.access = Owner;
+        r.persist();
+    })
+    .unwrap();
+    let room = |i: usize| Arc::clone(&g.rooms.lock().unwrap()[i].room);
+    step(&room(0), &node, &|| true);
+    assert_eq!(node.words(), ["one"]);
+
+    // Not until the other copy has them on disk.
+    let tmp = g.with(NEW_ROOM, |r| r.path.with_extension("tmp")).unwrap();
+    std::fs::create_dir(&tmp).unwrap();
+    assert!(follow_first(&g, &MoveRelay::default()).is_none());
+    assert_eq!(
+        g.with(NEW_ROOM, |r| (r.j.asks.len(), r.j.asks_ended.len())),
+        Ok((0, 0))
+    );
+    std::fs::remove_dir(&tmp).unwrap();
+    assert!(follow_first(&g, &MoveRelay::default()).is_none());
+    assert_eq!(rooms_of(&g), [NEW_ROOM]);
+
+    // After a restart: the run under way isn't started again, its answer is read, and the next goes.
+    let again = opened(&g.dir);
+    again.connect_saved();
+    let kept = Arc::clone(&again.rooms.lock().unwrap()[0].room);
+    node.answers("done");
+    step(&kept, &node, &|| true);
+    step(&kept, &node, &|| true);
+    assert_eq!(node.words(), ["one", "two"]);
+    let mut r = kept.lock().unwrap();
+    assert!(r.on_ask(ask("over")));
+    assert_eq!(
+        r.j.asks.len(),
+        2,
+        "one that ended before the move stays over"
     );
 }
