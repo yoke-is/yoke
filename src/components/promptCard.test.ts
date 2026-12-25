@@ -88,6 +88,34 @@ describe("an agent waiting at a prompt", () => {
     expect(waitingNames(p as never)).toEqual(["willow"]);
   });
 
+  it("shows the prompt of an agent that stopped taking tickets once the lead passes it on, and without one the agent still isn't taking tickets", async () => {
+    const { leadAgents, prompts, readPrompts, realPrompts, waitingNames } = await import("../agentPrompts");
+    const { heldLine, stateWord } = await import("../agentLogic");
+    const { promptCards } = await import("./promptCard");
+    const willow = { name: "willow", role: "eng", state: "idle", active: null, blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the cook." } };
+    const st = { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }, willow] };
+    app.state.status.set("p", st);
+    // As the app does, answers only for the agents it is asked about.
+    let screen: unknown[] = [];
+    app.call.mockImplementation(async (cmd, args) => (cmd === "agent_prompts" ? ((args as { cooks: string[] }).cooks.includes("willow") ? screen : []) : null));
+    const says = () => [stateWord(willow), heldLine(willow, false, leadAgents(p as never).includes("willow"))];
+    const stalled = ["not taking tickets", "Not taking tickets: Claude stopped picking up tickets; ticket requeued; restart the agent."];
+    await readPrompts(p as never, st as never);
+    expect(prompts.open.has("p")).toBe(false);
+    expect(promptCards(p as never)).toEqual([]);
+    expect(says()).toEqual(stalled);
+
+    // The lead passed it on before the window read it once: only reading the agent finds it.
+    screen = [{ ...ask, agent: "willow", route: { at: "escalated", doing: "Buy garden.example.", why: "It costs $12.", recommendation: "Say yes." } }];
+    await readPrompts(p as never, st as never);
+    expect(realPrompts("p").map((x) => x.agent)).toEqual(["willow"]);
+    expect(waitingNames(p as never)).toEqual(["willow"]);
+    const [card] = promptCards(p as never);
+    expect(card.querySelector("h3")!.textContent).toBe("willow is waiting on you");
+    expect(card.querySelectorAll(".options button")).toHaveLength(3);
+    expect(says()).toEqual(stalled);
+  });
+
   it("leaves no closed card for a prompt the lead had, and one the lead has moves none", async () => {
     const { listsPrompts, prompts, readPrompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");
