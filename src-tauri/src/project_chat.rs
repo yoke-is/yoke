@@ -81,9 +81,15 @@ pub struct Place {
     #[serde(default)]
     pub went_as: BTreeMap<String, String>,
     /// The deleted messages done with: gone from the server, never there, or the host was told
-    /// they may still be there. One to several agents is its first send.
+    /// they may still be there. One to several agents is its first send, and a reviewer's edit of
+    /// what was deleted is the id it went to the server under.
     #[serde(default)]
     pub deleted: BTreeSet<String>,
+    /// The host's messages, by thread id, that may be on the server of a room the project has left:
+    /// deleting one here can't reach it, and the host is told so. One to several agents is its first
+    /// send.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub left_behind: BTreeSet<String>,
     /// Deleted messages the host was told may still be on the server, while Yoke keeps trying.
     #[serde(default)]
     pub delete_told: Vec<String>,
@@ -142,14 +148,28 @@ pub fn sync(
         // First seen moved: what the thread held before stays on this Mac, and only what is said
         // from now on goes to the server.
         None => {
-            if let Some(mut left) = left {
-                // What was deleted here and is still in the room left behind stays there.
-                post_deletes(dir, threads, project, &LeftBehind, &|| true, &mut left)?;
-            }
+            let left_behind = match left {
+                Some(mut left) => {
+                    // What was deleted here and is still in the room left behind stays there.
+                    post_deletes(
+                        dir,
+                        threads,
+                        project,
+                        &LeftBehind,
+                        &|| true,
+                        &mut left,
+                        true,
+                    )?;
+                    let events = threads.load(project).map_err(|e| e.to_string())?;
+                    still_there(project, &events, left)
+                }
+                None => BTreeSet::new(),
+            };
             let held = threads.load(project).map_err(|e| e.to_string())?.len();
             Place {
                 posted: held,
                 start: held,
+                left_behind,
                 ..Place::default()
             }
         }
@@ -168,7 +188,7 @@ pub fn sync(
     }
     // On their own, before what is waiting to be posted: a post that keeps failing holds up
     // neither a delete nor the word that it hasn't gone through.
-    let deleted = post_deletes(dir, threads, project, server, running, &mut place);
+    let deleted = post_deletes(dir, threads, project, server, running, &mut place, false);
     let posted = post_new(dir, threads, project, server, running, &mut place);
     save(dir, project, &place)?;
     posted?;
@@ -395,6 +415,42 @@ impl<'a> Outgoing<'a> {
         (self.requests.contains(id.as_str())).then_some((id.as_str(), state))
     }
 
+    /// The id `e` goes to the server under, when it is a reviewer's edit.
+    fn edit(&self, e: &Event) -> Option<String> {
+        match e {
+            Event::Posted { id, text, .. } => (self.said.contains(id.as_str())
+                && corrected_post(text).is_some())
+            .then(|| id.clone()),
+            Event::Reply {
+                id,
+                file,
+                seq,
+                text,
+                is_final: true,
+                ..
+            } => (!file.starts_with(FILE) && corrected_reply(text).is_some())
+                .then(|| reply_id(self.secret, id, file, *seq)),
+            _ => None,
+        }
+    }
+
+    /// The id of [`Outgoing::edit`] when what `e` corrects was deleted, and whether the server has
+    /// said that the edit was too.
+    fn edit_of_gone(&self, e: &Event) -> Option<(String, bool)> {
+        let (of_gone, gone) = match e {
+            Event::Posted { id, text, .. } => (
+                post_gone(id, text, &self.deleted),
+                self.deleted.contains(id.as_str()),
+            ),
+            Event::Reply { id, file, text, .. } => (
+                reply_gone(id, file, text, &self.deleted),
+                deleted_answer(id, file, &self.deleted),
+            ),
+            _ => return None,
+        };
+        Some((self.edit(e).filter(|_| of_gone)?, gone))
+    }
+
     /// The host's messages deleted here, each one's sends: one to several agents once every send
     /// of it is, since the window shows it until then.
     fn gone(&self) -> impl Iterator<Item = &Vec<(usize, &'a str)>> {
@@ -419,8 +475,100 @@ fn delete_there(server: &dyn Server, id: &str, answered: bool) -> Result<bool, R
     }
 }
 
-/// Take each message the host deleted off the server, and tell the host whenever one may still be
-/// there. One that can't be deleted yet doesn't hold up the others.
+/// What is to go from the server, or be said to stay there.
+struct Going<'a> {
+    /// What [`Place::deleted`] and [`Place::delete_told`] name it by.
+    name: String,
+    /// The ids it may be on the server under.
+    there: Vec<String>,
+    /// The thread ids of the message's sends, or an edit's id on the server.
+    ids: Vec<String>,
+    words: &'a Words,
+}
+
+/// What the host is told of something that may still be on the server.
+struct Words {
+    not_yet: &'static str,
+    stays: &'static str,
+    gone: &'static str,
+    /// It is in a room the project has left.
+    left: &'static str,
+}
+
+/// The host's messages, deleted here.
+const MESSAGE: Words = Words {
+    not_yet: NOT_YET_DELETED,
+    stays: NOT_DELETED,
+    gone: NOW_DELETED,
+    left: LEFT_BEHIND,
+};
+/// A reviewer's edits of what was deleted on the server.
+const EDIT: Words = Words {
+    not_yet: EDIT_NOT_YET_DELETED,
+    stays: EDIT_NOT_DELETED,
+    gone: EDIT_NOW_DELETED,
+    left: EDIT_LEFT_BEHIND,
+};
+
+/// Which of `project`'s messages may stay on the server of the room `left` was kept for: those that
+/// may have got there and aren't done with, and those already left behind before.
+fn still_there(project: &str, events: &[Event], left: Place) -> BTreeSet<String> {
+    let outgoing = Outgoing::of(project, events, left.start, &left.went_as, &left.secret);
+    let mut stay = left.left_behind.clone();
+    for sends in &outgoing.ours {
+        if !left.deleted.contains(sends[0].1) && !went_under(sends, &left).is_empty() {
+            stay.insert(sends[0].1.to_string());
+        }
+    }
+    stay
+}
+
+/// The ids a message, sent as `sends`, may be on the server of `place` under: that of the send it
+/// was posted as. One not reached yet, or set aside, never got there.
+fn went_under<'a>(sends: &[(usize, &'a str)], place: &Place) -> Vec<&'a str> {
+    if (sends.iter()).any(|(_, id)| place.not_posted.iter().any(|(set, _)| set == id)) {
+        return Vec::new();
+    }
+    let went = (sends.iter())
+        .map(|(_, id)| *id)
+        .find(|id| place.went_as.values().any(|w| w == id));
+    (sends.iter())
+        .filter(|(i, id)| {
+            went.is_none_or(|went| went == *id)
+                && (*i < place.posted || place.tried.contains_key(*id))
+        })
+        .map(|(_, id)| *id)
+        .collect()
+}
+
+/// Tell the host of each message deleted here that may be on the server of a room the project left.
+fn tell_of_left_behind(
+    dir: &Path,
+    threads: &Threads,
+    project: &str,
+    events: &[Event],
+    place: &mut Place,
+) -> Result<(), String> {
+    if place.left_behind.is_empty() {
+        return Ok(());
+    }
+    // From the thread's start: these were said before the move to this room.
+    let (none, secret) = (BTreeMap::new(), String::new());
+    let all = Outgoing::of(project, events, 0, &none, &secret);
+    for sends in all.gone() {
+        if (sends.iter()).any(|(_, id)| place.left_behind.contains(*id)) {
+            tell(threads, project, LEFT_BEHIND)?;
+            (place.left_behind).retain(|m| !sends.iter().any(|(_, id)| id == m));
+            save(dir, project, place)?;
+        }
+    }
+    Ok(())
+}
+
+/// Take each message the host deleted off the server, and each reviewer's edit of an answer or a
+/// post that was deleted there, and tell the host whenever one may still be there. One that can't be
+/// deleted yet doesn't hold up the others. With `left` the project has left the room `place` is for.
+#[allow(clippy::too_many_arguments)]
 fn post_deletes(
     dir: &Path,
     threads: &Threads,
@@ -428,34 +576,51 @@ fn post_deletes(
     server: &dyn Server,
     running: &dyn Fn() -> bool,
     place: &mut Place,
+    left: bool,
 ) -> Result<(), String> {
     let events = threads.load(project).map_err(|e| e.to_string())?;
+    tell_of_left_behind(dir, threads, project, &events, place)?;
     let (went_as, secret) = (place.went_as.clone(), place.secret.clone());
     let outgoing = Outgoing::of(project, &events, place.start, &went_as, &secret);
+    let messages = outgoing.gone().map(|sends| Going {
+        name: sends[0].1.to_string(),
+        there: (went_under(sends, place).into_iter())
+            .map(str::to_string)
+            .collect(),
+        ids: sends.iter().map(|(_, id)| id.to_string()).collect(),
+        words: &MESSAGE,
+    });
+    let edits = (events.iter().enumerate().skip(place.start))
+        .filter_map(|(i, e)| outgoing.edit_of_gone(e).map(|(id, gone)| (i, id, gone)))
+        .filter(|(i, id, gone)| {
+            // One the server says is gone matters only to a host told that it may still be there.
+            let may_be = match gone {
+                true => place.delete_told.contains(id),
+                false => *i < place.posted || place.tried.contains_key(id),
+            };
+            may_be && !place.not_posted.iter().any(|(set, _)| set == id)
+        })
+        .map(|(_, id, gone)| Going {
+            name: id.clone(),
+            there: if gone { Vec::new() } else { vec![id.clone()] },
+            ids: vec![id],
+            words: &EDIT,
+        });
+    let going: Vec<Going> = messages.chain(edits).collect();
     let mut failed: Option<Refusal> = None;
-    for sends in outgoing.gone() {
-        let message = sends[0].1;
-        if place.deleted.contains(message) {
+    for Going {
+        name: message,
+        there,
+        ids,
+        words,
+    } in going
+    {
+        if place.deleted.contains(&message) {
             continue;
         }
         if !running() {
             return Ok(());
         }
-        // Under the id of the send it was posted as. One not reached yet, or set aside, never got
-        // there, and isn't posted now.
-        let set_aside =
-            (sends.iter()).any(|(_, id)| place.not_posted.iter().any(|(set, _)| set == id));
-        let went = (sends.iter())
-            .map(|(_, id)| *id)
-            .find(|id| place.went_as.values().any(|w| w == id));
-        let there: Vec<&str> = (sends.iter())
-            .filter(|(i, id)| {
-                !set_aside
-                    && went.is_none_or(|went| went == *id)
-                    && (*i < place.posted || place.tried.contains_key(*id))
-            })
-            .map(|(_, id)| *id)
-            .collect();
         let mut gone = true;
         let mut waits = false;
         for id in there {
@@ -464,7 +629,7 @@ fn post_deletes(
                 waits = true;
                 break;
             }
-            match delete_there(server, id, place.tried.get(id) != Some(&false)) {
+            match delete_there(server, &id, place.tried.get(&id) != Some(&false)) {
                 Ok(done) => gone &= done,
                 Err(r) => {
                     failed = Some(r);
@@ -473,25 +638,29 @@ fn post_deletes(
                 }
             }
         }
-        let told = place.delete_told.iter().position(|t| t == message);
+        let told = place.delete_told.iter().position(|t| *t == message);
         if waits {
             if told.is_none() {
-                tell(threads, project, NOT_YET_DELETED)?;
-                place.delete_told.push(message.to_string());
+                tell(threads, project, words.not_yet)?;
+                place.delete_told.push(message);
                 save(dir, project, place)?;
             }
             continue;
         }
         match (gone, told) {
-            (false, _) => tell(threads, project, NOT_DELETED)?,
-            (true, Some(_)) => tell(threads, project, NOW_DELETED)?,
+            (false, _) => tell(
+                threads,
+                project,
+                if left { words.left } else { words.stays },
+            )?,
+            (true, Some(_)) => tell(threads, project, words.gone)?,
             (true, None) => {}
         }
-        place.delete_told.retain(|t| t != message);
-        for (_, id) in sends {
-            place.tried.remove(*id);
+        place.delete_told.retain(|t| *t != message);
+        for id in &ids {
+            place.tried.remove(id);
         }
-        place.deleted.insert(message.to_string());
+        place.deleted.insert(message);
         save(dir, project, place)?;
     }
     failed.map_or(Ok(()), |r| Err(r.why))
@@ -545,6 +714,7 @@ fn tell_of_deletes(dir: &Path, threads: &Threads, project: &str) -> Result<(), S
         server,
         &|| true,
         &mut place,
+        left,
     ));
     if place == was {
         return Ok(());
@@ -558,6 +728,23 @@ const NOT_YET_DELETED: &str = "Deleted on this Mac. Yoke couldn't delete the mes
                                project server yet, so the project's members may still see it \
                                there. Yoke deletes it there as soon as it can.";
 const NOW_DELETED: &str = "The message you deleted is now gone from the project server too.";
+const LEFT_BEHIND: &str = "The message you deleted may still be in a room the project has left, \
+                           where Yoke can't delete it. If that room was deleted, the message went \
+                           with it.";
+const EDIT_LEFT_BEHIND: &str =
+    "A message was deleted on the project server, but a reviewer's edit \
+                                of it may still be in the room the project has left, where Yoke \
+                                can't delete it. If that room was deleted, the edit went with it.";
+const EDIT_NOT_DELETED: &str = "A message was deleted on the project server, but Yoke couldn't \
+                                delete a reviewer's edit of it there. The project's members may \
+                                still see the edit.";
+const EDIT_NOT_YET_DELETED: &str =
+    "A message was deleted on the project server, but Yoke couldn't \
+                                    delete a reviewer's edit of it there yet, so the project's \
+                                    members may still see the edit. Yoke deletes it as soon as it \
+                                    can.";
+const EDIT_NOW_DELETED: &str = "The reviewer's edit of the deleted message is now gone from the \
+                                project server too.";
 
 /// Put request `id` in `state`. One already past it stays as it is: a try whose answer was lost
 /// did it, or someone settled it first.
@@ -732,13 +919,18 @@ fn post_each(
             return Ok(());
         }
         let mut posted = None;
-        if let Some((id, mut body)) = outgoing.post(e) {
-            // An answer to a message set aside stays here with it.
+        // An answer to a message set aside stays here with it.
+        let goes = outgoing.post(e).filter(|(_, body)| {
             let re = body["re"].as_str().unwrap_or_default();
-            if !re.is_empty() && place.not_posted.iter().any(|(set, _)| set == re) {
-                place.posted = i + 1;
-                continue;
+            re.is_empty() || !place.not_posted.iter().any(|(set, _)| set == re)
+        });
+        // An edit held back, for whatever reason, never gets there, unless an earlier try did.
+        if let Some(id) = outgoing.edit(e).filter(|_| goes.is_none()) {
+            if !place.tried.contains_key(&id) {
+                place.deleted.insert(id);
             }
+        }
+        if let Some((id, mut body)) = goes {
             let mut channel = channels::GENERAL;
             if let Some(here) = channels::added_of(&view, e) {
                 let there = match &on_server {
@@ -1045,22 +1237,30 @@ pub(crate) fn deleted_answer(message: &str, file: &str, deleted: &HashSet<&str>)
     deleted.contains(answer_line(message, file).as_str())
 }
 
+/// The file of the reply that `text`, a reviewer's edit of it, corrects.
+fn corrected_reply(text: &str) -> Option<&str> {
+    let (_, of) = (text.strip_suffix(" -->"))?.rsplit_once("\n\n<!-- yoke:reviews ")?;
+    Some(of)
+}
+
+/// The id of the posted message that `text`, a reviewer's edit of it, corrects.
+fn corrected_post(text: &str) -> Option<&str> {
+    let (_, of) = text
+        .strip_suffix('.')?
+        .rsplit_once("\n\nReply check for msg-")?;
+    Some(of)
+}
+
 /// Whether the chat no longer shows the reply to `message` in `file`, which says `text`: it was
 /// deleted, or is a reviewer's edit of one that was.
 pub(crate) fn reply_gone(message: &str, file: &str, text: &str, deleted: &HashSet<&str>) -> bool {
-    let of = (text.strip_suffix(" -->"))
-        .and_then(|t| t.rsplit_once("\n\n<!-- yoke:reviews "))
-        .map(|(_, of)| of);
     deleted_answer(message, file, deleted)
-        || of.is_some_and(|of| deleted_answer(message, of, deleted))
+        || corrected_reply(text).is_some_and(|of| deleted_answer(message, of, deleted))
 }
 
 /// Whether the chat no longer shows posted message `id`, which says `text`, as [`reply_gone`].
 pub(crate) fn post_gone(id: &str, text: &str, deleted: &HashSet<&str>) -> bool {
-    let of = (text.strip_suffix('.'))
-        .and_then(|t| t.rsplit_once("\n\nReply check for msg-"))
-        .map(|(_, of)| of);
-    deleted.contains(id) || of.is_some_and(|of| deleted.contains(of))
+    deleted.contains(id) || corrected_post(text).is_some_and(|of| deleted.contains(of))
 }
 
 /// A message read from the server as the thread shows it. An agent's answer to the message it was
