@@ -87,6 +87,14 @@ describe("status lights", () => {
     blockedAt("a", "b", "c");
     prompts.open.set("p", [{ id: "x", project: "p", agent: "a", question: "Go on?" }, { id: "y", project: "p", agent: "b", question: "A tip", optional: true }]);
     expect(redFacts(p, false)).toEqual(['agent c [null,null,"prompt"]']);
+    // One whose prompt the lead has waits on the lead, so the light isn't red for it.
+    blockedAt("a", "b");
+    prompts.open.set("p", [{ id: "x", project: "p", agent: "a", question: "Go on?", route: { at: "lead" } } as never]);
+    expect(redFacts(p, false)).toEqual(['agent b [null,null,"prompt"]']);
+    blockedAt("a");
+    expect([redFacts(p, false), lightBesidesInbox(p)?.color]).toEqual([[], "amber"]);
+    blockedAt("a", "b", "c");
+    prompts.open.set("p", [{ id: "x", project: "p", agent: "a", question: "Go on?" }, { id: "y", project: "p", agent: "b", question: "A tip", optional: true }]);
     // A joined project's row stands for its prompts and tasks too, and work coming or going says nothing.
     chat.beadNeedsYou.set("p", new Set(["t-1"]));
     chat.inProgress.set("p", 4);

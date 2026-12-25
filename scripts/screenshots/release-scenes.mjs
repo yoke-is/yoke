@@ -1288,6 +1288,8 @@ export const SCENES = {
       await page.locator('section[aria-label="Only you can do"] .needs-toggle').click();
       await page.locator('section[aria-label="Only you can do"] [data-hands-id]').first().waitFor();
       await page.locator('section[aria-label="Tasks that need you"] .inbox-item').first().waitFor();
+      // Dismiss shows while the pointer is on its row.
+      await page.locator('section[aria-label="Only you can do"] [data-hands-id]').first().hover();
       return { selector: '.window', pad: 0 };
     },
   },

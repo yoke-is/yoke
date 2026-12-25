@@ -1850,7 +1850,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .hands-list > li { padding: 12px; border: 1px solid var(--rule); border-radius: 6px; }
 .hands-list h3 { margin: 0 0 4px; font-size: 14px; }
 .hands-list ol { padding-left: 20px; }
-.hands-list > li > .inbox-dismiss { padding: 4px 0; background: none; color: var(--ink); }
+:where(.person-only .hands-list > li) > .inbox-dismiss { padding: 4px 0; background: none; color: var(--ink); }
+.person-only .inbox-dismissed-note { color: var(--muted); overflow-wrap: anywhere; }
 .inbox-card h2 { margin: 0 32px 2px 0; font-size: 16px; }
 .inbox-card-part { margin: 12px 0; }
 .inbox-card-part p { margin: 2px 0 0; }

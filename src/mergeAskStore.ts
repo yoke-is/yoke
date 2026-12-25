@@ -1,5 +1,5 @@
 /** The merge approvals the Inbox last listed, kept on this Mac so that one whose project has since
- *  left Yoke is still shown, as unavailable, until the person dismisses it. */
+ *  left Yoke is still shown, as unavailable, until a day after the person dismisses it. */
 import { columnOf, type Bead } from "./boardLogic";
 
 export interface KeptAsk {
@@ -52,6 +52,11 @@ function save(list: KeptAsk[], store: Store | undefined) {
 /** Keep `asks` as all that `project` is asking now. */
 export function keepAsks(project: string, asks: readonly KeptAsk[], store: Store | undefined = globalThis.localStorage) {
   save([...keptAsks(store).filter((a) => a.project !== project), ...asks], store);
+}
+
+/** Drop `asks`. */
+export function dropAsks(asks: readonly KeptAsk[], store: Store | undefined = globalThis.localStorage) {
+  if (asks.length) save(keptAsks(store).filter((a) => !asks.some((x) => x.project === a.project && x.id === a.id)), store);
 }
 
 /** Drop `project`'s asks whose task is gone from `beads` or no longer waits. */

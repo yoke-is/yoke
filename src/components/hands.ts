@@ -1,7 +1,7 @@
 import { call, render, select, setMode, setView, state } from "../app";
 import { chat } from "../chat";
 import type { Project } from "../logic";
-import { listsPrompts, realPrompts } from "../agentPrompts";
+import { listsPrompts, prompts, realPrompts } from "../agentPrompts";
 import { promptCards } from "./promptCard";
 import { h } from "../dom";
 import { connectionsRunning } from "../stopSignal";
@@ -17,7 +17,7 @@ import { KEEP_SHOWN, ONLY_YOU_TITLE, needsDisclosure } from "./needsDisclosure";
 import { roleIn } from "../role";
 import { isDismissed } from "../inboxDismissed";
 import type { DismissItem } from "../inboxDismissLogic";
-import { dismissButton } from "./inboxDismiss";
+import { dismissButton, dismissedNote } from "./inboxDismiss";
 import { checklistItem, promptItem, taskItem } from "./inboxItems";
 
 export interface HandsItem { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean; settled?: string | null; task?: string | null }
@@ -36,6 +36,9 @@ const itemOf = (i: HandsItem): DismissItem => {
 const listedItems = () => pending().filter(i => !isDismissed(itemOf(i)));
 /** The prompts the Inbox lists: those the person hasn't dismissed there. */
 const listedPrompts = (p: Project) => realPrompts(p.id).filter(ask => !isDismissed(promptItem(p, ask)));
+/** Whether a project's on-screen choices are listed: one waits, or just closed and holds its place. An
+ *  optional tip shows beside those and never alone. */
+const listsChoices = (p: Project) => listsPrompts(p.id) && (listedPrompts(p).length > 0 || (prompts.closed.get(p.id) ?? []).some(ask => !isDismissed(promptItem(p, ask))));
 
 /** What only the person can do, for the Inbox's count: checklist items and agents' open on-screen choices,
  *  without those dismissed there. */
@@ -126,14 +129,14 @@ function goTo(project: string) {
 const taskOf = (item: HandsItem) => (item.source.startsWith("task/") ? item.source.split("/").at(-1) ?? null : null);
 
 /** One checklist item: its title, its task, its project, its steps, and Dismiss. */
-function handsRow(item: HandsItem, p: Priority): HTMLElement {
+function handsRow(item: HandsItem, p: Priority, at?: string): HTMLElement {
   const project = state.projects.find(x => x.id === item.project)?.name ?? "Project";
   const beforeOpen = () => goTo(item.project);
   const task = taskOf(item);
   const decorate = (text: string) => splitBeadIds(text, chat.beadIds.get(item.project) ?? new Set()).map(run => run.bead ? beadChip(run.text, item.project, { beforeOpen }) : run.text);
   // A task's item is that task (or epic); any other came from a message in the chat.
   const kind = task ? beadKind(item.project, task) : "chat";
-  return h("li", { "data-hands-id": item.id }, h("h3", {}, inboxKindIcon(kind), priorityIcon(p), " ", item.need.title), task ? beadChip(task, item.project, { beforeOpen }) : null, h("p", { class: "muted" }, project), h("ol", {}, ...item.need.steps.map(step => h("li", {}, ...markdown(step, decorate, undefined, `hands:${item.id}`, undefined, item.project)))), dismissButton(itemOf(item)));
+  return h("li", { "data-hands-id": item.id }, h("h3", {}, inboxKindIcon(kind), priorityIcon(p), " ", item.need.title), task ? beadChip(task, item.project, { beforeOpen }) : null, h("p", { class: "muted" }, project), h("ol", {}, ...item.need.steps.map(step => h("li", {}, ...markdown(step, decorate, undefined, `hands:${item.id}`, undefined, item.project)))), dismissButton(itemOf(item), at));
 }
 
 /** What only the host can do in one project, as the Inbox lists it there: each checklist
@@ -141,10 +144,11 @@ function handsRow(item: HandsItem, p: Priority): HTMLElement {
 export function handsIn(project: string, priority: (task: string | null) => Priority): HTMLElement[] {
   if (roleIn(project) !== "host") return [];
   void refreshHands();
-  const rows = byPriority(listedItems().filter(i => i.project === project), i => priority(taskOf(i))).map(item => handsRow(item, priority(taskOf(item))));
+  const rows = byPriority(listedItems().filter(i => i.project === project), i => priority(taskOf(i))).map(item => handsRow(item, priority(taskOf(item)), project));
   const p = state.projects.find(x => x.id === project);
-  const live = p && listsPrompts(p.id) ? [h("div", { class: "hands-live" }, ...promptCards(p, () => setView("chat")))] : [];
-  return [...(rows.length ? [h("ul", { class: "hands-list" }, ...rows)] : []), ...(error ? [h("p", { class: "notice", role: "status" }, error)] : []), ...live];
+  const live = p && listsChoices(p) ? [h("div", { class: "hands-live" }, ...promptCards(p, () => setView("chat"), (ask, el) => (isDismissed(promptItem(p, ask)) ? null : el)))] : [];
+  const note = dismissedNote(project);
+  return [...(note ? [note] : []), ...(rows.length ? [h("ul", { class: "hands-list" }, ...rows)] : []), ...(error ? [h("p", { class: "notice", role: "status" }, error)] : []), ...live];
 }
 
 /** The Inbox's section of what only the person can do: each checklist item with its steps, and each agent's open on-screen choice, answerable here.
@@ -162,7 +166,7 @@ export function handsSection(keep: (project: string, task: string | null) => boo
   const rows = byPriority(active, i => priority(i.project, taskOf(i))).map(item => handsRow(item, priority(item.project, taskOf(item))));
   const live = state.projects.flatMap(p => {
     // One that just closed holds its place here too, with nothing left to dismiss.
-    if (!listsPrompts(p.id) || !keepLive(p.id)) return [];
+    if (!listsChoices(p) || !keepLive(p.id)) return [];
     const cards = promptCards(p, () => { goTo(p.id); setView("chat"); }, (ask, el, closed) => {
       const item = promptItem(p, ask);
       if (isDismissed(item)) return null;

@@ -20,6 +20,7 @@ import { dmLists, dmName, openDm } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
 import { handledTaskIds, handledItems, handsCount, handsItems, handsSection, handsTaskIds } from "./hands";
 import { mergeAsks, mergeSection, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
+import { dropAsks } from "../mergeAskStore";
 import { blockedFor } from "../blockedFor";
 import { needsYouTasks } from "./needsYouTasks";
 import { lightBesidesInbox, lightOf } from "../statusLights";
@@ -35,7 +36,7 @@ import { priorityIcon } from "./chiclet";
 import { priorityLabel } from "../boardLogic";
 import { beadReferences } from "../beadReferenceLogic";
 import { NO_FILTER, PRIORITY_CHOICES, byPriority, chatPriority, inView, isFiltered, keeps, readFilter, toggle, type InboxFilter, type Priority, type PriorityChoice } from "../inboxPriority";
-import { anyDismissed, endDismissNotice, isDismissed, settleDismissed } from "../inboxDismissed";
+import { anyDismissed, dismissedBefore, endDismissNotice, isDismissed, settleDismissed } from "../inboxDismissed";
 import { itemKey, kindOf, type DismissItem } from "../inboxDismissLogic";
 import { prompts } from "../agentPrompts";
 import { dismissAllButton, dismissButton, dismissItems, dismissedNote, dismissedPicker, dismissedSection, showsDismissed } from "./inboxDismiss";
@@ -611,10 +612,8 @@ export function noteInboxSeen() {
     query = "";
     if (field) field.value = "";
   }
-  if (!inInbox) {
-    visit = null;
-    endDismissNotice();
-  }
+  if (!inInbox) visit = null;
+  endDismissNotice(inInbox);
   if (state.role === "guest" || state.mode.kind !== "view" || !state.selected) return;
   // Seen means looked at, as attention counts it: the window visible and in front.
   if (typeof document !== "undefined" && (document.visibilityState !== "visible" || !document.hasFocus())) return;
@@ -856,7 +855,9 @@ export function inboxView(): HTMLElement {
   const waiting = waitingTasks();
   readMergeAsks(waiting, now);
   const asks = mergeAsks(waiting);
-  rememberMergeAsks(asks, waiting, now);
+  // One dismissed isn't kept: it would come back as unavailable if its project left Yoke.
+  rememberMergeAsks(asks.filter((a) => !isDismissed(taskItem(a.project, a.id, a.title))), waiting, now);
+  dropAsks(orphanMergeAsks().filter((a) => dismissedBefore(orphanItem(a), now - 24 * 60 * 60_000)));
   const merging = new Set(asks.map((a) => `${a.project} ${a.id}`));
   const orphans = listed(orphanMergeAsks(), orphanItem);
   const isMerge = (t: { project: string; id: string }) => merging.has(`${t.project} ${t.id}`);

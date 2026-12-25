@@ -1,15 +1,15 @@
 /** Dismiss on an Inbox item, the Undo offered right after, and the list to put items back from. */
 import { render } from "../app";
 import { button, focusKeyed, h } from "../dom";
-import { dismiss, dismissNotice, named, putBack } from "../inboxDismissed";
+import { dismiss, dismissNotice, INBOX, named, putBack } from "../inboxDismissed";
 import type { DismissItem } from "../inboxDismissLogic";
 
 /** What each Dismiss button dismisses. */
 const items = new WeakMap<Element, DismissItem>();
 
-/** Dismiss at a row's right: shown while the pointer or the keyboard is on the row. */
-export function dismissButton(item: DismissItem): HTMLButtonElement {
-  const b = focusKeyed(button("Dismiss", () => dismissItems([item]), "link inbox-dismiss"), `inbox-dismiss ${item.key}`);
+/** Dismiss on a row in `at`. In the Inbox it shows at the row's right while the pointer or the keyboard is on it. */
+export function dismissButton(item: DismissItem, at = INBOX): HTMLButtonElement {
+  const b = focusKeyed(button("Dismiss", () => dismissItems([item], at), "link inbox-dismiss"), `inbox-dismiss ${item.key}`);
   b.setAttribute("aria-label", `Dismiss ${item.title}`);
   b.title = "Hide this from your Inbox. Nothing is answered or changed.";
   items.set(b, item);
@@ -30,8 +30,8 @@ export function dismissAllButton(sections: readonly HTMLElement[], filtered: boo
 }
 
 /** Dismiss `gone` and move to the Undo: the row or button that had focus is gone. */
-export function dismissItems(gone: readonly DismissItem[]) {
-  dismiss(gone);
+export function dismissItems(gone: readonly DismissItem[], at = INBOX) {
+  dismiss(gone, at);
   queueMicrotask(() => document.querySelector<HTMLButtonElement>(".inbox-dismissed-note button")?.focus({ preventScroll: true }));
 }
 
@@ -52,9 +52,9 @@ async function restore(back: readonly DismissItem[], next?: string) {
 /** The note after a dismissal, kept while it says the same so it is announced once. */
 let note: { from: string; el: HTMLElement } | null = null;
 
-export function dismissedNote(): HTMLElement | null {
-  const { latest, problem } = dismissNotice();
-  if (!latest.length && !problem) return (note = null);
+export function dismissedNote(at = INBOX): HTMLElement | null {
+  const { latest, problem } = dismissNotice(at);
+  if (!latest.length && !problem) return null;
   const from = JSON.stringify([latest.map((i) => [i.key, i.title]), problem]);
   if (note?.from === from) return note.el;
   const undo = latest.length ? focusKeyed(button("Undo", () => void restore(latest), "link"), "inbox-dismiss-undo") : null;

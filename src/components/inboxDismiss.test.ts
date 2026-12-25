@@ -281,6 +281,73 @@ it("offers Undo right after, and says when a dismissal wasn't saved", async () =
   expect($(".inbox-dismissed-note")?.textContent).toBe("“AD is blocked” wasn't dismissed. Try again.");
 });
 
+it("an Undo that wasn't saved is offered again, for all it undoes", async () => {
+  for (const name of ["checklist item", "project row"]) kinds[name].wait();
+  const w = await open();
+  dismissAll().click();
+  await w.settle();
+  core.fail = true;
+  $(".inbox-dismissed-note button")!.click();
+  await w.settle();
+  expect([w.badge(), $(".inbox-dismissed-note")?.textContent]).toEqual([0, "2 items weren't put back. Try again. Undo"]);
+  core.fail = false;
+  $(".inbox-dismissed-note button")!.click();
+  await w.settle();
+  expect([w.badge(), $(".inbox-dismissed-note")]).toEqual([2, null]);
+});
+
+it("a checklist item dismissed in the person's own panel has its Undo and its failure there, not in the Inbox", async () => {
+  kinds["checklist item"].wait();
+  const w = await open();
+  const { handsIn } = await import("./hands");
+  const { inboxView, noteInboxSeen } = await import("./inboxView");
+  // As the window redraws: what was seen first, then what shows.
+  const panel = async () => { for (let i = 0; i < 4; i++) { noteInboxSeen(); document.body.replaceChildren(...handsIn("p", () => null)); await new Promise((r) => setTimeout(r)); } };
+  app.state.mode = { kind: "view" };
+  await panel();
+  dismissButtons()[0].click();
+  await panel();
+  expect([w.badge(), dismissButtons().length, $(".inbox-dismissed-note")?.textContent]).toEqual([0, 0, "Dismissed “Sign in”. Undo"]);
+  expect(handsIn("other", () => null)).toEqual([]);
+  $(".inbox-dismissed-note button")!.click();
+  await panel();
+  expect([w.badge(), $(".inbox-dismissed-note")]).toEqual([1, null]);
+
+  core.fail = true;
+  dismissButtons()[0].click();
+  await panel();
+  expect([w.badge(), $(".inbox-dismissed-note")?.textContent]).toEqual([1, "“Sign in” wasn't dismissed. Try again."]);
+  core.fail = false;
+  dismissButtons()[0].click();
+  await panel();
+  app.state.mode = { kind: "inbox" };
+  noteInboxSeen();
+  document.body.replaceChildren(inboxView());
+  expect($(".inbox-dismissed-note")).toBeNull();
+});
+
+it("a panel's Undo ends once the panel is closed", async () => {
+  kinds["checklist item"].wait();
+  await open();
+  const { handsIn } = await import("./hands");
+  const { noteInboxSeen } = await import("./inboxView");
+  app.state.mode = { kind: "view" };
+  noteInboxSeen();
+  document.body.replaceChildren(...handsIn("p", () => null));
+  dismissButtons()[0].click();
+  for (let i = 0; i < 2; i++) noteInboxSeen();
+  expect(handsIn("p", () => null)).toEqual([]);
+});
+
+it("an optional tip alone doesn't keep Only you can do on the page", async () => {
+  live.open.set("p", [{ id: "tip", agent: "AD", question: "Teach auto mode?", options: ["Not now"], optional: true }, { id: "a1", agent: "AD", question: "Run it?", options: ["Yes"] }]);
+  const w = await open();
+  dismissAll().click();
+  await w.settle();
+  expect([w.badge(), all("[data-ask]").length, $(".inbox-empty")?.textContent]).toEqual([0, 0, "Nothing else needs you right now."]);
+  expect((await import("./hands")).handsIn("p", () => null)).toEqual([]);
+});
+
 it("Undo pressed before the dismissal is saved still wins", async () => {
   kinds["project row"].wait();
   const w = await open();
@@ -587,7 +654,7 @@ it("a dismissal made while the first read is out isn't undone by it", async () =
   app.call.mockImplementationOnce(() => new Promise((r) => (go = () => r([]))));
   const read = loadDismissed();
   await new Promise((r) => setTimeout(r));
-  dismiss([item]);
+  dismiss([item], "");
   await new Promise((r) => setTimeout(r));
   go();
   await read;

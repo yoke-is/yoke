@@ -49,9 +49,10 @@ const unreachable = (p: Project, st: ReturnType<typeof state.status.get>) => !!s
 export function redFacts(p: Project, whole: boolean): string[] {
   const st = state.status.get(p.id);
   const answered = !!st && typeof st === "object" && "agents" in st;
-  const tips = new Set(tipAgents(p));
+  // At an optional tip, or with the lead: held, but not on the person.
+  const elsewhere = new Set([...tipAgents(p), ...leadAgents(p)]);
   return [
-    ...(answered ? stuckAgents(st.agents, new Set(waitingAgents(p))).filter((a) => !tips.has(a.name)).map((a) => `agent ${a.name} ${blockOf(a)}`) : []),
+    ...(answered ? stuckAgents(st.agents, new Set(waitingAgents(p))).filter((a) => !elsewhere.has(a.name)).map((a) => `agent ${a.name} ${blockOf(a)}`) : []),
     ...(unreachable(p, st) ? [`unreachable ${p.kitchen.host}`] : []),
     ...waitingToJoin(p).map((m) => `joining ${m.id}`),
     ...askingToJoin(p).map((x) => `asking ${x.member}`),

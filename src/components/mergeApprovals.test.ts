@@ -51,7 +51,7 @@ beforeEach(async () => {
   app.call.mockReset();
   app.call.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
     if (cmd === "host_name") return "Robin";
-    if (cmd === "inbox_dismiss") return args.dismissed ? (args.items as object[]).map((i) => ({ ...i, at: 1 })) : [];
+    if (cmd === "inbox_dismiss") return args.dismissed ? (args.items as object[]).map((i) => ({ ...i, at: Date.now() })) : [];
     if (cmd === "bead_blocked_comments") return Object.fromEntries((args.beads as string[]).map((id) => [id, world.comments[id]]));
     if (cmd === "pull_request") return { repo: args.repo ?? "acme/orchard", url: "", state: args.destinationOnly ? null : "open" };
     return null;
@@ -160,6 +160,28 @@ it("an approval whose project left Yoke says so, offers its source and never Rev
   // A project list that couldn't be read says nothing about which projects are gone.
   app.state.loadError = { kind: "failed" };
   expect(inboxView().querySelector(".merge-ask.unavailable")).toBeNull();
+});
+
+it("one dismissed before its project left Yoke doesn't come back as unavailable", async () => {
+  const { inboxView, inboxBadge } = await inbox();
+  inboxView();
+  press([...inboxView().querySelectorAll(".merge-ask")].find((x) => text(x).includes("acme/orchard"))!, "Dismiss");
+  inboxView();
+  app.state.projects = app.state.projects.slice(1);
+  expect(inboxView().querySelector(".merge-ask.unavailable")).toBeNull();
+  // What is left is the other project's approval.
+  expect(inboxBadge()).toBe(1);
+});
+
+it("an unavailable one leaves the dismissed list a day after it was dismissed", async () => {
+  const { inboxView } = await inbox();
+  inboxView();
+  app.state.projects = app.state.projects.slice(1);
+  press(inboxView().querySelector(".merge-ask.unavailable")!, "Dismiss");
+  const kept = () => { inboxView(); return localStorage.getItem("yoke.inbox.mergeAsks")!.includes("acme/orchard"); };
+  expect(kept()).toBe(true);
+  vi.useFakeTimers({ now: Date.now() + 25 * 3_600_000, toFake: ["Date"] });
+  try { expect(kept()).toBe(false); } finally { vi.useRealTimers(); }
 });
 
 it("one an earlier version marked handled doesn't come back", async () => {
