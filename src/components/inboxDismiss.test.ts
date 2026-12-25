@@ -439,12 +439,12 @@ it("a Put back that wasn't saved is tried again for that item alone, and the las
   expect([[...core.items.keys()], $(".inbox-dismissed-note")?.textContent]).toEqual([["project|p"], "Dismissed “AD is blocked”. Undo"]);
 });
 
-it("a list read already out when a card's newer ask is dismissed doesn't bring the task back", async () => {
+it.each([false, true])("a list read already out when a card's ask is dismissed brings the task back only with a newer one (%s)", async (newer) => {
   vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000_000_000 });
   try {
     kinds["merge approval"].wait();
     const w = await open();
-    const old = structuredClone(core.comments);
+    let old = structuredClone(core.comments);
     const base = app.call.getMockImplementation()!;
     let go = () => {};
     app.call.mockImplementation((cmd: string, args?: Record<string, unknown>) => (cmd === "bead_blocked_comments" ? new Promise((r) => (go = () => r(old))) : base(cmd, args)));
@@ -455,10 +455,11 @@ it("a list read already out when a card's newer ask is dismissed doesn't bring t
     expect(card.says()).toContain("PR #50");
     card.dismiss();
     await w.settle();
+    if (newer) old = { "t-m": [...core.comments["t-m"], unblock("rotate the key first")] };
     go();
     app.call.mockImplementation(base);
     await w.settle();
-    expect([w.badge(), core.items.size]).toEqual([0, 1]);
+    expect([w.badge(), core.items.size]).toEqual(newer ? [1, 0] : [0, 1]);
   } finally { vi.useRealTimers(); }
 });
 
@@ -597,6 +598,15 @@ it("lists everything, and says so, when what was dismissed can't be read", async
   const w = await open();
   expect(w.badge()).toBe(1);
   expect($(".inbox-dismissed-note")?.textContent).toBe("What you dismissed couldn't be read, so everything is listed.");
+  // One dismissed since is off the list, so that is no longer what to say.
+  let go = () => {};
+  core.fail = false;
+  core.hold = new Promise((r) => (go = r));
+  dismissButtons()[0].click();
+  document.body.replaceChildren((await import("./inboxView")).inboxView());
+  expect($(".inbox-dismissed-note")?.textContent).toBe("Dismissed “AD is blocked”. Undo");
+  go();
+  await w.settle();
 });
 
 it.each(["question", "blocked task", "merge approval"])("%s: its card has Dismiss as a link after Discuss, which hides it", async (name) => {

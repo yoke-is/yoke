@@ -67,7 +67,7 @@ export function readMergeAsks(waiting: readonly Waiting[], now = Date.now()) {
         const before = JSON.stringify([...read.comments]);
         // A task whose read failed answers null: what was read of it before stands.
         const next = new Map([...read.comments].filter(([id]) => set.has(id)));
-        for (const [id, comments] of Object.entries(got ?? {})) if (Array.isArray(comments) && !read.noted.has(id)) next.set(id, comments);
+        for (const [id, comments] of Object.entries(got ?? {})) if (Array.isArray(comments) && !(read.noted.has(id) && next.get(id)!.length > comments.length)) next.set(id, comments);
         read.comments = next;
         read.loading = false;
         if (JSON.stringify([...next]) !== before) render(SOON);

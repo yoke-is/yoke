@@ -54,7 +54,8 @@ export function dismissNotice(at: string): { problem: string; back: readonly Dis
     const items = failed.dismissed ? failed.items : off(failed.items);
     if (items.length) return { problem: `${named(items)} ${items.length === 1 ? "wasn't" : "weren't"} ${failed.dismissed ? "dismissed" : "put back"}. Try again.`, back: failed.dismissed ? [] : items };
   }
-  return { problem: unread ? UNREAD : "", back: off(latest) };
+  const back = off(latest);
+  return { problem: unread && !back.length ? UNREAD : "", back };
 }
 
 /** Before each redraw: the notice ends once the person leaves the Inbox, or the panel it is in. */
