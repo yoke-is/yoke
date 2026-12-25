@@ -94,13 +94,13 @@ const DIR: &str = "$HOME/.yoke/keep-busy";
 pub const PULL_LINE: &str = "sh \"$HOME/.yoke/keep-busy/pull-next.sh\"";
 
 /// What each script starts with: the worker's tools first on PATH (folders a Mac without them
-/// simply lacks) and Homebrew's last, for a swarm started with a short PATH; `kitchen` as
-/// the one named in `DIR/kitchen` when `install` wrote one and it is still there (the kitchen the
-/// app runs on that Mac);
+/// simply lacks), then the kitchen setup installed (`setup::install_kitchen`), and Homebrew's
+/// last, for a swarm started with a short PATH; `kitchen` as the one named in `DIR/kitchen` when
+/// `install` wrote one and it is still there (the kitchen the app runs on that Mac);
 /// and `kc`, the swarm CLI for the swarm id given as argument `$at`, or the folder's own.
 fn prelude(at: u8) -> String {
     format!(
-        "export PATH=\"$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin\"\n\
+        "export PATH=\"$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.yoke/kitchen/current:$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin\"\n\
 yk=$(cat \"{DIR}/kitchen\" 2>/dev/null); {{ [ ! -f \"$yk\" ] || [ ! -x \"$yk\" ]; }} || kitchen() {{ \"$yk\" \"$@\"; }}\n\
 id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$@\"; else kitchen \"$@\"; fi; }}\n"
     )
@@ -453,6 +453,24 @@ case \"$1 $2\" in 'schedule ls') printf '%s' \"$EXISTING\";; status*) printf '%s
             .unwrap()
             .lines()
             .any(|l| l == "--kitchen-id k1 status"));
+    }
+
+    /// As on a Mac whose only kitchen is the one setup installed, reached from another Mac.
+    #[test]
+    fn a_kitchen_only_in_yokes_folder_is_found_by_the_scheduled_checks() {
+        let home = home();
+        let idle = format!(
+            "sh \"{}/.yoke/keep-busy/idle-check.sh\" k1",
+            home.path().display()
+        );
+        let before = sh(&home, &idle, "", false);
+        assert!(!before.1.is_empty(), "{before:?}");
+        let all = home.path().join(".yoke/kitchen");
+        std::fs::create_dir_all(all.join("1")).unwrap();
+        std::fs::rename(home.path().join("bin/kitchen"), all.join("1/kitchen")).unwrap();
+        assert_ne!(sh(&home, &idle, "", false), before);
+        std::os::unix::fs::symlink("1", all.join("current")).unwrap();
+        assert_eq!(sh(&home, &idle, "", false), before);
     }
 
     #[test]

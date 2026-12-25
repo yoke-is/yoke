@@ -3515,11 +3515,8 @@ const RESOLVE_SCRIPT: &str = r#"for t in kitchen bd plow ssh; do
   own="$HOME/.local/share/yoke-worker/shim/kitchen"
   [ "$t" != kitchen ] || [ ! -x "$own" ] || [ -L "$own" ] || [ ! -f "${own%/shim/kitchen}/bin/kitchen" ] || [ ! -x "${own%/shim/kitchen}/bin/kitchen" ] || p="$own"
   # Then the one setup put in Yoke's own folder on this Mac (`install_kitchen` in setup.rs).
-  if [ "$t" = kitchen ] && [ -z "$p" ]; then
-    for own in "$HOME"/.yoke/kitchen/*/kitchen; do
-      if [ -f "$own" ] && [ -x "$own" ]; then p="$own"; break; fi
-    done
-  fi
+  own="$HOME/.yoke/kitchen/current/kitchen"
+  [ "$t" != kitchen ] || [ -n "$p" ] || [ ! -f "$own" ] || [ ! -x "$own" ] || p="$own"
   [ -n "$p" ] || p=$(/bin/zsh -lc "command -v $t" 2>/dev/null </dev/null | tail -n 1)
   case "$p" in /*) ;; *) p="" ;; esac
   if [ -z "$p" ]; then
@@ -5018,7 +5015,7 @@ pub(crate) mod tests {
         // Each comes before the ones above it.
         for at in [
             ".local/bin/kitchen",
-            ".yoke/kitchen/0.1.0-39/kitchen",
+            ".yoke/kitchen/current/kitchen",
             ".local/share/yoke-worker/shim/kitchen",
         ] {
             let mut put = vec![at];

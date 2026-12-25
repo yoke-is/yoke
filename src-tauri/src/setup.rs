@@ -920,12 +920,14 @@ pub fn install_kitchen(yoke: &Path) -> Result<String, String> {
     keep_kitchen(yoke, &kitchen_binary_for(std::env::consts::ARCH)?)
 }
 
-/// Write `bin` as `kitchen/VERSION/kitchen` under `yoke`, in a folder of its own that is then
-/// read-only. `kitchen update` replaces the file it runs from and restarts every supervisor on the
+/// Write `bin` as `kitchen/VERSION/kitchen` under `yoke`, and point `kitchen/current` at that
+/// folder: the one place the tool lookup, on this Mac or from another, and the scheduled checks
+/// look. The version's folder is then read-only. `kitchen update` replaces the file it runs from and restarts every supervisor on the
 /// Mac, the person's own included; it first makes a lock file beside itself, so from this folder it
 /// stops there, with nothing changed.
 fn keep_kitchen(yoke: &Path, bin: &[u8]) -> Result<String, String> {
-    let dir = yoke.join("kitchen").join(KITCHEN_VERSION);
+    let all = yoke.join("kitchen");
+    let dir = all.join(KITCHEN_VERSION);
     let mode = |mode| {
         std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(mode))
             .map_err(|e| e.to_string())
@@ -934,7 +936,11 @@ fn keep_kitchen(yoke: &Path, bin: &[u8]) -> Result<String, String> {
     mode(0o755)?;
     let placed = place(&dir, "kitchen", bin);
     mode(0o555)?;
-    placed
+    let placed = placed?;
+    let link = all.join(format!(".current.yoke-{}", ulid::Ulid::new()));
+    std::os::unix::fs::symlink(KITCHEN_VERSION, &link).map_err(|e| e.to_string())?;
+    std::fs::rename(&link, all.join("current")).map_err(|e| e.to_string())?;
+    Ok(placed)
 }
 
 /// Read CPU types directly: lipo is a developer-tools shim on some people's Macs.
@@ -1277,6 +1283,17 @@ mod tests {
         assert_eq!(sum_for(SUMS, "kitchen-darwin"), None, "whole names only");
     }
 
+    /// Lets the test's folder be deleted, also when the test fails.
+    struct Unlock(PathBuf);
+    impl Drop for Unlock {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(
+                self.0.join("kitchen").join(KITCHEN_VERSION),
+                std::os::unix::fs::PermissionsExt::from_mode(0o755),
+            );
+        }
+    }
+
     /// A stand-in kitchen whose `update` does what the real one does first, then what it must not
     /// get to: replace its own file and restart every supervisor.
     const UPDATER: &str = "#!/bin/sh\nself=$(dirname \"$0\")\n[ \"$1\" = update ] || { echo tested; exit; }\n: > \"$self/.kitchen.update.lock\" || exit 1\nprintf '#!/bin/sh\\necho newest\\n' > \"$self/new\"\nmv -f \"$self/new\" \"$self/kitchen\"\necho restarted > \"$self/../../restarted\"\n";
@@ -1288,6 +1305,7 @@ mod tests {
         std::fs::create_dir_all(&own).unwrap();
         place(&own, "kitchen", b"#!/bin/sh\necho theirs\n").unwrap();
         let yoke = home.path().join(".yoke");
+        let _unlock = Unlock(yoke.clone());
         let path = keep_kitchen(&yoke, UPDATER.as_bytes()).unwrap();
         assert_eq!(
             Path::new(&path),
@@ -1305,9 +1323,17 @@ mod tests {
         assert!(!yoke.join("restarted").exists(), "nothing was restarted");
         assert_eq!(says(ours, "ls"), (true, "tested\n".into()));
         assert_eq!(says(&own.join("kitchen"), "ls"), (true, "theirs\n".into()));
-        // Installed again over a copy that was damaged: replaced, and as closed as before.
+        // Beside another version, and with a damaged copy of this one: `current` is this one,
+        // replaced and as closed as before.
+        let other = yoke.join("kitchen/0.1.0-100");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::remove_file(yoke.join("kitchen/current")).unwrap();
+        std::os::unix::fs::symlink("0.1.0-100", yoke.join("kitchen/current")).unwrap();
         assert_eq!(keep_kitchen(&yoke, UPDATER.as_bytes()).unwrap(), path);
-        assert!(!says(ours, "update").0);
+        let current = yoke.join("kitchen/current/kitchen");
+        assert_eq!(says(&current, "ls"), (true, "tested\n".into()));
+        assert!(!says(&current, "update").0);
+        assert_eq!(says(&current, "ls"), (true, "tested\n".into()));
     }
 
     #[test]
@@ -1332,6 +1358,7 @@ mod tests {
     #[ignore]
     fn kitchen_and_bd_install_from_their_releases_and_run() {
         let d = tempfile::tempdir().unwrap();
+        let _unlock = Unlock(d.path().into());
         for (path, version) in [
             (install_kitchen(d.path()).unwrap(), "kitchen 0.1.0 (39)"),
             (install_bd(d.path()).unwrap(), "bd version "),
