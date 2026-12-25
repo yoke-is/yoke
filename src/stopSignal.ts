@@ -6,6 +6,8 @@ let running = false;
 let known = false;
 /** Connections stay closed until the saved stop state has been read. */
 export function connectionsRunning(): boolean { return running; }
+/** Everything is known to be stopped, not only unread yet. */
+export function everythingStopped(): boolean { return known && !running; }
 export function observeStop(stopped: boolean) { known = true; running = !stopped; }
 export function connectionPauseReason(action: string): string {
   return known ? `Stopped. Resume before ${action}.` : "Checking connection status. Try again shortly.";

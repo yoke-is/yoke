@@ -39,6 +39,7 @@ import { confirmDialog } from "./components/confirmDialog";
 import { waitingRoom } from "./components/waitingRoom";
 import { icon } from "./components/icons";
 import { LogOut } from "lucide";
+import { everythingStopped } from "./stopSignal";
 
 /** The invite link's fragment field `key`, if it matches `valid`. */
 function fragmentField(link: string, key: string, valid: RegExp): string | null {
@@ -1001,7 +1002,12 @@ function forgetBrowserRoom(room: string) {
   render();
 }
 
-function ackLine(p: Pending, v: GuestView): string {
+/** Whether `m` waits here for the host's app or the project to be back, kept until it goes. A project on
+ *  Yoke's server keeps what waits only while the page is open. */
+const waitsHere = (m: Pending, v: GuestView) => !m.ack && !v.server && !shutOut(v) && !v.other_account && !v.not_let_in && (!v.connected || (v.admitted && !v.host_online));
+
+/** Where `p` stands. `full`: a message waiting here also says what the person can do meanwhile. */
+function ackLine(p: Pending, v: GuestView, full: boolean): string {
   switch (p.ack?.status) {
     case "waiting":
       return callOwner("Waiting for the owner to let you in", v.room);
@@ -1015,9 +1021,17 @@ function ackLine(p: Pending, v: GuestView): string {
     case "sent":
       return "Sent";
     default:
+      if (waitsHere(p, v)) {
+        if (!full) return "Saved";
+        // Nothing can be sent until then either.
+        if (everythingStopped()) return `Saved ${browserGuest ? "in this browser" : "on this Mac"}. It goes after you press Resume.`;
+        if (!v.connected) return `Saved ${browserGuest ? "in this browser" : "on this Mac"}. It goes once Yoke is open and can reach the project. You can keep sending.`;
+        // The relay holds it for a day; after that it goes again from here.
+        return callOwner(`Saved. It goes to the owner when they're back. You can keep sending, or close ${browserGuest ? "this tab" : "Yoke"}. If they're away more than a day, open Yoke again so it still goes.`, v.room);
+      }
+      if (shutOut(v)) return callOwner("The owner may not have got this", v.room);
       if (!v.connected) return "Not sent yet: it goes when the project is reachable";
-      if (!v.admitted) return callOwner("Waiting for the owner to let you in", v.room);
-      return v.host_online ? "Sending…" : callOwner("Not sent yet: it goes when the owner is back", v.room);
+      return v.admitted ? "Sending…" : callOwner("Waiting for the owner to let you in", v.room);
   }
 }
 
@@ -1029,7 +1043,10 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
   const v = joinedIn(p.id);
   if (!v || !isGuestIn(p.id)) return [];
   // One that didn't go shows in its channel, which the Channels panel marks.
-  return channelTurns(p.id, v.outbox).filter((m) => here(m.context)).map((m) => {
+  const shown = channelTurns(p.id, v.outbox).filter((m) => here(m.context));
+  // Said in full once, under the newest of them.
+  const newest = shown.filter((m) => waitsHere(m, v)).at(-1);
+  return shown.map((m) => {
     const done = notSent(m);
     // Its channel is gone, so it shows in General: say it wasn't written, or sent, there.
     const was = m.channel && channelGone(p.id, m.channel) ? `Written for ${channelName(p.id, m.channel)}, not for this channel. ` : null;
@@ -1049,7 +1066,7 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
       : null;
     return h(
       "div",
-      { class: "msg spoken me pending" },
+      { class: `msg spoken me pending${waitsHere(m, v) ? " saved" : ""}` },
       h("div", { class: "who mine" }, ...ownSpeaker(viewerIn(p.id)), h("span", { class: "who-at" }, time(m.at))),
       m.context
         ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
@@ -1059,7 +1076,7 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
         "div",
         { class: "working note" },
         was,
-        ackLine(m, v),
+        ackLine(m, v, m === newest),
         done || cancel ? " · " : null,
         cancel,
         edit,

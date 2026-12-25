@@ -1188,6 +1188,8 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .welcome h2 { margin: 0; font-size: 16px; }
 .form-view .add-form textarea { padding: 7px 9px; border: 1px solid var(--rule-mid); border-radius: var(--radius-control); font: inherit; resize: vertical; }
 .msg.pending .bubble { opacity: 0.6; }
+/* Kept and on its way, not a failed send: drawn as any message of theirs. */
+.msg.pending.saved .bubble { opacity: 1; }
 .msg.pending .note { margin-top: 4px; }
 
 /* Host setup checklist */

@@ -83,6 +83,7 @@
 //   myagents=away       as myagents, but the host's Yoke is away, so a Withdraw keeps waiting for it
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
+//   hostaway            with mode=guest: the host is offline, so what the guest sends waits
 //   instructions=old    app, mock and reviewer can't take changed instructions
 //   invite[=2]          the Join form starts with an invite link (2: to Arcanist's room)
 //   itemsapart          secret links go to a room apart from the members (first shared on the test server)
@@ -149,6 +150,7 @@
 //   onereading          two people's asks for task-7k2.6 wait for one reading (red), and a card whose
 //                       second ask isn't in the chat
 //   op=missing|off|one|two|slow|odd  Settings > 1Password (default two accounts)
+//   norelay             with mode=guest: the project can't be reached, so what the guest sends waits
 //   notletin            the relay isn't letting the guest (mode=guest or joined) in, and doesn't say
 //                       the host removed them
 //   orphans             Settings: a removed project left a preview up
@@ -994,8 +996,8 @@ const withLastComments = (list: Record<string, unknown>[]) => {
 const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo && added(id))) || joined.includes(String(id));
 /** Set when a `?mode=guest` Mac chooses to host, as from a joined guest's Add project. */
 let hostsToo = false;
-/** Sam's messages the host hasn't approved yet (`held`). */
-const guestOutbox: { id: string; text: string; context?: string; channel?: string; at: number; ack: { status: "held" } }[] = [];
+/** Sam's messages the host hasn't approved (`held`) or got (`hostaway`, `norelay`) yet. */
+const guestOutbox: { id: string; text: string; context?: string; channel?: string; at: number; ack: { status: "held" } | null }[] = [];
 const repoHistory = new Map<string, string[][]>();
 const mockRegistry = (id: string) => {
   const edits = repoHistory.get(id) ?? [];
@@ -1019,7 +1021,7 @@ let guestAgentAsks: { id: string; agent: string; text: string; name: string; at:
 /** The last Stop, message to an Owner's agent and answer, for a check to read. */
 const ownerAgentCalls: unknown[] = [];
 (window as unknown as { mockOwnerAgentCalls: unknown[] }).mockOwnerAgentCalls = ownerAgentCalls;
-const guestView = (room = roomsIn()[0]) => ({ hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), agent_asks: room === roomsIn()[0] ? guestAgentAsks.map((x) => ({ ...x })) : [], registry: mockRegistry("01MOCKHOSTPROJECT"), room, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(room) });
+const guestView = (room = roomsIn()[0]) => ({ hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), agent_asks: room === roomsIn()[0] ? guestAgentAsks.map((x) => ({ ...x })) : [], registry: mockRegistry("01MOCKHOSTPROJECT"), room, member: "user_sam", name: "Sam", connected: !cutOff && !params.has("norelay"), host_online: !params.has("hostaway"), admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(room) });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.filter((e) => !(mockChannels(id).placed[e.id] && !params.has("oldhost") && !channelsForGuest(id).placed[e.id])).map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
@@ -2306,8 +2308,8 @@ mockIPC(async (cmd, args) => {
       // In a joined project the host's app records it as Sam's.
       const guest = guestIn(a.id);
       if (guest && cutOff) throw CUT_OFF;
-      if (guest && params.has("held")) {
-        guestOutbox.push({ id: `held-${Date.now()}`, text: a.text, ...(context ? { context } : {}), ...(a.channel && a.channel !== "general" ? { channel: a.channel } : {}), at: Date.now(), ack: { status: "held" } });
+      if (guest && (params.has("held") || params.has("hostaway") || params.has("norelay"))) {
+        guestOutbox.push({ id: `held-${Date.now()}`, text: a.text, ...(context ? { context } : {}), ...(a.channel && a.channel !== "general" ? { channel: a.channel } : {}), at: Date.now(), ack: params.has("held") ? { status: "held" } : null });
         return null;
       }
       const author = guest ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {};
