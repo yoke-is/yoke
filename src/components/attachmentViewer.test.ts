@@ -90,6 +90,37 @@ describe("the attachment viewer", () => {
     expect(viewer.isConnected).toBe(false);
   });
 
+  it("offers Video for a selection, closing the viewer before the recording starts", () => {
+    const video = vi.fn(() => expect(document.querySelector(".image-scrim")).toBeNull());
+    const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy: vi.fn(), download: vi.fn(), chat: vi.fn(), video })!;
+    const buttons = [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-actions button")];
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Annotate", "Video", "Share", "Chat"]);
+    buttons[3].click();
+    expect(video).toHaveBeenCalledOnce();
+    expect(viewer.isConnected).toBe(false);
+  });
+
+  it("has a Camera checkbox beside Video that keeps the person's choice and takes Tab after it", () => {
+    localStorage.removeItem("yoke.cameraBubble");
+    const open = () => openViewer({ name: "Selection", picture: page(0) }, null, { copy: vi.fn(), download: vi.fn(), chat: vi.fn(), video: vi.fn() })!;
+    const viewer = open();
+    const box = viewer.querySelector<HTMLInputElement>(".camera-toggle input")!;
+    expect(viewer.querySelector(".viewer-video")!.nextElementSibling!.textContent).toBe("Camera");
+    expect(box.checked).toBe(true);
+    viewer.querySelector<HTMLElement>(".viewer-video")!.focus();
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(box);
+    box.click();
+    document.querySelector<HTMLElement>(".image-scrim")!.click();
+    expect(open().querySelector<HTMLInputElement>(".camera-toggle input")!.checked).toBe(false);
+    localStorage.removeItem("yoke.cameraBubble");
+  });
+
+  it("has no Camera checkbox where there is no Video", () => {
+    const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy: vi.fn(), download: vi.fn(), chat: vi.fn() })!;
+    expect(viewer.querySelector(".camera-toggle")).toBeNull();
+  });
+
   it("reports image action failures and leaves the status blank when the save picker is dismissed", async () => {
     const copy = vi.fn(async () => { throw new Error("Clipboard refused the write"); });
     const download = vi.fn(async () => false);

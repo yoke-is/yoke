@@ -8,7 +8,7 @@ import { SquareTerminal, X } from "lucide";
 import { iconButton } from "./icons";
 import { agents, refreshBrief } from "../agents";
 import { enterFailed, typedOutcome, type Typed, agentName, heldTone, clockSeconds, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
-import { atTip } from "../agentPrompts";
+import { atTip, leadAgents } from "../agentPrompts";
 import { levelName } from "../agentAutonomyLogic";
 import { controlContext, withContext } from "../context";
 import { blobToBase64 } from "../base64";
@@ -19,8 +19,10 @@ import type { AgentState, Project, UiError } from "../logic";
 import { macOverChat } from "./macOverChat";
 import { isGuestIn } from "../role";
 import { openAutonomy } from "./dialogs";
+import { openSettingsSection } from "../settingsLink";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
+import { resumeBox } from "./pausedThread";
 import { questionsLink } from "./agentQuestions";
 import { withoutStatusLine } from "../previewLogic";
 import { attachInTerminal } from "./terminalDrawer";
@@ -43,6 +45,8 @@ interface Live {
   title: HTMLElement;
   autonomy: HTMLElement;
   error: HTMLElement;
+  /** Says the box below doesn't resume a paused agents' thread. */
+  paused: HTMLElement;
   control: HTMLElement;
   timer: number;
   briefTimer: number;
@@ -85,6 +89,8 @@ export function openLive(p: Project, cook: string) {
   const header = h("div", { class: "live-line" });
   const title = h("span", { class: "live-name" });
   const autonomy = button("", () => {
+    // The Concierge's level is the host's own, set in Settings.
+    if (autonomy.dataset.settings) return openSettingsSection("Autonomy");
     // A dialog shows only for the selected project, and another Mac's agent may be over this one's chat.
     if (state.selected !== p.id) select(p.id);
     openAutonomy(p.id, cook, who);
@@ -92,6 +98,7 @@ export function openLive(p: Project, cook: string) {
   const error = h("p", { class: "live-error", role: "status" });
   // The pop-out's own note: each screen read clears `error`, which would wipe it.
   const popNote = h("p", { class: "live-error live-pop-note", role: "status" });
+  const paused = h("p", { class: "live-paused", id: "live-paused", hidden: "" });
   const control = typeBox(p, cook, who);
   const el = withContext(
     h(
@@ -102,12 +109,13 @@ export function openLive(p: Project, cook: string) {
       screen,
       error,
       popNote,
+      paused,
       control,
     ),
     controlContext(`Live view of ${who}'s screen; the box below types into it`, p),
   );
   el.addEventListener("animationend", () => el.classList.remove("entering"), { once: true });
-  live = { project: p, cook, el, screen, header, title, autonomy, error, control, timer: 0, briefTimer: 0, peeking: false, lastState: null, follow: true, top: 0, fresh: false, clock: null };
+  live = { project: p, cook, el, screen, header, title, autonomy, error, paused, control, timer: 0, briefTimer: 0, peeking: false, lastState: null, follow: true, top: 0, fresh: false, clock: null };
   live.timer = window.setInterval(() => void peek(), PEEK_MS);
   live.briefTimer = window.setInterval(() => void refreshBrief(p.id), BRIEF_MS);
   void peek();
@@ -182,18 +190,26 @@ function paint() {
   refreshAsks?.();
   const a = agentOf(live);
   const kind = kindOf(a?.backend);
-  live.title.className = `live-name ${a ? `${heldTone(a, atTip(live.project, a.name))} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
+  live.title.className = `live-name ${a ? `${heldTone(a, atTip(live.project, a.name) || leadAgents(live.project).includes(a.name))} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
   const shown = agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id]);
+  const opened = live.project;
+  const box = resumeBox(state.projects.find((x) => x.id === opened.id) ?? opened);
+  live.paused.hidden = !box;
+  live.paused.textContent = box ? `Agents' thread paused. Typing here goes to ${shown}'s terminal and doesn't resume it. Write in ${box}.` : "";
   const guest = isGuestIn(live.project.id);
   const owned = liveOwnerLine(a?.owner, live.project.kitchen.host, guest);
   live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `Agent name: ${live.cook}` }, shown), owned && a?.owner ? h("span", { class: "live-owner", title: ownerTitle(a.owner, guest) }, ` · ${owned}`) : "");
-  // The Concierge has no level of its own to set, and a guest isn't told an agent's. Until this
-  // view's own status read is in, the level on hand may be from before its last change.
-  const level = live.fresh && a && a.role !== "sous" && !guest ? a.autonomy : undefined;
+  // A guest isn't told an agent's level. Until this view's own status read is in, the level on
+  // hand may be from before its last change. The Concierge has no level of its own to set: it
+  // shows the host's, which Settings changes.
+  const concierge = a?.role === "sous";
+  const level = live.fresh && a && !guest ? a.autonomy : undefined;
   live.autonomy.hidden = !level;
+  if (concierge) live.autonomy.dataset.settings = "1";
+  else delete live.autonomy.dataset.settings;
   if (level) {
     live.autonomy.textContent = `Autonomy: ${levelName(level.level)}`;
-    live.autonomy.title = level.inherited ? `From Settings. Give ${shown} a level of its own` : `Set for ${shown}. Change its level`;
+    live.autonomy.title = concierge ? `${shown} goes by your level in Settings. Change it there` : level.inherited ? `From Settings. Give ${shown} a level of its own` : `Set for ${shown}. Change its level`;
   }
   const brief = agents.briefs.get(live.project.id);
   const busy = (live.lastState ?? a?.state) === "busy";
@@ -204,12 +220,12 @@ function paint() {
   const line = liveHeader({ busy, ticket, seconds, lastReport: brief?.last_reports[live.cook] ?? null }).replace(/[\r\n]+/g, " ");
   if (line !== live.headerText) {
     const header = live.header;
-    const next = h("div", {}, ...markdown(line));
+    const next = h("div", {}, ...markdown(line, undefined, undefined, undefined, undefined, live.project.id));
     // Clock updates keep an unchanged link's element and keyboard focus.
-    const links = [...header.querySelectorAll<HTMLElement>("a[data-href]")];
+    const links = [...header.querySelectorAll<HTMLElement>('a[role="link"]')];
     keepingFocus(() => {
-      for (const link of next.querySelectorAll<HTMLElement>("a[data-href]")) {
-        const at = links.findIndex((old) => old.dataset.href === link.dataset.href && old.innerHTML === link.innerHTML);
+      for (const link of next.querySelectorAll<HTMLElement>('a[role="link"]')) {
+        const at = links.findIndex((old) => old.dataset.href === link.dataset.href && old.title === link.title && old.innerHTML === link.innerHTML);
         if (at !== -1) link.replaceWith(links.splice(at, 1)[0]);
       }
       header.replaceChildren(next);
@@ -282,7 +298,7 @@ function popOut(opened: Project, cook: string, who: string, note: HTMLElement): 
  * button when the Enter after typing failed. One action at a time.
  */
 function typeBox(p: Project, cook: string, who: string): HTMLElement {
-  const input = h("input", { class: "live-input", placeholder: `Type to ${who}, then Enter · paste an image to send it`, "aria-label": `Line to type into ${who}` });
+  const input = h("input", { class: "live-input", "aria-describedby": "live-paused", placeholder: `Type to ${who}, then Enter · paste an image to send it`, "aria-label": `Line to type into ${who}` });
   const send = h("button", { type: "submit", class: "btn" }, "Send");
   const form = h("form", { class: "live-type" }, input, send);
   const text = h("span", {});

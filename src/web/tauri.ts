@@ -134,7 +134,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     });
   const drop = () => { server?.stop(); server = null; mine = null; asking = null; room?.stop(); room = null; for (const pending of recoveries.values()) pending.stop(); recoveries.clear(); emit('guest-changed'); };
   async function openStored(record: GuestRoom['record'], person: string, select = true, wait = true) {
-    if (!trusted.includes(record.relay)) throw new Error('This project uses an untrusted server. Ask the host for a new link.');
+    if (!trusted.includes(record.relay)) throw new Error('This project uses an untrusted server. Ask the owner for a new link.');
     if (room && room.sub === person && sameJoin(room.record, record)) return room;
     let opened = recoveries.get(record.room);
     if (opened && !sameJoin(opened.record, record)) { opened.stop(); recoveries.delete(record.room); opened = undefined; }
@@ -203,7 +203,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       if (snapshot === undefined) throw { kind: 'not_ready', message: `This project hasn't sent its ${kind} to this browser yet.` };
       return snapshot;
     };
-    const global = ['app_mode', 'guest_join', 'guest_open', 'list_projects', 'web_invites', 'web_accept_invite', 'web_create_project', 'relay_up', 'stop_state', 'agent_aliases', 'log_ui', 'notify'];
+    const global = ['app_mode', 'guest_join', 'guest_open', 'list_projects', 'web_invites', 'web_accept_invite', 'web_create_project', 'relay_up', 'stop_state', 'agent_aliases', 'log_ui', 'notify', 'set_title'];
     if (server && !global.includes(cmd) && (args.id == null || args.id === server.id)) return await onServer(server, cmd, args) as T;
     switch (cmd) {
       case 'app_mode': {
@@ -218,8 +218,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = { mode: 'guest', room: server?.view() ?? room?.view() ?? null }; break;
       }
       case 'web_invites': {
-        const { invites, failed } = await listMine(person);
-        result = { invites, failed: !!failed }; break;
+        const { invites, failed, uncounted } = await listMine(person);
+        result = { invites, failed: !!failed, ...(uncounted && { uncounted }) }; break;
       }
       case 'web_accept_invite': {
         const { invites, failed } = await listMine(person);
@@ -271,7 +271,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         const listed = (record && mine?.person === person ? mine.list : record ? null : await listMine(person))?.projects.find(p => p.project === args.room);
         if (listed && listed.onServer !== false) { result = (await openServer(listed, person)).view(); break; }
         if (listed && !keyHere(listed.project)) throw { kind: 'project', message: `This project is still on ${onMacOf(listed.host)}. It opens fully here once it moves to Yoke's server.` };
-        if (!record) throw new Error('This browser no longer has the key to this project. Ask the host for a new link.');
+        if (!record) throw new Error('This browser no longer has the key to this project. Ask the owner for a new link.');
         result = (await openStored(record, person)).view(); break;
       }
       case 'guest_view': result = room?.view() ?? null; break;
@@ -296,7 +296,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = [...projects.map(p => p.onServer === false
             ? { id: p.project, name: p.name || `Project on ${onMacOf(p.host)}`, folder: '', kitchen: { host: onMacOf(p.host), name: 'kitchen' }, chief: '', subtitle: OPENS_LATER, remote_agent: null, improving: false, on_mac: true as const }
             : { id: p.project, name: (server?.id === p.project ? server.listed.name : p.name) || UNNAMED, folder: '', kitchen: { host: 'the server', name: 'kitchen' }, chief: '', subtitle: p.host ? `${p.host}'s project` : '', remote_agent: null, improving: false }),
-          ...records.filter(r => r.member && !r.secret && !here.has(r.room) && trusted.includes(r.relay)).map(r => ({ id: r.room, name: r.projectName || 'Shared project', folder: '', kitchen: { host: "the host's Mac", name: 'kitchen' }, chief: (r.agents as any)?.chief ?? '', subtitle: '', remote_agent: null, improving: false }))]; break;
+          ...records.filter(r => r.member && !r.secret && !here.has(r.room) && trusted.includes(r.relay)).map(r => ({ id: r.room, name: r.projectName || 'Shared project', folder: '', kitchen: { host: "the owner's Mac", name: 'kitchen' }, chief: (r.agents as any)?.chief ?? '', subtitle: '', remote_agent: null, improving: false }))]; break;
       }
       case 'guest_leave': {
         const leaving = commandRoom(args.id);
@@ -328,6 +328,13 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = await destination.listMembers();
         break;
       }
+      case 'guest_channel_join': {
+        const destination = commandRoom(args.id);
+        if (!destination) throw new Error('Open a project first.');
+        await destination.setJoined(args.channel, args.join === true);
+        result = null;
+        break;
+      }
       case 'library_list': case 'library_content': {
         const asked = commandRoom(args.id);
         if (!asked) throw new Error('Open a project first.');
@@ -342,7 +349,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'has_beads': result = need<unknown[]>((requested?.beads as any)?.beads, 'task list').length > 0; break;
       // A first look records the boundary; later alerts wait until the person is at this tab.
       case 'room_task_changes': result = matchesRoom(args.id) && room?.record.beads && (args.first || document.hasFocus()) ? [...((room.record.beads as any).changes ?? []), ...((room.record.beads as any).added ?? [])] : null; break;
-      case 'kitchen_status': result = need(requested?.agents, 'agent activity'); break;
+      case 'kitchen_status': result = need(requested?.agents, 'list of agents'); break;
       case 'guest_dismiss': {
         const destination = commandRoom(args.id);
         if (destination) await destination.dismiss(args.msg);
@@ -354,6 +361,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'stop_state': result = { stopped: false, running: [], kitchens: [], settled: true }; break;
       case 'agent_aliases': result = []; break;
       case 'log_ui': break;
+      // The tab stays "Yoke": a browser keeps its tabs' titles in its history, past a sign-out.
+      case 'set_title': break;
       case 'notify': if (typeof window !== 'undefined') showBanner(args as WebBanner, payload => emit('attention://open', payload)); break;
       default: throw { kind: 'not_in_browser', message: 'This is not available in the browser. Use Yoke for Mac.' };
     }

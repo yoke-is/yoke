@@ -126,7 +126,7 @@ it("a guest's board, which doesn't hold the lists, shows neither row", async () 
 it("tells two people with one name apart in Consulted and Informed, and saves the one picked", async () => {
   const namesakes = [{ id: "user_2x1111", name: "Sam", admitted: true, role: "owner" }, { id: "user_2x2222", name: "Sam", admitted: true, role: "collaborator" }, { id: "user_2x3333", name: "sam", admitted: true, role: "collaborator" }];
   const { call, consulted, consultedNames, informedRow, informedNames, list } = await setup(false, false, [], "task", namesakes);
-  const offered = ["Sam (Owner)", "Sam (Collaborator, …2222)", "sam (Collaborator, …3333)"];
+  const offered = ["Sam (Admin)", "Sam (Collaborator, …2222)", "sam (Collaborator, …3333)"];
   expect(addChoices(consulted).filter((t) => t.toLowerCase().startsWith("sam"))).toEqual(offered);
   expect(addChoices(informedRow).filter((t) => t.toLowerCase().startsWith("sam"))).toEqual(offered);
 
@@ -134,12 +134,12 @@ it("tells two people with one name apart in Consulted and Informed, and saves th
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "consulted", names: ["fern", { id: "user_2x2222", name: "Sam" }] }));
   await vi.waitFor(() => expect(consultedNames()).toEqual(["fern", "Sam (Collaborator, …2222)"]));
 
-  addPerson(informedRow, "Sam (Owner)", "Sam");
+  addPerson(informedRow, "Sam (Admin)", "Sam");
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "informed", names: [{ id: "user_2x1111", name: "Sam" }] }));
-  await vi.waitFor(() => expect(informedNames()).toEqual(["Sam (Owner)"]));
+  await vi.waitFor(() => expect(informedNames()).toEqual(["Sam (Admin)"]));
   // Their pills say which Sam each is, beside the face, not only in the tooltip.
   expect(shownPeople(list("consulted"))).toEqual(["fern", "Sam (Collaborator, …2222)"]);
-  expect(shownPeople(list("informed"))).toEqual(["Sam (Owner)"]);
+  expect(shownPeople(list("informed"))).toEqual(["Sam (Admin)"]);
 });
 
 it("tells a saved person who left apart from a member who has their name", async () => {
@@ -256,4 +256,12 @@ it("picking the last person left closes the box, with no + as nobody is left to 
   await vi.waitFor(() => expect(informedNames()).toEqual(["DROdio", "Ana", "Cy", "fern", "cl-106"]));
   expect(list("informed")!.querySelector("input")).toBeNull();
   expect(list("informed")!.querySelector(".task-people-add")).toBeNull();
+});
+
+it("names a Team lead's role in full in Consulted and Informed too", async () => {
+  const people = [{ id: "user_2x1111", name: "Sam", admitted: true, role: "lead" }, { id: "user_2x2222", name: "Sam", admitted: true, role: "viewer" }];
+  const { consulted, informedRow } = await setup(false, false, [], "task", people);
+  for (const row of [consulted, informedRow]) {
+    expect(addChoices(row).filter((t) => t.startsWith("Sam"))).toEqual(["Sam (Team lead)", "Sam (Viewer)"]);
+  }
 });
