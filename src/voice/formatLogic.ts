@@ -165,22 +165,29 @@ export function spaceAt(text: string, start: number, end: number): DraftEdit | n
 /** Where the formats a person turned on end: the offsets of their closing markers. */
 export type Ends = readonly number[];
 
-/** `ends` once the draft `was` reads `now`: one beside the change goes with the words after it. */
-export function followEnds(ends: Ends, was: string, now: string): Ends {
-  if (!ends.length || was === now) return ends;
+/** How much of `was` is still as it was at the start and the end of `now`. */
+function unchanged(was: string, now: string): { same: number; after: number } {
   const short = Math.min(was.length, now.length);
   let same = 0;
   while (same < short && was[same] === now[same]) same++;
   let after = 0;
   while (after < short - same && was[was.length - 1 - after] === now[now.length - 1 - after]) after++;
+  return { same, after };
+}
+
+/** `ends` once the draft `was` reads `now`: one beside the change goes with the words after it. */
+export function followEnds(ends: Ends, was: string, now: string): Ends {
+  if (!ends.length || was === now) return ends;
+  const { same, after } = unchanged(was, now);
   return ends.flatMap((at) => (at >= was.length - after ? [at + now.length - was.length] : at <= same ? [at] : []));
 }
 
-/** `ends` once a button or key made `edit`, which leaves the draft reading `now`. */
-export function endsAfter(ends: Ends, edit: DraftEdit, now: string): Ends {
+/** `ends` once a button or key made `edit`, which leaves the draft reading `now`. `inline`: it can
+ *  have turned on a format that ends at the caret, as a list or a code block can't. */
+export function endsAfter(ends: Ends, edit: DraftEdit, now: string, inline = true): Ends {
   const by = edit.insert.length - (edit.end - edit.start);
   const kept = ends.flatMap((at) => (at > edit.end ? [at + by] : at < edit.start ? [at] : []));
-  return "*_~".includes(now[edit.to] ?? " ") ? [...new Set([...kept, edit.to])] : kept;
+  return inline && "*_~".includes(now[edit.to] ?? " ") ? [...new Set([...kept, edit.to])] : kept;
 }
 
 /** The draft to send. At each of `ends`, the last spaces of the format's words go after its marker,
@@ -207,18 +214,22 @@ export function tidied(text: string, ends: Ends): string {
 }
 
 /** What pressing `f` does in a box that follows `ends`. The formats the caret has left are tidied in
- *  the same edit: a mark of theirs beside a space would be read with the new one's. */
+ *  the same edit: a mark of theirs beside a space would be read with the new one's. So are those a
+ *  selection or a code block takes in, whose ends can't be followed through all it changes. */
 export function press(text: string, start: number, end: number, f: Format, ends: Ends): DraftEdit | null {
-  const left = tidied(text, ends.filter((at) => at < start || at > end));
-  const [from, to] = left === text ? [start, end] : [start, end].map((at) => followEnds([at], text, left)[0] ?? -1);
-  if (left === text || from < 0 || to < from) return toggleFormat(text, start, end, f);
+  const all = start !== end || f === "fence";
+  let [left, from, to] = [text, start, end];
+  for (const at of [...ends].sort((a, b) => b - a)) {
+    if (!all && at === start) continue;
+    const next = tidied(left, [at]);
+    const { same, after } = unchanged(left, next);
+    const moved = (pos: number) => (pos <= same ? pos : next.length - Math.min(after, left.length - pos));
+    [left, from, to] = [next, moved(from), moved(to)];
+  }
   const e = toggleFormat(left, from, to, f);
-  if (!e) return null;
+  if (!e || left === text) return e;
   const now = left.slice(0, e.start) + e.insert + left.slice(e.end);
-  let same = 0;
-  while (text[same] === now[same] && same < text.length) same++;
-  let after = 0;
-  while (after < Math.min(text.length, now.length) - same && text[text.length - 1 - after] === now[now.length - 1 - after]) after++;
+  const { same, after } = unchanged(text, now);
   return { start: same, end: text.length - after, insert: now.slice(same, now.length - after), from: e.from, to: e.to };
 }
 

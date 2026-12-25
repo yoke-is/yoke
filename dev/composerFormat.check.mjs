@@ -170,6 +170,20 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.deepEqual(await labels.locator('strong').allInnerTexts(), ['Lead:', 'Due:']);
       assert.ok(!(await labels.innerText()).includes('*'), await labels.innerText());
 
+      // Undo of a second press brings back the first with where it ends.
+      for (const [words, again] of [['Undone label: ', 'b'], ['undone words ', 'i']]) {
+        await clear();
+        await page.keyboard.press(`${mod}+b`);
+        await page.keyboard.type(words);
+        await page.keyboard.press(`${mod}+${again}`);
+        await page.keyboard.press(`${mod}+z`);
+        await page.keyboard.press('Enter');
+        const undone = page.locator('.msg.me .bubble').filter({ hasText: words.trim() }).last();
+        await undone.waitFor();
+        assert.deepEqual(await undone.locator('strong').allInnerTexts(), [words.trim()]);
+        assert.ok(!(await undone.innerText()).includes('*'), await undone.innerText());
+      }
+
       // A new item after bold words leaves their marks whole.
       await clear();
       await button('Bulleted list').click();

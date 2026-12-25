@@ -86,6 +86,9 @@ export interface VoiceComposer {
   destroy(): void;
 }
 
+/** How many drafts before and after a format was pressed Undo and Redo can come back to. */
+const MAX_STEPS = 200;
+
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", attrs: Record<string, string> = {}): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -267,18 +270,22 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   // Where the formats turned on here end, followed through whatever changes the draft.
   let ends: Ends = [];
   let followed = "";
-  const follow = () => {
-    ends = followEnds(ends, followed, text.value);
+  // Undo and Redo bring a button's change back whole, which a comparison of the words can't follow.
+  const steps: { draft: string; ends: Ends }[] = [];
+  const follow = (stepped = false) => {
+    ends = (stepped && steps.filter((s) => s.draft === text.value).pop()?.ends) || followEnds(ends, followed, text.value);
     followed = text.value;
   };
-  const apply = (edit: DraftEdit) => {
+  const apply = (edit: DraftEdit, inline = true) => {
     follow();
-    const before = ends;
+    const before = { draft: followed, ends };
     // Moving the caret alone is no step of Undo.
     if (edit.start === edit.end && !edit.insert) text.setSelectionRange(edit.from, edit.to);
     else text.put(edit);
     followed = text.value;
-    ends = endsAfter(before, edit, followed);
+    ends = endsAfter(before.ends, edit, followed, inline);
+    steps.push(before, { draft: followed, ends });
+    steps.splice(0, steps.length - MAX_STEPS);
     showFormats();
   };
   const format = (f: Format) => {
@@ -288,7 +295,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     text.focus();
     follow();
     const edit = press(text.value, text.selectionStart, text.selectionEnd, f, ends);
-    if (edit) apply(edit);
+    if (edit) apply(edit, f !== "ol" && f !== "ul" && f !== "fence");
   };
   /** Each button says whether its format is on where the caret is. */
   const showFormats = () => {
@@ -472,8 +479,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   }
 
   text.addEventListener("scroll", () => (ghost.scrollTop = text.scrollTop));
-  text.addEventListener("input", () => {
-    follow();
+  text.addEventListener("input", (e) => {
+    follow(/^history/.test((e as InputEvent).inputType ?? ""));
     drawDraft();
     autosize();
     showFormats();

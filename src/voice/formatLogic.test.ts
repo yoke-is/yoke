@@ -428,22 +428,23 @@ describe("spaces beside a marker", () => {
   it("follows where a format ends through typing, dictation and moves of the caret", () => {
     /** A draft as the box keeps it: `keys` are typed at the caret, a format's name presses it, and
      *  `{ at }`, `{ say }` move the caret and add spoken words at the end. */
-    const box = (draft: string, ...did: (string | { press: Format } | { at: number } | { say: string })[]) => {
+    const box = (draft: string, ...did: (string | { press: Format } | { at: number; to?: number } | { say: string })[]) => {
       let { text, start: at } = read(draft);
+      let to = at;
       let ends: Ends = [];
       const now = (next: string, caret: number) => {
         ends = followEnds(ends, text, next);
-        [text, at] = [next, caret];
+        [text, at, to] = [next, caret, caret];
       };
       for (const d of did) {
         if (typeof d === "string") now(text.slice(0, at) + d + text.slice(at), at + d.length);
-        else if ("at" in d) at = d.at;
+        else if ("at" in d) [at, to] = [d.at, d.to ?? d.at];
         else if ("say" in d) now(`${text} ${d.say}`, text.length + d.say.length + 1);
         else {
-          const e = pressIn(text, at, at, d.press, ends)!;
+          const e = pressIn(text, at, to, d.press, ends)!;
           text = text.slice(0, e.start) + e.insert + text.slice(e.end);
-          ends = endsAfter(ends, e, text);
-          at = e.to;
+          ends = endsAfter(ends, e, text, d.press !== "ul" && d.press !== "ol" && d.press !== "fence");
+          [at, to] = [e.from, e.to];
         }
       }
       return tidied(text, ends);
@@ -458,8 +459,15 @@ describe("spaces beside a marker", () => {
     expect(box("|", bold, "a ", { at: 6 }, "and ", bold, "b ", { at: 16 }, "c")).toBe("**a** and **b** c");
     expect(box("|", bold, "ship ", { press: "em" }, { say: "it" })).toBe("**ship**  it");
     expect(box("**ship|**", bold, bold, " ")).toBe("**ship** ");
+    expect(box("|\nsecond line", bold, "Owner: ", { at: 11 }, "Sam", { at: 0, to: 26 }, { press: "ul" })).toBe("- **Owner:** Sam\n- second line");
+    expect(box("|", bold, "Owner: ", { at: 11 }, "Sam", { press: "fence" })).toBe("```\n**Owner:** Sam\n```");
+    expect(box("|", bold, "a ", { at: 6 }, "and ", bold, "b ", { at: 0, to: 16 }, { press: "ol" })).toBe("1. **a** and **b** ");
+    expect(box("|", bold, "a ", { press: "ul" }, "b ")).toBe("- **a b** ");
+    expect(box("|\nsecond line", bold, "Owner: ", { at: 9, to: 23 }, { press: "ul" })).toBe("- **Owner:** \n- second line");
+    expect(box("|", bold, "Owner: ", { press: "fence" })).toBe("```\n**Owner:** \n```");
     // Marks a person typed go as written, even with the caret by them.
     for (const as of ["rm *.ts *", "*.ts *.js", "f(**a, **b)", "delete **/a **/b", "**a **"]) {
+      expect(box(`|${as}`, { press: "ul" })).toBe(`- ${as}`);
       for (let at = 0; at <= as.length; at++) expect(box(`${as.slice(0, at)}|${as.slice(at)}`, "x ")).toBe(`${as.slice(0, at)}x ${as.slice(at)}`);
     }
   });

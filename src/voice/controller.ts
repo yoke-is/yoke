@@ -619,7 +619,7 @@ export class VoiceController {
     } finally {
       this.handingOff = false;
     }
-    const draft = this.s.draft;
+    const draft = this.o.asSent(this.s.draft);
     this.s.draft = "";
     // Held words were heard in the old conversation.
     this.clearHeld();

@@ -550,6 +550,29 @@ describe("the format buttons", () => {
     box.setSelectionRange(8, 8);
     await send();
     expect(sent).toEqual(["**ship it**", "**Owner:** Sam", "rm **/a **/b"]);
+    // Undo of a press brings back where the format before it ends.
+    bold.click();
+    type("ship it ");
+    const [was, caret] = [box.value, box.selectionStart!];
+    vc.el.querySelectorAll<HTMLButtonElement>(".vc-format button")[1].click();
+    expect(box.value).not.toBe(was);
+    box.value = was;
+    box.setSelectionRange(caret, caret);
+    box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "historyUndo" }));
+    await send();
+    expect(sent.at(-1)).toBe("**ship it**");
+    // A list turned on beside marks typed by hand leaves them as written.
+    type("delete **/a **/b");
+    box.setSelectionRange(12, 12);
+    [...vc.el.querySelectorAll<HTMLButtonElement>(".vc-format button")].find((b) => /bullet/i.test(b.getAttribute("aria-label") ?? b.title))!.click();
+    await send();
+    expect(sent.at(-1)).toBe("- delete **/a **/b");
+    // Another conversation's draft comes back with nothing left to follow.
+    bold.click();
+    type("Owner: ");
+    box.setSelectionRange(box.value.length, box.value.length);
+    type("Sam");
+    expect(await vc.controller.handOff()).toBe("**Owner:** Sam");
     vc.el.remove();
   });
 
