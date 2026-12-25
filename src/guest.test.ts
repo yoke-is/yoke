@@ -1068,7 +1068,7 @@ describe("pending turns", () => {
     // After other words it would no longer start with its agent's name, and go to the Concierge.
     press("Edit")!.click();
     expect(box().value).toBe("Something new");
-    expect(document.body.textContent).toContain("Send or clear what's in the message box first, then press Edit.");
+    expect(document.body.textContent).toContain("Send or clear what's in the channel's message box first, then press Edit.");
     expect(app.call).not.toHaveBeenCalledWith("guest_dismiss", expect.anything());
     box().value = "";
     box().dispatchEvent(new Event("input", { bubbles: true }));

@@ -741,13 +741,15 @@ function draftFor(p: Project, id: string, edit: (draft: string) => string) {
   applyDraft(p, text, text.length);
 }
 
-/** Put `text`, a message that didn't go, back in the box of `p`'s channel to edit. False, changing
- *  nothing, when words are drafted there: joined to them, it could go to someone else. */
-export function editAgain(p: Project, text: string): boolean {
+/** Put `text`, a message that didn't go, back in the box of `p`'s channel to edit. Changes nothing and
+ *  says why when words are drafted there: joined to them, it could go to someone else. */
+export function editAgain(p: Project, text: string): string | null {
+  // Until a thread's reply has gone, the box stays with the thread's words.
+  if (placeOf(p.id) && going.has(p.id)) return "Your reply in the thread is still sending. Press Edit again once it has gone.";
   const live = built && current?.id === p.id && !placeOf(p.id) ? built : null;
-  if ((live ? live.text.value : (drafts.get(p.id) ?? "")).trim()) return false;
+  if ((live ? live.text.value : (drafts.get(heldAt(p.id, "")) ?? "")).trim()) return "Send or clear what's in the channel's message box first, then press Edit.";
   draftFor(p, "", () => text);
-  return true;
+  return null;
 }
 
 /** Stage an editable correction; the person still chooses when to send it. */
