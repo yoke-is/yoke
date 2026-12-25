@@ -49,13 +49,15 @@ pub fn remote_accounts(
         let Some(launcher) = entry["launcher"].as_array() else {
             continue;
         };
-        let launcher: Vec<String> = launcher
+        let mut launcher: Vec<String> = launcher
             .iter()
             .filter_map(|a| a.as_str().map(str::to_string))
             .collect();
         if launcher.is_empty() || name == &own {
             continue;
         }
+        // The entry only picks the login: Kitchen has it run Claude's whole command line.
+        launcher.push("claude".into());
         listed.push(view(name, &format!("{host}: {name}"), name, &readings, now));
         launchers.insert(name.clone(), launcher);
     }
@@ -328,7 +330,7 @@ mod tests {
     #[test]
     fn a_remote_macs_accounts_are_its_kitchens_with_its_agents_readings() {
         let config = r#"{"accounts": {
-            "work": {"launcher": ["env", "CLAUDE_CONFIG_DIR=/w", "claude"]},
+            "work": {"launcher": ["env", "CLAUDE_CONFIG_DIR=/w"]},
             "spare": {"launcher": ["/opt/claude-spare"]},
             "broken": {"config_dir": "/x"}}}"#;
         let (accts, launchers) = remote_accounts("imac", config, &[status(NOW + 3600)], NOW);
@@ -342,7 +344,7 @@ mod tests {
         assert_eq!(used("spare"), Some(20.0));
         assert_eq!(used("claude-default"), None);
         assert_eq!(accts[1].view.account.label, "imac: spare");
-        assert_eq!(launchers["spare"], ["/opt/claude-spare"]);
+        assert_eq!(launchers["spare"], ["/opt/claude-spare", "claude"]);
         assert_eq!(launchers["claude-default"], ["claude"]);
         // A Mac whose Kitchen names no account has only its own login.
         let (alone, _) = remote_accounts("imac", "", &[status(NOW + 3600)], NOW);
@@ -378,6 +380,45 @@ mod tests {
         let mut st = crate::bridge::parse_status(status).unwrap();
         crate::owners::stamp(rig.bridge.store(), &p.id, &mut st, || Some(me())).unwrap();
         (rig, p)
+    }
+
+    #[test]
+    fn a_login_yoke_registers_there_is_asked_through_its_launcher_whether_it_is_signed_in() {
+        use std::os::unix::fs::PermissionsExt;
+        let (rig, _) = remote_rig(true);
+        let d = rig.dir.path();
+        let claude = d.join("claude");
+        fs::write(
+            &claude,
+            "#!/bin/sh\n[ \"$*\" = 'auth status' ] || exit 64\n\
+             case $CLAUDE_CONFIG_DIR in */out) in=false ;; *) in=true ;; esac\n\
+             echo \"{\\\"loggedIn\\\": $in}\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        let entry = |dir: &str| {
+            let account = view("", "", dir, &[], NOW).view.account;
+            serde_json::json!({
+                "launcher": crate::account_launch::launcher_of(rig.bridge.store(), &account)
+            })
+        };
+        let config = serde_json::json!({"accounts": {"in": entry("/logins/in"), "out": entry("/logins/out")}});
+        fs::write(d.join(".kitchen/kitchen.json"), config.to_string()).unwrap();
+        let stop = crate::stop::Stop::load(&d.join("stop"));
+        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+        let (_, accts, _) = remote.read().unwrap();
+        let asked: Vec<_> = accts
+            .iter()
+            .map(|a| (a.view.account.id.as_str(), remote.signed_in(&a.view)))
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                ("claude-default", Some(SignIn::In)),
+                ("in", Some(SignIn::In)),
+                ("out", Some(SignIn::Out)),
+            ]
+        );
     }
 
     /// The log's lines, parsed.
