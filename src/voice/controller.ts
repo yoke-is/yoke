@@ -1025,6 +1025,7 @@ export class VoiceController {
     this.pttSendPending = false;
     const hold = this.hold;
     this.hold = null;
+    if (hold?.waits) this.s.pauseWontSend = true;
     // The mic failed: it never opened (nothing said; a half-typed draft waits for the next
     // hold), or its stream died mid-hold, leaving a cut-off message in the box to finish.
     if (this.s.micFailed) return;
@@ -1040,8 +1041,7 @@ export class VoiceController {
     // Words a failed send handed back may already have arrived (an unreadable reply isn't a
     // refusal), and ⌘ is every shortcut's modifier: a hold that adds nothing leaves them for Send.
     // So does one begun before the draft was to wait.
-    if (hold?.waits) this.s.pauseWontSend = true;
-    if (this.s.pauseWontSend && (!heard.trim() || hold?.waits)) {
+    if (this.s.pauseWontSend && (!heard.trim() || hold?.waits || this.saidBefore)) {
       this.log("ptt-skipped-handed-back");
       return;
     }
