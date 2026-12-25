@@ -3,6 +3,7 @@
 //! are named by something else, a message's id say.
 
 use super::{named, there, under, Roots, Source};
+use crate::guest::{FILE, MORE, UNOPENED};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -544,17 +545,36 @@ pub(super) fn sources(
     Ok(all)
 }
 
-/// What a person wrote and hasn't sent in the project they joined as `room`.
+/// What a person wrote and hasn't sent in the project they joined as `room`, from every file a joined
+/// project is kept in. A file's name doesn't say whose it is: a project its host moved stays in the
+/// one named for its earlier room, and an older copy can be set aside.
 pub(super) fn unsent(roots: &Roots, project: &str, room: &str) -> Result<Vec<Source>, String> {
     let ids = Arc::new(Ids {
         project: project.into(),
         room: Some(room.into()),
         ..Ids::default()
     });
-    let mut all = under(roots.app, "app", ["guest.json".to_string()])?;
+    let first = under(roots.app, "app", [FILE.to_string()])?;
+    // The account's image has one of these for each project they joined.
+    let to = Path::new("app/guest");
+    let mut all: Vec<Source> = (first.into_iter())
+        .map(|s| Source {
+            to: to.join(format!("{room}.json")),
+            ..s
+        })
+        .collect();
+    for folder in [MORE, UNOPENED] {
+        for name in names(roots.app, folder)? {
+            if name.ends_with(".json") {
+                all.extend(under(
+                    roots.app,
+                    &format!("app/guest/{room}"),
+                    [format!("{folder}/{name}")],
+                )?);
+            }
+        }
+    }
     for s in &mut all {
-        // The account's image has one of these for each project they joined.
-        s.to = Path::new("app/guest").join(format!("{room}.json"));
         s.cut = Some(Cut {
             shape: Shape::Unsent,
             ids: ids.clone(),

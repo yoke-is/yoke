@@ -803,7 +803,7 @@ fn unsent_words_in_joined_projects_go_in_the_accounts_own_image_without_their_ke
     let sources =
         |room: &str| with_roots(d.path(), |r| direct_sources(r, room, Some(room))).unwrap();
     std::fs::create_dir_all(d.path().join("mac/data")).unwrap();
-    // One after the other: a Mac is in one joined project at a time.
+    // One after the other in the first joined project's file.
     for room in ["room-1", "room-2"] {
         let unsent = json!([{"id": "m", "text": format!("not sent yet in {room}")}]);
         put(
@@ -827,5 +827,69 @@ fn unsent_words_in_joined_projects_go_in_the_accounts_own_image_without_their_ke
         let left = std::fs::read(d.path().join("mac/data/guest.json")).unwrap();
         let left: Value = serde_json::from_slice(&left).unwrap();
         assert_eq!(left, joined(room, json!([])));
+    }
+}
+
+#[test]
+fn unsent_words_in_every_file_a_joined_project_is_kept_in_go_in_the_image() {
+    let (d, keys, disk, _) = stand_ins();
+    a_mac(d.path());
+    let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+    let joined = |room: &str, outbox: Value| {
+        json!({"room": room, "key": "secret", "outbox": outbox}).to_string()
+    };
+    let words = |text: &str| json!([{"id": "m", "text": text}]);
+    // A project its host moved stays in the file named for its earlier room.
+    let theirs = [
+        (
+            "guest-rooms/room-old.json",
+            "app/guest/room-2/guest-rooms/room-old.json",
+        ),
+        (
+            "guest-unopened/guest.json",
+            "app/guest/room-2/guest-unopened/guest.json",
+        ),
+    ];
+    let others = ["guest.json", "guest-rooms/room-3.json"];
+    for (from, _) in theirs {
+        put(
+            d.path(),
+            &format!("data/{from}"),
+            joined("room-2", words(from)),
+        );
+    }
+    for from in others {
+        put(
+            d.path(),
+            &format!("data/{from}"),
+            joined("room-1", words(from)),
+        );
+    }
+    let sources = with_roots(d.path(), |r| direct_sources(r, "room-2", Some("room-2"))).unwrap();
+    let copied = copy_in(&direct, &keys, &disk, "room-2", &sources).unwrap();
+    assert_eq!(copied.files, 2);
+    drop(copied);
+    for (from, to) in theirs {
+        let incoming = direct.at.join("incoming/room-2").join(to);
+        let kept: Value = serde_json::from_slice(&std::fs::read(&incoming).unwrap()).unwrap();
+        assert_eq!(kept, json!({"room": "room-2", "outbox": words(from)}));
+        let used = direct.at.join("files").join(to);
+        std::fs::create_dir_all(used.parent().unwrap()).unwrap();
+        std::fs::rename(incoming, used).unwrap();
+    }
+    take_out(&direct, &disk, &sources).unwrap();
+    let left = |from: &str| -> Value {
+        let at = d.path().join("mac/data").join(from);
+        serde_json::from_slice(&std::fs::read(at).unwrap()).unwrap()
+    };
+    for (from, _) in theirs {
+        assert_eq!(
+            left(from),
+            json!({"room": "room-2", "key": "secret", "outbox": []})
+        );
+    }
+    for from in others {
+        let whole = json!({"room": "room-1", "key": "secret", "outbox": words(from)});
+        assert_eq!(left(from), whole);
     }
 }
