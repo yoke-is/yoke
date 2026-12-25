@@ -1359,7 +1359,7 @@ describe("overlapping refreshes of a joined project", () => {
   let chat: typeof import("./chat")["chat"];
   /** The reads still waiting for an answer, oldest first. */
   let views: Read[], threads: Read[], statuses: Read[];
-  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const settle = () => vi.advanceTimersByTimeAsync(0);
   const line = (id: string) => ({ type: "user", id, ts: 1, text: id });
   const shown = () => (chat.threads.get("r") ?? []).map((e) => (e as { id: string }).id);
 
@@ -1379,8 +1379,11 @@ describe("overlapping refreshes of a joined project", () => {
       if (waiting) return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
       return Promise.resolve(cmd === "guest_view" ? joined : null);
     });
+    // Each refresh leaves a timer to tell of tasks 2 s later, which must not outlive its test.
+    vi.useFakeTimers();
     watchGuest();
   });
+  afterEach(() => void vi.useRealTimers());
 
   it("keeps the newer chat and status when the older reads are answered last", async () => {
     changed();
