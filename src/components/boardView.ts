@@ -1,5 +1,5 @@
 import { call, render, setView, showNotice, state } from "../app";
-import { cardFiles, cardFilesKey } from "./cardFiles";
+import { cardFiles, cardFilesKey, cardTiles } from "./cardFiles";
 import { agents } from "../agents";
 import { agentName, taskBead } from "../agentLogic";
 import { chat, lightFactsChange, messageAuthor, noteBeads, projectCooks, sendMessage, stillSending, tellConcierge, threadTurns } from "../chat";
@@ -13,7 +13,7 @@ import { openLinear } from "./dialogs";
 import { button, focusKeyed, h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
 import type { Project, UiError } from "../logic";
-import { accessIn, isGuestIn, onServer, roleIn, viewerIn } from "../role";
+import { callOwner, accessIn, isGuestIn, onServer, roleIn, viewerIn } from "../role";
 import { newMessageId } from "../messageIdLogic";
 import { beadMentions } from "../thread";
 import { taskMedia } from "../taskMediaLogic";
@@ -71,15 +71,16 @@ function content(p: Project, presentation?: DetailPresentation) {
   return beadsBoard(p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || tellConcierge(p, text), (beads, read) => onBeads(p.id, beads, read), {
     server: () => {
       const s = onServer(p.id);
-      return s && { write: !!state.joined?.admitted && accessIn(p.id) !== "viewer", people: s.people.filter((x) => x.admitted && x.role !== "viewer").map((x) => x.name) };
+      return s && { leases: s.leases ?? {}, write: !!state.joined?.admitted && accessIn(p.id) !== "viewer", people: s.people.filter((x) => x.admitted && x.role !== "viewer").map((x) => x.name) };
     },
     pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
-    discussion: (id) => [...discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? [])), ...sendingLines(stillSending(p), id, viewerIn(p.id))],
+    discussion: (id) => [...discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? []), viewerIn(p.id)), ...sendingLines(stillSending(p), id, viewerIn(p.id))],
     // A Viewer reads the discussion; anyone who may write in the chat may post to it.
     mayDiscuss: () => accessIn(p.id) !== "viewer",
     cardFiles: (id, epic) => cardFiles(p, id, epic),
     cardFilesKey: (id) => cardFilesKey(p, id),
+    cardTiles: (id) => cardTiles(p, id),
     discuss: async (id, words, epic, holder) => {
       const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder);
       // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
@@ -208,7 +209,7 @@ function copyNote(p: Project): HTMLElement | null {
 export function boardView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const omitted = isGuestIn(p.id) ? (state.joined?.omitted_beads ?? 0) : 0;
-  const note = omitted ? h("p", { class: "notice" }, `${omitted} more task${omitted === 1 ? "" : "s"} on the host's board didn't fit and aren't shown here.`) : null;
+  const note = omitted ? h("p", { class: "notice" }, `${omitted} more task${omitted === 1 ? "" : "s"} on ${callOwner("the owner", p.id)}'s board didn't fit and aren't shown here.`) : null;
   const linear = p.task_tracker === "linear";
   const tracker = isGuestIn(p.id) ? null :
     h("div", { class: "board-tracker" }, linear ? "Tasks in Linear" : p.task_tracker === "postgres" ? "Tasks in Postgres" : "Tasks in Beads",

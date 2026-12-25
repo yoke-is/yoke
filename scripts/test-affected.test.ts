@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { gitFixtureEnv } from "./git-fixture-env";
-import { checkCommand, knownFlakes, pick, rustFilters } from "./test-affected.mjs";
+import { checkCommand, knownFlakes, onlyWorkerTimedOut, pick, rustFilters } from "./test-affected.mjs";
 
 // Put together here, because a test with either of them in its text counts as reading folders, and always runs.
 const READ_FOLDER = `${"readdir"}Sync`, SHELL_TESTS = `${"scripts/tests"}/*.test.sh`;
@@ -52,11 +52,34 @@ const REPO: Record<string, string> = {
   "src-tauri/src/speech.rs": "use crate::store;",
   "src-tauri/src/bin/probe.rs": "fn main() {}",
   "src-tauri-ios/src/store.rs": "use crate::chat;",
+  "src-tauri-ios/src/lib.rs": '// #[path = "../../src-tauri/src/team.rs"]\n#[path = "../../src-tauri/src/seal.rs"]\nmod seal;\nmod store;',
 };
 const read = (f: string) => REPO[f] ?? "";
 const picked = (...changed: string[]) => pick([...new Set([...Object.keys(REPO), ...changed])].sort(), read, changed);
 /** The UI tests picked besides the one that reads folders, which always is. */
 const ui = (...changed: string[]) => (picked(...changed).ui as string[]).filter((f) => f !== "src/colors.test.ts");
+
+// What Vitest 3.2 prints when its worker's call to a busy main process times out, on stderr and then stdout.
+const WORKER_TIMEOUT = `⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯
+
+Vitest caught 1 unhandled error during the test run.
+This might cause false positive tests. Resolve unhandled errors to make sure your tests are not affected.
+
+⎯⎯⎯⎯⎯⎯ Unhandled Error ⎯⎯⎯⎯⎯⎯⎯
+Error: [vitest-worker]: Timeout calling "snapshotSaved"
+ ❯ Object.onTimeoutError node_modules/vitest/dist/chunks/rpc.-pEldfrD.js:53:10
+`;
+const vitestSummary = (tests: string, errors: number) => `\n Test Files  ${tests.replace(/\d+/g, "1")}\n      Tests  ${tests}\n${errors ? `     Errors  ${errors} error${errors > 1 ? "s" : ""}\n` : ""}   Start at  04:35:58\n`;
+
+it("knows a run where only Vitest's worker timed out", () => {
+  const passed = vitestSummary("4285 passed | 1 skipped (4286)", 1);
+  expect(onlyWorkerTimedOut(WORKER_TIMEOUT + passed)).toBe(true);
+  expect(onlyWorkerTimedOut((WORKER_TIMEOUT + passed).replace("     Errors  1 error", "\x1b[2m     Errors \x1b[22m \x1b[1m\x1b[31m1 error\x1b[39m\x1b[22m"))).toBe(true);
+  expect(onlyWorkerTimedOut(WORKER_TIMEOUT + vitestSummary("1 failed | 4284 passed (4285)", 1))).toBe(false);
+  expect(onlyWorkerTimedOut(`${WORKER_TIMEOUT}\nTypeError: x is not a function\n${vitestSummary("2 passed (2)", 2)}`)).toBe(false);
+  expect(onlyWorkerTimedOut(vitestSummary("2 passed (2)", 0))).toBe(false);
+  expect(onlyWorkerTimedOut("npm error Missing script: test")).toBe(false);
+});
 
 describe("the UI tests a change can break", () => {
   it("are the changed one, and those up to two uses away", () => {
@@ -134,6 +157,9 @@ it("tells apart the relay, the binaries and the phone", () => {
   expect(picked("hosting/gate.ts")).toMatchObject({ relay: true, untested: [] });
   expect(picked("src-tauri/src/bin/probe.rs")).toMatchObject({ rust: [], relay: false, binaries: true });
   expect(picked("src-tauri-ios/src/store.rs")).toMatchObject({ rust: [], phone: true });
+  // The phone's crate compiles this file of the Mac's too.
+  expect(picked("src-tauri/src/seal.rs")).toMatchObject({ rust: ["chat", "lib", "rooms", "seal"], phone: true });
+  expect(picked("src-tauri/src/team.rs").phone).toBe(false);
 });
 
 it("names the changed files it found no test for", () => {
@@ -238,6 +264,64 @@ describe("on a real checkout", () => {
     expect(stdout).toMatch(/UI test files: 2 of \d+: src\/colors\.test\.ts src\/shop\.test\.ts$/m);
   });
 
+  it("leaves out what merging main brought, on a branch stacked on another", () => {
+    // Two change each of these, at either end: this branch and main names.ts, its parent and main team.rs.
+    const ends = (file: string) => (top: string, end: string) => ({ [file]: `// ${top}\n\n\n\n\n// ${end}\n` });
+    const names = ends("src/names.ts"), team = ends("src-tauri/src/team.rs");
+    const dir = checkout({ ...names("top", "end"), ...team("top", "end") });
+    const commit = (message: string, files: Record<string, string>) => { write(dir, files); git(dir, "add", "-A"); git(dir, "commit", "-q", "-m", message); };
+    git(dir, "switch", "-q", "-c", "parent");
+    commit("parent", { "src/pill.ts": 'import "./pill.css"; export const pill = 2;', "docs/guide.md": "# Parent's guide", "src/pill.css": ".pill { color: red }", ...team("parent's", "end") });
+    git(dir, "switch", "-q", "-C", "work");
+    // guide.md goes back to main's words, which is this branch's work and not main's.
+    commit("own", { "docs/guide.md": REPO["docs/guide.md"], "src/shop.ts": "export const shop = 2;", ...names("own", "end") });
+    git(dir, "switch", "-q", "main");
+    commit("main moves on", { "src/price.ts": "export const price = 2;", "src-tauri/src/store.rs": "pub fn read() { }", ...names("top", "main's"), "src/pill.css": ".pill { color: blue }", ...team("top", "main's") });
+    git(dir, "update-ref", "refs/remotes/origin/main", "main");
+    git(dir, "switch", "-q", "work");
+    const before = list(dir, "parent").stdout;
+    expect(before).toContain("3 files changed since parent");
+    expect(before).not.toContain("Left out");
+    const picks = (stdout: string) => {
+      // One more than before: this branch settled the clash between its parent's pill.css and main's.
+      expect(stdout).toContain("4 files changed since parent");
+      expect(stdout).toContain("Left out 3 files that only changed by merging main in since this branch left parent.");
+      expect(stdout).toMatch(/UI test files: 4 of \d+: src\/colors\.test\.ts src\/names\.test\.ts src\/pill\.test\.ts src\/shop\.test\.ts$/m);
+      expect(stdout).toMatch(/Rust modules: 1 of \d+: links$/m);
+    };
+    // Before the merge is committed, and after.
+    expect(() => git(dir, "merge", "-q", "--no-commit", "--no-ff", "main")).toThrow();
+    write(dir, { "src/pill.css": ".pill { color: purple }" });
+    git(dir, "add", "src/pill.css");
+    picks(list(dir, "parent").stdout);
+    git(dir, "commit", "-q", "--no-edit");
+    picks(list(dir, "parent").stdout);
+    // An older commit of main's own is no parent branch: all that main changed since counts.
+    git(dir, "switch", "-q", "--detach", "main");
+    expect(list(dir, "main~1").stdout).toContain("5 files changed since main~1");
+  });
+
+  it("counts a file its parent deleted and main changed, whichever way the branch settled it", () => {
+    for (const kept of [true, false]) {
+      const dir = checkout();
+      git(dir, "switch", "-q", "-c", "parent");
+      git(dir, "rm", "-q", "src/price.ts");
+      git(dir, "commit", "-q", "-m", "parent");
+      git(dir, "switch", "-q", "main");
+      write(dir, { "src/price.ts": "export const price = 2;", "src/pill.css": ".pill { color: blue }" });
+      git(dir, "commit", "-q", "-am", "main moves on");
+      git(dir, "update-ref", "refs/remotes/origin/main", "main");
+      git(dir, "switch", "-q", "-C", "work", "parent");
+      expect(() => git(dir, "merge", "-q", "main")).toThrow();
+      git(dir, ...(kept ? ["add"] : ["rm", "-q"]), "src/price.ts");
+      git(dir, "commit", "-q", "--no-edit");
+      const { stdout } = list(dir, "parent");
+      expect(stdout).toContain("1 file changed since parent");
+      expect(stdout).toContain("Left out 1 file that only changed by merging main in since this branch left parent.");
+      expect(stdout).toMatch(/UI test files: 3 of \d+: src\/cart\.test\.ts src\/colors\.test\.ts src\/price\.test\.ts$/m);
+    }
+  });
+
   it("runs what it picked, and fails by name when a part fails or can't run", () => {
     const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\nexit "${CARGO_STATUS:-0}"\n' });
     const run = (env = {}) => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv(env) });
@@ -255,6 +339,28 @@ describe("on a real checkout", () => {
     expect(bad.stdout).toContain("run `npm ci` in relay/");
     expect(bad.stdout).toContain("\nFailed: scripts/tests/notary.test.sh, relay tests, Rust tests, voice build's tests\n");
     expect(bad.status).toBe(1);
+  }, 60_000);
+
+  it("tells a UI run whose worker timed out from one with a failed test, and runs only the UI tests with --ui", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"cat ui.txt; cat ui.err >&2; exit 1 #"}}', "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\n' });
+    const run = (...args: string[]) => spawnSync("node", [script, "--base", "main", ...args], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    write(dir, { "src/price.ts": "export const price = 3;", "src-tauri/src/links.rs": "fn open() {}", "ui.txt": vitestSummary("2 passed (2)", 1), "ui.err": WORKER_TIMEOUT });
+    mkdirSync(join(dir, "node_modules"));
+    const slow = run();
+    expect(slow.status).toBe(1);
+    expect(slow.stdout).toContain("\nFailed: UI tests (every test passed, but Vitest's worker timed out)\n");
+    expect(slow.stdout).toContain("npm run test:affected -- --ui --base main\n");
+    expect(slow.stdout).toContain("\ncargo: test");
+    write(dir, { "ui.txt": vitestSummary("1 failed | 1 passed (2)", 1) });
+    const bad = run("--ui");
+    expect(bad.status).toBe(1);
+    expect(bad.stdout).toContain("\nFailed: UI tests\n");
+    expect(bad.stdout).not.toContain("cargo: test");
+    write(dir, { "package.json": '{"scripts":{"test":"echo ui:"}}' });
+    const good = run("--ui");
+    expect(good.status).toBe(0);
+    expect(good.stdout).toContain("\nThe UI tests picked passed; --ui runs no others");
+    expect(good.stdout).not.toContain("Rust modules:");
   }, 60_000);
 
   it("doesn't take a node_modules link to a file for installed packages", () => {

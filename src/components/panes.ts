@@ -31,6 +31,9 @@ export const RAIL = 56;
 /** Whether the person folded the sidebar to its icons; it keeps its width for when it opens. */
 let collapsed = false;
 
+/** Whether the person folded the agents panel away; the chat's bar then has a button to open it. */
+let panelCollapsed = false;
+
 /** Whether the agents panel is on screen; without it the sidebar has the spare width to itself. */
 let panelShown = true;
 /** The pane the person resized last keeps its width; the other gives way first. Until then the sidebar gives way. */
@@ -63,6 +66,15 @@ export function setSideCollapsed(on: boolean) {
   fit();
 }
 
+/** Whether the agents panel is folded away. */
+export const agentsPanelCollapsed = () => panelCollapsed;
+
+/** Fold the agents panel away or open it again, and remember that for this window. */
+export function setAgentsPanelCollapsed(on: boolean) {
+  panelCollapsed = on;
+  save();
+}
+
 /** Tell the panes whether this render shows the agents panel. */
 export function showPanel(on: boolean) {
   if (on === panelShown) return;
@@ -73,7 +85,7 @@ let listening = false;
 
 /** Read this window's saved widths and apply them. */
 export function loadPanes() {
-  let saved: Partial<Record<Pane, number>> & { collapsed?: boolean } = {};
+  let saved: Partial<Record<Pane, number>> & { collapsed?: boolean; panelCollapsed?: boolean } = {};
   try {
     saved = JSON.parse(localStorage.getItem(key()) ?? "{}");
   } catch {
@@ -82,6 +94,7 @@ export function loadPanes() {
   // A width saved in a small window may be below the usual minimum, down to PANE_FLOOR.
   for (const p of ["side", "panel"] as Pane[]) widths[p] = clampWidth(p, Number(saved[p]) || DEFAULTS[p], PANE_FLOOR);
   collapsed = saved.collapsed === true;
+  panelCollapsed = saved.panelCollapsed === true;
   lead = "panel";
   fit();
   if (!listening) window.addEventListener("resize", fit);
@@ -100,7 +113,7 @@ function setWidth(pane: Pane, px: number) {
   widths[pane] = shown[pane];
 }
 
-const save = () => localStorage.setItem(key(), JSON.stringify(collapsed ? { ...widths, collapsed } : widths));
+const save = () => localStorage.setItem(key(), JSON.stringify({ ...widths, ...(collapsed ? { collapsed } : {}), ...(panelCollapsed ? { panelCollapsed } : {}) }));
 
 /** The drag handle on a pane's inner edge. The sidebar grows to the right, the panel to the left. */
 export function paneHandle(pane: Pane): HTMLElement {
