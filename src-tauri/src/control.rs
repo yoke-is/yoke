@@ -8,7 +8,7 @@
 
 use crate::asks::{self, Ask, Kind};
 use crate::bridge::{AgentState, BridgeError, KitchenBridge};
-use crate::channels::{self, View};
+use crate::channels::{self, View, Written};
 use crate::chat::{Event, Role, Threads};
 use crate::mention::{handles, mention_key};
 use crate::seal::{valid_id, RoomKey, Sender};
@@ -64,8 +64,8 @@ pub trait Host {
     /// The tasks as they are now, for a command that decides a write from one.
     fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String>;
     fn thread(&self, project: &str) -> Result<Vec<Event>, String>;
-    /// The project's channels, and which one each message is in.
-    fn channels(&self, project: &str) -> Result<View, String>;
+    /// The project's channels, which one each message is in, and what was written in private.
+    fn channels(&self, project: &str) -> Result<(View, Written), String>;
     /// A message from the host to the project's Concierge.
     fn send(&self, project: &str, text: &str) -> Result<(), String>;
     /// The desktop board's move: status, a comment, and a ticket to the Concierge.
@@ -232,7 +232,7 @@ struct ProjectLook {
     beads: Result<Vec<crate::beads::Bead>, String>,
     /// The thread, and the channels that say which of it is private: none when either couldn't be
     /// read, so its new events wait for a look that can tell.
-    thread: Option<(Vec<Event>, View)>,
+    thread: Option<(Vec<Event>, (View, Written))>,
     /// Some of its asks couldn't be read, so it keeps the ones it had.
     unread: bool,
 }
@@ -408,11 +408,11 @@ fn phone_event(e: &Event) -> Event {
     e
 }
 
-/// Whether `e` is in a private channel, or was sent in a channel the list no longer has, which may
-/// have been one.
-fn maybe_private(view: &View, e: &Event) -> bool {
+/// Whether `e`, line `at` of the thread, is in a private channel or was written while its channel
+/// was one, or was sent in a channel the list no longer has, which may have been one.
+fn maybe_private((view, written): &(View, Written), at: usize, e: &Event) -> bool {
     match channels::added_of(view, e) {
-        Some(c) => c.people.is_some(),
+        Some(_) => channels::private_at(view, written, at, e).is_some(),
         None => channels::message_of(e).is_some_and(|m| view.placed.contains_key(m)),
     }
 }
@@ -990,8 +990,8 @@ impl Control {
                 fitted["project"] = p.id.clone().into();
                 out.extend(self.snapshot("beads", format!("beads:{}", p.id), fitted));
             }
-            if let Some((events, view)) = &p.thread {
-                out.extend(self.events(&p.id, events, view, &look.me));
+            if let Some((events, channels)) = &p.thread {
+                out.extend(self.events(&p.id, events, channels, &look.me));
             }
         }
         out.extend(self.reconcile(found, &unread));
@@ -1014,7 +1014,13 @@ impl Control {
     /// message naming the host with `@` notifies. A private channel's messages stay on the Mac,
     /// since the phone's one chat can't say who else reads them; naming the host in one still
     /// notifies, with its id and none of its words.
-    fn events(&mut self, project: &str, events: &[Event], view: &View, me: &str) -> Vec<Wire> {
+    fn events(
+        &mut self,
+        project: &str,
+        events: &[Event],
+        channels: &(View, Written),
+        me: &str,
+    ) -> Vec<Wire> {
         let first = !self.rec.seen.contains_key(project);
         let seen = self
             .rec
@@ -1029,11 +1035,11 @@ impl Control {
             seen
         };
         let mut out = Vec::new();
-        for e in &events[from..] {
+        for (at, e) in events.iter().enumerate().skip(from) {
             if crate::chat::stays_on_this_mac(e) {
                 continue;
             }
-            if !maybe_private(view, e) {
+            if !maybe_private(channels, at, e) {
                 out.push(self.out(
                     "event",
                     &fresh_id(),
@@ -1369,8 +1375,11 @@ impl Host for AppHost {
             .map(|p| p.events)
             .map_err(|e| e.to_string())
     }
-    fn channels(&self, project: &str) -> Result<View, String> {
-        channels::view(self.bridge.store().dir(), project).map_err(|e| e.to_string())
+    fn channels(&self, project: &str) -> Result<(View, Written), String> {
+        let dir = self.bridge.store().dir();
+        let view = channels::view(dir, project).map_err(|e| e.to_string())?;
+        let written = channels::written(dir, project).map_err(|e| e.to_string())?;
+        Ok((view, written))
     }
     fn send(&self, project: &str, text: &str) -> Result<(), String> {
         self.threads
@@ -1583,16 +1592,41 @@ impl Controls {
         ctl
     }
 
-    /// Connect the saved control room, if this Mac has one on a relay it trusts.
+    /// Carry out a stop the phone was told is done but that isn't saved as run, or connect the
+    /// saved control room.
     pub fn start_saved(&self) {
+        // Nothing connects after the stop: Resume starts the room again through `Halt::resume`.
+        if !self.run_pending_stop() {
+            self.connect_saved();
+        }
+    }
+
+    /// Run the phone's stop if it was acked but Yoke quit before it ran, or couldn't save that it
+    /// did; whether there was one. Stopping while stopped changes nothing, so one that did run is
+    /// harmless. Never called from `Halt::resume`: the stop halts every governed piece, which
+    /// waits for the lock a resuming piece holds.
+    fn run_pending_stop(&self) -> bool {
+        let pending = || {
+            let saved = Control::load(&self.dir).ok().flatten();
+            saved.filter(Control::stop_pending)
+        };
+        if pending().is_none() {
+            return false;
+        }
+        // Not under `creating`, which a resuming piece takes while the stop waits for it.
+        let st = self.stop.stop("phone");
+        let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
+        // Read again: the room may have been unpaired meanwhile.
+        if let Some(mut c) = pending() {
+            c.stop_ran(&st);
+        }
+        true
+    }
+
+    /// Connect the saved control room, if this Mac has one on a relay it trusts.
+    fn connect_saved(&self) {
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         match Control::load(&self.dir) {
-            // The phone's stop was acked but Yoke quit before it ran: run it now. Stopping while
-            // stopped changes nothing, so one that did run is harmless. Nothing connects now:
-            // the Mac is stopped, and Resume starts the room again through `Halt::resume`.
-            Ok(Some(mut c)) if c.stop_pending() => {
-                c.stop_ran(&self.stop.stop("phone"));
-            }
             Ok(Some(c)) if crate::relay::trusted(&c.rec.relay, &crate::relay::base()) => {
                 if self.running().is_none() {
                     self.start(c);
@@ -1720,14 +1754,16 @@ impl crate::stop::Halt for Controls {
         }
     }
 
-    /// Waits for the halted connection to end, so two never handle one command.
+    /// Waits for the halted connection to end, so two never handle one command. Then a phone's
+    /// stop still saved as not run runs, and `resume` finds the Mac stopped again.
     fn settle(&self) {
         crate::stop::wait_ended(&self.loops, crate::stop::SETTLE_LIMIT);
+        self.run_pending_stop();
     }
 
     fn resume(&self) {
         self.halted.store(false, Ordering::SeqCst);
-        self.start_saved();
+        self.connect_saved();
     }
 }
 
@@ -2349,12 +2385,12 @@ mod tests {
         fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
             Ok(self.thread.borrow().clone())
         }
-        fn channels(&self, _: &str) -> Result<View, String> {
+        fn channels(&self, _: &str) -> Result<(View, Written), String> {
             if *self.fail_channels.borrow() {
                 return Err("channels/P.json: expected value".into());
             }
             let (added, placed) = self.channels.borrow().clone();
-            Ok(channels::view_from(&added, placed))
+            Ok((channels::view_from(&added, placed), Written::default()))
         }
         fn send(&self, p: &str, text: &str) -> Result<(), String> {
             self.calls.borrow_mut().push(format!("send {p} {text}"));
@@ -2553,6 +2589,49 @@ mod tests {
         assert!(!stop.is_stopped());
     }
 
+    #[test]
+    fn a_phone_stop_left_pending_runs_on_resume_without_blocking_the_next_stop() {
+        fn until(what: &str, f: impl Fn() -> bool) {
+            let end = Instant::now() + Duration::from_secs(10);
+            while !f() {
+                assert!(Instant::now() < end, "timed out waiting: {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let stop = Arc::new(crate::stop::Stop::load(d.path()));
+        let cs = Arc::new(Controls::new(
+            d.path().to_path_buf(),
+            Arc::new(KitchenBridge::open_unresolved(crate::store::Store::new(
+                d.path().to_path_buf(),
+            ))),
+            Arc::new(Threads::new(d.path())),
+            Arc::clone(&stop),
+        ));
+        stop.govern(Arc::clone(&cs) as Arc<dyn crate::stop::Halt>);
+        stop.stop("key");
+        // The phone's stop is acked and saved, and that it ran never is.
+        let (mut c, h) = (control(d.path()), Fake::new());
+        c.on_frame(cmd(&c, 1, "s1", serde_json::json!({"op": "stop"})), &h);
+        drop(c);
+        stop.resume(&[]).unwrap();
+        until("the phone's stop is saved as run", || {
+            !Control::load(d.path()).unwrap().unwrap().stop_pending()
+        });
+        assert_eq!(stop.state().by.as_deref(), Some("phone"));
+        assert!(cs.halted.load(Ordering::SeqCst));
+        // The next Resume starts the room, and a stop after it still halts it.
+        stop.resume(&[]).unwrap();
+        until("the control room resumed", || {
+            !cs.halted.load(Ordering::SeqCst)
+        });
+        assert!(!stop.is_stopped());
+        let again = Arc::clone(&stop);
+        let stopping = std::thread::spawn(move || again.stop("key"));
+        until("the next stop finished", || stopping.is_finished());
+        assert!(cs.halted.load(Ordering::SeqCst));
+    }
+
     /// The Mac as the control loop sees it: no projects, and a stop that is the real one,
     /// halting this loop the way `Controls::halt` does.
     struct StopHost {
@@ -2580,7 +2659,7 @@ mod tests {
         fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
             Ok(Vec::new())
         }
-        fn channels(&self, _: &str) -> Result<View, String> {
+        fn channels(&self, _: &str) -> Result<(View, Written), String> {
             Err("no channels here".into())
         }
         fn send(&self, _: &str, _: &str) -> Result<(), String> {
@@ -3895,6 +3974,7 @@ mod tests {
             at: 1,
             agents: None,
             people,
+            joined: None,
         }
     }
 
@@ -3981,15 +4061,32 @@ mod tests {
     }
 
     #[test]
-    fn the_macs_own_channel_file_marks_a_message_private() {
+    fn what_was_written_in_private_stays_off_the_phone_once_its_channel_opens_to_everyone() {
         let d = tempfile::tempdir().unwrap();
+        let threads = Threads::new(d.path());
         let people = Some(vec!["m1".into()]);
         let (deal, _) = channels::add(d.path(), "P", "Deal", None, people, "Pat").unwrap();
-        channels::place(d.path(), "P", "private", &deal.id).unwrap();
-        let view = channels::view(d.path(), "P").unwrap();
-        let private = |id| maybe_private(&view, &sent(id, "x", Author::default()));
-        assert!(private("private"));
-        assert!(!private("general"));
+        let say = |id: &str, channel: &str| {
+            channels::place(d.path(), "P", id, channel).unwrap();
+            let said = sent(id, "x", Author::default());
+            threads.append("P", &[said]).unwrap();
+        };
+        // What a phone paired now is sent of the project's history.
+        let history = || {
+            let view = channels::view(d.path(), "P").unwrap();
+            let read = (view, channels::written(d.path(), "P").unwrap());
+            let phone = tempfile::tempdir().unwrap();
+            let mut c = control(phone.path());
+            let out = c.events("P", &threads.load("P").unwrap(), &read, "");
+            event_ids(&c, &out)
+        };
+        say("general", channels::GENERAL);
+        say("private", &deal.id);
+        assert_eq!(history(), ["general"]);
+
+        channels::set_people(d.path(), "P", &deal.id, None, "Pat").unwrap();
+        say("opened", &deal.id);
+        assert_eq!(history(), ["general", "opened"]);
     }
 
     #[test]
@@ -4183,6 +4280,15 @@ mod tests {
         );
         // Only the phone's copy is hidden: the task keeps its words as written.
         assert!(h.beads.borrow().to_string().contains(&key));
+    }
+
+    #[test]
+    fn a_help_tickets_link_doesnt_reach_the_phone() {
+        let secret = "0123456789abcdef0123456789abcdef0123456789abcdef";
+        let sent = phone_text(&format!(
+            "Filed. Your ticket is at https://yoke.is/support/t/#{secret}. The Yoke team replies."
+        ));
+        assert!(!sent.contains(secret), "{sent}");
     }
 
     #[test]
