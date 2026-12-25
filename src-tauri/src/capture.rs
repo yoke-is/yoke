@@ -109,9 +109,9 @@ const UNASKED_PIXELS: u64 = 64_000_000;
 /// without which sips crashes on an AVIF.
 ///
 /// The last two rules are the exception: sips insists on a scratch file in the person's own
-/// temporary folder, written as `.<UUID>-<six characters>` and renamed to `<UUID>`. So it can
-/// also read or replace another app's file there whose whole name is a UUID. [`sips`] puts the
-/// pattern in for `UUID`.
+/// temporary folder, written as `.<UUID>-<letters and digits>` (four on macOS 26, six on 27)
+/// and renamed to `<UUID>`. So it can also read or replace another app's file there whose whole
+/// name is a UUID. [`sips`] puts the pattern in for `UUID`.
 const SIPS_SANDBOX: &str = r##"(version 1)
 (deny default)
 (import "system.sb")
@@ -120,7 +120,7 @@ const SIPS_SANDBOX: &str = r##"(version 1)
 (allow mach-lookup (global-name "com.apple.lsd.mapdb"))
 (allow file-read* (literal "/usr/bin/sips") (subpath (param "DIR")))
 (allow file-write* (subpath (param "DIR")))
-(allow file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/\.UUID-[0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z]$"))
+(allow file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/\.UUID-[0-9A-Za-z]+$"))
 (allow file-read* file-write-create file-write-unlink (require-all (vnode-type REGULAR-FILE) (regex #"^/private/var/folders/[^/]+/[^/]+/T/UUID$")))
 "##;
 
@@ -910,6 +910,16 @@ mod tests {
         assert!(draw(&dir.join("in.png"), &dir.join("out.png")));
         assert!(!draw(&root.join("outside.png"), &dir.join("leak.png")));
         assert!(!draw(&dir.join("in.png"), &root.join("escape.png")));
+
+        // sips's scratch file ends in four characters on macOS 26 and six on 27.
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        for (end, open) in [("Ab1d", true), ("Ab1dE2", true), ("Ab.png", false)] {
+            let id = format!("0B9C4E5A-1111-4222-8333-4444{:08X}", std::process::id());
+            let scratch = temp.join(format!(".{id}-{end}"));
+            let drew = draw(&dir.join("in.png"), &scratch);
+            let _ = fs::remove_file(&scratch);
+            assert_eq!(drew, open, "{end}");
+        }
 
         // Beside sips's scratch file, another app's file stays closed to it.
         let beside = tempfile::Builder::new()
