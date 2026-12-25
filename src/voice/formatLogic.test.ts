@@ -410,7 +410,7 @@ describe("spaces beside a marker", () => {
     const space = (s: string, made = true) => {
       const { text, start, end } = read(s);
       const e = spaceAt(text, start, end, made ? [start] : []);
-      return e && write(text, e);
+      return e && write(text, e.edit);
     };
     expect(space("please**|**")).toBe("please **|**");
     expect(space("***|***")).toBe(" ***|***");
@@ -546,7 +546,8 @@ describe("a message as a person writes it", () => {
           // Key by key, as the box takes them.
           for (const c of word) {
             const space = c === " " ? spaceAt(text, at, at, ends) : null;
-            take(space ?? { start: at, end: at, insert: c, from: at + 1, to: at + 1 }, !!space);
+            take(space?.edit ?? { start: at, end: at, insert: c, from: at + 1, to: at + 1 });
+            if (space) ends = space.ends;
           }
           said += word;
           did.push(word);

@@ -668,6 +668,34 @@ describe("the format buttons", () => {
     remove(0, 3);
     expect(box.value).toBe("k so **");
     remove(0, 7);
+    // Turning a second format on right after a word keeps where the first one ends.
+    bold.click();
+    type("ok");
+    italic.click();
+    expect(box.value).toBe("**ok****");
+    await send();
+    expect(sent.at(-1)).toBe("**ok**");
+    // So is each half of one a new line split, and both of two moved by a space typed first.
+    bold.click();
+    type("one two");
+    box.setSelectionRange(6, 6);
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
+    expect(box.value).toBe("**one**\n**two**");
+    remove(9, 10);
+    expect(box.value).toBe("**one**\ntwo");
+    remove(6, 8);
+    expect(box.value).toBe("onetwo");
+    remove(0, 6);
+    bold.click();
+    italic.click();
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+    expect(box.value).toBe(" ******");
+    remove(1, 4);
+    expect(box.value).toBe(" ");
+    bold.click();
+    italic.click();
+    while (box.selectionStart) remove(box.selectionStart - 1, box.selectionStart);
+    expect(box.value).toBe("");
     // So do words typed over.
     bold.click();
     type("ship it");
@@ -717,6 +745,28 @@ describe("the format buttons", () => {
     vc.el.remove();
   });
 
+  it("leaves an empty last list item out of what is sent", async () => {
+    const sent: string[] = [];
+    const backend = { status: async () => ({ available: false }), onEvent: async () => () => {} } as unknown as VoiceBackend;
+    const vc = createVoiceComposer({ send: (words) => void sent.push(words), backend, format: true, prefs: { get: () => null, set: () => {} } });
+    document.body.append(vc.el);
+    await flush();
+    const box = vc.el.querySelector<TextBox>(".vc-text")!;
+    for (const [draft, want] of [
+      ["- milk\n- ", "- milk"],
+      ["1. milk\n2. ", "1. milk"],
+      ["milk\n- \n- ", "milk"],
+      ["- milk\n- eggs", "- milk\n- eggs"],
+      ["1 -", "1 -"],
+    ]) {
+      box.setRangeText(draft, 0, box.value.length, "end");
+      vc.controller.sendNow();
+      await flush();
+      expect(sent.at(-1)).toBe(want);
+    }
+    vc.el.remove();
+  });
+
   it("sends whatever a person does with them with no word lost and no mark showing", async () => {
     const sent: string[] = [];
     const backend = { status: async () => ({ available: false }), onEvent: async () => () => {} } as unknown as VoiceBackend;
@@ -753,18 +803,21 @@ describe("the format buttons", () => {
     for (let i = 0; i < 250; i++) {
       let said = "";
       const did: string[] = [];
-      for (let k = 0; k < 8; k++) {
+      const steps = 3 + next(6);
+      for (let k = 0; k < steps; k++) {
         const r = next(14);
         if (r < 5) {
-          const word = `w${k} `;
+          const word = `${next(4) ? "" : " "}w${k}${next(3) ? " " : ""}`;
           type(word);
           said += word.trim();
           did.push(word);
         } else if (r < 9) {
           const b = buttons[next(buttons.length)];
+          const before = box.value;
           b.click();
           did.push(b.getAttribute("aria-label") ?? b.title);
-          if (!next(3)) {
+          // A press that only steps out of a format is no step of Undo.
+          if (box.value !== before && !next(3)) {
             key("z", { ctrlKey: true });
             did.push("undo");
             if (next(2)) {
@@ -782,17 +835,19 @@ describe("the format buttons", () => {
           const n = 1 + next(6);
           erase(n);
           did.push(`erase ${n}`);
-          said = box.value.replace(/[*_~\s]|^(- |\d+\. )/gm, "");
+          said = box.value.replace(/^ *(- |\d+\. )|[*_~\s]/gm, "");
         }
       }
-      type("last");
-      said += "last";
+      if (!said || next(2)) {
+        type("last");
+        said += "last";
+      }
       const draft = box.value;
       vc.controller.sendNow();
       await flush();
       const got = sent.at(-1) ?? "";
       const words = parseMarkdown(got).map((b) => JSON.stringify(b)).join();
-      if (/[*_~]/.test(words) || got.replace(/[*_~\s]|^(- |\d+\. )/gm, "") !== said) shown.push(`${did.join("|")}: ${draft} => ${got}`);
+      if (/[*_~]/.test(words) || got.replace(/^ *(- |\d+\. )|[*_~\s]/gm, "") !== said) shown.push(`${did.join("|")}: ${draft} => ${got}`);
     }
     expect(shown).toEqual([]);
     vc.el.remove();

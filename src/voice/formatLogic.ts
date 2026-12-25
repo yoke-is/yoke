@@ -153,13 +153,14 @@ function showing(text: string): number {
 
 /** A space typed first in an empty pair a button made goes in front of it: a marker beside a space
  *  formats nothing. Null for a plain space. */
-export function spaceAt(text: string, start: number, end: number, ends: Ends): DraftEdit | null {
+export function spaceAt(text: string, start: number, end: number, ends: Ends): Followed | null {
   if (start !== end || !ends.includes(start) || !"*_~".includes(text[start - 1])) return null;
   const { pairs } = atCaret(text, start);
   const pair = pairs[pairs.length - 1];
   if (!pair) return null;
   const insert = ` ${text.slice(pair.start, pair.end - 1)}`;
-  return { start: pair.start, end: pair.end - 1, insert, from: start + 1, to: start + 1 };
+  const edit = { start: pair.start, end: pair.end - 1, insert, from: start + 1, to: start + 1 };
+  return { edit, ends: ends.map((at) => (at > pair.start ? at + 1 : at)) };
 }
 
 /** Where the formats a person turned on end: the offsets of their closing markers. */
@@ -188,28 +189,44 @@ export function followEnds(ends: Ends, was: string, now: string, caret?: number)
   return ends.flatMap((at) => (at >= was.length - after ? [at + now.length - was.length] : at <= same ? [at] : []));
 }
 
+/** Whether a mark is at `at`: a format ends at no other place. */
+const marked = (text: string, at: number) => "*_~`".includes(text[at] ?? " ");
+
 /** `ends` once a button or key made `edit`, which leaves the draft reading `now`. `inline`: it can
  *  have turned on a format that ends at the caret, as a list, a code block or a new line can't. */
 export function endsAfter(ends: Ends, edit: DraftEdit, now: string, inline: boolean): Ends {
   const by = edit.insert.length - (edit.end - edit.start);
   const kept = ends.flatMap((at) => (at >= edit.end ? [at + by] : at < edit.start ? [at] : []));
-  return inline && "*_~`".includes(now[edit.to] ?? " ") ? [...new Set([...kept, edit.to])] : kept;
+  return inline && marked(now, edit.to) ? [...new Set([...kept, edit.to])] : kept;
 }
 
 /** A change to the draft, and where its formats end after it. */
 export type Followed = { edit: DraftEdit; ends: Ends };
 
-/** The format whose closing mark is at `at`, read with a word typed there. */
-function endingAt(text: string, at: number): FormatSpan | undefined {
+/** The format of `text` whose closing mark begins at `at`: which of the stars in `***` close the bold
+ *  is for the whole draft to say. */
+function closingAt(text: string, at: number): FormatSpan | undefined {
   const { pairs, held } = atCaret(text, at);
   return [...pairs.map((p) => ({ ...p, end: p.end - 1 })), ...held].find((s) => s.end - s.close === at);
+}
+
+/** `ends` as the draft reads: each where its format's closing mark begins, with that format. */
+function settled(ends: Ends, text: string): { at: number; span?: FormatSpan }[] {
+  const out: { at: number; span?: FormatSpan }[] = [];
+  let past = -1;
+  for (const at of [...new Set(ends)].sort((a, b) => a - b)) {
+    if (at < past) continue;
+    const span = closingAt(text, at);
+    out.push({ at, span });
+    if (span) past = span.end;
+  }
+  return out;
 }
 
 /** Where the formats of `was` that end at `ends` do in `now`, when only their closing marks moved. */
 function movedEnds(ends: Ends, was: string, now: string): Ends {
   const spans = formatSpans(now);
-  return ends.flatMap((at) => {
-    const s = endingAt(was, at);
+  return settled(ends, was).flatMap(({ span: s }) => {
     const t = s && spans.find((x) => x.kind === s.kind && x.start === s.start);
     return t ? [t.end - t.close] : [];
   });
@@ -223,10 +240,10 @@ export function unpaired(ends: Ends, was: string, now: string, caret: number): F
   if (cut.start >= cut.end) return null;
   const by = now.length - was.length;
   const gone: Line[] = [];
-  for (const at of ends) {
-    const s = endingAt(was, at);
+  const on = settled(ends, was);
+  for (const { span: s } of on) {
     if (!s) continue;
-    const marks = [{ start: s.start, end: s.start + s.open }, { start: at, end: s.end }];
+    const marks = [{ start: s.start, end: s.start + s.open }, { start: s.end - s.close, end: s.end }];
     if (!marks.some((m) => m.start < cut.end && cut.start < m.end)) continue;
     for (const m of marks) {
       if (m.start < cut.start) gone.push({ start: m.start, end: Math.min(m.end, cut.start) });
@@ -235,11 +252,17 @@ export function unpaired(ends: Ends, was: string, now: string, caret: number): F
   }
   const edit = asEdit(now, gone.map((g) => ({ at: g.start, remove: g.end - g.start, insert: "" })), { start: caret, end: caret });
   if (!edit) return null;
-  const left = followEnds(ends, was, now, caret).filter((at) => !gone.some((g) => g.start <= at && at < g.end));
+  const left = followEnds(on.map((e) => e.at), was, now, caret).filter((at) => !gone.some((g) => g.start <= at && at < g.end));
   return { edit, ends: left.map((at) => at - gone.reduce((n, g) => n + (g.end <= at ? g.end - g.start : 0), 0)) };
 }
 
-/** The draft to send. At each of `ends`, the last spaces of the format's words go after its marker,
+/** The draft to send: `tidied`, and without list items left empty at its end, whose markers would show
+ *  as words once the space after them is trimmed. */
+export function toSend(text: string, ends: Ends): string {
+  return tidied(text, ends).replace(/(?:\n *(?:-|\d+\.) +)+$/, "");
+}
+
+/** `text` with its formats closed up. At each of `ends`, the last spaces of the format's words go after its marker,
  *  which would show beside one, and a pair with no words goes. Marks a person typed stay as they are. */
 export function tidied(text: string, ends: Ends): string {
   // The inner of two formats first: an empty pair hides the spaces of the one it is in.
@@ -280,12 +303,12 @@ export function press(text: string, start: number, end: number, f: Format, ends:
     if (next === left) continue;
     const { same, after } = unchanged(left, next);
     const moved = (pos: number) => (pos <= same ? pos : next.length - Math.min(after, left.length - pos));
-    [left, from, to, still] = [next, moved(from), moved(to), [...new Set([...followEnds(still, left, next), ...movedEnds([at], left, next)])]];
+    [left, from, to, still] = [next, moved(from), moved(to), [...followEnds(still, left, next), ...movedEnds(still.filter((x) => x > same && x < left.length - after), left, next)]];
   }
   const e = toggleFormat(left, from, to, f);
   if (!e) return null;
   const now = left.slice(0, e.start) + e.insert + left.slice(e.end);
-  still = [...new Set([...endsAfter(still, e, now, f !== "ul" && f !== "ol" && f !== "fence"), ...movedEnds(still, left, now)])];
+  still = settled([...endsAfter(still, e, now, f !== "ul" && f !== "ol" && f !== "fence"), ...movedEnds(still.filter((x) => x >= e.start && x < e.end), left, now)], now).map((x) => x.at);
   if (left === text) return { edit: e, ends: still };
   const { same, after } = unchanged(text, now);
   return { edit: { start: same, end: text.length - after, insert: now.slice(same, now.length - after), from: e.from, to: e.to }, ends: still };
@@ -594,7 +617,7 @@ export function nextItem(text: string, start: number, end: number, ends: Ends): 
     const last = to >= s.end - s.close;
     const pad = s.kind === "code" && s.open > 1 ? " " : "";
     if (!first) {
-      if (made) closed.push(close.length + pad.length);
+      if (made || ends.includes(s.end - s.close)) closed.push(close.length + pad.length);
       close += pad + text.slice(s.end - s.close, s.end);
     }
     if (!last) open = text.slice(s.start, s.start + s.open) + pad + open;

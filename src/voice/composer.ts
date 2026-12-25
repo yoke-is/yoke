@@ -19,7 +19,7 @@ import { bindPushToTalk } from "./pushToTalk";
 import { dropVoice, hearsVoice, onVoiceHolder, takeVoice, whereToTell } from "./holder";
 import { withSettingsLinks } from "../settingsLink";
 import { bridgeFnKey, holdFnFor, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
-import { endsAfter, followEnds, formatsAt, nextItem, press, spaceAt, tidied, unpaired, type Ends, type Followed, type Format } from "./formatLogic";
+import { followEnds, formatsAt, nextItem, press, spaceAt, toSend, unpaired, type Ends, type Followed, type Format } from "./formatLogic";
 import { glyphs, sameKey } from "../shortcutsLogic";
 import { onMac, runNodes, textBox, type AgentIcon, type Run } from "./textBox";
 
@@ -332,7 +332,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     send: opts.send,
     asSent: (draft) => {
       follow();
-      return draft === text.value ? tidied(draft, ends) : draft;
+      return draft === text.value ? toSend(draft, ends) : draft;
     },
     thread: opts.thread,
     canSendEmpty: opts.canSendEmpty,
@@ -519,7 +519,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       const edit = spaceAt(text.value, text.selectionStart, text.selectionEnd, ends);
       if (edit) {
         e.preventDefault();
-        apply({ edit, ends: [...endsAfter(ends, edit, "", false), edit.to] });
+        apply(edit);
         return;
       }
     }
