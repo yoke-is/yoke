@@ -520,7 +520,8 @@ impl Usage {
             self.begin(&mut next, now);
         }
         let kept = self.keep(&next);
-        if kept.is_err() && !on {
+        let off_on_disk = s.choice == Some(false) && !self.unsaved.load(SeqCst);
+        if kept.is_err() && !on && !off_on_disk {
             // The file may still say on, which the next launch would go by. Without it that launch
             // shows the note again, and nothing goes before then. A full disk still lets a file go.
             let _ = std::fs::remove_file(self.dir.join(FILE));

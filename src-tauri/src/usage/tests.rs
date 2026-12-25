@@ -229,6 +229,26 @@ fn off_that_could_not_be_saved_after_an_on_never_sends_after_a_restart() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn off_that_is_on_disk_stays_there_when_saving_it_again_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let day = now(T, "2027-03-01");
+    let u = open(dir.path(), true, "0.1.36");
+    u.set(true, &day, false).unwrap();
+    refuse_new_files(dir.path(), true);
+    u.set(false, &day, false).unwrap_err();
+    refuse_new_files(dir.path(), false);
+    // The next hour's look saves it.
+    assert_eq!(send(&u, &day), None);
+    refuse_new_files(dir.path(), true);
+    // "Try again" is still on screen from the first time.
+    u.set(false, &day, false).unwrap_err();
+    refuse_new_files(dir.path(), false);
+    let v = open(dir.path(), true, "0.1.36").view();
+    assert_eq!((v.on, v.ask), (false, false));
+}
+
 #[test]
 fn turning_it_off_deletes_the_id_and_what_waits_and_on_again_makes_another() {
     let dir = tempfile::tempdir().unwrap();
