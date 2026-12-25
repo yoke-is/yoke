@@ -89,6 +89,36 @@ it("says the page was requested on load and gives the redirect hint only when it
  expect(status.textContent).toMatch(/^Unavailable · redirects to another site may be blocked/);expect(root.querySelector("img")?.src).toBe(page.snapshot);
 });
 
+it("moves focus to the live page's buttons, and back to the card when the page goes",async()=>{
+ const io=access();const root=pagePreview(page,io);document.body.append(root);
+ const layer=()=>document.querySelector<HTMLElement>(".page-live-layer")!;
+ const press=(from:HTMLElement,text:string)=>{const b=action(from,text);b.focus();b.click();};
+ let open:(src:string)=>void=()=>{};io.frame.mockImplementationOnce(()=>new Promise(resolve=>{open=resolve;}));
+ press(root,"Load live page");
+ expect(document.activeElement).toBe(action(layer(),"Snapshot"));
+ open("/isolated-preview-token");await flush();
+ expect(action(layer(),"Load live page").hidden).toBe(true);
+ expect(document.activeElement).toBe(action(layer(),"Snapshot"));
+ press(layer(),"Snapshot");expect(layer()).toBeNull();
+ expect(document.activeElement).toBe(action(root,"Load live page"));
+ press(root,"Reload");await flush();
+ expect(document.activeElement).toBe(action(layer(),"Reload"));
+ io.frame.mockRejectedValueOnce(new Error("refused"));press(layer(),"Reload");await flush();
+ expect(layer()).toBeNull();expect(document.activeElement).toBe(action(root,"Load live page"));
+ press(root,"Expand");press(layer(),"Load live page");await flush();
+ expect(document.activeElement).toBe(action(layer(),"Snapshot"));
+ press(layer(),"Snapshot");press(layer(),"Close preview");
+ expect(layer()).toBeNull();expect(document.activeElement).toBe(action(root,"Expand"));
+});
+
+it("leaves focus where it is when the live page goes and focus is elsewhere",async()=>{
+ const box=document.createElement("textarea");const root=pagePreview(page,access());document.body.append(root,box);
+ action(root,"Load live page").focus();action(root,"Load live page").click();await flush();
+ box.focus();
+ document.querySelector(".page-live-layer iframe")!.dispatchEvent(new Event("error"));
+ expect(document.querySelector(".page-live-layer")).toBeNull();expect(document.activeElement).toBe(box);
+});
+
 it("stops the previous frame before a delayed reload",async()=>{
  const io=access();const root=pagePreview(page,io);document.body.append(root);
  action(root,"Load live page").click();await flush();expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).not.toBeNull();

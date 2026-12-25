@@ -58,6 +58,8 @@ class Viewer {
   readonly status = h("p", {class:"page-status",role:"status"});
   readonly close = button("Close preview",()=>this.collapse(),"btn");
   readonly viewer: HTMLDialogElement;
+  private readonly start = button("Load live page",()=>void this.load(),"btn");
+  private readonly still = button("Snapshot",()=>this.snapshot(),"btn");
   private frame: HTMLIFrameElement | null = null;
   private pending = false;
   private expanded = false;
@@ -70,16 +72,14 @@ class Viewer {
   constructor(readonly key: string, readonly page: PageMedia, readonly access: PageAccess) {
     this.surface.append(page.snapshot ? h("img",{src:page.snapshot,alt:page.alt}) : h("p",{},"No snapshot supplied."));
     this.status.textContent=page.snapshot ? "Snapshot · not live" : "No snapshot supplied.";
-    const load=button("Load live page",()=>void this.load(),"btn");
     const reload=button("Reload",()=>void this.load(),"btn");
-    const still=button("Snapshot",()=>this.snapshot(),"btn");
     const expand=button("Expand",()=>this.expand(),"btn page-inline-expand");
     const hostOnly=access.guest&&hostOnlyPage(page.src);
     const external=button("Open externally",()=>{if(!hostOnly)void access.open(page.src).catch(()=>write(this.status,"Couldn't open the page in your browser."));},"btn");
-    load.disabled=hostOnly;reload.disabled=hostOnly;external.disabled=hostOnly;
+    this.start.disabled=hostOnly;reload.disabled=hostOnly;external.disabled=hostOnly;
     this.viewer=h("dialog",{class:"page-live-layer",open:"","aria-label":page.alt,"aria-modal":"false"},
       h("header",{},h("strong",{},page.alt),h("span",{},new URL(page.src).origin)),
-      h("div",{class:"page-live-tools"},load,reload,still,expand,external,deploymentButton(page,access,this.status),this.close),this.surface,this.status);
+      h("div",{class:"page-live-tools"},this.start,reload,this.still,expand,external,deploymentButton(page,access,this.status),this.close),this.surface,this.status);
     this.viewer.addEventListener("cancel",event=>{event.preventDefault();this.collapse();});
     live.set(key,this);document.body.append(this.viewer);watch();
     if(typeof ResizeObserver!=="undefined")this.observer=new ResizeObserver(schedule);
@@ -105,8 +105,8 @@ class Viewer {
   }
 
   snapshot(text=this.page.snapshot?"Snapshot · not live":"No snapshot supplied.") {
-    this.serial++;this.pending=false;this.frame?.remove();this.frame=null;
     if(!this.expanded){this.destroy(text);return;}
+    this.serial++;this.pending=false;this.frame?.remove();this.frame=null;
     this.surface.replaceChildren(this.page.snapshot?h("img",{src:this.page.snapshot,alt:this.page.alt}):h("p",{},"No snapshot supplied."));
     write(this.status,text);this.sync();
   }
@@ -124,7 +124,7 @@ class Viewer {
     this.expanded=false;this.viewer.close();this.viewer.show();this.viewer.setAttribute("aria-modal","false");
     for(const saved of this.positions)if(saved.el.isConnected){saved.el.scrollTop=saved.top;saved.el.scrollLeft=saved.left;}
     const card=surfaces(this.key)[0]?.closest(".page-preview");card?.querySelector<HTMLButtonElement>(".page-expand")?.focus({preventScroll:true});
-    if(!this.frame&&!this.pending)this.destroy(this.status.textContent??undefined);else this.sync();
+    if(!this.frame&&!this.pending)this.destroy(this.status.textContent??undefined,".page-expand");else this.sync();
   }
 
   adopt(card: HTMLElement) {
@@ -138,12 +138,16 @@ class Viewer {
     const source=surfaces(this.key)[0];
     if(!source){this.destroy();return;}
     const card=source.closest(".page-preview")!;
+    const tools=card.querySelector<HTMLElement>(".page-tools")!;
+    // The viewer's buttons cover the card's, so a press on one of those goes on from the same button here.
+    const pressed=tools.contains(document.activeElement)?document.activeElement!.textContent:null;
     this.adopt(card as HTMLElement);
-    this.viewer.querySelector<HTMLButtonElement>(".page-live-tools button")!.hidden=!!this.frame;
+    if(this.frame&&document.activeElement===this.start)this.still.focus({preventScroll:true});
+    this.start.hidden=!!this.frame;
     if(this.observed!==source){this.observer?.disconnect();this.observer?.observe(source);this.observed=source;}
     if(this.expanded)return;
     const sourceRect=source.getBoundingClientRect();
-    const toolbar=card.querySelector<HTMLElement>(".page-tools")!.getBoundingClientRect();
+    const toolbar=tools.getBoundingClientRect();
     const rect={left:sourceRect.left,right:sourceRect.right,top:toolbar.top,bottom:sourceRect.bottom,width:sourceRect.width,height:sourceRect.bottom-toolbar.top};let left=Math.max(0,rect.left),right=Math.min(innerWidth,rect.right),top=Math.max(0,rect.top),bottom=Math.min(innerHeight,rect.bottom);
     for(let el=source.parentElement;el;el=el.parentElement){
       const style=getComputedStyle(el);const clip=el.getBoundingClientRect();
@@ -152,9 +156,16 @@ class Viewer {
     }
     const css=`left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;visibility:${right>left&&bottom>top?"visible":"hidden"};clip-path:inset(${Math.max(0,top-rect.top)}px ${Math.max(0,rect.right-right)}px ${Math.max(0,rect.bottom-bottom)}px ${Math.max(0,left-rect.left)}px)`;
     if(this.css!==css){this.viewer.style.cssText=css;this.css=css;}
+    if(pressed!==null){
+      // Load live page goes once the page is there, so its press goes on from Snapshot, which undoes it.
+      const same=[...this.viewer.querySelectorAll<HTMLButtonElement>(".page-live-tools button")].find(b=>b!==this.start&&b.textContent===pressed);
+      (same??this.still).focus({preventScroll:true});
+    }
   }
 
-  destroy(text?:string) {
+  /** `back` is the card's button that takes focus when it was in here. */
+  destroy(text?:string,back=".page-load") {
+    const held=this.viewer.contains(document.activeElement);
     if(live.get(this.key)===this)live.delete(this.key);
     if(!live.size)stopWatching?.();
     this.serial++;this.observer?.disconnect();this.frame?.remove();this.viewer.close();this.viewer.remove();
@@ -163,6 +174,7 @@ class Viewer {
       const load=card.querySelector<HTMLButtonElement>(".page-load")!;load.hidden=false;load.disabled=this.access.guest&&hostOnlyPage(this.page.src);
       if(text)write(card.querySelector<HTMLElement>('[role="status"]')!,text);
     }
+    if(held)surfaces(this.key)[0]?.closest(".page-preview")!.querySelector<HTMLButtonElement>(back)?.focus({preventScroll:true});
   }
 }
 
