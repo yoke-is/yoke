@@ -1741,11 +1741,7 @@ fn retry_at(v: &serde_json::Value) -> Option<i64> {
 fn replaced(store: &Store, project: &str, cook: &str, now: i64) -> Result<bool> {
     let held = held_lines(store, now)?;
     let line = held.get(&(project.to_string(), cook.to_string()));
-    Ok(line.is_some_and(|v| {
-        v["how"] == OLD_UNCONFIRMED
-            || v["how"] == HANDOFF_PENDING
-            || (v["how"] == "failed" && v["retry"] != true)
-    }))
+    Ok(line.is_some_and(|v| v["how"] == OLD_UNCONFIRMED || v["how"] == HANDOFF_PENDING))
 }
 
 /// The agents of [`held_agents`], each with the log line that holds it.
@@ -6360,12 +6356,12 @@ mod tests {
     fn an_agent_whose_replacement_may_have_its_work_is_not_resumed_when_its_limit_resets() {
         use crate::bridge::tests::Rig;
         let now = now_secs();
-        let handover = BridgeError::Failed(format!("{HANDOFF_PROBLEM}Check the swarm."));
+        let earlier = BridgeError::Failed(format!("{HANDOFF_PROBLEM}A new agent may be running."));
         let started = failed("the new agent didn't start");
         for (what, resumes) in [
             ("unconfirmed", false),
             ("pending", false),
-            ("handover failed", false),
+            ("earlier try may run", true),
             ("unconfirmed an hour ago", true),
             ("start failed", true),
             ("moved back", true),
@@ -6383,7 +6379,7 @@ mod tests {
                 "unconfirmed" => log_moved(store, &m, "auto", now, true),
                 "unconfirmed an hour ago" => log_moved(store, &m, "auto", now - RETRY_AFTER, true),
                 "pending" => log_move_line(store, &m, HANDOFF_PENDING, now, Some(""), None),
-                "handover failed" => log_failed(store, &m, &handover, None, now),
+                "earlier try may run" => log_failed(store, &m, &earlier, None, now),
                 "start failed" => log_failed(store, &m, &started, None, now),
                 _ => log_move(store, &m, "undo", now),
             }
@@ -6403,6 +6399,48 @@ mod tests {
                 .any(|c| c.iter().any(|a| a.contains("release")));
             assert_eq!(resumed, resumes, "{what}: {:?}", rig.calls());
         }
+    }
+
+    /// A press of Move paused agents is handing the agent over when its limit resets: the resume
+    /// waits for it, then sees the handover.
+    #[test]
+    fn a_resume_waits_for_a_move_under_way() {
+        use crate::bridge::tests::Rig;
+        let rig = Rig::with_status(
+            r#"{"agents":[{"name":"eng","role":"eng","state":"paused"}],"tickets":[]}"#,
+        );
+        let store = rig.bridge.store();
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef").id;
+        let m = Move {
+            project: project.clone(),
+            ..eng_to_work()
+        };
+        let mut eng = cook("eng", None, Some("rate_limit: weekly limit reached"), None);
+        eng.project = project;
+        let stop = crate::stop::Stop::load(store.dir());
+        let moving = MOVE.lock().unwrap_or_else(|e| e.into_inner());
+        std::thread::scope(|s| {
+            let (done, finished) = std::sync::mpsc::channel();
+            let (b, stop, eng) = (&rig.bridge, &stop, &eng);
+            s.spawn(move || {
+                let live = Live {
+                    b,
+                    stop,
+                    threads: None,
+                };
+                done.send(live.release(eng).is_ok()).unwrap();
+            });
+            let early = finished.recv_timeout(std::time::Duration::from_secs(1));
+            log_move_line(store, &m, HANDOFF_PENDING, now_secs(), Some(""), None).unwrap();
+            drop(moving);
+            assert!(early.is_err(), "it resumed the agent during the move");
+            assert!(!finished.recv().unwrap());
+        });
+        assert!(
+            !rig.calls().iter().flatten().any(|a| a.contains("release")),
+            "{:?}",
+            rig.calls()
+        );
     }
 
     #[test]
