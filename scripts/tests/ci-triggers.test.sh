@@ -292,7 +292,8 @@ web_leg() { # what it does, then a line the job must have, then the line right a
   fi
 }
 # The whole strategy, word for word: a leg lost to an `exclude:` is one ci-gate never hears of.
-strategy=$(awk '/^    strategy:/ { on = 1; next } on && /^    [^ ]/ { exit } on' <<<"$web_job")
+# Comments are skipped first, as one indented like the job's keys would look like the block's end.
+strategy=$(awk '/^ *(#|$)/ { next } /^    strategy:/ { on = 1; next } on && /^    [^ ]/ { exit } on' <<<"$web_job")
 if [ "$strategy" = "      fail-fast: false
       matrix:
         part: \${{ fromJSON(github.event_name == 'pull_request' && '[\"app\"]' || '[\"app\", \"project\"]') }}" ]; then
@@ -305,8 +306,9 @@ web_leg "runs the web app checks in the app leg" "      - name: Web app checks" 
 web_leg "runs the web project check in the project leg" "      - name: Web project check" "        if: matrix.part == 'project'"
 web_leg "names each leg's artifact for the leg, as two of one name fail the upload" \
   "          name: queue-web-project-\${{ matrix.part }}-\${{ github.sha }}"
-# Any other condition could leave a step out of both legs, and the job would pass without it.
-if [ "$(grep -cE '^ +(- )?(if|continue-on-error):' <<<"$web_job")" = 4 ] && grep -qxF '        if: failure()' <<<"$web_job"; then
+# Any other condition could leave a step out of both legs, and the job would pass without it. YAML
+# reads a quoted key as the same key.
+if [ "$(grep -cE "^ +(- )?['\"]?(if|continue-on-error)['\"]? *:" <<<"$web_job")" = 4 ] && grep -qxF '        if: failure()' <<<"$web_job"; then
   echo "ok   web-project has no other condition"
 else
   echo "FAIL web-project may have only its own if, one for each part and failure() on the upload"
