@@ -302,7 +302,37 @@ export function endsInFence(text: string): boolean {
   return formatSpans(text).some((s) => s.kind === "fence" && s.close > 0 && s.end === text.length);
 }
 
-/** What typing at `caret` leaves to do after a code block's closing fence, so that the words show. */
+/** A code block's opening line, with any words ahead of its fence: its quote and indent, those words,
+ *  the fence, and what comes after. */
+const OPENS = /^((?: {0,3}>(?: |$))*\s*)([^\s`~][^`~]*)?(`{3,}|~{3,})([^`]*)$/;
+
+/** What typing at `caret` leaves to do on a code block's opening line, for the words to go above it.
+ *  Ahead of the fence they would break the block. After it the chat reads one word as the language and
+ *  draws none. */
+function aboveFence(text: string, caret: number, ends: Ends): Followed | null {
+  const line = linesAt(text, caret, caret)[0];
+  const [, lead, ahead, fence, after] = OPENS.exec(text.slice(line.start, line.end)) ?? [];
+  if (!fence) return null;
+  const from = line.start + lead.length;
+  const put = (words: string, rest: string, to: number): Followed | null => {
+    // Only a block that is closed: another is still being written.
+    const block = `${text.slice(0, from)}${rest}${text.slice(line.end)}`;
+    if (!formatSpans(block).some((s) => s.kind === "fence" && s.close && line.start <= s.start && s.start <= from)) return null;
+    const edit = { ...line, insert: `${lead}${words}\n${lead}${rest}`, from: to, to };
+    return { edit, ends: endsAfter(ends, edit, "", false) };
+  };
+  if (ahead) return caret === from + ahead.length ? put(ahead, fence + after, caret) : null;
+  const words = after.trimStart();
+  if (/^[^\s@,:;!?]*\s*$/.test(words) || caret <= line.end - words.length) return null;
+  return put(words, fence, from + words.length - (line.end - caret));
+}
+
+/** What typing at `caret` leaves to do on a code block's fences, so that the words show. */
+export function offFence(text: string, caret: number, ends: Ends): Followed | null {
+  return belowFence(text, caret, ends) ?? aboveFence(text, caret, ends);
+}
+
+/** The words after a closing fence, as `offFence` moves them. */
 export function belowFence(text: string, caret: number, ends: Ends): Followed | null {
   const line = linesAt(text, caret, caret)[0];
   if (!/^[\s>]*(?:```|~~~)/.test(text.slice(line.start, line.end))) return null;

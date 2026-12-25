@@ -845,6 +845,39 @@ describe("the format buttons", () => {
       box.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }));
       expect(box.value).toBe(draft);
     }
+    // On its opening line, where the chat reads only a language, they go above the block.
+    for (const [draft, words, now] of [
+      ["```Run¦\nnpm ci\n```", " t", "Run t¦\n```\nnpm ci\n```"],
+      ["```App¦\nnpm ci\n```", ",", "App,¦\n```\nnpm ci\n```"],
+      ["```¦\nnpm ci\n```", "@", "@¦\n```\nnpm ci\n```"],
+      ["Hi\n> ``` Run¦ it\n> a\n> ```", " t", "Hi\n> Run t¦ it\n> ```\n> a\n> ```"],
+      ["```¦\nnpm ci\n```", "c++", "```c++¦\nnpm ci\n```"],
+      ["```js¦\nnpm ci\n```", " ", "```js ¦\nnpm ci\n```"],
+      // Right before the fence, they would break the block.
+      ["Hi\n¦```sh\nnpm ci\n```", "R", "Hi\nR¦\n```sh\nnpm ci\n```"],
+      ["> ¦```\n> a\n> ```", "R", "> R¦\n> ```\n> a\n> ```"],
+      ["¦```\nnpm ci\n```", "`", "`¦```\nnpm ci\n```"],
+      ["¦```\nnpm ci\n```", " ", " ¦```\nnpm ci\n```"],
+      ["¦```\nnpm ci", "R", "R¦```\nnpm ci"],
+      ["Hi```¦\nnpm ci\n```", "j", "Hi```j¦\nnpm ci\n```"],
+      ["```\nnpm ci\n¦```", "x", "```\nnpm ci\nx¦```"],
+      ["¦```a``` and\n```", "x", "x¦```a``` and\n```"],
+      // A block being closed further down keeps what its opening line already held.
+      ["```js title\nnpm ci¦\n```", " x", "```js title\nnpm ci x¦\n```"],
+      ["¦```js title\nnpm ci\n```", " ", " ¦```js title\nnpm ci\n```"],
+      // Unclosed, it is still being written; and code pasted with more than a language stays whole.
+      ["```js¦\nnpm ci", " t", "```js t¦\nnpm ci"],
+      ["¦", '```js title="a"\nnpm ci\n```', '```js title="a"\nnpm ci\n```¦'],
+    ]) {
+      const [text, at] = [draft.replace("¦", ""), draft.indexOf("¦")];
+      box.setRangeText(text, 0, box.value.length, "end");
+      box.setSelectionRange(at, at);
+      put(words);
+      expect(`${box.value.slice(0, box.selectionStart)}¦${box.value.slice(box.selectionEnd)}`).toBe(now);
+      if (now.replace("¦", "") === text.slice(0, at) + words + text.slice(at)) continue;
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }));
+      expect(box.value).toBe(text);
+    }
     vc.el.remove();
   });
 

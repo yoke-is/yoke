@@ -209,6 +209,17 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       await under.waitFor();
       assert.ok((await under.innerText()).includes('then tell me'), await under.innerText());
 
+      // And words typed on its opening line, one Up away, show above it.
+      await clear();
+      await page.getByRole('button', { name: 'Code block' }).click();
+      await page.keyboard.type('npm test');
+      await page.keyboard.press('ArrowUp');
+      await page.keyboard.type('Run this please:');
+      await page.keyboard.press('Enter');
+      const above = page.locator('.msg.me .bubble').filter({ hasText: 'npm test' }).last();
+      await above.waitFor();
+      assert.ok((await above.innerText()).includes('Run this please:'), await above.innerText());
+
       // Clearing words takes the marks around them along.
       await clear();
       await page.keyboard.press(`${mod}+b`);
