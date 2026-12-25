@@ -412,6 +412,47 @@ The chunks are in an R2 bucket bound as `VIDEOS`, under `videos/<room object id>
 is bound every route but DELETE answers 503 `videos_unavailable`. `npm run test:shared-item -- sharedVideo`
 plays one in Chromium against a local relay and bucket.
 
+### Calls
+
+A project's video call. LiveKit's server carries it; the relay (`src/calls.ts`) alone says whether a call is on and
+who may be in it. No released app makes one yet. The formats are `src/callFormats.ts`, shown in
+`test-fixtures/calls.json`; the rules are `src/callState.ts`.
+
+Calls are off unless `LIVEKIT_URL` (`wss://…`), `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` are all set. LiveKit
+renews a pass during a call, so what ends one is that its room is gone, never that it runs out. The call server
+therefore mustn't make a room for whoever joins one (`room.auto_create: false`; on LiveKit Cloud, "Automatically
+create rooms on participant join" off). The relay checks when someone first connects and again before each call
+starts, by asking to join a room that was never made. If that is let in, calls stay off and the log says why.
+
+`POST /api/rooms/<room>/call`, with a sign-in from the Mac app or the web app. The body says only what is asked:
+who asks, and as what, are their sign-in's and the room's own records, and anything else in the body is ignored.
+
+| Body | Result |
+|---|---|
+| `{op: "start"}` | 200, a pass to the call, which is made when none is on; two at once make one. 403 `viewer`; 409 `changing` when its room took too long to make: ask again |
+| `{op: "join", id}` | 200, a pass; a Viewer's can't speak. 409 `call_ended`, or `changing` with `retry_ms` |
+| `{op: "leave", id}` | 204 |
+| `{op: "end", id}` | 204 for who started it or an Owner, else 403 `not_yours`; 409 `call_ended` |
+| `{op: "key_held" \| "key_missing", id, gen}` | 204. In a project shared from a Mac the people in the call hand out its key; on the project server the relay makes it and it comes with the pass |
+
+Every one can also answer 401, 403 `not_member` (someone waiting for Admit included), 404 `calls_off`, 400 `bad_request`,
+and 503 `identity_unavailable` (Clerk) or `server_unreachable` (the call server).
+
+Everyone let in gets the call's state on both websockets (this room's and the project server's), when they connect
+and at each change: `{"type":"call","v":1,"call":{…}}`, with `call: null` when none is on. They get none while calls are
+off, which is how an app knows whether to offer one.
+
+Someone removed, who leaves, whose domain is closed, who is out of the team or who becomes a Viewer replaces the
+call if they were given a pass to it, even after hanging up. The call is `changing` and everyone is told, its room is deleted
+on the call server, a new one is made, and only then is it `live` again, as the next generation with new passes and a new key.
+A deletion that fails is tried again by the room's alarm. After 60 seconds the call ends as `server_unreachable`, and the
+tries go on, after the project itself is deleted too. A call also ends a minute after the last person leaves. The relay asks
+the call server who is there each minute, as an app that quits says nothing. If it has lost the call's room, or doesn't
+answer five times in a row, the call is replaced in the same way.
+
+The call server learns a random name for each person in each generation, never an account's id or name.
+`LIVEKIT_BIN=… npm run test:calls` runs a removal and a demotion against a real one, as CI does.
+
 ## Control rooms
 
 A control room is its creator's alone: one per host Mac, for that person's phone,
@@ -942,7 +983,7 @@ closes it when the token expires.
 ### Browser guests
 
 Only `https://app.yoke.is` and `https://app-staging.yoke.is` receive CORS access
-on `GET /api/health`, `POST /api/rooms/<room>/redeem` and `/leave`, `DELETE /api/account`, `GET /api/account/projects`,
+on `GET /api/health`, `POST /api/rooms/<room>/redeem`, `/leave` and `/call`, `DELETE /api/account`, `GET /api/account/projects`,
 `GET /api/projects`, `POST /api/orgs/own` and `POST /api/rooms` (so the web app can make a project; listing rooms stays the Mac app's)
 and the project server routes under `/api/projects/<room>/`.
 Preflight allows only each route's method and `authorization, content-type`;

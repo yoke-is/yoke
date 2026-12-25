@@ -23,6 +23,7 @@ export const KEY_TRIES = 3;
 /** When to ask again while a call is changing. */
 export const RETRY_MS = 1000;
 
+/** `since`: when they were last given a pass. */
 type Person = { member: string; key: boolean; since: number };
 
 export type Call = {
@@ -77,6 +78,8 @@ export type CallEvent =
   /** The call server confirmed a deletion: `id` is its entry's in `closing`. */
   | { is: "closed"; id: string }
   | { is: "made" | "unmade"; room: string }
+  /** The call server no longer has a room it made (it restarted, say), or hasn't answered in minutes. */
+  | { is: "gone"; room: string }
   /** Time passed: see `due`. */
   | { is: "tick" };
 
@@ -136,7 +139,7 @@ export function step(state: State, event: CallEvent, at: number, fresh: (prefix:
       return to(withKeeper({
         ...call,
         passes: { ...call.passes, [member]: { p, can } },
-        people: was ? call.people : [...call.people, { member, key: call.key_from === "relay", since: at }],
+        people: was ? call.people.map((x) => (x.member === member ? { ...x, since: at } : x)) : [...call.people, { member, key: call.key_from === "relay", since: at }],
         empty_since: null,
       }, at));
     }
@@ -205,6 +208,9 @@ export function step(state: State, event: CallEvent, at: number, fresh: (prefix:
       return { state: event.is === "made"
         ? opened({ ...call, made: true }, closing, at)
         : { call: { ...call, room: fresh("r_") }, closing: close(call.room) } };
+
+    case "gone":
+      return call?.state === "live" && call.room === event.room ? replace(call) : same;
 
     case "tick":
       if (!call) return same;
