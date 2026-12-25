@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h } from "./dom";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), select: vi.fn(), loadProjects: vi.fn(async () => {}), state: { role: "guest", joined: [] as unknown[], selected: null as string | null, projects: [] as unknown[], status: new Map(), beads: new Map(), relayUp: true } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), setView: vi.fn(), select: vi.fn(), loadProjects: vi.fn(async () => {}), state: { role: "guest", joined: [] as unknown[], selected: null as string | null, projects: [] as unknown[], status: new Map(), beads: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 const platform = vi.hoisted(() => ({ browser: false }));
@@ -966,6 +966,24 @@ describe("tasks that concern the guest", () => {
     expect(asked()).toHaveLength(1);
   });
 
+  it("aren't told of a message to their own agent that was answered while the chat was read", async () => {
+    const heard = vi.fn();
+    vi.doMock("./attention", async (real) => ({ ...(await real<object>()), tellAboutRequest: heard }));
+    vi.resetModules();
+    const { watchGuest } = await import("./guest");
+    watchGuest();
+    const ask = (id: string, waiting: boolean) => ({ id, member: "m-kim", name: "Kim", agent: "finch", text: "Look", at: Date.now() + 60_000, waiting });
+    let reads = 0;
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ admitted: true, agent_asks: [ask("a1", reads++ === 0), ask("a2", true)] }) : []));
+    try {
+      await frames(1);
+      expect(reads).toBeGreaterThan(1);
+      expect(heard).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.doUnmock("./attention");
+    }
+  });
+
   it("aren't told to someone who turns out to be removed", async () => {
     await frames(1);
     app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ admitted: true, removed: true }) : []));
@@ -1045,6 +1063,42 @@ describe("pending turns", () => {
       app.state.joined = [view({ room: "p", admitted: true, outbox: [{ id: "o1", at: 1, text: "Ship it", ack: { status: "refused", error } }] })];
       expect(pendingTurns(project as never)[0].textContent).toContain("Not sent: the owner declined it");
     }
+  });
+
+  it("puts a message to an Owner's own agent that is refused later back in the box once that is empty", async () => {
+    const project = { id: "r", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const { composer } = await import("./components/composer");
+    const m = { id: "o1", at: 1, text: "@finch check the page", agent: { member: "m-dana", name: "finch" } };
+    const row = () => pendingTurns(project as never)[0];
+    const press = (name: string) => [...row().querySelectorAll("button")].find((b) => b.textContent === name);
+    Object.assign(app.state, { projects: [project], selected: "r", joined: [view({ admitted: true, access: "collaborator", host_online: true, outbox: [{ ...m, ack: null }] })] });
+    app.call.mockResolvedValue(null);
+    document.body.replaceChildren(composer(project as never));
+    const box = () => document.querySelector<HTMLTextAreaElement>(".vc-text")!;
+    expect(press("Edit")).toBeUndefined();
+    const refused = { ...m, ack: { status: "refused", error: "finch isn't in this project any more." } };
+    app.state.joined = [view({ admitted: true, access: "collaborator", host_online: true, outbox: [refused] })];
+    box().value = "Something new";
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+    // After other words it would no longer start with its agent's name, and go to the Concierge.
+    press("Edit")!.click();
+    expect(box().value).toBe("Something new");
+    expect(document.body.textContent).toContain("Send or clear what's in the channel's message box first, then press Edit.");
+    expect(app.call).not.toHaveBeenCalledWith("guest_dismiss", expect.anything());
+    box().value = "";
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+    press("Edit")!.click();
+    expect(box().value).toBe("@finch check the page");
+    // Only once the box has the words does the row that kept them go.
+    expect(app.call).toHaveBeenCalledWith("guest_dismiss", { id: "r", msg: "o1" });
+    // Someone with no box to put them in gets none, and the project's own agents' messages stay as they were.
+    for (const shut of [{ access: "viewer" }, { access: "collaborator", removed: true }]) {
+      app.state.joined = [view({ admitted: true, outbox: [refused], ...shut })];
+      expect(press("Edit")).toBeUndefined();
+      expect(press("Dismiss")).toBeDefined();
+    }
+    app.state.joined = [view({ admitted: true, access: "collaborator", outbox: [{ ...refused, agent: undefined }] })];
+    expect(press("Edit")).toBeUndefined();
   });
 
   // Held for the host's approval, a message waits on the host, not on whoever wrote last.

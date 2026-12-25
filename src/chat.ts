@@ -33,6 +33,8 @@ import { decodeReply } from "./replyLogic";
 import { listen } from "@tauri-apps/api/event";
 import { channelName, currentChannel, limitedChannel, placeArrivals, placeSent, sendingIn } from "./components/channelsPanel";
 import { GENERAL, channelAgent } from "./channelsLogic";
+import { sentAttachments } from "./attachLogic";
+import type { OwnerAgentMention } from "./ownerAgentsLogic";
 
 /** A message on its way, as the chat shows it until the thread has it. `id` is the id it is sent
  *  under, or its group's when it goes to several agents. */
@@ -45,6 +47,11 @@ export const chat = {
   agentRequests: new Map<string, AgentRequestState[]>(),
   /** Why a thread or message couldn't be checked on the last poll, by project or message id. */
   pollError: new Map<string, string>(),
+  /** The host's unanswered messages Yoke still asks about on its own, by project id; no entry until
+   *  the project's first reply poll says. */
+  stillAsking: new Map<string, ReadonlySet<string>>(),
+  /** Those of `stillAsking` that wait for their agent's prompt to be answered. */
+  atPrompt: new Map<string, ReadonlySet<string>>(),
   /** Why a project's agent activity couldn't be read, until a read works, by project id. */
   activityError: new Map<string, string>(),
   sendError: new Map<string, string>(),
@@ -392,6 +399,61 @@ export function agentGroupsFrom(f: (p: Project) => readonly string[]) {
   agentGroups = f;
 }
 
+let ownerAgents: (p: Project) => readonly OwnerAgentMention[] = () => [];
+/** How to find the Owners' own agents a message in a project can go to, by @name: the chat, which
+ *  knows every other name there, says when it loads. */
+export function ownerAgentsFrom(f: (p: Project) => readonly OwnerAgentMention[]) {
+  ownerAgents = f;
+}
+
+/** The Owner's own agent a message goes to, alone: the one it starts by naming or, from the host,
+ *  the only one it @-mentions anywhere. Beside another agent's name it is only spoken of. */
+function ownerAgentFor(p: Project, recipientText: string): OwnerAgentMention | undefined {
+  const owned = new Map(ownerAgents(p).map((m) => [mentionKey(m.handle), m]));
+  if (!owned.size) return undefined;
+  const lead = owned.get(mentionKey(leadingMention(recipientText)?.[1] ?? ""));
+  if (lead || isGuestIn(p.id)) return lead;
+  const others = new Set([...recipientMentions(p, ownProjects(), projectCooks).map((m) => m.handle), ...agentGroups(p), ...Object.keys(chat.bots.aliases), "help"].map(mentionKey));
+  const named = authoredMentions(recipientText, (k) => owned.has(k) || others.has(k));
+  if (named.some((k) => others.has(k))) return undefined;
+  const hits = new Set(named.flatMap((k) => owned.get(k) ?? []));
+  return hits.size === 1 ? [...hits][0] : undefined;
+}
+
+/** The most characters a message to an Owner's own agent can have (`MAX_ASK` in src-tauri/src/dm.rs). */
+const MAX_OWNER_ASK = 20_000;
+
+/** Why the message can't go to Owner's agent `to`, which gets words alone on another Mac. */
+function ownerAgentRefusal(p: Project, to: OwnerAgentMention, text: string, recipientText: string, context: string | undefined, sketches: string[], inChannel: SaidIn): string | null {
+  const at = `@${to.handle}`;
+  if (!saysSomething(recipientText.replace(leadingMention(recipientText)?.[0] ?? "", ""))) return `Say something after ${at}.`;
+  if (limitedChannel(p.id, saidIn(p, inChannel))) return `${at} runs on ${to.owned.owner.trim() || "its person"}'s Mac, and this channel holds only some of the project's own agents. Write to it in another channel.`;
+  if (context) return `${at} takes a message of its own, not a reply or a quote. Write to it in the channel without the quote.`;
+  if (sketches.length || sentAttachments(text) || /!\[[^\]]*\]\(data:/.test(text)) return `${at} runs on another Mac and takes words only. Remove what's attached.`;
+  // Characters as the host's app counts them, which refuses it only after a guest's box has let it go.
+  if (text.length > MAX_OWNER_ASK && [...text].length > MAX_OWNER_ASK) return `That's too long for ${at}, which takes ${MAX_OWNER_ASK.toLocaleString("en-US")} characters at most. Shorten it and send it again.`;
+  return null;
+}
+
+/** Send to an Owner's own agent. Its person's Yoke runs it or waits for their Approve, and every
+ *  step comes back to the thread. */
+async function sendToOwnerAgent(p: Project, to: OwnerAgentMention, text: string, inChannel: SaidIn): Promise<boolean> {
+  chat.sendError.delete(p.id);
+  const channel = channelFor(p, inChannel);
+  try {
+    await call("owner_agent_ask", { id: p.id, member: to.owned.member, agent: to.owned.name, text, ...(channel ? { channel } : {}) });
+  } catch (e) {
+    chat.sendError.set(p.id, (e as UiError)?.message || "That didn't go through. Try again.");
+    render();
+    return false;
+  }
+  // It went: what follows only shows it sooner than the next look would.
+  if (isGuestIn(p.id)) await readJoined(p.id);
+  else await poll(p.id).catch(() => {});
+  render();
+  return true;
+}
+
 /** Who `text` goes to from `p`'s thread. In a project this Mac joined that is one of its agents or
  *  its Concierge: this Mac's other projects and Plow chats aren't in it. */
 const routeIn = (p: Project, text: string) =>
@@ -468,6 +530,9 @@ function bodyFor(text: string, cook: string): string {
  */
 export function draftRecipients(p: Project, text: string, context?: string, recipientText = text): string[] {
   if (!saysSomething(text) || isBareHelp(text)) return [];
+  const owned = ownerAgentFor(p, recipientText);
+  // A bare @name, or one said where it can't go, is refused on send, so it reaches no one.
+  if (owned) return ownerAgentRefusal(p, owned, text, recipientText, context, [], true) ? [] : [owned.label];
   if (isGuestIn(p.id)) {
     const { target: g } = guestTarget(p, text, recipientText, context, true, true);
     // A bare @name is refused on send, so it reaches no one.
@@ -511,6 +576,14 @@ export async function sendMessage(p: Project, text: string, context?: string, he
   inChannel = saidIn(p, inChannel);
   // `messageId` names a send to one recipient, so a retry of the same press reuses it.
   const send = (to: string, words: string, cook?: string, attached: string[] = []) => sendTo(p, to, words, context, cook, false, attached, false, inChannel, messageId);
+  const owned = ownerAgentFor(p, recipientText);
+  if (owned) {
+    const why = ownerAgentRefusal(p, owned, text, recipientText, context, sketches, inChannel);
+    if (!why) return sendToOwnerAgent(p, owned, text, inChannel);
+    chat.sendError.set(p.id, why);
+    render();
+    return false;
+  }
   if (isGuestIn(p.id)) {
     const { target: g, text: words } = guestTarget(p, text, recipientText, context, help, inChannel);
     if (g.kind !== "cook") return send(p.id, words);
@@ -740,8 +813,8 @@ export async function cancelMessage(p: Project, t: { id: string }) {
 }
 
 /** Delete the human's message drawn for `group` before any agent replied: each send is
- *  cancelled and the message is gone from this Mac's thread (a moved project's server keeps its
- *  copy, which the thread then says). */
+ *  cancelled and the message is gone from this Mac's thread. A moved project's server is asked to
+ *  delete it too, and the thread says when it may still be there. */
 export async function deleteMessage(p: Project, group: readonly Turn[]) {
   const first = group[0];
   if (!first || group.some((t) => cancelling.has(t.id))) return;
@@ -758,7 +831,7 @@ export async function deleteMessage(p: Project, group: readonly Turn[]) {
   render();
 }
 
-interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[] }
+interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[]; still_asking?: string[]; at_prompt?: string[] }
 const agentActions = new Set<string>();
 export const agentRequestBusy = (project: string, id: string) => agentActions.has(`${project}/${id}`);
 
@@ -1141,6 +1214,10 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
       for (const m of ids) chat.pollError.delete(m);
       for (const [m, why] of errors) chat.pollError.set(m, why);
       errorsChanged ||= before !== JSON.stringify(errors);
+      for (const [kept, now] of [[chat.stillAsking, polled.still_asking ?? []], [chat.atPrompt, polled.at_prompt ?? []]] as const) {
+        errorsChanged ||= JSON.stringify([...(kept.get(id) ?? [])]) !== JSON.stringify(now) || kept === chat.stillAsking && !kept.has(id);
+        kept.set(id, new Set(now));
+      }
     }
     // Nothing recorded since the last poll: the thread as shown stands.
     if (!events) {
@@ -1150,6 +1227,9 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     if (showCopy(id, events) || errorsChanged || requestChanged) drawNews();
   } catch (e) {
     if (cmd !== "chat_poll") return;
+    // What Yoke still asks about can't be read: the person is told, as when it asks about nothing.
+    chat.stillAsking.set(id, new Set());
+    chat.atPrompt.delete(id);
     for (const t of open(id)) chat.pollError.set(t.id, (e as UiError).message);
     render(new Arrival(id));
   } finally {

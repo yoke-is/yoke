@@ -82,6 +82,8 @@ const app = {
   state: { role: "host", relayUp: true, joined: [] as GuestView[], projects: [p], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string; id?: string }, status: new Map(), loadError: null, beads: new Map() },
 };
 vi.mock("../app", () => app);
+const platform = vi.hoisted(() => ({ browserGuest: false }));
+vi.mock("../platform", () => ({ get browserGuest() { return platform.browserGuest; } }));
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), loadBots: vi.fn(async () => {}) }));
 vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => ({ color: "green", why: "All going" }), lightBesidesInbox: () => null }));
 vi.mock("./versionLabel", () => ({ updateMenuItems: () => [], updateReady: () => false }));
@@ -525,6 +527,18 @@ describe("toolbar", () => {
     expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent)).toEqual(["Chat", "Sketch"]);
     app.state.joined = [{ ...app.state.joined[0], removed: true }];
     expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent)).toEqual(["Chat"]);
+  });
+
+  it("offers Chat alone on Discuss in the web app, whatever the role and while waiting to be let in", async () => {
+    const { buildBar } = await import("./toolbar");
+    app.state.role = "guest";
+    platform.browserGuest = true;
+    try {
+      for (const access of ["owner", "collaborator", "viewer"]) for (const admitted of [true, false]) {
+        app.state.joined = { room: p.id, member: "m", name: "Mary", access, admitted, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] } as never;
+        expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent), `${access}, admitted ${admitted}`).toEqual(["Chat"]);
+      }
+    } finally { platform.browserGuest = false; }
   });
 
   it("opens the sketch from Sketch, and Chat closes it with its drawing kept", async () => {

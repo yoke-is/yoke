@@ -8,6 +8,7 @@ import logoUrl from "./assets/yoke-logo.svg";
 import { call, loadProjects, render, select, setMode, state, type GuestView, type Pending } from "./app";
 import { tellGuest } from "./arciTell";
 import { forgetList } from "./beadLists";
+import { tellOfAgentAsks } from "./components/agentAsks";
 import { cancelMessage, chat, forgetThread, isCancelling, readJoined, replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
@@ -17,7 +18,7 @@ import { quotedContext } from "./components/chatReply";
 import { channelGone, channelName, channelTurns } from "./components/channelsPanel";
 import { dropScrollers, showInChat, time } from "./components/chatView";
 import { ownSpeaker } from "./components/messageFace";
-import { dropComposers } from "./components/composer";
+import { dropComposers, editAgain } from "./components/composer";
 import { openJobs } from "./components/dialogs";
 import { callOwner, admittedOwner, isGuestIn, joinedIn, onServer, shutOut, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
@@ -659,6 +660,7 @@ async function refreshGuest(room: string) {
   const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: room }), call<KitchenStatus>("kitchen_status", { id: room })]);
   await readJoined(room);
   if (!joinedIn(room) || (browserGuest && state.selected !== room)) return;
+  tellOfAgentAsks(joinedIn(room)!);
   if (thread.status === "fulfilled") replaceThread(room, thread.value);
   if (status.status === "fulfilled") {
     state.status.set(room, status.value);
@@ -965,6 +967,15 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
       ? withContext(button("Cancel this message", () => void cancelMessage(p, m).then(() => refreshGuest(p.id)), "link"), controlContext("Cancel this message", p))
       : null;
     if (cancel && isCancelling(m.id)) (cancel as HTMLButtonElement).disabled = true;
+    const dismiss = () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(() => refreshGuest(p.id), (error: unknown) => toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't dismiss that message." })));
+    // An Owner's own agent takes words alone, so the box can hold all of what was sent.
+    const edit = done && m.agent && v.access !== "viewer" && !shutOut(v)
+      ? button("Edit", () => {
+          const why = editAgain(p, m.text);
+          if (why) toast(why);
+          else dismiss();
+        }, "link")
+      : null;
     return h(
       "div",
       { class: "msg spoken me pending" },
@@ -980,7 +991,9 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
         ackLine(m, v),
         done || cancel ? " · " : null,
         cancel,
-        done ? button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(() => refreshGuest(p.id), (error: unknown) => toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't dismiss that message." }))), "link") : null,
+        edit,
+        edit ? " · " : null,
+        done ? button("Dismiss", dismiss, "link") : null,
       ),
     );
   });

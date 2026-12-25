@@ -40,7 +40,8 @@ const RETRY_MS = 30_000;
 const again = new Set<string>();
 /** Each project's latest read, with the one `again` adds to it. */
 const reading = new Map<string, Promise<void>>();
-/** By project, the invited people's messages a read has looked for: one it didn't place is in General. */
+/** Per project, the messages the core places (`placeArrivals`) that a read has looked for: invited
+ *  people's, and anyone's kept as a `bot` line, such as one to an Owner's own agent. */
 const lookedFor = new Map<string, Set<string>>();
 /** The channel the host added last in each project, which Undo removes while nothing was sent in it. */
 const added = new Map<string, string>();
@@ -379,14 +380,15 @@ export function forChosenPeople(project: string, id: string): boolean {
 }
 
 /** Read a project's channels again when `events`, about to be shown, bring an invited person's
- *  message no read has looked for: until then it would show in General. The answer says whether
- *  they were read. */
+ *  message, or anyone's to an Owner's own agent, that no read has looked for: until then it would
+ *  show in General. The answer says whether they were read. */
 export async function placeArrivals(project: string, events: readonly ChatEvent[]): Promise<boolean> {
   // Not read yet: the first read, still to start, has the message.
   if (isGuestIn(project) || !(views.has(project) || loading.has(project))) return false;
   const before = views.get(project);
   const seen = lookedFor.get(project) ?? new Set<string>();
-  const fresh = events.flatMap((e) => (e.type === "sent" && e.author?.role === "guest" && !before?.placed[e.id] && !seen.has(e.id) ? [e.id] : []));
+  const placedByCore = (e: ChatEvent) => (e.type === "sent" ? e.author?.role === "guest" : e.type === "bot" && e.role === "me");
+  const fresh = events.flatMap((e) => (placedByCore(e) && !before?.placed[e.id] && !seen.has(e.id) ? [e.id] : []));
   if (!fresh.length) return false;
   if (loading.has(project)) {
     // The read under way may have started before the message was placed.
