@@ -1,14 +1,15 @@
 // Run with: python3 scripts/check-ui.py --timeout 300 -- node dev/ownerAgentAsks.check.mjs OUT_DIR
 // A message to an Owner's own agent, in Chromium and WebKit, with stand-in people and agents: the @
 // menu offers the agent to the one who runs the project and to an invited person, the box says who
-// the message goes to, and it goes to that agent alone. The agent's own person gets a card with
-// Approve and Deny, in the chat and in the Inbox, and can add an agent only the project's list has.
-// Fine-tune's switch starts at the level's own answer.
+// the message goes to, and it goes to that agent alone, but not from a thread. The
+// agent's own person gets a card with Approve and Deny, in the chat and in the Inbox, and can add
+// an agent only the project's list has. Fine-tune's switch starts at the level's own answer.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
 import { openSettings } from './settings.mjs';
+import { openReplies } from './threadFixture.mjs';
 
 const output = process.argv[2];
 assert.ok(output && process.env.YOKE_MOCK_URL, 'Start this check with check-ui.py and pass a screenshot directory.');
@@ -61,6 +62,24 @@ for (const type of [chromium, webkit]) {
       await page.keyboard.press('Enter');
       await page.getByText("Sam Ortiz's agent can't take messages until Sam Ortiz opens the newest Yoke.").first().waitFor();
       assert.equal(flat(await box.innerText()), '@finch MOCK-REFUSE');
+      // In a thread, words that only mention it go on there, and ones that start with its name are refused.
+      await box.fill('');
+      await page.keyboard.type('What did we find?');
+      await page.keyboard.press('Enter');
+      const thread = await openReplies(page, 'What did we find?');
+      const reply = thread.locator('.composer-wrap .vc-text');
+      await reply.click();
+      await page.keyboard.type('That matches what @finch found.');
+      await page.keyboard.press('Enter');
+      await thread.locator('[data-msg]', { hasText: 'That matches what' }).first().waitFor();
+      await page.waitForFunction(() => !/That matches/.test(document.querySelector('.thread-panel .composer-wrap .vc-text')?.value ?? ''));
+      await reply.click();
+      await page.keyboard.type('@finch check the signup page');
+      await page.keyboard.press('Enter');
+      await page.getByText("@finch can't be asked in a thread. Write to it in the channel instead.").first().waitFor();
+      assert.equal(flat(await reply.innerText()), '@finch check the signup page');
+      assert.equal((await calls(page)).length, 1, 'neither went to the agent');
+      await shot(page, `owner-agent-thread-${who}`);
       await page.close();
     }
 
