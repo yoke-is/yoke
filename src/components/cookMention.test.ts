@@ -49,7 +49,7 @@ describe("@ a cook", () => {
     call.mockClear();
     store.clear();
     app.state.role = "host";
-    Object.assign(app.state, { joined: null });
+    Object.assign(app.state, { joined: [] });
     app.state.status = new Map([["p", status]]);
     document.body.replaceChildren();
   });
@@ -91,16 +91,16 @@ describe("@ a cook", () => {
     expect(asHost.querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask several agents, ⌥↩ to steer one mid-task");
     expect(pills(asHost, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asHost, "g1")).toEqual(["@codex-1", "@AD"]);
-    Object.assign(app.state, { role: "guest", joined: { name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] } });
+    Object.assign(app.state, { role: "guest", joined: [{ name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] }] });
     const asCollaborator = await open();
     expect(asCollaborator.querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask one agent");
     // An Owner isn't offered a steer either: the host's app holds every request from them for Approve.
-    const joined = (app.state as { joined?: object }).joined!;
-    Object.assign(app.state, { joined: { ...joined, access: "owner" } });
+    const joined = (app.state as unknown as { joined: object[] }).joined[0];
+    Object.assign(app.state, { joined: [{ ...joined, access: "owner" }] });
     try {
       expect((await open()).querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask one agent");
     } finally {
-      Object.assign(app.state, { joined });
+      Object.assign(app.state, { joined: [joined] });
     }
     expect(pills(asCollaborator, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asCollaborator, "g1")).toEqual(["@codex-1", "@AD"]);
@@ -227,12 +227,12 @@ describe("@ a cook", () => {
   });
 
   it("lets no guest steer: an Owner is told the host approves their requests first", async () => {
-    Object.assign(app.state, { role: "guest", joined: { access: "collaborator" } });
+    Object.assign(app.state, { role: "guest", joined: [{ room: "p", access: "collaborator" }] });
     let m = await load();
     expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(false);
     expect(m.chat.sendError.get("p")).toMatch(/^Only an Admin can steer/);
     expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
-    Object.assign(app.state, { joined: { access: "owner" } });
+    Object.assign(app.state, { joined: [{ room: "p", access: "owner" }] });
     vi.resetModules();
     m = await load();
     expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(false);
@@ -329,7 +329,7 @@ describe("@ a cook", () => {
     expect(el.querySelector(".interrupted-wait button")!.textContent).toBe("Tell it to go on");
     expect(el.querySelector(".interrupted button")).toBeNull();
     app.state.role = "guest";
-    Object.assign(app.state, { joined: { member: "g", room: "r", name: "Sam", outbox: [] } });
+    Object.assign(app.state, { joined: [{ member: "g", room: "r", name: "Sam", outbox: [] }] });
     m.chat.viewer = { id: "g", name: "Sam", role: "guest" } as never;
     m.chat.threads.set("p", [
       { type: "sent", id: "m2", at: Date.now() - 1000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" },
@@ -357,7 +357,7 @@ describe("@ a cook", () => {
     app.state.status = new Map([["p", idle("codex-1")]]);
     if (access) {
       app.state.role = "guest";
-      Object.assign(app.state, { joined: { member: "g", room: "p", name: "Sam", outbox: [], admitted: true, access, ...room } });
+      Object.assign(app.state, { joined: [{ member: "g", room: "p", name: "Sam", outbox: [], admitted: true, access, ...room }] });
     }
     const m = await load();
     if (access) m.chat.viewer = { id: "g", name: "Sam", role: "guest" } as never;
@@ -398,8 +398,33 @@ describe("@ a cook", () => {
     expect(call.mock.calls.filter(([c, a]) => c === "chat_send" && (a as { text: string }).text === m.GO_ON).length).toBe(1);
   });
 
+  it("no longer says an interrupted message gets no answer once it was asked again", async () => {
+    const m = await load();
+    const sent = { type: "sent", id: "m1", at: Date.now() - 30 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" };
+    const stop = { type: "interrupted", id: "i1", at: Date.now() - 20 * 60_000, to: "p", label: "Builder", cook: "codex-1" };
+    const again = { type: "asked_again", id: "m1", at: Date.now() - 15 * 60_000, resent: false, ticket: "t2" };
+    m.chat.threads.set("p", [sent, stop, again] as never);
+    m.chat.stillAsking.set("p", new Set(["m1"]));
+    const el = m.draw();
+    expect(el.querySelector(".interrupted-wait")).toBeNull();
+    expect(el.textContent).toContain("Waiting for Builder");
+    // Interrupted once more, it waits to be told to go on again.
+    m.chat.threads.set("p", [sent, stop, again, { ...stop, id: "i2", at: Date.now() - 60_000 }] as never);
+    m.chat.stillAsking.set("p", new Set());
+    expect(m.draw().querySelector(".interrupted-wait")).not.toBeNull();
+  });
+
+  it("names the prompt an agent is stopped at, though it still looks busy", async () => {
+    const m = await load();
+    m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 11 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
+    m.chat.stillAsking.set("p", new Set(["m1"]));
+    m.chat.atPrompt.set("p", new Set(["m1"]));
+    expect(m.draw().querySelector(".working")!.textContent).toContain("Waiting for Builder, who is stopped at a prompt, 11 min");
+  });
+
   it("asks again about the same message, without sending a new one", async () => {
     const m = await load();
+    m.chat.stillAsking.set("p", new Set());
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 11 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
     const again = [...m.draw().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Ask again")!;
     again.click();
@@ -584,7 +609,7 @@ describe("@ a cook", () => {
   });
 
   it("names the agent an invited person's draft will reach, and no one for a bare @name", async () => {
-    Object.assign(app.state, { role: "guest", joined: { name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] } });
+    Object.assign(app.state, { role: "guest", joined: [{ name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] }] });
     const m = await load();
     m.chat.threads.set("p", []);
     const { draftRecipients } = m;

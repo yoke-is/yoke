@@ -115,6 +115,10 @@ describe("account menu", () => {
     platform.browserGuest = true;
     vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
     expect(labels(draw())).toEqual(["Send messages with Ctrl+Return", "Turn on notifications"]);
+    // Before a project is open the web app is no one's guest yet, and has no Settings either.
+    app.state.role = "host";
+    expect(labels(draw())).toEqual(["Send messages with Ctrl+Return", "Turn on notifications"]);
+    app.state.role = "guest";
     expect(draw().querySelector(".account-more")!.getAttribute("aria-label")).toBe("More");
     press(draw(), "Turn on notifications");
     expect(browser.requestPermission).toHaveBeenCalledOnce();
