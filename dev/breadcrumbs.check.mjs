@@ -1,7 +1,7 @@
 // python3 scripts/check-ui.py -- node dev/breadcrumbs.check.mjs OUT_DIR
 // Opens every top-level screen, as the host and as an invited Owner, and checks its app bar:
-// Chat and Board carry the project bar with the project's name and Build pressed; Deploy and
-// Shipped the project bar with a "Project › Deploy" (or "› Shipped") breadcrumb and their tab
+// Chat and Board carry the project bar with the project's name and Discuss or Build pressed; Ship
+// and Use the project bar with a "Project › Ship" (or "› Use") breadcrumb and their tab
 // pressed; a project's People, Library and Memory a "Project › Page" breadcrumb; every other screen
 // "Yoke › Page". Every crumb is a button. The host's checks open Site, so the project's name and
 // Yoke's own can't be confused. Search (⌘K), Hands and Agent conversations open over a screen rather
@@ -18,13 +18,13 @@ await mkdir(output, { recursive: true });
 
 // What each bar reads as: its breadcrumb or the project's name (P stands for the project open),
 // then the project bar's pressed tab.
-const built = 'P, Build pressed';
+const chat = 'P, Discuss pressed';
 const screens = {
   host: [
-    ['chat', built, { view: 'chat' }],
-    ['board', built, { view: 'board' }],
-    ['deploy', 'P › Deploy, Deploy pressed', { view: 'deploy' }],
-    ['shipped', 'P › Shipped, Shipped pressed', { view: 'shipped' }],
+    ['chat', chat, { view: 'chat' }],
+    ['board', 'P, Build pressed', { view: 'board' }],
+    ['deploy', 'P › Ship, Ship pressed', { view: 'deploy' }],
+    ['shipped', 'P › Use, Use pressed', { view: 'shipped' }],
     ['library', 'P › Library', { view: 'library' }],
     ['memory', 'P › Memory', { view: 'memory' }],
     ['inbox', 'Yoke › Inbox', { mode: 'inbox' }],
@@ -33,16 +33,16 @@ const screens = {
     ['add-project', 'Yoke › Add project', { mode: 'add' }],
   ],
   owner: [
-    ['chat', built, { view: 'chat' }],
-    ['deploy', 'P › Deploy, Deploy pressed', { view: 'deploy' }],
-    ['shipped', 'P › Shipped, Shipped pressed', { view: 'shipped' }],
+    ['chat', chat, { view: 'chat' }],
+    ['deploy', 'P › Ship, Ship pressed', { view: 'deploy' }],
+    ['shipped', 'P › Use, Use pressed', { view: 'shipped' }],
     ['library', 'P › Library', { view: 'library' }],
     ['memory', 'P › Memory', { view: 'memory' }],
     ['settings', 'Yoke › Settings', { mode: 'settings' }],
     ['add-project', 'Yoke › Add project', { mode: 'add' }],
   ],
-  collaborator: [['memory', built, { view: 'memory' }]],
-  viewer: [['memory', built, { view: 'memory' }]],
+  collaborator: [['memory', chat, { view: 'memory' }]],
+  viewer: [['memory', chat, { view: 'memory' }]],
 };
 
 function readBar() {
@@ -112,13 +112,13 @@ try {
           { expected, r: readBar.toString() }, { timeout: 5000 }).catch(() => {});
         results.push({ role, screen: `click ${label} from ${JSON.stringify(from)}`, expected, seen: await read() });
       };
-      await press({ mode: { kind: 'people' } }, projectName, `${projectName}, Build pressed`);
-      await press({ mode: { kind: 'people', person: 'you' } }, projectName, `${projectName}, Build pressed`);
+      await press({ mode: { kind: 'people' } }, projectName, `${projectName}, Discuss pressed`);
+      await press({ mode: { kind: 'people', person: 'you' } }, projectName, `${projectName}, Discuss pressed`);
       await press({ mode: { kind: 'people', person: 'you' } }, 'People', `${projectName} › People`);
-      await press({ view: 'library' }, projectName, `${projectName}, Build pressed`);
-      await press({ view: 'deploy' }, projectName, `${projectName}, Build pressed`);
-      await press({ view: 'shipped' }, 'Shipped', `${projectName} › Shipped, Shipped pressed`);
-      await press({ mode: { kind: 'settings' } }, 'Yoke', `${projectName}, Build pressed`);
+      await press({ view: 'library' }, projectName, `${projectName}, Discuss pressed`);
+      await press({ view: 'deploy' }, projectName, `${projectName}, Discuss pressed`);
+      await press({ view: 'shipped' }, 'Use', `${projectName} › Use, Use pressed`);
+      await press({ mode: { kind: 'settings' } }, 'Yoke', `${projectName}, Discuss pressed`);
 
       // The narrowest window, a long project name and a long person: the section keeps its word,
       // and Here/Away and Stop stay inside the window.

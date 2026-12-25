@@ -205,7 +205,7 @@ const SECRET_WORDS: [&str; 4] = ["secret", "secrets", "credential", "credentials
 /// is media, a page or a stylesheet; `env` files other than page assets; and separate source maps
 /// (`app.js.map`, `types.d.ts.map`), though a numbered data map (`level.1.map`) is sent. Folders
 /// are judged only by the files in them, so `credentials/index.html` is sent.
-fn secret(name: &str) -> bool {
+pub(crate) fn secret(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     // "types.d.ts.map": stem "types", ext "map", inner "ts". "credentials": no ext, no inner.
     let parts: Vec<&str> = lower.split('.').collect();
@@ -1152,7 +1152,7 @@ pub fn deployed_here(store: &Store) -> Vec<String> {
 /// Mac never deployed it (`logged` is `deployed_here`).
 pub fn refuse_orphan_take_down(projects: &[&str], id: &str, logged: &[String]) -> Option<String> {
     if projects.contains(&project_of(id)) {
-        Some("This preview's project is in Yoke. Take it down from its Deploy tab.".into())
+        Some("This preview's project is in Yoke. Take it down from its Ship tab.".into())
     } else if !logged.iter().any(|l| l == id) {
         Some(
             "This Mac never deployed this preview. Take it down from the Mac whose project it is."
