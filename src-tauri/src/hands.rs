@@ -938,10 +938,14 @@ fn settle_answered_replies(bridge: &KitchenBridge) -> Result<()> {
 /// Whose task a settled review is: the checklist's file, the project and the task.
 type SettledKey = (std::path::PathBuf, String, String);
 
-/// A task's settled review: what its list entry and the policy were, and what the review found.
+/// What a task's list entry and the review policy were when it was read: when it was updated, its
+/// comment count, its labels, and the policy.
+type Seen = (String, u64, Vec<String>, String);
+
+/// A task's settled review: what it was read at, and what the review found.
 #[derive(Clone)]
 struct Settled {
-    seen: (String, u64, Vec<String>, String),
+    seen: Seen,
     hash: String,
     urgent: bool,
 }
@@ -1024,6 +1028,15 @@ fn sync_tasks_at(
     // for a remote project). Comments don't change `updated_at`, so their count is part of it.
     static SETTLED: OnceLock<Mutex<BTreeMap<SettledKey, Settled>>> = OnceLock::new();
     let settled_tasks = SETTLED.get_or_init(Default::default);
+    // Each task whose review isn't final yet, as last read. A review can wait for its verdict, or
+    // for its correction to be sent, long after the task last changed, so each sweep looks at the
+    // review again but at the task only once its entry changes.
+    static READ: Mutex<BTreeMap<SettledKey, (Seen, crate::beads::BeadDetail)>> =
+        Mutex::new(BTreeMap::new());
+    // How many times each project's comments were read together, which picks who is read first.
+    static TURNS: Mutex<BTreeMap<(std::path::PathBuf, String), usize>> =
+        Mutex::new(BTreeMap::new());
+    let read_tasks = || READ.lock().unwrap_or_else(|e| e.into_inner());
     // A failed release or cleanup leaves held-reply items active; it never blocks task intake.
     if let Err(error) = publish_held_replies(bridge, threads, allowed) {
         crate::report::record(&format!("Could not publish held replies: {error}"));
@@ -1047,7 +1060,7 @@ fn sync_tasks_at(
         if stopped() {
             return read(bridge);
         }
-        let tasks = match crate::beads::list_in_turn(bridge, &project) {
+        let listed = match crate::beads::list_in_turn(bridge, &project) {
             Ok(tasks) => tasks,
             Err(_) => {
                 incomplete = true;
@@ -1061,23 +1074,64 @@ fn sync_tasks_at(
                 && b.issue_type != "epic"
                 && b.labels.iter().any(|l| l == "needs-you")
         };
-        for task in tasks.into_iter().filter(asks) {
+        let seen_of = |task: &crate::beads::Bead| -> Option<Seen> {
+            Some((
+                task.updated_at.clone()?,
+                task.comment_count?,
+                task.labels.clone(),
+                policy.clone(),
+            ))
+        };
+        let key_of = |id: &str| (path(bridge), project.id.clone(), id.to_string());
+        let tasks: Vec<_> = listed.iter().filter(|b| asks(b)).collect();
+        read_tasks().retain(|(at, of, id), _| {
+            *at != path(bridge) || *of != project.id || tasks.iter().any(|t| t.id == *id)
+        });
+        // The tasks to read, which after a launch is all of them. Past a couple, their comments
+        // come from one bd run: a run each would hold the store's lock again and again.
+        let mut due: Vec<String> = {
+            let settled = settled_tasks.lock().unwrap_or_else(|e| e.into_inner());
+            let held = read_tasks();
+            (tasks.iter())
+                .filter(|task| {
+                    let (seen, key) = (seen_of(task), key_of(&task.id));
+                    seen.is_none()
+                        || settled.get(&key).map(|s| &s.seen) != seen.as_ref()
+                            && held.get(&key).map(|(at, _)| at) != seen.as_ref()
+                })
+                .map(|task| task.id.clone())
+                .collect()
+        };
+        // Tasks on a project server come with their comments, without bd.
+        let on_bd = matches!(
+            crate::storage::TaskStore::for_project(bridge.store(), &project.id),
+            Ok(None)
+        );
+        let mut together = BTreeMap::new();
+        if on_bd && due.len() > crate::beads::READ_ALONE {
+            if stopped() {
+                return read(bridge);
+            }
+            // While the one run fails, only the first couple are read, so others go first each
+            // time: two that can't be read never keep the rest from their reviews.
+            let first = {
+                let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+                let turn = turns.entry((path(bridge), project.id.clone())).or_default();
+                let first = *turn * crate::beads::READ_ALONE % due.len();
+                *turn = turn.wrapping_add(1);
+                first
+            };
+            due.rotate_left(first);
+            together = crate::beads::blocked_comments_in(bridge, &project, &listed, &due)
+                .unwrap_or_else(|_| due.into_iter().map(|id| (id, None)).collect());
+        }
+        for task in tasks {
             if stopped() {
                 return read(bridge);
             }
             let source = format!("task/{}/{}", project.id, task.id);
-            let seen =
-                (task.updated_at.as_ref())
-                    .zip(task.comment_count)
-                    .map(|(updated, comments)| {
-                        (
-                            updated.clone(),
-                            comments,
-                            task.labels.clone(),
-                            policy.clone(),
-                        )
-                    });
-            let remembered = (path(bridge), project.id.clone(), task.id.clone());
+            let seen = seen_of(task);
+            let remembered = key_of(&task.id);
             let kept = settled_tasks
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1102,28 +1156,46 @@ fn sync_tasks_at(
                 wanted.insert(kept.hash);
                 continue;
             }
-            let detail = crate::beads::show_checked(bridge, &project, &task.id, || {
-                if stopped() {
-                    return Err(BridgeError::NotDelivered(
-                        "Hands stopped before reading task comments.".into(),
-                    ));
+            let held = (read_tasks().get(&remembered))
+                .filter(|(at, _)| seen.as_ref() == Some(at))
+                .map(|(_, detail)| detail.clone());
+            let detail = match (held, together.remove(&task.id)) {
+                (Some(detail), _) => Some(detail),
+                // Its comments couldn't be read with the others': a later sweep tries again.
+                (None, Some(None)) => None,
+                (None, comments) => {
+                    let before_comments = || {
+                        if stopped() {
+                            return Err(BridgeError::NotDelivered(
+                                "Hands stopped before reading task comments.".into(),
+                            ));
+                        }
+                        Ok(())
+                    };
+                    crate::beads::show_checked(
+                        bridge,
+                        &project,
+                        &task.id,
+                        comments.flatten(),
+                        before_comments,
+                    )
+                    .ok()
                 }
-                Ok(())
-            });
+            };
             if stopped() {
                 return read(bridge);
             }
-            let detail = match detail {
-                Ok(detail) => detail,
-                Err(_) => {
-                    incomplete = true;
-                    unknown.insert(source);
-                    continue;
-                }
+            let Some(detail) = detail else {
+                incomplete = true;
+                unknown.insert(source);
+                continue;
             };
             // Closed, or its label taken off, since the list was read: a sweep can take a while.
             if !asks(&detail.bead) {
                 continue;
+            }
+            if let Some(seen) = &seen {
+                read_tasks().insert(remembered.clone(), (seen.clone(), detail.clone()));
             }
             let candidate = task_candidate(&detail);
             let hash = crate::reply_review::key(&project.id, &source, &candidate, &policy);
@@ -1190,6 +1262,7 @@ fn sync_tasks_at(
                 // Only a verdict is final: a review that ran out of time can still get a late one.
                 if let (Some(seen), true, false) = (seen, decided, again) {
                     let hash = hash.clone();
+                    read_tasks().remove(&remembered);
                     let mut settled = settled_tasks.lock().unwrap_or_else(|e| e.into_inner());
                     settled.insert(remembered, Settled { seen, hash, urgent });
                 }
@@ -1741,13 +1814,17 @@ mod task_intake_tests {
             serde_json::json!({"allow":true,"reason":"human-only","human_only":{"title":"Finish sign-in","steps":["Open Accounts and finish browser sign-in."]}}),
         );
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
-        assert_eq!(reads(), 2, "read until its review settled");
+        assert_eq!(
+            reads(),
+            1,
+            "a review is waited for without reading its task again"
+        );
 
         // The verdict came in while that sweep read the review, so it is kept from the next one.
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
-        assert_eq!(reads(), 3);
+        assert_eq!(reads(), 1);
         let swept = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(183)).unwrap();
-        assert_eq!(reads(), 3, "an unchanged task isn't read again");
+        assert_eq!(reads(), 1, "an unchanged task isn't read again");
         assert!(swept.problem.is_none());
         assert!(swept.items.len() == 1 && swept.items[0].active);
 
@@ -1763,7 +1840,7 @@ mod task_intake_tests {
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(244)).unwrap();
         assert_eq!(
             reads(),
-            4,
+            2,
             "a task whose review record is gone is read again"
         );
         for (record, bytes) in records.iter().zip(&kept) {
@@ -1772,10 +1849,112 @@ mod task_intake_tests {
 
         list("2026-12-16T00:00:00Z", 2);
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(305)).unwrap();
-        assert_eq!(reads(), 5, "a new comment is read");
+        assert_eq!(reads(), 3, "a new comment is read");
         list("2026-12-17T00:00:00Z", 2);
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(366)).unwrap();
-        assert_eq!(reads(), 6, "a changed task is read");
+        assert_eq!(reads(), 4, "a changed task is read");
+    }
+
+    /// Lists open tasks `p-0`, `p-1`… that need the person, with these many comments each.
+    fn list_asks(rig: &crate::bridge::tests::Rig, counts: &[usize]) {
+        let mut tasks = Vec::new();
+        for (n, count) in counts.iter().enumerate() {
+            let id = format!("p-{n}");
+            let said: Vec<_> = (1..=*count)
+                .map(|c| serde_json::json!({"author":"cook","text":format!("Unblock: Do step {c} of {id}.")}))
+                .collect();
+            tasks.push(serde_json::json!({"id":id,"title":format!("Ask {n}"),"status":"blocked","issue_type":"task","labels":["needs-you"],"updated_at":"2026-12-16T00:00:00Z","comment_count":count}));
+            for (file, body) in [
+                (format!("comments-{id}.json"), serde_json::json!(said)),
+                (format!("show-{id}.json"), serde_json::json!([tasks[n]])),
+            ] {
+                fs::write(rig.dir.path().join(file), body.to_string()).unwrap();
+            }
+        }
+        let list = serde_json::Value::from(tasks).to_string();
+        fs::write(rig.dir.path().join("list.json"), list).unwrap();
+        rig.kitchen_cases("  show) cat \"$(dirname \"$0\")/show-$2.json\" ;;");
+    }
+
+    /// How many times each bd command that reads tasks one by one, or all at once, has run.
+    fn bd_runs(rig: &crate::bridge::tests::Rig) -> [usize; 3] {
+        let calls = rig.calls();
+        ["show", "comments", "export"]
+            .map(|what| calls.iter().filter(|call| call[0] == what).count())
+    }
+
+    #[test]
+    fn many_asks_comments_are_read_in_one_bd_run_and_not_again_while_their_reviews_wait() {
+        let _sweep = lock_task_sweeps();
+        let rig = crate::bridge::tests::Rig::new();
+        rig.review_replies();
+        rig.project("box", "chef", "/");
+        let start = Instant::now();
+        let sweep = |minute: u64| {
+            let at = start + Duration::from_secs(61 * minute);
+            sync_tasks_at(&rig.bridge, &|| true, at).unwrap()
+        };
+        list_asks(&rig, &[1, 2, 1, 1]);
+        sweep(0);
+        assert_eq!(bd_runs(&rig), [4, 0, 1], "one export for all four");
+        assert_eq!(reviews_sent(&rig), 4);
+        let lists = rig.calls().iter().filter(|c| c[0] == "list").count();
+        assert_eq!(lists, 1, "the list the sweep read says what is due");
+        let sent = rig.calls().concat().join("\n");
+        for step in ["1 of p-0", "2 of p-1", "1 of p-2", "1 of p-3"] {
+            let step = format!("Unblock: Do step {step}.");
+            assert!(sent.contains(&step), "a review was asked about {step}");
+        }
+
+        let swept = sweep(1);
+        assert_eq!(bd_runs(&rig), [4, 0, 1], "no verdict yet, and no new read");
+        assert_eq!(
+            swept.problem.as_deref(),
+            Some("Some tasks are still being reviewed or couldn't be checked.")
+        );
+
+        list_asks(&rig, &[1, 2, 1, 2]);
+        sweep(2);
+        assert_eq!(bd_runs(&rig), [5, 1, 1], "only the changed task is read");
+        assert_eq!(reviews_sent(&rig), 5);
+    }
+
+    #[test]
+    fn asks_whose_comments_cant_be_read_together_are_not_reviewed_without_them() {
+        let _sweep = lock_task_sweeps();
+        let rig = crate::bridge::tests::Rig::new();
+        rig.review_replies();
+        rig.project("box", "chef", "/");
+        let start = Instant::now();
+        list_asks(&rig, &[1, 1, 1, 1]);
+        fs::write(rig.dir.path().join("export-fails"), "").unwrap();
+        let swept = sync_tasks_at(&rig.bridge, &|| true, start).unwrap();
+        assert_eq!(bd_runs(&rig), [2, 2, 1], "a couple are read alone");
+        assert_eq!(reviews_sent(&rig), 2);
+        assert!(swept.problem.is_some());
+
+        // The two left are read at the next sweep, few enough to be read alone.
+        sync_tasks_at(&rig.bridge, &|| true, start + Duration::from_secs(61)).unwrap();
+        assert_eq!(bd_runs(&rig), [4, 4, 1]);
+        assert_eq!(reviews_sent(&rig), 4);
+    }
+
+    #[test]
+    fn asks_that_cant_be_read_dont_keep_the_others_from_review_while_the_export_fails() {
+        let _sweep = lock_task_sweeps();
+        let rig = crate::bridge::tests::Rig::new();
+        rig.review_replies();
+        rig.project("box", "chef", "/");
+        let start = Instant::now();
+        list_asks(&rig, &[1, 1, 1, 1]);
+        fs::write(rig.dir.path().join("export-fails"), "").unwrap();
+        for unreadable in ["comments-p-0.json", "comments-p-1.json"] {
+            fs::write(rig.dir.path().join(unreadable), "not json").unwrap();
+        }
+        sync_tasks_at(&rig.bridge, &|| true, start).unwrap();
+        assert_eq!(reviews_sent(&rig), 0);
+        sync_tasks_at(&rig.bridge, &|| true, start + Duration::from_secs(61)).unwrap();
+        assert_eq!(reviews_sent(&rig), 2, "the other two had their turn");
     }
 
     const ASK: &str = "Unblock: Open Accounts and finish browser sign-in.";

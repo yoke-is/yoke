@@ -7,7 +7,8 @@ import { isRemoteAgent } from "../logic";
 import { signedInPerson } from "../signin";
 import { availability } from "../availability";
 import { button, h } from "../dom";
-import { directory, roleLabel, type DirMember, type Person, type PersonAgent } from "../directoryLogic";
+import { directory, type DirMember, type Person, type PersonAgent } from "../directoryLogic";
+import { roleName } from "../roleNames";
 import { initials } from "../memberAvatarsLogic";
 import { askMembers } from "../ownerRoster";
 import { memberAvatar, photoAt } from "../photos";
@@ -17,7 +18,7 @@ import { inboxView } from "./inboxView";
 import { personDetails } from "./personPanel";
 import { authorOf } from "../personPanelLogic";
 import { shippingSection } from "./shippingStats";
-import { featuresIn, isGuestIn } from "../role";
+import { callOwner, featuresIn, isGuestIn } from "../role";
 import type { Project, UiError } from "../logic";
 
 /** Each project's room members, read when the directory opens on it; a project without a room has none. */
@@ -121,7 +122,7 @@ function personHeading(p: Person, project: string | null): HTMLElement {
 function personFacts(p: Person): HTMLElement[] {
   return [
     p.roles.length
-      ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, roleLabel(r.role)), ` in ${r.projectName}: `, r.can)))
+      ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, roleName(r.role)), ` in ${r.projectName}: `, r.can)))
       : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : "Not a member of this project; their agents are in it."),
     p.agents.length
       ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents` }, ...p.agents.map(agentLine))
@@ -196,7 +197,7 @@ function personPage(project: Project, p: Person, people: readonly Person[]): HTM
 function unread(project: string): HTMLElement | null {
   const why = failed.get(project);
   if (why === undefined) return null;
-  return h("p", { class: "note dir-failed" }, `Couldn't ask the project owner's Yoke who's here: ${why} `, button("Try again", () => {
+  return h("p", { class: "note dir-failed" }, `${callOwner("Couldn't ask the project owner's Yoke who's here", project)}: ${why} `, button("Try again", () => {
     failed.delete(project);
     leaveDirectory();
     render();
