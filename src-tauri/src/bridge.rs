@@ -8772,6 +8772,27 @@ esac
     }
 
     #[test]
+    fn the_audit_log_is_given_the_last_list_read_and_never_starts_one() {
+        let (rig, p, _) = embedded_project(Duration::from_secs(3600));
+        let read = shown(&rig, &p).unwrap();
+        assert!(!read.is_empty());
+        let Rig { dir: _dir, bridge } = rig;
+        let bridge = std::sync::Arc::new(bridge);
+        let tasks = crate::beads::held_by_project(&bridge);
+        assert_eq!(tasks(&p.id), Some(read));
+        assert!(tasks("another").is_none());
+        drop(bridge);
+        assert!(tasks(&p.id).is_none(), "it doesn't keep the app's bridge");
+
+        let (unread, p, _) = embedded_project(Duration::from_secs(3600));
+        let Rig { dir, bridge } = unread;
+        let bridge = std::sync::Arc::new(bridge);
+        assert!(crate::beads::held_by_project(&bridge)(&p.id).is_none());
+        let calls = fs::read_to_string(dir.path().join("kitchen.log")).unwrap_or_default();
+        assert!(!calls.contains("list"), "{calls}");
+    }
+
+    #[test]
     fn the_boards_comment_reads_dont_start_a_bead_list_after_others_writes() {
         let (rig, p, manifest) = embedded_project(Duration::from_secs(3600));
         shown(&rig, &p).unwrap();

@@ -16,6 +16,7 @@ pub mod arci_lists;
 pub mod asks;
 pub mod attention;
 pub mod audit;
+pub mod audit_subject;
 pub mod auth;
 pub mod autonomy_policy;
 mod autoscale;
@@ -8996,6 +8997,11 @@ async fn node_agent_stop(b: State<'_, Bridge>, id: String, agent: String) -> R<S
             },
         );
         fact.link = Some(format!("node-agent:{agent}"));
+        // It ends whatever the agent was doing, which isn't said here.
+        fact.said = Some(audit_subject::Said {
+            mid_work: true,
+            ..Default::default()
+        });
         if let Err(e) = audit::record(b.store().dir(), &id, &[fact]) {
             applog::write(&format!("audit log for {id} not written: {e}"));
         }
@@ -9977,6 +9983,7 @@ pub fn run() {
     let _ = memory_store::drop_legacy(&store_dir);
     let presence = Arc::new(presence::Presence::new(store_dir.clone()));
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
+    audit_subject::read_tasks_with(&store_dir, beads::held_by_project(&bridge));
     let guest = Arc::new(guest::Guest::new(store_dir.clone()));
     let host = tools_at_launch(&guest, &bridge);
     if host {

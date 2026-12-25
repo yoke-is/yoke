@@ -44,9 +44,10 @@ try {
     assert.match(rows[1], /Denied by DROdio/);
     assert.match(rows[2], /Waiting for approval#Generalmsg-1MOCKM3Show/);
     assert.match(rows[3], /Approved by DROdio/);
-    assert.match(rows[4], /By Megan · Agent dragon \(DROdio's agent\) · Accountable: DROdio/);
+    assert.match(rows[4], /By Megan · Agent dragon \(DROdio's agent\) · Task: Not known · First asked by: Megan · Accountable: DROdio/);
     assert.match(rows[4], /Waiting for approval#Generalmsg-1MOCKM2Show/);
     assert.match(rows[5], /No approval needed/);
+    assert.match(rows[5], /Task: task-m1 · First asked by: Megan · Accountable: DROdio/);
     const alert = await dialog.locator('[role="alert"]').count();
     assert.equal(alert, query ? 1 : 0, 'only a broken log says so');
     await page.locator('.dialog').first().screenshot({ path: `${out}/${shot}.png` });

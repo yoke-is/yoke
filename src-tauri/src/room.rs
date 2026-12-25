@@ -3165,6 +3165,9 @@ impl HostRoom {
                                 f.action.push_str(" (a steer)");
                                 // As the steer's own entry hashes it.
                                 f.input = Some(crate::audit::hash(text));
+                                if let Some(said) = &mut f.said {
+                                    said.mid_work = true;
+                                }
                                 let placed = (self.log_gate(&[f]))
                                     .map_err(|()| NOT_LOGGED.to_string())
                                     .and_then(|()| self.place(&asked));
@@ -5723,6 +5726,13 @@ impl HostRoom {
         // As a message's own entry hashes it, so the two can be matched.
         let context = h.context.as_deref().unwrap_or("");
         f.input = Some(hash(&format!("{}:{context}{}", context.len(), h.text)));
+        // It isn't in the thread until it is sent.
+        f.said = Some(crate::audit_subject::Said {
+            text: h.text.clone(),
+            context: context.into(),
+            by: Some(Author::guest(&h.member, &name)),
+            ..Default::default()
+        });
         f
     }
 

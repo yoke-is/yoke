@@ -22,7 +22,12 @@ export interface AuditEntry {
   actor: { name: string; kind: string; id?: string };
   agent?: string;
   agent_owner?: { name: string; user_id?: string };
+  /** The task or epic it is about, such as "task-ab12", or "Not known"; absent in an entry from before entries said. */
+  task?: string;
   accountable?: string;
+  accountable_id?: string;
+  first_asked_by?: string;
+  first_asked_by_id?: string;
   requester?: string;
   approval?: Approval;
   credential: Credential;
@@ -42,7 +47,8 @@ export interface AuditRow {
   id: string;
   at: number;
   action: string;
-  /** Who acted, whose agent, who asked and who is Accountable, as far as known. */
+  /** Who acted, whose agent and who asked, as far as known; then the task, who first asked for it
+   *  and who is Accountable, each "Not known" when the entry doesn't say. */
   who: string;
   /** The approval in force and the kind of login, as far as known. */
   terms: string;
@@ -121,6 +127,9 @@ export function linkText(link: string | undefined): string {
   return `${word} ${id}`;
 }
 
+/** As the log itself writes it (`NOT_KNOWN` in audit_subject.rs). */
+const NOT_KNOWN = "Not known";
+
 export function auditRows(log: AuditLog, projectName: (id: string) => string | undefined = () => undefined): AuditRow[] {
   // A reply names an agent of the project its message went to.
   const sent = new Map(log.entries.filter((e) => e.kind === "message" || e.kind === "notice").map((e) => [e.link, placed(e, projectName).elsewhere]));
@@ -130,7 +139,9 @@ export function auditRows(log: AuditLog, projectName: (id: string) => string | u
       e.actor.name ? `By ${e.actor.name}` : "",
       !e.agent ? "" : e.agent !== e.actor.name ? `Agent ${agent}` : e.agent_owner?.name ? `${e.agent_owner.name}'s agent` : "",
       e.requester && e.requester !== e.actor.name ? `Asked by ${e.requester}` : "",
-      e.accountable ? `Accountable: ${e.accountable}` : "",
+      `Task: ${e.task || NOT_KNOWN}`,
+      `First asked by: ${e.first_asked_by || NOT_KNOWN}`,
+      `Accountable: ${e.accountable || NOT_KNOWN}`,
     ].filter(Boolean).join(" · ");
     const terms = [approvalText(e.approval), CREDENTIAL[e.credential] ?? ""].filter(Boolean).join(" · ");
     const message = linkedMessage(e.link);
