@@ -1,6 +1,6 @@
 //! The person's own confirm, with Touch ID or their account password, shown by macOS itself
 //! (LocalAuthentication). The node asks it before pairing its key, before raising what a running
-//! agent may do, every time, and before starting one above the level already confirmed
+//! agent may do, every time, and before starting or waking one above the level already confirmed
 //! ([`Levels`]): nothing a caller sends can stand in for it, so an agent can never approve itself.
 
 use super::agents::{self, Role, Start};
