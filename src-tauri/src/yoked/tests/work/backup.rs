@@ -899,9 +899,8 @@ fn a_rebase_that_isnt_done_yet_never_replaces_the_saved_work() {
         .output()
         .unwrap();
     assert!(!out.status.success(), "it stops after its first commit");
-    looks(&mut s);
+    s.sees_why(&mut r, "in the middle of");
     assert_eq!(r.on_remote("t-1"), two);
-    assert_eq!(r.shown()["not_saved"], json!([]));
     git(&a.folder, &["rebase", "--abort"]);
     git(&a.folder, &["rebase", "-q", "main"]);
     let done = git(&a.folder, &["rev-parse", "HEAD"]);
@@ -1486,4 +1485,70 @@ fn a_commit_amended_away_while_the_remote_is_looked_at_doesnt_go() {
     HELD.store(false, Ordering::SeqCst);
     // On its own, with nothing under it.
     s.sees(&r, "t-1", &again);
+}
+
+/// `a`'s commit on `r`'s project, rebased up to a stop after the first commit.
+fn rebase_stops(folder: &Path) {
+    let out = Command::new("git")
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(["rebase", "-q", "--exec", "false", "main"])
+        .current_dir(folder)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "it stops after its first commit");
+}
+
+#[test]
+fn a_task_finished_in_the_middle_of_a_rebase_is_shown_and_a_branch_begun_there_goes() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let one = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &one);
+    commit(&r.at("project"), "newer");
+    rebase_stops(&a.folder);
+    s.sees_why(&mut r, "in the middle of");
+    // Left for a branch of its own, with the rebase never ended.
+    git(&a.folder, &["checkout", "-q", "-b", "other"]);
+    let two = commit(&a.folder, "two");
+    s.sees_joined(&r, "t-1", &one, &two);
+    looks(&mut s);
+    assert_eq!(r.shown()["not_saved"], json!([]));
+
+    let mut b = r.worker("b1");
+    takes(&mut s, &mut b, "t-2", 2);
+    let one = commit(&b.folder, "three");
+    s.sees(&r, "t-2", &one);
+    commit(&r.at("project"), "newest");
+    rebase_stops(&b.folder);
+    s.sees_why(&mut r, "in the middle of");
+    finishes(&mut s, &mut b, "t-2");
+    s.sees_why(&mut r, "The agent finished before");
+}
+
+#[test]
+fn a_row_is_only_of_what_its_agent_still_has_when_the_hold_ends() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let start = git(&a.folder, &["rev-parse", "HEAD"]);
+    let one = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &one);
+    fs::rename(r.at("remote.git"), r.at("away")).unwrap();
+    commit(&a.folder, "two");
+    s.sees_why(&mut r, "didn't go through");
+    let id = {
+        let mut n = r.n.shared.lock();
+        let id = n.work.holding("a1", "t-1").unwrap();
+        n.backup.hold(&id);
+        id
+    };
+    git(&a.folder, &["reset", "-q", "--hard", &start]);
+    lost(&r, &mut s, &a, "t-1", 1);
+    r.n.shared.lock().backup.release(&id);
+    looks(&mut s);
+    assert_eq!(r.shown()["not_saved"], json!([]));
 }

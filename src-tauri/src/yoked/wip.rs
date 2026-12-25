@@ -246,9 +246,18 @@ impl Way {
     }
 }
 
-/// The commits `steps` made that nothing since replaced or dropped, oldest first. While a rebase is
-/// under way (`midway`), the one it began at stands for what it has made so far.
-fn made(steps: &[Step], midway: bool) -> Vec<String> {
+/// What was committed in a checkout.
+#[derive(Debug, Default, PartialEq)]
+pub struct Made {
+    /// Each commit that nothing since replaced or dropped, oldest first.
+    pub commits: Vec<String>,
+    /// What a rebase that is under way has made so far, which may still change. The commit it began
+    /// at is in `commits` until it is done.
+    pub midway: Option<String>,
+}
+
+/// What `steps` committed; `midway` while a rebase is under way.
+fn made(steps: &[Step], midway: bool) -> Made {
     let mut all: Vec<&str> = Vec::new();
     let mut left: Vec<&str> = Vec::new();
     let mut at: Option<&str> = None;
@@ -260,8 +269,11 @@ fn made(steps: &[Step], midway: bool) -> Vec<String> {
             at = Some(to);
             continue;
         }
-        if way == Way::Rebasing {
-            before = Some(at);
+        match way {
+            Way::Rebasing => before = Some(at),
+            // Left for another place, a rebase never gets to replace what it began at.
+            Way::Left if midway => left.extend(before.take().flatten()),
+            _ => {}
         }
         if at == Some(to) {
             continue;
@@ -273,11 +285,15 @@ fn made(steps: &[Step], midway: bool) -> Vec<String> {
         left.retain(|c| c != to);
         at = all.contains(&to.as_str()).then_some(to);
     }
+    let mut so_far = None;
     if let Some(before) = before.filter(|_| midway) {
-        at = before;
+        so_far = std::mem::replace(&mut at, before);
     }
     left.extend(at);
-    left.into_iter().map(str::to_string).collect()
+    Made {
+        commits: left.into_iter().map(str::to_string).collect(),
+        midway: so_far.map(str::to_string),
+    }
 }
 
 /// Remove what fetches that were ended left in `repo` more than an hour ago.
@@ -489,7 +505,7 @@ impl Wip {
     /// The commits made in `folder`'s checkout since `mark` that the agent hasn't itself replaced or
     /// dropped: each one it left for another place, then the one it is at. One it only went to
     /// isn't there. Without a log to go by, it is what is checked out.
-    pub fn committed(&self, folder: &Path, mark: Option<&str>) -> Result<Vec<String>, String> {
+    pub fn committed(&self, folder: &Path, mark: Option<&str>) -> Result<Made, String> {
         let dir = self.checkout(folder)?;
         let midway = || {
             let steps = ["rebase-merge", "rebase-apply/rebasing"];
@@ -498,8 +514,12 @@ impl Wip {
         // A rebase may begin or end while the log is read.
         for _ in 0..5 {
             let before = midway();
-            let (Some(mark), Some(all)) = (mark, steps(&dir)) else {
-                return Ok(vec![self.head(folder)?]);
+            let all = steps(&dir).filter(|all| !all.is_empty());
+            let (Some(mark), Some(all)) = (mark, all) else {
+                return Ok(Made {
+                    commits: vec![self.head(folder)?],
+                    midway: None,
+                });
             };
             if midway() == before {
                 // Git clears out old steps in time, and then all that is left came after.
@@ -1316,7 +1336,11 @@ mod tests {
         git(&agent, &["branch", "theirs"]);
         let before = commit(&agent, "before");
         let mark = r.wip.mark(&agent);
-        let made = || r.wip.committed(&agent, mark.as_deref()).unwrap();
+        let made = || {
+            let made = r.wip.committed(&agent, mark.as_deref()).unwrap();
+            assert_eq!(made.midway, None);
+            made.commits
+        };
         assert_eq!(made(), [""; 0]);
         git(&agent, &["checkout", "-q", "-b", "side"]);
         assert_eq!(made(), [""; 0]);
@@ -1362,8 +1386,10 @@ mod tests {
         let later: Vec<&str> = all.lines().skip(4).collect();
         fs::write(&log, later.join("\n") + "\n").unwrap();
         assert!(made().contains(&both), "{:?}", made());
-        // With no log to go by, what is checked out.
-        fs::remove_file(r.at("project/.git/worktrees/agent/logs/HEAD")).unwrap();
+        // With no log to go by, or an emptied one, what is checked out.
+        fs::write(&log, "").unwrap();
+        assert_eq!(made(), std::slice::from_ref(&before));
+        fs::remove_file(&log).unwrap();
         assert_eq!(made(), [before]);
     }
 }
