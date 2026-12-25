@@ -1,6 +1,7 @@
 // Headless check of the sketch history strip in the mock: an attached sketch and a kept draft
 // show as named thumbnails under the sketch panel, clicking one opens it to edit, and one removed
-// comes back with Undo, also after a reload.
+// comes back with Undo, also after a reload. One drawing attached twice under one name opens from its
+// first picture with the first note.
 //   python3 scripts/check-ui.py -- node dev/sketchHistory.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -82,6 +83,31 @@ try {
   await removed.getByRole('button', { name: 'Undo' }).click();
   await removed.waitFor({ state: 'hidden' });
   assert.deepEqual(await names(), ['Open draft sketch Red button', 'Open attached sketch Bigger logo'], 'back where it was');
+
+  // Attach it again with only its note changed: Edit sketch on the first picture still has the first note.
+  await sketch.getByRole('button', { name: 'Open attached sketch Bigger logo' }).click();
+  await page.waitForFunction(() => document.querySelector('input[aria-label="Sketch note"]')?.value === 'Bigger logo');
+  for (const note of ['Version A', 'Version B']) {
+    await page.waitForTimeout(1200);
+    await sketch.locator('input[aria-label="Sketch name"]').fill('Header');
+    await sketch.locator('input[aria-label="Sketch note"]').fill(note);
+    await sketch.getByRole('button', { name: 'Attach sketch' }).click();
+    await sketch.waitFor({ state: 'detached', timeout: 10000 });
+    if (note === 'Version B') break;
+    await open();
+    await sketch.getByRole('button', { name: 'Open attached sketch Header' }).click();
+    await page.waitForFunction(() => document.querySelector('input[aria-label="Sketch note"]')?.value === 'Version A');
+  }
+  const pictures = page.locator('.attach-strip img');
+  assert.equal(await pictures.count(), 2, 'both versions wait in the composer');
+  await pictures.first().click();
+  await page.getByRole('button', { name: 'Edit sketch' }).click();
+  await sketch.locator('.excalidraw').waitFor({ timeout: 20000 });
+  await page.waitForFunction(() => document.querySelector('input[aria-label="Sketch note"]')?.value);
+  const said = await Promise.all(['name', 'note'].map((f) => sketch.locator(`input[aria-label="Sketch ${f}"]`).inputValue()));
+  assert.deepEqual(said, ['Header', 'Version A']);
+  await page.waitForTimeout(1200);
+  await sketch.screenshot({ path: `${out}/4-first-version.png` });
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {

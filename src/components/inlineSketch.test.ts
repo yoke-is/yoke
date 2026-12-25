@@ -8,7 +8,7 @@ const flush=async()=>{for(let i=0;i<15;i++)await Promise.resolve();};
 function rig(saved:SketchDraft|null=null){
  let current=saved?.scene??scene("first");let change:((scene:CanvasScene)=>void)=()=>{};
  const destroy=vi.fn();const mount=vi.fn((_host:HTMLElement,initial:string|null,onChange:(scene:CanvasScene)=>void)=>{change=onChange;current=initial??current;return{destroy,toScene:()=>current,toPng:async()=>new Blob([current])};});
- const io:SketchIO={load:vi.fn(async()=>saved),save:vi.fn(async()=>{}),attach:vi.fn(async()=>{}),snapshot:vi.fn(),adapter:async()=>({mount,preview:vi.fn(async text=>new Blob([text]))}),changed:vi.fn(),running:()=>true};
+ const io:SketchIO={load:vi.fn(async()=>saved),save:vi.fn(async()=>{}),attach:vi.fn(async()=>undefined),snapshot:vi.fn(),adapter:async()=>({mount,preview:vi.fn(async text=>new Blob([text]))}),changed:vi.fn(),running:()=>true};
  const open=async()=>{openInlineSketch("p1",io);await flush();const root=inlineSketch("p1")!;document.body.replaceChildren(root);return root;};
  return{io,open,mount,destroy,edit:(id:string)=>{current=scene(id);change({text:current,empty:false});}};
 }
@@ -61,7 +61,7 @@ it("serializes draft writes so an older response cannot overwrite newer strokes"
 
 it("acknowledges a staged sketch when Stop wins before draft cleanup",async()=>{
  const r=rig();let running=true;r.io.running=()=>running;
- r.io.attach=vi.fn(async()=>{running=false;stopped();});const root=await r.open();r.edit("first");
+ r.io.attach=vi.fn(async()=>{running=false;stopped();return undefined;});const root=await r.open();r.edit("first");
  root.querySelector<HTMLButtonElement>(".primary")!.click();await flush();
  expect(r.io.attach).toHaveBeenCalledTimes(1);expect(root.textContent).toContain("Sketch attached");expect(root.textContent).toContain("Stopped");
  running=true;root.querySelector<HTMLButtonElement>(".primary")!.click();await flush();expect(r.io.attach).toHaveBeenCalledTimes(1);
@@ -426,7 +426,7 @@ it("opening another sketch right after the bin doesn't put the removed one back"
 });
 it("a Remove during an attach leaves its message",async()=>{
  const r=rig({scene:scene("kept-d3"),note:"Header",entry:"d3"});withHistory(r,[...three]);const root=await r.open();
- let done:()=>void=()=>{};r.io.attach=vi.fn(()=>new Promise<void>(resolve=>{done=resolve;}));
+ let done:()=>void=()=>{};r.io.attach=vi.fn(()=>new Promise<undefined>(resolve=>{done=()=>resolve(undefined);}));
  button(root,"Attach sketch").click();await flush();bin(root,"Header").click();await flush();
  expect(root.querySelector('[role="status"]')!.textContent).toBe("Attaching this revision…");expect(ids(root)).toEqual(["a2","d1"]);
  done();await flush();const again=await r.open();expect(ids(again)).toEqual(["new-1","a2","d1"]);
@@ -629,7 +629,7 @@ it("a discard's question says a copy stays for a sketch reopened from an attache
  document.querySelector<HTMLButtonElement>("dialog.confirm-dialog .confirm-dialog-cancel")!.click();dropSketches(new Set());
  // Attached for the first time, with strokes drawn while it went.
  const late=rig({scene:scene("saved"),note:"Logo"});const history=withHistory(late,[]);let sent:()=>void=()=>{};
- late.io.attach=vi.fn(()=>new Promise<void>(resolve=>{sent=resolve;}));
+ late.io.attach=vi.fn(()=>new Promise<undefined>(resolve=>{sent=()=>resolve(undefined);}));
  history.keep=vi.fn(async()=>{history.list=vi.fn(async()=>[{id:"new-1",name:"Logo",kind:"attached" as const,at:3,thumb:null}]);return{id:"new-1"};});
  const other=await late.open();other.querySelector<HTMLButtonElement>(".primary")!.click();await flush();late.edit("more");sent();await flush();
  expect(other.textContent).toContain("Your later edits remain a draft.");

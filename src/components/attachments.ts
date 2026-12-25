@@ -294,7 +294,7 @@ export async function editSketch(p: Project, sketch: string, title: string) {
   const { channel, thread } = here(p);
   try {
     const scene = await call<string>("sketch_scene", { id: p.id, sketch });
-    const said = title === UNNAMED ? { name: "", note: "" } : await namedAs(sketchHistory(p.id), title, scene);
+    const said = await namedAs(sketchHistory(p.id), sketch, title === UNNAMED ? "" : title, scene);
     await draw(p, scene, channel, { sketch, ...said, thread });
   } catch (e) {
     notes.set(heldAt(p.id, thread), { kind: "error", text: `Couldn't open that sketch: ${why(e)}` });
@@ -371,12 +371,16 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         // One whose channel nobody knows counts as written in the channel on screen as it is
         // attached, and Send asks where it goes.
         const writtenIn = () => (unknown ? { ...drawnIn, channel: currentChannel(p.id) } : drawnIn);
-        if (isGuestIn(p.id)) return await attach(p, frozen.path, writtenIn(), sketchName(draft), false, unknown);
+        const picture = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
+        if (isGuestIn(p.id)) {
+          await attach(p, frozen.path, writtenIn(), sketchName(draft), false, unknown);
+          return picture;
+        }
         const image = frozen.image ??= await call<Attachment>("chat_attach", { id: p.id, path: frozen.path });
         if (!connectionsRunning()) throw new Error("stopped");
         const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
         image.name = sketchName(draft);
-        image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
+        image.sketch = picture;
         if (unknown) [image, editable].forEach((f) => unplaced.add(f));
         const id = holding(p, { ...writtenIn(), thread: sketchPlace(p.id) });
         const old = (f: DraftAttachment) => !!replaces && isSketch(f, replaces);
@@ -386,6 +390,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         notes.delete(id);
         render();
         if (image.sketch) keepAttachedSketch(p.id, image.sketch, image.name);
+        return picture;
       },
     });
     return !!seed;

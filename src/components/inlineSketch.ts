@@ -14,14 +14,15 @@ const ASK_NAME = "Name this sketch to save it as a draft.";
  *  `entry`: the history entry this draft was kept as, so keeping it again updates that one unless it is attached or removed. */
 export interface SketchDraft { scene: string; note: string; name?: string; entry?: string }
 /** A sketch kept in the project's history: a draft someone kept, or one they attached. One kept
- *  before sketches had names has no `note`: its `name` is the note it had. */
-export interface SketchHistoryItem { id: string; name: string; note?: string; kind: "draft" | "attached"; at: number; thumb: string | null }
+ *  before sketches had names has no `note`: its `name` is the note it had. `picture` is the id of the
+ *  attached picture (`Sketch-<id>.png`); one attached before that was kept has none. */
+export interface SketchHistoryItem { id: string; name: string; note?: string; kind: "draft" | "attached"; at: number; picture?: string; thumb: string | null }
 /** One taken out of the history, which has no picture to show. */
 export type RemovedSketch = Omit<SketchHistoryItem, "thumb">;
 export interface SketchHistory {
   list(): Promise<SketchHistoryItem[]>;
   /** Keep `scene` as entry `id`, or as a new one when `id` is null, attached or removed; `thumb` is a small PNG of it. */
-  keep(keep: { id: string | null; name: string; note: string; kind: SketchHistoryItem["kind"]; scene: string }, thumb: Blob): Promise<{ id: string }>;
+  keep(keep: { id: string | null; name: string; note: string; kind: SketchHistoryItem["kind"]; scene: string; picture?: string }, thumb: Blob): Promise<{ id: string }>;
   scene(id: string): Promise<string>;
   /** Take an entry out; `restore` brings it back for a day. */
   remove(id: string): Promise<unknown>;
@@ -32,7 +33,8 @@ export interface SketchHistory {
 export interface SketchIO {
   load(): Promise<SketchDraft | null>;
   save(draft: SketchDraft | null): Promise<unknown>;
-  attach(draft: SketchDraft, png: Blob): Promise<void>;
+  /** Answers the id of the picture it attached, which `draft`'s history entry keeps. */
+  attach(draft: SketchDraft, png: Blob): Promise<string | undefined>;
   /** Put a picture of `draft` in the project's Library; it says how that went itself. */
   snapshot(draft: SketchDraft, png: () => Promise<Blob>): void;
   adapter(): Promise<CanvasAdapter>;
@@ -304,15 +306,16 @@ class Sketch {
   }
 
   /** Keep `draft` in the history as `kind`: as entry `id`, else as this sketch's own entry once the
-   *  keeps before it finish (so a second Keep updates the entry the first one made). */
-  private remember(kind: SketchHistoryItem["kind"], draft: SketchDraft, id?: string | null): Promise<boolean> {
+   *  keeps before it finish (so a second Keep updates the entry the first one made). `picture` is the
+   *  id of the picture it was attached as. */
+  private remember(kind: SketchHistoryItem["kind"], draft: SketchDraft, id?: string | null, picture?: string): Promise<boolean> {
     const keeping = this.keeping.then(async () => {
       const history = this.io.history;
       if (!history || !this.adapter) return false;
       const entry = id === undefined ? this.entry : id;
       try {
         const thumb = await this.adapter.preview(draft.scene, THUMB);
-        const kept = await history.keep({ id: entry, name: draft.name?.trim() ?? "", note: draft.note.trim(), kind, scene: draft.scene }, thumb);
+        const kept = await history.keep({ id: entry, name: draft.name?.trim() ?? "", note: draft.note.trim(), kind, scene: draft.scene, picture }, thumb);
         if (kind === "draft" && !this.disposed && this.entry === entry) {
           this.entry = kept.id;
           this.kept = draft;
@@ -489,12 +492,12 @@ class Sketch {
       if (!this.isAttached(draft)) {
         const png = await this.adapter.preview(draft.scene);
         if (this.disposed || !this.io.running()) throw new Error("stopped");
-        await this.io.attach(draft, png);
+        const picture = await this.io.attach(draft, png);
         this.attached = draft;
         // The draft it was kept as is now the attached sketch; later edits start a new draft.
         const entry = this.entry;
         this.entry = null;
-        void this.remember("attached", draft, entry);
+        void this.remember("attached", draft, entry, picture);
       }
       if (!this.io.running()) throw new Error("stopped");
       if (this.revision === at) {
@@ -572,13 +575,19 @@ function unchanged(draft: SketchDraft, kept: SketchDraft | null): boolean {
   try { return drawn(draft.scene) === drawn(kept.scene); } catch { return false; }
 }
 
-/** The name and note of the attached sketch drawn as `scene` and listed as `title`, or as a sent
- *  message captions it. Its history entry tells them apart; without one, `title` is its note. Known
- *  limit: one drawing attached twice under one name opens with the later note. */
-export async function namedAs(history: SketchHistory, title: string, scene: string): Promise<{ name: string; note: string }> {
+/** The name and note of attached sketch `sketch`, drawn as `scene` and listed as `title`, or as a sent
+ *  message captions it. Its history entry tells them apart: the one kept with this picture, else one
+ *  kept without a picture's id that has this title and drawing. Without either, `title` is its note. */
+export async function namedAs(history: SketchHistory, sketch: string, title: string, scene: string): Promise<{ name: string; note: string }> {
   const lists = await Promise.all([history.list().catch(() => null), history.removed().catch(() => null)]);
-  for (const item of lists.flatMap((list): RemovedSketch[] => list ?? [])) {
-    if (item.kind !== "attached" || !item.name || captionOf(item.name) !== captionOf(title)) continue;
+  const items = lists.flatMap((list): RemovedSketch[] => list ?? []);
+  const own = items.find((item) => item.picture === sketch);
+  if (own) {
+    const { note, name = "" } = draftOf(own, scene);
+    return { name, note };
+  }
+  for (const item of items) {
+    if (item.kind !== "attached" || item.picture || !item.name || captionOf(item.name) !== captionOf(title)) continue;
     const { note, name = "" } = draftOf(item, scene);
     const held = await history.scene(item.id).catch(() => null);
     if (held && unchanged({ scene, note, name }, { scene: held, note, name })) return { name, note };
