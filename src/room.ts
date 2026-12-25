@@ -1228,6 +1228,19 @@ export async function removeOwnerAgent(p: Project, a: SharedOwnerAgent): Promise
   }
 }
 
+/** The host's Stop of what the project's messages have an Owner's agent doing: it stays in the
+ *  project. Resolves to why it failed, if it did. */
+export async function stopOwnerAgent(p: Project, a: SharedOwnerAgent): Promise<string | null> {
+  try {
+    setRoom(p.id, await call<RoomView | null>("room_act", { id: p.id, act: "stop_agent", member: a.member, agent: a.name }));
+    render();
+    return null;
+  } catch (e) {
+    void load(p.id);
+    return (e as UiError)?.message || "That didn't go through. Try again.";
+  }
+}
+
 /** The people the host admitted to the project's room, as last read; none when it has no room. */
 export function admittedMembers(p: Project): Member[] {
   if (isGuestIn(p.id)) return [];

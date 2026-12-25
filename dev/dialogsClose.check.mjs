@@ -117,6 +117,7 @@ const scenes = [
   ['annotate', run('/src/components/attachmentViewer.ts', `const c = document.createElement('canvas'); c.width = 400; c.height = 300; m.openViewer({ name: 'a.png', picture: c.toDataURL() }, null, { copy: async () => {}, download: async () => true, chat() {} })`), '.image-dialog', null, null, {}, annotateEscape],
   ['stop', run('/src/components/emergencyStop.ts', 'm.confirmEmergencyStop(() => {})'), 'dialog.emergency-stop', SMALL],
   ['question', run('/src/components/confirmDialog.ts', "m.confirmDialog({ title: 'Forget it?', yes: 'Forget', from: null, act() {} })"), 'dialog.confirm-dialog', SMALL],
+  ['blocked', run('/src/components/blockedDialog.ts', "const el = document.createElement('p'); el.textContent = 'Marked blocked'; m.blockedDialog({ title: 'What blocks task-1', detail: { el, drawn: '' }, from: document.body, closed() {} })"), 'dialog.blocked-dialog', MEDIUM],
   ['join-name', run('/src/components/joinName.ts', 'void m.askJoinName(async () => null)'), 'dialog.join-name', SMALL, 'input'],
   ['sync', run('/src/components/boardView.ts', `const b = m.syncButton({ id: '${P}', name: 'Yoke', folder: '/y', kitchen: { host: 'local', name: 'y' } }); (b.matches('button') ? b : b.querySelector('button')).click()`), 'dialog.project-registry', SMALL],
   ['secret-link', run('/src/components/secretShare.ts', "m.openSecretShare({ kind: 'message', id: 'm', title: 'A message', projectName: 'Yoke' }, { loadLinks: async () => [], createLink: async () => ({}) })"), 'dialog.secret-share-dialog[open]', MEDIUM],

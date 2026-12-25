@@ -25,6 +25,25 @@ describe("the thread's prompt rail", () => {
   });
 });
 
+describe("a message to an Owner's own agent", () => {
+  it("shows under it how it stands, only the newest, until the answer opens its thread", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    const line = (role: "me" | "note" | "bot", at: number, text: string) => ({ type: "bot" as const, id: "b1", at, alias: "finch", role, from: role === "me" ? "me" : "finch (Dana's agent)", text });
+    const show = (...events: ReturnType<typeof line>[]) => {
+      chat.threads.set("p", events);
+      return [...chatView(p as never).querySelectorAll(".working.note")].map((n) => n.textContent);
+    };
+    const asked = line("me", 1, "@finch check the page");
+    const waits = line("note", 2, "Waiting for Dana to approve this for finch.");
+    const has = line("note", 3, "finch has this and will answer here.");
+    expect(show(asked, waits)).toEqual(["Waiting for Dana to approve this for finch."]);
+    expect(show(asked, waits, has)).toEqual(["finch has this and will answer here."]);
+    expect(show(asked, waits, has, line("bot", 4, "It works."))).toEqual([]);
+  });
+});
+
 describe("cancelling a message still being worked on", () => {
   const sent = { type: "sent", id: "m1", at: Date.now(), text: "Rewrite the relay", to: "p", label: "Concierge" } as const;
 
@@ -432,6 +451,35 @@ describe("a sent message's attachments", () => {
     view = chatView(p as never);
     expect(view.querySelector("button.attach-caption")).toBeNull();
     expect(view.querySelector(".attach-caption")?.textContent).toBe("Shot-1.png");
+  });
+
+  it("offer Edit sketch on the host's own sketch, also one copied to another Mac, and on nothing else", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const id = "01JF0000000000000000000001";
+    const edits = (path: string, author?: object) => {
+      chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: `Look\n\nAttached:\n- ${path}\n\n![Make it blue](${pic})`, to: "p", label: "Concierge", ...(author ? { author } : {}) } as never]);
+      const root = document.body.appendChild(document.createElement("main"));
+      root.append(chatView(p as never));
+      root.querySelector<HTMLButtonElement>(".attach-open")!.click();
+      expect(document.querySelector(".image-scrim")).not.toBeNull();
+      const edit = document.querySelector<HTMLButtonElement>(".viewer-edit");
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      root.remove();
+      return edit;
+    };
+    expect(edits("/private/Shot-1.png")).toBeNull();
+    // A guest chose the path their message names.
+    expect(edits(`/store/sketches/Sketch-${id}.png`, { id: "g1", name: "Sam", role: "guest" })).toBeNull();
+    expect(edits(`/tmp/yoke-attach-01JF000000000000000000000A-Sketch-${id}.png`)?.textContent).toBe("Edit sketch");
+    app.call.mockClear();
+    edits(`/store/sketches/Sketch-${id}.png`)!.click();
+    expect(app.call).toHaveBeenCalledWith("sketch_scene", { id: "p", sketch: id });
+    // Left open, the canvas would take the next test's Escape.
+    await vi.waitFor(() => expect(document.querySelector(".draw-scrim")).not.toBeNull());
+    document.querySelector(".draw-scrim")!.remove();
   });
 
   it("keep focus on a file name through a redraw, and don't take it back once it moved", async () => {

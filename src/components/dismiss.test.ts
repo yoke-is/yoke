@@ -233,6 +233,8 @@ describe("the list of dialogs", () => {
       "components/allocation.ts: whats-new dialog alloc",
       "components/attachmentViewer.ts: v.pdf ? image-dialog viewer pdf : image-dialog viewer",
       "components/attachments.ts: whats-new dialog draw-dialog",
+      "components/blockedDialog.ts: blocked-dialog",
+      "components/blockedDialog.ts: modal of el",
       "components/boardView.ts: project-registry",
       "components/copyLogs.ts: modal of box",
       "components/dialogs.ts: whats-new dialog",
