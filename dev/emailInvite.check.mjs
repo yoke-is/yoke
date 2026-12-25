@@ -64,13 +64,13 @@ try {
   await invite('ada@example.com', 'viewer');
   console.log(await rows());
   assert.equal((await rows()).length, 3, 'a second invite to one address keeps the first row');
-  const first = dialog.getByRole('button', { name: 'Withdraw the Owner invite to ada@example.com' });
+  const first = dialog.getByRole('button', { name: 'Withdraw the Admin invite to ada@example.com' });
   await first.hover();
   await page.screenshot({ path: `${out}/2-emailed.png` });
   await first.click();
-  await dialog.locator('.room-note', { hasText: 'The Owner invite to ada@example.com no longer works.' }).waitFor();
+  await dialog.locator('.room-note', { hasText: 'The Admin invite to ada@example.com no longer works.' }).waitFor();
   console.log(await rows());
-  assert.deepEqual((await rows()).map((r) => r.includes('Owner')), [false, false], 'the Owner invite went, not the Viewer one');
+  assert.deepEqual((await rows()).map((r) => r.includes('Admin')), [false, false], 'the Admin invite went, not the Viewer one');
   await page.mouse.move(5, 5);
   await page.screenshot({ path: `${out}/3-withdrawn.png` });
   // The mock's invites are never used: answer that this one was.
