@@ -1754,12 +1754,67 @@ mod failure_tests {
             assert_eq!(rig.tickets(), 0, "{host}");
             let records = rig.bridge.store().dir().join("reply-reviews");
             assert_eq!(fs::read_dir(&records).unwrap().count(), 0, "{host}");
-
-            fs::remove_file(rig.stop_file()).unwrap();
-            fs::remove_file(rig.dir.path().join("kitchen-hook")).unwrap();
-            assert!(check().is_err(), "{host}: held for its review after Resume");
-            assert_eq!(rig.tickets(), 1, "{host}");
         }
+    }
+
+    #[test]
+    fn a_stop_pressed_as_an_agents_answer_goes_for_review_shows_it_once_as_unreviewed() {
+        let rig = reviewer_rig();
+        rig.review_replies();
+        let source = rig.project("box", "ad", "/");
+        let target = rig.project("box", "ap", "/");
+        let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
+        rig.bridge.store().set_chief(&target.id, "AP").unwrap();
+        let threads = Threads::new(rig.bridge.store().dir());
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        fs::create_dir_all(&outbox).unwrap();
+        fs::write(
+            outbox.join("ask-ap.md"),
+            "<!-- yoke:agent-chat -->\n{\"from\":\"AD\",\"text\":\"@AP report the test result\"}",
+        )
+        .unwrap();
+        threads.outbox(&rig.bridge, &source.id).unwrap();
+        let events = threads.load(&source.id).unwrap();
+        let Event::AgentChat { id, .. } = &events[0] else {
+            panic!("expected the request")
+        };
+        let requests = rig.tickets();
+        let replies = rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        let answer = replies.join(format!("{id}.md"));
+        fs::write(&answer, "Test passed").unwrap();
+        rig.kitchen_cases(&format!(
+            "  status) : > '{}'; exit 99 ;;",
+            rig.stop_file().display()
+        ));
+        let shown = || {
+            let polled = threads.poll(&rig.bridge, &source.id).unwrap();
+            polled
+                .events
+                .into_iter()
+                .filter_map(|event| match event {
+                    Event::AgentChat {
+                        text,
+                        reply_to: Some(_),
+                        ..
+                    } => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        // Written messages still appear while everything is stopped, so the answer isn't held.
+        let unreviewed = ["_Unreviewed: reply review is paused._\n\nTest passed"];
+        assert_eq!(shown(), unreviewed);
+        assert!(rig.stop_file().exists(), "Stop came during the send");
+        assert!(!answer.exists(), "its file is moved aside");
+
+        fs::remove_file(rig.stop_file()).unwrap();
+        fs::remove_file(rig.dir.path().join("kitchen-hook")).unwrap();
+        assert_eq!(shown(), unreviewed, "shown once, not again after Resume");
+        threads
+            .check_ready_replies(&rig.bridge, &target.id)
+            .unwrap();
+        assert_eq!(rig.tickets(), requests, "no review is asked for it");
     }
 
     #[test]
