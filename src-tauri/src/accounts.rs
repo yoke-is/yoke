@@ -794,7 +794,7 @@ pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<V
 
 /// [`list`] with the Keychain read ([`crate::account_launch::token_filed`]), the time and this
 /// Mac's home folder passed in.
-fn list_with(
+pub(crate) fn list_with(
     store: &Store,
     readings: &[(Option<String>, Value)],
     token_filed: impl Fn(&str) -> Option<Option<i64>>,
@@ -851,7 +851,11 @@ fn list_with(
                 false,
             )
         };
-        if acc.expected_email.is_none() {
+        // This Mac's own Claude login is whoever the person last signed in as there: a new sign-in
+        // is their choice, so it is expected from then on and nothing warns. Its earlier account's
+        // tap reading is dropped by `signed_in_since`.
+        let mac = acc.provider == "claude" && acc.dir.is_empty();
+        if acc.expected_email.is_none() || (mac && email.is_some()) {
             acc.expected_email = email.clone();
         }
         let warning = match (&acc.expected_email, &email) {
@@ -919,11 +923,6 @@ fn list_with(
     if let (Some(m), Some(j)) = (mac, same) {
         views[m].same_login_as = Some(views[j].account.label.clone());
         views[j].mac_login = true;
-        // The Mac signed in to one of the person's own saved accounts, not someone else's login:
-        // no warning while it is. The email it expects stays as stored, so signing back in to
-        // that one warns of nothing, and any other account still warns (the limit mover keeps
-        // agents off a login that warns).
-        views[m].warning = None;
         // One login has one usage: both get its windows from either reading, merged as
         // kitchen_meter merges one account's readings, so agents on this Mac's login show on the
         // card for it and neither name looks like room the other lacks.
@@ -993,6 +992,46 @@ pub fn add_with(
     Ok(acc)
 }
 
+/// Where new Codex login folders go: short, since the Codex daemon's socket sits in the folder
+/// and its path has to fit macOS's limit ([`crate::account_launch::codex_login_usable`]).
+pub(crate) fn codex_root(store: &Store) -> PathBuf {
+    if cfg!(test) {
+        return store.dir().join("codex");
+    }
+    home().join(".yoke/codex")
+}
+
+/// Make the folder for a new `provider` account `id`.
+pub(crate) fn new_dir(store: &Store, provider: &str, id: &str) -> io::Result<PathBuf> {
+    if provider == "codex" {
+        return new_codex_dir_in(&codex_root(store));
+    }
+    let dir = store.dir().join("accounts").join(id);
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// A new private folder in `root` under a short random name.
+pub(crate) fn new_codex_dir_in(root: &Path) -> io::Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut make = std::fs::DirBuilder::new();
+    make.mode(0o700);
+    make.recursive(true).create(root)?;
+    // The end of a ULID is its random part.
+    let dir = root.join(new_id().to_lowercase().split_off(14));
+    make.recursive(false).create(&dir)?;
+    Ok(dir)
+}
+
+/// A stand-in for [`codex_root`] that is short enough for a socket, which a test's own folder isn't.
+#[cfg(test)]
+pub(crate) fn short_codex_root(store: &Store) -> tempfile::TempDir {
+    let short = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::create_dir_all(store.dir()).unwrap();
+    std::os::unix::fs::symlink(short.path(), codex_root(store)).unwrap();
+    short
+}
+
 fn register(store: &Store, provider: &str, label: &str) -> io::Result<(Account, String)> {
     let bad = |m: String| io::Error::new(io::ErrorKind::InvalidInput, m);
     if provider != "claude" && provider != "codex" {
@@ -1016,8 +1055,7 @@ fn register(store: &Store, provider: &str, label: &str) -> io::Result<(Account, 
         )));
     }
     let id = new_id().to_lowercase();
-    let dir = store.dir().join("accounts").join(&id);
-    std::fs::create_dir_all(&dir)?;
+    let dir = new_dir(store, provider, &id)?;
     let dir = dir
         .to_str()
         .ok_or_else(|| bad("account folder isn't UTF-8".into()))?
@@ -1612,10 +1650,12 @@ fn remove_in(
     drop(_g);
     // The record is gone first, so a failed cleanup below can't leave an account that can't be
     // removed; what's left of it is only ever read for an account that exists.
-    if let Some(acc) = gone.filter(|x| x.provider == "claude") {
-        let launch = crate::account_launch::launcher_of(store, &acc);
-        if let Err(e) = crate::account_launch::forget_launcher(store, &launch) {
-            eprintln!("accounts: removing {id}'s agent routes: {e}");
+    if let Some(acc) = gone {
+        if acc.provider == "claude" {
+            let launch = crate::account_launch::launcher_of(store, &acc);
+            if let Err(e) = crate::account_launch::forget_launcher(store, &launch) {
+                eprintln!("accounts: removing {id}'s agent routes: {e}");
+            }
         }
         if let Err(e) = crate::account_launch::remove_kitchen_account(kitchen_root, id) {
             eprintln!("accounts: removing {id} from kitchen.json: {e}");
@@ -2245,7 +2285,7 @@ mod tests {
     }
 
     #[test]
-    fn this_macs_login_doesnt_warn_on_a_saved_account_it_signs_in_to_but_does_on_any_other() {
+    fn this_macs_login_takes_each_new_sign_in_as_the_persons_choice() {
         let (d, s) = store();
         let home = d.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -2255,27 +2295,29 @@ mod tests {
         let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
         assert_eq!(mac_view(&views).email.as_deref(), Some("first@x.com"));
 
-        // Someone else's account: the warning stays, which keeps the limit mover off it.
+        let expects = || {
+            find(&s, "claude-default")
+                .unwrap()
+                .expected_email
+                .unwrap_or_default()
+        };
+
+        // An account no saved card holds: the card shows it, with nothing to warn of or accept.
         mac_signs_in(&home, "stranger@x.com", "acct-9", "org9");
         let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
-        assert_eq!(
-            mac_view(&views).warning.as_deref(),
-            Some("This folder now logs in as stranger@x.com, not first@x.com.")
-        );
+        let mac = mac_view(&views);
+        assert_eq!(mac.email.as_deref(), Some("stranger@x.com"));
+        assert_eq!(mac.warning, None);
+        assert_eq!(expects(), "stranger@x.com");
 
-        // One of the person's own saved accounts: no warning while it is, and nothing is rewritten.
+        // One of the person's own saved accounts: the same.
         mac_signs_in(&home, "second@x.com", "acct-2", "org2");
         let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
         let mac = mac_view(&views);
         assert_eq!(mac.email.as_deref(), Some("second@x.com"));
         assert_eq!(mac.warning, None);
-        assert_eq!(
-            find(&s, "claude-default")
-                .unwrap()
-                .expected_email
-                .as_deref(),
-            Some("first@x.com")
-        );
+        assert_eq!(mac.same_login_as.as_deref(), Some("personal"));
+        assert_eq!(expects(), "second@x.com");
 
         // Back on the Mac's usual login: nothing to warn of either.
         mac_signs_in(&home, "first@x.com", "acct-1", "org1");
@@ -2413,7 +2455,8 @@ mod tests {
             "email alone isn't the same login"
         );
 
-        // Drifted's folder now logs in as someone else, and so does the Mac: no fold, the warning stays.
+        // Drifted's folder now logs in as someone else, and so does the Mac: no fold, and only the
+        // saved folder warns.
         let path = s.dir().join("drifted").join(".claude.json");
         let mut v: Value = read_json(&path).unwrap().unwrap();
         v["oauthAccount"]["emailAddress"] = "stranger@x.com".into();
@@ -2422,7 +2465,12 @@ mod tests {
         mac_signs_in(&home, "stranger@x.com", "acct-s", "org1");
         let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
         assert_eq!(mac_view(&views).same_login_as, None);
-        assert!(mac_view(&views).warning.is_some());
+        assert_eq!(mac_view(&views).warning, None);
+        let drifted = views.iter().find(|v| v.account.id == "drifted").unwrap();
+        assert_eq!(
+            drifted.warning.as_deref(),
+            Some("This folder now logs in as stranger@x.com, not x@x.com.")
+        );
     }
 
     #[test]
@@ -2915,6 +2963,26 @@ mod tests {
         assert!(warned(&s).is_some());
         accept(&s, &a.id).unwrap();
         assert_eq!(warned(&s), None);
+    }
+
+    #[test]
+    fn removing_a_codex_account_takes_away_its_kitchen_entry_and_keeps_its_folder() {
+        let (d, s) = store();
+        let root = d.path().join("kroot");
+        let mut dirs = Vec::new();
+        let _logins = short_codex_root(&s);
+        for id in ["01one", "01two"] {
+            let dir = new_dir(&s, "codex", id).unwrap();
+            let acc =
+                add_signed_in(&s, id, "codex", id, dir.to_str().unwrap(), None, false).unwrap();
+            crate::account_launch::set_kitchen_codex(&root, &codex_root(&s), &acc).unwrap();
+            dirs.push(dir);
+        }
+        remove_in(&s, "01one", &root, |_| panic!("it has no token")).unwrap();
+        let v: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
+        let left = serde_json::json!({"01two": {"codex_home": dirs[1]}});
+        assert_eq!(v["accounts"], left);
+        assert!(find(&s, "01one").is_err() && dirs[0].exists());
     }
 
     #[test]
