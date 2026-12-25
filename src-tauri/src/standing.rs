@@ -665,6 +665,16 @@ pub(crate) mod tests {
         }
     }
 
+    /// An iMessage goes to its swarm by the runtime's id alone, which a look doesn't resolve.
+    #[test]
+    fn a_message_pinned_to_a_swarms_id_goes_in_full() {
+        for (host, codex) in EACH {
+            let mut s = Swarm::told(host, codex);
+            s.project.kitchen.name = format!("{}i1", crate::store::BY_KITCHEN_ID);
+            assert!(is_full(&s.send()), "{host} codex {codex}");
+        }
+    }
+
     #[test]
     fn one_still_waiting_in_the_queue_doesnt_count_yet() {
         let mut s = Swarm::new("local", false);
