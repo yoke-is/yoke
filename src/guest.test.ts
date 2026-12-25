@@ -1485,6 +1485,20 @@ describe("a guest the host shut out leaves on their own", () => {
     expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
   });
 
+  it("names each project when both leaves fail", async () => {
+    app.state.role = "host";
+    app.state.projects = [hooli, arcanist, { id: "own", name: "Mine" }];
+    app.state.joined = outOfTwo();
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "guest_leave") throw { kind: "stopped", message: "Everything is stopped. Resume to leave the project." };
+      return null;
+    });
+    watchGuest();
+    const why = "Everything is stopped. Resume to leave the project.";
+    await vi.waitFor(() => expect(toasts()).toEqual([`Hooli: ${why}\nArcanist: ${why}`]));
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
   it("tells of both when the second removal arrives, and reloads the window, while the first note is up", async () => {
     app.state.projects = [hooli, arcanist];
     const [first, second] = outOfTwo();
