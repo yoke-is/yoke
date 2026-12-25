@@ -3,6 +3,7 @@ import { holdsPage, publishedPages, withPublishedPages } from "./pagePublication
 import { readOnce } from "./readOnce";
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
+import { routeFor, waitsOn } from "./questionRoutes";
 import { beadReferences, referenceTokens } from "./beadReferenceLogic";
 import { conciergeName } from "./agentLogic";
 import { ALL_AGENTS } from "./groupMentionLogic";
@@ -97,7 +98,9 @@ export type ChatEvent =
    *  words went again, since its agent no longer had it; otherwise its agent was reminded of it. */
   | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author }
   /** What came of sending message `id`, saved before it was sent; the latest one holds. */
-  | { type: "delivery"; id: string; at: number; attempt: number; state: "queued" | "unconfirmed" | "refused"; ticket?: string };
+  | { type: "delivery"; id: string; at: number; attempt: number; state: "queued" | "unconfirmed" | "refused"; ticket?: string }
+  /** Whom the agent's question `id`, `file` (none for a post) waits on; the highest `rev` holds. */
+  | { type: "route"; id: string; file?: string | null; at: number; rev: number; waiting_on: { id: string; name: string }[]; why: { rule: string; ref?: string }; since: number; returns_at?: number | null; approval?: { by: string; since: number } | null; ended?: { by: string; how: string } | null };
 
 /** Who reacted: a person, as any author, or an agent by its roster name. */
 export type ReactionAuthor = Author | { id?: string; name: string; role: "agent" };
@@ -767,6 +770,7 @@ function keyOf(e: ChatEvent): string {
   if (e.type === "cancelled") return `cancelled|${e.id}`;
   if (e.type === "reaction") return `reaction|${e.id}`;
   if (e.type === "asked_again") return `asked_again|${e.id}|${e.at}`;
+  if (e.type === "route") return `route|${e.id}|${e.file ?? ""}|${e.rev}`;
   if (e.type === "delivery") return `delivery|${e.id}|${e.attempt}|${e.at}`;
   return `sent|${e.id}`;
 }
@@ -937,6 +941,7 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
  * the viewer hasn't written since the reply or since the edit. Lines Yoke sends under the host's name
  * ([`yokeSentAsHost`]) are not the host writing, so they answer nothing. Yoke's note that the agents'
  * thread is paused waits, for every viewer, until the host's own word, which is what lets them go on.
+ * A question the Owner's app says waits on someone (`route`) waits on them alone, until it says otherwise.
  */
 export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
   return waitingAsksAt(events, viewer, reachable).map((w) => w.ask);
@@ -1029,7 +1034,9 @@ function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: Readonl
     // Asks as the chat draws it, after any reviewer's edit; settled as settledAsks reads it.
     const asked = place === i && "text" in e && !gone(e) && eventAsks(e, shown?.text ?? e.text);
     const ids = [shown?.id ?? e.id, ...(foldedIds.get(key) ?? [])];
-    if ((open || openEdits.has(key)) && asked && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
+    const route = asked ? routeFor(events, key) : undefined;
+    const waits = route ? waitsOn(route, viewer) : open || openEdits.has(key);
+    if (waits && asked && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
       asks.push({ ask: shown && "text" in e && shown.text !== e.text ? { ...e, text: shown.text } : e, at: i });
     }
     if (asker !== undefined && "text" in e) {

@@ -12,6 +12,7 @@ use crate::canvas_room::{Cursor, Incoming, Part, Seen};
 use crate::chat::{Author, Event};
 use crate::front_facts::{note_heard, Agents, Heard, RoomFacts, Sent, Tasks};
 use crate::instant::scope::{Act, Ask, Counted, Hold, Refusal, Verdict};
+use crate::question_routes::{self, Answer as Given, Became, Question};
 use crate::seal::{valid_id, RoomKey, Sender};
 use crate::task_changes::{asked_in, Changes, Look, Picks};
 use serde::de::IgnoredAny;
@@ -46,6 +47,8 @@ const SHARE_REPLY: &str = "share-reply";
 const HOST_REPLIES_KEPT: usize = 20;
 /// Messages remembered for dedupe; a guest resends only its unacked few.
 const DONE_MAX: usize = 1000;
+/// Answers to open questions remembered at once.
+const ANSWERS_MAX: usize = 1000;
 
 /// A relay frame: `{v, seq, from, type, body}`, plus the relay's own `hello`/`error`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -543,6 +546,13 @@ pub struct Room {
     /// Thread events already broadcast.
     #[serde(default)]
     shown: usize,
+    /// From this place in the thread on, a question waits on one person (`question_routes`).
+    /// None until the first look, so the questions before it stay as they were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    routes_from: Option<usize>,
+    /// Answers to questions still open, until what became of each settles or moves its question.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    answers: Vec<Given>,
     /// The latest thread events broadcast, by channel and whom they went to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     heard: Vec<Heard>,
@@ -1031,6 +1041,23 @@ pub trait Sous {
     }
     /// The room's thread after collecting replies.
     fn thread(&self) -> Result<Vec<Event>, String>;
+    /// The thread as it is on this Mac, without collecting anything.
+    fn saved_thread(&self) -> Result<Vec<Event>, String> {
+        self.thread()
+    }
+    /// Add the lines `make` finds in the thread as it is now: the thread with them, or none when
+    /// there were none.
+    fn add_routes(
+        &self,
+        make: &dyn Fn(&[Event]) -> Vec<question_routes::Route>,
+    ) -> Result<Option<Vec<Event>>, String> {
+        let _ = make;
+        Err("This project's chat can't be written to here.".into())
+    }
+    /// The project's tasks alone, for whom a question about one goes to.
+    fn tasks(&self) -> Result<Vec<crate::beads::Bead>, String> {
+        Vec::deserialize(&self.beads()?).map_err(|e| e.to_string())
+    }
     /// Whether the project moved to its server, which then carries its chat
     /// (`project_chat`): the room shares none of its thread, so there is one copy of it.
     fn on_server(&self) -> bool {
@@ -1237,6 +1264,9 @@ struct GuestSend {
     /// An Owner's own agent it is for, in place of the project's agents.
     #[serde(default)]
     agent: Option<OwnerAgentRef>,
+    /// The question it answers.
+    #[serde(default)]
+    answers: Option<Question>,
     #[serde(default, rename = "id")]
     _id: Option<IgnoredAny>,
     #[serde(default, rename = "to")]
@@ -1634,6 +1664,10 @@ pub struct HostRoom {
     pub room: Room,
     key: RoomKey,
     path: PathBuf,
+    /// How far into the thread `route` has looked for questions since the app opened the room.
+    routes_seen: Option<usize>,
+    /// Whether some question may still move, so a look is worth its reads. Not known at first.
+    routes_open: bool,
     /// Closed by the host: nothing more is handled, sent or saved.
     closed: bool,
     /// The relay said the host is no longer in the room's organization (4004): not reconnected
@@ -1858,6 +1892,8 @@ impl HostRoom {
             path: path(app_dir, &room.project),
             room,
             key,
+            routes_seen: None,
+            routes_open: true,
             closed: false,
             cut_off: false,
             unlisted: None,
@@ -2497,6 +2533,7 @@ impl HostRoom {
             cook: None,
             channel: None,
             agent: None,
+            answers: None,
             _id: None,
             _to: None,
             _role: None,
@@ -2677,6 +2714,9 @@ impl HostRoom {
         let id = id.to_string();
         if let Some(to) = &msg.agent {
             return self.take_owner_ask(member, &id, to, &msg, sous);
+        }
+        if let Some(question) = &msg.answers {
+            self.keep_answer(question, member, &id);
         }
         if let Some(c) = &msg.canvas {
             let known = crate::canvas::canvas_path(&c.bead, &c.canvas).is_ok()
@@ -6379,7 +6419,10 @@ impl HostRoom {
         // Channels open to everyone now, with lines from when they were private still to go.
         let waiting = (events.iter().enumerate().skip(from))
             .filter(|(_, e)| !crate::chat::stays_on_this_mac(e))
-            .filter_map(|(at, e)| crate::channels::private_at(&view, &written, at, e))
+            .filter_map(|(at, e)| {
+                let at = question_routes::read_as(events, at);
+                crate::channels::private_at(&view, &written, at, e)
+            })
             .filter(|c| c.people.is_none())
             .map(|c| c.id.clone())
             .collect();
@@ -6396,7 +6439,8 @@ impl HostRoom {
                 continue;
             };
             let id = format!("e{}", from + i);
-            let Some(channel) = crate::channels::private_at(&view, &written, from + i, &e) else {
+            let at = question_routes::read_as(events, from + i);
+            let Some(channel) = crate::channels::private_at(&view, &written, at, &e) else {
                 let channel = crate::channels::added_of(&view, &e).map(|c| c.id.clone());
                 out.push(self.out("event", &id, &Placed { event: &e, channel }));
                 if let Some(key) = crate::front_facts::key_of(&e) {
@@ -6459,7 +6503,8 @@ impl HostRoom {
         let events = crate::chat::Threads::new(&self.store_dir).load(&self.room.project)?;
         let private = (events.iter().enumerate())
             .filter(|(at, e)| {
-                crate::channels::private_at(&view, &written, *at, e).is_some_and(|c| !theirs(c))
+                let at = question_routes::read_as(&events, *at);
+                crate::channels::private_at(&view, &written, at, e).is_some_and(|c| !theirs(c))
             })
             .filter_map(|(_, e)| crate::channels::message_of(e));
         hidden.extend(private.map(String::from));
@@ -6774,8 +6819,173 @@ impl HostRoom {
         if self.frozen() {
             return Vec::new();
         }
-        let found = gather(sous, snapshots, &|beads| self.due(beads));
+        let mut found = gather(sous, snapshots, &|beads| self.due(beads));
+        let tasks = found.tasks(self.routes_seen(), sous);
+        self.route(&mut found, &tasks, sous);
         self.apply(found)
+    }
+
+    /// How far into the thread `route` has looked.
+    pub fn routes_seen(&self) -> usize {
+        (self.routes_seen.or(self.room.routes_from)).unwrap_or(usize::MAX)
+    }
+
+    /// Move each question in what `gather` found to whom it waits on now, so a question's first
+    /// `route` line goes to the room with it. `tasks` is what `Gathered::tasks` read.
+    pub fn route(&mut self, found: &mut Gathered, tasks: &ReadTasks, sous: &dyn Sous) {
+        let Some(events) = &found.events else {
+            return;
+        };
+        if let Some(events) = self.move_questions(events, tasks, sous, false) {
+            found.events = Some(events);
+        }
+    }
+
+    /// `route` on the thread as this Mac has it, for a change made here or while the project's
+    /// server can't be reached. Everything may be `stopped`.
+    pub fn route_saved(&mut self, sous: &dyn Sous, stopped: bool) {
+        if !self.routes_open || sous.on_server() {
+            return;
+        }
+        match sous.saved_thread() {
+            Ok(events) => {
+                self.move_questions(&events, &ReadTasks::NotRead, sous, stopped);
+            }
+            Err(e) => eprintln!("yoke: reading the thread for its open questions: {e}"),
+        }
+    }
+
+    /// The thread with the lines this added, if any.
+    fn move_questions(
+        &mut self,
+        events: &[Event],
+        tasks: &ReadTasks,
+        sous: &dyn Sous,
+        stopped: bool,
+    ) -> Option<Vec<Event>> {
+        if self.closed {
+            return None;
+        }
+        let from = match self.room.routes_from {
+            Some(from) => from,
+            None => {
+                self.room.routes_from = Some(events.len());
+                self.persist();
+                events.len()
+            }
+        };
+        let seen = self.routes_seen.unwrap_or(from);
+        // Read before a look that got further.
+        if events.len() < seen {
+            return None;
+        }
+        let news = (events.iter().skip(seen)).any(crate::question_count::may_ask);
+        if !news && !self.routes_open {
+            self.routes_seen = Some(events.len());
+            return None;
+        }
+        let view = match crate::channels::view(&self.store_dir, &self.room.project) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("yoke: questions wait where they are: the channels can't be read: {e}");
+                return None;
+            }
+        };
+        let (host, chosen) = sous.accountable().unzip();
+        let host = host.unwrap_or_else(|| sous.host_name());
+        let tasks = match (&chosen, tasks) {
+            (_, ReadTasks::NotRead) => question_routes::Tasks::NotRead,
+            (Some(_), ReadTasks::Read(beads)) => question_routes::Tasks::Read(beads),
+            _ => question_routes::Tasks::Unreadable,
+        };
+        let chosen = chosen.unwrap_or_default();
+        let answers: Vec<_> = (self.room.answers.iter())
+            .map(|a| (a.clone(), self.became(a)))
+            .collect();
+        let look = |events: &[Event]| {
+            question_routes::moves(&question_routes::Now {
+                look: &crate::question_count::Look {
+                    events,
+                    beads: &[],
+                    chosen: &chosen,
+                    host: &host,
+                    members: &self.room.members,
+                    member_names: &self.room.member_names,
+                    view: &view,
+                },
+                tasks,
+                from,
+                seen,
+                answers: &answers,
+                at: crate::chat::now_ms(),
+                stopped,
+            })
+        };
+        let found = look(events);
+        let added = match found.lines.is_empty() {
+            true => None,
+            // Looked at again as the thread is once nothing else writes to it.
+            false => match sous.add_routes(&|events| look(events).lines) {
+                Ok(added) => added,
+                Err(e) => {
+                    eprintln!("yoke: keeping whom a question waits on: {e}");
+                    return None;
+                }
+            },
+        };
+        let events = added.as_deref().unwrap_or(events);
+        // What came between the two looks is new to the next one.
+        self.routes_seen = Some(found.seen);
+        self.routes_open = (question_routes::latest(events).values()).any(|r| r.open());
+        let kept = self.room.answers.len();
+        (self.room.answers).retain(|a| question_routes::still_counts(events, a));
+        if self.room.answers.len() != kept {
+            self.persist();
+        }
+        added
+    }
+
+    /// Keep that `by`'s message `id` answers `question`.
+    fn keep_answer(&mut self, question: &Question, by: &str, id: &str) {
+        let answer = Given {
+            question: question.clone(),
+            by: by.into(),
+            message: id.into(),
+        };
+        if !self.room.answers.contains(&answer) {
+            self.room.answers.push(answer);
+            let over = self.room.answers.len().saturating_sub(ANSWERS_MAX);
+            self.room.answers.drain(..over);
+        }
+        self.routes_open = true;
+    }
+
+    /// The Owner's `message`, already sent, answers `question`.
+    pub fn owner_answered(&mut self, question: &Question, message: &str) {
+        self.keep_answer(question, question_routes::OWNER, message);
+        self.persist();
+    }
+
+    fn became(&self, a: &Given) -> Became {
+        if a.by == question_routes::OWNER {
+            return Became::Sent(a.message.clone());
+        }
+        let done = (self.room.done.iter()).find(|d| d.member == a.by && d.id == a.message);
+        match done.map(|d| &d.ack) {
+            Some(Ack::Sent { message }) => return Became::Sent(message.clone()),
+            Some(Ack::Refused { error }) if error == DECLINED_SENT => {
+                return Became::Gone(question_routes::why::DENIED)
+            }
+            Some(Ack::Refused { error }) if error == WITHDRAWN => {
+                return Became::Gone(question_routes::why::WITHDRAWN)
+            }
+            Some(_) => return Became::Gone(question_routes::why::NOT_SENT),
+            None => {}
+        }
+        match (self.room.held.iter()).find(|h| h.member == a.by && h.id == a.message) {
+            Some(h) => Became::Held(h.held_at.unwrap_or_else(crate::chat::now_ms)),
+            None => Became::Lost,
+        }
     }
 
     /// The tasks whose comments `gather` reads for the next `apply` (`Changes::due`).
@@ -6797,7 +7007,31 @@ pub struct Gathered {
     asks: BTreeMap<String, Option<Vec<String>>>,
 }
 
+/// The project's tasks as a look read them for a question's route.
+pub enum ReadTasks {
+    /// No new question names one.
+    NotRead,
+    Unreadable,
+    Read(Vec<crate::beads::Bead>),
+}
+
 impl Gathered {
+    /// The project's tasks, read only when a question from `seen` on names one. Slow (bd), so it
+    /// runs without the room locked.
+    pub fn tasks(&self, seen: usize, sous: &dyn Sous) -> ReadTasks {
+        let events = self.events.as_deref().unwrap_or_default();
+        if !question_routes::names_a_task(events.get(seen..).unwrap_or_default()) {
+            return ReadTasks::NotRead;
+        }
+        sous.tasks().map_or_else(
+            |e| {
+                eprintln!("yoke: reading the tasks for whom a question goes to: {e}");
+                ReadTasks::Unreadable
+            },
+            ReadTasks::Read,
+        )
+    }
+
     /// The thread events gathered to share with the room, if any.
     #[cfg(test)]
     pub(crate) fn events(&self) -> Option<&[Event]> {
@@ -7124,6 +7358,19 @@ impl Sous for AppSous<'_> {
         self.threads
             .poll(self.bridge, &self.project)
             .map(|p| p.events)
+            .map_err(|e| e.to_string())
+    }
+    fn saved_thread(&self) -> Result<Vec<Event>, String> {
+        self.threads.load(&self.project).map_err(|e| e.to_string())
+    }
+    fn add_routes(
+        &self,
+        make: &dyn Fn(&[Event]) -> Vec<question_routes::Route>,
+    ) -> Result<Option<Vec<Event>>, String> {
+        (self.threads.add_routes(&self.project, make)).map_err(|e| e.to_string())
+    }
+    fn tasks(&self) -> Result<Vec<crate::beads::Bead>, String> {
+        crate::beads::recent(self.bridge, &self.project()?, crate::beads::READ_TIMEOUT)
             .map_err(|e| e.to_string())
     }
     fn on_server(&self) -> bool {
@@ -7630,6 +7877,8 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         links: Vec::new(),
         done: Vec::new(),
         shown,
+        routes_from: None,
+        answers: Vec::new(),
         heard: Vec::new(),
         snapshots: BTreeMap::new(),
         snapshots_to: BTreeMap::new(),
@@ -7971,6 +8220,15 @@ pub(crate) mod tests {
             }
             self.events.borrow_mut().push(line.clone());
             Ok(())
+        }
+        fn add_routes(
+            &self,
+            make: &dyn Fn(&[Event]) -> Vec<question_routes::Route>,
+        ) -> Result<Option<Vec<Event>>, String> {
+            let mut events = self.events.borrow_mut();
+            let lines = make(&events);
+            events.extend(lines.iter().cloned().map(Event::Route));
+            Ok((!lines.is_empty()).then(|| events.clone()))
         }
         fn on_server(&self) -> bool {
             if let Some(n) = self.moved_for.get() {

@@ -11,6 +11,7 @@ import type { Project } from "./logic";
 import { drawnPlaces } from "./thread";
 import { readingMarker } from "./readingLogic";
 import { readOnce } from "./readOnce";
+import { askedSince, questionKey, routeFor } from "./questionRoutes";
 import { authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
@@ -93,6 +94,26 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
       if (ours || named.mentionsYou) out.push({ key: `bot|${e.id}|${e.at}`, who: e.from || t.label, text: e.text, ...named });
     }
   }
+  return routed(whole, viewer, out, (e, key) => {
+    const t = byId.get(e.id);
+    return { who: e.type === "posted" ? concierge : (e.type === "reply" && e.from) || t?.label || concierge, message: spot(key, e.id) };
+  });
+}
+
+/** `items`, with a question the Owner's app says waits on named people told to them alone: when it
+ *  first goes to them, and again when it comes back to them. A mention in one stays. */
+function routed(events: ChatEvent[], viewer: Author, items: Item[], about: (e: ChatEvent & { id: string }, key: string) => { who: string; message: string }): Item[] {
+  if (!events.some((e) => e.type === "route")) return items;
+  const out = items.filter((i) => i.mentionsYou || !routeFor(events, i.key));
+  for (const e of events) {
+    if (e.type !== "reply" && e.type !== "posted") continue;
+    const key = eventKey(e);
+    const since = askedSince(events, key, viewer);
+    if (!since || since.why.rule === "taken") continue;
+    // Told under its own key the first time, so one told before its route came isn't told twice.
+    const as = since.rev === 1 ? key : `route|${questionKey(since)}|${since.rev}`;
+    if (!out.some((i) => i.key === as)) out.push({ key: as, text: e.text, ...about(e, key) });
+  }
   return out;
 }
 
@@ -139,6 +160,10 @@ export class Attention {
       this.seen.set(thread, new Set(items.map((i) => i.key)));
       return null;
     }
+    // A question that went to someone else, or was settled, no longer counts.
+    const held = this.unread.get(thread);
+    for (const key of held?.keys() ?? []) if (routeFor(events, key.replace(/^route\|(.*)\|\d+$/, "$1")) && !items.some((i) => i.key === key)) held!.delete(key);
+    if (held && !held.size) this.unread.delete(thread);
     const fresh: Item[] = [];
     for (const i of items) {
       if (seen.has(i.key)) continue;
@@ -163,7 +188,7 @@ export class Attention {
       return { thread, title: `${mention.who} mentioned you${others}`, body: firstLine(mention.text), ...opens };
     }
     // A post is an item only when it needs the person, marked or not.
-    const ask = fresh.filter((i) => i.key.startsWith("posted|") || needsPerson(i.text)).at(-1);
+    const ask = fresh.filter((i) => i.key.startsWith("posted|") || i.key.startsWith("route|") || needsPerson(i.text)).at(-1);
     if (!ask && o.now - (this.bannerAt.get(thread) ?? -Infinity) < QUIET_MS) return null;
     this.bannerAt.set(thread, o.now);
     const last = ask ?? fresh[fresh.length - 1];

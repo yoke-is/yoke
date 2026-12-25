@@ -5,6 +5,7 @@
  *  threads given are the backend's saved copies, which only grow. */
 import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent, goneFrom } from "./thread";
 import { isSelectionBlock } from "./drag/selection";
+import { withOthers, type RouteEvent } from "./questionRoutes";
 
 export interface InboxItem {
   project: string;
@@ -29,6 +30,9 @@ export interface Inbox {
   answer: InboxItem[];
   mentions: InboxItem[];
   replies: InboxItem[];
+  /** Questions that wait on someone else, each with where it stands. Nothing here is the viewer's
+   *  to do, so no count includes it. */
+  others: (InboxItem & { route: RouteEvent })[];
 }
 
 export interface InboxProject {
@@ -128,7 +132,7 @@ export function inboxOf(
   names: readonly string[],
   read: Readonly<Cursors>,
 ): Inbox {
-  const out: Inbox = { answer: [], mentions: [], replies: [] };
+  const out: Inbox = { answer: [], mentions: [], replies: [], others: [] };
   const listed = new Set<string>();
   const add = (to: InboxItem[], item: InboxItem) => {
     const k = `${item.project}|${item.key}`;
@@ -183,6 +187,17 @@ export function inboxOf(
       const by = asker(e);
       add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(drawn[at].key) ? { fresh: true as const } : {}) });
     }
+    const elsewhere = withOthers(talk, viewer);
+    if (elsewhere.size) {
+      const hidden = goneFrom(talk);
+      drawn.forEach((d, i) => {
+        const e = talk[i];
+        const route = d.place === i ? elsewhere.get(d.key) : undefined;
+        if (!route || !("text" in e) || hidden(e)) return;
+        listed.add(`${p.id}|${e.id}`);
+        out.others.push({ ...item(e, who(e) ?? ""), at: route.approval?.since ?? route.since, route });
+      });
+    }
     if (!(p.id in read)) continue;
     const gone = goneFrom(events);
     // Newest first, so of several answers to one message the latest is the one listed.
@@ -196,7 +211,7 @@ export function inboxOf(
       if (answers && mine.has(e.id)) add(out.replies, item(e, e.type === "bot" ? by : mine.get(e.id)!));
     }
   }
-  for (const list of [out.answer, out.mentions, out.replies]) list.sort((a, b) => b.at - a.at);
+  for (const list of [out.answer, out.mentions, out.replies, out.others]) list.sort((a, b) => b.at - a.at);
   return out;
 }
 

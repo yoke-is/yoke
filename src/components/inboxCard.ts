@@ -15,6 +15,7 @@ import { sourceAt } from "../replySources";
 import { chiefLabel, turns } from "../thread";
 import { hostOnlyIds, hostOnlyMark } from "../imessageLogic";
 import { encodeReply } from "../replyLogic";
+import { routeFor } from "../questionRoutes";
 import { button, h } from "../dom";
 import { withSettingsLinks } from "../settingsLink";
 import { askCard, approvalMessage, mergePrs, taskCard, type InboxCard } from "../inboxCardLogic";
@@ -228,7 +229,9 @@ export async function approve(source: CardSource): Promise<boolean> {
       const events = chat.threads.get(p.id) ?? [];
       const said = turns(events).find((t) => t.id === id)?.replies.findIndex((r) => r.text === text) ?? -1;
       const ref = said >= 0 && sourceAt(events, `${id}#${said}`);
-      const quote = isHostOnly(source) ? encodeReply(ref || { id, source: `message|${id}`, from: who, text: firstLine(text, 400) }) : undefined;
+      // One that waits on named people is settled only by a reply to it.
+      const routed = ref ? routeFor(events, ref.source) !== undefined : false;
+      const quote = routed || isHostOnly(source) ? encodeReply(ref || { id, source: `message|${id}`, from: who, text: firstLine(text, 400) }) : undefined;
       reached = ok = channel !== null && await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), quote, false, undefined, [], channel);
       if (!ok) note = "The approval wasn't sent. Try again, or Discuss it in the chat.";
     } else if (bead) {

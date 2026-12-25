@@ -2132,6 +2132,11 @@ impl KitchenBridge {
             crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
         scope.jobs = preamble::jobs_brief(&jobs, agent);
         scope.asked = self.asked_lines(project, author, thread, threads, context, &text);
+        if author.role == Role::Guest {
+            // A nicety, like the lines above: a thread that can't be read leaves it out.
+            let events = threads.load(thread).unwrap_or_default();
+            scope.answers = crate::question_routes::answer_line(&events, &author.id, context);
+        }
         // A person's message says where messages that join it wait, so its turn answers them.
         let person = matches!(author.role, Role::Host | Role::Guest);
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));

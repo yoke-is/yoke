@@ -194,6 +194,8 @@
 //                       under this Mac's account, plus two of Mark's; the remote project shows AP and four agents
 //   namesake            with macs: one more agent, of another account with DROdio's shown name
 //   researchers         the lead's two researchers: researcher 1 working on a question, researcher 2 idle
+//   questions           with people: three questions of the Concierge's in Yoke's thread, one waiting on
+//                       Priya, one back with you too after 4 hours, and one whose answer waits for approval
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
 //   restart=starting|failed  the local project's kitchen went down on its own (a Mac restart) and
@@ -1455,6 +1457,23 @@ if (params.has("asks") && !thread(asker).some((e) => e.id === "01ASKS")) {
   record(asker, { type: "posted", id: "01ASKS", at: Date.now(), file: "relay-retention.md", text });
 }
 
+// `?questions` (with `?people`): questions that wait on named people, as question_routes.rs says whom.
+if (params.has("questions") && !thread(seed[0].id).some((e) => e.id === "01QUESTIONPRIYA")) {
+  const HOUR = 3_600_000, now = Date.now();
+  const priya = { id: "m0", name: "Priya Nair" }, host = { id: "host", name: "Ana" };
+  const ask = (id: string, ago: number, text: string) => {
+    record(seed[0].id, { type: "posted", id, at: now - ago, file: `${id}.md`, text: `<!-- yoke:needs-answer -->\n${text}` });
+    return { type: "route" as const, id, file: null, at: now - ago, rev: 1, waiting_on: [priya], why: { rule: "accountable", ref: "epic-r2x" }, since: now - ago, returns_at: now - ago + 4 * HOUR, approval: null, ended: null };
+  };
+  record(seed[0].id, ask("01QUESTIONPRIYA", 2 * HOUR, "Which onboarding copy should ship first: the short one or the guided one? I recommend the short one."));
+  const back = ask("01QUESTIONBACK", 5 * HOUR, "Should the relay keep frames for 24 h or 7 days? I recommend 24 h.");
+  record(seed[0].id, back);
+  record(seed[0].id, { ...back, at: now - HOUR, rev: 2, waiting_on: [priya, host], why: { rule: "timeout" }, returns_at: null });
+  const held = ask("01QUESTIONHELD", 3 * HOUR, "Do we drop the old invite page? I recommend yes.");
+  record(seed[0].id, held);
+  record(seed[0].id, { ...held, at: now - HOUR, rev: 2, returns_at: null, approval: { by: priya.id, since: now - HOUR } });
+}
+
 // `?settled`: the Concierge asks a question, then a later post of its own marks it settled.
 if (params.has("settled") && !thread(seed[0].id).some((e) => e.id === "01MA7K4A30SQ542A3WYBX82W3A")) {
   const now = Date.now();
@@ -2425,6 +2444,17 @@ mockIPC(async (cmd, args) => {
       const { target, emoji, on } = args as { target: string; emoji: string; on: boolean };
       if (!(REACTIONS as readonly string[]).includes(emoji)) throw { kind: "invalid", message: "not a reaction Yoke offers" };
       const e: ChatEvent = { type: "reaction", id: `01REACT${Date.now()}`, at: Date.now(), target, emoji, on };
+      record(a.id, e);
+      return e;
+    }
+    // As question_routes.rs's take and give_back.
+    case "question_take": {
+      const { question, back } = args as { question: { id: string }; back: boolean };
+      const all = thread(a.id).filter((e): e is Extract<ChatEvent, { type: "route" }> => e.type === "route" && e.id === question.id);
+      const last = all.at(-1), before = all.at(-2);
+      if (!last || last.ended) throw { kind: "invalid", message: "That question isn't open any more." };
+      const at = Date.now();
+      const e: ChatEvent = back && before ? { ...before, at, rev: last.rev + 1, approval: null } : { ...last, at, rev: last.rev + 1, waiting_on: [{ id: "host", name: "Ana" }], why: { rule: "taken" }, since: at, returns_at: null, approval: null };
       record(a.id, e);
       return e;
     }

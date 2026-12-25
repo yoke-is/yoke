@@ -3,6 +3,7 @@ use crate::bots::{self, ChatKind, ChatList, SendFailure};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::chat::{Event, Role, Threads};
 use crate::presence_media::Media;
+use crate::question_routes::{self, Question};
 use crate::shared_item_link::message_url;
 use crate::store;
 use regex::Regex;
@@ -426,8 +427,11 @@ impl Presence {
                     // person, or to go Away.
                     let open = |j: &&mut Job| j.project == p.id && !j.finished();
                     for job in s.jobs.iter_mut().filter(open) {
-                        job.dismissed |=
-                            job.key.starts_with(NOTE_KEY) && job.feedback(&events).is_none();
+                        job.dismissed |= (job.key.starts_with(NOTE_KEY)
+                            || job.key.starts_with(ROUTE_KEY)
+                            || (events.get(job.index))
+                                .is_some_and(|e| question_routes::began_elsewhere(&events, e)))
+                            && job.feedback(&events).is_none();
                     }
                 } else {
                     s.problem = Some(format!(
@@ -659,6 +663,7 @@ impl Presence {
                             job.key == format!("reply:{id}:{file}")
                         }
                         Some(Event::AgentChat { id, .. }) => job.key == format!("{NOTE_KEY}{id}"),
+                        Some(Event::Route(_)) => job.key.starts_with(ROUTE_KEY),
                         _ => false,
                     };
                     if still_there {
@@ -967,6 +972,8 @@ struct Feedback<'a> {
     message: &'a str,
     text: Cow<'a, str>,
 }
+/// What the key of a question that came back to the Owner starts with.
+const ROUTE_KEY: &str = "route:";
 /// What the key of a note of Yoke's own starts with.
 const NOTE_KEY: &str = "note:";
 fn host_response(e: &Event) -> Option<u64> {
@@ -1143,6 +1150,23 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
     let host_request = |id: &str| {
         events.iter().any(|x| matches!(x, Event::Sent { id: request, author, .. } if request == id && author.role == Role::Host))
     };
+    // One that waits on someone else is copied when it comes back, by the line that says so.
+    let key = |q: &Question| match &q.file {
+        Some(file) => format!("{}:{file}", q.id),
+        None => q.id.clone(),
+    };
+    if let Event::Route(r) = e {
+        let text = question_routes::came_back(events, r)?;
+        return Some(Feedback {
+            key: format!("{ROUTE_KEY}{}:{}", key(&r.question), r.rev),
+            at: r.at,
+            message: &r.question.id,
+            text: text.into(),
+        });
+    }
+    if question_routes::began_elsewhere(events, e) {
+        return None;
+    }
     let found = match e {
         // What an agent posts unasked is copied only when it needs the person, as `itemsIn` in
         // src/attention.ts decides for this Mac's banners.
@@ -1947,6 +1971,63 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             assert_eq!(sent.len(), i + 1, "{sent:?}");
             assert_eq!(sent[i].1, format!("Yoke\n{said}"));
         }
+    }
+
+    #[test]
+    fn away_texts_a_question_with_someone_else_only_once_it_comes_back() {
+        const MINUTE: u64 = 60_000;
+        let s = setup();
+        s.presence.set(Mode::Away, MINUTE, false).unwrap();
+        let ask = Event::Posted {
+            id: "q".into(),
+            at: 2 * MINUTE,
+            file: "q.md".into(),
+            text: "<!-- yoke:needs-answer -->\nMerge it?".into(),
+            by_concierge: true,
+        };
+        let route = |rev: u32, at: u64, on: &[&str], rule: &str| -> Event {
+            let on: Vec<_> = (on.iter())
+                .map(|id| serde_json::json!({"id": id, "name": id}))
+                .collect();
+            serde_json::from_value(
+                serde_json::json!({"type": "route", "id": "q", "at": at, "rev": rev,
+                "waiting_on": on, "why": {"rule": rule}, "since": at}),
+            )
+            .unwrap()
+        };
+        add(&s, &ask);
+        add(&s, &route(1, 2 * MINUTE, &["m7"], "accountable"));
+        let snap = tick(&s, 3 * MINUTE, true);
+        assert_eq!(snap.pending, 0);
+        assert!(sends(&s.plow).is_empty());
+        add(&s, &route(2, 240 * MINUTE, &["m7", "host"], "timeout"));
+        for at in [241, 242] {
+            tick(&s, at * MINUTE, true);
+            let sent = sends(&s.plow);
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert_eq!(sent[0].1, "Yoke\nMerge it?");
+        }
+    }
+
+    #[test]
+    fn a_question_seen_before_it_went_to_someone_else_is_no_reason_to_go_away() {
+        let s = setup();
+        add(
+            &s,
+            &Event::Posted {
+                id: "q".into(),
+                at: 60_000,
+                file: "q.md".into(),
+                text: "<!-- yoke:needs-answer -->\nMerge it?".into(),
+                by_concierge: true,
+            },
+        );
+        assert_eq!(tick(&s, 61_000, true).pending, 1);
+        let route = serde_json::json!({"type": "route", "id": "q", "at": 62_000, "rev": 1,
+            "waiting_on": [{"id": "m7", "name": "Priya"}], "why": {"rule": "accountable"}, "since": 62_000});
+        add(&s, &serde_json::from_value(route).unwrap());
+        let snap = tick(&s, 60 * 60_000, true);
+        assert_eq!((snap.mode, snap.pending), (Mode::Here, 0));
     }
 
     #[test]

@@ -132,6 +132,7 @@ pub(crate) fn about_message(e: &Event) -> Option<&str> {
         | Event::Interrupted { id, .. }
         | Event::AskedAgain { id, .. }
         | Event::Delivery { id, .. } => Some(id),
+        Event::Route(r) => Some(&r.question.id),
         Event::AgentChat { reply_to, .. } => reply_to.as_deref(),
         // `message|id`, `reply|id|file` or `posted|id`.
         Event::Reaction { target, .. } => target.split('|').nth(1),
@@ -477,6 +478,8 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,
     },
+    /// Whom an agent's question waits on. The one with the highest `rev` holds.
+    Route(crate::question_routes::Route),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -518,6 +521,7 @@ impl Event {
             | Event::Reaction { at, .. }
             | Event::AskedAgain { at, .. }
             | Event::Delivery { at, .. } => *at,
+            Event::Route(r) => r.at,
         }
     }
 }
@@ -663,7 +667,8 @@ fn texts(e: &Event) -> Vec<&String> {
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => Vec::new(),
+        | Event::Delivery { .. }
+        | Event::Route(_) => Vec::new(),
     }
 }
 
@@ -764,7 +769,8 @@ pub(crate) fn refer_images(e: &mut Event, thread: &str, at: u64) {
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => Vec::new(),
+        | Event::Delivery { .. }
+        | Event::Route(_) => Vec::new(),
     };
     for text in fields {
         let images = shown_images(text);
@@ -1164,6 +1170,24 @@ impl Threads {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(e),
         }
+    }
+
+    /// Add the lines `make` finds in `thread` as it is now, which nothing else writes to meanwhile.
+    /// The thread with them, or none when there were none to add.
+    pub(crate) fn add_routes(
+        &self,
+        thread: &str,
+        make: &dyn Fn(&[Event]) -> Vec<crate::question_routes::Route>,
+    ) -> io::Result<Option<Vec<Event>>> {
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let mut events = self.load(thread)?;
+        let lines: Vec<Event> = make(&events).into_iter().map(Event::Route).collect();
+        if lines.is_empty() {
+            return Ok(None);
+        }
+        self.append(thread, &lines)?;
+        events.extend(lines);
+        Ok(Some(events))
     }
 
     /// `stays_with_host`, for message `key` of `thread`.

@@ -8,7 +8,8 @@ import { isRemoteAgent, projectLabel } from "../logic";
 import { stripMarkers, turns as turnsOf, type ChatEvent } from "../thread";
 import { firstLine, REF_LINE } from "../attention";
 import { hostOnlyMark } from "../imessageLogic";
-import { ownHandles, selfHandles, showAnswerInChat, showInChat } from "./chatView";
+import { ownHandles, questionAction, selfHandles, showAnswerInChat, showInChat } from "./chatView";
+import { routeWhy, routeWords } from "../questionRoutes";
 import { browserStore, markOpened, mentionMarks, openedIn, withMentionMarks } from "../mentionMarksLogic";
 import { agentChatLogOpen } from "./agentChatLogPanel";
 import { isGuestIn, ownProjects, viewerIn } from "../role";
@@ -37,7 +38,7 @@ import { priorityIcon } from "./chiclet";
 import { priorityLabel } from "../boardLogic";
 import { beadReferences } from "../beadReferenceLogic";
 import { NO_FILTER, PRIORITY_CHOICES, byPriority, chatPriority, inView, isFiltered, keeps, readFilter, toggle, type InboxFilter, type Priority, type PriorityChoice } from "../inboxPriority";
-import { NEEDS_YOU_TITLE, endNeedsSearch, needsDisclosure, revealNeedsDisclosure } from "./needsDisclosure";
+import { NEEDS_YOU_TITLE, WITH_OTHERS_TITLE, endNeedsSearch, needsDisclosure, revealNeedsDisclosure } from "./needsDisclosure";
 
 const FILTER_KEY = "yoke.inbox.filter";
 
@@ -682,6 +683,28 @@ function handlesIn(project: string): string[] {
   return p ? ownHandles(p) : [];
 }
 
+/** The questions that wait on someone else, closed until the person opens it. */
+function withOthersSection(all: Inbox["others"], now: number, f: InboxFilter): HTMLElement | null {
+  const items = ordered(all, f, (i) => i.project, (i) => itemPriority(i.project, i.text), (i) => i.at);
+  if (!items.length) return null;
+  const rows = items.map(({ item: i, p }) => {
+    const project = state.projects.find((x) => x.id === i.project);
+    const row = button([
+      inboxKindIcon("chat"),
+      priorityIcon(p),
+      h("span", { class: "inbox-project" }, i.projectName),
+      h("span", { class: "inbox-who" }, i.who),
+      h("span", { class: "inbox-text" }, inboxLine(i.text, [...names(now), ...handlesIn(i.project)])),
+      h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
+    ], () => open(i, false), "inbox-item");
+    row.title = `Open in ${i.projectName}'s chat`;
+    const where = h("span", { class: "question-waiting", title: routeWhy(i.route) }, routeWords(i.route, viewerIn(i.project)) ?? "");
+    return h("li", {}, row, h("div", { class: "inbox-question-note" }, where, project ? questionAction(project, i.route) : null));
+  });
+  const heading = h("h2", {}, WITH_OTHERS_TITLE, h("span", { class: "with-others-count" }, String(items.length)));
+  return needsDisclosure("inbox", WITH_OTHERS_TITLE, { class: "inbox-section with-others", "aria-label": WITH_OTHERS_TITLE }, heading, h("ul", { class: "inbox-items" }, ...rows));
+}
+
 function section(title: string, all: InboxItem[], now: number, f: InboxFilter, answer = false): HTMLElement | null {
   const items = ordered(all, f, (i) => i.project, (i) => itemPriority(i.project, i.text), (i) => i.at);
   if (!items.length) return null;
@@ -822,6 +845,7 @@ export function inboxView(): HTMLElement {
     supportSection(supportMessages(f), now),
     section("Mentions", inbox.mentions, now, f),
     section("New in your threads", inbox.replies, now, f),
+    withOthersSection(inbox.others, now, f),
   ].filter((s): s is HTMLElement => s !== null);
   // A search says what it found, "Nothing in the Inbox matches" included, in place of the empty line.
   const note = applySearch(sections);
@@ -829,7 +853,7 @@ export function inboxView(): HTMLElement {
   // A filter that hides everything says so, rather than that nothing waits.
   // The filter hid something only when the Inbox holds something at all.
   const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + held.length + dms.length + support.length + handsCount() + orphans.length + projectsNeedingYou().length > 0;
-  const empty = searching ? null : isFiltered(f) && anything ? h("p", { class: "muted inbox-empty" }, FILTERED) : !nameKnown() ? null : h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.");
+  const empty = searching || sections.some((s) => !s.classList.contains("with-others")) ? null : isFiltered(f) && anything ? h("p", { class: "muted inbox-empty" }, FILTERED) : !nameKnown() ? null : h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.");
   return h(
     "main",
     { class: "form-view inbox" },
@@ -837,7 +861,8 @@ export function inboxView(): HTMLElement {
     filterBar(f),
     searching ? null : sumLine(sections),
     note,
-    ...(sections.length ? sections : [empty]),
+    empty,
+    ...sections,
     // Mentions are found by the host's name, which can't be read yet.
     nameKnown() ? null : h("p", { class: "muted inbox-note" }, "Mentions of you show once Yoke knows your name."),
   );
