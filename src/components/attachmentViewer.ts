@@ -3,6 +3,7 @@
 import { Copy, Download, MessageSquare, Video } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
+import { callOwner } from "../role";
 import { cameraToggle } from "./cameraBubble";
 import { writeClipboard } from "./copyButton";
 import { blogShare } from "./blogShare";
@@ -308,7 +309,7 @@ async function showPages(v: Viewed, pages: HTMLElement, detail: HTMLElement, not
   if (!path) return partial("The PDF isn't on this Mac.");
   const { call, host } = await backend();
   if (!open()) return;
-  if (!host) return partial("The PDF is on the project owner's Mac.");
+  if (!host) return partial(callOwner("The PDF is on the project owner's Mac."));
   let loading = false;
   const more = h("div", { class: "viewer-more", "aria-hidden": "true" });
   const add = (got: Pages) => {

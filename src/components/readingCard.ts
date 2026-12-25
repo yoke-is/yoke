@@ -1,5 +1,7 @@
 // Two people's asks side by side, read from the thread, above the Concierge's proposed reading.
 import { button, focusKeyed, h } from "../dom";
+import { chat } from "../chat";
+import { hostOnlyMark } from "../imessageLogic";
 import type { Project } from "../logic";
 import { READING_CHOICES, answerLine, choiceRefusal, type Ask, type ReadingCard } from "../readingLogic";
 import { answerReading, answersIn, answersUnread, loadAnswers, readingBusy, readingProblem, retryReading, undoReading } from "../readings";
@@ -19,7 +21,7 @@ function side(p: Project, label: string, ask: Ask, show: (id: string) => void): 
       h("p", { class: "reading-who" }, "Can't show this ask ", pill),
       h("p", { class: "muted" }, "Its message isn't in this chat, so its own words can't be shown here."));
   }
-  return h("div", { class: "reading-ask" },
+  return h("div", { class: "reading-ask", ...hostOnlyMark(chat.threads.get(p.id), ask.id) },
     h("h4", {}, label),
     h("p", { class: "reading-who" }, personPill(p, ask.author), h("span", {}, `${authorPlace(ask.author)}, ${when(ask.at)}`), pill),
     h("p", { class: "reading-words" }, ask.text));

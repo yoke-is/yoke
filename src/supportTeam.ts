@@ -60,17 +60,14 @@ export function supportTeamNow(user: string | null, then: () => void, now = Date
 /** What picking a member in the @ menu does, in project `p`. */
 export type SupportMentionAction = (p: Project, member: SupportMember) => void;
 let action: SupportMentionAction | null = null;
-let fallback: SupportMentionAction | null = null;
 
 /** Called by the piece that opens a conversation with a member; null takes it back. The @ menu offers
- *  the group only while one is set. A `fallback` (a support ticket) is used only while no piece
- *  that talks to the member themself is set. */
-export function provideSupportMention(open: SupportMentionAction | null, o: { fallback?: boolean } = {}) {
-  if (o.fallback) fallback = open;
-  else action = open;
+ *  the group only while one is set. */
+export function provideSupportMention(open: SupportMentionAction | null) {
+  action = open;
 }
 
-export const supportMentionAction = () => action ?? fallback;
+export const supportMentionAction = () => action;
 
 /** The members whose name starts with `query`, by name, or none while nothing would open. */
 export function supportChoices(members: readonly SupportMember[], query: string): SupportMember[] {
