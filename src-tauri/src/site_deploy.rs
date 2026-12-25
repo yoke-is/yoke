@@ -1228,8 +1228,9 @@ pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
     }
 }
 
-/// Re-point project `id`'s preview to the upload before the one it shows now.
-pub fn roll_back_at(base: &str, token: &Token, id: &str) -> Outcome {
+/// Re-point project `id`'s preview to the upload before the one it shows now. `stopped` is asked
+/// once there is a token, which can take a while to renew.
+pub fn roll_back_at(base: &str, token: &Token, id: &str, stopped: &dyn Fn() -> bool) -> Outcome {
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/rollback")) else {
         return refused("Yoke's server address isn't one it can deploy through.");
     };
@@ -1237,6 +1238,9 @@ pub fn roll_back_at(base: &str, token: &Token, id: &str) -> Outcome {
         Ok(token) => token,
         Err(e) => return not_rolled_back(e),
     };
+    if stopped() {
+        return refused("Everything is stopped. Resume to roll a preview back.");
+    }
     match agent()
         .post(&url)
         .set("Authorization", &format!("Bearer {token}"))
@@ -1303,6 +1307,15 @@ pub(crate) fn not_rolled_back(e: String) -> Outcome {
         NoToken::Keychain => "Yoke couldn't read or save your sign-in in the Keychain, so nothing was rolled back. Try again, and allow Yoke if your Mac asks. If it keeps happening, log in again.",
         NoToken::Unchecked => "Yoke couldn't check your sign-in, so nothing was rolled back. Check the connection and try again.",
     })
+}
+
+/// `not_rolled_back` for an account that couldn't be settled as Roll back was pressed. It may be said
+/// after a wait, to someone who has logged in since.
+pub(crate) fn not_settled(e: String) -> Outcome {
+    match crate::auth::no_token(&e) {
+        crate::auth::NoToken::SignedOut => refused("You weren't logged in to Yoke when you pressed Roll back, so nothing was rolled back. Once you're logged in, roll back again."),
+        _ => not_rolled_back(e),
+    }
 }
 
 /// Who is signed in, as their id and the name the log shows.
@@ -3391,7 +3404,7 @@ pub(crate) mod tests {
             ),
         ]);
         assert_eq!(
-            roll_back_at(&base, &token(), "01PROJECT"),
+            roll_back_at(&base, &token(), "01PROJECT", &|| false),
             Outcome::RolledBack {
                 url: "https://a.workers.dev".into()
             }
@@ -3405,7 +3418,7 @@ pub(crate) mod tests {
             "Deploys are switched off for this account. Ask for help at yoke.is/support.",
             "This preview is paused because there weren't enough credits to renew it. Deploy it again once you have credits.",
         ] {
-            assert_eq!(roll_back_at(&base, &token(), "01PROJECT"), refused(want));
+            assert_eq!(roll_back_at(&base, &token(), "01PROJECT", &|| false), refused(want));
         }
     }
 

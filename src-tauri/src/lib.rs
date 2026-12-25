@@ -2189,13 +2189,29 @@ struct SiteState {
 }
 
 fn preview_project(store: &Store, id: &str) -> R<Project> {
+    Ok(store.get_project(preview_owner(id)?)?)
+}
+
+/// The id of the project preview `id` belongs to.
+fn preview_owner(id: &str) -> R<&str> {
     if !site_deploy::valid_id(id) {
         return Err(UiError {
             kind: "invalid".into(),
             message: "This preview has an invalid ID.".into(),
         });
     }
-    Ok(store.get_project(site_deploy::project_of(id))?)
+    Ok(site_deploy::project_of(id))
+}
+
+/// `err` from reading a project, as `message` when the project is no longer in Yoke.
+fn removed_project(err: std::io::Error, message: &str) -> UiError {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => UiError {
+            kind: "invalid".into(),
+            message: message.into(),
+        },
+        _ => err.into(),
+    }
 }
 
 #[tauri::command]
@@ -2344,14 +2360,8 @@ fn deploy_preview(
     asked: site_deploy::Who,
     logged: impl FnOnce(&Project, &site_deploy::Entry),
 ) -> R<site_deploy::Entry> {
-    let removed = |err: std::io::Error| {
-        match err.kind() {
-        std::io::ErrorKind::NotFound => UiError {
-            kind: "invalid".into(),
-            message: "This project was removed from Yoke before its preview was ready, so nothing was deployed.".into(),
-        },
-        _ => err.into(),
-    }
+    let removed = |err| {
+        removed_project(err, "This project was removed from Yoke before its preview was ready, so nothing was deployed.")
     };
     let unread = |_: std::io::Error| {
         failed("Couldn't read this Mac's record of deploys, so nothing was deployed.".into())
@@ -2601,7 +2611,14 @@ fn roll_back_preview(
     logged: impl FnOnce(&site_deploy::Entry),
 ) -> R<site_deploy::Entry> {
     let refused = || stopped_refusal(stop.is_stopped(), "site_roll_back");
-    preview_project(b.store(), id)?;
+    let owner = preview_owner(id)?;
+    let project = || {
+        b.store().get_project(owner).map_err(|err| {
+            let said = "This project was removed from Yoke, so nothing was rolled back.";
+            removed_project(err, said)
+        })
+    };
+    project()?;
     if let Some(err) = refused() {
         return Err(err);
     }
@@ -2609,15 +2626,16 @@ fn roll_back_preview(
     let settled = account.settle();
     let by = account.by();
     let _changes = preview_cleanup::changing();
-    let project = preview_project(b.store(), id)?;
+    let project = project()?;
     let write = b.preview_write(&project.id);
     let _write = write.lock().unwrap_or_else(|err| err.into_inner());
     if let Some(err) = refused() {
         return Err(err);
     }
+    let stopped = || stop.is_stopped();
     let outcome = match settled {
-        Ok(()) => site_deploy::roll_back_at(relay, &account.token(), id),
-        Err(e) => site_deploy::not_rolled_back(e),
+        Ok(()) => site_deploy::roll_back_at(relay, &account.token(), id, &stopped),
+        Err(e) => site_deploy::not_settled(e),
     };
     let who = site_deploy::Who {
         by,
@@ -12277,30 +12295,40 @@ mod tests {
     /// Rolls a preview back behind another change to it, with the sign-in answering `press`
     /// before the wait and `later` after it. The answer, and how many requests were sent.
     fn roll_back_after_a_wait(press: Answer, later: Answer) -> (crate::site_deploy::Entry, usize) {
+        let now = std::sync::Arc::new(std::sync::Mutex::new(press));
+        let account = account_of(&now).named(std::sync::Arc::new(|| {
+            Some(("user_a".into(), "Ana".into()))
+        }));
+        let (answer, sent) = roll_back_while(&account, |_| *now.lock().unwrap() = later);
+        (answer.unwrap(), sent)
+    }
+
+    /// Rolls a preview back as `account` behind another change to it, with `meanwhile` done while it
+    /// waits. The answer, and how many requests were sent.
+    fn roll_back_while(
+        account: &crate::site_deploy::DeployAccount,
+        meanwhile: impl FnOnce(&std::sync::Arc<crate::stop::Stop>),
+    ) -> (super::R<crate::site_deploy::Entry>, usize) {
         let rig = crate::bridge::tests::Rig::new();
         let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
         let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
         let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
-        let now = std::sync::Arc::new(std::sync::Mutex::new(press));
-        let account = account_of(&now).named(std::sync::Arc::new(|| {
-            Some(("user_a".into(), "Ana".into()))
-        }));
         let write = rig.bridge.preview_write(&project.id);
-        let entry = std::thread::scope(|scope| {
+        let answer = std::thread::scope(|scope| {
             let changing = write.lock().unwrap();
             let roll_back = scope.spawn(|| {
-                super::roll_back_preview(&rig.bridge, &stop, &base, &account, &project.id, |_| {})
+                super::roll_back_preview(&rig.bridge, &stop, &base, account, &project.id, |_| {})
             });
             eventually("the roll back waits", || {
                 std::sync::Arc::strong_count(&write) == 3
             });
-            *now.lock().unwrap() = later;
+            meanwhile(&stop);
             drop(changing);
-            roll_back.join().unwrap().unwrap()
+            roll_back.join().unwrap()
         });
         let sent = seen.lock().unwrap().len();
-        (entry, sent)
+        (answer, sent)
     }
 
     #[test]
@@ -12324,13 +12352,82 @@ mod tests {
             (a(1), b(), "Someone else signed in to Yoke after you pressed Roll back, so nothing was rolled back. Log in with the account that deployed this preview to roll it back."),
             (offline(), b(), "Yoke couldn't check your sign-in, so nothing was rolled back. Check the connection and try again."),
             (a(1), offline(), "Yoke couldn't check your sign-in, so nothing was rolled back. Check the connection and try again."),
-            (out(), b(), "Log in to Yoke to roll the preview back."),
+            (out(), b(), "You weren't logged in to Yoke when you pressed Roll back, so nothing was rolled back. Once you're logged in, roll back again."),
             (a(1), out(), "Log in to Yoke to roll the preview back."),
         ] {
             let (entry, sent) = roll_back_after_a_wait(press, later);
             assert!(!entry.ok, "{entry:?}");
             assert_eq!(entry.reason.as_deref(), Some(why));
             assert_eq!(sent, 0, "{why}");
+        }
+    }
+
+    #[test]
+    fn a_roll_back_stopped_while_it_waits_asks_for_no_token() {
+        let unasked = std::sync::Arc::new(|| -> Answer { panic!("the sign-in was asked for") });
+        let account = crate::site_deploy::DeployAccount::asking(unasked, || Some("user_a".into()));
+        let (answer, sent) = roll_back_while(&account, |stop| {
+            stop.stop("Ada");
+        });
+        assert_eq!(answer.unwrap_err().kind, "stopped");
+        assert_eq!(sent, 0);
+    }
+
+    #[test]
+    fn a_roll_back_stopped_while_its_token_is_renewed_sends_nothing() {
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+        let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
+        let pressed = std::sync::Arc::clone(&stop);
+        let renewing = std::sync::Arc::new(move || {
+            pressed.stop("Ada");
+            Ok(crate::site_deploy::tests::token_for("user_a", 2))
+        });
+        let account = crate::site_deploy::DeployAccount::asking(renewing, || Some("user_a".into()));
+        let entry =
+            super::roll_back_preview(&rig.bridge, &stop, &base, &account, &project.id, |_| {})
+                .unwrap();
+        assert!(!entry.ok, "{entry:?}");
+        assert_eq!(
+            entry.reason.as_deref(),
+            Some("Everything is stopped. Resume to roll a preview back.")
+        );
+        assert_eq!(seen.lock().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_roll_back_of_a_removed_project_says_it_was_removed() {
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let store = crate::store::Store::new(rig.bridge.store().dir().to_path_buf());
+        let id = project.id.clone();
+        // Removed once the press is under way, then again before it.
+        let source = std::sync::Arc::new(move || {
+            store.remove_project(&id).unwrap();
+            Ok(crate::site_deploy::tests::token_for("user_a", 1))
+        });
+        let account = crate::site_deploy::DeployAccount::asking(source, || None);
+        for when in ["while it waits", "before the press"] {
+            let answer = super::roll_back_preview(
+                &rig.bridge,
+                &stop,
+                "http://127.0.0.1:9",
+                &account,
+                &project.id,
+                |_| {},
+            );
+            let said = answer.unwrap_err();
+            assert_eq!(
+                (said.kind.as_str(), said.message.as_str()),
+                (
+                    "invalid",
+                    "This project was removed from Yoke, so nothing was rolled back."
+                ),
+                "{when}"
+            );
         }
     }
 
