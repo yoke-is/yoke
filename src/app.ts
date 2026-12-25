@@ -269,10 +269,11 @@ interface SwarmReport { projects: Project[]; ready: Project[]; failed: string[];
 let swarmNotice: string | null = null;
 let projectLoad = 0;
 /** Keeps the selection on a listed project. A join still finishing isn't listed yet: the window
- *  waits on that one, not on another project. */
+ *  waits on that one, unless the person has picked another project meanwhile. */
 function selectListed() {
-  if (browserGuest && state.joined && !state.joined.member) state.selected = state.joined.room;
-  else if (!state.projects.some((p) => p.id === state.selected)) state.selected = state.projects[0]?.id ?? null;
+  if (state.projects.some((p) => p.id === state.selected)) return;
+  const joining = browserGuest && state.joined && !state.joined.member ? state.joined.room : null;
+  state.selected = joining ?? state.projects[0]?.id ?? null;
 }
 export async function loadProjects() {
   const generation = ++projectLoad;

@@ -125,3 +125,54 @@ it("keeps the invite in the Join form when the person closes the question for th
   expect(document.querySelector(".web-join-return")).toBeNull();
   expect(joins).toEqual([]);
 });
+
+it("waits on the join still finishing, but leaves someone on another project they pick meanwhile", async () => {
+  vi.resetModules();
+  document.body.innerHTML = '<div id="app"></div>';
+  const invited = "e".repeat(32);
+  const joining = { room: invited, member: "", name: "Sam", connected: false, host_online: false, admitted: false, access: "viewer", removed: false, problem: null, omitted_beads: 0, outbox: [] };
+  const onMac = { id: "mac", name: "Flower shop", folder: "", on_mac: true, kitchen: { host: "Dana's Mac", name: "" }, chief: "" };
+  const garden = { id: invited, name: "Garden", folder: "", kitchen: { host: "remote", name: "" }, chief: "" };
+  let done = false;
+  const asked: string[] = [];
+  invoke.mockImplementation(async (command: string) => {
+    asked.push(command);
+    switch (command) {
+      case "app_mode": return { mode: "guest", room: joining };
+      case "list_projects": return done ? [onMac, garden] : [onMac];
+      case "web_invites": return { invites: [], failed: false };
+      case "guest_view": return done ? { ...joining, member: "test-member", connected: true } : joining;
+      case "auth_available": return true;
+      case "auth_person": return { user_id: "test-member", name: "Sam", email: "", org: null, org_name: null };
+      case "kitchen_status": return { kitchen_id: "remote", agents: [] };
+      case "chat_history": return [];
+      case "chat_poll":
+      case "chat_outbox": return { events: [], agent_requests: [], cursor: 1, full: true };
+      case "beads_list": return { version: 1, beads: [] };
+      default: return null;
+    }
+  });
+  await import("../main");
+  const { state } = await import("../app");
+  const main = () => document.querySelector("main")?.textContent ?? "";
+  /** Back at the tab, which reads the projects and the join again. */
+  const back = async () => {
+    asked.length = 0;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(asked).toEqual(expect.arrayContaining(["web_invites", "guest_view"])));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  };
+  await vi.waitFor(() => expect(main()).toContain("Opening your project…"));
+  await back();
+  expect(main()).toContain("Opening your project…");
+
+  document.querySelector<HTMLElement>("nav.side .project-switch")!.click();
+  [...document.querySelectorAll<HTMLElement>(".project-switcher .proj")].find((row) => row.textContent?.includes("Flower shop"))!.click();
+  expect(main()).toContain("This project is still on Dana's Mac.");
+  await back();
+  expect(main(), "back at the tab while the join still waits").toContain("This project is still on Dana's Mac.");
+  done = true;
+  await back();
+  expect(state.projects.map((p) => p.name), "the joined project is listed").toContain("Garden");
+  expect(main(), "once the join has finished").toContain("This project is still on Dana's Mac.");
+});

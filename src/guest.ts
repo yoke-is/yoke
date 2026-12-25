@@ -708,7 +708,6 @@ async function refreshGuest(): Promise<GuestView | undefined> {
   // A join cut short has just finished: the list had no such project until now.
   if (browserGuest && !state.joined.member && v.member) {
     becomeGuest(v);
-    state.selected = room;
     await loadProjects();
     // More may have come while the list was read.
     return refreshGuest();
