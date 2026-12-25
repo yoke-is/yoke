@@ -928,8 +928,9 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
  * as the reply it corrects, where the chat draws it, and asks as the edit reads: one question, given
  * back as a copy with the corrected words, that a mark naming either one settles. It is open when
  * the viewer hasn't written since the reply or since the edit. Lines Yoke sends under the host's name
- * ([`yokeSentAsHost`]) are not the host writing, so they answer nothing. Yoke's note that the agents'
- * thread is paused waits, for every viewer, until the host's own word, which is what lets them go on.
+ * ([`yokeSentAsHost`]) are not the host writing, so they answer nothing. Nor does a message the viewer
+ * deleted ([`goneFrom`]). Yoke's note that the agents' thread is paused waits, for every viewer, until
+ * the host's own word, which is what lets them go on, even when it is deleted later.
  */
 export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
   return waitingAsksAt(events, viewer, reachable).map((w) => w.ask);
@@ -1002,11 +1003,13 @@ function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: Readonl
     if (hostSpoke(e)) hostWrote = true;
     // The host's own post into the agents' thread is the host writing, to the agent it went to.
     if (e.type === "agent_chat" && e.from.person && sameAuthor(HOST, viewer)) {
+      if (gone(e)) continue;
       wrote = true;
       answeredAgents.add(e.to.name);
       continue;
     }
     if ((e.type === "sent" || e.type === "steered" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) {
+      if (gone(e)) continue;
       wrote = true;
       if ((e.type === "sent" || e.type === "steered") && e.cook !== undefined) answeredAgents.add(e.cook);
       else wroteToNoAgent = true;

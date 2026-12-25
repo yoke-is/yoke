@@ -1245,3 +1245,40 @@ describe("an earlier version's notice that no reviewer came, after the viewer an
     expect(waitingAsks(events.filter((e) => e.id !== "yes"), HOST, new Set())).toHaveLength(1);
   });
 });
+
+describe("a question whose answer the viewer deleted", () => {
+  const question: ChatEvent = { type: "posted", id: "q", at: 1, file: "q.md", text: `${NEEDS_ANSWER_MARKER}\nMerge it?` };
+  const asked: ChatEvent = { type: "agent_chat", id: "a", at: 1, from: { project: "p", name: "fern" }, to: { project: "p", name: "AP" }, text: `${NEEDS_ANSWER_MARKER}\nWhich port?`, file: "a.md" };
+  const answer = (id: string, extra: object = {}): ChatEvent => ({ type: "sent", id, at: 2, text: "yes", to: "p", label: "AP", ...extra });
+  const removed = (id: string): ChatEvent => ({ type: "cancelled", id, at: 3, deleted: true });
+  const waiting = (...events: ChatEvent[]) => waitingAsks(events, HOST, new Set(["fern", "basil"])).map((e) => e.id);
+
+  it("waits again, and an answer that stays still settles it", () => {
+    expect(waiting(question)).toEqual(["q"]);
+    expect(waiting(question, answer("yes"))).toEqual([]);
+    expect(waiting(question, answer("yes"), removed("yes"))).toEqual(["q"]);
+    expect(waiting(question, answer("yes"), answer("also"), removed("yes"))).toEqual([]);
+    // Cancelled, it still stands in the chat.
+    expect(waiting(question, answer("yes"), { type: "cancelled", id: "yes", at: 3 })).toEqual([]);
+  });
+
+  it("waits again when it is an agent's, in the agents' chat", () => {
+    expect(waiting(asked, answer("yes", { cook: "fern" }))).toEqual([]);
+    expect(waiting(asked, answer("yes", { cook: "fern" }), removed("yes"))).toEqual(["a"]);
+    const post: ChatEvent = { type: "agent_chat", id: "h", at: 2, from: { project: "p", name: "Host", person: true }, to: { project: "p", name: "fern" }, text: "8080", file: "h.md" };
+    expect(waiting(asked, post)).toEqual([]);
+    expect(waiting(asked, post, removed("h"))).toEqual(["a"]);
+  });
+
+  it("waits again after an answer to several agents only once every send of it is deleted", () => {
+    const sends = ["fern", "basil"].map((cook) => answer(`to-${cook}`, { cook, group_id: "g" }));
+    expect(waiting(question, asked, ...sends, removed("to-fern"))).toEqual([]);
+    expect(waiting(question, asked, ...sends, removed("to-fern"), removed("to-basil"))).toEqual(["a", "q"]);
+  });
+
+  it("leaves paused agents going on: the word that let them stays given", () => {
+    const paused: ChatEvent = { type: "posted", id: "y", at: 1, file: "agent-thread-paused-0123456789abcdef.md", text: `${NEEDS_ANSWER_MARKER}\nPaused.` };
+    const events = [paused, answer("on"), removed("on")];
+    expect([waiting(...events), agentsPaused(events)]).toEqual([[], false]);
+  });
+});
