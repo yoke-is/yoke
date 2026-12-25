@@ -86,6 +86,8 @@ function rememberVisibility(visibility: SecretLinkVisibility, version: number, s
 export type SecretShareOpening = { create?: boolean; again?: boolean; made?: (url: string | null) => void; copied?: Promise<boolean> };
 
 export const MADE_BEFORE_HIDE = "Made before Hide sensitive data. This link still shows the original text: revoke it to stop that.";
+/** An audit log link made again, until the relay confirms the one it replaced is revoked. */
+export const REPLACED_OPEN = "The link this one replaced may still open.";
 export const IDS_SHOWN = "Made before Hide sensitive data hid task, epic and PR numbers, so this link still shows them. Make it again to hide them: the old link stops opening.";
 
 /** An action that ended well and has already said so in the status line. */
@@ -129,8 +131,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   const status = h("p", { role: "status", "aria-atomic": "true", class: "secret-share-status" });
   const hiding = hideSensitiveControl((next) => change(visibility, next));
   const madeBefore = h("p", { class: "made-before-hide" }, MADE_BEFORE_HIDE);
-  const makeAgain = button("Make link again", () => remake(), "btn make-link-again");
-  const idsShown = h("div", { class: "ids-shown" }, h("p", {}, IDS_SHOWN), makeAgain);
+  const makeAgain = button(item.audit ? "Revoke the old link" : "Make link again", () => remake(), "btn make-link-again");
+  const idsShown = h("div", { class: "ids-shown" }, h("p", {}, item.audit ? REPLACED_OPEN : IDS_SHOWN), makeAgain);
   const address = h("input", { "aria-label": "Secret link", readonly: "", type: "url" });
   const noLink = h("span", { class: "secret-share-muted" }, "No link yet");
   const linkLabel = document.createTextNode("Create link");
@@ -316,9 +318,9 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     else if (!hiding.element.isConnected) description.after(hiding.element);
     if (!before) madeBefore.remove();
     else if (!madeBefore.isConnected) description.after(madeBefore);
-    const ids = !!link?.ids_shown && !link.pending && visibility === "anyone";
+    const ids = !!link?.ids_shown && !link.pending && (!!item.audit || visibility === "anyone");
     if (!ids) idsShown.remove();
-    else if (!idsShown.isConnected) hiding.element.after(idsShown);
+    else if (!idsShown.isConnected) (hiding.element.isConnected ? hiding.element : description).after(idsShown);
     makeAgain.disabled = busy;
     hiding.input.checked = hide;
     hiding.input.disabled = busy || !!link?.pending || !!link?.sending || hideLocked() || (!!item.stream && !!link);
@@ -449,23 +451,26 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       }
     }, true);
   }
-  /** Makes a message link that still shows ids again for the audience it has, ids hidden. */
+  /** Makes a message link that still shows ids again for the audience it has, ids hidden. For an
+   *  audit log link the same call only finishes revoking the one it replaced. */
   function remake() {
     const current = link;
     if (!current?.ids_shown || current.pending) return Promise.resolve();
-    return run("making the link again", "", "Couldn't make the link again.", async () => {
-      making = "Making the link again…";
+    return run(item.audit ? "revoking the old link" : "making the link again", "", item.audit ? "Couldn't revoke the old link." : "Couldn't make the link again.", async () => {
+      if (!item.audit) making = "Making the link again…";
       refresh();
       try {
         link = await actions.setVisibility(current, current.visibility, current.hide ?? true, lifetime.signal);
       } catch (error) {
+        // The old link is revoked before anything else, so this one is as it was.
+        if (item.audit) throw error;
         link = { ...current, url: "", pending: "visibility" };
         throw error;
       }
       visibility = link.visibility;
       hide = link.hide ?? hide;
       if (dialog.open) {
-        status.textContent = "Made a new link with task, epic and PR numbers hidden. The old one no longer opens.";
+        status.textContent = item.audit ? "The old link no longer opens." : "Made a new link with task, epic and PR numbers hidden. The old one no longer opens.";
         throw new Settled();
       }
     }, true);

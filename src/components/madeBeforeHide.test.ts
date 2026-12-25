@@ -175,6 +175,7 @@ it("lists an audit log link whose earlier one may still open with Revoke alone",
   forgetMadeBefore();
   madeBeforeBar();
   await settle();
+  expect(madeBeforeBar()!.querySelector(".made-before-head p")!.textContent).toBe("These 2 links may show more than you mean them to. Each row says why. Revoke any you no longer want open.");
   expect(rows()).toEqual([
     "Garden: audit logthe link it replaced may still openRevoke",
     "Garden: task-mb1still shows its original textRevoke",

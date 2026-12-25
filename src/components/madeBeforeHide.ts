@@ -136,6 +136,8 @@ export function madeBeforeBar(): HTMLElement | null {
     ? n === 1
       ? "This link was made again, but the one it replaced may still open. Revoke it to close both."
       : `These ${n} links were made again, but the ones they replaced may still open. Revoke each to close both.`
+    : audits
+    ? `These ${n} links may show more than you mean them to. Each row says why. Revoke any you no longer want open.`
     : ids === 0
     ? n === 1
       ? "This link was made before Hide sensitive data and still shows its original text to anyone who has it. Revoke any you no longer want open."

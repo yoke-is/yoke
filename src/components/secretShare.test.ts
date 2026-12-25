@@ -889,3 +889,29 @@ it("says a link given out doesn't open yet when its item couldn't be sent, and s
   again.settle({ url, visibility: "members", hide: true });
   await vi.waitFor(() => expect(visibility(reopened).disabled).toBe(false));
 });
+
+it("says an audit link's earlier one may still open, and revokes that one alone", async () => {
+  for (const audit of ["entry", "log"] as const) {
+    // The Mac says `ids_shown` of any link made again until the one it replaced is revoked.
+    const link: Link = { url, visibility: "anyone", hide: false, ids_shown: true };
+    const actions = service();
+    const dialog = open({ title: "Audit log", audit, link }, actions);
+    expect(dialog.textContent).toContain("The link this one replaced may still open.");
+    expect(dialog.textContent).not.toContain("task, epic and PR numbers");
+    expect([...dialog.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Make link again");
+
+    // The relay refuses: the link shown still works, and the old one can be tried again.
+    actions.setVisibility.mockRejectedValueOnce(new Error("offline"));
+    button(dialog, "Revoke the old link").click();
+    await vi.waitFor(() => expect(dialog.querySelector('[role="status"]')!.textContent).toContain("Couldn't revoke the old link."));
+    expect(dialog.querySelector<HTMLInputElement>('input[type="url"]')!.value).toBe(url);
+
+    actions.setVisibility.mockResolvedValueOnce({ url, visibility: "anyone", hide: false });
+    button(dialog, "Revoke the old link").click();
+    await vi.waitFor(() => expect(dialog.querySelector('[role="status"]')!.textContent).toBe("The old link no longer opens."));
+    expect(actions.setVisibility).toHaveBeenLastCalledWith(link, "anyone", false, expect.anything());
+    expect(dialog.textContent).not.toContain("may still open");
+    expect(dialog.querySelector<HTMLInputElement>('input[type="url"]')!.value).toBe(url);
+    dialog.close();
+  }
+});
