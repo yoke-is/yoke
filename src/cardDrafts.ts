@@ -52,8 +52,19 @@ function save(project: string) {
   } catch { /* kept until Yoke quits */ }
 }
 
+/** How many times each project's drafts were forgotten. */
+const forgotten = new Map<string, number>();
+
+/** Whether `project`'s drafts are still the ones there were at this call. A post or words that
+ *  settle after they were forgotten are kept nowhere, even once the project is added again. */
+export function cardDraftsStand(project: string): () => boolean {
+  const at = forgotten.get(project);
+  return () => forgotten.get(project) === at;
+}
+
 /** A project removed from Yoke, or left, takes its unsent words with it. */
 export function forgetCardDrafts(project: string) {
+  forgotten.set(project, (forgotten.get(project) ?? 0) + 1);
   cache.delete(project);
   for (const post of [...going]) if (post.project === project) going.delete(post);
   try { localStorage.removeItem(key(project)); } catch { /* nothing kept */ }

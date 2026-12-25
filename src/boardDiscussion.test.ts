@@ -371,3 +371,50 @@ it("adds words still being heard when the card closed after its earlier ones, in
   expect(cardDraft(room.id, "demo-2")).toBe("Ship the memo. Then tell Ana.");
   made.mockRestore();
 });
+
+it("keeps nothing of a removed project when a post about its card then fails, even once it is added again", async () => {
+  let finish!: (failure: string | null) => void;
+  const links = { discussion: () => [], discuss: () => new Promise<string | null>((done) => (finish = done)) };
+  const { el, ready } = open(links, "demo-2");
+  await ready;
+  typeInCard(el, "Going now");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  leaveBoard();
+  forgetCardDrafts(room.id);
+  const again = open(links, "demo-2");
+  await again.ready;
+  finish("Not sent.");
+  await new Promise((r) => setTimeout(r, 0));
+  expect(savedDrafts()).toBeNull();
+  expect(cardBox(again.el)!.value).toBe("");
+  expect(again.el.querySelector(".discussion-error")).toBeNull();
+});
+
+it.each([["before", true], ["after", false]])("keeps nothing of a project removed %s its card closed when words still being heard come in", async (_when, first) => {
+  let heard!: (words: string) => void;
+  const real = composers.cardComposer;
+  const made = vi.spyOn(composers, "cardComposer").mockImplementationOnce((opts) => ({ ...real(opts), release: () => new Promise((done) => (heard = done)) }));
+  const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
+  await ready;
+  typeInCard(el, "Ship the memo.");
+  if (first) forgetCardDrafts(room.id);
+  leaveBoard();
+  if (!first) forgetCardDrafts(room.id);
+  heard("Then tell Ana.");
+  await new Promise((r) => setTimeout(r, 0));
+  expect(savedDrafts()).toBeNull();
+  made.mockRestore();
+});
+
+it("saves nothing typed or sent on a card still open when its project is removed", async () => {
+  const discuss = vi.fn(() => new Promise<string | null>(() => {}));
+  const { el, ready } = open({ discussion: () => [], discuss }, "demo-2");
+  await ready;
+  forgetCardDrafts(room.id);
+  typeInCard(el, "Going now");
+  expect(savedDrafts()).toBeNull();
+  cardSend(el).click();
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalled());
+  expect(savedDrafts()).toBeNull();
+});

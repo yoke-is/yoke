@@ -28,7 +28,7 @@ import { informedNote, type ArciLists } from "./arciNotice";
 import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
-import { cardDraft, cardPostGoing, keepCardDraft } from "./cardDrafts";
+import { cardDraft, cardDraftsStand, cardPostGoing, keepCardDraft } from "./cardDrafts";
 import { taskTextRuns } from "./taskTextLogic";
 import { prReferences } from "./prReferenceLogic";
 import { chiclet } from "./components/chiclet";
@@ -3260,6 +3260,8 @@ class Board {
   /** The open card's message box, made when the card first shows one and kept until it closes. */
   private composer: CardComposer | null = null;
   private composerHidden = false;
+  /** False once the project's drafts were forgotten: the open box's words are then kept nowhere. */
+  private draftsStand = () => true;
 
   /** Put the card's message box at its foot, or take it away where this person may not write. */
   private placeComposer(drawer: HTMLElement | null) {
@@ -3283,15 +3285,18 @@ class Board {
 
   private makeComposer(id: string, epic: boolean): CardComposer {
     const at = cardAt(this.project.id, id);
+    const stand = this.draftsStand = cardDraftsStand(this.project.id);
     const made: CardComposer = cardComposer({
       project: this.project.id, card: id, epic, draft: cardDraft(this.project.id, id),
-      keep: (words) => keepCardDraft(this.project.id, id, words),
+      keep: (words) => {
+        if (stand()) keepCardDraft(this.project.id, id, words);
+      },
       send: async (words) => {
         discussionErrors.delete(at);
         const bead = this.beads?.find((b) => b.id === id);
         const data = this.detail?.id === id ? this.detail.data : null;
         const holder = (data && !("kind" in data) ? data.bead.assignee : null) || bead?.assignee || null;
-        const settled = cardPostGoing(this.project.id, id, words);
+        const settled = stand() ? cardPostGoing(this.project.id, id, words) : () => {};
         let failure: string | null;
         try {
           failure = await this.links.discuss!(id, words, epic, holder);
@@ -3302,6 +3307,7 @@ class Board {
         }
         if (!failure) return;
         if (this.composer === made) throw { kind: "send", message: failure };
+        if (!stand()) return;
         // The card closed or opened again while it went, maybe on the Board the person came back to.
         discussionErrors.set(at, failure);
         giveBack(this.project.id, id, words);
@@ -3319,10 +3325,11 @@ class Board {
    *  the words already, but for any still being transcribed. */
   private leaveComposer() {
     const old = this.composer;
+    const stand = this.draftsStand;
     this.composer = null;
     if (!old) return;
     old.el.remove();
-    void old.release().then((said) => giveBack(this.project.id, old.card, said, true));
+    void old.release().then((said) => stand() && giveBack(this.project.id, old.card, said, true));
   }
 
   /** Words for `card` go in its open box; false when it has none. */
