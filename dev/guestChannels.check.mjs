@@ -1,5 +1,5 @@
 // An invited person's Channels panel: the channels they can read and no other, each with only its
-// own messages, and a message sent in one stays there. With an older host there is no panel.
+// own messages, and a message sent in one stays there. With an older host it says why it lists none.
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 
@@ -69,7 +69,7 @@ try {
   await panel.locator('[data-channel="c-build"]').click();
   await page.getByRole("heading", { name: "Agents in #build" }).waitFor();
   assert.deepEqual(await listed.allTextContents(), ["mock"]);
-  assert.equal(await panel.locator(".channel-row-actions").count(), 0, "changing a channel is the host's");
+  assert.equal(await panel.locator(".channel-settings").count(), 0, "changing a channel is the owner's");
   assert.match(await page.locator(".composer-wrap [data-placeholder]").first().getAttribute("data-placeholder"), /^Message mock /);
   await box.fill("Is the build green?");
   await box.press("Enter");
@@ -80,7 +80,7 @@ try {
   await page.getByText("Only @mock can be asked in build.").first().waitFor();
   await page.evaluate(() => localStorage.clear());
 
-  // An invited Owner adds a public channel, then a private one for Ana, and can undo each while empty.
+  // An invited Admin adds a public channel, then a private one for Ana, and can undo each while empty.
   await open("mode=guest&access=owner");
   await panel.getByText("launch").waitFor();
   const add = panel.getByRole("button", { name: "Add a channel" });
@@ -90,6 +90,11 @@ try {
   await shot(page, "owner-add-form");
   await panel.getByRole("button", { name: "Add", exact: true }).click();
   await panel.locator(".channel-row.current", { hasText: "press" }).waitFor();
+  // In it from the start: Leave beside Undo, and nothing to join.
+  await panel.getByRole("button", { name: "Leave press", exact: true }).waitFor();
+  assert.equal(await panel.getByRole("button", { name: "Join press", exact: true }).count(), 0);
+  assert.equal(await panel.getByRole("button", { name: "Undo", exact: true }).count(), 1);
+  await shot(page, "owner-public-added");
   await add.click();
   await panel.getByLabel("Channel name").fill("plans");
   await panel.getByText("Everyone in the project").click();
@@ -106,10 +111,46 @@ try {
   assert.ok((await names()).includes("press"));
   await page.evaluate(() => localStorage.clear());
 
+  // A public channel he hasn't joined has Join by its name; Leave, once he opens it, undoes it.
+  for (const [colorScheme, ink, paper] of [["light", "rgb(21, 20, 15)", "rgb(255, 255, 255)"], ["dark", "rgb(239, 236, 228)", "rgb(24, 23, 21)"]]) {
+    await page.emulateMedia({ colorScheme });
+    await page.evaluate(() => localStorage.clear());
+    await open("mode=guest&joinchannel");
+    const join = panel.getByRole("button", { name: "Join engineering", exact: true });
+    await join.waitFor();
+    assert.equal(await panel.locator(".channel-join").count(), 1, "only the one he isn't in");
+    const [name, at] = [await panel.locator('[data-channel="c-engineering"] .channel-name').boundingBox(), await join.boundingBox()];
+    assert.ok(at.x >= name.x + 40 && Math.abs(at.y + at.height / 2 - name.y - name.height / 2) < 4, `Join isn't right of the name: ${JSON.stringify([name, at])}`);
+    const look = await join.evaluate((b) => { const s = getComputedStyle(b); return [s.borderColor, s.color, s.backgroundColor]; });
+    assert.deepEqual(look, ["rgb(255, 178, 0)", ink, paper], "amber stroke, the text's colour on the page's");
+    await shot(page, `guest-join-${colorScheme}`);
+    await join.click();
+    await join.waitFor({ state: "detached" });
+    await panel.locator('[data-channel="c-engineering"]').click();
+    const leave = panel.getByRole("button", { name: "Leave engineering", exact: true });
+    await leave.waitFor();
+    await shot(page, `guest-joined-${colorScheme}`);
+    await leave.click();
+    await join.waitFor();
+  }
+  await page.setViewportSize({ width: 400, height: 800 });
+  await page.locator(".window.compact-guest").waitFor();
+  await panel.getByRole("button", { name: "Join engineering", exact: true }).scrollIntoViewIfNeeded();
+  await shot(page, "guest-join-narrow");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.evaluate(() => localStorage.clear());
+
   await open("mode=guest&oldhost");
   await page.locator(".thread").getByText("Launch is Thursday").waitFor();
-  assert.equal(await panel.count(), 0, "an older host shares no channels");
-  console.log("Guest channels: General, launch and design listed, hiring never named, a message sent in launch stays there, build lists and writes to its one agent, an Owner adds a public and a private one, and no panel with an older host.");
+  await panel.getByText("The channel list hasn't arrived yet").waitFor();
+  assert.deepEqual(await names(), [], "an older host shares no channels");
+  await shot(page, "guest-no-channels");
+  await page.setViewportSize({ width: 400, height: 800 });
+  await page.locator(".window.compact-guest").waitFor();
+  const [note, whole] = [await panel.boundingBox(), await page.locator(".thread-box > .thread").boundingBox()];
+  assert.ok(note.y + note.height <= whole.y + 1 && note.height < 120 && whole.height > 200, `the note takes the thread's room: ${JSON.stringify([note, whole])}`);
+  await shot(page, "guest-no-channels-narrow");
+  console.log("Guest channels: General, launch and design listed, hiring never named, a message sent in launch stays there, build lists and writes to its one agent, engineering is joined and left, an Admin adds a public and a private one, and a panel that says why it lists none with an older host.");
 } finally {
   await browser.close();
 }
