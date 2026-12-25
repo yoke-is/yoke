@@ -43,19 +43,19 @@ export const dismissedBefore = (item: DismissItem, when: number) => isDismissed(
 export const anyDismissed = (kind: string) => [...saved.keys(), ...sending.keys()].some((key) => kindOf(key) === kind && !!kept(key));
 
 /** The notice as `at` shows it: its own, and in the Inbox also that nothing could be read. `back` is
- *  what its button puts back. Only what is still dismissed counts: an item can stop waiting, or ask
+ *  what its button puts back, `undo` when that is the last dismissal. Only what is still dismissed counts: an item can stop waiting, or ask
  *  something new, while the notice is up. */
-export function dismissNotice(at: string): { problem: string; back: readonly DismissItem[] } {
-  if (place !== at) return { problem: at === INBOX && unread ? UNREAD : "", back: [] };
+export function dismissNotice(at: string): { problem: string; back: readonly DismissItem[]; undo: boolean } {
+  if (place !== at) return { problem: at === INBOX && unread ? UNREAD : "", back: [], undo: false };
   shown = true;
   const off = (items: readonly DismissItem[]) => items.filter((i) => kept(i.key));
   if (failed) {
     failed.seen = true;
     const items = failed.dismissed ? failed.items : off(failed.items);
-    if (items.length) return { problem: `${named(items)} ${items.length === 1 ? "wasn't" : "weren't"} ${failed.dismissed ? "dismissed" : "put back"}. Try again.`, back: failed.dismissed ? [] : items };
+    if (items.length) return { problem: `${named(items)} ${items.length === 1 ? "wasn't" : "weren't"} ${failed.dismissed ? "dismissed" : "put back"}. Try again.`, back: failed.dismissed ? off(latest) : items, undo: failed.dismissed };
   }
   const back = off(latest);
-  return { problem: unread && !back.length ? UNREAD : "", back };
+  return { problem: unread && !back.length ? UNREAD : "", back, undo: true };
 }
 
 /** Before each redraw: the notice ends once the person leaves the Inbox, or the panel it is in. */

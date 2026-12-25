@@ -479,6 +479,37 @@ it("a failed Put back of an item that then stops waiting has nothing left to say
   expect([core.items.size, $(".inbox-dismissed-note")]).toEqual([0, null]);
 });
 
+it("a dismissal that wasn't saved doesn't take the Undo of the next one, which was", async () => {
+  for (const name of ["checklist item", "project row"]) kinds[name].wait();
+  const w = await open();
+  const base = app.call.getMockImplementation()!;
+  let first = true;
+  app.call.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === "inbox_dismiss" && first) { first = false; throw new Error("disk full"); }
+    return base(cmd, args);
+  });
+  const [one, two] = dismissButtons();
+  one.click();
+  two.click();
+  await w.settle();
+  app.call.mockImplementation(base);
+  expect([[...core.items.keys()], $(".inbox-dismissed-note")?.textContent]).toEqual([["project|p"], "“Sign in” wasn't dismissed. Try again. Dismissed “AD is blocked”. Undo"]);
+  $(".inbox-dismissed-note button")!.click();
+  await w.settle();
+  expect([w.badge(), $(".inbox-dismissed-note")]).toEqual([2, null]);
+});
+
+it("news of a task taken off the checklist isn't unread: no row shows it", async () => {
+  news("t-2", 1);
+  core.hands = [{ id: "h2", project: "p", source: "task/p/t-2", need: { title: "Rotate the key", steps: ["Open it."] }, done: true, active: true }];
+  const w = await open();
+  const { inboxUnreadCount } = await import("./inboxView");
+  expect([w.badge(), inboxUnreadCount()]).toEqual([0, 0]);
+  core.hands = [];
+  await (await import("./hands")).refreshHands(true);
+  expect([w.badge(), inboxUnreadCount()]).toEqual([1, 1]);
+});
+
 it("an Undo that fails after the person left the Inbox says so when they are back", async () => {
   kinds["project row"].wait();
   const w = await open();

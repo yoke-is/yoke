@@ -429,7 +429,7 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
  *  Hands items and tasks that need you stay out: seeing them doesn't settle them, so they would
  *  keep the pill red for good. */
 export function inboxUnreadCount(): number {
-  return state.role === "guest" ? 0 : inboxUnread(listedInbox()) + listed(taskNews(), newsItem).length + listed(directMessages(), dmItem).length + listed(supportMessages(), supportItem).length + listed(requests(), requestItem).length + listed(ownAgentAsks(), agentAskItem).length;
+  return state.role === "guest" ? 0 : inboxUnread(listedInbox()) + listed(taskNews(), newsItem).filter((n) => !handledTaskIds(n.project).has(n.id)).length + listed(directMessages(), dmItem).length + listed(supportMessages(), supportItem).length + listed(requests(), requestItem).length + listed(ownAgentAsks(), agentAskItem).length;
 }
 
 /** The projects with something that needs the person and no row of its own here, and what it is. A

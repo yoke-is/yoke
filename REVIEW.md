@@ -111,6 +111,8 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    The host also asked (msg-01MADQTHXVTZV6469905F58PJ6) that folding a Mac in the Agents
    panel hides every agent on it, its Concierge too; the Mac's row, or its folded person's,
    keeps the red count.
+   And (msg-01MAG97RG1759C1VSQ287237YY) that an item the person dismisses from the Inbox
+   leaves it until it asks something new.
    A rule that clears or hides such a row on its own is replayed over the host's saved
    history first, and the PR gives both counts: the rows it rightly clears and the rows it
    would close while they are still owed. Evidence tied to the item, such as a marker

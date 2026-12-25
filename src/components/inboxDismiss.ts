@@ -55,12 +55,12 @@ async function restore(back: readonly DismissItem[], next?: string) {
 let note: { from: string; el: HTMLElement } | null = null;
 
 export function dismissedNote(at = INBOX): HTMLElement | null {
-  const { problem, back } = dismissNotice(at);
+  const { problem, back, undo: last } = dismissNotice(at);
   if (!back.length && !problem) return null;
   const from = JSON.stringify([at, back.map((i) => [i.key, i.title]), problem]);
   if (note?.from === from) return note.el;
-  const undo = back.length ? focusKeyed(button(problem ? "Put back" : "Undo", () => void restore(dismissNotice(at).back), "link"), "inbox-dismiss-undo") : null;
-  const el = h("p", { class: "inbox-dismissed-note", role: "status" }, problem || `Dismissed ${named(back)}.`, undo ? " " : null, undo);
+  const undo = back.length ? focusKeyed(button(last ? "Undo" : "Put back", () => void restore(dismissNotice(at).back), "link"), "inbox-dismiss-undo") : null;
+  const el = h("p", { class: "inbox-dismissed-note", role: "status" }, [problem, last && back.length ? `Dismissed ${named(back)}.` : ""].filter(Boolean).join(" "), undo ? " " : null, undo);
   note = { from, el };
   return el;
 }
