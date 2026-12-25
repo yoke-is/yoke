@@ -741,9 +741,13 @@ function draftFor(p: Project, id: string, edit: (draft: string) => string) {
   applyDraft(p, text, text.length);
 }
 
-/** Put `text`, a message that didn't go, back in `p`'s box to edit, after what is drafted there. */
-export function editAgain(p: Project, text: string) {
-  draftFor(p, "", (draft) => `${draft.trimEnd()}${draft.trim() ? "\n\n" : ""}${text}`);
+/** Put `text`, a message that didn't go, back in the box of `p`'s channel to edit. False, changing
+ *  nothing, when words are drafted there: joined to them, it could go to someone else. */
+export function editAgain(p: Project, text: string): boolean {
+  const live = built && current?.id === p.id && !placeOf(p.id) ? built : null;
+  if ((live ? live.text.value : (drafts.get(p.id) ?? "")).trim()) return false;
+  draftFor(p, "", () => text);
+  return true;
 }
 
 /** Stage an editable correction; the person still chooses when to send it. */

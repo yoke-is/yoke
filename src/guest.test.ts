@@ -1050,7 +1050,7 @@ describe("pending turns", () => {
     }
   });
 
-  it("puts a message to an Owner's own agent that is refused later back in the box, after what is written there since", async () => {
+  it("puts a message to an Owner's own agent that is refused later back in the box once that is empty", async () => {
     const project = { id: "r", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
     const { composer } = await import("./components/composer");
     const m = { id: "o1", at: 1, text: "@finch check the page", agent: { member: "m-dana", name: "finch" } };
@@ -1065,13 +1065,23 @@ describe("pending turns", () => {
     app.state.joined = view({ admitted: true, access: "collaborator", host_online: true, outbox: [refused] });
     box().value = "Something new";
     box().dispatchEvent(new Event("input", { bubbles: true }));
+    // After other words it would no longer start with its agent's name, and go to the Concierge.
     press("Edit")!.click();
-    expect(box().value).toBe("Something new\n\n@finch check the page");
+    expect(box().value).toBe("Something new");
+    expect(document.body.textContent).toContain("Send or clear what's in the message box first, then press Edit.");
+    expect(app.call).not.toHaveBeenCalledWith("guest_dismiss", expect.anything());
+    box().value = "";
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+    press("Edit")!.click();
+    expect(box().value).toBe("@finch check the page");
     // Only once the box has the words does the row that kept them go.
     expect(app.call).toHaveBeenCalledWith("guest_dismiss", { id: "r", msg: "o1" });
-    // A Viewer has no box to put them in, and the project's own agents' messages stay as they were.
-    app.state.joined = view({ admitted: true, access: "viewer", outbox: [refused] });
-    expect(press("Edit")).toBeUndefined();
+    // Someone with no box to put them in gets none, and the project's own agents' messages stay as they were.
+    for (const shut of [{ access: "viewer" }, { access: "collaborator", removed: true }]) {
+      app.state.joined = view({ admitted: true, outbox: [refused], ...shut });
+      expect(press("Edit")).toBeUndefined();
+      expect(press("Dismiss")).toBeDefined();
+    }
     app.state.joined = view({ admitted: true, access: "collaborator", outbox: [{ ...refused, agent: undefined }] });
     expect(press("Edit")).toBeUndefined();
   });

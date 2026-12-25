@@ -960,7 +960,9 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
     if (cancel && isCancelling(m.id)) (cancel as HTMLButtonElement).disabled = true;
     const dismiss = () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest, (error: unknown) => toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't dismiss that message." })));
     // An Owner's own agent takes words alone, so the box can hold all of what was sent.
-    const edit = done && m.agent && v.access !== "viewer" ? button("Edit", () => (editAgain(p, m.text), dismiss()), "link") : null;
+    const edit = done && m.agent && v.access !== "viewer" && !shutOut(v)
+      ? button("Edit", () => (editAgain(p, m.text) ? dismiss() : toast("Send or clear what's in the message box first, then press Edit.")), "link")
+      : null;
     return h(
       "div",
       { class: "msg spoken me pending" },
