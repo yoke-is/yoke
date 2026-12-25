@@ -15,7 +15,7 @@ vi.mock("./inboxArrival", () => arrival);
 vi.mock("./markdownView", () => ({ markdown: (text: string) => [document.createTextNode(text)] }));
 vi.mock("../stopSignal", () => ({ connectionsRunning: () => true }));
 const item = { id: "one", project: "p", source: "reply", need: { title: "Finish sign-in", steps: ["Open Accounts.", "Finish browser sign-in."] }, done: false, active: true };
-const snap = (items: (typeof item & { settled?: string })[] = [{ ...item }]) => ({ items });
+const snap = (items: (typeof item & { settled?: string; todo?: string })[] = [{ ...item }]) => ({ items });
 beforeEach(() => { vi.resetModules(); app.call.mockReset(); app.render.mockReset(); app.select.mockReset(); app.setMode.mockReset(); app.setView.mockReset(); tellAboutTask.mockReset(); app.state.role = "host"; live.open.clear(); live.closed.clear(); live.sending.clear(); live.note.clear(); document.body.replaceChildren(); });
 const draw = (hands: typeof import("./hands")) => {
   const s = hands.handsSection();
@@ -63,6 +63,16 @@ it("says why Yoke marked an item handled, and drops that once Undo puts it back"
   await Promise.resolve(); draw(hands);
   expect(document.querySelector(".hands-settled")).toBeNull();
   expect(hands.handsCount()).toBe(1);
+});
+it("says in one line what is left to do, until the item is handled", async () => {
+  const hands = await import("./hands");
+  let snapshot = snap([{ ...item, todo: "Sign in to the registrar." }]);
+  app.call.mockImplementation(async () => structuredClone(snapshot));
+  await hands.refreshHands(true); draw(hands);
+  expect(document.querySelector(".hands-todo")!.textContent).toBe("What to do: Sign in to the registrar.");
+  snapshot = snap([{ ...item, done: true, todo: "Sign in to the registrar." }]);
+  await hands.refreshHands(true); draw(hands);
+  expect(document.querySelector(".hands-todo")).toBeNull();
 });
 it("does not let an older refresh overwrite a completed choice", async () => {
   const hands = await import("./hands");

@@ -1150,6 +1150,25 @@ impl Threads {
         self.dir.join(format!("{thread}.jsonl"))
     }
 
+    /// The events in the last `bytes` of the thread, oldest first.
+    pub(crate) fn latest(&self, thread: &str, bytes: u64) -> io::Result<Vec<Event>> {
+        check_name(thread)?;
+        let mut file = match fs::File::open(self.path(thread)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let from = file.metadata()?.len().saturating_sub(bytes);
+        file.seek(SeekFrom::Start(from))?;
+        let mut end = Vec::new();
+        file.read_to_end(&mut end)?;
+        // A line cut in two at the start isn't an event, so it is skipped like a torn last one.
+        Ok(end
+            .split(|b| *b == b'\n')
+            .filter_map(|line| serde_json::from_slice(line).ok())
+            .collect())
+    }
+
     /// The thread's events, oldest first. A torn last line is skipped.
     pub fn load(&self, thread: &str) -> io::Result<Vec<Event>> {
         check_name(thread)?;
