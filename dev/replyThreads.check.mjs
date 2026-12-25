@@ -36,7 +36,7 @@ async function run(engine) {
     const errors = [];
     page.on('pageerror', (e) => { if (!/access control/.test(e.message)) errors.push(e.message); });
     await page.addInitScript(([id, events]) => localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events)), [ID, events]);
-    await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none`);
+    await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&ownphoto&update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.evaluate(async (id) => { const app = await import('/src/app.ts'); app.select(id); await app.setView('chat'); }, ID);
     const channel = page.locator('.thread');
@@ -50,6 +50,14 @@ async function run(engine) {
     const bar = (root) => channel.locator(`.thread-bar[data-thread="${root}"]`);
     assert.match(await bar('a').innerText(), /4 replies/);
     assert.equal(await bar('a').locator('.thread-faces > *').count(), 3, 'the agent, Sam and the host');
+    // Your own picture, and an agent's name: hovering takes the innermost tooltip under the pointer.
+    await bar('a').locator('.thread-faces .member-avatar[title="Ana Lee"] img').waitFor();
+    const mark = bar('a').locator('.thread-agent');
+    const tip = await mark.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2).closest('[title]').title;
+    });
+    assert.equal(tip, 'AD', 'the agent as its answers are headed, not what runs it');
     assert.match(await bar('d').innerText(), /1 reply[\s\S]*Needs your answer/);
     assert.equal(await bar('p').count() + await bar('e').count(), 0, 'nothing under a message with no replies');
     await shot('channel');

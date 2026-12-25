@@ -3,6 +3,7 @@ import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
 import { allocationOverlay } from "./components/allocation";
 import { notePlace } from "./nav";
+import { ownerAskBar } from "./components/ownerAsk";
 import { limitBar, setLimitAccountsFromSettings, setLimitMovePaused, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
@@ -41,6 +42,7 @@ import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chat
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
+import { arrivalBar } from "./components/inboxArrival";
 import { dmPanel } from "./components/dmPanel";
 import { clearForSupport, supportDmPanel } from "./components/supportDmPanel";
 import { offerSupportDm, startSupportPolling } from "./supportDm";
@@ -180,7 +182,7 @@ function renderWindow(came?: ReadonlySet<string>) {
   root.classList.toggle("is-stopped", bar !== null);
   const limits = limitBar();
   // A guest in the browser holds no links of its own to list.
-  const top = [browserGuest ? browserMacBanner() : null, browserGuest ? invitations(start) : null, bar, limits, browserGuest ? null : madeBeforeBar()].filter((x): x is HTMLElement => x !== null);
+  const top = [browserGuest ? browserMacBanner() : null, browserGuest ? invitations(start) : null, bar, limits, ownerAskBar(), browserGuest ? null : madeBeforeBar()].filter((x): x is HTMLElement => x !== null);
   root.classList.toggle("has-bar", top.length > 0);
   if (state.mode.kind !== "settings" && inSettings) {
     // However Settings was left (the breadcrumb, a project, Add project), pick up its bots;
@@ -338,7 +340,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   }
   const className = `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${thread ? " thread-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}`;
   const beforeDialog = [
-    compact ? bar : nav, compact ? nav : bar, main, thread, panel, taskPanel,
+    compact ? bar : nav, compact ? nav : bar, arrivalBar(p), main, thread, panel, taskPanel,
     settled(parts, "side handle", came, compact || sideCollapsed() ? null : paneHandle("side")), settled(parts, "panel handle", came, !compact && panel && !side && !thread ? paneHandle("panel") : null), liveOverlay(),
   ];
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available,

@@ -8,16 +8,21 @@
 import { Refused } from "./projectLog";
 
 export interface LeaseEnv {
-  /** Minutes a lease lasts without being renewed. */
+  /** Minutes a lease lasts without being renewed, at least `SHORTEST_LEASE_MINUTES`. */
   LEASE_MINUTES?: string;
 }
 
 export const LEASE_MINUTES = 10;
 
+/** A node starts ending an agent at nine tenths of its lease and gives it 5 s to exit before killing
+ *  it (`runs_out` in src-tauri/src/yoked/work.rs, `STOP_GRACE_SECS` in contract.rs). This leaves it
+ *  18 s, so nothing there still works on the task when another Mac may take it. */
+const SHORTEST_LEASE_MINUTES = 3;
+
 /** How long a lease lasts without being renewed, in ms. */
 export function leaseMs(env: LeaseEnv): number {
   const minutes = Number(env.LEASE_MINUTES);
-  return (Number.isFinite(minutes) && minutes > 0 ? minutes : LEASE_MINUTES) * 60_000;
+  return (Number.isFinite(minutes) && minutes > 0 ? Math.max(minutes, SHORTEST_LEASE_MINUTES) : LEASE_MINUTES) * 60_000;
 }
 
 /** Who a change is recorded as by when the server makes it and nobody asked. */
