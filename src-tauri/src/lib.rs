@@ -62,7 +62,6 @@ pub mod hired_on;
 pub mod ideas;
 pub mod imessage_inbound;
 pub mod instant;
-pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
 mod item_share_ids;
@@ -388,7 +387,6 @@ const HOST_ONLY: &[&str] = &[
     "front_desks",
     "give_own_team",
     "host_name",
-    "instruction_scan_status",
     "instruction_update_accept",
     "instruction_update_skip",
     "instruction_update_undo",
@@ -9022,12 +9020,6 @@ async fn set_default_instructions(b: State<'_, Bridge>, text: String) -> R<()> {
     .await
 }
 
-/// Exa setup metadata only; never a credential value.
-#[tauri::command]
-async fn instruction_scan_status(b: State<'_, Bridge>) -> R<instruction_scan::Status> {
-    blocking(&b, |_| Ok(instruction_scan::status())).await
-}
-
 /// Recommended updates from the weekly instructions scan, for Settings → Agents.
 #[tauri::command]
 async fn instruction_updates(b: State<'_, Bridge>) -> R<Vec<instruction_updates::UpdateView>> {
@@ -10960,7 +10952,6 @@ pub fn run() {
             request_cap_undo,
             agent_instructions_reset,
             set_default_instructions,
-            instruction_scan_status,
             instruction_updates,
             instruction_update_accept,
             instruction_update_skip,

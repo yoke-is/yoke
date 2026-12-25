@@ -1475,7 +1475,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "guest_canvas_send",
     "guest_canvas_take",
     "help_tickets",
-    "instruction_scan_status",
     "instruction_update_accept",
     "instruction_update_skip",
     "instruction_update_undo",
