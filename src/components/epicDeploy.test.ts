@@ -174,12 +174,25 @@ it("stops saying Stopped once everything resumes", async () => {
   expect(section.textContent).toContain("Stopped. Resume before deploying.");
   resumed();
   expect(section.textContent).not.toContain("Stopped");
-  // The Mac's own refusal of a deploy that a Stop overtook goes the same way.
-  app.call.mockImplementationOnce(async () => { throw { kind: "stopped", message: "Everything is stopped." }; });
-  deployButton(section).click();
-  await vi.waitFor(() => expect(section.textContent).toContain("Everything is stopped."));
-  resumed();
-  expect(section.textContent).not.toContain("Everything is stopped.");
+  // The Mac's own refusal of a deploy that a Stop overtook goes the same way, thrown or logged.
+  const refusals = [
+    async () => { throw { kind: "stopped", message: "Everything is stopped." }; },
+    async () => ({ ok: false, stopped: true, reason: "Everything is stopped." }),
+  ];
+  for (const refuse of refusals) {
+    await ready(section);
+    app.call.mockImplementationOnce(async () => { observeStop(true); return refuse(); });
+    deployButton(section).click();
+    await vi.waitFor(() => expect(section.textContent).toContain("Everything is stopped."));
+    resumed();
+    expect(section.textContent).not.toContain("Everything is stopped.");
+    // Resumed before the answer came.
+    await ready(section);
+    app.call.mockImplementationOnce(refuse);
+    deployButton(section).click();
+    await vi.waitFor(() => expect(section.textContent).toContain("Shop wasn't deployed. Try again."));
+    expect(section.textContent).not.toContain("Everything is stopped.");
+  }
   // The first read of the stop state isn't a resume, so reopening the epic drops the words.
   observeStop(true);
   deployButton(section).click();

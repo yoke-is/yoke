@@ -111,7 +111,8 @@ pub fn choose(
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = match chosen(dir, project) {
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-            std::fs::rename(file(dir, project), set_aside(dir, project))
+            // A copy: until the new choices are written, the file that can't be read has to stay.
+            std::fs::copy(file(dir, project), set_aside(dir, project))
                 .map_err(|_| "Couldn't set aside the choices that can't be read.")?;
             BTreeMap::new()
         }
@@ -291,6 +292,21 @@ mod tests {
         // A refused choice leaves the file where it is.
         assert!(choose(dir, &p.id, "yoke-e1", Some("p9"), &read.targets).is_err());
         assert!(where_to(store, &p.id).unwrap().unreadable);
+        // Nor does one that can't be written: the choices are still not known.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let (folder, mode) = (dir.join("epic-deploy"), std::fs::Permissions::from_mode);
+            std::fs::write(set_aside(dir, &p.id), "").unwrap();
+            std::fs::set_permissions(&folder, mode(0o555)).unwrap();
+            let refused = choose(dir, &p.id, "yoke-e1", None, &read.targets);
+            std::fs::set_permissions(&folder, mode(0o755)).unwrap();
+            assert_eq!(
+                refused,
+                Err("Couldn't save where this epic deploys.".into())
+            );
+            assert!(where_to(store, &p.id).unwrap().unreadable);
+        }
         // Choosing the usual target counts as a choice here too.
         choose(dir, &p.id, "yoke-e1", None, &read.targets).unwrap();
         assert!(!where_to(store, &p.id).unwrap().unreadable);

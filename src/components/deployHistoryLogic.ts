@@ -7,7 +7,7 @@ export interface DeployEntry {
   action: "deploy" | "roll_back" | "take_down";
   url?: string;
   ok: boolean;
-  reason?: string;
+  stopped?: boolean; reason?: string;
   undo?: string;
   skipped?: string[];
   by?: string;

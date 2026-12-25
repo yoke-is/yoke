@@ -170,16 +170,22 @@ async function deploy(project: string, epic: string, target: Target) {
   redrawEpic(project, epic);
   let status = `${target.name} wasn't deployed. Try again.`;
   let until: "resume" | { down: string } | undefined;
+  /** What to say of a Stop that overtook the deploy: that it is stopped, unless it has resumed since. */
+  const stopped = (reason?: string) => {
+    if (connectionsRunning() || !reason) return status;
+    until = "resume";
+    return reason;
+  };
   try {
     const entry = await call<DeployEntry>("site_deploy", { id: target.preview });
     const skipped = entry.ok ? entry.skipped ?? [] : [];
     if (entry.ok && entry.url) until = { down: target.preview };
-    status = entry.ok && entry.url ? `Deployed to ${target.name}: ${entry.url}` : entry.reason ?? status;
+    status = entry.ok && entry.url ? `Deployed to ${target.name}: ${entry.url}` : entry.stopped ? stopped(entry.reason) : entry.reason ?? status;
     if (skipped.length) status += `\n${skipped.length} ${skipped.length === 1 ? "file" : "files"} skipped because ${skipped.length === 1 ? "it looks" : "they look"} private: ${skipped.join(", ")}`;
   } catch (e) {
     const err = e as { kind?: string; message?: string } | null;
-    if ((err?.kind === "invalid" || err?.kind === "stopped") && err.message) status = err.message;
-    if (err?.kind === "stopped") until = "resume";
+    if (err?.kind === "invalid" && err.message) status = err.message;
+    if (err?.kind === "stopped") status = stopped(err.message);
   } finally {
     doing.set(key, { status, until });
     redrawEpic(project, epic);

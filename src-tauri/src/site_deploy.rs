@@ -22,6 +22,9 @@ use std::time::Duration;
 pub const MAX_FILES: usize = 2000;
 pub const MAX_BYTES: u64 = 10 * 1024 * 1024;
 const LOG: &str = "deploys.jsonl";
+
+/// Why a deploy that a Stop overtook was refused.
+pub(crate) const STOPPED: &str = "Everything is stopped. Resume to deploy a preview.";
 /// Where a build usually puts a static site, in the order they're tried; "" is the project folder.
 const SITE_DIRS: [&str; 5] = ["dist", "build", "out", "public", ""];
 
@@ -829,7 +832,7 @@ pub fn send(
         Err(e) => return refused(no_token(e)),
     };
     if stopped() {
-        return refused("Everything is stopped. Resume to deploy a preview.");
+        return refused(STOPPED);
     }
     let b64 = base64::engine::general_purpose::STANDARD;
     let mut body = serde_json::json!({
@@ -1421,6 +1424,9 @@ pub struct Entry {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Refused only because everything was stopped, so `reason` holds until Resume.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     /// How to undo it, for a deploy that went through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<String>,
@@ -1502,6 +1508,7 @@ fn entry_for(
             Outcome::Refused { reason } => Some(reason.clone()),
             _ => None,
         },
+        stopped: matches!(outcome, Outcome::Refused { reason } if reason == STOPPED),
         undo: match outcome {
             Outcome::Deployed { .. } => Some("take the preview down".into()),
             Outcome::RolledBack { .. } => Some("roll back again".into()),
@@ -1672,6 +1679,12 @@ pub fn live(store: &Store, project: &str) -> Option<String> {
 pub fn live_deploy(store: &Store, project: &str) -> Option<Entry> {
     let last = history(store, project).into_iter().next()?;
     (last.action != "take_down").then_some(last)
+}
+
+/// `live_deploy`, or an error when the log can't be read: that doesn't say the preview is down.
+pub fn read_live_deploy(store: &Store, project: &str) -> io::Result<Option<Entry>> {
+    read_log(store)?;
+    Ok(live_deploy(store, project))
 }
 
 /// Every preview `deploys.jsonl` names, newest first, each once.
@@ -2251,6 +2264,33 @@ pub(crate) mod tests {
         ] {
             assert!(!secret(name), "{name} should be sent");
         }
+    }
+
+    #[test]
+    fn a_log_that_can_t_be_read_doesn_t_say_the_preview_is_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().into());
+        assert_eq!(read_live_deploy(&store, "p1").unwrap(), None);
+        let up = Outcome::Deployed {
+            url: "https://own".into(),
+            skipped: vec![],
+        };
+        let entry = log(&store, "p1", "deploy", &up, 1);
+        assert_eq!(read_live_deploy(&store, "p1").unwrap(), Some(entry));
+        std::fs::write(dir.path().join(LOG), [0xff, 0xfe, b'\n']).unwrap();
+        assert!(read_live_deploy(&store, "p1").is_err());
+    }
+
+    #[test]
+    fn a_refusal_says_when_only_a_stop_made_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().into());
+        let site = site(&[("index.html", "x")]);
+        let stopped = deploy_at("http://127.0.0.1:9", &token(), "p1", site.path(), &|| true);
+        assert!(log(&store, "p1", "deploy", &stopped, 1).stopped);
+        let entry = log(&store, "p1", "deploy", &refused("nope"), 2);
+        assert!(!entry.stopped);
+        assert!(!serde_json::to_string(&entry).unwrap().contains("stopped"));
     }
 
     #[test]
