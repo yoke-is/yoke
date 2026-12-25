@@ -1,4 +1,5 @@
-// npm run build:web && node dev/webShell.check.mjs [evidence/web/chunk6]
+// npm run build:web && node dev/webShell.check.mjs [OUT_DIR]
+import { screenshotFolder } from './screenshotFolder.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -11,7 +12,6 @@ import worker, { WEB_ORIGINS } from '../web/worker.mjs';
 import { webBuild } from './webBuild.mjs';
 
 const dist = webBuild();
-const out = process.argv[2] ?? 'evidence/web/chunk6';
 const { relay, issuer } = WEB_ORIGINS.production;
 const room = 'a'.repeat(32);
 const member = 'browser-smoke-member';
@@ -525,7 +525,7 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
 }
 }
 
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
 const built = await readdir(resolve(dist, 'assets'));
 const panel = built.filter(name => /^panel-.+\.js$/.test(name));
 assert.equal(panel.length, 1, 'expected the built CanvasPanel entry');

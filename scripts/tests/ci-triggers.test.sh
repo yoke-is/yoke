@@ -304,7 +304,7 @@ web_project_case() { # event, changed paths, want web_project
 # app's shared code (src/) changes in about a third of PRs, so it waits for the queue.
 for changed in src/web/main.ts src/web/shell.css src/guest.ts web/worker.mjs web.html vite.web.config.ts \
   dev/webArrival.check.mjs dev/webInvite.check.mjs dev/webMacBanner.check.mjs dev/webPhoneTaps.check.mjs dev/webProject.check.mjs \
-  dev/webShell.check.mjs dev/webStart.check.mjs dev/webBuild.mjs "docs/ci.md src/guest.ts"; do
+  dev/webShell.check.mjs dev/webStart.check.mjs dev/webBuild.mjs dev/screenshotFolder.mjs "docs/ci.md src/guest.ts"; do
   web_project_case pull_request "$changed" true
   web_project_case merge_group "$changed" true
 done

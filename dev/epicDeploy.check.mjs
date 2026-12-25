@@ -2,11 +2,10 @@
 // project's previews, and Deploy publishes there; another epic still deploys to the project's own.
 //   python3 scripts/check-ui.py -- node dev/epicDeploy.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { screenshotFolder } from './screenshotFolder.mjs';
 import { chromium } from 'playwright-core';
 
-const out = process.argv[2] ?? 'evidence/epic-deploy';
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });

@@ -1,16 +1,16 @@
-// npm run build:web && node dev/webOwnerName.check.mjs [evidence/web/owner-name]
+// npm run build:web && node dev/webOwnerName.check.mjs [OUT_DIR]
 // Someone joins from the browser a project whose agents aren't running, so its owner's Yoke sends no
 // agents and no name with them. The window still calls the owner by the name the server lists the
 // project under, and by the plain words when there is none. Chromium and WebKit.
+import { screenshotFolder } from './screenshotFolder.mjs';
 import assert from 'node:assert/strict';
-import { mkdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
 import { webBuild } from './webBuild.mjs';
 
 const dist = webBuild();
-const out = process.argv[2] ?? 'evidence/web/owner-name';
 const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is', host = 'owner-name-host', member = 'owner-name-member', room = 'c'.repeat(32);
 const key = Buffer.alloc(32, 3), person = { sub: 'owner-name-person', name: 'Sam Rivera' };
@@ -79,7 +79,7 @@ async function run(engine, name, listed, notice) {
   } finally { await browser.close(); }
 }
 
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
 for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
   await run(engine, name, 'DROdio', 'DROdio is offline.');
   await run(engine, name, '', 'Owner offline.');

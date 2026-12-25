@@ -1,10 +1,11 @@
-// npm run build:web && node dev/webArrival.check.mjs [evidence/web/arrival]
+// npm run build:web && node dev/webArrival.check.mjs [OUT_DIR]
 // Arriving at app.yoke.is signed in on yoke.is, in Chromium and WebKit: the built web app and the
 // relay's real sign-in page on their production addresses, with Clerk stood in for and every
 // request answered here.
+import { screenshotFolder } from './screenshotFolder.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { build } from 'esbuild';
 import { chromium, webkit } from 'playwright-core';
@@ -12,7 +13,6 @@ import worker, { WEB_ORIGINS } from '../web/worker.mjs';
 import { noNetwork, webBuild } from './webBuild.mjs';
 
 const dist = webBuild(), proxy = await noNetwork();
-const out = process.argv[2] ?? 'evidence/web/arrival';
 const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is';
 const person = { sub: 'user_arrival', name: 'Sam Rivera' };
@@ -567,7 +567,7 @@ async function check(name, browser, viewport) {
   console.log(`${name} ${size}: landing, Open Yoke, sign out, a project on the Mac, refusal, signed-out visits, invite links and shared items passed.`);
 }
 
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
 const failed = [];
 await Promise.all(Object.entries({ chromium, webkit }).map(async ([name, type]) => {
   const browser = await type.launch({ proxy });

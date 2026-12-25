@@ -1,7 +1,9 @@
+// python3 scripts/check-ui.py -- node dev/webGuestJoin.check.mjs [OUT_DIR]
+import { screenshotFolder } from './screenshotFolder.mjs';
 import { chromium, webkit } from 'playwright-core';
-import { mkdir } from 'node:fs/promises';
 import assert from 'node:assert/strict';
-await mkdir('evidence/web', { recursive: true });
+
+const out = await screenshotFolder(process.argv[2]);
 for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
   const browser = await engine.launch({ headless: true });
   try {
@@ -33,9 +35,9 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       return result;
     });
     assert.deepEqual(result, { calls: 0, closes: 0, reopened: true, intact: true });
-    await page.screenshot({ path: `evidence/web/guest-rejoin-${name}.png` });
+    await page.screenshot({ path: `${out}/guest-rejoin-${name}.png` });
     await page.getByText('Still waiting for the owner to answer', { exact: true }).waitFor({ timeout: 10000 });
-    await page.screenshot({ path: `evidence/web/guest-rejoin-${name}.png` });
+    await page.screenshot({ path: `${out}/guest-rejoin-${name}.png` });
     console.log(`${name}: used-invite reopen skips redeem and keeps the real IndexedDB room and open view; unanswered host-project turn visible PASS`);
     await page.close();
   } finally { await browser.close(); }
