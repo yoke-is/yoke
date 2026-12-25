@@ -3,8 +3,9 @@
 #   budget.sh ID --check               count no try; exit 3 once the money has run out
 #   budget.sh ID --gave-up "why"       tell the lead, hold the task in Blocked and let go of it
 #   budget.sh --ticket ID              the lines a ticket for the task carries
-# The task's own metadata sets its limits (budget_tries, budget_usd) and keeps what it has used
-# (used_tries, used_usd), so the count goes on when another agent or Mac takes the task over.
+# The task's metadata holds its limit of tries (budget_tries) and the count (used_tries), so the count
+# goes on when another agent or Mac takes the task over. Dollars never go to the tracker: they stay
+# in ~/.yoke/budgets on this Mac, ID holding what was spent here and ID.usd another limit than $25.
 if [ "${1-}" = --ticket ]; then
   [ -n "${2-}" ] || exit 2
   b="sh \"\$HOME/.yoke/keep-busy/budget.sh\" $2"
@@ -61,62 +62,74 @@ session_cost() {
   fi
 }
 
-j=$(bd show "$id" --json) && row=$(printf '%s' "$j" | jq -er '[.] | flatten[0] | select(.id != null) | (.metadata // {}) as $m |
-  def num($k; $or): ($m[$k] | tonumber? // null) // $or | if . >= 0 then . else $or end;
-  "\(num("budget_tries"; 3)) \(num("budget_usd"; 25)) \(num("used_tries"; 0)) \(num("used_usd"; 0))"') ||
-  { echo "Couldn't read the budget of $id, so nothing was counted. Run this again before the next try." >&2; exit 2; }
-# shellcheck disable=SC2086
-set -- "$id" "$act" "${3-}" $row
-max=$4; cap=$5; tries=$6; used=$7
-
-# What this session spent since it last ran this for the same task goes on the task. A session's
-# first run for a task only marks where it starts, so work before it never counts here.
-cost=$(session_cost); blind=0; seen=
-if [ -n "$cost" ]; then
-  blind=${cost#* }; cost=${cost% *}
-  mark="$HOME/.yoke/budgets/${CODEX_THREAD_ID:-$CLAUDE_CODE_SESSION_ID}"
-  mkdir -p "$HOME/.yoke/budgets"
-  read -r last at 2>/dev/null <"$mark" || { last=; at=; }
-  [ "$last" != "$id" ] || used=$(awk -v u="$used" -v c="$cost" -v a="$at" 'BEGIN { d = c - a; printf "%.4f", u + (d > 0 ? d : 0) }')
-  seen=1
-fi
-# Marked only once the task has the new total, so a failed write counts that money next time.
-save() {
-  bd --actor "$as" update "$id" "$@" >/dev/null || { echo "Couldn't write to $id, so nothing was counted. Run this again." >&2; exit 2; }
-  [ -z "$seen" ] || printf '%s %s\n' "$id" "$cost" >"$mark"
+# Reads the task and stops unless this agent holds it: an old ticket can name a task someone else has now.
+held() {
+  j=$(bd show "$id" --json) && row=$(printf '%s' "$j" | jq -er --arg as "$as" '[.] | flatten[0] | select(.id != null) | (.metadata // {}) as $m |
+    def num($k; $or): ($m[$k] | tonumber? // null) // $or | if . >= 0 then . else $or end;
+    (if ((.labels // []) | index("blocked")) or .status == "blocked" then "blocked" elif .status == "in_progress" and .assignee == $as then "mine" else "other" end) + " \(num("budget_tries"; 3)) \(num("used_tries"; 0))"') ||
+    { echo "Couldn't read the budget of $id, so nothing was counted. Run this again before the next try." >&2; exit 2; }
+  case $row in
+    blocked*) echo "$id is held in Blocked, so nothing was changed. Do no more on it until the lead takes that off." >&2; exit 4;;
+    other*) echo "$as hasn't claimed $id, so nothing was changed. If your ticket gives it to you and nobody has it, claim it first (bd --actor $as update $id --claim). If someone has it, do no more on it." >&2; exit 4;;
+  esac
 }
+held; row=${row#* }; max=${row% *}; tries=${row#* }
+[ "$act" != --check ] || [ "$tries" != 0 ] || { echo 'No try is counted yet: run this with what the first one does.' >&2; exit 2; }
+
+dir="$HOME/.yoke/budgets"; mark="$dir/session-${CODEX_THREAD_ID:-${CLAUDE_CODE_SESSION_ID-}}"; mkdir -p "$dir"
+cap=; read -r cap 2>/dev/null <"$dir/$id.usd"; case $cap in ''|*[!0-9.]*) cap=25;; esac
+cost=$(session_cost); blind=0; seen=
+[ -z "$cost" ] || { seen=1; blind=${cost#* }; cost=${cost% *}; }
+# What a task has used, and 1 once some of its use couldn't be measured.
+used_by() { used=0; gap=0; read -r used gap 2>/dev/null <"$dir/$1"; }
+# What this session spent since its last run goes to the task that run was for.
+last=; at=; read -r last at 2>/dev/null <"$mark"
+if [ -n "$seen" ] && [ -n "$last" ]; then
+  used_by "$last"
+  awk -v u="$used" -v g="$gap" -v c="$cost" -v a="$at" 'BEGIN { d = c - a; printf "%.4f %d\n", u + (d > 0 ? d : 0), g }' >"$dir/$last"
+fi
+used_by "$id"
+# No try yet is a new budget: whatever this Mac kept is from an earlier one. A session that joins a
+# budget under way can't know all that was spent before it.
+if [ "$tries" = 0 ]; then used=0; gap=0; [ -n "$seen" ] || { gap=1; : >"$mark"; }
+elif [ "$last" != "$id" ]; then gap=1; fi
+echo "$used $gap" >"$dir/$id"
+[ -z "$seen" ] || echo "$id $cost" >"$mark"
+
 money=$(awk -v u="$used" 'BEGIN { printf "%.2f", u }')
-if [ "$money" = 0.00 ] && { [ -z "$seen" ] || [ "$blind" != 0 ]; }; then spent="an unknown amount"; else spent="about \$$money"; fi
+if [ "$gap$blind" = 00 ]; then spent="about \$$money"; elif [ "$money" = 0.00 ]; then spent="an unknown amount"; else spent="at least \$$money"; fi
 notes() {
   [ -n "$seen" ] || echo "This agent's cost can't be read here, so only its tries count."
   [ "$blind" = 0 ] || echo "Not in that amount: model calls in this session with no known price here ($blind)."
 }
+save() { bd --actor "$as" update "$id" "$@" >/dev/null || { echo "Couldn't write to $id. Run this again." >&2; exit 2; }; }
+out=$(awk -v t="$tries" -v m="$max" -v u="$used" -v c="$cap" -v act="$act" 'BEGIN { if (t > 0 && u >= c) print "money"; else if (act != "--check" && t >= m) print "tries" }')
 
 if [ "$act" = --gave-up ]; then
-  bd --actor "$as" comment "$id" "Unblock: Gave up after $tries $([ "$tries" = 1 ] && echo try || echo tries) and $spent. $3" >/dev/null ||
+  why="Gave up after $tries $([ "$tries" = 1 ] && echo try || echo tries)"
+  [ "$out" != money ] || why="$why: it ran out of its spending budget"
+  bd --actor "$as" comment "$id" "Unblock: $why. $3" >/dev/null ||
     { echo "Couldn't comment on $id, so it is still yours. Run this again." >&2; exit 2; }
+  held
   # The next agent starts on a fresh budget once the lead takes the label off.
-  save --add-label blocked --status open --assignee '' --set-metadata used_tries=0 --set-metadata used_usd=0
+  save --add-label blocked --status open --assignee '' --set-metadata used_tries=0
+  : >"$mark"
   echo "$id is held in Blocked with your summary, and no longer yours. Put the same summary in your report to the lead and do nothing more on it. Once the lead has changed the plan, taking the blocked label off gives it a fresh budget."
   exit 0
 fi
-
-out=$(awk -v t="$tries" -v m="$max" -v u="$used" -v c="$cap" -v check="$act" 'BEGIN { if (u >= c) print "money"; else if (check != "--check" && t >= m) print "tries" }')
 if [ -n "$out" ]; then
-  save --set-metadata "used_usd=$used"
   echo "The budget for $id is out of $out: $tries of $max tries, $spent of \$$cap at API list prices."
   notes
   echo 'Stop now: start no new try. Commit what you have on its branch, then run:'
   echo "sh \"\$HOME/.yoke/keep-busy/budget.sh\" $id --gave-up \"WHAT YOU TRIED, WHERE IT STOPPED, AND WHAT WOULD GET IT MOVING\""
-  echo 'Write that for a person: plain sentences, no internal ids.'
+  echo 'Write that for a person: plain sentences, no internal ids and no dollar amounts, which stay on this Mac.'
   exit 3
 fi
 if [ "$act" = --check ]; then
-  save --set-metadata "used_usd=$used"
   echo "$id: $tries of $max tries, $spent of \$$cap at API list prices."
 else
   tries=$((tries + 1))
-  save --set-metadata "used_tries=$tries" --set-metadata "used_usd=$used"
+  save --set-metadata "used_tries=$tries"
   bd --actor "$as" comment "$id" "Log: Try $tries of $max: $act" >/dev/null || echo "The try is counted, but its note didn't reach the task." >&2
   echo "$id: try $tries of $max, $spent of \$$cap at API list prices so far."
 fi

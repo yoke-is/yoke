@@ -5,7 +5,8 @@
 //! as `~/.yoke/keep-busy/budget.sh`. The ticket for a claimed task names it. The agent runs it
 //! before each try, so a budget holds only for an agent that follows its ticket. The dollars are the agent's own
 //! use, read from its CLI's transcript on that Mac, at API list prices: a measure of the work, not
-//! what a subscription bills. The task keeps its limits and what it used in its own metadata.
+//! what a subscription bills. They stay in plain files on that Mac and never go to the tracker: the
+//! task's metadata keeps only its tries.
 
 /// `budget.sh`, writing to the tracker under the name and in the folder the swarm claims with.
 pub fn script() -> String {
@@ -29,14 +30,10 @@ mod tests {
     }
 
     /// A throwaway tracker holding tt-1, and a home with the script in it.
-    fn rig(metadata: &[&str]) -> Option<Rig> {
-        let mut create = vec!["update", "tt-1", "--claim"];
-        for m in metadata {
-            create.extend(["--set-metadata", m]);
-        }
+    fn rig() -> Option<Rig> {
         let (folder, bd) = crate::project_tasks::tests::tracker_with(&[
             &["create", "Water", "--id", "tt-1"],
-            &create,
+            &["--actor", "nova", "update", "tt-1", "--claim"],
         ])?;
         let home = tempfile::tempdir().unwrap();
         std::fs::write(home.path().join("budget.sh"), super::script()).unwrap();
@@ -85,6 +82,12 @@ mod tests {
             self.bd(&["show", "tt-1", "--json"])[0].clone()
         }
 
+        /// The task goes to `who`, with the label an agent that gave up left taken off.
+        fn hand_to(&self, who: &str) {
+            self.bd(&["update", "tt-1", "--remove-label", "blocked", "--json"]);
+            self.bd(&["--actor", who, "update", "tt-1", "--claim", "--json"]);
+        }
+
         fn comments(&self) -> Vec<String> {
             let all = self.bd(&["comments", "tt-1", "--json"]);
             all.as_array()
@@ -112,7 +115,7 @@ mod tests {
 
     #[test]
     fn the_fourth_try_is_refused_and_giving_up_hands_the_task_back_with_the_reason() {
-        let Some(t) = rig(&[]) else { return };
+        let Some(t) = rig() else { return };
         for n in 1..=3 {
             let (code, out) = t.run(false, &["tt-1", "Pour it slower"]);
             assert_eq!(code, 0, "{out}");
@@ -131,22 +134,31 @@ mod tests {
         assert_eq!(code, 0, "{out}");
         assert_eq!(
             t.comments().last().unwrap(),
-            "Unblock: Gave up after 3 tries and an unknown amount. The tap is shut."
+            "Unblock: Gave up after 3 tries. The tap is shut."
         );
         let task = t.task();
         assert_eq!(task["labels"], serde_json::json!(["blocked"]));
         assert_eq!(task["status"], "open");
         assert_eq!(task["assignee"].as_str().unwrap_or(""), "");
+        // An old ticket's agent can't go on with it, or hand it back again.
+        for args in [
+            &["tt-1", "Again"][..],
+            &["tt-1", "--gave-up", "Still shut."],
+        ] {
+            let (code, out) = t.run(false, args);
+            assert!(code == 4 && out.contains("held in Blocked"), "{out}");
+        }
+        assert_eq!(t.comments().len(), 4);
         // Whoever takes it once the lead has changed the plan starts afresh.
+        t.hand_to("nova");
         let (code, out) = t.run(false, &["tt-1", "Open the tap"]);
         assert!(code == 0 && out.contains("try 1 of 3"), "{out}");
     }
 
     #[test]
     fn money_spent_on_the_task_runs_the_budget_out_before_the_tries_do() {
-        let Some(t) = rig(&["budget_usd=2"]) else {
-            return;
-        };
+        let Some(t) = rig() else { return };
+        t.transcript(".yoke/budgets/tt-1.usd", &["2".into()]);
         // $20 before the task began, which isn't the task's.
         let before = said("m1", "claude-opus-5-6", 1_000_000);
         t.transcript(MAIN, std::slice::from_ref(&before));
@@ -188,11 +200,47 @@ mod tests {
                 "{out}"
             );
         }
+        // The dollars stay on this Mac.
+        assert_eq!(
+            t.run(false, &["tt-1", "--gave-up", "The tap is shut."]).0,
+            0
+        );
+        assert_eq!(
+            t.comments(),
+            [
+                "Log: Try 1 of 3: First",
+                "Unblock: Gave up after 1 try: it ran out of its spending budget. The tap is shut."
+            ]
+        );
+        assert_eq!(t.task()["metadata"], serde_json::json!({"used_tries": 0}));
+        // The same session takes it again: nothing it spent before counts against the new budget.
+        t.hand_to("nova");
+        let (code, out) = t.run(false, &["tt-1", "Again"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("try 1 of 3, about $0.00 of $2"), "{out}");
+    }
+
+    #[test]
+    fn a_task_another_agent_has_is_left_alone() {
+        let Some(t) = rig() else { return };
+        t.bd(&["update", "tt-1", "--assignee", "wren", "--json"]);
+        for args in [
+            &["tt-1", "First"][..],
+            &["tt-1", "--gave-up", "The tap is shut."],
+        ] {
+            let (code, out) = t.run(false, args);
+            assert!(
+                code == 4 && out.contains("nova hasn't claimed tt-1"),
+                "{out}"
+            );
+        }
+        assert_eq!(t.task()["assignee"], "wren");
+        assert!(t.comments().is_empty());
     }
 
     #[test]
     fn a_codex_agents_use_counts_and_a_repeated_count_doesnt() {
-        let Some(t) = rig(&[]) else { return };
+        let Some(t) = rig() else { return };
         let file = ".codex/sessions/2026/12/25/rollout-2026-12-25T00-00-00-s1.jsonl";
         let model = r#"{"type":"turn_context","payload":{"model":"gpt-6.3-astra"}}"#.to_string();
         let count = |total: u64| {
@@ -210,7 +258,7 @@ mod tests {
 
     #[test]
     fn use_with_no_known_price_is_said_and_never_shown_as_nothing() {
-        let Some(t) = rig(&[]) else { return };
+        let Some(t) = rig() else { return };
         let (_, out) = t.run(false, &["tt-1", "First"]);
         assert!(out.contains("an unknown amount of $25"), "{out}");
         assert!(
@@ -227,8 +275,29 @@ mod tests {
     }
 
     #[test]
+    fn use_before_the_first_readable_transcript_is_never_counted_as_measured() {
+        let Some(t) = rig() else { return };
+        t.run(false, &["tt-1", "First"]);
+        t.transcript(MAIN, &[said("m1", "claude-opus-5-6", 50_000)]);
+        let (_, out) = t.run(false, &["tt-1", "--check"]);
+        assert!(
+            out.contains("1 of 3 tries, an unknown amount of $25"),
+            "{out}"
+        );
+        t.transcript(
+            MAIN,
+            &[
+                said("m1", "claude-opus-5-6", 50_000),
+                said("m2", "claude-opus-5-6", 50_000),
+            ],
+        );
+        let (_, out) = t.run(false, &["tt-1", "--check"]);
+        assert!(out.contains("at least $1.00 of $25"), "{out}");
+    }
+
+    #[test]
     fn a_task_it_cant_read_counts_nothing_and_isnt_called_out_of_budget() {
-        let Some(t) = rig(&[]) else { return };
+        let Some(t) = rig() else { return };
         let (code, out) = t.run(false, &["tt-9", "First"]);
         assert_eq!(code, 2, "{out}");
         assert!(out.contains("Couldn't read the budget of tt-9"), "{out}");
