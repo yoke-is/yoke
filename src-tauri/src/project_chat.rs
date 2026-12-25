@@ -415,14 +415,13 @@ impl<'a> Outgoing<'a> {
         (self.requests.contains(id.as_str())).then_some((id.as_str(), state))
     }
 
-    /// The id a reviewer's edit `e` goes to the server under, when what it corrects was deleted and
-    /// the edit itself wasn't.
-    fn edit_of_gone(&self, e: &Event) -> Option<String> {
+    /// The id a reviewer's edit `e` goes to the server under, when what it corrects was deleted, and
+    /// whether the server has said that the edit was too.
+    fn edit_of_gone(&self, e: &Event) -> Option<(String, bool)> {
         match e {
             Event::Posted { id, text, .. } => (self.said.contains(id.as_str())
-                && !self.deleted.contains(id.as_str())
                 && post_gone(id, text, &self.deleted))
-            .then(|| id.clone()),
+            .then(|| (id.clone(), self.deleted.contains(id.as_str()))),
             Event::Reply {
                 id,
                 file,
@@ -430,10 +429,12 @@ impl<'a> Outgoing<'a> {
                 text,
                 is_final: true,
                 ..
-            } => (!file.starts_with(FILE)
-                && !deleted_answer(id, file, &self.deleted)
-                && reply_gone(id, file, text, &self.deleted))
-            .then(|| reply_id(self.secret, id, file, *seq)),
+            } => {
+                (!file.starts_with(FILE) && reply_gone(id, file, text, &self.deleted)).then(|| {
+                    let gone = deleted_answer(id, file, &self.deleted);
+                    (reply_id(self.secret, id, file, *seq), gone)
+                })
+            }
             _ => None,
         }
     }
@@ -578,14 +579,18 @@ fn post_deletes(
         words: &MESSAGE,
     });
     let edits = (events.iter().enumerate().skip(place.start))
-        .filter_map(|(i, e)| Some((i, outgoing.edit_of_gone(e)?)))
-        .filter(|(i, id)| {
-            let may_be = *i < place.posted || place.tried.contains_key(id);
+        .filter_map(|(i, e)| outgoing.edit_of_gone(e).map(|(id, gone)| (i, id, gone)))
+        .filter(|(i, id, gone)| {
+            // One the server says is gone matters only to a host told that it may still be there.
+            let may_be = match gone {
+                true => place.delete_told.contains(id),
+                false => *i < place.posted || place.tried.contains_key(id),
+            };
             may_be && !place.not_posted.iter().any(|(set, _)| set == id)
         })
-        .map(|(_, id)| Going {
+        .map(|(_, id, gone)| Going {
             name: id.clone(),
-            there: vec![id.clone()],
+            there: if gone { Vec::new() } else { vec![id.clone()] },
             ids: vec![id],
             words: &EDIT,
         });
@@ -900,6 +905,12 @@ fn post_each(
     for (i, e) in events.iter().enumerate().skip(from) {
         if !running() {
             return Ok(());
+        }
+        // Held back now, so it is never on the server, unless an earlier try got no answer.
+        if let Some((id, _)) = outgoing.edit_of_gone(e) {
+            if !place.tried.contains_key(&id) {
+                place.deleted.insert(id);
+            }
         }
         let mut posted = None;
         if let Some((id, mut body)) = outgoing.post(e) {

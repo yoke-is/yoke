@@ -3004,3 +3004,51 @@ fn a_delete_recorded_while_the_room_changes_is_still_said_to_stay_there() {
     assert_eq!(notices(&threads), [LEFT_BEHIND]);
     assert!(new.deletes.borrow().is_empty());
 }
+
+#[test]
+fn an_edit_that_never_went_to_the_server_is_never_said_to_be_there() {
+    for changes_room in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let threads = Threads::new(dir.path());
+        in_room(dir.path(), "room-a");
+        moved(dir.path());
+        let log = Log::new();
+        let (said, edits) = said_and_edited();
+        threads.add_from_server(PROJECT, &said).unwrap();
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+        originals_deleted(&log);
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+        // Ready only once the delete was read, so it is held back.
+        threads.add_from_server(PROJECT, &edits).unwrap();
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+        if changes_room {
+            in_room(dir.path(), "room-b");
+        }
+        tell_of_deletes(dir.path(), &threads, PROJECT).unwrap();
+        sync(dir.path(), &threads, PROJECT, &Log::new(), &always).unwrap();
+        assert!(notices(&threads).is_empty(), "{:?}", notices(&threads));
+        assert!(log.deletes.borrow().is_empty());
+    }
+}
+
+#[test]
+fn the_host_hears_that_an_edit_is_gone_when_the_servers_own_word_of_it_comes_first() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    let (said, edits) = said_and_edited();
+    threads.add_from_server(PROJECT, &said).unwrap();
+    threads.add_from_server(PROJECT, &edits[1..]).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    originals_deleted(&log);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    tell_of_deletes(dir.path(), &threads, PROJECT).unwrap();
+    // The delete got there, and what this Mac reads is the server's line for it, not an answer.
+    delete(&threads, "01EDIT");
+    for _ in 0..2 {
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    }
+    assert_eq!(notices(&threads), [EDIT_NOT_YET_DELETED, EDIT_NOW_DELETED]);
+    assert!(read(dir.path(), PROJECT).unwrap().delete_told.is_empty());
+}
