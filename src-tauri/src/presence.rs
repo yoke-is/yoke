@@ -834,13 +834,14 @@ fn in_brief(text: &str, asks: bool, pictures: bool) -> String {
     if !asks {
         return line;
     }
-    // Judged on what is left after the cut, so an ask that was cut off is still said.
+    // Judged on what is left after the cut, so an ask that was cut off is still said, and so is a
+    // sentence skipped on the way to the ask.
     let mut cut_off = requests(&about) && !requests(&line);
     let (line, after) = if requests(&line) {
         (line, rest)
     } else if let Some(i) = rest.iter().position(|s| requests(s)) {
         let ask = clip(&rest[i], BRIEF_CHARS);
-        cut_off |= !requests(&ask);
+        cut_off |= i > 0 || !requests(&ask);
         (format!("{line} {ask}"), &rest[i + 1..])
     } else {
         return format!("{line} It needs you: open Yoke.");
@@ -2429,6 +2430,8 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
                 "Two things need you today. May I delete the old site? There's more: open Yoke.",
             ),
             ("May I delete the old site? Sign in to Cloudflare so the deploy can run.", true, "May I delete the old site? There's more: open Yoke."),
+            ("The release is built and waiting for you to check it. Sign in to Cloudflare so the deploy can run. May I delete the old site?", true, "The release is built and waiting for you to check it. May I delete the old site? There's more: open Yoke."),
+            ("The release is built and waiting for you to check it. May I delete the old site? Reply yes to delete it.", true, "The release is built and waiting for you to check it. May I delete the old site?"),
             ("Two approvals need you.\n\n**A.** May I delete the old site?\n\n**B.** Approve the $400 invoice.\n\nReply A B to approve both.", true, "Two approvals need you. A. May I delete the old site? There's more: open Yoke."),
             ("1. Merge #12?\n2. Merge #13?", true, "Merge #12? There's more: open Yoke."),
             ("May I delete the old site today? Reply \"yes\" to delete it.", true, "May I delete the old site today?"),
