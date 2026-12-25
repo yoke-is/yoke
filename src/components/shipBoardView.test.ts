@@ -148,6 +148,15 @@ it("doesn't start a second read over one that is out", async () => {
   expect(reads()).toBe(1);
   await first.answer(board);
   expect(document.querySelectorAll(".ship-pr")).toHaveLength(4);
+  // The same over one that then fails, with Refresh there but not to be pressed.
+  const second = held();
+  press("Refresh"); await flush();
+  expect(document.querySelector<HTMLButtonElement>(".ship-refresh")!.disabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(reads()).toBe(2);
+  await second.refuse();
+  expect(text(".ship-notice span")).toEqual(["Couldn't read pull requests from GitHub. This is the last answer."]);
+  expect(document.querySelectorAll(".ship-pr")).toHaveLength(4);
 });
 
 it("waits for the swarm before it reads", async () => {
@@ -220,4 +229,43 @@ it("says on each task's pill where it was named, and claims only the pull reques
   ]);
   expect(document.querySelector('[data-pr="395"] .pill-open')!.getAttribute("aria-label")).toContain("Named in the description");
   expect(text('[data-pr="412"] .ship-task-status')[0]).toBe("Backlog · in 2 PRs here, 1 merged");
+});
+
+it("shows an answer that comes after Stop, and reads once more after Resume", async () => {
+  const first = held();
+  draw(); await flush();
+  stop.state = { stopped: true }; draw();
+  await first.answer(board);
+  expect(document.querySelectorAll(".ship-pr")).toHaveLength(4);
+  expect(reads()).toBe(1);
+  stop.state = { stopped: false }; draw();
+  const second = held();
+  press("Refresh"); await flush();
+  stop.state = { stopped: true }; stop.state = { stopped: false }; resumed(); await flush();
+  expect(reads()).toBe(2);
+  await second.answer(board);
+  expect(reads()).toBe(3);
+});
+
+it("keeps what a read brings after the view is left, without reading again there", async () => {
+  for (const settle of ["answer", "refuse"] as const) {
+    project = { id: `left-${settle}`, name: "Notes", folder: "/notes" } as never;
+    app.render.mockImplementation(() => void draw());
+    const first = held();
+    const before = reads();
+    draw(); await flush();
+    // Another view is on screen, and a redraw draws that one.
+    document.body.replaceChildren();
+    app.render.mockImplementation(() => {});
+    await (settle === "answer" ? first.answer(board) : first.refuse());
+    resumed(); await flush();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(reads() - before).toBe(1);
+    // Opened again, it shows that at once while it reads.
+    held();
+    draw(); await flush();
+    expect(reads() - before).toBe(2);
+    expect(document.querySelectorAll(".ship-pr")).toHaveLength(settle === "answer" ? 4 : 0);
+    expect(text(".ship-message p")).toEqual(settle === "answer" ? [] : ["Couldn't read pull requests from GitHub"]);
+  }
 });
