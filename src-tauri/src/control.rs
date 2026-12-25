@@ -6,10 +6,12 @@
 //! device, only on the commands below, and on each command id at most once.
 //! `stop` stops everything on the Mac, as its own key does; only the Mac resumes.
 
+use crate::agents::PromptRead;
 use crate::asks::{self, Ask, Kind};
 use crate::bridge::{AgentState, BridgeError, KitchenBridge};
 use crate::chat::{Event, Role, Threads};
 use crate::mention::{handles, mention_key};
+use crate::prompt_route::Route;
 use crate::seal::{valid_id, RoomKey, Sender};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -70,11 +72,10 @@ pub trait Host {
     /// The desktop board's comment: on the bead, and passed to the Concierge.
     fn comment(&self, project: &str, bead: &str, text: &str) -> Result<(), String>;
     fn screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String>;
-    /// A held agent's screen, to find what it waits on: past what Yoke clears by itself. An answer
-    /// is checked against `screen`, so it never meets a key of Yoke's own.
-    fn held_screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String> {
-        self.screen(project, agent)
-    }
+    /// What the `held` agents are stopped at, past what Yoke clears by itself, each with whether the
+    /// project's lead has it. An answer is checked against `screen`, so it never meets a key of
+    /// Yoke's own.
+    fn prompts(&self, project: &str, held: &[String]) -> Result<PromptRead, String>;
     /// Press `key` in `agent`'s pane while `expect` is on its screen.
     fn press(&self, project: &str, agent: &str, expect: &str, key: &str) -> Result<(), String>;
     /// The global stop, as the phone asked for it, and where it got within
@@ -255,13 +256,15 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             let agents = host.agents(&id);
             let mut prompts = Vec::new();
             let mut unread = agents.is_err();
-            for a in agents.iter().flatten().filter(|a| a.blocked.is_some()) {
-                match host.held_screen(&id, &a.name) {
-                    // An optional offer or tip waits on nobody: the phone isn't told of it.
-                    Ok(s) => prompts.extend(asks::prompt(&s).filter(|p| !p.optional).map(|p| {
-                        let p = p.answerable(|| a.backend.clone());
-                        asks::prompt_ask(&id, &a.name, &p)
-                    })),
+            let held = agents.iter().flatten().filter(|a| a.blocked.is_some());
+            let held: Vec<String> = held.map(|a| a.name.clone()).collect();
+            if !held.is_empty() {
+                match host.prompts(&id, &held) {
+                    Ok(read) => {
+                        unread |= !read.unread.is_empty();
+                        prompts = read.prompts;
+                        prompts.retain(|a| held.contains(&a.agent) && waits_on_person(a));
+                    }
                     Err(_) => unread = true,
                 }
             }
@@ -280,6 +283,22 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
         })
         .collect();
     Some(Look { me, projects })
+}
+
+/// Whether the phone is told of a prompt: not of one the project's lead has, nor of an optional
+/// offer or tip, which waits on nobody.
+fn waits_on_person(a: &Ask) -> bool {
+    !a.optional && a.route != Some(Route::Lead)
+}
+
+/// A prompt as it goes to the phone: keys in the lead's words for it are hidden.
+fn phone_prompt(mut a: Ask) -> Ask {
+    if let Some(Route::Escalated(e)) = &mut a.route {
+        for words in [&mut e.doing, &mut e.why, &mut e.recommendation] {
+            *words = phone_text(words);
+        }
+    }
+    a
 }
 
 /// Whether `text` @-mentions the person named `name` by a handle the app gives them, as a whole
@@ -958,7 +977,7 @@ impl Control {
                 // A failed read's message can quote the command's output.
                 "error": p.agents.as_ref().err().map(|e| phone_text(e)),
             }));
-            found.extend(p.prompts);
+            found.extend(p.prompts.into_iter().map(phone_prompt));
             if p.unread {
                 unread.push(p.id.clone());
             }
@@ -1418,9 +1437,9 @@ impl Host for AppHost {
             .map(|s| s.lines)
             .map_err(|e| e.to_string())
     }
-    fn held_screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String> {
-        crate::codex_update::screen(&self.bridge, &self.project(project)?, agent)
-            .map(|s| s.lines)
+    fn prompts(&self, project: &str, held: &[String]) -> Result<PromptRead, String> {
+        let p = self.project(project)?;
+        crate::prompt_route::read(&self.bridge, &p, held, &|| self.stop.is_stopped())
             .map_err(|e| e.to_string())
     }
     fn press(&self, project: &str, agent: &str, expect: &str, key: &str) -> Result<(), String> {
@@ -2293,6 +2312,10 @@ mod tests {
         /// The tasks as an agent has since changed them, which `beads` doesn't show yet.
         changed: RefCell<Option<serde_json::Value>>,
         screen: RefCell<String>,
+        /// Whether the project's lead has the prompt on `screen`.
+        route: RefCell<Option<Route>>,
+        /// An agent no longer held whose prompt is looked at too, as one the lead had is.
+        let_go: RefCell<Option<String>>,
         /// Reads to find a held agent's prompt, which can press a key of Yoke's own.
         held_reads: RefCell<usize>,
         thread: RefCell<Vec<Event>>,
@@ -2379,9 +2402,29 @@ mod tests {
             }
             Ok(self.screen.borrow().lines().map(String::from).collect())
         }
-        fn held_screen(&self, p: &str, agent: &str) -> Result<Vec<String>, String> {
-            *self.held_reads.borrow_mut() += 1;
-            self.screen(p, agent)
+        fn prompts(&self, p: &str, held: &[String]) -> Result<PromptRead, String> {
+            let mut read = PromptRead {
+                prompts: Vec::new(),
+                unread: Vec::new(),
+            };
+            let let_go = self.let_go.borrow().clone();
+            for agent in held.iter().chain(&let_go) {
+                *self.held_reads.borrow_mut() += 1;
+                let Ok(screen) = self.screen(p, agent) else {
+                    read.unread.push(agent.clone());
+                    continue;
+                };
+                let backend = || {
+                    let mut agents = self.agents(p).ok()?.into_iter();
+                    agents.find(|a| a.name == *agent)?.backend
+                };
+                read.prompts.extend(asks::prompt(&screen).map(|found| {
+                    let mut ask = asks::prompt_ask(p, agent, &found.answerable(backend));
+                    ask.route = self.route.borrow().clone();
+                    ask
+                }));
+            }
+            Ok(read)
         }
         fn press(&self, p: &str, agent: &str, expect: &str, key: &str) -> Result<(), String> {
             if *self.fail_press.borrow() {
@@ -2629,6 +2672,9 @@ mod tests {
         }
         fn screen(&self, _: &str, _: &str) -> Result<Vec<String>, String> {
             Ok(Vec::new())
+        }
+        fn prompts(&self, _: &str, _: &[String]) -> Result<PromptRead, String> {
+            unreachable!()
         }
         fn press(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
             Ok(())
@@ -3469,6 +3515,135 @@ mod tests {
         let out = c.tick(&h);
         assert!(!kinds(&out).contains(&"ask") && !kinds(&out).contains(&"notify"));
         assert!(c.asks().is_empty());
+    }
+
+    #[test]
+    fn a_prompt_a_lead_takes_over_closes_on_the_phone_and_an_answer_to_it_presses_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let id = open_ask(&mut c, &h);
+        *h.route.borrow_mut() = Some(Route::Lead);
+        let out = c.tick(&h);
+        let closed = out.iter().find(|f| f.kind == "ask").unwrap();
+        assert_eq!(
+            open(&c, closed),
+            serde_json::json!({"id": id, "open": false})
+        );
+        let answer = serde_json::json!({"op": "answer", "ask": id, "option": 1});
+        let out = c.on_frame(cmd(&c, 1, "a1", answer), &h);
+        assert_eq!(acks(&c, &out)[0]["status"], "already_handled");
+        assert!(h.calls().is_empty());
+    }
+
+    #[test]
+    fn the_phone_is_asked_only_about_agents_still_held() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        *h.let_go.borrow_mut() = Some("eng2".into());
+        h.blocked(PROMPT);
+        c.tick(&h);
+        let asked: Vec<&str> = c.asks().iter().map(|a| a.agent.as_str()).collect();
+        assert_eq!(asked, ["eng1"]);
+    }
+
+    #[test]
+    fn a_key_in_the_leads_words_for_a_prompt_is_hidden_from_the_phone() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let key = format!("sk-ant-{}", "api03-Zx9Qw7Lm2Np4Rt6Vy8Bc1Df3Gh5Jk");
+        let said = |words: &str| format!("{words} {key}");
+        *h.route.borrow_mut() = Some(Route::Escalated(crate::prompt_route::Escalation {
+            doing: said("Sign in with"),
+            why: said("It spends money on"),
+            recommendation: said("Refuse"),
+        }));
+        h.blocked(PROMPT);
+        let out = c.tick(&h);
+        let ask = open(&c, out.iter().find(|f| f.kind == "ask").unwrap());
+        let route = &ask["ask"]["route"];
+        assert!(route["doing"]
+            .as_str()
+            .unwrap()
+            .starts_with("Sign in with "));
+        assert!(!route.to_string().contains("Zx9Qw7Lm2Np4"), "{route}");
+    }
+
+    /// This Mac with `agents` as its project's roster, each blocked one stopped at `PROMPT`.
+    fn real_host(agents: &str) -> (tempfile::TempDir, AppHost, crate::store::Project) {
+        let status = format!(r#"{{"kitchen_id":"i1","agents":[{agents}]}}"#);
+        let rig = crate::bridge::tests::Rig::with_status(&status);
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let screen = serde_json::json!({"agent": "x", "state": "busy", "lines": PROMPT.lines().collect::<Vec<_>>()});
+        std::fs::write(rig.dir.path().join("peek.json"), screen.to_string()).unwrap();
+        let store = rig.bridge.store().dir().to_path_buf();
+        let crate::bridge::tests::Rig { dir, bridge } = rig;
+        let host = AppHost {
+            bridge: Arc::new(bridge),
+            threads: Arc::new(Threads::new(&store)),
+            stop: Arc::new(crate::stop::Stop::load(&store)),
+        };
+        (dir, host, p)
+    }
+    const LEAD: &str = r#"{"name":"sous","role":"sous","state":"idle","active":null}"#;
+    const HELD: &str = r#"{"name":"eng1","role":"eng","state":"busy","active":null,"blocked":{"reason":"needs approval: Bash"}}"#;
+
+    #[test]
+    fn a_prompt_the_lead_has_reaches_the_phone_only_once_the_lead_passes_it_on() {
+        let d = tempfile::tempdir().unwrap();
+        let (dir, h, p) = real_host(&format!("{LEAD},{HELD}"));
+        let tickets = || -> Vec<String> {
+            let log = std::fs::read_to_string(dir.path().join("kitchen.log")).unwrap();
+            let calls = log.split('\x1e').filter(|c| c.starts_with("ticket"));
+            calls.map(String::from).collect()
+        };
+        let mut c = control(d.path());
+        // The phone's look can come before the loop that sends prompts to the lead.
+        for _ in 0..2 {
+            let out = c.tick(&h);
+            assert!(!kinds(&out).contains(&"ask") && !kinds(&out).contains(&"notify"));
+            assert!(c.asks().is_empty());
+            assert_eq!(tickets().len(), 1, "the lead is sent it, once");
+        }
+        let sent = tickets().remove(0);
+        let told = |name: &str| {
+            let rest = sent.split(&format!("\"{name}\":\"")).nth(1).unwrap();
+            rest.split('"').next().unwrap().to_string()
+        };
+        let text = format!(
+            "{}\n{}",
+            crate::prompt_route::MARKER,
+            serde_json::json!({"from": "sous", "ask": told("ask"), "key": told("key"), "escalate": {
+                "doing": "Delete the build folder", "why": "It can't be undone", "recommendation": "Say yes"}})
+        );
+        let post = crate::bridge::Outgoing {
+            file: "prompt.a.md".into(),
+            text,
+        };
+        let settled = crate::prompt_route::settle(&h.bridge, &p, &post, &|| true);
+        assert_eq!(settled.unwrap(), None);
+        let out = c.tick(&h);
+        let ask = out.iter().find(|f| f.kind == "ask").unwrap();
+        let ask = open(&c, ask)["ask"].clone();
+        assert_eq!(ask["question"], "Do you want to run this?");
+        assert_eq!(ask["route"]["doing"], "Delete the build folder");
+        assert_eq!(kinds(&out).iter().filter(|k| **k == "notify").count(), 1);
+    }
+
+    #[test]
+    fn a_prompt_no_lead_can_take_reaches_the_phone_at_once() {
+        let d = tempfile::tempdir().unwrap();
+        let own = HELD
+            .replace("eng1", "sous")
+            .replace(r#""role":"eng""#, r#""role":"sous""#);
+        for agents in [HELD.to_string(), own] {
+            let (_dir, h, _) = real_host(&agents);
+            let mut c = control(d.path());
+            let out = c.tick(&h);
+            assert!(
+                kinds(&out).contains(&"ask") && kinds(&out).contains(&"notify"),
+                "{agents}"
+            );
+        }
     }
 
     #[test]
