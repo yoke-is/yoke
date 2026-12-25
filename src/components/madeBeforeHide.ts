@@ -149,7 +149,7 @@ export function madeBeforeBar(): HTMLElement | null {
       : `These ${n} links show anyone who has them more than Hide sensitive data hides now. Make a message link again to hide its task, epic and PR numbers, or revoke any you no longer want open.`;
   return h(
     "div",
-    { class: "made-before-bar", role: "region", "aria-label": "Links made before Hide sensitive data" },
+    { class: "made-before-bar", role: "region", "aria-label": audits ? "Links to check" : "Links made before Hide sensitive data" },
     h("div", { class: "made-before-head" }, h("p", {}, lead), closeControl(SLOT, message, "Close this notice")),
     ...shown.map((l) => {
       const label = madeBeforeLabel(l, l.name);

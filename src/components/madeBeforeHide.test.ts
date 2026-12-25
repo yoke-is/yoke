@@ -171,6 +171,7 @@ it("lists an audit log link whose earlier one may still open with Revoke alone",
     "Garden: audit logthe link it replaced may still openRevoke",
     "Garden: audit log entrythe link it replaced may still openRevoke",
   ]);
+  expect(madeBeforeBar()!.getAttribute("aria-label")).toBe("Links to check");
   held = [held[0], task];
   forgetMadeBefore();
   madeBeforeBar();
