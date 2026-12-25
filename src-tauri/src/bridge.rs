@@ -1937,6 +1937,7 @@ impl KitchenBridge {
     ) -> Result<()> {
         let (_, agent) = chief_of_staff(project);
         self.send_review_to(project, agent, id, text, threads)
+            .map(|_| ())
     }
 
     pub(crate) fn send_review_to(
@@ -1946,7 +1947,7 @@ impl KitchenBridge {
         id: &str,
         text: &str,
         threads: &crate::chat::Threads,
-    ) -> Result<()> {
+    ) -> Result<Sent> {
         crate::agents::check_cook(agent)?;
         let author = Author {
             role: Role::Automatic,
@@ -1964,7 +1965,6 @@ impl KitchenBridge {
             threads,
             false,
         )
-        .map(|_| ())
     }
 
     /// Withdraw a scheduled review without attributing the request to a person.
@@ -2457,6 +2457,19 @@ impl KitchenBridge {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// The swarm's id for the ticket whose text names message `id`, or `None` when it has none.
+    /// Reads the swarm's whole ticket history, so it is for a send that couldn't be confirmed.
+    pub(crate) fn ticket_naming(&self, k: &KitchenRef, id: &str) -> Result<Option<String>> {
+        check_id(id)?;
+        let text = self.kitchen_call(&k.host, &k.name, &["status", "--full"])?;
+        let listed: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| BridgeError::Parse(format!("kitchen status --full: {e}")))?;
+        Ok((listed["tickets"].as_array().into_iter().flatten())
+            .find(|t| t["text"].as_str().is_some_and(|text| text.contains(id)))
+            .and_then(|t| t["id"].as_str())
+            .map(str::to_string))
     }
 
     /// Writes message `id` into `agent`'s waiting folder on the Mac it runs on.

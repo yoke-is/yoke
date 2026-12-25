@@ -972,6 +972,7 @@ fn sync_tasks_at(
     // not saved): its steps are on the task instead.
     let mut unkept = false;
     let mut warnings = Vec::new();
+    let mut round = crate::reply_review::Round::default();
     for project in bridge.store().load_projects()?.unwrap_or_default() {
         if stopped() {
             return read(bridge);
@@ -1118,8 +1119,7 @@ fn sync_tasks_at(
             // Asked before the review is read: a verdict, once written, stays, so this outcome
             // is the verdict's even if a late one lands while the review is read.
             let decided = crate::reply_review::decided(bridge, &hash).unwrap_or(false);
-            let reviewed =
-                crate::reply_review::reviewed_text(bridge, threads, &project, &source, &candidate);
+            let reviewed = round.reviewed_text(bridge, &project, &source, &candidate);
             if stopped() {
                 return read(bridge);
             }
@@ -1196,6 +1196,9 @@ fn sync_tasks_at(
                 wanted.contains(&item.id) || item.active && unknown.contains(&item.source);
         }
         store::write_json(&path(bridge), &saved)?;
+    }
+    if let Err(error) = round.send(bridge, threads, &stopped) {
+        crate::report::record(&format!("Could not ask for task reviews: {error}"));
     }
     let _lock = bridge.store().lock();
     if stopped() {
@@ -1566,6 +1569,37 @@ mod task_intake_tests {
     }
 
     #[test]
+    fn one_sweep_asks_about_every_task_in_one_ticket() {
+        let _sweep = lock_task_sweeps();
+        let (rig, _) = sign_in_task();
+        let task = |id: &str| serde_json::json!({"id":id,"title":format!("Finish {id}"),"status":"blocked","issue_type":"task","labels":["needs-you"]});
+        let ids = ["yoke-a", "yoke-b", "yoke-c"];
+        fs::write(
+            rig.dir.path().join("list.json"),
+            serde_json::json!(ids.map(task)).to_string(),
+        )
+        .unwrap();
+        for id in ids {
+            let show = serde_json::json!([task(id)]).to_string();
+            fs::write(rig.dir.path().join(format!("bead-{id}.json")), show).unwrap();
+        }
+        rig.kitchen_cases(
+            "  show) cat \"$(dirname \"$0\")/bead-$2.json\" ;;\n  comments) echo '[]' ;;",
+        );
+        let now = Instant::now();
+        for minute in 0..3 {
+            let at = now + Duration::from_secs(61 * minute);
+            let swept = sync_tasks_at(&rig.bridge, &|| true, at).unwrap();
+            assert!(swept.problem.is_some(), "they are still being reviewed");
+        }
+        let calls = rig.calls();
+        let tickets: Vec<_> = calls.iter().filter(|c| c[0] == "ticket").collect();
+        assert_eq!(tickets.len(), 1);
+        let text = tickets[0].join(" ");
+        assert!(ids.iter().all(|id| text.contains(&format!("Finish {id}"))));
+    }
+
+    #[test]
     fn a_task_that_stopped_asking_since_the_list_was_read_is_not_reviewed() {
         let _sweep = lock_task_sweeps();
         for (change, reviewed) in [("", true), ("closed", false), ("label", false)] {
@@ -1794,6 +1828,40 @@ mod task_intake_tests {
             .map(|what| calls.iter().filter(|call| call[0] == what).count())
     }
 
+    /// Which of the tasks `list_asks` made each review ticket covers, in the order they went.
+    fn asked(rig: &crate::bridge::tests::Rig) -> Vec<Vec<&'static str>> {
+        (rig.calls().iter().flatten())
+            .filter(|arg| arg.contains("Automatic adversarial quality review"))
+            .map(|text| {
+                (["p-0", "p-1", "p-2", "p-3"].into_iter())
+                    .filter(|id| text.contains(&format!("/{id}\"")))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The Concierge allows every task it was asked about.
+    fn answer_reviews(rig: &crate::bridge::tests::Rig) {
+        let mut answers: BTreeMap<String, Vec<serde_json::Value>> = BTreeMap::new();
+        for file in fs::read_dir(rig.bridge.store().dir().join("reply-reviews")).unwrap() {
+            let file = file.unwrap().path();
+            let review: serde_json::Value =
+                serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            let id = review["id"].as_str().unwrap().to_string();
+            if !id.is_empty() {
+                let hash = file.file_stem().unwrap().to_str().unwrap();
+                let verdict = serde_json::json!({"review_id":id,"candidate_hash":hash,"allow":true,"reason":"fine"});
+                answers.entry(id).or_default().push(verdict);
+            }
+        }
+        let replies = rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        for (id, verdicts) in answers {
+            let text = serde_json::Value::from(verdicts).to_string();
+            fs::write(replies.join(format!("{id}.md")), text).unwrap();
+        }
+    }
+
     #[test]
     fn many_asks_comments_are_read_in_one_bd_run_and_not_again_while_their_reviews_wait() {
         let _sweep = lock_task_sweeps();
@@ -1808,7 +1876,7 @@ mod task_intake_tests {
         list_asks(&rig, &[1, 2, 1, 1]);
         sweep(0);
         assert_eq!(bd_runs(&rig), [4, 0, 1], "one export for all four");
-        assert_eq!(reviews_sent(&rig), 4);
+        assert_eq!(asked(&rig), [vec!["p-0", "p-1", "p-2", "p-3"]]);
         let lists = rig.calls().iter().filter(|c| c[0] == "list").count();
         assert_eq!(lists, 1, "the list the sweep read says what is due");
         let sent = rig.calls().concat().join("\n");
@@ -1827,7 +1895,12 @@ mod task_intake_tests {
         list_asks(&rig, &[1, 2, 1, 2]);
         sweep(2);
         assert_eq!(bd_runs(&rig), [5, 1, 1], "only the changed task is read");
-        assert_eq!(reviews_sent(&rig), 5);
+        assert_eq!(asked(&rig).len(), 1, "the first ticket is still unread");
+
+        answer_reviews(&rig);
+        sweep(3);
+        assert_eq!(bd_runs(&rig), [5, 1, 1], "its answer needs no new read");
+        assert_eq!(asked(&rig)[1..], [vec!["p-3"]]);
     }
 
     #[test]
@@ -1841,13 +1914,16 @@ mod task_intake_tests {
         fs::write(rig.dir.path().join("export-fails"), "").unwrap();
         let swept = sync_tasks_at(&rig.bridge, &|| true, start).unwrap();
         assert_eq!(bd_runs(&rig), [2, 2, 1], "a couple are read alone");
-        assert_eq!(reviews_sent(&rig), 2);
+        assert_eq!(asked(&rig), [vec!["p-0", "p-1"]]);
         assert!(swept.problem.is_some());
 
         // The two left are read at the next sweep, few enough to be read alone.
         sync_tasks_at(&rig.bridge, &|| true, start + Duration::from_secs(61)).unwrap();
         assert_eq!(bd_runs(&rig), [4, 4, 1]);
-        assert_eq!(reviews_sent(&rig), 4);
+        assert_eq!(asked(&rig).len(), 1, "the first ticket is still unread");
+        answer_reviews(&rig);
+        sync_tasks_at(&rig.bridge, &|| true, start + Duration::from_secs(122)).unwrap();
+        assert_eq!(asked(&rig)[1..], [vec!["p-2", "p-3"]]);
     }
 
     #[test]
@@ -1865,7 +1941,8 @@ mod task_intake_tests {
         sync_tasks_at(&rig.bridge, &|| true, start).unwrap();
         assert_eq!(reviews_sent(&rig), 0);
         sync_tasks_at(&rig.bridge, &|| true, start + Duration::from_secs(61)).unwrap();
-        assert_eq!(reviews_sent(&rig), 2, "the other two had their turn");
+        let others = [vec!["p-2", "p-3"]];
+        assert_eq!(asked(&rig), others, "the other two had their turn");
     }
 
     const ASK: &str = "Unblock: Open Accounts and finish browser sign-in.";
