@@ -598,8 +598,10 @@ pub(crate) fn image_size(data: &str) -> Option<(u32, u32)> {
 
 /// Swap each image in the event recorded at byte `at` of `thread`'s file for a reference to it,
 /// `![alt](yoke-image:<thread>.<at>.<n>.<length of its data URL>[.<width>.<height>])`, the
-/// size when its header gives one.
+/// size when its header gives one. A ticket's link still in one of Help's lines goes too.
 pub(crate) fn refer_images(e: &mut Event, thread: &str, at: u64) {
+    // `clean_threads` couldn't move it to its file yet; the line on disk keeps it for the next try.
+    crate::help_tickets::clean(e);
     let mut n = 0;
     let fields: Vec<&mut String> = match e {
         Event::Sent { text, context, .. } => {

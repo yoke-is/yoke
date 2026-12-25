@@ -220,6 +220,19 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             before.join("\n") + "\n"
         );
+        // What the window gets, and makes shares from, holds no link meanwhile.
+        let threads = crate::chat::Threads::new(d.path());
+        for read in [
+            threads.history("p").unwrap(),
+            threads.history_from("p", None).unwrap().events,
+        ] {
+            let [Event::Bot { text: asked, .. }, Event::Bot { text: filed, .. }, _] = &read[..]
+            else {
+                panic!("three lines")
+            };
+            assert_eq!(asked, &format!("É: is {OLD} mine?"));
+            assert_eq!(filed, "Filed. Your ticket is at a private link. The Yoke team replies by email and on that page. ✓");
+        }
     }
 
     #[test]
