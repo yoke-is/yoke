@@ -573,6 +573,28 @@ describe("the format buttons", () => {
       await send();
       expect(sent.at(-1), change).toBe("**mend it**");
     }
+    // An accent or word being composed leaves the step before it as it was.
+    for (const composed of ["é", "かな"]) {
+      bold.click();
+      type("mend it ");
+      const [whole, caret] = [box.value, box.selectionStart!];
+      box.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      const words = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+      let left = caret;
+      let node = words.nextNode() as Text;
+      while (left > node.data.length) {
+        left -= node.data.length;
+        node = words.nextNode() as Text;
+      }
+      node.insertData(left, composed);
+      box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertCompositionText" }));
+      box.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: composed }));
+      expect(box.value).toBe(`${whole.slice(0, caret)}${composed}${whole.slice(caret)}`);
+      key("z");
+      expect(box.value).toBe(whole);
+      await send();
+      expect(sent.at(-1), composed).toBe("**mend it**");
+    }
     // So does the step a press made itself.
     bold.click();
     type("mend it ");

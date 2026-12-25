@@ -485,7 +485,10 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     },
     kept: {
       get: () => undo[undo.length - 1].kept,
-      set: (k: unknown) => (undo[undo.length - 1].kept = k),
+      set: (k: unknown) => {
+        // While an input method composes, the last step still holds the words from before it.
+        if (!composing) undo[undo.length - 1].kept = k;
+      },
     },
     placeholder: {
       get: () => box.dataset.placeholder ?? "",
