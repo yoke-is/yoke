@@ -107,6 +107,7 @@ pub mod project_channels;
 pub mod project_chat;
 mod project_forget;
 pub mod project_tasks;
+mod prompt_route;
 pub mod pull_requests;
 pub mod quote;
 mod readings;
@@ -347,7 +348,9 @@ const HOST_ONLY: &[&str] = &[
     "agent_type",
     "arci_list_set",
     "arci_lists",
+    "audit_download",
     "audit_log",
+    "audit_message",
     "bd_init",
     "bead_activity",
     "bead_blocked_comments",
@@ -4285,14 +4288,15 @@ async fn bead_blocked_comments(
     .await
 }
 
-/// Bead id → when it last had a comment, for the named tasks that have one: the Board's
-/// "Last update" counts these as well as bd's `updated_at`, which comments leave alone.
+/// Bead id → when it last had a comment, for the named tasks that have one, or null when it
+/// couldn't be read: the Board's "Last update" counts these as well as bd's `updated_at`, which
+/// comments leave alone.
 #[tauri::command]
 async fn bead_activity(
     b: State<'_, Bridge>,
     id: String,
     beads: Vec<String>,
-) -> R<std::collections::BTreeMap<String, String>> {
+) -> R<beads::LastTimes> {
     blocking(&b, move |b| {
         Ok(beads::last_comments(
             b,
@@ -4493,6 +4497,36 @@ async fn accountable_history(
 #[tauri::command]
 async fn audit_log(b: State<'_, Bridge>, id: String) -> R<audit::Log> {
     blocking(&b, move |b| Ok(audit::read(b.store().dir(), &id)?)).await
+}
+
+/// The words of the message `entry` of project `id`'s audit log is about.
+#[tauri::command]
+async fn audit_message(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+    entry: String,
+) -> R<audit::Words> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        Ok(audit::words(b.store().dir(), &t, &id, &entry)?)
+    })
+    .await
+}
+
+/// Save an audit log, as Markdown, in ~/Downloads and show it in Finder. Returns the file's name.
+#[tauri::command]
+async fn audit_download(b: State<'_, Bridge>, name: String, text: String) -> R<String> {
+    blocking(&b, move |_| {
+        let to = library::save_markdown(&store::home().join("Downloads"), &name, &text)?;
+        // The copy is made either way; Finder not coming forward isn't worth an error.
+        let _ = links::reveal(&to);
+        Ok(to
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default())
+    })
+    .await
 }
 
 /// Make the member `member`, or with none whoever is called `name`, Accountable for `bead` as
@@ -9608,11 +9642,14 @@ async fn agent_paste_image(
 #[tauri::command]
 async fn agent_prompts(
     b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
     cooks: Vec<String>,
 ) -> R<agents::PromptRead> {
+    let s = Arc::clone(&s);
     blocking(&b, move |b| {
-        Ok(agents::prompts(b, &b.store().get_project(&id)?, &cooks)?)
+        let project = b.store().get_project(&id)?;
+        Ok(prompt_route::read(b, &project, &cooks, &|| s.is_stopped())?)
     })
     .await
 }
@@ -9904,6 +9941,17 @@ pub fn run() {
             }
         })
     };
+    // Sends the lead of each project its agents' permission prompts, whatever the window shows.
+    let prompt_loop = {
+        let b = Arc::clone(&bridge);
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(prompt_route::EVERY, move || {
+            let running = || !s.is_stopped();
+            if let Err(e) = prompt_route::tick(&b, &|id| g.hosts(id), &running) {
+                applog::write(&format!("Prompts for leads: {e}"));
+            }
+        })
+    };
     // Keeps the bd copy of each moved project current from its project server.
     let bd_mirror_loop = {
         let b = Arc::clone(&bridge);
@@ -10148,6 +10196,8 @@ pub fn run() {
             informed_loop.start();
             stop.govern(Arc::clone(&brief_loop) as Arc<dyn stop::Halt>);
             brief_loop.start();
+            stop.govern(Arc::clone(&prompt_loop) as Arc<dyn stop::Halt>);
+            prompt_loop.start();
             stop.govern(Arc::clone(&bd_mirror_loop) as Arc<dyn stop::Halt>);
             bd_mirror_loop.start();
             stop.govern(Arc::clone(&tracker_upkeep_loop) as Arc<dyn stop::Halt>);
@@ -10420,7 +10470,9 @@ pub fn run() {
             arci_lists,
             arci_list_set,
             accountable_history,
+            audit_download,
             audit_log,
+            audit_message,
             bead_field_changes,
             host_name,
             canvas_load,
