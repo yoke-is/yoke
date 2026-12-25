@@ -37,7 +37,7 @@ export function joinedLine(c: Came): string {
   return `Joined ${how}on ${day}`;
 }
 
-/** What `seenByOthers` reads of the project this person joined. */
+/** What `seenByOthers` reads of a project this person joined. */
 export interface JoinedView {
   room: string;
   removed: boolean;
@@ -48,7 +48,7 @@ export interface JoinedView {
   server?: { people: { id: string }[] };
 }
 
-/** Whether others in project `id` know this person only by their account's name: it is the project
+/** Whether others in project `id` know this person only by their account's name: it is a project
  *  they joined, they aren't shut out of it, and someone else is in it (on a Mac, its host always is).
  *  A project shared from their own Mac shows the Mac's name in place of a missing one. */
 export function seenByOthers(joined: JoinedView | null | undefined, id: string, me: string): boolean {

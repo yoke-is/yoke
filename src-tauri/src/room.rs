@@ -6426,9 +6426,10 @@ impl HostRoom {
             .collect();
         let mut out = self.channel_keys(&view, &written, &waiting);
         let mut shown = events.len();
+        let private = crate::chat::private_ids(events);
         let let_in = self.all_let_in();
         for (i, e) in events[from..].iter().enumerate() {
-            if crate::chat::stays_on_this_mac(e) {
+            if crate::chat::stays_on_this_mac(e) || crate::chat::host_only(e, &private) {
                 continue;
             }
             let Some(e) = fit_event(e.clone()) else {
@@ -13131,17 +13132,24 @@ pub(crate) mod tests {
         });
         let through = NAMELESS_IN
             .replace(r#""by":"address","joined":{"by":"address","#, r#""invite":"domain:ibm.com","admitted":true,"by":"domain","joined":{"by":"domain","domain":"ibm.com","#);
-        h.on_frame(relay_frame(&through), &sous, &FakeMembers(vec![]));
+        let came = Came {
+            by: Some("domain".into()),
+            domain: Some("ibm.com".into()),
+            at: 1764720000000,
+        };
+        // The relay's own list has them in too: a join it can't be asked about waits for Admit.
+        let list = FakeMembers(vec![Member {
+            id: "m2".into(),
+            name: "Someone with no name".into(),
+            admitted: true,
+            role: RoomRole::Viewer,
+            joined: Some(came.clone()),
+            ..Default::default()
+        }]);
+        h.on_frame(relay_frame(&through), &sous, &list);
         assert!(h.member("m2").is_some_and(|m| m.admitted));
         assert!(h.room.left_domain.is_empty());
-        assert_eq!(
-            h.room.came.get("m2"),
-            Some(&Came {
-                by: Some("domain".into()),
-                domain: Some("ibm.com".into()),
-                at: 1764720000000,
-            })
-        );
+        assert_eq!(h.room.came.get("m2"), Some(&came));
     }
 
     #[test]
@@ -14251,6 +14259,47 @@ pub(crate) mod tests {
         );
         assert!(h.broadcast(&events).is_empty());
         assert_eq!(h.room.shown, 3);
+    }
+
+    #[test]
+    fn the_hosts_imessages_and_their_answers_are_not_shared_with_room_guests() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: Some("2026-12-21T02:00:00Z".into()),
+        };
+        let private: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id":"i", "at":1, "to":"P", "label":"AP",
+            "text": crate::chat::imessage_text(&from, "private words")
+        }))
+        .unwrap();
+        let answer: Event =
+            serde_json::from_value(serde_json::json!({"type":"reply","id":"i","at":2,
+            "file":"i.md","seq":null,"is_final":true,"text":"private answer"}))
+            .unwrap();
+        let human = Event::Posted {
+            id: "human".into(),
+            at: 3,
+            file: "update.md".into(),
+            text: "Public update".into(),
+            by_concierge: false,
+        };
+        let frames = h.broadcast(&[private, answer, human]);
+        assert_eq!(frames.len(), 1);
+        let (_, bytes) = h
+            .key
+            .open(
+                Sender::Host,
+                "event",
+                "r1",
+                frames[0].body.as_deref().unwrap(),
+            )
+            .unwrap();
+        assert!(
+            matches!(serde_json::from_slice::<Event>(&bytes).unwrap(), Event::Posted { text, .. } if text == "Public update")
+        );
     }
 
     #[test]
