@@ -160,6 +160,16 @@ async function mockNetwork(context, board = [bead, epic], access = 'viewer', age
   return { unexpected, calls };
 }
 
+// Adds the page's uncaught errors to `errors`, but for one line that isn't one. The app asks the relay
+// for its health as it starts. When this check leaves the page just before that, WebKit refuses to
+// start a request for a page that is going away and logs this line, which Playwright reports as a page
+// error; the app catches the failure (`relay_up` in src/web/tauri.ts). An answer that CORS really
+// refuses gives the same message with an empty stack, so it still counts.
+function collectErrors(page, errors) {
+  const leaving = `Fetch API cannot load ${relay}/api/health due to access control checks.\n`;
+  page.on('pageerror', error => { if (!error.stack.startsWith(leaving)) errors.push(error.message); });
+}
+
 async function checkMissingTask(browser, name) {
   // This room has no cached tasks and its board stays empty after reconnect.
   const context = await browser.newContext();
@@ -191,7 +201,7 @@ async function checkMentionMenu(browser, name, dir, viewport) {
     const { unexpected } = await mockNetwork(context, [bead, epic], 'collaborator', { chief: 'AD', agents: [{ name: 'sous', role: 'sous', state: 'idle' }, { name: 'marble', role: 'eng', state: 'idle' }] });
     const page = await context.newPage();
     const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
+    collectErrors(page, errors);
     await page.goto(origin);
     await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
@@ -268,14 +278,28 @@ async function checkChannels(browser, name, dir, viewport) {
         channels: [{ id: 'c-launch', name: 'launch', at: 1 }, { id: 'c-plans', name: 'plans', at: 2, people: [member, 'bo'] }], names: { [member]: person.name, bo: 'Bo' } } }),
     ]);
     const page = await context.newPage();
+    // Every state the page is in between two pieces of work, while General is open: a message the
+    // channel list files elsewhere must not be there, and the private one never.
+    await page.addInitScript(() => {
+      window.misfiled = [];
+      new MutationObserver(() => {
+        const said = document.querySelector('main.chat .thread')?.textContent ?? '';
+        const listed = !!document.querySelector('.channels [data-channel="c-launch"]');
+        if (listed && said.includes('Launch is Thursday.')) window.misfiled.push('launch');
+        if (said.includes('Let us settle the icon.')) window.misfiled.push(listed ? 'private' : 'private, before the list');
+      }).observe(document, { childList: true, subtree: true, characterData: true });
+    });
     const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
+    collectErrors(page, errors);
     await page.goto(origin);
     await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
     await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
     await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
     await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=collaborator&relay=${relay}`);
+    // On a slow computer the gap between two draws is long enough to see.
+    const slow = name === 'chromium' ? await context.newCDPSession(page) : null;
+    await slow?.send('Emulation.setCPUThrottlingRate', { rate: 20 });
     await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     const thread = page.locator('main.chat .thread'), list = page.getByRole('navigation', { name: 'Channels' });
     const shot = view => page.screenshot({ path: `${dir}/${viewport.width}x${viewport.height}-channels-${view}.png` });
@@ -283,14 +307,11 @@ async function checkChannels(browser, name, dir, viewport) {
     await list.locator('[data-channel="c-plans"]').waitFor();
     assert.deepEqual(await list.locator('.channel-name').allTextContents(), ['General', 'launch', 'plans']);
     assert.equal(await list.locator('.channel-add').count(), 0);
-    // The list draws as soon as the channels arrive, but the thread redraws only once the page is
-    // still (`whenStill` in src/scrollStill.ts), so for a moment General can still hold a message
-    // it drew before it knew the channels: the launch one, or the private one their key just
-    // opened. Wait for that redraw instead of counting once.
-    for (const text of ['Launch is Thursday.', 'Let us settle the icon.']) {
-      await thread.getByText(text).waitFor({ state: 'detached', timeout: 10_000 })
-        .catch(error => assert.fail(`General doesn't show "${text}": ${error.message}`));
-    }
+    // Long enough for a redraw that waits for a still page (`whenStill` in src/scrollStill.ts).
+    await page.waitForTimeout(1_000);
+    assert.deepEqual(await page.evaluate(() => window.misfiled), [], 'General never holds a message of another channel');
+    for (const text of ['Launch is Thursday.', 'Let us settle the icon.']) assert.equal(await thread.getByText(text).count(), 0, `General doesn't show "${text}"`);
+    await slow?.send('Emulation.setCPUThrottlingRate', { rate: 1 });
     await shot('general');
     // A redraw takes the sidebar and header out before it puts the new ones in. The chat must hold its
     // cell meanwhile: laid out in the sidebar's, it is a sliver for a moment, and WebKit can report
@@ -405,7 +426,7 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
   });
   const network = await mockNetwork(context);
   const page = await context.newPage();
-  page.on('pageerror', error => errors.push(error.message));
+  collectErrors(page, errors);
   const shot = view => page.screenshot({ path: `${dir}/${width}x${height}-${view}.png` });
   try {
     await page.goto(origin);
@@ -435,7 +456,7 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
     assert.deepEqual({ ...network.calls, sent: undefined }, { grants: ['authorization_code', 'refresh_token'], redeem: 1, socket: 1, sent: undefined });
 
     const sharedTab = await context.newPage();
-    sharedTab.on('pageerror', error => errors.push(error.message));
+    collectErrors(sharedTab, errors);
     const holdShot = async () => { if (recordVideo) await sharedTab.waitForTimeout(900); };
     const sharedLink = (kind, id, roomId = room, query = '') =>
       `${origin}/${query}#${new URLSearchParams({ room: roomId, kind, id })}`;
@@ -472,7 +493,7 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
     }
 
     const cancelTab = await context.newPage();
-    cancelTab.on('pageerror', error => errors.push(error.message));
+    collectErrors(cancelTab, errors);
     await cancelTab.addInitScript(() => {
       if (location.pathname === '/oauth/callback') {
         window.pendingItemAtCallback = sessionStorage.getItem('yoke.web.pendingSharedItem');
