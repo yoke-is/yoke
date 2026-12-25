@@ -104,6 +104,36 @@ it("sends an invited person's message to the agent they name further in, not to 
   }
 });
 
+it("doesn't offer an Owner's own agent in a card, where the task's holder could get the message instead", async () => {
+  const { boardView } = await import("./boardView");
+  const { openBead, stopBoard } = await import("../board");
+  const { knownMentions } = await import("./chatView");
+  const { beads, cardBox } = await import("../boardTestFixtures");
+  const joined = { room: "p", member: "m9", name: "Sam", host: null, access: "collaborator", admitted: true, connected: true, outbox: [] };
+  app.state.joined = joined;
+  app.state.status.set("p", { ...roster, owner_agents: [{ member: "m-dana", owner: "Dana", name: "drake", runtime: "codex" }] });
+  app.call.mockImplementation(async (cmd: string) =>
+    cmd === "beads_list" ? [beads[0]] : cmd === "guest_view" ? joined : cmd === "bead_show" ? { bead: beads[0], comments: [] } : null);
+  const el = document.createElement("div");
+  app.render.mockImplementation(() => el.replaceChildren(boardView(p as never)));
+  app.render();
+  try {
+    await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+    await openBead("demo-1");
+    await vi.waitFor(() => expect(cardBox(el)).not.toBeNull());
+    expect(knownMentions(p as never).map((m) => m.handle)).toContain("drake");
+    const box = cardBox(el)!;
+    box.value = "@dra";
+    box.selectionStart = box.selectionEnd = 4;
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    expect([...el.querySelectorAll(".drawer .mentions li b")].map((b) => b.textContent)).toEqual(["@Dragon"]);
+  } finally {
+    stopBoard();
+    app.state.joined = null;
+    app.state.status.set("p", roster);
+  }
+});
+
 it("says on a server project's card where a request to an agent stands, and nothing of what people write", async () => {
   const { messageStatus } = await import("./chatView");
   const { chat } = await import("../chat");

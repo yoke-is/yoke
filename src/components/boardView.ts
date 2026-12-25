@@ -13,11 +13,12 @@ import { openLinear } from "./dialogs";
 import { button, focusKeyed, h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
 import type { Project, UiError } from "../logic";
-import { accessIn, isGuestIn, onServer, roleIn, viewerIn } from "../role";
+import { callOwner, accessIn, isGuestIn, onServer, roleIn, viewerIn } from "../role";
 import { newMessageId } from "../messageIdLogic";
 import { beadMentions, mentionKey } from "../thread";
 import { isPersonMention } from "../peopleMentionLogic";
 import { isGroupMention, reachesAgents } from "../groupMentionLogic";
+import { isOwnerAgentMention } from "../ownerAgentsLogic";
 import type { CardMentions } from "../cardComposer";
 import { taskMedia } from "../taskMediaLogic";
 import { knownMentions, memoryChip, messageStatus, showInChat, withMentions } from "./chatView";
@@ -75,6 +76,8 @@ const reached = (p: Project) =>
 function cardMentions(p: Project): CardMentions {
   // A post here starts with the card it is about, and a Plow chat takes only what starts with its name.
   const plow = (name: string) => Object.keys(chat.bots.aliases).some((a) => mentionKey(`@${a}`) === mentionKey(name));
+  // Words that name an Owner's own agent further in go to the agent that has the card, not to theirs.
+  const owners = (name: string) => knownMentions(p).some((m) => isOwnerAgentMention(m) && mentionKey(`@${m.handle}`) === mentionKey(name));
   return {
     marks: (draft) => mentionMarks(p, draft),
     agentIcon,
@@ -82,7 +85,7 @@ function cardMentions(p: Project): CardMentions {
       text,
       box,
       project: () => p,
-      offers: (c) => c.insert !== null && !plow(c.name),
+      offers: (c) => c.insert !== null && !plow(c.name) && !owners(c.name),
       // The chat holds a picked task beside the words; here it is written among them.
       accept: (c) => (c.bead ? `${c.name.slice(1)} ` : c.insert ?? undefined),
       write: (draft) => {
@@ -102,7 +105,7 @@ function content(p: Project, presentation?: DetailPresentation) {
   return beadsBoard(p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || tellConcierge(p, text), (beads, read) => onBeads(p.id, beads, read), {
     server: () => {
       const s = onServer(p.id);
-      return s && { write: !!state.joined?.admitted && accessIn(p.id) !== "viewer", people: s.people.filter((x) => x.admitted && x.role !== "viewer").map((x) => x.name) };
+      return s && { leases: s.leases ?? {}, write: !!state.joined?.admitted && accessIn(p.id) !== "viewer", people: s.people.filter((x) => x.admitted && x.role !== "viewer").map((x) => x.name) };
     },
     pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
@@ -243,7 +246,7 @@ function copyNote(p: Project): HTMLElement | null {
 export function boardView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const omitted = isGuestIn(p.id) ? (state.joined?.omitted_beads ?? 0) : 0;
-  const note = omitted ? h("p", { class: "notice" }, `${omitted} more task${omitted === 1 ? "" : "s"} on the owner's board didn't fit and aren't shown here.`) : null;
+  const note = omitted ? h("p", { class: "notice" }, `${omitted} more task${omitted === 1 ? "" : "s"} on ${callOwner("the owner", p.id)}'s board didn't fit and aren't shown here.`) : null;
   const linear = p.task_tracker === "linear";
   const tracker = isGuestIn(p.id) ? null :
     h("div", { class: "board-tracker" }, linear ? "Tasks in Linear" : p.task_tracker === "postgres" ? "Tasks in Postgres" : "Tasks in Beads",

@@ -16,7 +16,8 @@ import { isPersonMention } from "../peopleMentionLogic";
 import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { libraryRef } from "../libraryRefLogic";
 import { kindWord, type LibraryItem } from "../libraryLogic";
-import { channelsOf } from "./channelsPanel";
+import { channelsOf, limitedChannel } from "./channelsPanel";
+import { isOwnerAgentMention, whoseAgent } from "../ownerAgentsLogic";
 import { channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
@@ -137,6 +138,10 @@ function choicesFor(p: Project, query: string, leading: boolean, data: MenuData)
     const detail = c.label === c.handle ? (here ? "Agent here" : place) : `${c.label}, ${here ? "agent here" : place}`;
     return { kind: "agents", insert: `@${c.handle} `, name: `@${c.handle}`, detail };
   });
+  // A message to an Owner's own agent goes to it alone: an invited person's starts with its name.
+  const owned: Choice[] = limitedChannel(p.id) || (guest && !leading) ? [] : knownMentions(p).filter(isOwnerAgentMention)
+    .filter((m) => mentionKey(m.handle).startsWith(mentionKey(query)))
+    .map((m) => ({ kind: "agents", insert: `@${m.handle} `, name: `@${m.handle}`, detail: guest && m.owned.member === state.joined?.member ? "Your agent" : whoseAgent(m.owned) }));
   // Anyone can mention the project's other people, anywhere in a message; it doesn't send to them.
   // A guest's message goes to one agent, so a guest is offered only the group of people.
   // Yoke's customer success group: a pick opens a conversation with them beside the chat and writes
@@ -144,7 +149,7 @@ function choicesFor(p: Project, query: string, leading: boolean, data: MenuData)
   const support: Choice[] = supportChoices(data.support, query).map((m) => ({ kind: "people", insert: null, name: m.name, detail: "Yoke support", data: m }));
   const people = [...personChoices(p, query), ...groupChoices(p, query, !guest), ...support];
   // Guests reach the room's own agents and tasks.
-  if (guest) return { people, agents: cooks, chats, epics, tasks, library };
+  if (guest) return { people, agents: [...cooks, ...owned], chats, epics, tasks, library };
   // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
   const remote = ownProjects().filter((x) => x.id !== p.id && isRemoteAgent(x));
   const here = [p, ...remote].flatMap((x) => mentionables([x]).slice(0, 1));
@@ -158,7 +163,7 @@ function choicesFor(p: Project, query: string, leading: boolean, data: MenuData)
     .map((c) => ({ kind: "projects", insert: `@${c.handle} `, name: state.projects.find((x) => x.id === c.project)?.name ?? `@${c.handle}`, detail: "" }));
   // Two projects of one name are told apart by the handle each inserts.
   for (const c of projects) if (projects.some((o) => o !== c && o.name === c.name)) c.detail = c.insert!.trim();
-  return { people, agents: [...kitchens, ...cooks, ...bots], chats, epics, tasks, library, memories, projects };
+  return { people, agents: [...kitchens, ...cooks, ...owned, ...bots], chats, epics, tasks, library, memories, projects };
 }
 
 /** @all, @all-people and @all-agents, as far as they reach someone from this composer. */
