@@ -2159,3 +2159,24 @@ fn a_commit_on_top_of_ones_made_in_another_folder_is_shown_for_its_own_reason() 
         assert!(r.why().contains(has), "{finished}: {}", r.shown());
     }
 }
+
+#[test]
+fn a_changed_remote_doesnt_hide_commits_made_in_another_folder() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let own = commit(&a.folder, "own");
+    s.sees(&r, "t-1", &own);
+    only_the_finish_looks(&r);
+    work_from_elsewhere(&r, &a);
+    fs::create_dir(r.at("other.git")).unwrap();
+    git(&r.at("other.git"), &["init", "-q", "--bare"]);
+    let other = r.at("other.git").to_string_lossy().into_owned();
+    git(&a.folder, &["remote", "set-url", "origin", &other]);
+    finishes(&mut s, &mut a, "t-1");
+    r.n.shared.lock().backup.told("a1");
+    looks(&mut s);
+    assert!(r.why().contains("weren't made there"), "{}", r.shown());
+    assert_eq!(r.shown()["ask"], json!(other));
+}

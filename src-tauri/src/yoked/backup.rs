@@ -962,7 +962,12 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
             Some(if next_may { FAILED } else { ended(&s, id) })
         }
     };
-    if let Some(said) = s.backup.because(id, why, saved) {
+    // What isn't saved comes before what became of the remote since.
+    let (why, moved) = match rest {
+        Some(rest) if saved => (Some(rest), false),
+        _ => (why, saved),
+    };
+    if let Some(said) = s.backup.because(id, why, moved) {
         let _ = s.record(said);
     }
     next_may
