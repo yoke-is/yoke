@@ -1,5 +1,5 @@
 {
-  "source": "a273f61cdca7b14fe78c5cf2e0df46a528f060e6",
+  "source": "3fd5452fde821fec78d73c5dfc4abf92ba7edd40",
   "dirty": false,
   "version": "0.1.37",
   "images": [
@@ -76,34 +76,6 @@
     {
       "file": "demo-stop-bar.png",
       "alt": "One key stops everything: the red bar says so, and Resume starts things again",
-      "width": 320,
-      "height": 180,
-      "kind": "demo"
-    },
-    {
-      "file": "demo-agent-terminal.png",
-      "alt": "Sketch: the live view's terminal button opens the agent's terminal in a tab of the drawer",
-      "width": 320,
-      "height": 180,
-      "kind": "demo"
-    },
-    {
-      "file": "demo-task-canvases.png",
-      "alt": "Sketch: a task holds several canvases, shown as thumbnails above its comments",
-      "width": 320,
-      "height": 180,
-      "kind": "demo"
-    },
-    {
-      "file": "demo-env-backup.png",
-      "alt": "Sketch: a project's .env files back up to a 1Password vault, and restore with Undo",
-      "width": 320,
-      "height": 180,
-      "kind": "demo"
-    },
-    {
-      "file": "demo-shared-canvas.png",
-      "alt": "Sketch: teammates design a mobile app on a task's shared canvas live, each with their own pointer and name",
       "width": 320,
       "height": 180,
       "kind": "demo"
