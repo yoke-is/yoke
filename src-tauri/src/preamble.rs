@@ -595,7 +595,8 @@ const CLAIM_AS: &str = r#"p=; d=; repo=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f 
 /// the project's own (`site` is `acme/site` or `acme/app-site`); a number GitHub doesn't know as a
 /// pull request holds nothing. When GitHub can't be read, each task that says to wait for one is
 /// passed over, and it says so. A Mac with no `gh`, and a bare number with no repo to look it up
-/// in, hold nothing either: that would never change.
+/// in, hold nothing either: that would never change. A task it can't read (another bd holds the
+/// tracker) may wait for one, so then it claims nothing and exits 2.
 /// bd's claim is atomic; a refused claim counts as lost only when the task now names another
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
 /// released again. Any other failure exits 2, so a broken bd or kitchen isn't read as an empty
@@ -653,7 +654,9 @@ owner=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && dolt sql -r c
 c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $as [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}'); \
 synced=''; [ -n \"$c\" ] && (cd \"$db\" && dolt revert \"$c\" >/dev/null 2>&1) && sync_or_why pull && sync_or_why push && synced=1; return 0; }}; \
 waits() {{ command -v gh >/dev/null 2>&1 || return 1; \
-for p in $(bd show \"$1\" --json 2>/dev/null | jq -r '{WAITS_FOR}'); do \
+j=$(bd show \"$1\" --json) && [ -n \"$j\" ] && q=$(printf '%s' \"$j\" | jq -r '{WAITS_FOR}') || \
+{{ echo \"No task was claimed: couldn't read $1, so what it waits for isn't known. Run this again.\" >&2; exit 2; }}; \
+for p in $(printf '%s\\n' \"$q\"); do \
 r=${{p%@*}}; k=${{p##*@}}; a=; \
 case $r in */*) ;; *) [ -n \"$repo\" ] || continue; if [ -z \"$r\" ]; then r=$repo; else a=$repo-$r; r=${{repo%/*}}/$r; fi;; esac; \
 for u in \"$r\" \"$a\"; do [ -n \"$u\" ] || continue; \
@@ -2393,7 +2396,8 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
 
     /// Runs `pull_next()` as cook `nova` with stubs: `bd` answers the work order's two reads with
     /// `[]` epics and `ready`, refuses a claim on an id in `taken` as already claimed and fails one
-    /// on `broken` (`gh` fails every read of a pull request, `nogh` has no gh, `nogit` no GitHub
+    /// on `broken` (`locked`, `garbled` and `silent` break every `bd show`, `show` only one after a
+    /// claim; `gh` fails every read of a pull request, `nogh` has no gh, `nogit` no GitHub
     /// repo; `dolt`, `dolt push`, `slow`, `hint`, `hint push` and `once pull` break the tracker's
     /// sync, `alone` does on a tracker with no remote, and `unlisted` on one whose remotes can't be read); `kitchen` prints each ticket (or fails when `ticket_fails`); `sysctl` and `top`
     /// report a Mac with room unless `busy`. Every bd call after the reads is printed too.
@@ -2452,7 +2456,7 @@ top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt
 for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
 df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \"/dev/disk3s5 1 1 ${{DF_KIB:-104857600}} 84% /\"; }}; \
 bd() {{ here=; [ \"${{PWD##*/}}\" != 'my tasks' ] || here='in tasks: '; case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"${{here}}ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
-'where ') return 1;; 'dolt remote') case '{broken}' in alone) echo 'No remotes configured.';; unlisted) return 1;; *) echo 'origin               file:///tracker';; esac; return;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) printf '%s' '{ready}' | jq -c --arg i \"$2\" 'map(select(.id == $i))';; esac; return;; esac; \
+'where ') return 1;; 'dolt remote') case '{broken}' in alone) echo 'No remotes configured.';; unlisted) return 1;; *) echo 'origin               file:///tracker';; esac; return;; show\\ *) case '{broken}' in locked) echo 'database is locked' >&2; return 1;; garbled) echo '[{{'; return;; silent) return;; show) grep -q -e --claim \"$BD_LOG\" && return 1;; esac; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) printf '%s' '{ready}' | jq -c --arg i \"$2\" 'map(select(.id == $i))';; esac; return;; esac; \
 echo \"${{here}}bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep {hang}; \
 [ \"$1\" = dolt ] && [ '{broken}' = \"once $2\" ] && [ $(grep -c \"^bd dolt $2\" \"$BD_LOG\") = 1 ] && {{ echo 'database is locked by another dolt process' >&2; return 1; }}; \
 [ \"$1\" = dolt ] && case '{broken}' in hint|\"hint $2\") true;; *) false;; esac && {{ printf 'Error: push rejected: non-fast-forward\\nhint: ensure non-interactive auth is configured for GCM\\n\\n' >&2; return 1; }}; [ \"$1\" = dolt ] && case '{broken}' in dolt|alone|unlisted|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
@@ -2793,6 +2797,23 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
             let (got, out) = claimed_past("Start once PR #12 has merged.", broken);
             assert_eq!(got, "x-1", "{out}");
             assert!(!out.contains("gh api"), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_task_that_cant_be_read_is_never_claimed() {
+        let ready = r#"[{"id":"x-1","priority":1,"title":"Start once PR #12 has merged"}]"#;
+        for broken in ["locked", "garbled", "silent"] {
+            let (code, out) = pull(ready, "", broken, false, false);
+            assert_eq!(code, 2, "{broken}: {out}");
+            assert!(
+                out.contains("No task was claimed: couldn't read x-1"),
+                "{out}"
+            );
+            assert!(
+                !out.contains("--claim") && !out.contains("<ticket>"),
+                "{out}"
+            );
         }
     }
 
