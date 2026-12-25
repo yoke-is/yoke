@@ -83,7 +83,7 @@ impl HostRoom {
             .ok_or(NOT_OWNER_AGENT)?
             .name
             .clone();
-        if !self.room.ask_takers.contains(&to.member) {
+        if !self.takes_asks(&to.member) {
             return Err(format!(
                 "{}'s agent can't take messages until {0} opens the newest Yoke.",
                 self.name_of(&to.member)
@@ -131,6 +131,22 @@ impl HostRoom {
         self.room.asked.push(asked);
         self.persist();
         Ok((id, vec![frame]))
+    }
+
+    /// Whether `member`'s Yoke takes messages for their agents, as far as this app knows. Where it
+    /// can't tell, they go: one that is too old leaves them, and the thread says so within a day.
+    fn takes_asks(&self, member: &str) -> bool {
+        self.room.channel_readers.contains(member) && !self.room.ask_refusers.contains(member)
+    }
+
+    /// `member`'s app takes messages: `settle_asked` sends again each one it hasn't said it has,
+    /// since an older Yoke there may have dropped it. One it does have doesn't run twice.
+    pub(super) fn resend_unheard(&mut self, member: &str) {
+        for a in &self.room.asked {
+            if a.ask.to == member && a.state.is_none() {
+                self.asks_sent.remove(&a.ask.id);
+            }
+        }
     }
 
     /// A member's message to an Owner's own agent, from their Yoke, and the ack it gets. Nothing

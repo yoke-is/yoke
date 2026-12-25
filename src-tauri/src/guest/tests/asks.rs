@@ -890,6 +890,87 @@ fn an_older_yoke_that_takes_no_messages_is_named_and_a_stopped_project_sends_non
     assert!(t.thread().is_empty());
 }
 
+/// The host's app opens again on a room saved by v0.1.35, which kept that Sam's Yoke reads private
+/// channels and nothing of whether it takes messages.
+fn host_updates_from_v0_1_35(t: &mut Two) {
+    let dir = t.d.path().join("host");
+    let file = crate::room::path(&dir, &t.h.room.project);
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved["channel_readers"], serde_json::json!(["m1"]));
+    let room = saved.as_object_mut().unwrap();
+    room.remove("ask_takers");
+    room.remove("ask_refusers");
+    std::fs::write(&file, saved.to_string()).unwrap();
+    t.h = HostRoom::load(&dir, &t.h.room.project.clone())
+        .unwrap()
+        .unwrap();
+    let hello = Frame {
+        channels: Some(true),
+        ..host_hello_as("host-1")
+    };
+    t.h.on_frame(hello, &t.sous, &t.relay);
+}
+
+/// What Sam's Yoke says of itself, as the host's app hears it.
+fn sam_says_reads(t: &mut Two, asks: bool) {
+    let said = crate::dm::Sealed::Reads {
+        from: "m1".into(),
+        to: "host-1".into(),
+        asks,
+    };
+    let frame = crate::dm::seal(&t.g.lock().unwrap().key, Sender::Guest, ROOM, &said);
+    for f in relayed(vec![frame], "m1", &mut t.seq) {
+        t.h.on_frame(f, &t.sous, &t.relay);
+    }
+}
+
+#[test]
+fn a_host_that_updates_after_an_owner_sends_to_their_agent_without_hearing_from_them_again() {
+    let mut t = Two::new();
+    host_updates_from_v0_1_35(&mut t);
+    let node = FakeNode::new(true);
+    t.kim_asks("how is the build?", None).unwrap();
+    t.step(&node);
+    assert_eq!(node.words(), ["how is the build?"]);
+}
+
+#[test]
+fn a_host_that_updates_first_sends_again_once_the_owner_updates_and_not_to_a_yoke_that_says_no() {
+    let mut t = Two::new();
+    host_updates_from_v0_1_35(&mut t);
+    // Sam's Yoke is older too, so this one is lost on it.
+    let ask = |t: &mut Two, text: &str| {
+        t.h.ask_owner_agent(
+            &Author::guest("m2", "Kim"),
+            Some("m2"),
+            &scout(),
+            text,
+            None,
+            None,
+            &t.sous,
+        )
+    };
+    ask(&mut t, "how is the build?").unwrap();
+    sam_says_reads(&mut t, false);
+    assert_eq!(
+        ask(&mut t, "and now?").unwrap_err(),
+        "Sam's agent can't take messages until Sam opens the newest Yoke."
+    );
+    assert!(t.h.settle_asked(now_ms(), &t.sous).0.is_empty());
+    sam_says_reads(&mut t, true);
+    let (frames, _) = t.h.settle_asked(now_ms(), &t.sous);
+    assert_eq!(frames.len(), 1);
+    t.deliver(frames);
+    let node = FakeNode::new(true);
+    t.step(&node);
+    assert_eq!(node.words(), ["how is the build?"]);
+    // Once Sam's Yoke has said it has the message, it isn't sent again.
+    t.trade();
+    sam_says_reads(&mut t, true);
+    assert!(t.h.settle_asked(now_ms(), &t.sous).0.is_empty());
+}
+
 #[test]
 fn an_agent_that_cant_answer_says_why_without_its_macs_details() {
     let mut t = Two::new();
