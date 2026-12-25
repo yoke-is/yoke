@@ -697,7 +697,7 @@ impl Threads {
         let id = crate::store::new_id();
         let _active = self.agent_enter(&source.id, &id)?;
         if !route.from.person && route.from.name == chief(source) {
-            if let Err(error) = crate::store::write_json(&self.from_lead_path(&id), &true) {
+            if let Err(error) = crate::store::write_json(&self.lead_asked_path(&id), &true) {
                 crate::report::record(&format!(
                     "a request couldn't be kept as the Concierge's: {error}"
                 ));
@@ -958,7 +958,7 @@ impl Threads {
         let receipt = self.dispatch_path(&answer.id);
         // Before the ticket, so that no later poll repeats one that may have arrived.
         crate::store::write_json(&receipt, &false)?;
-        let cook = if answer.to.name == chief(source) || self.from_lead(request.0) {
+        let cook = if answer.to.name == chief(source) || self.lead_asked(request.0) {
             crate::bridge::CHIEF_OF_STAFF
         } else {
             &answer.to.name
@@ -1066,12 +1066,12 @@ impl Threads {
 
     /// Kept for a request the project's Concierge sent, so that its answer finds it under a new
     /// name too.
-    fn from_lead_path(&self, id: &str) -> PathBuf {
+    fn lead_asked_path(&self, id: &str) -> PathBuf {
         self.dispatch_path(&format!("{id}.lead"))
     }
 
-    fn from_lead(&self, id: &str) -> bool {
-        self.from_lead_path(id).exists()
+    fn lead_asked(&self, id: &str) -> bool {
+        self.lead_asked_path(id).exists()
     }
 
     fn not_delivered_note(&self, thread: &str, request: &str, attention: bool) -> Result<()> {
