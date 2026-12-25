@@ -24,6 +24,7 @@ import { blockedFor } from "../blockedFor";
 import { needsYouTasks } from "./needsYouTasks";
 import { lightBesidesInbox, lightOf } from "../statusLights";
 import { openInboxCard } from "./inboxCard";
+import { leaveInboxFor, onLeavingInbox } from "./inboxArrival";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
 import { answerHeld, heldRequests, type HeldRequest } from "../room";
@@ -351,6 +352,7 @@ function projectsSection(f: InboxFilter): HTMLElement | null {
         h("span", { class: "inbox-project" }, i.name),
         h("span", { class: "inbox-text" }, i.why),
       ], () => {
+        leaveInboxFor(i.project);
         select(i.project);
         setMode({ kind: "view" });
       }, "inbox-item");
@@ -426,6 +428,7 @@ function directMessages(): DmInboxItem[] {
 }
 
 function openConversation(i: DmInboxItem) {
+  leaveInboxFor(i.project);
   setMode({ kind: "view" });
   select(i.project);
   openDm(i.project, i.with);
@@ -563,6 +566,7 @@ function openTask(n: TaskNews) {
 }
 
 function openTaskCard(project: string, id: string) {
+  leaveInboxFor(project);
   setMode({ kind: "view" });
   const onBoard = state.selected === project && state.view === "board";
   select(project);
@@ -582,6 +586,7 @@ function openNews(n: TaskNews) {
 function open(item: InboxItem, answer: boolean) {
   // Opening a mention here clears its blue marks, as opening it from the rail does.
   if (item.mention) markOpened(browserStore(), item.project, item.mention);
+  leaveInboxFor(item.project);
   setMode({ kind: "view" });
   select(item.project);
   if (answer) showAnswerInChat(item);
@@ -656,6 +661,15 @@ function section(title: string, all: InboxItem[], now: number, f: InboxFilter, a
 let query = "";
 /** One field kept across redraws, so polling never takes the caret or a half-typed word from it. */
 let field: HTMLInputElement | null = null;
+
+// Leaving the Inbox ends its search and a visit's filter; going back brings both back.
+onLeavingInbox(() => {
+  const was = { query, visit };
+  return () => {
+    ({ query, visit } = was);
+    if (field) field.value = query;
+  };
+});
 
 /** Open the Inbox showing only what matches `q` (⌘K's "Search the Inbox"). */
 export function searchInbox(q: string) {
