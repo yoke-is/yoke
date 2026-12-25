@@ -3,8 +3,9 @@
 // updates. Each run of routine updates folds under one line ("3 agent updates · AD"), as does a
 // single update once its answer is in, the answer
 // stays below it, and the question and the latest status stay in view. At 1024x768 the last fold
-// is opened, a 140 px smooth scroll starts and the thread redraws partway through it: the scroll
-// must end where it was headed, with the fold still open. As host and as guest, wide and narrow,
+// is opened, a 140 px smooth scroll starts and the thread redraws partway through it, once as it is
+// and once right at the start with every message drawn anew: each scroll must end where it was
+// headed, with the fold still open. As host and as guest, wide and narrow,
 // in Chromium and WebKit.
 //   python3 scripts/check-ui.py --timeout 600 [--base origin/main] -- node dev/chatGrouped.check.mjs [OUT_DIR]
 import { chromium, webkit } from 'playwright-core';
@@ -94,25 +95,40 @@ async function run(engine, view, width, height) {
     if (!(await last.evaluate((d) => d.open))) failures.push(`${name}: Enter didn't open the fold`);
     if (out) await page.locator('.thread-panel').screenshot({ path: `${out}/grouped-open-${name}${tag}.png` });
 
-    // From above the end, scroll 140 px up smoothly and redraw three frames in.
-    const r = await page.evaluate(async () => {
+    // From above the end, scroll 140 px up smoothly and redraw `at` frames in. A message drawn anew
+    // takes the one with the keyboard off the page, while the scroll is still near the end.
+    const scrolls = await page.evaluate(async () => {
+      const { render } = await import('/src/app.ts');
       const t = document.querySelector('.thread-list');
       const frame = () => new Promise((r) => requestAnimationFrame(r));
-      t.scrollTop = t.scrollHeight - t.clientHeight - 200;
-      for (let i = 0; i < 20; i++) await frame();
-      const start = t.scrollTop;
-      t.scrollBy({ top: -140, behavior: 'smooth' });
-      const tops = [];
-      for (let i = 0; i < 60; i++) {
-        await frame();
-        tops.push(t.scrollTop);
-        if (i === 3) { const { render } = await import('/src/app.ts'); render(); }
+      const out = [];
+      for (const [how, at] of [['redraw', 3], ['redraw of every message', 0]]) {
+        t.scrollTop = t.scrollHeight - t.clientHeight - 200;
+        for (let i = 0; i < 20; i++) await frame();
+        const start = t.scrollTop;
+        const was = [...t.children];
+        let kept = 0;
+        t.scrollBy({ top: -140, behavior: 'smooth' });
+        const tops = [];
+        for (let i = 0; i < 60; i++) {
+          await frame();
+          tops.push(t.scrollTop);
+          if (i !== at) continue;
+          // As when each line under them has changed since.
+          if (at === 0) for (const el of was) el.dataset.stale = '';
+          render();
+          kept = was.filter((el) => el.isConnected && el.dataset.msg).length;
+        }
+        out.push({ how, at, start, end: t.scrollTop, tops, kept });
       }
-      return { start, end: t.scrollTop, tops };
+      return out;
     });
     const open = await last.evaluate((d) => d.open);
-    console.log(`${name}: scrolled ${Math.round(r.start - r.end)}px of 140; fold ${open ? 'open' : 'closed'}`);
-    if (Math.abs(r.start - r.end - 140) > 2) failures.push(`${name}: the scroll ended ${Math.round(r.start - r.end)}px up, not 140 (${r.tops.map(Math.round).join(' ')})`);
+    for (const r of scrolls) {
+      console.log(`${name}: scrolled ${Math.round(r.start - r.end)}px of 140 through a ${r.how}; fold ${open ? 'open' : 'closed'}`);
+      if (Math.abs(r.start - r.end - 140) > 2) failures.push(`${name}: through a ${r.how}, the scroll ended ${Math.round(r.start - r.end)}px up, not 140 (${r.tops.map(Math.round).join(' ')})`);
+      if (r.at === 0 && r.kept) failures.push(`${name}: ${r.kept} messages weren't drawn anew, so this step checks nothing`);
+    }
     if (!open) failures.push(`${name}: the redraw closed the fold`);
     if (!(await page.evaluate(() => document.activeElement?.closest('details.chat-fold') !== null))) failures.push(`${name}: the keyboard left the fold's line in the redraw`);
     assert.deepEqual(errors, []);
