@@ -3073,11 +3073,8 @@ mod tests {
 
     #[test]
     fn nothing_listening_or_no_such_name_is_unavailable() {
-        let closed = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        assert!(!answers(&format!("http://{closed}")), "nothing listening");
+        // No port a test is given is as low as 9.
+        assert!(!answers("http://127.0.0.1:9"), "nothing listening");
         assert!(
             !answers("http://relay.invalid"),
             "a name that doesn't resolve"
