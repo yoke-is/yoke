@@ -128,6 +128,22 @@ describe("the voice note control", () => {
     expect(voiceOutcome("card:P1:yoke-1")).toBe("Recording stopped when its message box closed. The note was kept.");
   });
 
+  it("stops and keeps a recording once its card is hidden behind a canvas", async () => {
+    const insert = vi.fn();
+    const card = voiceNoteButton(() => box("card:P1:yoke-1", site, insert));
+    const drawer = document.createElement("div");
+    drawer.append(card);
+    document.body.append(drawer);
+    named(card, "Record a voice note")!.click();
+    await settle();
+    drawer.hidden = true;
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    expect(voiceNote()).toBeNull();
+    expect(track.stop).toHaveBeenCalled();
+    expect(insert).toHaveBeenCalledWith("lib-01NOTE ship it");
+  });
+
   it("keeps the same Stop button, and the focus on it, while the clock runs", async () => {
     const chat = voiceNoteButton(() => box("chat:P1", site), true);
     document.body.append(chat);

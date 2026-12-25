@@ -1,6 +1,6 @@
 // python3 scripts/check-ui.py -- node dev/voiceNote.check.mjs OUT_DIR
 // Voice notes with Chromium's fake microphone: recorded beside the chat's box and a card's
-// Discussion box, kept in the Library, transcribed (the mock's speech model answers one sample
+// message box, kept in the Library, transcribed (the mock's speech model answers one sample
 // sentence a piece), sent, and played back from the message. Then Cancel keeps nothing, and a Mac
 // without the speech model keeps the note and says it has no transcript.
 import assert from "node:assert/strict";
@@ -61,10 +61,10 @@ try {
   await composer.getByRole("button", { name: "Record a voice note" }).waitFor();
   assert.equal(await text.evaluate((e) => e.value), "");
 
-  // A card's Discussion box.
+  // A card's message box.
   await page.locator(".view-toggle button", { hasText: "Build" }).click();
   await page.locator(".board .card:not(.epic-card)", { hasText: "Mock data for the board" }).first().click();
-  const box = page.locator(".drawer .discussion-box");
+  const box = page.locator(".drawer .task-compose");
   await box.waitFor();
   await box.scrollIntoViewIfNeeded();
   await box.getByRole("button", { name: "Record a voice note" }).click();
@@ -72,11 +72,11 @@ try {
   await page.waitForTimeout(1200);
   await box.screenshot({ path: `${out}/4-card-recording${tag}.png` });
   await box.getByRole("button", { name: "Stop", exact: true }).click();
-  await page.waitForFunction(() => /^lib-\S+ /.test(document.querySelector(".drawer .discussion-box textarea")?.value ?? ""), null, { timeout: 30_000 });
-  assert.equal((await box.locator("textarea").inputValue()).replace(/^lib-\S+ /, ""), SAID);
+  await page.waitForFunction(() => /^lib-\S+ /.test(document.querySelector(".drawer .task-compose .vc-text")?.value ?? ""), null, { timeout: 30_000 });
+  assert.equal((await box.locator(".vc-text").evaluate((e) => e.value)).replace(/^lib-\S+ /, ""), SAID);
   const section = page.locator(".drawer .card-discussion");
   const before = await section.locator(".discussion-line").count();
-  await box.locator("button.post").click();
+  await box.locator("button.vc-send").click();
   const line = section.locator(".discussion-line").nth(before);
   await line.waitFor({ timeout: 30_000 });
   await line.locator(".lib-audio .lib-pill").waitFor();
@@ -91,14 +91,14 @@ try {
   const composerShown = await page.locator(".composer-wrap .voice-note").count();
   await page.locator(".drawer").getByRole("button", { name: "Close", exact: true }).first().click();
   if (composerShown) throw new Error("the chat's message box is on screen beside the Board: this case needs another way to leave every box");
-  await page.waitForFunction(() => !document.querySelector(".drawer .discussion-box"));
+  await page.waitForFunction(() => !document.querySelector(".drawer .task-compose"));
   await page.waitForTimeout(2500);
   await page.locator(".board .card:not(.epic-card)", { hasText: "Mock data for the board" }).first().click();
   await box.waitFor();
-  await page.waitForFunction(() => /^lib-\S+ /.test(document.querySelector(".drawer .discussion-box textarea")?.value ?? ""), null, { timeout: 30_000 });
+  await page.waitForFunction(() => /^lib-\S+ /.test(document.querySelector(".drawer .task-compose .vc-text")?.value ?? ""), null, { timeout: 30_000 });
   assert.equal(await page.locator(".drawer .voice-note-said").textContent(), "Recording stopped when its message box closed. The note was kept.");
   assert.equal(await box.getByRole("button", { name: "Record a voice note" }).count(), 1, "the mic is free again");
-  await shot(page.locator(".drawer .card-discussion"), `${out}/7-card-closed-kept${tag}.png`);
+  await shot(box, `${out}/7-card-closed-kept${tag}.png`);
 
   // Recording in the chat, then opening a card: the card's box can stop it, and the words go to the chat.
   await page.locator(".view-toggle button", { hasText: "Discuss" }).click();

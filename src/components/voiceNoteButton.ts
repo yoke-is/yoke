@@ -72,13 +72,16 @@ interface Shown {
 const controls = new Set<Shown>();
 let watching = false;
 
+/** A card behind an open canvas is on the page, but hidden. */
+const inView = (el: HTMLElement) => el.isConnected && !el.closest("[hidden]");
+
 function changed() {
   for (const c of [...controls]) {
     if (c.el.isConnected) c.redraw();
     else if (!c.lasting) controls.delete(c);
   }
   // Checked on each change, the recording's clock included: once a second while it records.
-  if (voiceNote()?.phase.kind === "recording" && ![...controls].some((c) => c.el.isConnected)) stopVoiceNote(BOX_GONE);
+  if (voiceNote()?.phase.kind === "recording" && ![...controls].some((c) => inView(c.el))) stopVoiceNote(BOX_GONE);
 }
 
 export type VoiceNoteControl = HTMLElement & {
