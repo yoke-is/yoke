@@ -769,15 +769,17 @@ describe("the format buttons", () => {
       ["Here is the plan\n- ", "Here is the plan"],
       ["1. milk\n- ", "1. milk"],
       ["- ", "-"],
+      ["\n- ", "-"],
       ["Which year?\n2024. ", "Which year?\n2024."],
       ["1. How many?\n12. ", "1. How many?\n12."],
       ["- milk\n- eggs", "- milk\n- eggs"],
       ["1 -", "1 -"],
     ]) {
+      sent.length = 0;
       box.setRangeText(draft, 0, box.value.length, "end");
       vc.controller.sendNow();
       await flush();
-      expect(sent.at(-1)).toBe(want);
+      expect(sent).toEqual([want]);
     }
     // Words kept for later stay as they were typed.
     box.setRangeText("- milk\n- ", 0, box.value.length, "end");

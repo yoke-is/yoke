@@ -274,7 +274,7 @@ export function toSend(text: string, ends: Ends): string {
   const last = now.lastIndexOf("\n");
   const next = last < 0 ? "" : nextMarker(now.slice(now.lastIndexOf("\n", last - 1) + 1, last));
   const line = now.slice(last + 1);
-  const bullet = last >= 0 && /^[-*+]\s+$/.test(line.slice(LEAD.exec(line)![0].length));
+  const bullet = now.slice(0, Math.max(last, 0)).trim() !== "" && /^[-*+]\s+$/.test(line.slice(LEAD.exec(line)![0].length));
   return bullet || (next && line === next) ? now.slice(0, last) : now;
 }
 
