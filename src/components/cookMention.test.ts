@@ -328,8 +328,33 @@ describe("@ a cook", () => {
     expect(call.mock.calls.filter(([c, a]) => c === "chat_send" && (a as { text: string }).text === m.GO_ON).length).toBe(1);
   });
 
+  it("no longer says an interrupted message gets no answer once it was asked again", async () => {
+    const m = await load();
+    const sent = { type: "sent", id: "m1", at: Date.now() - 30 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" };
+    const stop = { type: "interrupted", id: "i1", at: Date.now() - 20 * 60_000, to: "p", label: "Builder", cook: "codex-1" };
+    const again = { type: "asked_again", id: "m1", at: Date.now() - 15 * 60_000, resent: false, ticket: "t2" };
+    m.chat.threads.set("p", [sent, stop, again] as never);
+    m.chat.stillAsking.set("p", new Set(["m1"]));
+    const el = m.draw();
+    expect(el.querySelector(".interrupted-wait")).toBeNull();
+    expect(el.textContent).toContain("Waiting for Builder");
+    // Interrupted once more, it waits to be told to go on again.
+    m.chat.threads.set("p", [sent, stop, again, { ...stop, id: "i2", at: Date.now() - 60_000 }] as never);
+    m.chat.stillAsking.set("p", new Set());
+    expect(m.draw().querySelector(".interrupted-wait")).not.toBeNull();
+  });
+
+  it("names the prompt an agent is stopped at, though it still looks busy", async () => {
+    const m = await load();
+    m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 11 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
+    m.chat.stillAsking.set("p", new Set(["m1"]));
+    m.chat.atPrompt.set("p", new Set(["m1"]));
+    expect(m.draw().querySelector(".working")!.textContent).toContain("Waiting for Builder, who is stopped at a prompt, 11 min");
+  });
+
   it("asks again about the same message, without sending a new one", async () => {
     const m = await load();
+    m.chat.stillAsking.set("p", new Set());
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 11 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
     const again = [...m.draw().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Ask again")!;
     again.click();

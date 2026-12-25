@@ -382,6 +382,15 @@ pub(super) fn has_helper_slot(b: &KitchenBridge, id: &str) -> Result<bool> {
     Ok(confirmed_dispatch(b, id)?.is_some_and(|dispatch| !dispatch.lead))
 }
 
+/// Whether `reply`, one of message `id`'s files, is a request to hand it on that no poll will read:
+/// the first such request decides, and a later one stays where it was written.
+pub(super) fn never_read(b: &KitchenBridge, id: &str, reply: &Reply) -> bool {
+    reply.text.trim_start().starts_with(HANDOFF)
+        && record_path(b, id, "handoff")
+            .and_then(|record| Ok(read_json::<Dispatch>(&record)?))
+            .is_ok_and(|decided| decided.is_some_and(|dispatch| dispatch.file != reply.file))
+}
+
 pub(super) fn queued_helper(b: &KitchenBridge, id: &str) -> Result<Option<String>> {
     let Ok(path) = record_path(b, id, "handoff") else {
         return Ok(None);

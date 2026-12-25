@@ -61,6 +61,14 @@ describe("a thread's name", () => {
     expect(name(sent("a", 1), secret, named("i", 4, mark("Private plan")), named("a", 5, mark("Launch date")))).toBe("Launch date");
   });
 
+  it("never comes from an answer that was deleted, nor from one to a deleted message", () => {
+    const first = [sent("a", 1), named("a", 2, mark("Old plan")), sent("b", 3, of("a")), named("b", 4, mark("New plan"))];
+    const deleted = (id: string) => ({ type: "cancelled", id, at: 9, deleted: true });
+    expect(name(...first)).toBe("Old plan");
+    expect(name(...first, deleted("a/a-2.md"))).toBe("New plan");
+    expect(name(...first, deleted("a/a-2.md"), deleted("b"))).toBe("");
+  });
+
   it("isn't read from code, which only shows how the mark is written", () => {
     expect(name(sent("a", 1), named("a", 2, "```\n<!-- yoke:thread-name Example -->\n```"))).toBe("");
     expect(name(sent("a", 1), named("a", 2, "~~~\n<!-- yoke:thread-name Never closed -->"))).toBe("");

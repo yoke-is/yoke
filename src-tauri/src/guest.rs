@@ -9,6 +9,10 @@
 //! Every unacked message is sent again on each new connection; the host dedupes
 //! by message id (D15).
 
+mod asks;
+
+pub use asks::{AskView, Said, Taken};
+
 use crate::canvas_room::{Cursor, Part, Seen};
 use crate::chat::Event;
 use crate::room::{
@@ -315,6 +319,9 @@ pub struct Pending {
     /// The project's agent this asks by name; none means the Concierge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cook: Option<String>,
+    /// The Owner's own agent it is for, in place of the project's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<crate::room::OwnerAgentRef>,
     /// The channel it is sent in; none for General.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
@@ -404,6 +411,15 @@ pub struct Joined {
     /// This Mac's own agents offered to the host's project, and how each stands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     offers: Vec<Offer>,
+    /// The project's messages for those agents, until the host's app has heard how each ended.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    asks: Vec<asks::HeldAsk>,
+    /// The latest of them that ended, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    asks_ended: Vec<String>,
+    /// What this person sent their own agents from this Mac, until it comes back for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    own_asks: Vec<asks::OwnAsk>,
 }
 
 /// Where the host moved the project: room `room` on `relay`, joined through `secret`, the
@@ -466,6 +482,9 @@ pub struct GuestView {
     pub hires: Vec<HeldHire>,
     /// This Mac's own agents offered to the project, and how each stands.
     pub offers: Vec<OfferView>,
+    /// The project's messages for those agents that wait for this person's Approve or are under
+    /// way.
+    pub agent_asks: Vec<AskView>,
 }
 
 /// A joined project's channels as the window draws them.
@@ -573,9 +592,20 @@ struct Offer {
     /// agent by itself (`GuestRoom::open`), nor for one known only from the host's list.
     #[serde(default)]
     chosen: bool,
+    /// The node's id for it when its person last added it: a message for it goes to that agent
+    /// alone, never to another of the same name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    node: Option<String>,
     /// The ask about it that the host hasn't answered yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ask: Option<OfferAsk>,
+}
+
+impl Offer {
+    /// Whether messages can reach it: its person added it, and this Mac kept which agent it is.
+    fn added(&self) -> bool {
+        self.chosen && self.node.is_some()
+    }
 }
 
 /// An offer's or a Withdraw's ask, as sent: sent again as it is after a restart, so the host
@@ -622,12 +652,21 @@ pub enum OfferState {
 pub struct OfferView {
     pub name: String,
     pub runtime: String,
+    /// The person added it from this Mac. Not so for one known only from the host's list, or added
+    /// before Yoke kept which agent it is: it takes no messages here until they add it.
+    pub chosen: bool,
     #[serde(flatten)]
     pub state: OfferState,
 }
 
 /// Why Withdraw and Offer again don't go while everything is stopped.
 pub const OFFERS_STOPPED: &str = "Everything is stopped. Resume, then try again.";
+
+/// Why an Add doesn't go for an agent this Mac's node doesn't have.
+const NOT_RUNNING_HERE: &str = "That agent isn't running on this Mac.";
+
+/// Why an Add or Offer again doesn't go from anyone else.
+const ONLY_OWNERS_OFFER: &str = "Only an Admin who has been let in can bring their own agents.";
 
 /// Each offer, Withdraw and Offer again, beside the joined room's file.
 const OFFER_LOG: &str = "agent-offers.jsonl";
@@ -857,6 +896,9 @@ impl GuestRoom {
             sealed: Vec::new(),
             reads_said: 0,
             offers: Vec::new(),
+            asks: Vec::new(),
+            asks_ended: Vec::new(),
+            own_asks: Vec::new(),
         };
         let g = GuestRoom::open(dir, j).map_err(|e| e.to_string())?;
         g.save()
@@ -1016,6 +1058,19 @@ impl GuestRoom {
         cook: Option<&str>,
         channel: Option<&str>,
     ) -> Result<(), String> {
+        self.queue_to(text, context, canvas, cook, None, channel)
+    }
+
+    /// `queue_for`, or with `agent`, to that Owner's own agent.
+    fn queue_to(
+        &mut self,
+        text: &str,
+        context: Option<&str>,
+        canvas: Option<crate::room::CanvasRef>,
+        cook: Option<&str>,
+        agent: Option<&crate::room::OwnerAgentRef>,
+        channel: Option<&str>,
+    ) -> Result<(), String> {
         if text.trim().is_empty() {
             return Err("Say something first.".into());
         }
@@ -1035,6 +1090,7 @@ impl GuestRoom {
             context: context.map(str::to_string),
             canvas,
             cook: cook.map(str::to_string),
+            agent: agent.cloned(),
             channel,
             at: now_ms(),
             ack: None,
@@ -1204,6 +1260,7 @@ impl GuestRoom {
             .map(|o| OfferView {
                 name: o.name.clone(),
                 runtime: o.runtime.clone(),
+                chosen: o.added(),
                 state: o.state.clone(),
             })
             .collect()
@@ -1225,20 +1282,41 @@ impl GuestRoom {
         name: &str,
         mine: &[(String, String)],
     ) -> Result<Vec<OfferView>, String> {
-        if self.offer_at(name).is_ok() {
+        if let Ok(at) = self.offer_at(name) {
+            let o = &self.j.offers[at];
+            let there = matches!(o.state, OfferState::Approved | OfferState::Waiting);
+            let here = (mine.iter()).find(|(n, _)| n.eq_ignore_ascii_case(name));
+            // Not known to be one on this Mac: from this Add on it is.
+            if let Some((_, runtime)) = here.filter(|_| !o.added() && self.may_offer()) {
+                self.j.offers[at].runtime = runtime.clone();
+                // In any other state it is offered afresh, below, which marks and logs it.
+                if there {
+                    self.j.offers[at].chosen = true;
+                    self.log_offer("offer", name, runtime);
+                }
+                self.persist();
+            } else if there && !o.added() {
+                // Nothing came of this Add, so it can't look as if it had.
+                return Err(match self.may_offer() {
+                    true => NOT_RUNNING_HERE,
+                    false => ONLY_OWNERS_OFFER,
+                }
+                .into());
+            }
             return self.offer_again(name);
         }
         if !self.may_offer() {
-            return Err("Only an Admin who has been let in can bring their own agents.".into());
+            return Err(ONLY_OWNERS_OFFER.into());
         }
         let (name, runtime) = (mine.iter())
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
-            .ok_or("That agent isn't running on this Mac.")?;
+            .ok_or(NOT_RUNNING_HERE)?;
         self.j.offers.push(Offer {
             name: name.clone(),
             runtime: runtime.clone(),
             state: OfferState::Asking,
             chosen: true,
+            node: None,
             ask: None,
         });
         if let Err(e) = self.send_offer_ask(self.j.offers.len() - 1, false) {
@@ -1248,6 +1326,14 @@ impl GuestRoom {
         self.log_offer("offer", name, runtime);
         self.persist();
         Ok(self.offers())
+    }
+
+    /// Which of this Mac's agents `name` is, by the node's id for it; none leaves it as it was.
+    fn pin_offer(&mut self, name: &str, node: Option<String>) {
+        if let (Ok(at), Some(node)) = (self.offer_at(name), node) {
+            self.j.offers[at].node = Some(node);
+            self.persist();
+        }
     }
 
     /// The person's Withdraw of their agent `name`: it leaves the project (a waiting offer is
@@ -1315,7 +1401,7 @@ impl GuestRoom {
             return Ok(self.offers());
         }
         if !self.may_offer() {
-            return Err("Only an Admin who has been let in can bring their own agents.".into());
+            return Err(ONLY_OWNERS_OFFER.into());
         }
         if let Some(a) = self.j.offers[at].ask.take() {
             self.forget_ask(&a.id);
@@ -1448,6 +1534,7 @@ impl GuestRoom {
                     runtime,
                     state: OfferState::Approved,
                     chosen: false,
+                    node: None,
                     ask: None,
                 }),
                 Ok(at) => {
@@ -1588,6 +1675,9 @@ impl GuestRoom {
         if let Some(c) = &p.cook {
             body["cook"] = c.clone().into();
         }
+        if let Some(a) = &p.agent {
+            body["agent"] = serde_json::json!(a);
+        }
         if let Some(c) = &p.channel {
             body["channel"] = c.clone().into();
         }
@@ -1672,6 +1762,7 @@ impl GuestRoom {
             self.persist();
         }
         self.dm_relay = false;
+        self.j.asks.iter_mut().for_each(|a| a.untell());
         // The next socket starts from `last_seq` anyway: no second reconnect for the key.
         self.rejoin = false;
         // Not sent in bulk later: the sync after the reconnect brings what they carried.
@@ -1871,6 +1962,7 @@ impl GuestRoom {
         let said = crate::dm::Sealed::Reads {
             from: self.j.member.clone(),
             to: self.j.host.clone()?,
+            asks: true,
         };
         self.j.reads_said = now;
         self.persist();
@@ -1947,8 +2039,24 @@ impl GuestRoom {
                 }
                 self.persist();
             }
+            Ok(dm::Sealed::Ask(ask)) if sender == Sender::Host => {
+                if !self.on_ask(ask) {
+                    return;
+                }
+            }
+            Ok(dm::Sealed::Heard { id, ended, .. }) if sender == Sender::Host => {
+                self.on_heard(&id, ended)
+            }
+            Ok(dm::Sealed::Halt { id, .. }) if sender == Sender::Host => self.on_halt(&id),
+            Ok(dm::Sealed::Ask(_) | dm::Sealed::Heard { .. } | dm::Sealed::Halt { .. }) => {
+                eprintln!(
+                    "yoke: a message for an agent from {from:?}, who isn't the host, was refused"
+                )
+            }
             // Said to the host's app alone.
-            Ok(dm::Sealed::Reads { .. }) => {}
+            Ok(dm::Sealed::Reads { .. } | dm::Sealed::Stands { .. }) => {}
+            // This app can't join a call yet.
+            Ok(dm::Sealed::CallKey(_)) => {}
             Ok(dm::Sealed::Channels { .. }) => {
                 eprintln!("yoke: channel keys from {from:?}, who isn't the host, were refused")
             }
@@ -2110,7 +2218,8 @@ impl GuestRoom {
                         // A host that predates asking an agent by name reads one as a message it can't parse.
                         p.ack = Some(match a.ack {
                             Ack::Refused { error }
-                                if p.cook.is_some() && error.starts_with(NOT_A_MESSAGE) =>
+                                if (p.cook.is_some() || p.agent.is_some())
+                                    && error.starts_with(NOT_A_MESSAGE) =>
                             {
                                 Ack::Refused {
                                     error: HOST_TOO_OLD_FOR_AGENTS.into(),
@@ -2528,6 +2637,7 @@ impl GuestRoom {
         if self.let_in().is_ok() {
             out.extend(self.say_reads().map(|f| (None, f)));
             out.extend(self.dm_out.drain(..).map(|f| (None, f)));
+            out.extend(self.asks_out().into_iter().map(|f| (None, f)));
         }
         out.extend(
             self.unacked()
@@ -2556,12 +2666,10 @@ impl GuestRoom {
             .j
             .events
             .values()
-            .filter_map(|e| {
-                if let Event::Sent { id, .. } = e {
-                    Some(id.as_str())
-                } else {
-                    None
-                }
+            .filter_map(|e| match e {
+                Event::Sent { id, .. } => Some(id.as_str()),
+                Event::Bot { id, role, .. } if role == "me" => Some(id.as_str()),
+                _ => None,
             })
             .collect();
         self.j.outbox.retain(
@@ -2634,6 +2742,7 @@ impl GuestRoom {
                 })
                 .collect(),
             offers: self.offers(),
+            agent_asks: self.ask_views(),
         }
     }
 
@@ -3267,6 +3376,7 @@ impl Guest {
         stop.store(halted, Ordering::Relaxed);
         if !halted {
             let joined = Arc::clone(&self.room);
+            let asked = notify.clone();
             let t = crate::stop::spawn("guest", move || {
                 let moved = |id: &str| {
                     let mut room = joined.lock().unwrap();
@@ -3281,6 +3391,21 @@ impl Guest {
                     }
                 };
                 run_following(&r2, &token, &url, &s2, &changed, &RelayRedeem, &moved)
+            });
+            crate::stop::keep(&self.loops, t);
+            let (r3, s3) = (Arc::clone(&room), Arc::clone(&stop));
+            let (node, notify) = (
+                asks::ThisMac {
+                    dir: self.dir.clone(),
+                },
+                asked,
+            );
+            let t = crate::stop::spawn("agent-asks", move || {
+                asks::run(&r3, &node, &s3, &|| {
+                    if let Some(n) = &notify {
+                        n();
+                    }
+                })
             });
             crate::stop::keep(&self.loops, t);
         }
@@ -3348,7 +3473,18 @@ impl Guest {
             stop.store(true, Ordering::Relaxed);
             *self.room.lock().unwrap() = None;
             let mut r = room.lock().unwrap_or_else(|e| e.into_inner());
+            let runs = r.runs();
             r.close().map_err(|e| e.to_string())?;
+            if !runs.is_empty() {
+                // one-shot: each run of this project's messages is stopped once.
+                std::thread::spawn(move || {
+                    for run in runs {
+                        if let Err(e) = crate::node_local::stop_agent(&crate::store::home(), &run) {
+                            eprintln!("yoke: stopping an agent for a project this Mac left: {e}");
+                        }
+                    }
+                });
+            }
             if !self.halted.load(Ordering::SeqCst) {
                 let (relay, id) = (r.j.relay.clone(), r.j.room.clone());
                 // one-shot: one request to the relay, ended by its 15 s timeout.
@@ -3436,6 +3572,23 @@ impl Guest {
         channel: Option<&str>,
     ) -> Result<(), String> {
         self.with(id, |r| r.queue_for(text, context, None, cook, channel))??;
+        self.wake();
+        Ok(())
+    }
+
+    /// Queue `text` for the Owner's own agent `to`, in `channel`, through the host's app.
+    pub fn ask_owner_agent(
+        &self,
+        id: &str,
+        to: &crate::room::OwnerAgentRef,
+        text: &str,
+        channel: Option<&str>,
+    ) -> Result<(), String> {
+        self.with(id, |r| {
+            r.queue_to(text, None, None, None, Some(to), channel)?;
+            r.note_own_ask(to, text);
+            Ok::<(), String>(())
+        })??;
         self.wake();
         Ok(())
     }
@@ -3653,12 +3806,45 @@ impl Guest {
         if self.halted.load(Ordering::SeqCst) {
             return Err(OFFERS_STOPPED.into());
         }
+        let home = crate::store::home();
+        self.offer_from(
+            room,
+            name,
+            || crate::node_local::own_agents(&home),
+            || crate::node_local::own_agent_id(&home, name),
+        )
+    }
+
+    /// [`Guest::offer_agent`], with what reads this Mac's own agents, and that one's id, passed in.
+    fn offer_from(
+        &self,
+        room: &str,
+        name: &str,
+        own: impl FnOnce() -> Vec<(String, String)>,
+        id: impl FnOnce() -> Result<Option<String>, String>,
+    ) -> Result<Vec<OfferView>, String> {
         // Read before the room is held: the node can take a while to answer.
-        let mine = match self.with(room, |r| r.offer_at(name).is_ok())? {
-            true => Vec::new(),
-            false => crate::node_local::own_agents(&crate::store::home()),
+        let added = |r: &mut GuestRoom| r.offer_at(name).is_ok_and(|at| r.j.offers[at].added());
+        let mine = if self.with(room, added)? {
+            Vec::new()
+        } else {
+            own()
         };
-        self.with(room, |r| r.offer(name, &mine))?
+        let node = id()?;
+        self.with(room, |r| {
+            let pinned = (r.offer_at(name)).is_ok_and(|at| r.j.offers[at].node.is_some());
+            // No message could reach it.
+            if node.is_none() && !pinned {
+                return Err(match r.may_offer() {
+                    true => NOT_RUNNING_HERE,
+                    false => ONLY_OWNERS_OFFER,
+                }
+                .into());
+            }
+            r.offer(name, &mine)?;
+            r.pin_offer(name, node);
+            Ok(r.offers())
+        })?
     }
 
     /// While the host approves invited people's requests first, it waits for their Approve.
@@ -3896,6 +4082,8 @@ fn hello_access(v: &serde_json::Value) -> Option<crate::room::RoomRole> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod asks;
+
     use super::*;
     use crate::room::tests::{host_room, sam, FakeSous};
     use crate::room::{invite_link, secret_link, HostRoom, RoomRole};
@@ -4964,6 +5152,43 @@ pub(crate) mod tests {
         g.on_frame(frames[0].clone(), Instant::now());
         assert_eq!(g.j.last_seq, 1);
         assert_eq!(dms_out(&mut g).len(), 1);
+    }
+
+    #[test]
+    fn an_app_that_cant_join_calls_ignores_what_it_hears_of_one() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = dm_pair(d.path(), RoomRole::Collaborator);
+        let f: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/calls.json")).unwrap();
+        let members = role(RoomRole::Collaborator);
+        let sous = FakeSous::default();
+        let kept = |g: &GuestRoom, h: &HostRoom| serde_json::json!([g.j, h.room]);
+        let before = kept(&g, &h);
+        for name in ["on", "changing", "off", "ended"] {
+            let frame: Frame = serde_json::from_value(f[name].clone()).unwrap();
+            assert!(h.on_frame(frame.clone(), &sous, &members).is_empty());
+            g.on_frame(frame, Instant::now());
+        }
+        assert_eq!(kept(&g, &h), before);
+        // Nor does a call's key show as a direct message, or get a receipt.
+        let key = |from: &str, to: &str| {
+            let mut k = f["key"].clone();
+            k["from"] = from.into();
+            k["to"] = to.into();
+            serde_json::from_value::<crate::dm::Sealed>(k).unwrap()
+        };
+        let mut seq = 0;
+        let to_guest = crate::dm::seal(&g.key, Sender::Guest, ROOM, &key("m2", "m1"));
+        for f in relayed(vec![to_guest], "m2", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let to_host = crate::dm::seal(&g.key, Sender::Guest, ROOM, &key("m1", "host-1"));
+        for f in relayed(vec![to_host], "m1", &mut seq) {
+            assert!(h.on_frame(f, &sous, &members).is_empty());
+        }
+        assert!(dms_out(&mut g).is_empty());
+        assert!(g.dms().conversations("m1").unwrap().is_empty());
+        assert!(h.dms().conversations("host-1").unwrap().is_empty());
     }
 
     #[test]
@@ -9585,6 +9810,16 @@ pub(crate) mod tests {
         let mut g = GuestRoom::load(&d.path().join("guest")).unwrap().unwrap();
         g.hello(true, None, Some(Owner));
         assert_eq!(g.view(Instant::now()).offers[0].name, "scout");
+        // The window is told this Mac hasn't added it, and an Add that finds no such agent here says so.
+        let said = |o: &[OfferView]| serde_json::to_value(o).unwrap()[0]["chosen"].clone();
+        assert_eq!(said(&g.view(Instant::now()).offers), false);
+        let none = g.offer("scout", &[]).unwrap_err();
+        assert_eq!(none, "That agent isn't running on this Mac.");
+        assert_eq!(said(&g.view(Instant::now()).offers), false);
+        let mine = [("scout".to_string(), "claude".to_string())];
+        g.offer("scout", &mine).unwrap();
+        g.pin_offer("scout", Some("node-1".into()));
+        assert_eq!(said(&g.view(Instant::now()).offers), true);
         g.withdraw_offer("scout").unwrap();
         trade(&mut h, &mut g, &relay, &mut seq, &sous);
         assert!(h.owner_agents().is_empty());

@@ -4,7 +4,7 @@ import { decodeReply, quoteText } from "./replyLogic";
 import { channelOf, type ChannelsView } from "./channelsLogic";
 import { isHelpTurn } from "./help";
 import { mentionsAny } from "./peopleMentionLogic";
-import { isMine, type Author, type ChatEvent, type Turn } from "./thread";
+import { goneFrom, isMine, type Author, type ChatEvent, type Turn } from "./thread";
 
 /** One message with every delivery of it. */
 export type TurnGroup = [Turn, ...Turn[]];
@@ -185,10 +185,10 @@ function short(text: string): string {
 
 /** The name the thread under `root` got from its answers: the first one that gave it any, so a later
  *  answer never renames what someone is reading. An answer only the host may see gives none, since
- *  the name goes where the thread does. */
+ *  the name goes where the thread does, and neither does one that was deleted. */
 export function nameFromAnswers(events: readonly ChatEvent[], threads: Threads, root: string): string {
   for (const e of events) {
-    if (e.type !== "reply" || !e.is_final || !e.text.includes("<!-- yoke:thread-name ") || threads.top(e.id) !== root || privateIds(events).has(e.id)) continue;
+    if (e.type !== "reply" || !e.is_final || !e.text.includes("<!-- yoke:thread-name ") || threads.top(e.id) !== root || privateIds(events).has(e.id) || goneFrom(events)(e)) continue;
     const name = short(quoteText(NAMED.exec(e.text.replace(CODE, "code"))?.[1] ?? ""));
     if (name) return name;
   }
