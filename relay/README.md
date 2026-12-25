@@ -648,7 +648,7 @@ Sent again by the same person it answers as it first did and does nothing; from 
 and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `memory`: `ref` is its key and `data` is `{text}`, null when forgotten. `message`,
 `message_deleted`, `channel` and `request`: `ref` is the channel. `message_deleted`: `data` is `{id}`, and the message's own event is gone, so a
 client that kept it drops it. `member`: `ref` is who, and `data` is `{role, name?}`, their role now,
-or null when they are no longer let in. `domain`: `ref` is the domain and `data` is `{role}` when the creator opens the
+or null when they are no longer let in. A project moved here by an older relay gets one for each person already let in, the first time it wakes on this one. `domain`: `ref` is the domain and `data` is `{role}` when the creator opens the
 project to it, or `{role: null, removed}` when they close it, `removed` counting the people it took out. `lease.taken`, `lease.takeover`, `lease.ended`, `lease.done`, `stop` and `stop.lifted`: `ref` is the task
 ([below](#leases-takeover-and-stop)). What the server does by itself has `by` `server`.
 

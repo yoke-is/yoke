@@ -332,6 +332,7 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql = ctx.storage.sql;
     this.seq = Number(this.meta("seq") ?? 0);
     this.upgrade();
+    this.logMembersOnce();
   }
 
   /** Brings a room made by an older relay up to this schema: the invite expiry index, the
@@ -1437,6 +1438,20 @@ export class Room extends DurableObject<RoomEnv> {
     this.openLog()?.member(user, role ?? null, role && personName(person?.name ?? ""));
   }
 
+  /** Everyone let in but the creator, as the log names them. */
+  private letInMembers(): { id: string; role: string; name: string }[] {
+    return this.sql.exec<{ id: string; role: string; name: string | null }>("SELECT m.id, m.role, p.name FROM members m LEFT JOIN people p USING (id) WHERE m.admitted = 1 ORDER BY m.created").toArray()
+      .map((m) => ({ ...m, name: personName(m.name ?? "") }));
+  }
+
+  /** An older relay moved projects here without logging who was let in already. Done as the room wakes,
+   *  before anything can change a name the log doesn't have yet. */
+  private logMembersOnce() {
+    if (this.meta("members_logged") || !this.meta("tasks_on_server") || this.meta("shares_closed")) return;
+    this.log.members(this.letInMembers());
+    this.setMeta("members_logged", "1");
+  }
+
   /** Everyone let in, the creator first. An Owner also sees who waits for Admit, and everyone's email;
    *  the creator alone, how someone with no name came in. */
   private members(user: string, role: RoomRole): unknown[] {
@@ -1622,8 +1637,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.mayImport(author.user);
       if (this.deleting) throw new Refused("room_deleting", 409);
       // Those let in before the log was made aren't in it yet, and a name they change is gone from here.
-      const members = this.sql.exec<{ id: string; role: string; name: string | null }>("SELECT m.id, m.role, p.name FROM members m LEFT JOIN people p USING (id) WHERE m.admitted = 1 ORDER BY m.created").toArray();
-      const done = this.log.finishImport(author, fields, members.map((m) => ({ ...m, name: personName(m.name ?? "") })));
+      const done = this.log.finishImport(author, fields, this.letInMembers());
       this.setMeta("tasks_on_server", "1");
       this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.type') = 'beads'");
       return done;
