@@ -19,7 +19,7 @@ import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } f
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
-import { callOwner, featuresIn, isGuestIn, onServer } from "../role";
+import { callOwner, featuresIn, isGuestIn, joinedIn, onServer } from "../role";
 import { BotPlus, ChevronRight, Monitor, PanelRightClose, PanelRightOpen, Pencil } from "lucide";
 import { isFolded, isOpen, setFolded, setOpen } from "../agentOpen";
 import { icon, iconButton } from "./icons";
@@ -296,7 +296,7 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   // A name recorded as an email shows as the email's local part, as a signed-in name does, unless
   // that would read as the viewer's own name on someone else's header.
   // The host's agents recorded only under their Mac's account: a guest knows the host by name.
-  const host = guest && g.owner?.whose === "host" && g.owner.this_mac ? state.joined?.host?.name.trim() : "";
+  const host = guest && g.owner?.whose === "host" && g.owner.this_mac ? joinedIn(p.id)?.host?.name.trim() : "";
   const recorded = host || (g.owner?.name.trim() ?? "");
   const local = /^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded;
   const viewer = signedInPerson();
