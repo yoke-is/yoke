@@ -1672,6 +1672,9 @@ pub struct HostRoom {
     /// People let in whose leave came while the member list couldn't be read: until a list
     /// read with no removal racing it says whether they are still in, their messages wait.
     unchecked_leaves: Vec<String>,
+    /// People `drop_waiting_not_in` took out this session. The relay's frame saying they left with
+    /// their sharing domain comes after its list, and names only their id.
+    dropped_waiting: Vec<Member>,
     /// Those of `Room::listed` the relay's member list no longer has, with when that was noted (Unix
     /// seconds), until a frame says they left or `missing_are_out` settles it. Never kept: the next
     /// launch's first list notes them again.
@@ -1870,6 +1873,7 @@ impl HostRoom {
             asks_sent: BTreeSet::new(),
             changes: 0,
             unchecked_leaves: Vec::new(),
+            dropped_waiting: Vec::new(),
             missing: Vec::new(),
             offered: std::collections::HashMap::new(),
             store_dir: app_dir.to_path_buf(),
@@ -2287,7 +2291,9 @@ impl HostRoom {
             }
             "member" if from == RELAY => match (&f.member, &f.name) {
                 (Some(id), _) if f.left == Some(true) => {
-                    let was = self.member(id).cloned();
+                    let dropped = self.dropped_waiting.iter().position(|m| m.id == *id);
+                    let dropped = dropped.map(|i| self.dropped_waiting.remove(i));
+                    let was = self.member(id).cloned().or(dropped);
                     let by_domain = f.taken_out == Some(true) || f.left_domain.is_some();
                     if by_domain {
                         self.taken_out(id);
@@ -4669,14 +4675,15 @@ impl HostRoom {
         if moved.is_some_and(|f| now.saturating_sub(f.at) < MOVED_FORWARD_MS) {
             return;
         }
-        let out: Vec<String> = (self.room.members.iter())
+        let out: Vec<Member> = (self.room.members.iter())
             .filter(|m| !m.admitted && !list.iter().any(|l| l.id == m.id))
-            .map(|m| m.id.clone())
+            .cloned()
             .collect();
-        for id in out {
+        for m in out {
             // Not `gone`: how they went isn't known, so if the relay had let them in,
             // `note_missing` must still find them missing.
-            self.drop_member(&id);
+            self.drop_member(&m.id);
+            self.dropped_waiting.push(m);
         }
     }
 
@@ -5171,6 +5178,7 @@ impl HostRoom {
             }
             None => {
                 self.changes += 1;
+                self.dropped_waiting.retain(|m| m.id != id);
                 self.room.members.push(Member {
                     id: id.into(),
                     name: name.clone(),
@@ -6377,9 +6385,10 @@ impl HostRoom {
             .collect();
         let mut out = self.channel_keys(&view, &written, &waiting);
         let mut shown = events.len();
+        let private = crate::chat::private_ids(events);
         let let_in = self.all_let_in();
         for (i, e) in events[from..].iter().enumerate() {
-            if crate::chat::stays_on_this_mac(e) {
+            if crate::chat::stays_on_this_mac(e) || crate::chat::host_only(e, &private) {
                 continue;
             }
             let Some(e) = fit_event(e.clone()) else {
@@ -12323,6 +12332,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn someone_waiting_here_whose_domain_lapsed_while_the_host_was_away_is_shown_as_left_with_it() {
+        let sous = FakeSous::default();
+        let leave = |h: &mut HostRoom, seq: u64, id: &str, why: &str| {
+            let frame = format!(
+                r#"{{"v":1,"seq":{seq},"from":"relay","type":"member","body":"","member":"{id}","left":true{why}}}"#
+            );
+            h.on_frame(relay_frame(&frame), &sous, &sam());
+        };
+        let lapsed = r#","left_domain":"ibm.com""#;
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        for (id, name) in [("m8", "Ada"), ("m9", "Bo")] {
+            h.joined(id, name, None, RoomRole::Viewer);
+        }
+        // Back online, the app reads the relay's list first: neither is on it any more.
+        h.merge(Vec::new());
+        assert!(h.room.members.is_empty() && h.room.left_domain.is_empty());
+        // The frames kept meanwhile come next, and only Ada's names a domain.
+        leave(&mut h, 1, "m8", lapsed);
+        leave(&mut h, 2, "m9", "");
+        let ada = LeftDomain {
+            id: "m8".into(),
+            name: "Ada".into(),
+            photo: None,
+            domain: "ibm.com".into(),
+        };
+        assert_eq!(h.room.left_domain, std::slice::from_ref(&ada));
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert_eq!(saved.room.left_domain, [ada]);
+        assert!(h.room.members.is_empty() && h.room.revoked.is_empty());
+        // Bo's leave is settled: a later frame about them has no one to name.
+        leave(&mut h, 3, "m9", lapsed);
+        assert_eq!(h.room.left_domain.len(), 1);
+    }
+
+    #[test]
     fn a_plain_leave_takes_out_an_admitted_domain_member_and_marks_no_domain() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
@@ -14105,6 +14150,47 @@ pub(crate) mod tests {
         );
         assert!(h.broadcast(&events).is_empty());
         assert_eq!(h.room.shown, 3);
+    }
+
+    #[test]
+    fn the_hosts_imessages_and_their_answers_are_not_shared_with_room_guests() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: Some("2026-12-21T02:00:00Z".into()),
+        };
+        let private: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id":"i", "at":1, "to":"P", "label":"AP",
+            "text": crate::chat::imessage_text(&from, "private words")
+        }))
+        .unwrap();
+        let answer: Event =
+            serde_json::from_value(serde_json::json!({"type":"reply","id":"i","at":2,
+            "file":"i.md","seq":null,"is_final":true,"text":"private answer"}))
+            .unwrap();
+        let human = Event::Posted {
+            id: "human".into(),
+            at: 3,
+            file: "update.md".into(),
+            text: "Public update".into(),
+            by_concierge: false,
+        };
+        let frames = h.broadcast(&[private, answer, human]);
+        assert_eq!(frames.len(), 1);
+        let (_, bytes) = h
+            .key
+            .open(
+                Sender::Host,
+                "event",
+                "r1",
+                frames[0].body.as_deref().unwrap(),
+            )
+            .unwrap();
+        assert!(
+            matches!(serde_json::from_slice::<Event>(&bytes).unwrap(), Event::Posted { text, .. } if text == "Public update")
+        );
     }
 
     #[test]

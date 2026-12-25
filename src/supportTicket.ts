@@ -7,7 +7,6 @@ import type { Project, UiError } from "./logic";
 import { browserGuest } from "./platform";
 import { signedIn } from "./signin";
 import { connectionsRunning } from "./stopSignal";
-import { provideSupportMention, type SupportMember } from "./supportTeam";
 
 export interface TicketMessage {
   role: "user" | "admin";
@@ -155,18 +154,14 @@ export function sendTicket(text: string): Promise<boolean> {
   return new Promise((done) => signedIn("Create a ticket", () => void go().then(done)));
 }
 
-/** Help's Create ticket and, until a piece that writes to a member directly is ready, @mentioning
- *  someone in Yoke's support group, which starts a ticket addressed to them. Yoke for Mac only: the
- *  web app has no way to keep a ticket's link. `makeRoom` closes the panels that would cover the
- *  ticket beside a project. */
+/** Help's Create ticket. Yoke for Mac only: the web app has no way to keep a ticket's link. `makeRoom`
+ *  closes the panels that would cover the ticket beside a project. */
 export function provideTicket(makeRoom: (project: string) => void) {
   if (browserGuest) return;
-  const begin = (p: Project, prefill: string) => {
+  provideHelpOffer("ticket", (p, prefill) => {
     makeRoom(p.id);
     startTicket(p, prefill);
-  };
-  provideHelpOffer("ticket", begin);
-  provideSupportMention((p: Project, m: SupportMember) => begin(p, `Hi ${m.name}, I need support for...`), { fallback: true });
+  });
 }
 
 /** For tests. */
