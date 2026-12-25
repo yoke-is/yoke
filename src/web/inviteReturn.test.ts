@@ -149,6 +149,7 @@ it("waits on the join still finishing, but leaves someone on another project the
       case "chat_poll":
       case "chat_outbox": return { events: [], agent_requests: [], cursor: 1, full: true };
       case "beads_list": return { version: 1, beads: [] };
+      case "dm_conversations": throw { kind: "not_in_browser", message: "This is not available in the browser. Use Yoke for Mac." };
       default: return null;
     }
   });
