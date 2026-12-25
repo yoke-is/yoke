@@ -657,9 +657,7 @@ fn run_watched(
             }
             Ok(None) if stopped() => {
                 end(&mut child);
-                return Err(Some(
-                    "Everything is stopped. Resume to deploy a preview.".into(),
-                ));
+                return Err(Some(crate::site_deploy::STOPPED.into()));
             }
             Ok(None) if std::time::Instant::now() >= deadline => {
                 end(&mut child);

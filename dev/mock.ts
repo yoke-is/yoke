@@ -216,6 +216,7 @@
 //   nopush              no word when a line is saved: only the 4-second poll brings it
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
 //   site=live|paused|several|unlisted|worker|without-worker|unreadable  the local project's preview site
+//   epicpicks=unreadable  where the local project's epics deploy can't be read until one is chosen
 //   slowswarm           each Mac takes 4 s to get its projects' swarms ready
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
@@ -304,6 +305,7 @@ const previewAccess = new Map<string, string>();
 const previewOnline = new Map<string, boolean>();
 /** `project/epic` → the named product that epic deploys to. */
 const epicTargets = new Map<string, { preview: string; name: string }>();
+let epicPicksUnreadable = params.get("epicpicks") === "unreadable";
 const namedPreviews = new Map<string, { id: string; name: string; folder: string }>();
 const siteMode = params.get("site");
 let mockTicket: { number: number; subject: string; url: string; status: string; messages: { role: string; body: string; created_at: string }[] } | null = null;
@@ -4044,17 +4046,20 @@ mockIPC(async (cmd, args) => {
       return { at: Date.now() / 1000, project: id, action: "deploy", ok: true, url: previewUrl(id), undo: "take the preview down", skipped: ["/credentials.js"] };
     }
     // Where each epic deploys: the project's own preview, or a named product (`?site=several` has one).
+    // `?epicpicks=unreadable`: the saved picks can't be read until one is made.
     case "epic_deploy_targets": {
       const project = String(a.id);
       const targets = [{ preview: project, name: find(project)?.name ?? "Preview" }, ...namedProducts(project).map((p) => ({ preview: p.id, name: p.name }))];
-      return { targets, chosen: Object.fromEntries([...epicTargets].filter(([key]) => key.startsWith(`${project}/`)).map(([key, t]) => [key.slice(project.length + 1), t])) };
+      return { targets, chosen: Object.fromEntries([...epicTargets].filter(([key]) => key.startsWith(`${project}/`)).map(([key, t]) => [key.slice(project.length + 1), t])), unreadable: epicPicksUnreadable };
     }
     case "epic_deploy_target_set": {
       const project = String(a.id);
       const key = `${project}/${a.epic}`;
-      if (a.preview == null || a.preview === project) { epicTargets.delete(key); return null; }
       const named = namedProducts(project).find((p) => p.id === a.preview);
-      if (!named) throw { kind: "invalid", message: "That preview isn't one of this project's. Refresh, then choose again." };
+      const own = a.preview == null || a.preview === project;
+      if (!own && !named) throw { kind: "invalid", message: "That preview isn't one of this project's. Refresh, then choose again." };
+      epicPicksUnreadable = false;
+      if (own || !named) { epicTargets.delete(key); return null; }
       epicTargets.set(key, { preview: named.id, name: named.name });
       return null;
     }
