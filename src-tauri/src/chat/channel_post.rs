@@ -49,7 +49,9 @@ fn speaks_of_one(text: &str) -> bool {
 
 /// Where a post goes, and the post without the marker that says so. Only the marker as written
 /// down for agents counts; a start that speaks of a channel any other way is never taken for a
-/// post that names none, which General would show to everyone.
+/// post that names none, which General would show to everyone. The marker stands alone on its line:
+/// it ends at the first `-->`, so a channel's name that holds one, as people see it or as its #tag,
+/// is cut short there, and always leaves the rest of itself on that line.
 pub(super) fn split(text: &str) -> (Goes, String) {
     let (mut head, body) = markers(text);
     let mut goes = Goes::General;
@@ -62,6 +64,10 @@ pub(super) fn split(text: &str) -> (Goes, String) {
             .map(|m| m.trim_end_matches(CLOSE).trim());
         match name {
             Some(name) if goes == Goes::General && !name.is_empty() => {
+                let past = &text[text.len() - body.len() - after.len()..];
+                if !past.lines().next().unwrap_or_default().trim().is_empty() {
+                    return (Goes::Unreadable, text.to_string());
+                }
                 goes = Goes::To(name.to_string());
             }
             _ => rest.push_str(marker),
@@ -78,15 +84,24 @@ pub(super) fn split(text: &str) -> (Goes, String) {
     }
 }
 
-/// An agent-chat request to `channel` as the plain post it is. The chat shows a post as the
-/// Concierge's, so one from another agent says whose it is, on a line of its own so that a list
-/// or code block it starts with still draws.
-pub(super) fn plain(channel: &str, from: Option<&str>, text: &str) -> String {
-    let channel = channel.split_whitespace().collect::<Vec<_>>().join(" ");
+/// An agent-chat request's text as a post. The chat shows a post as the Concierge's, so one from
+/// another agent says whose it is, on a line of its own so that a list or code block it starts
+/// with still draws.
+pub(super) fn signed(from: Option<&str>, text: &str) -> String {
     let (head, body) = markers(text);
     let by = from.map_or(String::new(), |from| format!("**{from}:**\n\n"));
     let body = body.trim_start();
-    format!("{OPEN}{channel} {CLOSE}\n{head}\n{by}{body}")
+    format!("{head}\n{by}{body}").trim_start().to_string()
+}
+
+/// A channel's name as a message's #tag writes it.
+fn tag(name: &str) -> String {
+    let words: Vec<_> = name
+        .trim()
+        .trim_start_matches('#')
+        .split_whitespace()
+        .collect();
+    words.join("-").to_lowercase()
 }
 
 /// The id of the channel a post by `cook` (the project's lead when None) that names `name` goes
@@ -98,14 +113,6 @@ pub(super) fn find<'a>(
     name: &str,
     cook: Option<&str>,
 ) -> std::result::Result<&'a str, String> {
-    let tag = |s: &str| {
-        let words: Vec<_> = s
-            .trim()
-            .trim_start_matches('#')
-            .split_whitespace()
-            .collect();
-        words.join("-").to_lowercase()
-    };
     let by_id = view.channels.iter().find(|c| c.id == name);
     let mut named = view.channels.iter().filter(|c| tag(&c.name) == tag(name));
     let channel = match (by_id, named.next(), named.next()) {
