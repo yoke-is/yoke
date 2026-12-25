@@ -95,7 +95,9 @@ export type ChatEvent =
   | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor }
   /** `author` asked again for an answer to message `id`, which waits afresh from `at`. `resent`: its
    *  words went again, since its agent no longer had it; otherwise its agent was reminded of it. */
-  | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author };
+  | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author }
+  /** What came of sending message `id`, saved before it was sent; the latest one holds. */
+  | { type: "delivery"; id: string; at: number; attempt: number; state: "queued" | "unconfirmed" | "refused"; ticket?: string };
 
 /** Who reacted: a person, as any author, or an agent by its roster name. */
 export type ReactionAuthor = Author | { id?: string; name: string; role: "agent" };
@@ -367,7 +369,7 @@ export function waitingSince(t: Turn): number {
 }
 
 /** Whether Yoke still looks for `t`'s answer: for a day after it was sent or a person last asked. */
-const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at) < 24 * 3600 * 1000;
+export const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at) < 24 * 3600 * 1000;
 
 /** How long the oldest message a person sent `project`'s Concierge has waited for its answer, or
  *  null when none waits. Messages to one of its agents by name, steers and Yoke's notices aren't
@@ -767,6 +769,7 @@ function keyOf(e: ChatEvent): string {
   if (e.type === "cancelled") return `cancelled|${e.id}`;
   if (e.type === "reaction") return `reaction|${e.id}`;
   if (e.type === "asked_again") return `asked_again|${e.id}|${e.at}`;
+  if (e.type === "delivery") return `delivery|${e.id}|${e.attempt}|${e.at}`;
   return `sent|${e.id}`;
 }
 
@@ -1566,7 +1569,7 @@ export function deleteWarning(group: readonly Turn[], now: number): string {
   const answered = group.some((t) => t.replies.some((r) => !r.note));
   const told = group.some((t) => !t.answered && !t.cancelled && lookedFor(t, now));
   const kept = group.some((t) => t.bot)
-    ? "The chat it was sent to keeps its copy."
+    ? "The chat or agent it was sent to keeps its copy."
     : told ? "An agent still on it is told to drop it, but keeps what it was sent." : "An agent that read it keeps what it was sent.";
   return [
     `${answered ? "Its words go" : "It goes"} from this project for everyone, as each person's Yoke hears of it.`,

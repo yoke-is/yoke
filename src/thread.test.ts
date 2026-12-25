@@ -478,7 +478,7 @@ describe("turns", () => {
     expect(says([sent, answer])).toBe(stays);
     // One a day old is waited on no more, so its agent isn't told.
     expect(says([sent], 24 * 60 * 60 * 1000)).toBe("It goes from this project for everyone, as each person's Yoke hears of it. An agent that read it keeps what it was sent. This can't be undone.");
-    expect(says([{ type: "bot", id: "h", at: 0, alias: "ap", role: "me", from: "", text: "hi" } as ChatEvent])).toContain("The chat it was sent to keeps its copy.");
+    expect(says([{ type: "bot", id: "h", at: 0, alias: "ap", role: "me", from: "", text: "hi" } as ChatEvent])).toContain("The chat or agent it was sent to keeps its copy.");
   });
 
   it("makes a posted message its own answered turn that isn't the viewer's", () => {

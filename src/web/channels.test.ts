@@ -1,3 +1,4 @@
+import { readableEvents } from './channels';
 import fixture from '../../test-fixtures/guest-channels.json';
 import { afterEach, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
@@ -5,6 +6,9 @@ import { SEALED_KEPT } from './channels';
 import { encode, open, parseKey, seal } from './seal';
 import { BrowserStore } from './store';
 import { createGuestBridge } from './tauri';
+
+/** No test here reaches the real server: opening a project asks it for the project list. */
+const fetch = (async () => { throw new Error('offline'); }) as typeof globalThis.fetch;
 
 const room = 'a'.repeat(32), relay = 'https://yoke.is', person = 'sam', { host, member } = fixture;
 const key = new Uint8Array(32).fill(7);
@@ -145,4 +149,9 @@ it.each([{ admitted: false }, { dm: false }])('says nothing to a host who has no
   const g = await joined(over);
   g.frame('event', 'e1', { type: 'sent', id: 's1' }); await g.settled();
   expect(g.said()).toEqual([]);
+});
+it("shows no Help ticket's link, in General or a channel", () => {
+  const line = { type: 'bot', id: 'm1', alias: 'help', role: 'bot', text: 'Filed. Your ticket is at https://yoke.is/support/t/#0123456789abcdef.' };
+  const shown = readableEvents({ events: { e1: line, e2: { ...line, channel: 'c1' } } } as never);
+  expect(shown.map(e => e.text)).toEqual(Array(2).fill('Filed. Your ticket is at a private link.'));
 });
