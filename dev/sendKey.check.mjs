@@ -113,14 +113,14 @@ for (const engine of [chromium, webkit]) {
       const log = page.locator('.agent-thread-compose');
       await write(cmd, 'agents-thread', log.locator('textarea'), log.locator('.send-key-hint'), '@AP @app agents');
 
-      // A task's discussion, whose box is drawn again when it sends.
+      // A task's message box, at the foot of its card.
       await open('filed&update=none');
       await pick();
       await page.locator('.view-toggle button[aria-label^="Build"]').click();
       await page.locator('.board .card:not(.epic-card)', { hasText: 'Mock data for the board' }).first().click();
-      const task = page.locator('.drawer .discussion-box');
+      const task = page.locator('.drawer .card-composer');
       await task.waitFor();
-      await write(cmd, 'task', task.locator('textarea'), task.locator('.send-key-hint'), 'Task words');
+      await write(cmd, 'task', task.locator('.vc-text'), task.locator('.send-key-hint'), 'Task words');
       await page.locator('.drawer .discussion-line', { hasText: 'Task words one' }).first().waitFor();
 
       // An Inbox card's talk with the lead.

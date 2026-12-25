@@ -54,6 +54,7 @@ pub mod fleet;
 pub mod front_facts;
 pub mod guest;
 pub mod hands;
+mod help_tickets;
 pub mod hired_on;
 pub mod ideas;
 pub mod instruction_scan;
@@ -106,6 +107,7 @@ pub mod project_channels;
 pub mod project_chat;
 mod project_forget;
 pub mod project_tasks;
+mod prompt_route;
 pub mod pull_requests;
 pub mod quote;
 mod readings;
@@ -215,6 +217,7 @@ const HOST_ONLY: &[&str] = &[
     "hands_list",
     "hands_refresh",
     "hands_set_done",
+    "help_tickets",
     "idea_create",
     "idea_reopen",
     "idea_set_aside",
@@ -335,6 +338,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_move_back",
     "agent_move_paused",
     "agent_move_plan",
+    "agent_owner_claim",
     "agent_paste_image",
     "agent_peek",
     "agent_press",
@@ -344,7 +348,9 @@ const HOST_ONLY: &[&str] = &[
     "agent_type",
     "arci_list_set",
     "arci_lists",
+    "audit_download",
     "audit_log",
+    "audit_message",
     "bd_init",
     "bead_activity",
     "bead_blocked_comments",
@@ -592,6 +598,7 @@ const GUEST_SAFE: &[&str] = &[
     "guest_canvas_cursor",
     "guest_canvas_send",
     "guest_canvas_take",
+    "guest_channel_join",
     "guest_hire",
     "guest_invite",
     "guest_link",
@@ -599,11 +606,14 @@ const GUEST_SAFE: &[&str] = &[
     "guest_links",
     "guest_members",
     // An Owner guest's own agents, offered to the host's project from this Mac.
+    "guest_answer_agent_ask",
     "guest_offer_agent",
     "guest_withdraw_agent",
+    "owner_agent_ask",
     // Writes a file the person picked on their own Mac.
     "canvas_export",
     // Reads pixels already visible in the person's own Yoke window.
+    "screen_video_prepare",
     "screen_video_recording",
     "screen_video_reveal",
     "screen_video_start",
@@ -1726,6 +1736,20 @@ async fn guest_hire(
     blocking(&b, move |_| from_room(g.hire(&id, name.trim(), &backend))).await
 }
 
+/// An invited person joins public channel `channel` of a joined project (`join`), or leaves it,
+/// which undoes it: the host's app checks they were let in, and does it.
+#[tauri::command]
+async fn guest_channel_join(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    channel: String,
+    join: bool,
+) -> R<()> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.set_joined(&id, &channel, join))).await
+}
+
 /// This Mac's own agents that may still run, for their own person's window alone: each one's name
 /// and kind. The project hears of one only when the person adds it.
 #[tauri::command]
@@ -1756,6 +1780,46 @@ async fn guest_offer_agent(
 ) -> R<Vec<crate::guest::OfferView>> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| from_room(g.offer_agent(&id, &name))).await
+}
+
+/// Send `text` to the own agent `agent` of the Owner `member`, in `channel` of project `id`: its
+/// person's Yoke runs it or waits for their Approve, and the answer comes back to the thread.
+#[tauri::command]
+async fn owner_agent_ask(
+    g: GuestState<'_>,
+    r: RoomsState<'_>,
+    id: String,
+    member: String,
+    agent: String,
+    text: String,
+    channel: Option<String>,
+) -> R<()> {
+    let to = room::OwnerAgentRef {
+        member,
+        name: agent,
+    };
+    on_dms(g, r, move |g, r| {
+        if g.hosts(&id) {
+            r.ask_owner_agent(&id, &to, &text, channel.as_deref())
+        } else {
+            g.ask_owner_agent(&id, &to, &text, channel.as_deref())
+        }
+    })
+    .await
+}
+
+/// This person's Approve (`yes`) or Deny of message `ask` to one of their own agents, from the
+/// joined project `id`.
+#[tauri::command]
+async fn guest_answer_agent_ask(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    ask: String,
+    yes: bool,
+) -> R<()> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.answer_agent_ask(&id, &ask, yes))).await
 }
 
 /// The host's reusable secret link for `role`, made by the host's app for an Owner guest if
@@ -4224,14 +4288,15 @@ async fn bead_blocked_comments(
     .await
 }
 
-/// Bead id → when it last had a comment, for the named tasks that have one: the Board's
-/// "Last update" counts these as well as bd's `updated_at`, which comments leave alone.
+/// Bead id → when it last had a comment, for the named tasks that have one, or null when it
+/// couldn't be read: the Board's "Last update" counts these as well as bd's `updated_at`, which
+/// comments leave alone.
 #[tauri::command]
 async fn bead_activity(
     b: State<'_, Bridge>,
     id: String,
     beads: Vec<String>,
-) -> R<std::collections::BTreeMap<String, String>> {
+) -> R<beads::LastTimes> {
     blocking(&b, move |b| {
         Ok(beads::last_comments(
             b,
@@ -4432,6 +4497,36 @@ async fn accountable_history(
 #[tauri::command]
 async fn audit_log(b: State<'_, Bridge>, id: String) -> R<audit::Log> {
     blocking(&b, move |b| Ok(audit::read(b.store().dir(), &id)?)).await
+}
+
+/// The words of the message `entry` of project `id`'s audit log is about.
+#[tauri::command]
+async fn audit_message(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+    entry: String,
+) -> R<audit::Words> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        Ok(audit::words(b.store().dir(), &t, &id, &entry)?)
+    })
+    .await
+}
+
+/// Save an audit log, as Markdown, in ~/Downloads and show it in Finder. Returns the file's name.
+#[tauri::command]
+async fn audit_download(b: State<'_, Bridge>, name: String, text: String) -> R<String> {
+    blocking(&b, move |_| {
+        let to = library::save_markdown(&store::home().join("Downloads"), &name, &text)?;
+        // The copy is made either way; Finder not coming forward isn't worth an error.
+        let _ = links::reveal(&to);
+        Ok(to
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default())
+    })
+    .await
 }
 
 /// Make the member `member`, or with none whoever is called `name`, Accountable for `bead` as
@@ -8144,7 +8239,8 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
 }
 
 /// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
-/// `approve`/`discard` (deny) a held message, `remove_agent` an Owner's approved `agent`, or
+/// `approve`/`discard` (deny) a held message, `remove_agent` an Owner's approved `agent`,
+/// `stop_agent` what the project's messages have one doing, or
 /// `close` the room.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -8187,6 +8283,12 @@ async fn room_act(
                 h.remove_agent(&m, agent.as_deref().unwrap_or_default()),
                 Vec::new(),
             ),
+            "stop_agent" => {
+                match h.stop_owner_agent(&m, agent.as_deref().unwrap_or_default(), sous) {
+                    Ok(frames) => (Ok(()), frames),
+                    Err(e) => (Err(e), Vec::new()),
+                }
+            }
             other => (Err(format!("unknown room action {other:?}")), Vec::new()),
         })?;
         Ok(r.view(&id))
@@ -8337,6 +8439,18 @@ async fn agent_keep_paused(
         Ok(limit_move::set_kept(b.store(), &project, &cook, keep)?)
     })
     .await
+}
+
+/// The person's answer to whether the agents recorded under account `was` are theirs, or with no
+/// `yours`, that answer taken back; see `owners::claim`.
+#[tauri::command]
+async fn agent_owner_claim(
+    b: State<'_, Bridge>,
+    me: String,
+    was: String,
+    yours: Option<bool>,
+) -> R<()> {
+    blocking(&b, move |b| Ok(owners::claim(b.store(), &me, &was, yours)?)).await
 }
 
 /// Move back: undo the latest move, if it is still the one the window showed.
@@ -8837,8 +8951,8 @@ fn request_cap_host(g: &guest::Guest, project: &str) -> Result<(), UiError> {
     })
 }
 
-/// `project`'s limit on requests from other people each agent on the host's own subscription
-/// takes a day, for Project details.
+/// `project`'s limits on the requests each agent on the host's own subscription takes a day from
+/// people with each role, for Settings.
 #[tauri::command]
 async fn request_cap(
     b: State<'_, Bridge>,
@@ -8852,26 +8966,25 @@ async fn request_cap(
     .await
 }
 
-/// Save that limit (`None`: no limit), if it has had `expect` changes.
+/// Save those limits, if they have had `expect` changes.
 #[tauri::command]
 async fn request_cap_set(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
     project: String,
-    per_day: Option<u32>,
+    limit: request_cap::Limit,
     expect: usize,
 ) -> R<request_cap::View> {
     request_cap_host(&g, &project)?;
     blocking(&b, move |b| {
         let by = b.host_author().name;
-        let limit = request_cap::Limit { per_day };
         request_cap::set(b.store().dir(), &project, limit, &by, expect)
             .map_err(|e| bridge::BridgeError::Refused(e).into())
     })
     .await
 }
 
-/// Put that limit back as it was before its last change, if it has had `expect` changes.
+/// Put those limits back as they were before their last change, if they have had `expect` changes.
 #[tauri::command]
 async fn request_cap_undo(
     b: State<'_, Bridge>,
@@ -9073,6 +9186,29 @@ async fn short_clip_record(
     })
 }
 
+/// What a screen video needs before the camera comes on: Screen Recording, and an answer about the
+/// microphone, whose prompt can stay up a while.
+#[tauri::command]
+async fn screen_video_prepare(s: State<'_, Arc<stop::Stop>>) -> R<()> {
+    screen_video_access()?;
+    // one-shot: one microphone question
+    tauri::async_runtime::spawn_blocking(screen_video::ask_for_sound)
+        .await
+        .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))?;
+    // Everything may have been stopped while the prompt was up.
+    stopped_refusal(s.is_stopped(), "screen_video_prepare").map_or(Ok(()), Err)
+}
+
+fn screen_video_access() -> R<()> {
+    if capture::screen_access() == "not_granted" {
+        return Err(UiError {
+            kind: "screen-denied".into(),
+            message: "Yoke doesn't have Screen Recording.".into(),
+        });
+    }
+    Ok(())
+}
+
 /// Record Yoke's own windows in the dragged area, with the microphone, until
 /// `screen_video_stop` or the cap. Answers the cap in seconds, so the window can count down to
 /// it, and whether the video has sound.
@@ -9084,18 +9220,8 @@ async fn screen_video_start(
     videos: State<'_, Arc<screen_video::Videos>>,
     rect: screen_video::PageRect,
 ) -> R<screen_video::Started> {
-    if capture::screen_access() == "not_granted" {
-        return Err(UiError {
-            kind: "screen-denied".into(),
-            message: "Yoke doesn't have Screen Recording.".into(),
-        });
-    }
-    // Ask macOS for the microphone first, when it never has: the prompt can stay up a while, so
-    // Stop and where the window is are read only once it has been answered.
-    // one-shot: one microphone question
-    let sound = tauri::async_runtime::spawn_blocking(screen_video::sound_allowed)
-        .await
-        .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))?;
+    screen_video_access()?;
+    let sound = screen_video::sound_allowed();
     if let Some(refused) = stopped_refusal(s.is_stopped(), "screen_video_start") {
         return Err(refused);
     }
@@ -9136,6 +9262,8 @@ async fn screen_video_start(
     .map_err(|e| BridgeError::Failed(format!("screen video: {e}")))??;
     Ok(screen_video::Started {
         cap: screen_video::MAX_SECS,
+        x: at.x,
+        y: at.y,
         sound,
     })
 }
@@ -9514,11 +9642,14 @@ async fn agent_paste_image(
 #[tauri::command]
 async fn agent_prompts(
     b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
     cooks: Vec<String>,
 ) -> R<agents::PromptRead> {
+    let s = Arc::clone(&s);
     blocking(&b, move |b| {
-        Ok(agents::prompts(b, &b.store().get_project(&id)?, &cooks)?)
+        let project = b.store().get_project(&id)?;
+        Ok(prompt_route::read(b, &project, &cooks, &|| s.is_stopped())?)
     })
     .await
 }
@@ -9810,6 +9941,17 @@ pub fn run() {
             }
         })
     };
+    // Sends the lead of each project its agents' permission prompts, whatever the window shows.
+    let prompt_loop = {
+        let b = Arc::clone(&bridge);
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(prompt_route::EVERY, move || {
+            let running = || !s.is_stopped();
+            if let Err(e) = prompt_route::tick(&b, &|id| g.hosts(id), &running) {
+                applog::write(&format!("Prompts for leads: {e}"));
+            }
+        })
+    };
     // Keeps the bd copy of each moved project current from its project server.
     let bd_mirror_loop = {
         let b = Arc::clone(&bridge);
@@ -10054,6 +10196,8 @@ pub fn run() {
             informed_loop.start();
             stop.govern(Arc::clone(&brief_loop) as Arc<dyn stop::Halt>);
             brief_loop.start();
+            stop.govern(Arc::clone(&prompt_loop) as Arc<dyn stop::Halt>);
+            prompt_loop.start();
             stop.govern(Arc::clone(&bd_mirror_loop) as Arc<dyn stop::Halt>);
             bd_mirror_loop.start();
             stop.govern(Arc::clone(&tracker_upkeep_loop) as Arc<dyn stop::Halt>);
@@ -10326,7 +10470,9 @@ pub fn run() {
             arci_lists,
             arci_list_set,
             accountable_history,
+            audit_download,
             audit_log,
+            audit_message,
             bead_field_changes,
             host_name,
             canvas_load,
@@ -10429,6 +10575,7 @@ pub fn run() {
             agent_sessions,
             set_agent_sessions,
             updater::app_version,
+            report::help_tickets,
             report::report_preview,
             log_copy_text,
             log_link_delete,
@@ -10478,6 +10625,7 @@ pub fn run() {
             agent_move_plan,
             agent_move_back,
             agent_keep_paused,
+            agent_owner_claim,
             agent_instructions,
             agent_instructions_set,
             agent_autonomy,
@@ -10542,8 +10690,11 @@ pub fn run() {
             guest_dismiss,
             guest_invite,
             guest_members,
+            guest_channel_join,
             guest_hire,
+            guest_answer_agent_ask,
             guest_offer_agent,
+            owner_agent_ask,
             guest_withdraw_agent,
             own_agents_here,
             guest_link,
@@ -10569,6 +10720,7 @@ pub fn run() {
             selection_capture,
             share_image,
             short_clip_record,
+            screen_video_prepare,
             screen_video_recording,
             screen_video_reveal,
             screen_video_start,
