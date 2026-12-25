@@ -369,6 +369,19 @@ it("a removed sketch reopened from its saved draft isn't brought back either, un
   dropSketches(new Set());
  }
 });
+it("an attached sketch opened and removed after a restart isn't brought back as a draft, unless its drawing or note changed",async()=>{
+ for(const changed of ["","drawing","note"]){
+  // Opened from its thumbnail before the restart: an attached sketch's draft names no entry.
+  const r=rig({scene:changed==="drawing"?scene("later"):scene("kept-a2"),note:changed==="note"?"Blue button":"Red button"});
+  const history=withHistory(r,[...three]);const root=await r.open();
+  bin(root,"Red button").click();await flush();
+  openIt(root,"Open draft sketch Header");await flush();
+  expect(root.querySelector("input")!.value).toBe("Header");
+  expect(vi.mocked(history.keep).mock.calls.map(([k])=>[k.scene,k.name])).toEqual({"":[],drawing:[[scene("later"),"Red button"]],note:[[scene("kept-a2"),"Blue button"]]}[changed]);
+  expect(ids(root)).toEqual([...(changed?["new-1"]:[]),"d3","d1"]);
+  dropSketches(new Set());
+ }
+});
 it("opening another sketch doesn't bring back the open one just removed, unless it was drawn on since",async()=>{
  const pick=(root:HTMLElement,label:string)=>root.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click();
  for(const drawnOn of [false,true]){

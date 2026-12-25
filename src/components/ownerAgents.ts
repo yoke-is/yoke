@@ -9,7 +9,7 @@ import { button, h } from "../dom";
 import type { Project } from "../logic";
 import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
 import { avatar } from "../photos";
-import { isGuestIn } from "../role";
+import { callOwner, isGuestIn } from "../role";
 import { hostOwnerAgents, removeOwnerAgent } from "../room";
 import { confirmDialog } from "./confirmDialog";
 import { kindIcon } from "./kindIcon";
@@ -99,6 +99,6 @@ function offerRow(p: Project, o: OwnerOffer): HTMLElement {
     "li",
     { class: `owner-agent owner-offer ${o.state}` },
     h("span", { class: "owner-agent-who" }, kind ? kindIcon(kind) : null, h("span", { class: "name" }, o.name), h("span", { class: "owner-offer-actions" }, withdraw, again)),
-    h("span", { class: "note" }, offerLine(o)),
+    h("span", { class: "note" }, callOwner(offerLine(o), p.id)),
   );
 }

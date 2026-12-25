@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - relay/**
+      - src/callFormats.ts
       - src/invitePath.ts
       - src/ringChoice.ts
       - src/memory/momentCatalog.json
