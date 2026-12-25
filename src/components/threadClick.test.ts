@@ -17,7 +17,8 @@ describe("a click on a message", () => {
     open.mockReset();
     document.body.innerHTML = `<div id="list"><p id="between">Between</p>
       <div class="msg" data-msg="a#0" tabindex="-1"><p>Words <a href="#x">link</a> <button><b>pill</b></button> <img alt=""></p>
-        <details class="msg-menu"><summary>More</summary><div class="items">Copy</div></details></div></div>`;
+        <details class="msg-menu"><summary>More</summary><div class="items">Copy</div></details>
+        <details class="reaction-add"><summary>React</summary></details></div></div>`;
     list = document.getElementById("list")!;
     opensOnClick(list, open);
   });
@@ -68,8 +69,8 @@ describe("a click on a message", () => {
     expect(opened()).toEqual([]);
   });
 
-  it("opens nothing on the press that closes an open menu", () => {
-    const menu = at(".msg-menu") as HTMLDetailsElement;
+  it.each([".msg-menu", ".reaction-add"])("opens nothing on the press that closes an open %s", (kind) => {
+    const menu = at(kind) as HTMLDetailsElement;
     menu.open = true;
     at(".msg p").dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 10, clientY: 10 }));
     menu.open = false;
