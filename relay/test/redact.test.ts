@@ -79,6 +79,7 @@ describe("redact", () => {
   it("hides a key split by a control character at every level", () => {
     for (const level of ["floor", "full"] as const) {
       expect(redact("token ghp_ABCDEF\u0001GHIJKLMNOPQRSTUVWX done", level, { names: [], agents: [] }), level).toBe("token \uE000s32\uE001 done");
+      expect(redact("so\u0001ghp_ABCDEF\u0001GHIJKLMNOPQRSTUVWX done", level, { names: [], agents: [] }), level).toBe("so\u0001\uE000s32\uE001 done");
     }
   });
 

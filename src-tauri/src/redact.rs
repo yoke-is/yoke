@@ -7,8 +7,8 @@
 //! hiding: a harmless word blurred costs a reader a word, a leaked key can't be
 //! taken back. Detectors run on a copy without Unicode format characters, so a
 //! key split by a zero-width space is still one word, and on another without
-//! control characters either; each span is mapped back to the original and
-//! covers every character between its ends.
+//! control characters either, whole and in the stretches between them; each
+//! span is mapped back to the original and covers every character between its ends.
 
 use crate::secrets;
 use regex::{Captures, Regex, RegexBuilder};
@@ -149,6 +149,28 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
     if text.contains(is_control) {
         let unseen = |c| is_format(c) || is_control(c);
         hits.extend(found(text, unseen, level, people));
+        let mut at = 0;
+        for line in text.split_inclusive('\n') {
+            let gaps = gaps(line);
+            if gaps.len() > GAPS_READ {
+                hits.push((at..at + line.trim_end().len(), Kind::Withheld));
+            } else if !gaps.is_empty() {
+                // Or both, so each stretch between two of them is also read as if alone.
+                let starts = std::iter::once(0).chain(gaps.iter().map(|g| g.end));
+                for (i, from) in starts.enumerate() {
+                    let ends = gaps[i..].iter().map(|g| g.start);
+                    for to in ends.chain([line.len()]) {
+                        let part = found(&line[from..to], unseen, level, people);
+                        let from = at + from;
+                        hits.extend(
+                            part.into_iter()
+                                .map(|(r, k)| (from + r.start..from + r.end, k)),
+                        );
+                    }
+                }
+            }
+            at += line.len();
+        }
     }
     hits.extend(tag_runs(text).into_iter().map(|r| (r, Kind::Withheld)));
     hits.sort_by_key(|(r, kind)| (r.start, *kind));
@@ -163,6 +185,33 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
         }
     }
     merged
+}
+
+/// The most gaps a line may have to be read between every two of them; one with
+/// more is hidden whole, so what reading a line costs stays bounded.
+const GAPS_READ: usize = 8;
+
+/// Where `line` has control characters, with any other invisible ones beside
+/// them, that dropping would join to a letter, digit or `_` after them. A
+/// terminal's colour code isn't one: its `[` already ends a word.
+fn gaps(line: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut run: Option<(usize, bool)> = None;
+    let mut before = false;
+    for (at, c) in line.char_indices() {
+        if is_format(c) || is_control(c) {
+            let (start, control) = run.unwrap_or((at, false));
+            run = Some((start, control || is_control(c)));
+            continue;
+        }
+        if let Some((start, true)) = run.take() {
+            if before && (c.is_alphanumeric() || c == '_') {
+                out.push(start..at);
+            }
+        }
+        before = !c.is_whitespace();
+    }
+    out
 }
 
 /// What the detectors for `level` find in `text` read without the characters
@@ -1180,6 +1229,25 @@ mod tests {
                 "so\u{1}\u{E000}s28\u{E001}",
                 "{level:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_key_with_control_characters_inside_and_beside_it_is_hidden() {
+        for level in [Level::Floor, Level::Full] {
+            let hide = |text: &str| redact(text, level, &People::default());
+            assert_eq!(
+                hide("so\u{1}ghp_ABCDEF\u{1}GHIJKLMNOPQRSTUVWX done"),
+                "so\u{1}\u{E000}s32\u{E001} done"
+            );
+            // A key found by its mix of letters alone, with plain runs on both sides.
+            let (a, b) = ("Zq7Lm2Xc9Vb4Nt6R", "w8Ks3Hd5Jf1Gp0Ya");
+            let run = "a".repeat(90);
+            let out = hide(&format!("{run}\u{1}{a}\u{1}{b}\u{1}{run}"));
+            assert!(!out.contains(a) && !out.contains(b), "{level:?} {out}");
+            // More of them than are read one by one: the line is hidden, the next one isn't.
+            let many = "so\u{1}ghp_ABCDEFGHIJKL".to_string() + &"\u{1}MNOP".repeat(20);
+            assert_eq!(hide(&format!("{many}\nnext")), "\u{E000}s48\u{E001}\nnext");
         }
     }
 
