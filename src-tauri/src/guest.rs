@@ -3113,6 +3113,14 @@ impl GuestRoom {
             .filter(|a| a.is_object())
     }
 
+    /// Where the host's agents ask first and what each risk level means (`risk::Line`), as the
+    /// host sent it with the beads; none from a host whose Yoke doesn't.
+    pub fn risk_line(&self) -> Option<serde_json::Value> {
+        (self.j.beads.as_ref())
+            .map(|b| b["risks"].clone())
+            .filter(|r| r.is_object())
+    }
+
     pub fn has_beads(&self) -> bool {
         self.beads().as_array().is_some_and(|a| !a.is_empty())
     }
@@ -11788,6 +11796,52 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(h.tick(&sous, true).iter().any(|f| f.kind == "beads"));
+    }
+
+    #[test]
+    fn a_guest_reads_where_the_hosts_agents_ask_first_and_what_the_levels_mean() {
+        use crate::risk::{Autonomy, Definitions, Level};
+        use crate::room::RoomRole::{Collaborator, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        *sous.beads.borrow_mut() =
+            serde_json::json!([{"id": "demo-1", "title": "t", "status": "open"}]);
+        let relay = people(Collaborator, Viewer);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        let mut seq = 0;
+        let mut look = |h: &mut crate::room::HostRoom, g: &mut GuestRoom| {
+            let frames: Vec<_> = (h.tick(&sous, true).into_iter())
+                .filter(|f| f.kind == "beads")
+                .collect();
+            let sent = frames.len();
+            for f in relayed(frames, HOST, &mut seq) {
+                g.on_frame(f, Instant::now());
+            }
+            sent
+        };
+        look(&mut h, &mut g);
+        assert_eq!(g.risk_line(), None, "a host whose levels can't be read");
+        *sous.risks.borrow_mut() = Some(Definitions {
+            low: "Copy.".into(),
+            ..Definitions::default()
+        });
+        assert_eq!(look(&mut h, &mut g), 1);
+        let line = g.risk_line().unwrap();
+        assert_eq!(
+            (&line["asks_at"], &line["low"]),
+            (&"medium".into(), &"Copy.".into())
+        );
+        // The host's new level goes at the next round, with the same tasks.
+        *sous.risks.borrow_mut() = Some(Definitions {
+            autonomy: Some(Autonomy::Yolo),
+            ask_before_merging_at: Level::VeryHigh,
+            ..Definitions::default()
+        });
+        assert_eq!(look(&mut h, &mut g), 1);
+        assert_eq!(g.risk_line().unwrap()["asks_at"], "very-high");
+        assert_eq!(look(&mut h, &mut g), 0, "nothing changed");
     }
 
     #[test]

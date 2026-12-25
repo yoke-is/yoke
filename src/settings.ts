@@ -722,7 +722,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       ),
       h("section", {},
         h("h2", {}, "Risk levels"),
-        settingsHelp("Your Concierges use these definitions to rate every task they file. Changes apply to their next message."),
+        settingsHelp("Your Concierges use these definitions to rate every task they file. Changes apply to their next message. Everyone in a project you share can read them."),
         d?.risk_levels_error ? h("p", { class: "notice" }, d.risk_levels_error) : null,
         settingsDetails("Definitions", ...riskInputs.map(({ name, input }) => h("label", {}, name, input)),
         h("div", { class: "row" }, btn("Save risk levels", async () => {

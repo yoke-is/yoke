@@ -102,6 +102,21 @@ pub struct Definitions {
     pub instructions: Option<String>,
 }
 
+/// Where agents start asking and what each level means: what everyone in a project can read.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Line {
+    /// Agents ask first at this level and above, and go ahead below it.
+    pub asks_at: Level,
+    pub low: String,
+    pub medium: String,
+    pub high: String,
+    pub very_high: String,
+}
+
+/// The most characters of a level's meaning in a [`Line`], which shares a room's frame with its
+/// tasks. The host's own can be eight times as long.
+const LINE_CHARS: usize = 1000;
+
 impl Default for Definitions {
     fn default() -> Self {
         Self {
@@ -133,6 +148,23 @@ impl Definitions {
     pub fn action_threshold(&self) -> Level {
         self.ask_before_acting_at
             .unwrap_or(self.profile().action_threshold())
+    }
+    /// The lowest risk agents ask about before they act or merge.
+    fn asks_at(&self) -> Level {
+        self.ask_before_merging_at.min(self.action_threshold())
+    }
+    pub fn line(&self) -> Line {
+        let short = |text: &str| match text.trim().char_indices().nth(LINE_CHARS) {
+            Some((cut, _)) => format!("{}…", text.trim()[..cut].trim_end()),
+            None => text.trim().to_string(),
+        };
+        Line {
+            asks_at: self.asks_at(),
+            low: short(&self.low),
+            medium: short(&self.medium),
+            high: short(&self.high),
+            very_high: short(&self.very_high),
+        }
     }
     pub fn deploys_automatically(&self) -> bool {
         self.automatic_deploys
@@ -175,7 +207,7 @@ impl Definitions {
     /// threshold, and the only reasons left to ask; at a threshold of Low, ask before acting.
     pub fn default_instructions(&self) -> String {
         let name = self.profile().name();
-        let at = self.ask_before_merging_at.min(self.action_threshold());
+        let at = self.asks_at();
         if at == Level::Low {
             return format!("- Autonomy is {name}. Ask the owner before you change anything: read, research and propose freely, recommend one option, then wait for a go-ahead before acting or merging.\n");
         }
@@ -357,6 +389,34 @@ pub fn save(dir: &Path, definitions: &Definitions) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_line_asks_where_the_agents_instructions_do_and_keeps_a_long_meaning_short() {
+        let at = |autonomy, merge, act| {
+            let d = Definitions {
+                autonomy,
+                ask_before_merging_at: merge,
+                ask_before_acting_at: act,
+                ..Definitions::default()
+            };
+            (d.line().asks_at, d.default_instructions())
+        };
+        // Merges ask at Medium though other actions don't until High: the lower one counts.
+        let (asks, told) = at(Some(Autonomy::Teammate), Level::Medium, None);
+        assert_eq!(asks, Level::Medium);
+        assert!(told.contains("below Medium risk"), "{told}");
+        let (asks, told) = at(Some(Autonomy::Yolo), Level::VeryHigh, Some(Level::High));
+        assert_eq!(asks, Level::High);
+        assert!(told.contains("below High risk"), "{told}");
+        assert_eq!(at(Some(Autonomy::Intern), Level::Low, None).0, Level::Low);
+        let long = Definitions {
+            low: format!(" {}", "é".repeat(LINE_CHARS + 1)),
+            medium: "é".repeat(LINE_CHARS),
+            ..Definitions::default()
+        };
+        assert_eq!(long.line().low, format!("{}…", "é".repeat(LINE_CHARS)));
+        assert_eq!(long.line().medium, long.medium);
+        assert_eq!(serde_json::json!(long.line())["asks_at"], "medium");
+    }
     #[test]
     fn act_first_names_the_lower_threshold_and_deploys_when_they_still_ask() {
         // YOLO from a legacy Very high merge threshold: deploys stay off, so they still ask.
