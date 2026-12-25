@@ -108,6 +108,7 @@ pub mod project_channels;
 pub mod project_chat;
 mod project_forget;
 pub mod project_tasks;
+mod prompt_route;
 pub mod pull_requests;
 pub mod quote;
 mod readings;
@@ -345,7 +346,9 @@ const HOST_ONLY: &[&str] = &[
     "agent_type",
     "arci_list_set",
     "arci_lists",
+    "audit_download",
     "audit_log",
+    "audit_message",
     "bd_init",
     "bead_activity",
     "bead_blocked_comments",
@@ -601,8 +604,10 @@ const GUEST_SAFE: &[&str] = &[
     "guest_links",
     "guest_members",
     // An Owner guest's own agents, offered to the host's project from this Mac.
+    "guest_answer_agent_ask",
     "guest_offer_agent",
     "guest_withdraw_agent",
+    "owner_agent_ask",
     // Writes a file the person picked on their own Mac.
     "canvas_export",
     // Reads pixels already visible in the person's own Yoke window.
@@ -1773,6 +1778,46 @@ async fn guest_offer_agent(
 ) -> R<Vec<crate::guest::OfferView>> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| from_room(g.offer_agent(&id, &name))).await
+}
+
+/// Send `text` to the own agent `agent` of the Owner `member`, in `channel` of project `id`: its
+/// person's Yoke runs it or waits for their Approve, and the answer comes back to the thread.
+#[tauri::command]
+async fn owner_agent_ask(
+    g: GuestState<'_>,
+    r: RoomsState<'_>,
+    id: String,
+    member: String,
+    agent: String,
+    text: String,
+    channel: Option<String>,
+) -> R<()> {
+    let to = room::OwnerAgentRef {
+        member,
+        name: agent,
+    };
+    on_dms(g, r, move |g, r| {
+        if g.hosts(&id) {
+            r.ask_owner_agent(&id, &to, &text, channel.as_deref())
+        } else {
+            g.ask_owner_agent(&id, &to, &text, channel.as_deref())
+        }
+    })
+    .await
+}
+
+/// This person's Approve (`yes`) or Deny of message `ask` to one of their own agents, from the
+/// joined project `id`.
+#[tauri::command]
+async fn guest_answer_agent_ask(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    ask: String,
+    yes: bool,
+) -> R<()> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.answer_agent_ask(&id, &ask, yes))).await
 }
 
 /// The host's reusable secret link for `role`, made by the host's app for an Owner guest if
@@ -4238,14 +4283,15 @@ async fn bead_blocked_comments(
     .await
 }
 
-/// Bead id → when it last had a comment, for the named tasks that have one: the Board's
-/// "Last update" counts these as well as bd's `updated_at`, which comments leave alone.
+/// Bead id → when it last had a comment, for the named tasks that have one, or null when it
+/// couldn't be read: the Board's "Last update" counts these as well as bd's `updated_at`, which
+/// comments leave alone.
 #[tauri::command]
 async fn bead_activity(
     b: State<'_, Bridge>,
     id: String,
     beads: Vec<String>,
-) -> R<std::collections::BTreeMap<String, String>> {
+) -> R<beads::LastTimes> {
     blocking(&b, move |b| {
         Ok(beads::last_comments(
             b,
@@ -4447,6 +4493,36 @@ async fn accountable_history(
 #[tauri::command]
 async fn audit_log(b: State<'_, Bridge>, id: String) -> R<audit::Log> {
     blocking(&b, move |b| Ok(audit::read(b.store().dir(), &id)?)).await
+}
+
+/// The words of the message `entry` of project `id`'s audit log is about.
+#[tauri::command]
+async fn audit_message(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+    entry: String,
+) -> R<audit::Words> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        Ok(audit::words(b.store().dir(), &t, &id, &entry)?)
+    })
+    .await
+}
+
+/// Save an audit log, as Markdown, in ~/Downloads and show it in Finder. Returns the file's name.
+#[tauri::command]
+async fn audit_download(b: State<'_, Bridge>, name: String, text: String) -> R<String> {
+    blocking(&b, move |_| {
+        let to = library::save_markdown(&store::home().join("Downloads"), &name, &text)?;
+        // The copy is made either way; Finder not coming forward isn't worth an error.
+        let _ = links::reveal(&to);
+        Ok(to
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default())
+    })
+    .await
 }
 
 /// Make the member `member`, or with none whoever is called `name`, Accountable for `bead` as
@@ -6498,10 +6574,11 @@ fn memory_read_in(
             reading,
             feedback,
         }) => {
-            // A read that found no memories may be one that can't: Sparkle has no built-in
-            // memory kind. Asked only while none are found; a check that fails, or a list
-            // it can't read whole, says nothing rather than guess.
-            let missing = if moments.iter().any(|m| m.kind == "memory") {
+            // A kind with nothing found may be one Sparkle can't find: it builds in none of the
+            // catalog's. Asked until each has a find; a check that fails, or a list it can't
+            // read whole, says nothing rather than guess.
+            let found = |k: &String| moments.iter().any(|m| m.kind == *k);
+            let missing = if sparkle::CUSTOM_KINDS.iter().all(found) {
                 Vec::new()
             } else {
                 missing()
@@ -8132,7 +8209,8 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
 }
 
 /// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
-/// `approve`/`discard` (deny) a held message, `remove_agent` an Owner's approved `agent`, or
+/// `approve`/`discard` (deny) a held message, `remove_agent` an Owner's approved `agent`,
+/// `stop_agent` what the project's messages have one doing, or
 /// `close` the room.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -8175,6 +8253,12 @@ async fn room_act(
                 h.remove_agent(&m, agent.as_deref().unwrap_or_default()),
                 Vec::new(),
             ),
+            "stop_agent" => {
+                match h.stop_owner_agent(&m, agent.as_deref().unwrap_or_default(), sous) {
+                    Ok(frames) => (Ok(()), frames),
+                    Err(e) => (Err(e), Vec::new()),
+                }
+            }
             other => (Err(format!("unknown room action {other:?}")), Vec::new()),
         })?;
         Ok(r.view(&id))
@@ -9528,11 +9612,14 @@ async fn agent_paste_image(
 #[tauri::command]
 async fn agent_prompts(
     b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
     cooks: Vec<String>,
 ) -> R<agents::PromptRead> {
+    let s = Arc::clone(&s);
     blocking(&b, move |b| {
-        Ok(agents::prompts(b, &b.store().get_project(&id)?, &cooks)?)
+        let project = b.store().get_project(&id)?;
+        Ok(prompt_route::read(b, &project, &cooks, &|| s.is_stopped())?)
     })
     .await
 }
@@ -9824,6 +9911,17 @@ pub fn run() {
             }
         })
     };
+    // Sends the lead of each project its agents' permission prompts, whatever the window shows.
+    let prompt_loop = {
+        let b = Arc::clone(&bridge);
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(prompt_route::EVERY, move || {
+            let running = || !s.is_stopped();
+            if let Err(e) = prompt_route::tick(&b, &|id| g.hosts(id), &running) {
+                applog::write(&format!("Prompts for leads: {e}"));
+            }
+        })
+    };
     // Keeps the bd copy of each moved project current from its project server.
     let bd_mirror_loop = {
         let b = Arc::clone(&bridge);
@@ -10068,6 +10166,8 @@ pub fn run() {
             informed_loop.start();
             stop.govern(Arc::clone(&brief_loop) as Arc<dyn stop::Halt>);
             brief_loop.start();
+            stop.govern(Arc::clone(&prompt_loop) as Arc<dyn stop::Halt>);
+            prompt_loop.start();
             stop.govern(Arc::clone(&bd_mirror_loop) as Arc<dyn stop::Halt>);
             bd_mirror_loop.start();
             stop.govern(Arc::clone(&tracker_upkeep_loop) as Arc<dyn stop::Halt>);
@@ -10340,7 +10440,9 @@ pub fn run() {
             arci_lists,
             arci_list_set,
             accountable_history,
+            audit_download,
             audit_log,
+            audit_message,
             bead_field_changes,
             host_name,
             canvas_load,
@@ -10559,7 +10661,9 @@ pub fn run() {
             guest_members,
             guest_channel_join,
             guest_hire,
+            guest_answer_agent_ask,
             guest_offer_agent,
+            owner_agent_ask,
             guest_withdraw_agent,
             own_agents_here,
             guest_link,
@@ -10909,6 +11013,9 @@ mod tests {
         fn add(&self, _: &str, _: &[crate::sparkle::Turn]) -> Result<(), String> {
             Ok(())
         }
+        fn end(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
         fn follow(
             &self,
             _: &str,
@@ -10929,6 +11036,9 @@ mod tests {
         fn add(&self, _: &str, turns: &[crate::sparkle::Turn]) -> Result<(), String> {
             let mut sent = self.0.lock().unwrap();
             sent.extend(turns.iter().map(|t| t.text.clone()));
+            Ok(())
+        }
+        fn end(&self, _: &str) -> Result<(), String> {
             Ok(())
         }
         fn follow(
@@ -11286,6 +11396,76 @@ mod tests {
         let (sent, read) = sent_for(&old, d.path());
         assert!(!read);
         assert!(!session(&sent), "{sent:?}");
+    }
+
+    #[test]
+    fn a_read_that_found_a_memory_still_says_which_other_kinds_are_missing() {
+        /// A Sparkle that finds one of each of `0`.
+        struct Finds(Vec<String>);
+        impl crate::sparkle::Api for Finds {
+            fn open(&self, _: &str) -> Result<String, String> {
+                Ok("cnv_1".into())
+            }
+            fn add(&self, _: &str, _: &[crate::sparkle::Turn]) -> Result<(), String> {
+                Ok(())
+            }
+            fn end(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn follow(
+                &self,
+                _: &str,
+                _: Option<&str>,
+                _: std::time::Duration,
+            ) -> Result<crate::sparkle::Followed, String> {
+                let found = |kind: &String| {
+                    serde_json::from_value(serde_json::json!({"id": kind, "kind": kind,
+                        "title": null, "text": "Ship it", "speaker": {"key": "person:Ana"},
+                        "turn_ids": ["sent-m1"]}))
+                    .unwrap()
+                };
+                Ok(crate::sparkle::Followed {
+                    moments: self.0.iter().map(found).collect(),
+                    ..Default::default()
+                })
+            }
+        }
+        let missing_after = |found: &[String]| {
+            let dir = tempfile::tempdir().unwrap();
+            let events = [crate::chat::Event::Sent {
+                ticket: None,
+                group_id: None,
+                unwatched: false,
+                id: "m1".into(),
+                at: 5,
+                text: "Ship it".into(),
+                to: "p".into(),
+                label: "AD".into(),
+                cook: None,
+                context: None,
+                author: Default::default(),
+            }];
+            let state = super::memory_read_in(
+                &Finds(found.to_vec()),
+                &|| vec!["gotcha".into()],
+                None,
+                dir.path(),
+                "p1",
+                "Search",
+                &events,
+                "",
+                std::time::Duration::ZERO,
+                &|| true,
+                &|change| change(),
+            );
+            match state {
+                crate::sparkle::MemoryState::Ready { missing, .. } => missing,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(missing_after(&["memory".into()]), ["gotcha"]);
+        // Every kind has a find, so there is nothing to ask Sparkle.
+        assert!(missing_after(&crate::sparkle::CUSTOM_KINDS).is_empty());
     }
 
     #[test]

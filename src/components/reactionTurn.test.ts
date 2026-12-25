@@ -18,6 +18,7 @@ async function view(...events: unknown[]) {
   const { threadMessages } = await import("./chatView");
   app.state.projects = [p];
   chat.beadIds.set("p", new Set(["yoke-7k2"]));
+  chat.filedFor.set("p", new Map());
   chat.threads.set("p", [...asked, ...events] as never);
   const inThread = threadMessages(p as never, "m1")!.replies as HTMLElement[];
   const at = inThread.findIndex((n) => n.dataset.msg === "r1");
