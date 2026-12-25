@@ -165,9 +165,11 @@ export function usageNote(covered: boolean): HTMLElement | null {
   const actions = built.el.querySelector<HTMLElement>(".actions")!;
   for (const b of actions.children) b.setAttribute("aria-disabled", String(saving));
   const said = built.el.querySelector(".notice");
-  if ((said?.textContent ?? null) !== problem) {
+  // Gone while it saves, so the same reason again is read out again.
+  const say = saving ? null : problem;
+  if ((said?.textContent ?? null) !== say) {
     said?.remove();
-    if (problem) actions.before(h("p", { class: "notice", role: "alert" }, problem));
+    if (say) actions.before(h("p", { class: "notice", role: "alert" }, say));
   }
   return built.el;
 }

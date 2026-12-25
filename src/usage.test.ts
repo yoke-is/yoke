@@ -297,12 +297,19 @@ describe("the note", () => {
     const note = usageNote(false)!;
     expect(note, "drawn again as it was, so the keyboard stays").toBe(first);
     expect(document.activeElement).toBe(off);
+    const alert = note.querySelector('[role="alert"]');
+    off.click();
+    usageNote(false);
+    expect(note.querySelector('[role="alert"]')).toBeNull();
+    await flush();
+    usageNote(false);
+    expect(note.querySelector('[role="alert"]'), "said again").not.toBe(alert);
     expect(note.querySelector('[role="alert"]')!.textContent).toBe(OFF_UNSAVED);
     refuse = null;
     press(note, "Turn off");
     await flush();
     expect(usageNote(false)).toBeNull();
-    expect(sent("usage_set")).toEqual([{ on: false }, { on: false }]);
+    expect(sent("usage_set")).toEqual([{ on: false }, { on: false }, { on: false }]);
 
     resetUsage();
     mac = { ...mac, on: true, ask: true };
@@ -313,7 +320,7 @@ describe("the note", () => {
     usageNote(false)!.querySelector<HTMLElement>(".dialog-x")!.click();
     await flush();
     expect(usageNote(false)).toBeNull();
-    expect(sent("usage_set"), "closing it never turns sharing back on").toHaveLength(3);
+    expect(sent("usage_set"), "closing it never turns sharing back on").toHaveLength(4);
   });
 
   it("stays, with the reason, when the choice couldn't be saved, and takes one press at a time", async () => {
