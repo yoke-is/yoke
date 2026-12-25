@@ -556,6 +556,15 @@ export class VoiceController {
     this.changed();
   }
 
+  /** What is in the box now waits for Send: a pause, or a noise, doesn't send it. */
+  waitForSend(): void {
+    this.command = null;
+    this.s.pauseWontSend = true;
+    this.timer = noteSpeechResumed(this.timer);
+    this.updateCountdown();
+    this.changed();
+  }
+
   /** "It was me": the latest held words go into the draft, where they wait for Send; a
    *  countdown already running for the draft stops. */
   claimHeld(): void {

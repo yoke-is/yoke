@@ -3,6 +3,19 @@
 
 let holder: HTMLElement | null = null;
 const listeners = new Set<() => void>();
+let noteRecords = false;
+
+/** A voice note has the microphone, or gives it back. While it does no composer hears: Speak would
+ *  otherwise send the note's words as they are said, before the person has read them. */
+export function noteHasMic(on: boolean) {
+  if (noteRecords === on) return;
+  noteRecords = on;
+  voiceMoved();
+}
+export const noteRecording = () => noteRecords;
+
+/** Whether `el` is the composer the person used last. */
+export const holdsVoice = (el: HTMLElement) => holder === el;
 
 export function takeVoice(el: HTMLElement) {
   if (holder === el) return;
@@ -26,6 +39,7 @@ export function dropVoice(el: HTMLElement) {
  *  page, each does except one that stands by, which waits to be used. While the last one is only
  *  hidden, as behind a canvas, none does: what is said then isn't for another box. */
 export function hearsVoice(el: HTMLElement, standsBy: boolean): boolean {
+  if (noteRecords) return false;
   return holder?.isConnected ? holder === el && !el.closest("[hidden]") : !standsBy;
 }
 

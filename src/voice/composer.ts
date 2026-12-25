@@ -14,9 +14,9 @@ import { onStop } from "../stopSignal";
 import { onSpeechOutput, onRepliesMuted, repliesMuted, setRepliesMuted, setSpeakMode, setSpeakPolicy, speakPicked, type SpeechOutput } from "../speech/playback";
 import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
-import { BACKGROUND, ELSEWHERE, OUTPUT_PAUSED, SPEAK_TIP, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
+import { BACKGROUND, ELSEWHERE, NOTE_RECORDS, OUTPUT_PAUSED, SPEAK_TIP, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
-import { dropVoice, hearsVoice, onVoiceHolder, takeVoice, whereToTell } from "./holder";
+import { dropVoice, hearsVoice, noteRecording, onVoiceHolder, takeVoice, whereToTell } from "./holder";
 import { withSettingsLinks } from "../settingsLink";
 import { bridgeFnKey, holdFnFor, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
 import { runNodes, textBox, type AgentIcon, type Run } from "./textBox";
@@ -300,9 +300,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   function render(v: VoiceView) {
     publishSpeakMode(v);
     const shownBar = barState(v, output.muted);
-    // Yoke is in front, but the person is using another message box.
-    const elsewhere = shownBar.caption === BACKGROUND && !document.hidden && document.hasFocus() && !hears();
-    const bar = elsewhere ? { ...shownBar, caption: ELSEWHERE } : shownBar;
+    // Yoke is in front, but a voice note has the mic or the person is using another message box.
+    const elsewhere = shownBar.caption === BACKGROUND && !document.hidden && document.hasFocus() && !hears() ? (noteRecording() ? NOTE_RECORDS : ELSEWHERE) : null;
+    const bar = elsewhere ? { ...shownBar, caption: elsewhere } : shownBar;
     const muted = output.active ? output.muted : repliesMuted();
     muteBtn.hidden = v.mode !== "speak" || !v.available;
     // One toggle: its name stays and its pressed state says whether it's on. Muted replies are
@@ -377,7 +377,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       const live = (m === "speak" && !paused) || (m === "ptt" && v.pttHeld && !v.outputPlaying);
       btn.dataset.mic = m === "send" || v.mode !== m ? "" : bar.tone === "blocked" || v.micFailed ? "error" : live ? "live" : "";
       const failed = btn.dataset.mic === "error";
-      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? (v.outputPlaying ? OUTPUT_PAUSED : elsewhere ? ELSEWHERE : BACKGROUND) : m === "ptt" ? (failed ? "Hold to try the mic again" : v.mode === "ptt" ? `Hold to talk, or hold ${talkKeyShort()}` : `Push to talk: choose it, then hold ${talkKeyShort()} to talk`) : m === "speak" ? SPEAK_TIP : "");
+      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? (v.outputPlaying ? OUTPUT_PAUSED : elsewhere ?? BACKGROUND) : m === "ptt" ? (failed ? "Hold to try the mic again" : v.mode === "ptt" ? `Hold to talk, or hold ${talkKeyShort()}` : `Push to talk: choose it, then hold ${talkKeyShort()} to talk`) : m === "speak" ? SPEAK_TIP : "");
     });
     toggle.hidden = v.mode !== "speak";
     toggle.setAttribute("aria-checked", String(v.autoSend));

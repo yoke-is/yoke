@@ -8,6 +8,7 @@ import { MAX_BYTES, type LibraryItem } from "./libraryLogic";
 import { libraryRef } from "./libraryRefLogic";
 import type { Project, UiError } from "./logic";
 import { connectionPauseReason, connectionsRunning, onStop } from "./stopSignal";
+import { noteHasMic } from "./voice/holder";
 import { atCap, noteDraft, noteTitle, pcm16Base64, pieces, SPEECH_RATE, VOICE_NOTE_MAX_MS } from "./voiceNoteLogic";
 
 export type VoicePhase =
@@ -56,6 +57,7 @@ let outcome: VoiceOutcome | null = null;
 const listeners = new Set<() => void>();
 
 const changed = () => {
+  noteHasMic(live?.phase.kind === "asking" || live?.phase.kind === "recording");
   for (const l of [...listeners]) l();
 };
 
@@ -211,5 +213,6 @@ export function resetVoiceNote() {
   if (live?.timer) clearInterval(live.timer);
   live = null;
   outcome = null;
+  noteHasMic(false);
   listeners.clear();
 }

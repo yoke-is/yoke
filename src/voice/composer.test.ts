@@ -9,7 +9,7 @@ import { ROOM_NOTICE } from "./controller";
 // fresh copy that the composers they mount don't use.
 import { onSpeakPicked, setRepliesMuted, setSpeechPlaying } from "../speech/playback";
 import type { TextBox } from "./textBox";
-import { voiceMoved } from "./holder";
+import { noteHasMic, voiceMoved } from "./holder";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -918,5 +918,57 @@ describe("two composers on the page", () => {
     await vi.waitFor(() => expect(starts).toHaveLength(4));
     chat.el.remove();
     card.el.remove();
+  });
+
+  it("closes the mic in every box while a voice note records, and says why, then listens again", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { starts, make } = page();
+    const chat = make("chat", "speak", false);
+    await vi.waitFor(() => expect(starts).toEqual(["chat on"]));
+    const card = make("card", "speak", true);
+    await card.controller.init();
+    try {
+      noteHasMic(true);
+      await vi.waitFor(() => expect(starts).toEqual(["chat on", "chat off"]));
+      // Pressing the microphone in a card's box is a use of it, which would open the mic there.
+      use(card);
+      await flush();
+      expect(starts).toEqual(["chat on", "chat off"]);
+      expect(card.el.querySelector(".vc-listen")!.textContent).toContain("Paused while a voice note records");
+    } finally {
+      noteHasMic(false);
+    }
+    await vi.waitFor(() => expect(starts).toEqual(["chat on", "chat off", "card on"]));
+    expect(card.controller.view().mode).toBe("speak");
+    chat.el.remove();
+    card.el.remove();
+  });
+});
+
+describe("words that wait for Send", () => {
+  const sentAfterNoise = async (wait: boolean) => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { vc, sent, emit } = await mount();
+      vc.controller.typed("Ship the memo to everyone today.");
+      if (wait) vc.controller.waitForSend();
+      // A door shuts: a speech end with no words.
+      emit({ type: "speaking", speaking: true });
+      emit({ type: "speaking", speaking: false });
+      emit({ type: "speech-end" });
+      for (let i = 0; i < 40; i++) {
+        vi.setSystemTime(Date.now() + 1000);
+        vc.controller.tick();
+        await flush();
+      }
+      return sent;
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+  it("aren't sent by a noise in Speak, as typed ones are", async () => {
+    expect(await sentAfterNoise(false)).toEqual(["Ship the memo to everyone today."]);
+    expect(await sentAfterNoise(true)).toEqual([]);
   });
 });

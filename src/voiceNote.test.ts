@@ -6,6 +6,7 @@ vi.mock("./app", () => ({ call: (...a: unknown[]) => call(...a) }));
 
 import { observeStop, stopped } from "./stopSignal";
 import { cancelVoiceNote, resetVoiceNote, startVoiceNote, stopVoiceNote, voiceNote, voiceOutcome } from "./voiceNote";
+import { noteRecording } from "./voice/holder";
 import type { Project } from "./logic";
 
 const project = { id: "P1", name: "Site" } as Project;
@@ -77,6 +78,23 @@ afterEach(() => {
 });
 
 describe("a voice note", () => {
+  it("has the microphone to itself from the ask until it stops, is cancelled or is refused", async () => {
+    const asked = startVoiceNote(KEY, project, vi.fn());
+    expect(noteRecording()).toBe(true);
+    await asked;
+    expect(noteRecording()).toBe(true);
+    stopVoiceNote();
+    await settle();
+    expect(noteRecording()).toBe(false);
+    await startVoiceNote(KEY, project, vi.fn());
+    cancelVoiceNote();
+    await settle();
+    expect(noteRecording()).toBe(false);
+    getUserMedia.mockRejectedValueOnce(new Error("denied"));
+    await startVoiceNote(KEY, project, vi.fn());
+    expect(noteRecording()).toBe(false);
+  });
+
   it("is kept in the Library, transcribed piece by piece, and put in the box with its pill", async () => {
     const insert = vi.fn();
     await startVoiceNote(KEY, project, insert);

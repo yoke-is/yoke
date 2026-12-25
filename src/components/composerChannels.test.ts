@@ -1572,6 +1572,40 @@ describe("a voice note's words", () => {
     }
   });
 
+  it("wait for Send, and leave the voice and the cursor in the box used since", async () => {
+    const rest = call.getMockImplementation()!;
+    let heard!: (words: string) => void;
+    call.mockImplementation(async (cmd, a) => cmd === "library_add" ? { id: "NOTE" } : cmd === "voice_transcribe" ? new Promise((done) => (heard = done)) : rest(cmd, a));
+    const { VoiceController } = await import("../voice/controller");
+    const { holdsVoice, takeVoice, dropVoice } = await import("../voice/holder");
+    const waits = vi.spyOn(VoiceController.prototype, "waitForSend");
+    const other = document.createElement("textarea");
+    try {
+      fakeMicrophone();
+      (await import("../stopSignal")).observeStop(false);
+      draw();
+      document.querySelector<HTMLButtonElement>(".voice-note-mic")!.click();
+      await flush();
+      document.querySelector<HTMLButtonElement>(".voice-note-stop")!.click();
+      await vi.waitFor(() => expect(heard).toBeTypeOf("function"));
+      document.body.append(other);
+      other.focus();
+      takeVoice(other);
+      waits.mockClear();
+      heard("our plan");
+      await flush();
+      expect(box().value).toBe("lib-NOTE our plan");
+      expect(waits).toHaveBeenCalledTimes(1);
+      expect(holdsVoice(other)).toBe(true);
+      expect(document.activeElement).toBe(other);
+    } finally {
+      dropVoice(other);
+      other.remove();
+      waits.mockRestore();
+      call.mockImplementation(rest);
+    }
+  });
+
   it("are for that channel too when a thread's box was open as they came", async () => {
     const rest = call.getMockImplementation()!;
     let heard!: (words: string) => void;

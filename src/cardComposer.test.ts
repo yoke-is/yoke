@@ -12,6 +12,7 @@ vi.mock("./voice/backend", async (real) => ({
 
 import { cardComposer, type CardComposer } from "./cardComposer";
 import { chat } from "./chat";
+import { dropVoice, holdsVoice, takeVoice } from "./voice/holder";
 import type { TextBox } from "./voice/textBox";
 import { ROOM_NOTICE } from "./voice/controller";
 
@@ -58,4 +59,23 @@ it("has the voice note control among its tools, and adds a note's words after th
   expect(box.value).toBe("Then tell Ana. lib-1 Ship the memo.");
   el.querySelector<HTMLButtonElement>(".vc-send")!.click();
   await vi.waitFor(() => expect(send).toHaveBeenCalledWith("Then tell Ana. lib-1 Ship the memo."));
+});
+
+it("keeps a note's words for Send, and doesn't take the voice from the box used since", async () => {
+  const { box } = await open("speak");
+  const other = document.createElement("textarea");
+  document.body.append(other);
+  other.focus();
+  takeVoice(other);
+  card!.addWords("lib-1 Ship the memo.");
+  expect(box.value).toBe("lib-1 Ship the memo.");
+  expect(holdsVoice(other)).toBe(true);
+  expect(document.activeElement).toBe(other);
+  takeVoice(card!.el);
+  card!.addWords("And tell Ana.");
+  expect(card!.el.contains(document.activeElement)).toBe(true);
+  // Speak listens on; what was said in the note isn't sent by a pause.
+  await vi.waitFor(() => expect(card!.el.querySelector(".vc-listen")!.textContent).toContain("press Send"));
+  dropVoice(card!.el);
+  other.remove();
 });

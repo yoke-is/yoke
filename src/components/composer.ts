@@ -49,6 +49,7 @@ import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionIte
 import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
 import { pastedPill } from "./pastedPill";
 import { guestShutOut, isGuestIn, onServer, ownProjects, roleIn } from "../role";
+import { holdsVoice } from "../voice/holder";
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 import { newMessageId } from "../messageIdLogic";
@@ -826,9 +827,12 @@ function addToDraft(id: string, place: string, channel: string, words: string) {
     const b = built;
     // The channel on screen by now isn't where they were said.
     puttingBack(() => setDraft(b, join(b.text.value)));
+    // The person reads a note's words before they go.
+    b.vc.controller.waitForSend();
     showTo(b);
     b.vc.refresh();
-    b.text.focus();
+    // Focus also gives this box the voice, which the person may have taken to a card's by now.
+    if (holdsVoice(b.vc.el)) b.text.focus();
   } else drafts.set(held, join(drafts.get(held) ?? ""));
 }
 

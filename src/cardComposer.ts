@@ -2,7 +2,7 @@
 // key and Speak), posting to the card's chat. One element for as long as its card is open, so a
 // redraw of the card never takes it away mid-word.
 import { chat } from "./chat";
-import { takeVoice } from "./voice/holder";
+import { holdsVoice, takeVoice } from "./voice/holder";
 import { createVoiceComposer, type VoiceComposer } from "./voice/composer";
 import type { TextBox } from "./voice/textBox";
 import { voicePrefs } from "./voicePrefs";
@@ -13,7 +13,7 @@ export interface CardComposer {
   /** Hear the talk key now that the card is on the page. Speak waits for a click in the box: a card
    *  opened to read must not start listening, or post what the room says. */
   shown(): void;
-  /** Add a voice note's words after what is in the box. */
+  /** Add a voice note's words after what is in the box, where they wait for Send. */
   addWords(words: string): void;
   /** Put words written for this card before back in the box, where they wait for Send. */
   handBack(words: string): void;
@@ -72,7 +72,9 @@ export function cardComposer(opts: {
     addWords(words) {
       text.value = joined(text.value, words);
       text.dispatchEvent(new Event("input"));
-      text.focus();
+      vc.controller.waitForSend();
+      // Focus also gives this box the voice, which the person may have taken to another by now.
+      if (holdsVoice(vc.el)) text.focus();
     },
     handBack: (words) => vc.controller.handBack(words),
     async release() {
