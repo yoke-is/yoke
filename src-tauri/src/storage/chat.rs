@@ -137,13 +137,94 @@ pub(crate) fn archive(store: &Store, id: &str, stopped: &dyn Fn() -> bool) -> Re
     if batch.is_empty() || stopped() {
         return Ok(());
     }
+    // The host's iMessages, and the answers to them, stay on this Mac (`chat::host_only`). Which
+    // messages those are is read from the whole thread only when the batch holds a line
+    // about one.
+    let about = |e: crate::chat::Event| crate::chat::about_message(&e).is_some();
+    let events: Vec<crate::chat::Event> =
+        if (batch.split(|b| *b == b'\n')).any(|l| serde_json::from_slice(l).is_ok_and(about)) {
+            let thread = std::fs::read(dir.join("threads").join(format!("{id}.jsonl")))?;
+            String::from_utf8_lossy(&thread)
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect()
+        } else {
+            Vec::new()
+        };
+    let lines = shareable_lines(&batch, &crate::chat::private_ids(&events));
+    let shared: Vec<u8> = (lines.iter())
+        .filter(|(_, keep)| *keep)
+        .flat_map(|(line, _)| line.iter().copied())
+        .collect();
+    if shared.is_empty() {
+        crate::store::write_json(&checkpoint, &(offset + batch.len() as u64))?;
+        return Ok(());
+    }
     let c = credentials(dir, id)?;
     if stopped() || store.storage(id)?.chat != provider {
         return Ok(());
     }
-    let n = put(dir, &c, provider, id, offset, &batch)?;
-    crate::store::write_json(&checkpoint, &(offset + n))?;
+    let n = put(dir, &c, provider, id, offset, &shared)?;
+    crate::store::write_json(&checkpoint, &(offset + local_bytes(&lines, n)))?;
     Ok(())
+}
+
+/// Each whole line of `batch`, and whether it may leave this Mac: not when it is host-only. One
+/// this version can't read goes as before, unless it holds an iMessage mark.
+fn shareable_lines<'a>(
+    batch: &'a [u8],
+    private: &std::collections::HashSet<&str>,
+) -> Vec<(&'a [u8], bool)> {
+    let mark = crate::chat::IMESSAGE_MARK.as_bytes();
+    batch
+        .split_inclusive(|b| *b == b'\n')
+        .map(|line| {
+            let keep = match serde_json::from_slice::<crate::chat::Event>(line) {
+                Ok(e) => !crate::chat::host_only(&e, private),
+                Err(_) => !line.windows(mark.len()).any(|w| w == mark),
+            };
+            (line, keep)
+        })
+        .collect()
+}
+
+/// How far the local log is copied once `shared` bytes of the kept lines were acknowledged: every
+/// line up to the first kept one not yet acknowledged, the left-out lines among them included.
+fn local_bytes(lines: &[(&[u8], bool)], shared: u64) -> u64 {
+    let (mut sent, mut local) = (0u64, 0u64);
+    for (line, keep) in lines {
+        let len = line.len() as u64;
+        if *keep {
+            if sent + len > shared {
+                break;
+            }
+            sent += len;
+        }
+        local += len;
+    }
+    local
+}
+
+#[test]
+fn a_partial_acknowledgement_counts_only_the_lines_it_covers() {
+    let lines: Vec<(&[u8], bool)> = vec![
+        (b"aa\n", true),
+        (b"pp\n", false),
+        (b"bb\n", true),
+        (b"qq\n", false),
+    ];
+    assert_eq!(local_bytes(&lines, 0), 0);
+    assert_eq!(
+        local_bytes(&lines, 3),
+        6,
+        "the left-out line after the first counts too"
+    );
+    assert_eq!(
+        local_bytes(&lines, 5),
+        6,
+        "half a kept line counts for nothing"
+    );
+    assert_eq!(local_bytes(&lines, 6), 12);
 }
 
 #[test]

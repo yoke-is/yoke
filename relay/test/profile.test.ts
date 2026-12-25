@@ -89,8 +89,19 @@ describe("GET /api/account", () => {
 
   it("says the name is empty when the person never set one, rather than passing off their email as it", async () => {
     Object.assign(me, { first_name: null, last_name: null });
-    expect(await (await call("GET")).json()).toEqual({ name: "", photo: PHOTO });
+    expect(await (await call("GET")).json()).toEqual({ name: "", photo: PHOTO, needs_name: true });
   });
+});
+
+it("says the app should ask for a name only when others see none", async () => {
+  const needs = async (held: object) => {
+    Object.assign(me, { first_name: null, last_name: null, username: null }, held);
+    return ((await (await call("GET")).json()) as { needs_name?: true }).needs_name ?? false;
+  };
+  expect(await needs({ username: "ada" })).toBe(false);
+  expect(await needs({ last_name: "Sato" })).toBe(false);
+  expect(await needs({ first_name: "\u3164" })).toBe(true);
+  expect(await needs({ first_name: "ada@example.com" })).toBe(true);
 });
 
 describe("PATCH /api/account", () => {
@@ -113,8 +124,8 @@ describe("PATCH /api/account", () => {
     expect(seen[0].json).toEqual({ first_name: "Ada", last_name: null });
   });
 
-  it("refuses a name that is empty, too long, not text or holds invisible characters, without asking Clerk", async () => {
-    for (const name of ["", "   ", "x".repeat(41), "😀".repeat(41), "Ada\u0000", "Ada\u001b[31m", "\u202eadA", "Ada\u200b", "\u2066Ada", "\u200d", "\u200c \ufe0f", "\u3164", "Ada\u3164", "\u2800", "\u200d Ada", "Ada \ufe0f", "\u0301", "Ada\u00ad", "\u061cAda", "🏴\u{e0067}\u{e0062}\u{e007f}", 7, null, undefined, ["Ada"]]) {
+  it("refuses a name that is empty, too long, not text or holds invisible characters or an email address, without asking Clerk", async () => {
+    for (const name of ["", "   ", "x".repeat(41), "😀".repeat(41), "Ada\u0000", "Ada\u001b[31m", "\u202eadA", "Ada\u200b", "\u2066Ada", "\u200d", "\u200c \ufe0f", "\u3164", "Ada\u3164", "\u2800", "\u200d Ada", "Ada \ufe0f", "\u0301", "Ada\u00ad", "\u061cAda", "🏴\u{e0067}\u{e0062}\u{e007f}", "ada@example.com", "Ada ada@example.com", 7, null, undefined, ["Ada"]]) {
       const r = await rename(name);
       expect(r.status, JSON.stringify(name)).toBe(400);
       expect(await r.text()).toBe('{"error":"bad_name"}');
