@@ -7,6 +7,7 @@ import { chatTask, clearChatTask, openChatTask } from "./components/chatTaskPane
 import { readAt, readingPlace, type ReadingPlace } from "./components/chatView";
 import { NavHistory, type Place } from "./navLogic";
 import { bringBack, nameThread, newPlace, spots, type Spots } from "./navScroll";
+import { browserGuest } from "./platform";
 import { dropThread, listThreads, openThread, setThread, threadsListed } from "./threadOpen";
 
 interface Kept { spots: Spots; chat: ReadingPlace | null }
@@ -52,8 +53,12 @@ export function notePlace() {
   markButtons();
 }
 
+/** Whether project `id` can be shown by selecting it. The web app has one project on the server open at
+ *  a time, and opens another only from the sidebar; one still on a Mac it only names. */
+const canShow = (id: string) => state.projects.some((x) => x.id === id && (!browserGuest || !!x.on_mac || state.joined?.room === id));
+
 /** Its project is still in Yoke, and its channel still there. */
-const exists = (p: Place) => p.project === null || (state.projects.some((x) => x.id === p.project) && (p.channel === undefined || !channelGone(p.project, p.channel)));
+const exists = (p: Place) => p.project === null || (canShow(p.project) && (p.channel === undefined || !channelGone(p.project, p.channel)));
 
 export const canGoBack = () => history.can(-1, exists);
 export const canGoForward = () => history.can(1, exists);
