@@ -128,6 +128,7 @@ import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./
 import { termHelp } from "./components/termHelp";
 import { onItsWay } from "./components/waitingRoom";
 import { withHelpAsk } from "./components/helpAsk";
+import { mergePrs, taskCard } from "./inboxCardLogic";
 import { liveServerMove, liveServerMoveKey } from "./room";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -2928,7 +2929,9 @@ class Board {
       open.addEventListener("click", () => void this.open(id));
       actions.push(open);
     }
-    const canApprove = plan.approve && !this.room;
+    // Over the Inbox, a merge is approved with Review, which first checks its pull request on GitHub.
+    const byReview = plan.approve && !!this.presentation?.needsFirst && !!mergePrs(taskCard(plan)!);
+    const canApprove = plan.approve && !this.room && !byReview;
     if (canApprove) {
       const approve = h("button", { type: "button", class: "approve", title: `Posts "${APPROVED}" here; the Concierge is told too` }, "Approve");
       approve.disabled = this.posting;
@@ -2938,6 +2941,7 @@ class Board {
       });
       actions.push(approve);
     }
+    if (byReview) actions.push(h("p", { class: "muted" }, "To approve it, press Review under Merge approvals."));
     // The move Share offers, here where the task asks for it, so the person needn't find the menu.
     const offersMove = plan.appAction === "move-live" && !this.room;
     if (offersMove) this.drawnMove = liveServerMoveKey(this.project);

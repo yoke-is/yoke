@@ -187,6 +187,14 @@ it("shows what a blocked task needs above its description, labelled needs-you or
   told.mockRestore();
 });
 
+it("leaves approving a merge to Review, which checks its pull request; the task still says what it asks", async () => {
+  const note = { author: "vale", text: "Unblock: approve merging PR #50.", created_at: "2026-12-17T10:00:00Z" };
+  const { panel } = await overInbox({ ...task, status: "blocked", labels: ["needs-you"] }, [note]);
+  await vi.waitFor(() => expect(panel.querySelector(".unblock")?.textContent).toContain("approve merging PR #50"));
+  expect(panel.querySelector(".unblock")!.textContent).toContain("To approve it, press Review under Merge approvals.");
+  expect(panel.querySelector(".unblock .approve")).toBeNull();
+});
+
 it("a message link in an Inbox task leaves the Inbox for that project's chat", async () => {
   const { chat } = await import("../chat");
   chat.threads.set("q", [{ type: "sent", id: "01MADQTHXVTZV6469905F58PJ6", at: 1, text: "re: demo-1 which price?", to: "q", label: "AD" }] as never);

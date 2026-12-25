@@ -98,6 +98,8 @@ async function presses(browser, engine, size) {
     assert.ok(at.long && at.fromEnd <= 2, `${name}: a long history opens at its newest message, ${at.fromEnd}px away`);
     assert.ok(at.last.bottom <= at.chat.bottom + 0.5 && at.chat.bottom <= at.compose.top + 1, `${name}: the newest message is above the box`);
     assert.ok(at.needsFirst && at.metaTop === 0 && at.needs.top < at.chat.top, `${name}: what it needs is at the top`);
+    if (r.name === 'merge') assert.equal(await panel.getByRole('button', { name: 'Approve' }).count(), 0, `${name}: a merge is approved with Review`);
+    if (r.name === 'news') assert.equal(await panel.getByRole('button', { name: 'Approve' }).count(), 1, `${name}: anything else is approved here`);
     await page.keyboard.press('Escape');
     await panel.waitFor({ state: 'detached' });
     assert.equal(await main.count(), 1, `${name}: Escape closes the task, not the Inbox`);
