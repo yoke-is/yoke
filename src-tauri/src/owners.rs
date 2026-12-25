@@ -6,7 +6,7 @@
 //! Owner is whose agent it is (whose login and Mac it runs on). Who asked for
 //! a piece of work is a different fact, carried by the chat message's author.
 
-use crate::auth::{AuthError, Person};
+use crate::auth::{AuthError, LocalUser, Person};
 use crate::bridge::{KitchenBridge, KitchenStatus, Result};
 use crate::store::{read_json, write_json, Store};
 use serde::{Deserialize, Serialize};
@@ -276,6 +276,35 @@ pub fn accounts_of(store: &Store, me: &Person) -> BTreeSet<String> {
         .chain(earlier.named)
         .chain([me.user_id.clone()])
         .collect()
+}
+
+/// The host's accounts for a room ([`accounts_of`]). When their profile can't be read now, this Mac
+/// still knows which account is signed in and the address saved for it. `None` when no one is
+/// signed in, or this Mac can't tell who.
+pub fn host_accounts(
+    store: &Store,
+    signed_in: &std::result::Result<Option<Person>, AuthError>,
+    local: impl FnOnce() -> LocalUser,
+) -> Option<BTreeSet<String>> {
+    match signed_in {
+        Ok(me) => me.as_ref().map(|me| accounts_of(store, me)),
+        Err(_) => {
+            let LocalUser::Known(id) = local() else {
+                return None;
+            };
+            let saved = load(store).unwrap_or_default().accounts.remove(&id);
+            let me = Person {
+                user_id: id,
+                email: saved.unwrap_or_default(),
+                email_verified: true,
+                name: String::new(),
+                photo: None,
+                org: None,
+                org_name: None,
+            };
+            Some(accounts_of(store, &me))
+        }
+    }
 }
 
 fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) -> Result<()> {
@@ -952,6 +981,14 @@ pub(crate) mod tests {
         // A room is told the same agents are the host's.
         let mine = accounts_of(s, me);
         assert!(mine.contains(&me.user_id));
+        let unread = Err(AuthError::Failed("couldn't reach Clerk".into()));
+        let known = || LocalUser::Known(me.user_id.clone());
+        // The same ones while their profile can't be read, by the address last verified for them.
+        if me.email_verified && load(s).unwrap().accounts[&me.user_id] == me.email {
+            assert_eq!(host_accounts(s, &unread, known), Some(mine.clone()));
+        }
+        assert_eq!(host_accounts(s, &unread, || LocalUser::Unresolved), None);
+        assert_eq!(host_accounts(s, &Ok(None), known), None);
         for a in v["agents"].as_array().unwrap() {
             let id = a["owner"]["user_id"].as_str().unwrap_or_default();
             let marked = a["owner"]["same_as"].is_string() || id == me.user_id;

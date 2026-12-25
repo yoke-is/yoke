@@ -7294,10 +7294,10 @@ impl Sous for AppSous<'_> {
         });
         let tasks = task_beads(&st.agents, &words, beads);
         drop(words);
-        let signed_in = crate::auth::person().ok().flatten();
-        let mine =
-            (signed_in.as_ref()).map(|me| crate::owners::accounts_of(self.bridge.store(), me));
-        let host = shared_host(signed_in, &self.bridge.host_author().name);
+        let signed_in = crate::auth::person();
+        let store = self.bridge.store();
+        let mine = crate::owners::host_accounts(store, &signed_in, crate::auth::local_user);
+        let host = shared_host(signed_in.ok().flatten(), &self.bridge.host_author().name);
         let jobs = self.jobs();
         let read = self.read.lock().unwrap_or_else(|e| e.into_inner()).take();
         // Whether each job's rules hold, worked out here so members see the host's view of them.
@@ -7519,7 +7519,7 @@ const ACCOUNTS: &str = "owner_accounts";
 /// `chief` is what the host calls the project's Concierge ("" for the default name).
 /// `tasks`: the bead each agent's ticket names, shown to guests as `task`.
 /// `host`: whose messages the host's are, to guests. `mine`: the host's accounts;
-/// `None` when they are signed out or can't be read now, so whose each agent is isn't said.
+/// `None` when they are signed out or this Mac can't tell who is, so whose each agent is isn't said.
 /// It also holds `ACCOUNTS`, for the room alone: `HostRoom::whose` turns it into what guests see.
 fn shared_agents(
     mut st: crate::bridge::KitchenStatus,
@@ -10116,7 +10116,7 @@ pub(crate) mod tests {
                 owned("Ada", "user_3"),
             ],
         };
-        // A profile that can't be read now: nothing is said, rather than that they are no one's.
+        // With no telling who the host is, nothing is said, rather than that they are no one's.
         let unread = shared_agents(st.clone(), "", &BTreeMap::new(), &drodio(), None);
         assert_eq!(unread.get(ACCOUNTS), None);
         assert!(!unread.to_string().contains("user_2\""), "{unread}");
