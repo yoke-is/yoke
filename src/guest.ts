@@ -736,7 +736,11 @@ async function rereadRooms() {
   for (const v of came) becomeGuest(v);
   // It moved to a room this Mac was already in, or to a new one.
   const to = from && (m.rooms.find((v) => v.moved_from?.includes(from)) ?? (came.length === 1 ? came[0] : undefined));
-  if (to) state.selected = to.room;
+  if (to) {
+    // The same project, still open: a name asked for in the old room isn't asked for again.
+    if (askedOn === from) askedOn = to.room;
+    state.selected = to.room;
+  }
   await loadProjects();
   await Promise.all(came.map((v) => refreshGuest(v.room)));
 }

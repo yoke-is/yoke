@@ -13137,7 +13137,7 @@ pub(crate) mod tests {
             domain: Some("ibm.com".into()),
             at: 1764720000000,
         };
-        // The relay's own list has them in too: a join it can't be asked about waits for Admit.
+        // The relay's own list has them in too, whether or not it is asked.
         let list = FakeMembers(vec![Member {
             id: "m2".into(),
             name: "Someone with no name".into(),

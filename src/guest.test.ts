@@ -932,6 +932,25 @@ describe("opening a shared project with no name on the account", () => {
     }
   });
 
+  it("doesn't ask again when the host moves the open project to a new room", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    void askNameOnOpen();
+    document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")!.click();
+    await new Promise((r) => setTimeout(r));
+    app.call.mockImplementation(async (cmd: string) => cmd === "app_mode" ? { rooms: [view({ room: "moved" })] } : null);
+    (await import("./guest")).watchGuest();
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(app.state.selected).toBe("moved"));
+    void askNameOnOpen();
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    // Opened again there, it asks as any project does.
+    app.state.selected = "other";
+    void askNameOnOpen();
+    app.state.selected = "moved";
+    void askNameOnOpen();
+    expect(document.querySelector("dialog.join-name")).not.toBeNull();
+  });
+
   it("waits for another dialog to close, though nothing is drawn then", async () => {
     const askNameOnOpen = await signIn(nameless);
     const other = document.body.appendChild(document.createElement("dialog"));

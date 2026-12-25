@@ -131,7 +131,7 @@ try {
     assert.equal(await dialog.count(), 0, 'not in a project of their own');
     const go = (joined) => page.evaluate(async (joined) => {
       const { select, state } = await import('/src/app.ts');
-      select(joined ? state.joined.room : state.projects.find((p) => p.id !== state.joined.room).id);
+      select(state.projects.find((p) => state.joined.some((v) => v.room === p.id) === joined).id);
     }, joined);
     for (const time of ['first', 'second']) {
       await go(true);
