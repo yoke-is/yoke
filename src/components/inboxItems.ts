@@ -8,6 +8,8 @@ import { projectLabel, type Project } from "../logic";
 import type { KeptAsk } from "../mergeAskStore";
 import type { AgentPrompt } from "../promptLogic";
 import type { HeldRequest } from "../room";
+import type { SupportInboxItem } from "../supportDmLogic";
+import type { AgentAsk } from "../ownerAgentsLogic";
 import { isGuestIn } from "../role";
 import { redFacts, unreadFacts } from "../statusLights";
 import { readTaskNews } from "../taskNews";
@@ -55,8 +57,14 @@ export const promptItem = (p: Project, ask: AgentPrompt): DismissItem => ({ key:
 
 export const requestItem = (x: HeldRequest): DismissItem => ({ key: itemKey("request", x.project.id, x.held.member, x.held.id), ask: "", title: `${x.who}: ${firstLine(x.held.text, TITLE)}`, where: x.project.name, logged: `A request in ${x.project.name}` });
 
+/** A message from a project the person joined to their own agent. */
+export const agentAskItem = ({ project, ask }: { project: Project; ask: AgentAsk }): DismissItem => ({ key: itemKey("agentask", project.id, ask.id), ask: "", title: firstLine(ask.text, TITLE), where: project.name, logged: `A message to your agent in ${project.name}` });
+
 /** A conversation with unread messages: a newer message asks anew. */
 export const dmItem = (i: DmInboxItem): DismissItem => ({ key: itemKey("dm", i.project, i.with), ask: String(i.at), title: `${i.who}: ${firstLine(i.text, TITLE)}`, where: i.projectName, logged: `A direct message in ${i.projectName}` });
+
+/** Unread messages from the Yoke team, or to it: a newer message asks anew. */
+export const supportItem = (i: SupportInboxItem): DismissItem => ({ key: itemKey("support", i.conversation), ask: String(i.at), title: `${i.who}: ${firstLine(i.text, TITLE)}`, where: "Yoke team", logged: "A Yoke team message" });
 
 /** A project's row: it asks each thing that makes it red. */
 export function projectItem(i: { project: string; name: string; why: string }): DismissItem {

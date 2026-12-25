@@ -91,6 +91,27 @@ describe("person panel", () => {
     expect(onlyAgain.open).toBe(true);
   });
 
+  it("keeps each press on Needs and Only they can do when a redraw comes before the browser's toggle", async () => {
+    const { personDetails } = await import("./personPanel");
+    const draw = () => document.body.replaceChildren(...personDetails(p as never, mark));
+    const isOpen = (kind: string) => document.querySelector<HTMLDetailsElement>(`.person-${kind}`)!.open;
+    const press = (kind: string) => { document.querySelector<HTMLElement>(`.person-${kind} > summary`)!.click(); draw(); };
+    // Browsers send toggle in a later task than the click, by when the redraw has replaced the fold.
+    const late = (e: Event) => e.stopImmediatePropagation();
+    document.addEventListener("toggle", late, true);
+    try {
+      draw();
+      press("needs");
+      expect([isOpen("needs"), isOpen("only")]).toEqual([false, false]);
+      press("only");
+      expect([isOpen("needs"), isOpen("only")]).toEqual([false, true]);
+      press("needs");
+      expect([isOpen("needs"), isOpen("only")]).toEqual([true, true]);
+      press("only");
+      expect([isOpen("needs"), isOpen("only")]).toEqual([true, false]);
+    } finally { document.removeEventListener("toggle", late, true); document.body.replaceChildren(); }
+  });
+
   it("under Needs, lists the questions waiting on their answer, each opening it in the chat", async () => {
     const { personDetails } = await import("./personPanel");
     const { NEEDS_ANSWER_MARKER } = await import("../thread");
@@ -110,8 +131,8 @@ describe("person panel", () => {
   it("for the person at this Mac, says Needs you and Only you can do, with their needs-you tasks and checklist, and no Message", async () => {
     const { personDetails } = await import("./personPanel");
     const { h } = await import("../dom");
-    // A checklist item and an agent's on-screen choice both count.
-    hands.rows = [h("ul", { class: "hands-list" }, h("li", {}, "Sign in to Apple")), h("div", { class: "hands-live" }, h("section", { class: "agent-prompt" }, "Allow fern to run tests?"))];
+    // A checklist item and an agent's on-screen choice both count; a choice that closed doesn't.
+    hands.rows = [h("ul", { class: "hands-list" }, h("li", {}, "Sign in to Apple")), h("div", { class: "hands-live" }, h("section", { class: "agent-prompt closed" }, "Overwrite it?"), h("section", { class: "agent-prompt" }, "Allow fern to run tests?"))];
     const els = personDetails(p as never, host);
     const [needs, only] = els;
     expect(needs.querySelector("summary")!.textContent).toBe("Needs you1");

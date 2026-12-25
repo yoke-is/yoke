@@ -10,15 +10,16 @@ import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedL
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
 import { channelOfMessage, forChosenPeople, showChannel } from "./channelsPanel";
 import { GENERAL } from "../channelsLogic";
-import { isGuestIn } from "../role";
+import { callOwner, isGuestIn } from "../role";
 import { chiefLabel } from "../thread";
 import { button, h } from "../dom";
 import { withSettingsLinks } from "../settingsLink";
 import { askCard, approvalMessage, mergePrs, taskCard, type InboxCard } from "../inboxCardLogic";
-import { kitchenLabel, type Project, type UiError } from "../logic";
+import { isUnconfirmed, kitchenLabel, type Project, type UiError } from "../logic";
 import type { InboxItem } from "../inboxLogic";
 import type { TaskNews } from "../taskNews";
 import { closeX } from "./closeX";
+import { leaveInboxFor } from "./inboxArrival";
 
 /** `approved` runs once Approve has recorded the approval, even if the card was closed by then.
  *  `card` is set on a question asked inside another card's conversation: it opens that one.
@@ -154,7 +155,7 @@ function mergeLines(checks: MergeCheck[] | "many" | null): { lines: HTMLElement[
         return one && c.state !== "open" ? { text: `${named} · ${c.state}, so there's nothing to merge`, ok: false } : { text: `${named} · ${c.state}`, ok: true };
       // An invited person's Yoke can't read GitHub, so whether it is still open isn't known there either.
       case "unchecked":
-        return { text: `${named} · only the host's Mac reads GitHub, so it isn't checked here`, ok: true };
+        return { text: `${named} · ${callOwner("only the owner's Mac reads GitHub, so it isn't checked here")}`, ok: true };
       case "stopped":
         return { text: `${named} · not checked on GitHub while everything is stopped`, ok: false };
       case "missing":
@@ -228,8 +229,10 @@ export async function approve(source: CardSource): Promise<boolean> {
       if (reached) untold.delete(key);
       if (!reached) note = "Approved on the task, but the Concierge wasn't told. Discuss it on the Board so its agent sees it.";
     }
-  } catch {
-    note = "The approval wasn't saved. Try again.";
+  } catch (e) {
+    note = isUnconfirmed(e)
+      ? "Yoke can't tell whether the approval was saved. Look at the task's comments before approving again."
+      : "The approval wasn't saved. Try again.";
   }
   posting = null;
   // Until the agent can know, the item stays listed: a failure on a card since closed shows there.
@@ -297,6 +300,7 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
     return true;
   }
   closeInboxCard();
+  leaveInboxFor(p.id);
   setMode({ kind: "view" });
   select(p.id);
   showChannel(p.id, channel || GENERAL);
@@ -417,10 +421,6 @@ export function inboxCardOverlay(): HTMLElement | null {
       : talk
       ? button(source.kind === "ask" ? "Show in the chat" : "Open on the Board", () => { closeInboxCard(); source.discuss(); })
       : button("Discuss", () => startTalk(source));
-    // Once it is approved there is nothing left to dismiss, and one being sent may still fail.
-    const dismiss = source.dismiss && !done
-      ? Object.assign(button("Dismiss", () => { closeInboxCard(); source.dismiss!(); }, "link inbox-card-dismiss"), { disabled: posting === opening, title: "Hide this from your Inbox. Nothing is answered or changed." })
-      : null;
     // A redraw replaces the button that had focus; focus stays in the card, so Escape still closes it.
     const hadFocus = shown.contains(document.activeElement);
     queueMicrotask(() => {
@@ -432,8 +432,11 @@ export function inboxCardOverlay(): HTMLElement | null {
       ...(card ? [part("What it needs from you", card.needs), ...checked.lines, part("Why it's waiting", card.why), part("Recommended", card.recommend)] : []),
       ...(note ? [h("p", { class: "muted" }, note)] : []),
       ...[done, problem].filter(Boolean).map((text) => h("p", { class: "notice", role: "status" }, text)),
-      h("div", { class: "inbox-card-actions" }, ...[approveButton, discuss, dismiss].filter((b): b is HTMLButtonElement => !!b)),
+      h("div", { class: "inbox-card-actions" }, ...[approveButton, discuss].filter((b): b is HTMLButtonElement => !!b)),
     );
+    // Once it is approved there is nothing left to dismiss, and one being sent may still fail.
+    if (source.dismiss && !done) shown.querySelector(".inbox-card-actions")!.append(
+      Object.assign(button("Dismiss", () => { closeInboxCard(); source.dismiss!(); }, "link inbox-card-dismiss"), { disabled: posting === opening, title: "Hide this from your Inbox. Nothing is answered or changed." }));
   }
   return shown;
 }

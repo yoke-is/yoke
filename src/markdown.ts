@@ -1,13 +1,16 @@
 // A small, safe Markdown subset for chat messages: paragraphs, bullet and
 // numbered lists, tables, fenced code, `>` quotes, headings (shown bold), bold, italic, inline
-// code, http(s) links and bare domains such as yoke.is. It produces a tree of plain strings, never HTML, so
+// code, http(s) links, links to a document in the project's folder, and bare domains such as yoke.is.
+// It produces a tree of plain strings, never HTML, so
 // the renderer only ever creates text nodes: markup in a message shows as text.
 
 export type Inline =
   | { kind: "text"; text: string }
   | { kind: "strong" | "em"; children: Inline[] }
   | { kind: "code"; text: string }
-  | { kind: "link"; href: string; children: Inline[] };
+  | { kind: "link"; href: string; children: Inline[] }
+  /** A document in the project's folder, by the path the message gives (`docPath`). */
+  | { kind: "doc"; path: string; children: Inline[] };
 
 export type TableBlock = { kind: "table"; align: ("left" | "center" | "right" | null)[]; header: Inline[][]; rows: Inline[][][] };
 
@@ -32,6 +35,35 @@ export function safeHref(href: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** The line a file's path points at (`:12`, `:12:4`, `:12-20`). */
+const LINE = /(?::\d+){1,2}(?:-\d+)?$/;
+
+/**
+ * The path a link's destination names when it is a file's: from the project's folder, or absolute,
+ * without the line it points at. Null for any scheme, a hidden name, a ".." or a name with no
+ * ending, and for an email or a web address without a scheme (yoke.is/robots.txt) that has one of
+ * DOMAIN_ENDINGS; a folder named like one is written ./yoke.is/. Whether the file may be read is the core's to decide
+ * (`document.rs`).
+ */
+export function docPath(dest: string): string | null {
+  const file = dest.replace(/#.*$/, "").replace(LINE, "");
+  if (dest.length > 1024 || /^[a-z][a-z0-9+.-]*:/i.test(file)) return null;
+  DOMAIN.lastIndex = file.split("/")[0].lastIndexOf("@") + 1;
+  const site = DOMAIN.exec(file);
+  if (site && /^(?:\/|$)/.test(file.slice(DOMAIN.lastIndex))) return null;
+  // Site endings chat doesn't link, and which no text file has.
+  if (/^[^/]*\.(?:app|jp)(?:\/|$)/i.test(file)) return null;
+  let path: string;
+  try {
+    path = decodeURIComponent(file).replace(/^\.\//, "");
+  } catch {
+    return null;
+  }
+  if (/[\\?\x00-\x1f\x7f-\x9f]/.test(path) || !/\.[a-z][a-z0-9]*$/i.test(path)) return null;
+  const names = path.replace(/^\//, "").split("/");
+  return names.some((n) => !n || n.startsWith(".") || n === "~") ? null : path;
 }
 
 type Bare = { href: string | null; length: number } | null;
@@ -439,7 +471,9 @@ const isWord = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.tes
 /** A link's `(destination "title")`, matched at the `(` right after its label's `]`. */
 const DEST = /\(\s*([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"]*")?\s*\)/y;
 
-type Link = { length: number; label: string; href: string };
+/** Where a link goes: a web address, or a document in the project's folder. */
+type Dest = { href: string } | { path: string };
+type Link = { length: number; label: string; to: Dest };
 
 /**
  * One run of inline text and what has been worked out about it by position, so repeated
@@ -448,7 +482,7 @@ type Link = { length: number; label: string; href: string };
 interface Scan {
   s: string;
   /** Destinations by the index of the `]` before them: every `[` sharing a `]` shares one match. */
-  dests: Map<number, { end: number; href: string } | null>;
+  dests: Map<number, { end: number; to: Dest } | null>;
   links: Map<number, Link>;
   codes: Map<number, number>;
   /** For each position, the index of the next `]` that comes before the next newline, or -1. */
@@ -472,6 +506,13 @@ function newScan(s: string): Scan {
   return { s, dests: new Map(), links: new Map(), codes: new Map(), bracket, urlEnd, urls: new Map(), trims: new Map(), runStart: new Map() };
 }
 
+function destination(dest: string): Dest | null {
+  const href = safeHref(dest);
+  if (href) return { href };
+  const path = docPath(dest);
+  return path ? { path } : null;
+}
+
 /**
  * A safe link starting at the `[` at `at`, or null. A label can't contain `]`, so it ends at the
  * first `]` on the line; the destination is matched once per `]`.
@@ -483,14 +524,15 @@ function linkAt(scan: Scan, at: number): Link | null {
   if (dest === undefined) {
     DEST.lastIndex = b + 1;
     const m = DEST.exec(scan.s);
-    const href = m ? safeHref(m[1] ?? "") : null;
-    dest = m && href ? { end: b + 1 + m[0].length, href } : null;
+    const to = m ? destination(m[1] ?? "") : null;
+    dest = m && to ? { end: b + 1 + m[0].length, to } : null;
     scan.dests.set(b, dest);
   }
-  if (!dest) return null;
+  // A picture named by its path isn't drawn, and stays as written.
+  if (!dest || ("path" in dest.to && scan.s[at - 1] === "!")) return null;
   let link = scan.links.get(at);
   if (!link) {
-    link = { length: dest.end - at, label: scan.s.slice(at + 1, b), href: dest.href };
+    link = { length: dest.end - at, label: scan.s.slice(at + 1, b), to: dest.to };
     scan.links.set(at, link);
   }
   return link;
@@ -596,7 +638,8 @@ export function parseInline(s: string, failed = new Map<string, number>(), autol
       if (link) {
         flush();
         // A link's label never holds another link.
-        out.push({ kind: "link", href: link.href, children: parseInline(link.label, failed, false) });
+        const children = parseInline(link.label, failed, false);
+        out.push("href" in link.to ? { kind: "link", href: link.to.href, children } : { kind: "doc", path: link.to.path, children });
         i += link.length;
         continue;
       }

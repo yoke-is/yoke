@@ -17,12 +17,15 @@ export type SecretShareLink = Readonly<{
   pending?: "visibility" | "revoke";
   /** Made for anyone before Hide sensitive data: its page still shows the original text. */
   made_before?: boolean;
+  /** A message's link sealed with Hide sensitive data before it hid task, epic and PR numbers. */
+  ids_shown?: boolean;
   /** Its address works once the Mac has sent the item, which it hasn't yet. */
   sending?: boolean;
   /** A live stream's end, when its server ends it by itself, in ms since the epoch. */
   ends_at?: number;
-  /** A live stream its server holds paused while everything is stopped. */
-  paused?: boolean;
+  /** A live stream its server holds paused: while everything is stopped, or `held` by something a
+   *  Resume here doesn't undo. */
+  paused?: boolean | "held";
 }>;
 
 /** An item's copy options appear only when given: a message has them, tasks and epics share just the link. */
@@ -31,8 +34,8 @@ export type SecretShareItem = {
   textBlock?: string;
   headers?: string;
   link?: SecretShareLink;
-  /** The link's card, when pasted, shows who sent the item and its first words: a message's does. */
-  cardPreview?: boolean;
+  /** A whole reply thread, which goes on after its link is made. */
+  thread?: boolean;
   /** The project's links live in a room only its owner is in (its own room is on another relay,
    *  such as the test server), so a members-only link opens for the owner alone. */
   membersApart?: boolean;
@@ -53,33 +56,34 @@ export type SecretShareActions = {
 };
 
 // Not the older key, whose "anyone" could be the old default rather than a person's choice.
-const visibilityKey = "yoke.secret-share.visibility.chosen";
+const itemChoice = { key: "yoke.secret-share.visibility.chosen", version: 0 };
+// Apart from an item's: anyone for one message must not start a whole project's stream at anyone.
+const streamChoice = { key: "yoke.live-stream.visibility.chosen", version: 0 };
 let visibilityVersion = 0;
-let rememberedVersion = 0;
 
-/** Who a new link opens for: project members, until the person picks anyone with the link. */
-export function defaultVisibility(): SecretLinkVisibility {
-  try { return localStorage.getItem(visibilityKey) === "anyone" ? "anyone" : "members"; }
+/** Who a new link opens for: project members, until the person picks anyone with the link. A live
+ *  stream keeps its own choice. */
+export function defaultVisibility(stream = false): SecretLinkVisibility {
+  try { return localStorage.getItem((stream ? streamChoice : itemChoice).key) === "anyone" ? "anyone" : "members"; }
   catch { return "members"; }
 }
 
-function rememberVisibility(visibility: SecretLinkVisibility, version: number) {
+function rememberVisibility(visibility: SecretLinkVisibility, version: number, stream = false) {
+  const choice = stream ? streamChoice : itemChoice;
   // A confirmed change can return after the person makes a newer choice in another dialog.
-  if (version < rememberedVersion) return;
-  rememberedVersion = version;
-  try { localStorage.setItem(visibilityKey, visibility); } catch { /* storage may be unavailable */ }
+  if (version < choice.version) return;
+  choice.version = version;
+  try { localStorage.setItem(choice.key, visibility); } catch { /* storage may be unavailable */ }
 }
 
-/** How the dialog opens. With `create`, it makes the item's link at once when there is none. `made`
- *  hears the address of the link it opened with or made, or null when there is none; `copied` settles
- *  true once that address is on the clipboard. */
-export type SecretShareOpening = { create?: boolean; made?: (url: string | null) => void; copied?: Promise<boolean> };
+/** How the dialog opens. With `create`, it makes the item's link at once when there is none; with
+ *  `again`, it makes a link that still shows ids again at once. `made` hears the address of the link
+ *  it opened with or made, or null when there is none; `copied` settles true once that address is on
+ *  the clipboard. */
+export type SecretShareOpening = { create?: boolean; again?: boolean; made?: (url: string | null) => void; copied?: Promise<boolean> };
 
-/** A message link's pasted card isn't encrypted: said in one line, with the whole of it on hover. */
-export const CARD_PREVIEW_NOTE = "Its pasted preview card, showing the sender and up to 140 characters of the message with sensitive data hidden, isn't encrypted: anyone who sees the link can read it.";
-export const CARD_PREVIEW_DETAIL =
-  "Pasted, the link shows a card with who sent this and up to 140 characters of the message, with sensitive data hidden. Yoke's server keeps those unencrypted, and anyone who sees the link can read them, whatever its visibility.";
 export const MADE_BEFORE_HIDE = "Made before Hide sensitive data. This link still shows the original text: revoke it to stop that.";
+export const IDS_SHOWN = "Made before Hide sensitive data hid task, epic and PR numbers, so this link still shows them. Make it again to hide them: the old link stops opening.";
 
 /** An action that ended well and has already said so in the status line. */
 class Settled extends Error {}
@@ -98,7 +102,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   let link = item.link;
   let justCopied = false;
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
-  let visibility = link?.visibility ?? defaultVisibility();
+  let visibility = link?.visibility ?? defaultVisibility(item.stream);
   /** A stream whose last change of who can watch the server never confirmed. */
   const streamUnsure = () => !!item.stream && link?.pending === "visibility";
   // A live stream can't be watched by anyone with it unhidden: nobody reviews a whole live project.
@@ -119,6 +123,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   const status = h("p", { role: "status", "aria-atomic": "true", class: "secret-share-status" });
   const hiding = hideSensitiveControl((next) => change(visibility, next));
   const madeBefore = h("p", { class: "made-before-hide" }, MADE_BEFORE_HIDE);
+  const makeAgain = button("Make link again", () => remake(), "btn make-link-again");
+  const idsShown = h("div", { class: "ids-shown" }, h("p", {}, IDS_SHOWN), makeAgain);
   const address = h("input", { "aria-label": "Secret link", readonly: "", type: "url" });
   const noLink = h("span", { class: "secret-share-muted" }, "No link yet");
   const linkLabel = document.createTextNode("Create link");
@@ -168,8 +174,9 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   const options = [
     item.textBlock === undefined ? null
       : option(item.textBlock, AlignLeft, "Share text block", "Copy text block", "Text block copied.", "No text in this item."),
-    item.headers === undefined ? null
-      : option(item.headers, List, "Copy all headers", "Copy headers", "Headers copied.", "No headers in this item."),
+    // Most messages have no headers: no row then, rather than one with nothing to copy.
+    item.headers
+      ? option(item.headers, List, "Copy all headers", "Copy headers", "Headers copied.", "") : null,
   ].filter(o => o !== null);
   const copies = options.length ? h("section", { class: "secret-share-copies" }, ...options.map(o => o.row)) : null;
   const emailLink = actions.emailLink?.bind(actions);
@@ -178,7 +185,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   });
   const send = h("button", { type: "submit", class: "btn" }, "Send link");
   const form = h("form", { class: "secret-share-field-row" }, email, send);
-  const opens = h("p", { class: "secret-share-muted" }, item.stream ? "Opens a read-only view of the whole project, live" : "Opens at this section");
+  const opens = h("p", { class: "secret-share-muted" }, item.stream ? "Opens a read-only view of the whole project, live" : item.thread ? "Holds the messages in the thread when the link was made. To include later ones, revoke it and make a new link. Changing who can view it can include them too." : "Opens at this section");
   const revoke = button(item.stream ? "Stop live stream" : "Revoke link", () => {
     if (!link || busy || !dialog.open) return;
     confirmation.showModal();
@@ -201,7 +208,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
         throw error;
       }
       link = undefined;
-      visibility = defaultVisibility();
+      visibility = defaultVisibility(item.stream);
       hide = newHide();
     });
   }, "btn danger");
@@ -225,8 +232,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       h("section", { class: "secret-share-section" },
         h("h3", { class: "secret-share-label" }, icon(Link), item.stream ? "Live stream link" : "Share secret link"),
         h("div", { class: "secret-share-field-row" }, h("div", {}, address, noLink), linkButton),
-        opens,
-        item.cardPreview ? h("p", { class: "secret-share-muted secret-share-card-note", title: CARD_PREVIEW_DETAIL }, CARD_PREVIEW_NOTE) : null),
+        opens),
       copies,
       emailLink ? h("section", { class: "secret-share-section" },
         h("h3", { class: "secret-share-label" }, icon(Mail), "Share link via email"), form) : null),
@@ -300,6 +306,10 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     else if (!hiding.element.isConnected) description.after(hiding.element);
     if (!before) madeBefore.remove();
     else if (!madeBefore.isConnected) description.after(madeBefore);
+    const ids = !!link?.ids_shown && !link.pending && visibility === "anyone";
+    if (!ids) idsShown.remove();
+    else if (!idsShown.isConnected) hiding.element.after(idsShown);
+    makeAgain.disabled = busy;
     hiding.input.checked = hide;
     hiding.input.disabled = busy || !!link?.pending || !!link?.sending || hideLocked() || (!!item.stream && !!link);
     const pending = link?.pending;
@@ -328,7 +338,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     if (item.stream) {
       const ends = link && pending !== "revoke" && link.ends_at !== undefined ? `. ${streamEnds(link.ends_at)}.` : "";
       opens.textContent = link?.paused && pending !== "revoke"
-        ? `Paused: viewers get nothing new. Yoke sets it live again once everything is resumed${ends}`
+        ? `Paused: viewers get nothing new. ${link.paused === "held" ? "To set it live again, stop everything, then resume" : "Yoke sets it live again once everything is resumed"}${ends}`
         : `Opens a read-only view of the whole project, live${ends}`;
     }
     address.value = pending ? "" : link?.url ?? "";
@@ -392,15 +402,18 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     if (nextVisibility === visibility && nextHide === hide && !streamUnsure()) return;
     const version = ++visibilityVersion;
     // Ticking Hide alone picks no audience: an older link's "anyone" may never have been a choice.
-    const picked = nextVisibility !== visibility;
+    const picked = nextVisibility !== visibility || streamUnsure();
     if (!current) {
       visibility = nextVisibility;
       hide = nextHide;
-      if (picked) rememberVisibility(nextVisibility, version);
-      if (hideSensitiveShown(nextVisibility)) rememberHide(nextVisibility, nextHide);
+      if (picked) rememberVisibility(nextVisibility, version, item.stream);
+      // A stream's Hide is locked, not picked, so it never changes the one picked for items.
+      if (!item.stream && hideSensitiveShown(nextVisibility)) rememberHide(nextVisibility, nextHide);
       refresh();
       return;
     }
+    // Kept even if this is refused or never confirmed: the next stream mustn't start wider than was last asked.
+    if (item.stream && nextVisibility === "members") rememberVisibility("members", version, true);
     const success = nextVisibility === visibility ? "Link updated." : "Visibility updated.";
     void run("changing link visibility", success, "Couldn't change link visibility.", async () => {
       making = "Updating the link…";
@@ -413,11 +426,32 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       }
       visibility = link.visibility;
       hide = link.hide ?? nextHide;
-      if (picked) rememberVisibility(visibility, version);
-      if (hideSensitiveShown(visibility)) rememberHide(visibility, hide);
+      if (picked) rememberVisibility(visibility, version, item.stream);
+      if (!item.stream && hideSensitiveShown(visibility)) rememberHide(visibility, hide);
       // A stream keeps its link, which an unconfirmed one was only shown without.
       if (!item.stream && link.url !== current.url && dialog.open) {
         status.textContent = "Made a new link for this. The old one no longer opens.";
+        throw new Settled();
+      }
+    }, true);
+  }
+  /** Makes a message link that still shows ids again for the audience it has, ids hidden. */
+  function remake() {
+    const current = link;
+    if (!current?.ids_shown || current.pending) return Promise.resolve();
+    return run("making the link again", "", "Couldn't make the link again.", async () => {
+      making = "Making the link again…";
+      refresh();
+      try {
+        link = await actions.setVisibility(current, current.visibility, current.hide ?? true, lifetime.signal);
+      } catch (error) {
+        link = { ...current, url: "", pending: "visibility" };
+        throw error;
+      }
+      visibility = link.visibility;
+      hide = link.hide ?? hide;
+      if (dialog.open) {
+        status.textContent = "Made a new link with task, epic and PR numbers hidden. The old one no longer opens.";
         throw new Settled();
       }
     }, true);
@@ -457,7 +491,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     handed = true;
     opening.made?.(link && !link.pending ? link.url : null);
   };
-  if (opening.create && !link) {
+  if (opening.again && link?.ids_shown) void remake().finally(hand);
+  else if (opening.create && !link) {
     void run("creating a link", "", "Couldn't create the link.", () => make(hand), true).finally(hand);
   } else {
     hand();

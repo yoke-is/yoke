@@ -1,6 +1,7 @@
 // The built web app a browser check reads. A build older than its sources would test the old app
 // and pass or fail for the wrong reason, so the check stops and says how to build it.
 import { existsSync, readdirSync, statSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 
 const sources = ['src', 'public', 'web.html', 'vite.web.config.ts', 'vite.config.ts', 'scripts/web-bundle-origin.ts', 'tsconfig.json', 'package.json', 'package-lock.json', 'src-tauri/agent-names.txt'];
@@ -22,4 +23,29 @@ export function webBuild() {
   const changed = sources.filter((path) => existsSync(path)).flatMap(paths).find((path) => statSync(path).mtimeMs > built);
   if (changed) stop(`dist-web is out of date: ${changed} changed after it was built.`);
   return resolve('dist-web');
+}
+
+/** The `proxy` to launch a browser with when the check answers its requests under real addresses:
+ *  it refuses everything outside this Mac. WebKit opens connections ahead of its requests, which
+ *  `route()` never sees, so without it they reach the real hosts. `refused` hears each one's host. */
+export async function noNetwork(refused = (_host) => {}) {
+  const server = createServer((socket) => {
+    socket.on('error', () => {});
+    socket.once('data', (head) => {
+      refused(head.toString('latin1').split(' ')[1]);
+      socket.end('HTTP/1.1 502 Refused\r\nContent-Length: 0\r\n\r\n');
+    });
+  });
+  await new Promise((up) => server.listen(0, '127.0.0.1', up));
+  server.unref();
+  return { server: `http://127.0.0.1:${server.address().port}`, bypass: '127.0.0.1,localhost' };
+}
+
+/** Adds the page's uncaught errors to `errors`, but for one WebKit line that isn't one. WebKit won't
+ *  start a request once its page is leaving (a reload, a link), and logs this line, which Playwright
+ *  reports as a page error. An answer CORS refuses gives the same message with an empty stack, and
+ *  still counts. */
+export function collectErrors(page, errors) {
+  const leaving = /^Fetch API cannot load https?:\S+ due to access control checks\.\n/;
+  page.on('pageerror', (error) => { if (!leaving.test(error.stack)) errors.push(error.message); });
 }

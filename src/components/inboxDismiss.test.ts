@@ -67,8 +67,9 @@ const outside = vi.hoisted(() => ({ light: null as { color: string; why: string 
 vi.mock("../statusLights", () => ({ redFacts: () => outside.facts, unreadFacts: () => new Set(outside.unread), lightOf: () => null, lightBesidesInbox: () => outside.light }));
 vi.mock("../room", () => ({ heldRequests: () => outside.held, answerHeld: vi.fn(async () => null) }));
 
-const live = vi.hoisted(() => ({ read: new Set<string>(), open: new Map<string, { id: string; agent: string; question: string; options: string[]; optional?: boolean }[]>(), sending: new Set<string>(), note: new Map<string, string>() }));
-vi.mock("../agentPrompts", () => ({ prompts: live, answerPrompt: vi.fn(), realPrompts: (id: string) => (live.open.get(id) ?? []).filter((x) => !x.optional) }));
+type Ask = { id: string; agent: string; question: string; options: string[]; optional?: boolean };
+const live = vi.hoisted(() => ({ read: new Set<string>(), open: new Map<string, Ask[]>(), closed: new Map<string, Ask[]>(), sending: new Set<string>(), note: new Map<string, string>() }));
+vi.mock("../agentPrompts", () => ({ prompts: live, answerPrompt: vi.fn(), inOrder: (x: Ask[]) => x, shownName: (_p: object, name: string) => name, realPrompts: (id: string) => (live.open.get(id) ?? []).filter((x) => !x.optional), listsPrompts: (id: string) => (live.open.get(id) ?? []).some((x) => !x.optional) || live.closed.has(id) }));
 const dms = vi.hoisted(() => new Map<string, object>());
 vi.mock("../dm", () => ({ dmLists: dms, dmName: () => "Bea", openDm: vi.fn(), refreshDms: vi.fn() }));
 
@@ -111,6 +112,7 @@ beforeEach(() => {
   outside.held = [];
   live.read.clear();
   live.open.clear();
+  live.closed.clear();
   dms.clear();
 });
 
@@ -311,6 +313,22 @@ it("an agent's optional tip has no Dismiss of the Inbox's: nothing waits on it",
   expect(dismissButtons()[0].closest("[data-ask]")?.getAttribute("data-ask")).toBe("a1");
 });
 
+it("a dismissed choice that leaves its agent's screen shows no closed card, and one that wasn't dismissed does", async () => {
+  const ask = (id: string) => ({ id, agent: "AD", question: `Run ${id}?`, options: ["Yes"] });
+  live.open.set("p", [ask("a1"), ask("a2")]);
+  const w = await open();
+  dismissButtons()[0].click();
+  await w.settle();
+  live.open.delete("p");
+  live.closed.set("p", [ask("a1"), ask("a2")]);
+  await w.settle();
+  expect(all("[data-ask]").map((x) => x.getAttribute("data-ask"))).toEqual(["a2"]);
+  expect(dismissButtons()).toHaveLength(0);
+  live.closed.delete("p");
+  await w.settle();
+  expect(core.items.size).toBe(0);
+});
+
 it("Mark all read leaves what was dismissed as it was", async () => {
   kinds["blocked task"].wait();
   dm(10, "Are you there?");
@@ -424,6 +442,7 @@ it("an answered choice's dismissal ends though another agent's screen can't be r
   dismissButtons()[0].click();
   await w.settle();
   live.open.clear();
+  live.closed.clear();
   await w.settle();
   expect(core.items.size).toBe(0);
   live.open.set("p", asked);
@@ -471,6 +490,7 @@ it("the same on-screen choice asked again after a restart is new once the screen
   dismissButtons()[0].click();
   await w.settle();
   live.open.clear();
+  live.closed.clear();
   w = await open();
   // Not read yet: it may still be there.
   expect(core.items.size).toBe(1);

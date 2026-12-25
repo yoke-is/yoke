@@ -176,6 +176,7 @@ export const LOG_SCHEMA = `
     CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
     CREATE TABLE IF NOT EXISTS leases (task TEXT PRIMARY KEY, state TEXT NOT NULL, user TEXT NOT NULL, node TEXT NOT NULL, agent TEXT NOT NULL, requester TEXT NOT NULL, fence INTEGER NOT NULL, expires INTEGER NOT NULL, outcome TEXT);
     CREATE INDEX IF NOT EXISTS leases_by_expiry ON leases (state, expires);
+    CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value BLOB NOT NULL);
 `;
 
 /** The tables `LOG_SCHEMA` makes. */
@@ -212,6 +213,16 @@ export class ProjectLog {
         this.sql.exec("UPDATE requests SET taken = ? WHERE state = 'taken'", Date.now());
       });
     }
+  }
+
+  /** 16 random bytes of this log's own under `name`, made the first time they are asked for and kept
+   *  until the log is erased. Never sent to anyone. */
+  secret(name: string): Uint8Array {
+    const had = this.sql.exec<{ value: ArrayBuffer }>("SELECT value FROM secrets WHERE name = ?", name).toArray()[0];
+    if (had) return new Uint8Array(had.value);
+    const made = crypto.getRandomValues(new Uint8Array(16));
+    this.sql.exec("INSERT INTO secrets (name, value) VALUES (?, ?)", name, made.buffer);
+    return made;
   }
 
   /** The number of the newest event. */
@@ -460,10 +471,12 @@ export class ProjectLog {
     return { status: 200, body: { id, seq } };
   }
 
-  /** Records that someone's role in the project is now `role`, or that they are no longer let in. */
+  /** Records that someone's role in the project is now `role`, or that they are no longer let in; and
+   *  a name they have taken since, so a live stream goes on hiding the one they had. */
   member(id: string, role: string | null, name: string | undefined) {
     const last = this.sql.exec<{ data: string }>("SELECT data FROM events WHERE kind = 'member' AND ref = ? ORDER BY seq DESC LIMIT 1", id).toArray()[0];
-    if (last && JSON.parse(last.data).role === role) return;
+    const named = this.sql.exec<{ name: string }>("SELECT json_extract(data, '$.name') AS name FROM events WHERE kind = 'member' AND ref = ? AND json_extract(data, '$.name') IS NOT NULL ORDER BY seq DESC LIMIT 1", id).toArray()[0];
+    if (last && JSON.parse(last.data).role === role && (!name || name === named?.name)) return;
     this.commit(() => this.append(SERVER, "member", id, { role, ...(name && { name }) }));
   }
 
@@ -591,8 +604,12 @@ export class ProjectLog {
     }
   }
 
+  /** Every task a Mac took and hasn't finished. One whose holder took it over says from whom, and when. */
   leases() {
-    return this.work.list();
+    return this.work.list().map((lease) => {
+      const took = this.sql.exec<{ kind: string; at: number; data: string }>("SELECT kind, at, data FROM events WHERE kind IN ('lease.taken', 'lease.takeover') AND ref = ? ORDER BY seq DESC LIMIT 1", lease.task).toArray()[0];
+      return took?.kind === "lease.takeover" ? { ...lease, takeover: { at: took.at, from: JSON.parse(took.data).from as { user: string; node: string; agent: string } } } : lease;
+    });
   }
 
   /** Stops the work on a task, for whoever put the task here or owns the agent on it. */
@@ -623,8 +640,8 @@ export class ProjectLog {
         if (status !== "open") throw new Refused("not_open", 409);
         return { status: 200, body: this.work.take(by, task, agent, this.asker(task)) };
       }
-      if (type === "finish") this.work.finish(by, task, fence);
-      else this.work.stopped(by, task, fence, outcome);
+      if (type === "finish") return { status: 200, body: { task, ...(this.work.finish(by, task, fence) && { stopped: true }) } };
+      this.work.stopped(by, task, fence, outcome);
       return { status: 200, body: { task } };
     });
     // A take sent again after its answer was lost may since have been stopped, or taken over: the
@@ -643,6 +660,11 @@ export class ProjectLog {
   /** Renews what a node says it holds. `lost` are the tasks it no longer does. */
   renew(by: Node, held: readonly Pick<Lease, "task" | "fence">[]) {
     return this.commit(() => this.work.renew(by, held));
+  }
+
+  /** Whether a node has unfinished work or an unanswered Stop here. */
+  holding(by: Node): boolean {
+    return this.commit(() => this.work.holding(by));
   }
 
   /** The Stops a node hasn't answered. */

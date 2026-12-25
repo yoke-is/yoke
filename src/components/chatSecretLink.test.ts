@@ -21,7 +21,7 @@ vi.mock("../app", () => app);
 
 it("shares the selected chat row in toolbar order without including neighboring text or attachment data", async () => {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   const { registerSecretItemPublisher } = await import("./secretLinkButton");
   const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } } as Project;
   app.state.projects = [project];
@@ -73,7 +73,7 @@ it("shares the selected chat row in toolbar order without including neighboring 
   ]) {
     const share = view.querySelector<HTMLButtonElement>(`[data-msg="${id}"] ${shareSelector}`)!;
     const reply = share.previousElementSibling!;
-    expect(reply.getAttribute("aria-label")).toBe("Reply");
+    expect(reply.getAttribute("aria-label")).toBe("Reply in thread");
     expect(reply.previousElementSibling!.getAttribute("aria-label")).toBe("Copy message");
     expect(share.nextElementSibling!.className).toBe("msg-menu");
     share.click();

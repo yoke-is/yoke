@@ -3,11 +3,11 @@
 // first look and every BEADS_EVERY rounds (the chat view's own refresh only covers
 // the project on screen).
 
-import { call, render, state, statusWriter } from "./app";
+import { call, render, state, statusWriter, swarmPreparing } from "./app";
 import { blockReason, statusLight, stuckAgents, type Light, type LightFacts } from "./agentLogic";
 import { chat, loadBeadIds, writableAgents } from "./chat";
 import { eventKey, waitingAsks, waitingOnYou } from "./thread";
-import { readPrompts, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
+import { leadAgents, readPrompts, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
 import { isRemote, isRemoteAgent, isUnreachable, type AgentState, type KitchenStatus, type Project, type UiError } from "./logic";
 import { lastSeenRemote, remoteProblem } from "./remoteStatus";
 import { askingToJoin, joinersUnread, waitingToJoin } from "./room";
@@ -89,6 +89,7 @@ function lightFrom(p: Project, prompted: string[], work: Pick<LightFacts, "block
     waiting: [...prompted, ...waitingToJoin(p).map((m) => m.name), ...askingToJoin(p).map((x) => x.name)],
     waitingAgents: waitingAgents(p),
     tipAgents: tipAgents(p),
+    leadAgents: leadAgents(p),
     kitchen: p.kitchen.name,
     sharedWith: sharers(p),
   };
@@ -149,10 +150,11 @@ async function readAll() {
 
 const beadsAsked = new Set<string>();
 
-/** Read every listed project's beads, or only those not read yet. */
+/** Read every listed project's beads, or only those not read yet. One whose swarm is still being
+ *  prepared would be refused, so it is left for the draw that follows once the swarm is ready. */
 function readBeads(onlyNew: boolean) {
   for (const p of state.projects) {
-    if ((state.role === "guest" && isRemoteAgent(p)) || (onlyNew && beadsAsked.has(p.id))) continue;
+    if ((state.role === "guest" && isRemoteAgent(p)) || (onlyNew && beadsAsked.has(p.id)) || swarmPreparing(p.id)) continue;
     beadsAsked.add(p.id);
     void loadBeadIds(p.id);
   }
