@@ -256,6 +256,13 @@ describe('Claude sign-in code draft',()=>{
   input.focus();fail(new Error('exchange failed'));await flush();
   expect(codeInput(view)).toBe(input);expect(input.value).toBe('half-ty');expect(document.activeElement).toBe(input);
  });
+ it('keeps a selection made backwards through a redraw, with the end that moves',async()=>{
+  const view=await signin();const input=codeInput(view);input.value='half-typed';
+  let fail!:(e:unknown)=>void;app.call.mockReturnValueOnce(new Promise((_,r)=>fail=r));click(view,'Complete Claude sign-in');await flush();
+  input.focus();input.setSelectionRange(2,6,'backward');fail(new Error('exchange failed'));await flush();
+  expect(document.activeElement).toBe(input);
+  expect([input.selectionStart,input.selectionEnd,input.selectionDirection]).toEqual([2,6,'backward']);
+ });
  it('keeps the code after a failed submission so it can be retried',async()=>{
   const view=await signin();codeInput(view).value='fake-once#state';
   let fail!:(e:unknown)=>void;app.call.mockReturnValueOnce(new Promise((_,r)=>fail=r));click(view,'Complete Claude sign-in');await flush();
