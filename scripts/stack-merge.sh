@@ -10,14 +10,16 @@
 # which leaves only your own edits on top of main, and deletes again each file your branch deleted.
 # A file git merged with no conflict can still hold the base PR's lines twice, when the old fork
 # point lets git read them as two inserts. A file your branch didn't change becomes MAIN's copy.
-# When your branch already held a newer main than BASE_HEAD, the base is BASE_HEAD merged with that
-# main, so main's own lines don't count as yours. A file that still conflicts is left with markers
+# When your branch already held a newer main than BASE_HEAD, the base is that main if the merge that
+# brought it in checks out, or BASE_HEAD merged with it if that merge came before BASE_HEAD or there
+# is none, so main's own lines don't count as yours. A file that still conflicts is left with markers
 # for you to resolve.
 #
 # On success it commits the merge and checks that your changes against MAIN are exactly your
 # changes against BASE_HEAD. Run again after that, it checks the same merge again; after a
-# fast-forward there is no merge to check. It can't check a branch that already held commits of main
-# BASE_HEAD lacks, or didn't hold BASE_HEAD, before it merged MAIN. It compares changed lines, so it
+# fast-forward there is no merge to check. For successive merges it checks each earlier merge first,
+# then measures the next merge's work from the earlier main. An earlier main without a matching
+# first-parent merge, or a merge made without BASE_HEAD, cannot be checked. It compares changed lines, so it
 # can miss a line doubled because main and your branch both had it and BASE_HEAD didn't, such as a
 # cherry-picked one.
 # Exit: 0 merged and checked; 1 conflicts left, or the check failed or could not be made;
@@ -122,10 +124,77 @@ if [ "$has_message" -eq 1 ] && git merge-base --is-ancestor "$main_sha" "$mine";
   echo "stack-merge: $main is already in your branch, so the message you passed went unused"
 fi
 
-# What your branch started from: the base PR's head, with any newer main your branch already held.
-# Against the head alone, that main's lines would count as yours and land a second time.
-file_base=$base; file_label="the base PR's head"; unsure=$(mktemp); trap 'rm -f "$unsure"' EXIT
-if ! git merge-base --is-ancestor "$main_sha" "$mine"; then
+main_merge() {
+  git rev-list --first-parent --merges --parents "$1" | awk -v m="$2" 'NF == 3 && $3 == m && !c { c = $1 } END { print c }'
+}
+# Each merge must preserve the work held before it. Only after checking an older merge
+# can its main parent replace the base PR as the baseline for the next comparison.
+checked_merges=0
+check_transition() {
+  local main_sha=$1 before=$2 tip=$3 base=$base unchecked= held prior held_bases
+  if ! git merge-base --is-ancestor "$base" "$before"; then
+    unchecked="your branch didn't hold the base PR's last head before it merged $main"
+  fi
+  if [ -z "$unchecked" ]; then
+    held_bases=$(git merge-base --all "$before" "$main_sha" || true)
+    for held in $held_bases; do
+      if ! git merge-base --is-ancestor "$held" "$head"; then
+        if [[ $held_bases == *$'\n'* ]]; then
+          unchecked="your branch has multiple shared bases with main"
+          break
+        fi
+        prior=$(main_merge "$before" "$held")
+        if [ -z "$prior" ]; then
+          unchecked="your branch already held commits of main that the base PR's head lacks"
+          break
+        fi
+        echo "stack-merge: checking earlier merge $prior"
+        if ! check_transition "$held" "$(git rev-parse "$prior^1")" "$prior"; then
+          unchecked="earlier merge $prior could not be verified"
+          break
+        fi
+        base=$held
+      fi
+    done
+  fi
+  if [ -n "$unchecked" ]; then
+    echo "stack-merge: not checked: $unchecked. Read this diff yourself: it should show all of your own changes and nothing else:"
+    echo "  git diff $main_sha $tip"
+    return 1
+  fi
+  if [ "$(changes "$main_sha" "$tip")" != "$(changes "$base" "$before")" ]; then
+    echo "stack-merge: the diff against $main differs from the diff against the base PR's head; compare:"
+    echo "  $(compare "$before" "$tip")"
+    echo "a line that differs can be one the merge needed, such as a field main's code now requires: read each one"
+    return 1
+  fi
+  checked_merges=$((checked_merges + 1))
+}
+
+# A verified main already in the branch is the base of its next merge, including
+# the files to re-merge: the original PR head would resurrect main's reverted edits.
+file_base=$base; file_label="the base PR's head"
+held=$(git merge-base --all "$mine" "$main_sha" || true)
+if [[ -n $held && $held != *$'\n'* ]] &&
+  ! git merge-base --is-ancestor "$main_sha" "$mine" &&
+  ! git merge-base --is-ancestor "$held" "$head"; then
+  prior=$(main_merge "$mine" "$held")
+  # One made before your branch held the base PR's head can't be checked, nor its main be the base alone.
+  if [ -n "$prior" ] && git merge-base --is-ancestor "$base" "$prior^1"; then
+    echo "stack-merge: checking earlier merge $prior"
+    if ! check_transition "$held" "$(git rev-parse "$prior^1")" "$prior"; then
+      echo "stack-merge: not checked: earlier merge $prior could not be verified; nothing merged"
+      echo "After reviewing that diff, merge main manually: git merge $main_sha"
+      exit 1
+    fi
+    file_base=$held; file_label="the earlier main"
+  fi
+fi
+
+# Without a verified main, your branch started from the base PR's head with any newer main it already
+# held. Against the head alone, that main's lines would count as yours and land a second time.
+unsure=$(mktemp); trap 'rm -f "$unsure"' EXIT
+if [ "$file_base" = "$base" ] && ! git merge-base --is-ancestor "$main_sha" "$mine"; then
   for held in $(git merge-base --all "$mine" "$main_sha" || true); do
     ! git merge-base --is-ancestor "$held" "$head" || continue
     status=0; merged_tree=$(mktemp)
@@ -250,18 +319,6 @@ if git merge-base --is-ancestor "$main_sha" "$mine"; then
   merged=$(git rev-list --first-parent --merges --parents "$mine" | awk -v m="$main_sha" '$3 == m && !c { c = $1 } END { print c }')
   if [ -n "$merged" ]; then before=$(git rev-parse "$merged^1"); tip=$merged; else unchecked="$main is already in your branch, and not by a merge this can check"; fi
 fi
-# The two diffs prove something only when the branch held, before that merge, all of the base PR's
-# head and nothing of main beyond it. Without the head, a review fix the merge lost shows in both;
-# with a main merged in earlier, so can lines that either merge lost or doubled. A copy standing in
-# for the head may be such a merge itself, so what the head holds of main is read from the head.
-if [ -z "$unchecked" ] && ! git merge-base --is-ancestor "$base" "$before"; then
-  unchecked="your branch didn't hold the base PR's last head before it merged $main"
-fi
-if [ -z "$unchecked" ]; then
-  for held in $(git merge-base --all "$before" "$main_sha" || true); do
-    git merge-base --is-ancestor "$held" "$head" || unchecked="your branch already held commits of main that the base PR's head lacks"
-  done
-fi
 if [ -n "$unchecked" ]; then
   echo "stack-merge: not checked: $unchecked. Read this diff yourself: it should show all of your own changes and nothing else:"
   echo "  git diff $main_sha HEAD"
@@ -273,14 +330,16 @@ if [ "$tip" != HEAD ]; then
   later=$(git rev-list --count "$merged..HEAD")
   [ "$later" -eq 0 ] || echo "stack-merge: the $later commit(s) on your branch since that merge aren't part of this check"
 fi
-if [ "$(changes "$main_sha" "$tip")" = "$(changes "$base" "$before")" ]; then
+checked_merges=0
+if check_transition "$main_sha" "$before" "$tip"; then
   if [ "$tip" = HEAD ]; then what="the diff against $main"; else what="that merge's diff against $main"; fi
-  echo "stack-merge: checked, $what equals the diff against the base PR's head"
+  if [ "$checked_merges" -gt 1 ]; then
+    echo "stack-merge: checked, each of $checked_merges merges preserves the work held before it"
+  else
+    echo "stack-merge: checked, $what equals the diff against the base PR's head"
+  fi
   echo "$build"
 else
-  echo "stack-merge: the diff against $main differs from the diff against the base PR's head; compare:"
-  echo "  $(compare "$before" "$tip")"
-  echo "a line that differs can be one the merge needed, such as a field main's code now requires: read each one"
   echo "$build"
   exit 1
 fi
