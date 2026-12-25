@@ -136,6 +136,25 @@ it("reaches back to an old message shown from elsewhere", async () => {
   expect(view.querySelector(".chat-later")?.textContent).toBe(`Show ${CHAT_PAGE} later (${500 - CHAT_PAGE} more)`);
 });
 
+it("shows an agent's question in the channel on screen, which draws it", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, showInChat, dropScrollers } = await import("./chatView");
+  const { choose, currentChannel } = await import("./channelsPanel");
+  dropScrollers(new Set());
+  const own = { ...p, id: "lines" };
+  app.call.mockImplementation((async (cmd: string) => (cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "launch", at: 1 }], placed: { t1: "c1" } } : null)) as never);
+  chat.threads.set("lines", [...thread(3), { type: "agent_chat", id: "line", at: 90, from: { name: "eng", project: "lines" }, to: { name: "ops", project: "lines" }, text: `${NEEDS_ANSWER_MARKER}\nWhich owner?` } as ChatEvent]);
+  chatView(own as never);
+  await new Promise((done) => setTimeout(done));
+  choose("lines", "c1");
+  expect(turnIds(chatView(own as never))).toEqual(["t1", "line"]);
+  showInChat("lines", "line");
+  const view = chatView(own as never);
+  expect(currentChannel("lines")).toBe("c1");
+  expect(view.querySelector('[data-msg="line"].shown')).not.toBeNull();
+  app.call.mockImplementation(async () => null);
+});
+
 it("takes a shown message's highlight away after two seconds, and does nothing once the page is gone", async () => {
   const { chat } = await import("../chat");
   const { chatView, showInChat, dropScrollers } = await import("./chatView");
@@ -857,6 +876,84 @@ describe("after a slow redraw", () => {
     vi.restoreAllMocks();
   });
   const pass = (ms: number) => { now += ms; vi.advanceTimersByTime(ms); };
+
+  it("draws at once when the channels move a message on screen to another one", async () => {
+    const { chat } = await import("../chat");
+    const { chatView, dropScrollers } = await import("./chatView");
+    const { dropThread } = await import("../threadOpen");
+    dropScrollers(new Set());
+    dropThread();
+    const joined = { room: "w", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] };
+    const channels = (placed: Record<string, string>) => ({ channels: [{ id: "general", name: "General" }, { id: "c-launch", name: "launch" }], placed, names: {} });
+    const state = app.state as Record<string, unknown>;
+    try {
+      state.joined = joined;
+      chat.threads.set("w", thread(3));
+      document.body.replaceChildren(chatView(p as never));
+      await Promise.resolve();
+      const box = document.querySelector<HTMLElement>(".thread")!;
+      expect(turnIds(box)).toEqual(["t0", "t1", "t2"]);
+      // The host's channels arrive: the list and the messages change in one piece of work.
+      state.joined = { ...joined, channels: channels({ t1: "c-launch" }) };
+      const view = chatView(p as never);
+      expect(view.querySelector('[data-channel="c-launch"]')).not.toBeNull();
+      expect(turnIds(box)).toEqual(["t0", "t2"]);
+      await Promise.resolve();
+      // Nothing on screen moves: a later change waits for a still page, as any redraw does.
+      state.joined = { ...joined, channels: channels({ t1: "c-launch", t9: "c-launch" }) };
+      chat.threads.set("w", [...thread(3), { type: "sent", id: "new", at: 90_000, to: "w", label: "AD", text: "New" }]);
+      chatView(p as never);
+      expect(turnIds(box)).toEqual(["t0", "t2"]);
+      await Promise.resolve();
+      pass(60);
+      expect(turnIds(box)).toEqual(["t0", "t2", "new"]);
+    } finally {
+      state.joined = null;
+      dropScrollers(new Set());
+    }
+  });
+
+  it("takes a channel's messages off at once when the person is taken out of it, instead of moving them to General", async () => {
+    const { chat } = await import("../chat");
+    const { chatView, dropScrollers } = await import("./chatView");
+    const { dropThread } = await import("../threadOpen");
+    const { showChannel } = await import("./channelsPanel");
+    dropScrollers(new Set());
+    dropThread();
+    const general = { id: "general", name: "General" };
+    const joined = (channels: object[], placed: Record<string, string>) => ({ room: "w", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [], channels: { channels, placed, names: {} } });
+    const state = app.state as Record<string, unknown>;
+    try {
+      // The last message names them, so its channel's row would count it.
+      const said = [...thread(3), { type: "sent" as const, id: "t9", at: Date.now(), to: "w", label: "AD", text: "@Sam the plans?" }];
+      state.joined = joined([general, { id: "c-launch", name: "launch" }], {});
+      chat.threads.set("w", said);
+      document.body.replaceChildren(chatView(p as never));
+      await Promise.resolve();
+      const box = document.querySelector<HTMLElement>(".thread")!;
+      expect(turnIds(box)).toEqual(["t0", "t1", "t2", "t9"]);
+      const generalRow = () => {
+        showChannel("w", "c-launch");
+        const words = chatView(p as never).querySelector('[data-channel="general"]')!.textContent;
+        showChannel("w", "general");
+        chatView(p as never);
+        return words;
+      };
+      expect(generalRow()).toBe("#General@");
+      await Promise.resolve();
+      // The thread was read before they were taken out of plans, the channels after.
+      state.joined = joined([general, { id: "c-launch", name: "launch" }], { t1: "c-plans", t9: "c-plans" });
+      chatView(p as never);
+      expect(turnIds(box)).toEqual(["t0", "t2"]);
+      await Promise.resolve();
+      // From another channel, General's row counts nothing of it either.
+      expect(generalRow()).toBe("#General");
+    } finally {
+      showChannel("w", "general");
+      state.joined = null;
+      dropScrollers(new Set());
+    }
+  });
 
   /** A thread of 5 turns, the reader at the end; `freeze` redraws it with a new message, taking
    *  `ms`, while the reader scrolls to `to`, which the page hears only `after` it. */
