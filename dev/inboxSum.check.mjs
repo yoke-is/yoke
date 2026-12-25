@@ -59,12 +59,12 @@ try {
 
     for (const name of ['New in your threads', 'Only you can do']) {
       await line.getByRole('button', { name }).click();
-      const heading = page.locator(`main.inbox section[aria-label="${name}"] h2`);
-      const where = await heading.evaluate((h) => {
+      const where = await page.evaluate((name) => {
+        const h = document.querySelector(`main.inbox section[aria-label="${name}"] h2`);
         const r = h.getBoundingClientRect();
         const hit = document.elementFromPoint(r.left + 30, r.top + r.height / 2);
         return { shown: r.top >= 0 && r.bottom <= innerHeight && h.contains(hit), collapsed: h.parentElement.classList.contains('collapsed') };
-      });
+      }, name);
       assert.deepEqual(where, { shown: true, collapsed: false }, name);
       await page.screenshot({ path: `${out}/inbox-sum-${width}-${name.split(' ')[0].toLowerCase()}.png` });
     }
