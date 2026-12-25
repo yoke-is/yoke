@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, heldTone, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf, guestWorkingLine, rowTask, waitingOnYouLine } from "./agentLogic";
+import { promptCandidates } from "./promptLogic";
 import { readFileSync } from "node:fs";
 import type { AgentState } from "./logic";
 
@@ -253,6 +254,61 @@ describe("a held agent's row, in plain words", () => {
     expect(heldDetails({ blocked: { reason: DELIVERY } })).toBe(DELIVERY);
     expect(heldDetails({ blocked: { reason: "permission prompt" } })).toBe("");
     expect(heldDetails({ blocked: null })).toBe("");
+  });
+});
+
+describe("an agent whose kitchen says which kind of block it is", () => {
+  const STALLED = "Claude stopped picking up tickets; its ticket waits and goes out if it starts again. If it doesn't, restart the cook.";
+  const ASKS = "Claude blocked, needs approval: Bash(git push)";
+  const STARTING = "No startup check-in within 30 seconds; the agent may be waiting at a popup.";
+  const UNSURE = "Kitchen could not confirm delivery of ticket 4dd3738d. Run `kitchen peek eng1` before releasing the cook.";
+  const STOPPED = "stopped; Claude takes no tickets until someone types at it";
+  const read = (kind: unknown, reason: string) => {
+    const a = { name: "eng1", role: "eng", state: "blocked", active: null, blocked: { id: "x", kind, reason, since: 1, reported: true } };
+    return [stateWord(a), agentTone(a), heldLine(a), promptCandidates([a]).length];
+  };
+  const OK_ON_SCREEN = "Needs your OK on its live screen";
+  const NOT_STARTED = "Didn't finish starting: it may be waiting at a one-time prompt on its live screen";
+  const NOT_REACHED = "A ticket may not have reached it: check its live screen";
+
+  it("goes by the kind, whatever the reason says", () => {
+    for (const reason of [STALLED, ASKS, STARTING, UNSURE, STOPPED, "new words"]) {
+      expect(read("unclaimed", reason), reason).toEqual(["not taking tickets", "problem", expect.stringMatching(/^Not taking tickets: /), 0]);
+      expect(read("approval", reason), reason).toEqual(["blocked", "blocked", reason === ASKS ? "Needs your OK: Bash(git push)" : OK_ON_SCREEN, 1]);
+      expect(read("unconfirmed", reason), reason).toEqual(["blocked", "blocked", NOT_REACHED, 1]);
+    }
+    // Its command only quotes the words of a stall.
+    expect(read("approval", 'Claude blocked, needs approval: Bash(rg "stopped picking up tickets")')).toEqual(["blocked", "blocked", 'Needs your OK: Bash(rg "stopped picking up tickets")', 1]);
+  });
+
+  it("says which start went wrong, or what stopped it, in kitchen's words where Yoke has none", () => {
+    expect(read("startup", STARTING)).toEqual(["blocked", "blocked", NOT_STARTED, 1]);
+    expect(read("startup", "The move failed. It needs approval: run it again.")).toEqual(["blocked", "blocked", "Blocked: The move failed. It needs approval: run it again.", 1]);
+    expect(read("stopped", STOPPED)).toEqual(["blocked", "blocked", `Blocked: ${STOPPED}`, 1]);
+    expect(read("stopped", STALLED)[0]).toBe("blocked");
+  });
+
+  it("says the lead has an approval, but never that a stalled agent waits on the lead", () => {
+    const a = (kind: string, reason: string) => ({ blocked: { id: "x", kind, reason, since: 1, reported: true } }) as never;
+    const quoted = a("approval", "Needs approval: rg 'stopped picking up tickets'");
+    expect(heldLine(quoted, false, true)).toBe("Waits on the lead's answer to its permission prompt");
+    expect(heldLine(quoted)).toBe("Needs your OK: rg 'stopped picking up tickets'");
+    expect(heldLine(a("unclaimed", "It took no ticket"), false, true)).toBe("Not taking tickets: It took no ticket");
+  });
+
+  it("goes by the words when an older kitchen sends no kind, or a newer one sends a kind Yoke doesn't know", () => {
+    for (const kind of [undefined, null, "elsewhere", 3]) {
+      expect(read(kind, STALLED)[0], String(kind)).toBe("not taking tickets");
+      expect(read(kind, ASKS)[2], String(kind)).toBe("Needs your OK: Bash(git push)");
+      expect(read(kind, STARTING)[2], String(kind)).toBe(NOT_STARTED);
+      expect(read(kind, UNSURE)[2], String(kind)).toBe(NOT_REACHED);
+      expect(read(kind, STOPPED)[2], String(kind)).toBe(`Blocked: ${STOPPED}`);
+    }
+  });
+
+  it("keeps kitchen's words as the details of a line that doesn't show them", () => {
+    expect(heldDetails({ blocked: { kind: "approval", reason: "new words" } })).toBe("new words");
+    expect(heldDetails({ blocked: { kind: "approval", reason: ASKS } })).toBe(ASKS);
   });
 });
 
