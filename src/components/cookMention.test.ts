@@ -30,6 +30,8 @@ const app = {
   state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
 };
 vi.mock("../app", () => app);
+const openFiles = vi.fn();
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: openFiles }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
 
@@ -475,6 +477,58 @@ describe("@ a cook", () => {
     expect(draft("main")).toBe("Goes to Builder");
     // Help keeps the message, whoever it names.
     expect(draft("@help how do I add an agent?")).toBeNull();
+  });
+
+  it.each(["paste", "file"])("names nobody for the empty box while a %s is being sent", async (kind) => {
+    const m = await load();
+    const now = Date.now();
+    m.chat.threads.set("p", [
+      { type: "sent", id: "q1", at: now - 2, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1", author: { name: "", role: "host" } },
+      { type: "reply", id: "q1", at: now - 1, file: "q1.md", seq: null, is_final: true, text: "Which branch should I use?" },
+    ]);
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    const to = document.querySelector<HTMLElement>(".composer-to")!;
+    const usual = call.getMockImplementation()!;
+    let finish!: (value: unknown) => void;
+    call.mockImplementation(async (cmd, a) => {
+      if (cmd === "chat_send") return new Promise((resolve) => { finish = resolve; });
+      if (cmd === "chat_attach") return { path: a!.path, name: "notes.txt" };
+      return usual(cmd, a);
+    });
+    try {
+      if (kind === "paste") {
+        const paste = new Event("paste", { bubbles: true, cancelable: true });
+        const long = Array.from({ length: 30 }, (_, i) => `Log line ${i}: the test timed out.`).join("\n");
+        Object.defineProperty(paste, "clipboardData", { value: { getData: () => long } });
+        text.dispatchEvent(paste);
+        expect(paste.defaultPrevented).toBe(true);
+      } else {
+        openFiles.mockResolvedValue(["/tmp/notes.txt"]);
+        const { attachFile } = await import("./attachments");
+        await attachFile(p as never);
+      }
+      text.value = "claude-1, look at this";
+      text.dispatchEvent(new Event("input"));
+      expect(to.textContent).toBe("Goes to claude-1");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+      expect(call.mock.calls.filter(([c]) => c === "chat_send").at(-1)?.[1]).toEqual(expect.objectContaining({ cook: "claude-1", text: expect.stringContaining(kind === "paste" ? "Log line 0" : "/tmp/notes.txt") }));
+      expect(text.value).toBe("");
+      expect(to.textContent).toBe("");
+      expect(to.hidden).toBe(true);
+      text.value = "@claude-1";
+      text.dispatchEvent(new Event("input"));
+      expect(to.textContent).toBe("");
+      expect(to.hidden).toBe(true);
+    } finally {
+      finish?.(null);
+      await new Promise((r) => setTimeout(r, 0));
+      call.mockImplementation(usual);
+    }
   });
 
   it("lets the line go once the agent's question is too old to catch the draft", async () => {

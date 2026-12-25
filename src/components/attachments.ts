@@ -44,8 +44,8 @@ const unplacedTracker = {
 };
 
 /** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
-export function messageFor(id: string, text: string): Outgoing {
-  const sent = attached(id);
+export function messageFor(id: string, text: string, exclude: readonly DraftAttachment[] = []): Outgoing {
+  const sent = attached(id).filter((f) => !exclude.includes(f));
   return { message: withAttachments(text, sent), sent, note: notes.get(id) };
 }
 
