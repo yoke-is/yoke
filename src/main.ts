@@ -1,7 +1,6 @@
 import { markNarrowChat } from "./chatNarrow";
 import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
-import { allocationOverlay } from "./components/allocation";
 import { notePlace } from "./nav";
 import { ownerAskBar } from "./components/ownerAsk";
 import { limitBar, setLimitAccountsFromSettings, setLimitMovePaused, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
@@ -232,7 +231,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   } else if (browserGuest && webStartShown()) main = welcome(start);
   else if (later) main = laterView(later);
   else if (state.mode.kind === "add") main = state.role === "guest"
-    ? h("main", { class: "form-view" }, guestAddProject(() => startHosting(loadProjects())))
+    ? h("main", { class: "form-view" }, ...guestAddProject(() => startHosting(loadProjects())))
     : h("main", { class: "form-view" }, ...addOrJoin(cachedForm("add", addForm)));
   else if (state.mode.kind === "inbox" && state.role !== "guest") main = inboxView();
   else if (state.mode.kind === "people" && (state.role !== "guest" || featuresIn(state.selected).people)) main = directoryView();
@@ -352,7 +351,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // Add agents opened from its Mac setup among them.
   const dialog = dialogOverlay(state.mode.kind === "settings");
   const afterDialog = [
-    allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
+    inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
     reportModal(), copyLogsModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   // What a redraw keeps stays mounted: detaching a native select closes its menu even if focus is
@@ -413,7 +412,7 @@ function start() {
     startSupportPolling(() => signedInPerson()?.user_id ?? null);
   }
   startHandsPolling();
-  if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);
+  if (state.joined.length) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") startHosting(loaded);
   if (!browserGuest) installDragToChat();
   openTaskChatWith(chatAboutTask);
@@ -436,16 +435,16 @@ const PERSON_WAIT = 3_000;
 
 async function boot() {
   startTheme(browserGuest ? undefined : (theme) => void call("set_theme", { theme }).catch((e) => console.warn("couldn't set the window's theme", e)));
-  const m = await call<{ mode: "host" | "guest" | "fresh"; room: GuestView | null }>("app_mode");
+  const m = await call<{ mode: "host" | "guest" | "fresh"; rooms: GuestView[] }>("app_mode");
   // A guest whose room couldn't be opened chooses again.
   state.role = m.mode === "guest" ? "fresh" : m.mode;
   // The viewer is known before the first render, so a guest's own messages are drawn as theirs.
-  if (m.room) becomeGuest(m.room);
+  m.rooms.forEach(becomeGuest);
   // A project this window left on its own before reloading: say why it's gone.
   tellShutOut();
   if (browserGuest) {
     // The project just opened, not the first listed, which may still be on a Mac.
-    if (m.room) state.selected = m.room.room;
+    if (m.rooms[0]) state.selected = m.rooms[0].room;
     setBrowserStart(start);
     const person = loadPerson();
     if (state.role === "fresh") {
@@ -468,9 +467,9 @@ async function boot() {
         void openBrowserRoom(target.project, () => {
           browserSharedItem = target;
           const loaded = needsStart ? start() : loadProjects();
-          if (state.joined) openReadySharedItem(state.joined);
+          if (state.joined.length) openReadySharedItem(state.joined[0]);
           void loaded.then(() => {
-            if (state.joined) openReadySharedItem(state.joined);
+            if (state.joined.length) openReadySharedItem(state.joined[0]);
           });
         });
       });
