@@ -25,7 +25,7 @@ vi.mock("../chat", () => ({
   beadPriority: (p: string, id: string) => chat.priorities.get(`${p}/${id}`),
 }));
 const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[], hide: false }));
-vi.mock("./hands", () => ({ handledTaskIds: () => new Set<string>(), markTaskHandled: () => null, handsItems: () => [], handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
+vi.mock("./hands", () => ({ handledTaskIds: () => new Set<string>(), handledItems: () => [], handsItems: () => [], handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
   if (hands.hide) return null;
   const s = document.createElement("section");
   s.setAttribute("aria-label", "Only you can do");
@@ -163,7 +163,7 @@ it("each kind of item that opens another project names that project over it, and
   expect(named).toEqual({ "Needs you": "Atlas", "New in your threads": "Atlas", "Tasks that need you": "Atlas", "Direct messages": "Atlas", "Projects that need you": "Atlas" });
 });
 
-it("a reply after the cursor shows under your threads, opens in its chat, and Mark all read clears it", async () => {
+it("a reply after the cursor shows under your threads, opens in its chat, and Dismiss all clears it", async () => {
   localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: "sent|s1", n: 1 } } }));
   const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
   let el = inboxView();
@@ -174,20 +174,21 @@ it("a reply after the cursor shows under your threads, opens in its chat, and Ma
   expect(app.select).toHaveBeenCalledWith("p");
   expect(showInChat).toHaveBeenCalledWith("p", "s1");
   el = inboxView();
-  [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
+  [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Dismiss all")!.click();
   expect(sections(inboxView())["New in your threads"]).toBeUndefined();
-  // The question still waits on an answer, but it has been seen: counted, no longer unread.
-  expect([inboxBadge(), inboxUnreadCount()]).toEqual([1, 0]);
+  expect([inboxBadge(), inboxUnreadCount()]).toEqual([0, 0]);
 });
 
-it("a new question alone turns the pill red and enables Mark all read, which marks it seen", async () => {
+it("a new question alone turns the pill red and enables Dismiss all, which leaves the chat as unread as it was", async () => {
   // Read up to the reply, so the question after it is the only new item.
   localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: eventKey(events[1]), n: 1 } } }));
   const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
-  const markRead = () => [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!;
-  expect([inboxBadge(), inboxUnreadCount(), markRead().disabled]).toEqual([1, 1, false]);
-  markRead().click();
-  expect([inboxBadge(), inboxUnreadCount(), markRead().disabled]).toEqual([1, 0, true]);
+  const dismissAll = () => [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Dismiss all")!;
+  expect([inboxBadge(), inboxUnreadCount(), dismissAll().disabled]).toEqual([1, 1, false]);
+  dismissAll().click();
+  expect([inboxBadge(), inboxUnreadCount(), dismissAll().disabled]).toEqual([0, 0, true]);
+  const { readCursors } = await import("../inboxRead");
+  expect(readCursors(HOST).p).toEqual({ k: eventKey(events[1]), n: 1 });
 });
 
 it("looking at a project's chat marks it read up to its newest message; another view doesn't", async () => {
@@ -200,21 +201,6 @@ it("looking at a project's chat marks it read up to its newest message; another 
   app.state.mode = { kind: "view" };
   noteInboxSeen();
   expect(readCursors(HOST).p).toEqual({ k: "posted|q1", n: 2 });
-});
-
-it("Mark all read never moves a cursor back over an older copy of a thread", async () => {
-  // q has an unread reply, so the button is live; p is drawn from an older copy than its cursor.
-  app.state.projects = [...app.state.projects, { id: "q", name: "Site", chief: "AD", kitchen: { host: "local" } }];
-  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: "posted|q1", n: 2 }, q: { k: "sent|s1", n: 0 } } }));
-  chat.threads = new Map([["p", events.slice(0, 2)], ["q", events.slice(0, 2)]]);
-  const { inboxView } = await import("./inboxView");
-  const { readCursors } = await import("../inboxRead");
-  const el = inboxView();
-  const mark = [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!;
-  expect(mark.disabled).toBe(false);
-  mark.click();
-  expect(readCursors(HOST)).toEqual({ p: { k: "posted|q1", n: 2 }, q: { k: "reply|s1|f", n: 1 } });
-  app.state.projects = app.state.projects.slice(0, 1);
 });
 
 it("the inbox reads the backend's saved copy, not lines only shown on screen", async () => {
@@ -336,14 +322,6 @@ it("lists a blocked task that is also labelled needs-you once, as blocked news",
   expect(inboxBadge()).toBe(3);
 });
 
-it("Mark all read clears done task news too, though it isn't listed", async () => {
-  const { addTaskNews, readTaskNews } = await import("../taskNews");
-  addTaskNews("p", [{ change: { id: "t2", title: "Ship docs", to: "done" }, why: "informed" }, { change: { id: "t1", title: "Sign the Mac build", to: "blocked" }, why: "accountable" }], Date.now());
-  const { inboxView } = await import("./inboxView");
-  [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
-  expect(readTaskNews()).toEqual([]);
-});
-
 it("doesn't say nothing needs you while mentions of you can't be found yet", async () => {
   chat.threads = new Map([["p", events.slice(0, 2)]]);
   localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: eventKey(events[1]), n: 1 } } }));
@@ -390,15 +368,15 @@ it("hides every empty section and says once that nothing needs you", async () =>
   expect(el.querySelector(".inbox-empty")?.textContent).toBe("Nothing needs you right now.");
 });
 
-it("Mark all read clears task news too", async () => {
+it("Dismiss all clears task news too", async () => {
   const { addTaskNews } = await import("../taskNews");
   addTaskNews("p", [{ change: { id: "t1", title: "Sign the Mac build", to: "blocked" }, why: "accountable" }], Date.now());
   const { inboxView, inboxBadge } = await import("./inboxView");
-  const markRead = [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!;
-  expect(markRead.disabled).toBe(false);
-  markRead.click();
+  const dismissAll = [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Dismiss all")!;
+  expect(dismissAll.disabled).toBe(false);
+  dismissAll.click();
   expect(sections(inboxView())["Tasks that need you"]).toBeUndefined();
-  expect(inboxBadge()).toBe(1);
+  expect(inboxBadge()).toBe(0);
 });
 
 it("no line waiting on you says whether it was reviewed, a line an earlier version labelled included", async () => {
@@ -428,14 +406,14 @@ it("lists a mention of you blue until it is opened there or from the rail, even 
   expect(showInChat).toHaveBeenCalledWith("p", "m1");
   expect([blue(), mentionCount("p"), inboxBadge()]).toEqual([[], 0, 1]);
 
-  // Opened from the chat's rail instead, it clears here too; Mark all read opens what is left.
+  // Opened from the chat's rail instead, it clears here too; Dismiss all clears what is left.
   localStorage.removeItem("yoke.mentionsOpened");
   const { markOpened, browserStore } = await import("../mentionMarksLogic");
   expect(blue()).toHaveLength(1);
   markOpened(browserStore(), "p", "m1");
   expect(blue()).toHaveLength(0);
   localStorage.removeItem("yoke.mentionsOpened");
-  [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
+  [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Dismiss all")!.click();
   expect(blue()).toHaveLength(0);
 });
 
@@ -480,9 +458,6 @@ it("lists the tasks that need you and what only you can do, counts both, and ope
   expect(inboxBadge()).toBe(5);
   rows[0].click();
   expect([app.setMode.mock.lastCall?.[0], app.select.mock.lastCall?.[0], board.landOn.mock.lastCall, app.setView.mock.lastCall?.[0]]).toEqual([{ kind: "view" }, "p", ["t-1", false], "board"]);
-  // Mark all read leaves them: each needs the person to act, not to look.
-  [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
-  expect(inboxBadge()).toBe(5);
 });
 
 it("leaves Tasks that need you out when no task waits on you", async () => {
@@ -650,9 +625,9 @@ it("each row has a priority icon, P0 first down to P4, and the Inbox filters by 
   // The pick stays picked.
   expect(el.querySelector<HTMLSelectElement>(".inbox-filter-project")!.value).toBe("q");
   expect(JSON.parse(localStorage.getItem("yoke.inbox.filter")!)).toEqual({ priorities: [], project: "q" });
-  // A kept filter says so, Mark all read says it reaches hidden items, and Show all projects undoes it.
+  // A kept filter says so, Dismiss all says it keeps to those shown, and Show all projects undoes it.
   expect(el.querySelector(".inbox-filter-note")!.textContent).toBe("Filtered: some items may be hidden.");
-  expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Mark all read, hidden ones too")).toBe(true);
+  expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Dismiss all shown")).toBe(true);
   [...el.querySelectorAll<HTMLButtonElement>(".inbox-filter button")].find((b) => b.textContent === "Show all projects")!.click();
   el = inboxView();
   expect(el.querySelector(".inbox-filter-note")).toBeNull();
@@ -859,10 +834,10 @@ it("searching shows only the items holding every word typed, and Show all brings
   // A section the search empties is hidden, and the Inbox never says nothing waits on you.
   expect(el.querySelector<HTMLElement>("section[aria-label='Tasks that need you']")!.hidden).toBe(true);
   expect(el.querySelector(".inbox-empty")).toBeNull();
-  // Mark all read would clear what the search hides.
-  const markRead = () => [...inboxView().querySelectorAll<HTMLButtonElement>(".inbox-head button")].find((b) => b.textContent === "Mark all read")!;
-  expect(markRead().disabled).toBe(true);
-  expect(markRead().title).toBe("Show all to mark everything read");
+  // Dismiss all would dismiss what the search hides.
+  const dismissAll = () => [...inboxView().querySelectorAll<HTMLButtonElement>(".inbox-head button")].find((b) => b.textContent === "Dismiss all")!;
+  expect(dismissAll().disabled).toBe(true);
+  expect(dismissAll().title).toBe("Show all to dismiss everything");
   [...el.querySelectorAll<HTMLButtonElement>(".inbox-search-note button")].find((b) => b.textContent === "Show all")!.click();
   expect(app.setMode).toHaveBeenCalledWith({ kind: "inbox" });
   expect(field.value).toBe("");
@@ -870,7 +845,7 @@ it("searching shows only the items holding every word typed, and Show all brings
   expect(all.querySelector(".inbox-search-note")).toBeNull();
   expect([...all.querySelectorAll<HTMLElement>("section")].every((s) => !s.hidden)).toBe(true);
   expect(sections(all)["Tasks that need you"]).toHaveLength(1);
-  expect(markRead().title).toBe("");
+  expect(dismissAll().disabled).toBe(false);
 });
 
 it("says when nothing matches, and Escape in the field clears the search", async () => {

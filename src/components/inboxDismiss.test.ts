@@ -20,7 +20,8 @@ const app = vi.hoisted(() => ({
   call: vi.fn(async (cmd: string, args?: Record<string, unknown>): Promise<unknown> => {
     core.calls.push(cmd);
     if (cmd === "host_name") return "Dan";
-    if (cmd === "hands_list" || cmd === "hands_refresh") return { items: core.hands };
+    if (cmd === "hands_set_done") core.hands = core.hands.map((i) => ({ ...i, done: args!.done }));
+    if (cmd === "hands_set_done" || cmd === "hands_list" || cmd === "hands_refresh") return { items: core.hands };
     if (cmd === "bead_blocked_comments") return structuredClone(core.comments);
     if (!cmd.startsWith("inbox_dismiss")) return null;
     // Only the first call waits: a later one that didn't queue behind it would overtake it.
@@ -29,9 +30,10 @@ const app = vi.hoisted(() => ({
     if (hold) await hold;
     if (core.fail) throw new Error("disk full");
     if (cmd === "inbox_dismiss") {
-      const item = args!.item as Item;
-      if (args!.dismissed) core.items.set(item.key, { ...item, at: Date.now() });
-      else core.items.delete(item.key);
+      for (const item of args!.items as Item[]) {
+        if (args!.dismissed) core.items.set(item.key, { ...item, at: Date.now() });
+        else core.items.delete(item.key);
+      }
     }
     if (cmd === "inbox_dismissed_end") for (const o of args!.over as { key: string; at: number; ask?: string }[]) {
       const d = core.items.get(o.key);
@@ -95,6 +97,13 @@ async function open() {
 }
 const $ = (css: string) => document.querySelector<HTMLElement>(css);
 const all = (css: string) => [...document.querySelectorAll<HTMLElement>(css)];
+/** Pick what the Inbox lists: "" is unread, "dismissed" the dismissed ones too. */
+function pick(value: "" | "dismissed") {
+  const show = $(".inbox-filter-dismissed") as HTMLSelectElement;
+  show.value = value;
+  show.dispatchEvent(new Event("change"));
+}
+const dismissAll = () => all(".inbox-head button")[0] as HTMLButtonElement;
 const dismissButtons = () => all(".inbox-dismiss");
 
 beforeEach(() => {
@@ -148,13 +157,17 @@ for (const [name, kind] of Object.entries(kinds)) {
 
     w = await open();
     expect(w.badge()).toBe(0);
-    expect($(".inbox-dismissed-toggle")?.textContent).toBe("Dismissed 1");
+    // Unread items show by default; the dropdown lists the dismissed ones too.
+    expect($(".inbox-dismissed")).toBeNull();
+    pick("dismissed");
+    await w.settle();
+    expect($(".inbox-dismissed h2")?.textContent).toBe("Dismissed1");
     $(".inbox-put-back")!.click();
     expect(w.badge()).toBe(1);
     await w.settle();
     expect(dismissButtons()).toHaveLength(1);
     expect($(".inbox-dismissed")).toBeNull();
-    // Nothing was written but the dismissal: no comment, label, answer or handled mark.
+    // Nothing was written but the dismissal: no comment, label or answer.
     expect(core.calls.filter((c) => /write|send|set_done|dm_read|answer/.test(c))).toEqual([]);
   });
 
@@ -329,19 +342,81 @@ it("a dismissed choice that leaves its agent's screen shows no closed card, and 
   expect(core.items.size).toBe(0);
 });
 
-it("Mark all read leaves what was dismissed as it was", async () => {
-  kinds["blocked task"].wait();
-  dm(10, "Are you there?");
+it("Dismiss all takes off every item listed in one save, answers nothing, and one Undo brings all of them back", async () => {
+  for (const name of ["question", "labelled task", "checklist item", "held request", "on-screen choice", "direct message", "unavailable approval", "project row"]) kinds[name].wait();
   const w = await open();
-  for (const _ of [1, 2]) { dismissButtons()[0].click(); await w.settle(); }
-  expect(w.badge()).toBe(0);
-  read("sent|s1");
-  chat.threads.set("p", [SENT, { type: "reply", id: "s1", at: Date.now(), file: "f", seq: 1, is_final: true, text: "Shipped." }]);
-  await w.settle();
+  expect([w.badge(), dismissAll().textContent, dismissAll().disabled]).toEqual([8, "Dismiss all", false]);
   core.calls = [];
-  all(".inbox-head button").find((b) => b.textContent === "Mark all read")!.click();
-  expect(core.calls).not.toContain("dm_read");
-  expect(localStorage.getItem("yoke.inbox.tasks")).toContain("t-2");
+  dismissAll().click();
+  expect(w.badge()).toBe(0);
+  await w.settle();
+  expect(core.calls.filter((c) => /dismiss|write|send|set_done|dm_read|answer/.test(c))).toEqual(["inbox_dismiss"]);
+  expect([dismissButtons().length, dismissAll().disabled, $(".inbox-dismissed-note")?.textContent]).toEqual([0, true, "Dismissed 8 items. Undo"]);
+  $(".inbox-dismissed-note button")!.click();
+  await w.settle();
+  expect([w.badge(), core.items.size, $(".inbox-dismissed-note")]).toEqual([8, 0, null]);
+
+  core.fail = true;
+  dismissAll().click();
+  await w.settle();
+  expect([w.badge(), $(".inbox-dismissed-note")?.textContent]).toEqual([8, "8 items weren't dismissed. Try again."]);
+});
+
+it("Dismiss all under a filter dismisses only what the filter shows, and says so", async () => {
+  app.state.projects = [PROJECT, { ...PROJECT, id: "p2", name: "Garden" }];
+  chat.beadNeedsYou = new Map([["p", new Set(["t-1"])], ["p2", new Set(["t-1"])]]);
+  const w = await open();
+  const project = $(".inbox-filter-project") as HTMLSelectElement;
+  project.value = "p2";
+  project.dispatchEvent(new Event("change"));
+  await w.settle();
+  expect(dismissAll().textContent).toBe("Dismiss all shown");
+  dismissAll().click();
+  await w.settle();
+  expect([...core.items.keys()]).toEqual(["task|p2|t-1"]);
+  pick("dismissed");
+  await w.settle();
+  expect(all(".inbox-dismissed-row")).toHaveLength(1);
+  // The list keeps to the project picked, as the rest of the Inbox does.
+  ($(".inbox-filter-project") as HTMLSelectElement).value = "p";
+  $(".inbox-filter-project")!.dispatchEvent(new Event("change"));
+  await w.settle();
+  expect(all(".inbox-dismissed-row")).toHaveLength(0);
+});
+
+it("the dropdown stays as it was picked through a restart, and a search looks through the dismissed ones too", async () => {
+  kinds["project row"].wait();
+  let w = await open();
+  expect(($(".inbox-filter-dismissed") as HTMLSelectElement).selectedOptions[0].textContent).toBe("Unread");
+  dismissButtons()[0].click();
+  await w.settle();
+  pick("dismissed");
+  w = await open();
+  expect(all(".inbox-dismissed-row")).toHaveLength(1);
+  expect($(".inbox-empty")?.textContent).toBe("Nothing else needs you right now.");
+  const { searchInbox, inboxView } = await import("./inboxView");
+  searchInbox("blocked");
+  expect(inboxView().querySelector<HTMLElement>(".inbox-dismissed")!.hidden).toBe(false);
+  searchInbox("put back");
+  expect(inboxView().querySelector<HTMLElement>(".inbox-dismissed")!.hidden).toBe(true);
+  searchInbox("");
+  await w.settle();
+  pick("");
+  await w.settle();
+  expect($(".inbox-dismissed")).toBeNull();
+});
+
+it("what Yoke took off the checklist is listed with the dismissed ones, with why, and can be put back", async () => {
+  core.hands = [{ id: "h1", project: "p", source: "reply/1", need: { title: "Sign in", steps: ["Open Settings."] }, done: true, active: true, settled: "You answered it in the chat." }];
+  const w = await open();
+  expect(w.badge()).toBe(0);
+  pick("dismissed");
+  await w.settle();
+  expect($(".inbox-dismissed-row .inbox-text")?.textContent).toBe("Sign inYoke took this off: You answered it in the chat.");
+  $(".inbox-put-back")!.click();
+  await w.settle();
+  expect(core.calls).toContain("hands_set_done");
+  expect([w.badge(), dismissButtons().length, $(".inbox-dismissed")]).toEqual([1, 1, null]);
 });
 
 it("a search doesn't match the Dismiss button's own word", async () => {
@@ -512,7 +587,7 @@ it("a dismissal made while the first read is out isn't undone by it", async () =
   app.call.mockImplementationOnce(() => new Promise((r) => (go = () => r([]))));
   const read = loadDismissed();
   await new Promise((r) => setTimeout(r));
-  dismiss(item);
+  dismiss([item]);
   await new Promise((r) => setTimeout(r));
   go();
   await read;

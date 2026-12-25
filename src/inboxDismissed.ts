@@ -13,8 +13,8 @@ const ending = new Set<string>();
 let last: Promise<void> = Promise.resolve();
 let loaded = false;
 let loading = false;
-/** The item dismissed last, for the Undo offered right after. */
-let latest: DismissItem | null = null;
+/** What was dismissed last, by one press, for the Undo offered right after. */
+let latest: readonly DismissItem[] = [];
 let problem = "";
 
 const RETRY_MS = 30_000;
@@ -32,7 +32,7 @@ export const dismissNotice = () => ({ latest, problem });
 
 /** The Undo offered right after a dismissal ends once the person leaves the Inbox. */
 export function endDismissNotice() {
-  latest = null;
+  latest = [];
   if (loaded) problem = "";
 }
 
@@ -41,32 +41,39 @@ const take = (got: unknown) => {
   saved = new Map((got as Dismissed[]).map((d) => [d.key, d]));
 };
 
-function send(item: DismissItem, dismissed: boolean) {
-  const change = { to: dismissed ? { key: item.key, ask: item.ask ?? null, at: Date.now(), title: item.logged } : null };
-  sending.set(item.key, change);
+/** Items by what the person reads them as: one by its words, several by how many. */
+export const named = (items: readonly DismissItem[]) => (items.length === 1 ? `“${items[0].title}”` : `${items.length} items`);
+
+function send(items: readonly DismissItem[], dismissed: boolean) {
+  const rows = items.map(({ key, ask, logged }) => ({ key, ask: ask ?? null, title: logged }));
+  const changes = rows.map((i) => ({ to: dismissed ? { ...i, at: Date.now() } : null }));
+  rows.forEach((i, n) => sending.set(i.key, changes[n]));
   problem = "";
   last = last.then(async () => {
     try {
-      take(await call<Dismissed[]>("inbox_dismiss", { item: { key: item.key, ask: item.ask ?? null, title: item.logged }, dismissed }));
+      take(await call<Dismissed[]>("inbox_dismiss", { items: rows, dismissed }));
       loaded = true;
     } catch {
-      problem = dismissed ? `“${item.title}” wasn't dismissed. Try again.` : `“${item.title}” wasn't put back. Try again.`;
-      if (dismissed && latest?.key === item.key) latest = null;
+      problem = `${named(items)} ${items.length === 1 ? "wasn't" : "weren't"} ${dismissed ? "dismissed" : "put back"}. Try again.`;
+      if (dismissed && latest === items) latest = [];
     }
-    if (sending.get(item.key) === change) sending.delete(item.key);
+    rows.forEach((i, n) => { if (sending.get(i.key) === changes[n]) sending.delete(i.key); });
     render();
   });
   render();
 }
 
-export function dismiss(item: DismissItem) {
-  latest = item;
-  send(item, true);
+export function dismiss(items: readonly DismissItem[]) {
+  latest = items;
+  send(items, true);
 }
 
-export function putBack(item: DismissItem) {
-  if (latest?.key === item.key) latest = null;
-  send(item, false);
+/** List `items` again, whether a dismissal or something else took them off. */
+export async function putBack(items: readonly DismissItem[]) {
+  latest = latest.filter((i) => !items.some((x) => x.key === i.key));
+  const mine = items.filter((i) => kept(i.key));
+  if (mine.length) send(mine, false);
+  await Promise.all(items.map((i) => i.release?.()));
 }
 
 const asking = (o: Over) => `${o.at} ${o.key} ${o.ask ?? ""}`;

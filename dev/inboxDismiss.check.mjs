@@ -19,10 +19,12 @@ const openOnly = async (page) => {
 const openInbox = async (page) => {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
-  await page.locator('.inbox .inbox-dismiss, .inbox .inbox-dismissed').first().waitFor({ state: 'attached' });
+  await page.locator('.inbox .inbox-dismiss, .inbox .inbox-empty').first().waitFor({ state: 'attached' });
   await page.waitForTimeout(1200);
   await openOnly(page);
 };
+/** The dropdown lists the dismissed ones too. */
+const showDismissed = (page) => page.locator('.inbox-filter-dismissed').selectOption({ label: 'Unread and dismissed' });
 const opacity = (b) => b.evaluate((el) => Number(getComputedStyle(el).opacity));
 const keys = (page) => page.locator('.inbox .inbox-dismiss').evaluateAll((all) => all.map((b) => b.dataset.focusKey));
 const byKey = (page, key) => page.locator(`.inbox .inbox-dismiss[data-focus-key=${JSON.stringify(key)}]`);
@@ -84,6 +86,8 @@ async function eachKind(query, width, wait) {
   const count = await badge(page);
   await page.reload();
   await openInbox(page);
+  assert.equal(await page.locator('.inbox-dismissed').count(), 0, 'only unread items show by default');
+  await showDismissed(page);
   // A prompt is read some seconds after a launch, and its project's row says something else until then.
   await page.waitForFunction((n) => document.querySelector('.inbox-dismissed .inbox-count')?.textContent === n, String(done.size), { timeout: 30_000 });
   await page.waitForFunction((n) => Number(document.querySelector('nav.side .inbox-badge')?.textContent ?? 0) === n, count);
@@ -91,7 +95,6 @@ async function eachKind(query, width, wait) {
   for (const key of listed) if (!after.includes(key)) done.delete(kind(key));
   assert.deepEqual([...done], [], 'each dismissed item is still hidden after a reload');
   assert.equal(await badge(page), count, 'the badge too');
-  await page.locator('.inbox-dismissed-toggle').click();
   await page.screenshot({ path: `${out}/${width}-${query.split('&')[0]}-list.png`, fullPage: true });
   while (await page.locator('.inbox-put-back').count()) await page.locator('.inbox-put-back').first().click();
   assert.deepEqual((await keys(page)).sort(), listed.sort(), 'Put back lists every one again');
@@ -176,7 +179,7 @@ async function farDown() {
   await page.waitForTimeout(100);
   assert.equal(await focused(), label, 'Undo moves to the row it put back');
   await page.keyboard.press('Enter');
-  await page.locator('.inbox-dismissed-toggle').click();
+  await showDismissed(page);
   await page.locator('.inbox-put-back').focus();
   await page.keyboard.press('Enter');
   await page.waitForTimeout(100);
@@ -187,6 +190,39 @@ async function farDown() {
   await page.keyboard.press('Enter');
   await page.waitForTimeout(100);
   assert.ok(await page.evaluate(() => document.activeElement?.matches('.inbox-search')), 'with the row out of the search, Undo moves to the search');
+  await context.close();
+}
+
+/** Dismiss all empties the Inbox and its badge, one Undo brings everything back, and with a filter on
+ *  only what it shows goes. */
+async function dismissAll(width) {
+  const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 2 });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${process.env.YOKE_MOCK_URL}?asks&needs=3&hands&silent`);
+  await openInbox(page);
+  const before = [await badge(page), await keys(page)];
+  await page.screenshot({ path: `${out}/${width}-all-before.png` });
+  await page.getByRole('button', { name: 'Dismiss all', exact: true }).click();
+  assert.deepEqual([await badge(page), (await keys(page)).length], [0, 0], 'nothing is left');
+  assert.match(await page.locator('.inbox-dismissed-note').innerText(), /^Dismissed \d+ items\. Undo$/);
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Undo', 'the keyboard is on Undo');
+  await page.screenshot({ path: `${out}/${width}-all-dismissed.png` });
+  await showDismissed(page);
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('.inbox-dismissed-row').count(), new Set(before[1]).size, 'each is listed once');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing overflows');
+  await page.screenshot({ path: `${out}/${width}-all-list.png` });
+  await page.locator('.inbox-dismissed-note button').click();
+  await page.waitForTimeout(100);
+  await openOnly(page);
+  assert.deepEqual([await badge(page), await keys(page)], before, 'Undo brings all of it back');
+  await page.locator('.inbox-filter-chip', { hasText: 'None' }).click();
+  await page.getByRole('button', { name: 'Dismiss all shown', exact: true }).waitFor();
+  const shown = new Set(await keys(page)).size;
+  await page.getByRole('button', { name: 'Dismiss all shown', exact: true }).click();
+  assert.equal(await badge(page), before[0] - shown, 'what the filter hides stays');
   await context.close();
 }
 
@@ -204,9 +240,10 @@ async function touch() {
 
 try {
   const main = 'asks&needs=2&merge=49&hands&silent';
-  await Promise.all([eachKind(main, 1280), eachKind('members=3&held=1&relay=up', 1280), eachKind('notpickedup', 1280), cardAndReturn(), farDown(), touch()]);
+  await Promise.all([eachKind(main, 1280), eachKind('members=3&held=1&relay=up', 1280), eachKind('notpickedup', 1280), cardAndReturn(), farDown(), touch(), dismissAll(1280)]);
   await Promise.all([
     eachKind(main, 760),
+    dismissAll(760),
     eachKind('prompt&silent', 1280, '.inbox .agent-prompt .inbox-dismiss'),
     eachKind('dms&signedin=1&silent&update=none&relay=up&people', 1280, '.inbox [data-focus-key^="inbox-dismiss dm|"]'),
   ]);

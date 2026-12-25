@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 const MAX_KEY: usize = 1_000;
 const MAX_TITLE: usize = 400;
 /// The newest dismissals and log lines kept, so the file stays small.
-const MAX_ITEMS: usize = 500;
-const MAX_CHANGES: usize = 2_000;
+const MAX_ITEMS: usize = 5_000;
+const MAX_CHANGES: usize = 5_000;
 
 /// One dismissed item: which it is, what it asked then (none when that hadn't been read yet), and
 /// what to call it: its kind and project, never what someone wrote.
@@ -106,13 +106,13 @@ pub fn read(bridge: &KitchenBridge) -> Result<Vec<Dismissed>> {
     Ok(load(bridge)?.items.into_values().collect())
 }
 
-/// Dismiss an item, or put it back. A save that fails is logged, since the window only says it
-/// wasn't saved.
-pub fn set(bridge: &KitchenBridge, item: Item, dismissed: bool) -> Result<Vec<Dismissed>> {
-    let saved = save(bridge, item, dismissed);
+/// Dismiss items, or put them back, all in one save. A save that fails is logged, since the window
+/// only says it wasn't saved.
+pub fn set(bridge: &KitchenBridge, items: Vec<Item>, dismissed: bool) -> Result<Vec<Dismissed>> {
+    let saved = save(bridge, items, dismissed);
     if let Err(error) = &saved {
         crate::report::record(&format!(
-            "yoke: {} an Inbox item wasn't saved: {error}",
+            "yoke: {} Inbox items wasn't saved: {error}",
             if dismissed {
                 "Dismissing"
             } else {
@@ -123,37 +123,42 @@ pub fn set(bridge: &KitchenBridge, item: Item, dismissed: bool) -> Result<Vec<Di
     saved
 }
 
-fn save(bridge: &KitchenBridge, item: Item, dismissed: bool) -> Result<Vec<Dismissed>> {
-    if item.key.trim().is_empty() || item.key.chars().count() > MAX_KEY {
+fn save(bridge: &KitchenBridge, items: Vec<Item>, dismissed: bool) -> Result<Vec<Dismissed>> {
+    let bad = |i: &Item| i.key.trim().is_empty() || i.key.chars().count() > MAX_KEY;
+    if items.iter().any(bad) {
         return Err(BridgeError::Invalid(
             "That Inbox item can't be dismissed.".into(),
         ));
     }
-    let title: String = item.title.chars().take(MAX_TITLE).collect();
     let _lock = bridge.store().lock();
     let mut saved = load(bridge)?;
     let at = crate::chat::now_ms();
-    let changed = if dismissed {
-        let next = Dismissed {
-            key: item.key.clone(),
-            ask: item.ask,
-            at,
-            title: title.clone(),
-        };
-        saved.items.insert(item.key.clone(), next);
-        true
-    } else {
-        saved.items.remove(&item.key).is_some()
-    };
-    if changed {
+    let who = bridge.host_author().name;
+    let mut changed = false;
+    for Item { key, ask, title } in items {
+        let title: String = title.chars().take(MAX_TITLE).collect();
+        if dismissed {
+            let next = Dismissed {
+                key: key.clone(),
+                ask,
+                at,
+                title: title.clone(),
+            };
+            saved.items.insert(key.clone(), next);
+        } else if saved.items.remove(&key).is_none() {
+            continue;
+        }
+        changed = true;
         saved.changes.push(Change {
-            key: item.key,
+            key,
             title,
             dismissed,
             at,
-            who: bridge.host_author().name,
+            who: who.clone(),
             reason: None,
         });
+    }
+    if changed {
         write(bridge, &mut saved)?;
     }
     Ok(saved.items.into_values().collect())
@@ -216,7 +221,7 @@ mod tests {
     fn a_dismissed_item_is_read_back_from_disk_put_back_and_logged_each_time() {
         let rig = Rig::new();
         assert!(read(&rig.bridge).unwrap().is_empty());
-        set(&rig.bridge, item("task|p|t-1", Some("a")), true).unwrap();
+        set(&rig.bridge, vec![item("task|p|t-1", Some("a"))], true).unwrap();
         let kept = read(&rig.bridge).unwrap();
         assert_eq!(kept.len(), 1);
         assert_eq!(
@@ -224,12 +229,12 @@ mod tests {
             ("task|p|t-1", Some("a"))
         );
         assert!(kept[0].at > 0);
-        assert!(set(&rig.bridge, item("task|p|t-1", None), false)
+        assert!(set(&rig.bridge, vec![item("task|p|t-1", None)], false)
             .unwrap()
             .is_empty());
         assert!(read(&rig.bridge).unwrap().is_empty());
         // Putting back what isn't dismissed changes nothing, so nothing is logged.
-        set(&rig.bridge, item("task|p|t-1", None), false).unwrap();
+        set(&rig.bridge, vec![item("task|p|t-1", None)], false).unwrap();
         let who = rig.bridge.host_author().name;
         assert_eq!(
             log(&rig),
@@ -243,7 +248,7 @@ mod tests {
     #[test]
     fn a_dismissal_that_is_over_is_forgotten_unless_it_was_made_again_since() {
         let rig = Rig::new();
-        let at = set(&rig.bridge, item("a", None), true).unwrap()[0].at;
+        let at = set(&rig.bridge, vec![item("a", None)], true).unwrap()[0].at;
         let over = |at| {
             vec![Over {
                 key: "a".into(),
@@ -264,14 +269,19 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "not json").unwrap();
         assert!(read(&rig.bridge).is_err());
-        assert!(set(&rig.bridge, item("a", None), true).is_err());
+        assert!(set(&rig.bridge, vec![item("a", None)], true).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
     }
 
     #[test]
     fn a_dismissal_cut_down_to_what_still_holds_stays_and_only_the_one_it_was_worked_out_for() {
         let rig = Rig::new();
-        let kept = set(&rig.bridge, item("project|p", Some("task:a task:b")), true).unwrap();
+        let kept = set(
+            &rig.bridge,
+            vec![item("project|p", Some("task:a task:b"))],
+            true,
+        )
+        .unwrap();
         let cut = |at| {
             let over = Over {
                 key: "project|p".into(),
@@ -290,7 +300,7 @@ mod tests {
     fn a_removed_projects_items_and_log_lines_go_and_the_others_stay() {
         let rig = Rig::new();
         for key in ["dm|p|u-1", "task|p|t-1", "task|p2|p", "project|p2"] {
-            set(&rig.bridge, item(key, None), true).unwrap();
+            set(&rig.bridge, vec![item(key, None)], true).unwrap();
         }
         forget_project(&rig.bridge, "p").unwrap();
         let kept: Vec<_> = read(&rig.bridge)
@@ -331,7 +341,7 @@ mod tests {
         }
         write(&rig.bridge, &mut saved).unwrap();
         assert_eq!(read(&rig.bridge).unwrap().len(), MAX_ITEMS);
-        let kept = set(&rig.bridge, item("new", None), true).unwrap();
+        let kept = set(&rig.bridge, vec![item("new", None)], true).unwrap();
         assert_eq!(kept.len(), MAX_ITEMS);
         assert!(kept.iter().any(|d| d.key == "new"));
         assert!(!kept.iter().any(|d| d.key == "msg|p|0"));
@@ -341,9 +351,31 @@ mod tests {
     }
 
     #[test]
-    fn an_item_with_no_key_is_refused() {
+    fn several_are_dismissed_and_put_back_together_and_each_is_logged() {
         let rig = Rig::new();
-        assert!(set(&rig.bridge, item(" ", None), true).is_err());
+        let both = || vec![item("a", None), item("b", Some("x"))];
+        assert_eq!(set(&rig.bridge, both(), true).unwrap().len(), 2);
+        assert!(set(&rig.bridge, both(), false).unwrap().is_empty());
+        let logged: Vec<_> = log(&rig)
+            .into_iter()
+            .map(|(key, on, _)| (key, on))
+            .collect();
+        let line = |key: &str, on| (key.to_string(), on);
+        assert_eq!(
+            logged,
+            [
+                line("a", true),
+                line("b", true),
+                line("a", false),
+                line("b", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_item_with_no_key_is_refused_with_those_beside_it() {
+        let rig = Rig::new();
+        assert!(set(&rig.bridge, vec![item("a", None), item(" ", None)], true).is_err());
         assert!(!path(&rig.bridge).exists());
     }
 }

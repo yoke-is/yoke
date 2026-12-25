@@ -49,18 +49,18 @@ try {
   await shot('inbox-badge-unread.png');
 
   await row.click();
-  await page.getByRole('button', { name: 'Mark all read', exact: true }).click();
-  await page.waitForFunction(() => !document.querySelector('nav.side .inbox-badge.unread'));
-  assert.equal(await pill.count(), 1, 'The question still waits on an answer after Mark all read');
-  {
-    const after = await look();
-    assert.equal(after.bg, 'rgb(255, 255, 255)', `Seen items leave a white pill: ${JSON.stringify(after)}`);
-    assert.match(after.label, /all seen$/);
-    console.log(`After Mark all read: ${after.n} still waiting, all seen.`);
-  }
-  await shot('inbox-badge-seen.png');
+  // The mock's last items are read a moment after the first.
+  await page.waitForTimeout(1500);
+  const full = await look();
+  await page.getByRole('button', { name: 'Dismiss all', exact: true }).click();
+  await pill.waitFor({ state: 'detached' });
+  await shot('inbox-badge-dismissed.png');
+  await page.locator('.inbox-dismissed-note').getByRole('button', { name: 'Undo' }).click();
+  await pill.waitFor();
+  const after = await look();
+  assert.deepEqual([after.n, after.unread], [full.n, true], `Undo brings the pill back as it was: ${JSON.stringify(after)}`);
   assert.deepEqual(errors, []);
-  console.log(`Inbox badge: red with ${before.n} waiting (${before.label}), white once all seen.`);
+  console.log(`Inbox badge: red with ${before.n} waiting (${before.label}), gone after Dismiss all, back with Undo.`);
 } finally {
   await browser.close();
 }

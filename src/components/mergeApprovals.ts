@@ -11,7 +11,7 @@ import { anyDismissed } from "../inboxDismissed";
 import { mergePrs, taskCard } from "../inboxCardLogic";
 import type { Priority } from "../inboxPriority";
 import { kitchenLabel } from "../logic";
-import { keepAsks, orphanAsks, setAskHandled, type KeptAsk } from "../mergeAskStore";
+import { keepAsks, orphanAsks, type KeptAsk } from "../mergeAskStore";
 import { SOON } from "../renderSoon";
 import type { TaskNews } from "../taskNews";
 import { priorityIcon } from "./chiclet";
@@ -158,13 +158,13 @@ export function rememberMergeAsks(asks: readonly MergeAsk[], waiting: readonly W
 }
 
 /** Merge approvals whose project is no longer in Yoke; none until the project list is read. */
-export function orphanMergeAsks(now = Date.now()): KeptAsk[] {
-  return state.loaded && !state.loadError ? orphanAsks(state.projects.map((p) => p.id), now) : [];
+export function orphanMergeAsks(): KeptAsk[] {
+  return state.loaded && !state.loadError ? orphanAsks(state.projects.map((p) => p.id)) : [];
 }
 
 const SHOWN_PRS = 3;
 
-function askItem(ask: MergeAsk, p: Priority, now: number, review: () => void, handled: (() => void) | null, dismiss: HTMLElement | null): HTMLElement {
+function askItem(ask: MergeAsk, p: Priority, now: number, review: () => void, dismiss: HTMLElement): HTMLElement {
   const project = state.projects.find((x) => x.id === ask.project);
   const prs = named(ask, now);
   const more = prs.length - SHOWN_PRS;
@@ -180,43 +180,36 @@ function askItem(ask: MergeAsk, p: Priority, now: number, review: () => void, ha
         more > 0 ? h("span", { class: "muted" }, `and ${more} more`) : null),
       h("strong", { class: "merge-ask-title" }, firstLine(ask.title, 200)),
       ask.why ? h("p", { class: "merge-ask-why muted" }, firstLine(ask.why, 240)) : null),
-    h("div", { class: "merge-ask-actions" }, open, handled ? button("Mark handled", handled, "link") : null, dismiss));
+    h("div", { class: "merge-ask-actions" }, open, dismiss));
 }
 
-function orphanItem(ask: KeptAsk, dismiss: HTMLElement | null): HTMLElement {
-  const done = ask.handled !== undefined;
-  const set = (handled: boolean) => {
-    setAskHandled(ask, handled, Date.now());
-    render();
-  };
+function orphanItem(ask: KeptAsk, dismiss: HTMLElement): HTMLElement {
   // Only an owner/name is an address; a bare number belonged to the project that is gone.
   const at = ask.prs.find((pr) => isAddress(pr.repo));
   const source = at ? button("View source", () => void call("open_url", { url: `https://github.com/${at.repo}/pull/${at.number}` }).catch((e) => console.error("open PR", e)), "merge-source") : null;
   source?.setAttribute("title", "Open the pull request on GitHub");
   const numbers = ask.prs.map((pr) => `${isAddress(pr.repo) ? `${pr.repo} ` : "PR "}#${pr.number}`).join(", ");
-  return h("li", { class: done ? "merge-ask unavailable handled" : "merge-ask unavailable" },
+  return h("li", { class: "merge-ask unavailable" },
     h("div", { class: "merge-ask-about" },
       h("div", { class: "merge-ask-where" }, icon(TriangleAlert, 14), h("strong", {}, "Project unavailable"), h("span", {}, numbers)),
       h("strong", { class: "merge-ask-title" }, firstLine(ask.title, 200)),
       h("p", { class: "merge-ask-why" }, at ? "This request's project isn't in Yoke any more. Check its source before approving anything." : "This request's project isn't in Yoke any more, and its repository isn't known.")),
-    h("div", { class: "merge-ask-actions" }, done ? null : source, button(done ? "Undo" : "Mark handled", () => set(!done), "link"), done ? null : dismiss));
+    h("div", { class: "merge-ask-actions" }, source, dismiss));
 }
 
-/** The section, or null with nothing in it. `handled` gives an ask its Mark handled when a
- *  checklist item stands for it too. */
+/** The section, or null with nothing in it. `dismiss` gives each its Dismiss. */
 export function mergeSection(
   asks: readonly { item: MergeAsk; p: Priority }[],
   orphans: readonly KeptAsk[],
   now: number,
   review: (ask: MergeAsk) => void,
-  handled: (ask: MergeAsk) => (() => void) | null,
-  dismiss: (ask: MergeAsk | KeptAsk) => HTMLElement | null = () => null,
+  dismiss: (ask: MergeAsk | KeptAsk) => HTMLElement,
 ): HTMLElement | null {
   if (!asks.length && !orphans.length) return null;
-  const n = asks.length + orphans.filter((a) => a.handled === undefined).length;
+  const n = asks.length + orphans.length;
   return h("section", { class: "inbox-section merge-approvals", "aria-label": MERGE_APPROVALS },
     h("h2", {}, MERGE_APPROVALS, n ? h("span", { class: "inbox-count" }, String(n)) : null),
     h("ul", { class: "merge-asks" },
-      ...asks.map(({ item, p }) => askItem(item, p, now, () => review(item), handled(item), dismiss(item))),
+      ...asks.map(({ item, p }) => askItem(item, p, now, () => review(item), dismiss(item))),
       ...orphans.map((a) => orphanItem(a, dismiss(a)))));
 }

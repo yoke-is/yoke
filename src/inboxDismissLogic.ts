@@ -25,6 +25,10 @@ export interface DismissItem {
   where: string;
   /** What the core's log calls it: never what someone wrote, which would outlive its message. */
   logged: string;
+  /** Why it is off the list, when the person didn't dismiss it. */
+  why?: string;
+  /** Lists it again where something else than a dismissal took it off. */
+  release?: () => Promise<void>;
 }
 
 /** A dismissal as the core keeps it (src-tauri/src/inbox_dismissed.rs). */

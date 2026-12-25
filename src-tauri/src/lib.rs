@@ -13478,10 +13478,10 @@ async fn inbox_dismissed(b: State<'_, Bridge>) -> R<Vec<inbox_dismissed::Dismiss
 #[tauri::command]
 async fn inbox_dismiss(
     b: State<'_, Bridge>,
-    item: inbox_dismissed::Item,
+    items: Vec<inbox_dismissed::Item>,
     dismissed: bool,
 ) -> R<Vec<inbox_dismissed::Dismissed>> {
-    blocking(&b, move |b| Ok(inbox_dismissed::set(b, item, dismissed)?)).await
+    blocking(&b, move |b| Ok(inbox_dismissed::set(b, items, dismissed)?)).await
 }
 /// Forget dismissals whose item stopped waiting or asks something new.
 #[tauri::command]
