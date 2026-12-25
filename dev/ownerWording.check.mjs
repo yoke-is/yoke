@@ -16,6 +16,14 @@ const open = async (query) => {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&relay=up&update=none&silent=1&${query}`);
   await page.locator('html[data-mock-ready]').waitFor();
+  // Redraws while the window starts replace the app bar, and a picture of the old one never comes:
+  // wait until the same one has stayed for longer than they are apart.
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.app-bar');
+    const seen = (window.__bar ??= {});
+    if (seen.el !== el) Object.assign(seen, { el, since: performance.now() });
+    return !!el && performance.now() - seen.since >= 500;
+  }, null, { polling: 50 });
   return { page, errors };
 };
 const role = { owner: 'Admin', collaborator: 'Collaborator', viewer: 'Viewer' };
