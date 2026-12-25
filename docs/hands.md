@@ -15,6 +15,8 @@ person must act. A task is
 reviewed again when its title, description, labels or comments change. Audit-log notes
 (comments that start with `Log:` and ask nothing) are left out of the review,
 so a new one doesn't repeat it, and neither does a changed status or claim.
+While a review waits, the sweep reads its task again only once the task's list entry
+changes, and it reads the comments of more than two tasks at once in one tracker call.
 Evidence the reviewer needs belongs in the Unblock itself. Closed or unlabelled
 tasks leave the active list on the next successful sweep. Incomplete scans show
 a status rather than treating the list as fully checked.

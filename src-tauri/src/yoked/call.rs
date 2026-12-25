@@ -59,13 +59,16 @@ pub fn serve(l: UnixListener, shared: Arc<Shared>, timing: Timing) {
     for conn in l.incoming().flatten() {
         let (shared, timing) = (shared.clone(), timing.clone());
         // one-shot: one connection, which ends when either side closes it.
-        std::thread::spawn(move || {
-            // An agent runs as this account too: it reaches the node only through its own
-            // connection, never this one, so it can't start agents or resume after a Stop.
-            if same_account(&conn) && !from_an_agent(&conn, &shared) {
-                let _ = Connection::new(conn, &shared, timing).and_then(|c| c.run());
-            }
-        });
+        std::thread::spawn(move || serve_one(conn, &shared, timing));
+    }
+}
+
+/// Serve `conn` until either side closes it, or close it at once when it isn't the person's.
+pub(super) fn serve_one(conn: UnixStream, shared: &Arc<Shared>, timing: Timing) {
+    // An agent runs as this account too: it reaches the node only through its own
+    // connection, never this one, so it can't start agents or resume after a Stop.
+    if same_account(&conn) && !from_an_agent(&conn, shared) {
+        let _ = Connection::new(conn, shared, timing).and_then(|c| c.run());
     }
 }
 
