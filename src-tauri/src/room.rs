@@ -5573,7 +5573,10 @@ impl HostRoom {
             None => take(dir, project, &cook, role, &day),
         };
         match taken.map_err(unread)? {
-            Take::Go => Ok(Some(Spent { cook, role, day })),
+            Take::Go => {
+                let role = limits.of(role).map(|_| role);
+                Ok(Some(Spent { cook, role, day }))
+            }
             Take::Full { limit, from } => Err(full_note(&agent, &sous.host_name(), limit, from)),
         }
     }
@@ -7556,7 +7559,8 @@ impl Shut {
 /// A request counted against `cook`'s requests from other people on `day`.
 struct Spent {
     cook: String,
-    role: RoomRole,
+    /// Its sender's, when that role had a limit of its own: only then was the role's count raised.
+    role: Option<RoomRole>,
     day: String,
 }
 
@@ -9668,6 +9672,51 @@ pub(crate) mod tests {
         h.room.members[0].role = RoomRole::Lead;
         let out = h.release_passing(&sous);
         assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]));
+    }
+
+    #[test]
+    fn a_request_that_didnt_go_gives_back_only_the_counts_it_raised() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let changes = std::cell::Cell::new(0);
+        let limit_collaborators = |collaborators| {
+            let limit = crate::request_cap::Limit {
+                per_day: Some(10),
+                collaborators,
+                ..Default::default()
+            };
+            crate::request_cap::set(d.path(), "P", limit, "Dan", changes.get()).unwrap();
+            changes.set(changes.get() + 1);
+        };
+        let full = || {
+            let role = RoomRole::Collaborator;
+            crate::request_cap::full(d.path(), "P", "app", role, "2026-12-20")
+        };
+        // Refused before it is sent, as the audit log can't be written.
+        let refused = |h: &mut HostRoom, n, id| {
+            let (audit, aside) = (d.path().join("audit"), d.path().join("aside"));
+            std::fs::rename(&audit, &aside).unwrap();
+            std::fs::write(&audit, "").unwrap();
+            let error = NOT_LOGGED.into();
+            assert_eq!(ask_app(h, n, id, &sous), [Ack::Refused { error }]);
+            std::fs::remove_file(&audit).unwrap();
+            std::fs::rename(&aside, &audit).unwrap();
+        };
+        limit_collaborators(Some(1));
+        let told = ask_app(&mut h, 1, "c1", &sous);
+        assert!(matches!(told[..], [Ack::Sent { .. }]), "{told:?}");
+        // Counted with everyone's only, while Collaborators have no limit of their own.
+        limit_collaborators(None);
+        refused(&mut h, 2, "c2");
+        limit_collaborators(Some(1));
+        assert!(full(), "their one request of the day still counts");
+        // Counted with Collaborators' too, so their count gets it back.
+        limit_collaborators(Some(2));
+        refused(&mut h, 3, "c3");
+        let told = ask_app(&mut h, 4, "c4", &sous);
+        assert!(matches!(told[..], [Ack::Sent { .. }]), "{told:?}");
+        assert!(full());
     }
 
     #[test]
