@@ -113,7 +113,8 @@ pub fn dress(body: &str, look: &Look) -> String {
 /// `compacted` for a compaction (or its summary, which may quote the text), `has KEY` for a message
 /// to the agent that holds all of it, and `unread` for a line that isn't whole JSON. The `grep`
 /// ahead of it passes it few lines: quotes inside a logged string are escaped, so a tool's output
-/// that shows a compaction isn't one of them.
+/// that shows a compaction isn't one of them. It also passes any line that doesn't end as a record
+/// does, and the log's last line comes whatever it is, since either may be a compaction cut short.
 const PICK: &str = r#"def words: if type == "string" then . elif type == "array" then map(.text? // "") | join("\n") else "" end;
 def has: . as $t | ([match("\\[Yoke standing instructions (" + $hash + "-[0-9a-f]{16}), begin"; "g").captures[0].string] | unique[]) as $k
   | select($t | contains($line + $k + $begin + $text + $line + $k + $end)) | "has " + $k;
@@ -156,7 +157,7 @@ case $(get .backend) in
 esac
 printf '%s' "$c" | jq -r '"{SAYS}in " + ([.session, .execution, .account] | tojson)'
 [ -f "$log" ] || exit 0
-tail -c {TAIL} "$log" | LC_ALL=C grep -aE '[^\]"compact|"isCompactSummary":true|{NAMES}{hash}-' | jq -rR --arg hash "$hash" --rawfile text "$f" --arg line {line} --arg begin {begin} --arg end {end} {pick} | sed 's/^/{SAYS}/'
+{{ tail -c {TAIL} "$log" | LC_ALL=C grep -aE '[^\]"compact|"isCompactSummary":true|{NAMES}{hash}-|[^}}]$'; tail -n 1 "$log"; }} | jq -rR --arg hash "$hash" --rawfile text "$f" --arg line {line} --arg begin {begin} --arg end {end} {pick} | sed 's/^/{SAYS}/'
 "#,
         hash = p.hash,
         kitchen = sh_quote(kitchen),
@@ -595,6 +596,72 @@ pub(crate) mod tests {
             fs::remove_file(&stopped).unwrap();
             b.copy_waiting(&k, &kept());
             assert_eq!(fs::read_dir(&folder).unwrap().count(), 1, "{host}");
+        }
+    }
+
+    #[test]
+    fn a_stop_during_the_look_keeps_the_message_from_going() {
+        for host in ["local", "box"] {
+            // With nothing waiting, and with a queued message it would join.
+            for joins in [false, true] {
+                let s = Swarm::told(host, false);
+                let b = &s.rig.bridge;
+                let author = b.host_author();
+                s.rig.kitchen_cases(
+                    r#"  ticket) echo '{"status":"queued","ticket":"t1"}' ;;
+  status) echo '{"tickets":[{"id":"t1","status":"queued"}]}' ;;"#,
+                );
+                let send = |id| b.send_ticket_with_id(&s.project, "sous", "hi", None, &author, id);
+                if joins {
+                    send("01JFIRST").unwrap();
+                }
+                let tickets = || s.rig.calls().iter().filter(|c| c[0] == "ticket").count();
+                let before = tickets();
+                let stopped = b.store().dir().join(crate::stop::FILE);
+                s.look_first(&format!("touch {}", sh_quote(&stopped.to_string_lossy())));
+                let refused = send("01JSECOND").map(drop).unwrap_err();
+                assert!(stopped.exists(), "{host}: the look ran");
+                assert_eq!(
+                    refused.to_string(),
+                    "Yoke is stopped. The message was not delivered.",
+                    "{host}"
+                );
+                assert_eq!(tickets(), before, "{host} joins {joins}");
+                assert!(crate::waiting::kept(b.store().dir(), "01JSECOND").is_none());
+                let folder = s.home().join(crate::waiting::folder(&s.project.id, "sous"));
+                let written = fs::read_dir(folder).into_iter().flatten().any(|f| {
+                    fs::read_to_string(f.unwrap().path())
+                        .unwrap()
+                        .contains("01JSECOND")
+                });
+                assert!(!written, "{host} joins {joins}");
+            }
+        }
+    }
+
+    /// As a log ends while its agent is still writing to it, or after a crash.
+    #[test]
+    fn a_record_cut_short_sends_them_in_full() {
+        let cut = [
+            r#"{"type":"comp"#,
+            // It ends as a whole line does.
+            r#"{"type":"comp","payload":{"a":1}"#,
+        ];
+        for (host, codex) in EACH {
+            for torn in cut {
+                let mut s = Swarm::told(host, codex);
+                let whole = fs::read_to_string(s.log_path()).unwrap();
+                fs::write(s.log_path(), format!("{whole}{torn}")).unwrap();
+                assert!(is_full(&s.send()), "{torn}, {host} codex {codex}");
+                // A last line that is whole, with no newline yet, isn't cut short.
+                fs::write(s.log_path(), whole.trim_end()).unwrap();
+                assert!(!is_full(&s.send()), "{host} codex {codex}");
+            }
+            // One that later lines came after.
+            let mut s = Swarm::told(host, codex);
+            s.log(cut[0]);
+            s.log("{}");
+            assert!(is_full(&s.send()), "{host} codex {codex}");
         }
     }
 

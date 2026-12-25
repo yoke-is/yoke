@@ -2024,15 +2024,13 @@ impl KitchenBridge {
         };
         // Looked at before the last check of the global stop. What is kept to go again stays whole.
         let dressed = self.dress(&k, agent, &body);
-        if project.kitchen.host != LOCAL {
-            crate::remote_recovery::running(self).map_err(|e| {
-                if author.role == Role::Guest {
-                    BridgeError::Refused(e.to_string())
-                } else {
-                    BridgeError::NotDelivered(e.to_string())
-                }
-            })?;
-        }
+        crate::remote_recovery::running(self).map_err(|e| {
+            if author.role == Role::Guest {
+                BridgeError::Refused(e.to_string())
+            } else {
+                BridgeError::NotDelivered(e.to_string())
+            }
+        })?;
         let joined = person
             .then(|| self.join_waiting(&k, project, agent, id, (&body, &dressed), thread))
             .flatten();
