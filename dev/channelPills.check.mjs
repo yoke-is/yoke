@@ -1,7 +1,8 @@
 // Headless check of the Channels list's pills: a channel's pill is the same size and in the same
 // place open or not, with its gear inside it; the pills stand apart; nothing about a channel's
 // agents, people or Undo sits under them, and Undo is in the settings the gear opens. From the
-// keyboard too, in a wide window and a narrow chat. All fixture data. SHOT_TAG=before only takes
+// keyboard too, in a wide window and a narrow chat. On one line, in a narrow chat, no row runs over
+// the next and the whole gear can be pressed. All fixture data. SHOT_TAG=before only takes
 // the pictures.
 //   python3 scripts/check-ui.py --timeout 400 --base origin/main -- node dev/channelPills.check.mjs [OUT_DIR]
 import { chromium, webkit } from 'playwright-core';
@@ -10,6 +11,8 @@ import assert from 'node:assert/strict';
 const out = process.argv[2] ?? null;
 const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
 const LONG = 'quarterly planning and budget';
+/** For some people and some agents only, so its pill says both and is wider than most. */
+const PRIVATE = 'quarterly numbers';
 
 async function run(engine, width) {
   const name = `${engine.name()}-${width}`;
@@ -23,6 +26,15 @@ async function run(engine, width) {
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     const panel = page.getByRole('navigation', { name: 'Channels' });
     await panel.locator('.channel-row').first().waitFor();
+    await panel.getByRole('button', { name: 'Add a channel' }).click();
+    await panel.getByRole('textbox', { name: 'Channel name' }).fill(PRIVATE);
+    await panel.locator('.channel-every').uncheck();
+    await panel.locator('.channel-agent').nth(0).check();
+    await panel.locator('.channel-agent').nth(1).check();
+    await panel.locator('.channel-everyone').uncheck();
+    await panel.locator('.channel-person').first().check();
+    await panel.getByRole('button', { name: 'Add', exact: true }).click();
+    await panel.locator('.channel-row.current', { hasText: PRIVATE }).waitFor();
     // A channel just added has everything there was to offer: its agents, its people and an Undo.
     await panel.getByRole('button', { name: 'Add a channel' }).click();
     await panel.getByRole('textbox', { name: 'Channel name' }).fill(LONG);
@@ -71,6 +83,7 @@ async function run(engine, width) {
 
     // Sketching, or an open terminal, in a narrow chat puts the channels on one line: a note there
     // stays clear of its pill.
+    if (width < 1000) await panel.locator('.channel-row', { hasText: PRIVATE }).click();
     for (const how of width < 1000 ? ['sketching', 'terminal open'] : []) {
       const line = await page.evaluate((how) => {
         const wrap = document.querySelector('main.chat > .composer-wrap');
@@ -80,13 +93,29 @@ async function run(engine, width) {
         const note = Object.assign(document.createElement('p'), { className: 'channel-note channel-gone', textContent: "dev isn't in this project any more." });
         document.querySelector('.channel-row[data-channel="c-design"]').closest('li').append(note);
         const notes = [...document.querySelectorAll('.channels li > .channel-note')].map((n) => Math.round(n.getBoundingClientRect().left - n.parentElement.querySelector('.channel-row').getBoundingClientRect().right));
+        const rows = [...document.querySelectorAll('.channels li')].map((r) => r.getBoundingClientRect());
+        const overlaps = [...document.querySelectorAll('.channels li')].flatMap((li, i) => {
+          const over = Math.max(...[...li.querySelectorAll('*')].map((el) => el.getBoundingClientRect().right)) - (rows[i + 1]?.left ?? Infinity);
+          return over > 0 ? [Math.round(over)] : [];
+        });
+        const gear = document.querySelector('.channels .channel-settings');
+        gear.scrollIntoView({ inline: 'center' });
+        const g = gear.getBoundingClientRect();
+        const across = Array.from({ length: Math.round(g.width) - 1 }, (_, i) => g.left + 1 + i);
+        const covered = across.filter((x) => !gear.contains(document.elementFromPoint(x, g.top + g.height / 2))).length;
+        const pill = Math.round(gear.parentElement.getBoundingClientRect().width);
+        const words = document.querySelector('.channels .channel-gone').getClientRects()[0].height / parseFloat(getComputedStyle(document.querySelector('.channels .channel-gone')).fontSize);
         const tops = new Set([...document.querySelectorAll('.channels .channel-row')].map((x) => Math.round(x.getBoundingClientRect().top)));
         wrap.classList.remove('sketching');
         drawer.remove();
         note.remove();
-        return { notes, lines: tops.size };
+        return { notes, lines: tops.size, overlaps, covered, pill, words };
       }, how);
       assert.ok(line.lines === 1 && line.notes.length > 0 && line.notes.every((gap) => gap >= 0), `${name}: ${how}, each note is beside its pill (${JSON.stringify(line)})`);
+      assert.ok(line.pill > 220, `${name}: ${how}, the open channel's pill is a wide one (${line.pill}px)`);
+      assert.deepEqual(line.overlaps, [], `${name}: ${how}, no row runs over the next`);
+      assert.equal(line.covered, 0, `${name}: ${how}, the whole gear can be pressed`);
+      assert.ok(line.words < 2, `${name}: ${how}, a note is one line (${line.words} times its letters' size)`);
     }
 
     // From the keyboard: the new channel, then its gear, then Undo in its settings.
