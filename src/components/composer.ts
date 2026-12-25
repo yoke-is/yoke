@@ -1306,7 +1306,7 @@ function build(): Built {
     const rest = text.value.slice(0, from) + text.value.slice(to);
     const gone = text.value.slice(from, to);
     const off = offFence(rest, from, plain, gone);
-    const words = pastedWords(plain, e.clipboardData?.getData("text/html") ?? "", off ? rest : text.value, off?.beside ?? from);
+    const words = off?.beside === null ? plain : pastedWords(plain, e.clipboardData?.getData("text/html") ?? "", off ? rest : text.value, off?.beside ?? from);
     if (!current) return;
     if (!isLongPaste(words)) {
       const put = off && offFence(rest, from, words, gone);

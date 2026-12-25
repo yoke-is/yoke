@@ -196,6 +196,10 @@ it("pastes words at the top of a code block above it, and a language or code whe
   expect(paste("```js¦\nnpm ci\n```", "これを実行")).toBe("これを実行¦\n```js\nnpm ci\n```");
   expect(paste("```\n¦npm ci\n¦```", "npm i")).toBe("```\nnpm i¦\n```");
   expect(paste("> ```\n¦> npm ci\n¦> ```", "npm i")).toBe("> ```\n> npm i¦\n> ```");
+  expect(paste("> ```\n> ¦npm ci\n> ¦```", "npm i")).toBe("> ```\n> npm i¦\n> ```");
+  expect(paste("> ```\n¦> npm ci\n¦> ```", "> npm i\n")).toBe("> ```\n> npm i¦\n> ```");
+  expect(paste("```\n¦  return a\n¦```", "  return b")).toBe("```\n  return b¦\n```");
+  expect(paste("```\n¦npm ci\n¦```", "npm i", "<p><code>npm i</code></p>")).toBe("```\nnpm i¦\n```");
   // Over a selection, as with its words gone.
   expect(paste("```¦js¦\nnpm ci\n```", "Please run:\nthen tell me")).toBe("Please run:\nthen tell me¦\n```\nnpm ci\n```");
   expect(paste("```\nls\n```¦\nfoo¦", "Owner: Sam", "<p><b>Owner:</b> Sam</p>")).toBe("```\nls\n```\n**Owner:** Sam¦");

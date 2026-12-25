@@ -315,9 +315,10 @@ const isForeign = (after: string) => /^\s*[!-~]*[^\0-\x7f]/.test(after) && !/[={
 /** What putting `words` in at `at`, on a fence of a closed code block, makes of that line: the fence
  *  stays whole and the words get a line of their own, for the chat to draw them. They go above the
  *  opening fence, where one word can be the language, and below the closing one. Null where they can go
- *  in as they are. `gone`: what they replaced, which `text` no longer has; a whole line of code gives its
- *  place to them. `beside`: a place next to that line, on the side the words go. */
-export function offFence(text: string, at: number, words: string, gone = ""): (DraftEdit & { beside: number }) | null {
+ *  in as they are. `gone`: what they replaced, which `text` no longer has; when it took the line break
+ *  ahead of the closing fence, they are code and only get that back. `beside`: a place next to that
+ *  line, on the side the words go, or null where they are code. */
+export function offFence(text: string, at: number, words: string, gone = ""): (DraftEdit & { beside: number | null }) | null {
   const line = linesAt(text, at, at)[0];
   const [, lead, fence, after] = FENCED.exec(text.slice(line.start, line.end)) ?? [];
   if (!fence) return null;
@@ -327,6 +328,11 @@ export function offFence(text: string, at: number, words: string, gone = ""): (D
   if (opens ? after.includes("`") : !spans.some((s) => line.start < s.end && s.end <= line.end)) return null;
   const from = line.start + lead.length;
   const past = at - from - fence.length;
+  const broke = !opens && at <= from && words && /\n[ >]*$/.exec(gone)?.[0];
+  if (broke) {
+    const code = (at === line.start && !words.startsWith(">") ? lead : "") + words.replace(/\n$/, "");
+    return { start: at, end: at, insert: code + broke, from: at + code.length, to: at + code.length, beside: null };
+  }
   // Ahead of the fence, a space, a quote mark and a whole line of its own leave it a fence.
   if (!words || (at <= from && (/^>?\s*$/.test(words) || ((!lead || at === line.start) && words.endsWith("\n"))))) return null;
   // What is put in at once, unlike a key, doesn't carry on a language.
@@ -334,13 +340,12 @@ export function offFence(text: string, at: number, words: string, gone = ""): (D
   const own = alone ? words : after.slice(0, past) + words + after.slice(past);
   if (!alone && (opens ? isTag(own.split("\n")[0]) || !(isTag(after) || isForeign(after)) : !own.trim())) return null;
   const tail = alone ? 0 : after.length - past;
-  const up = opens || (at <= from && gone.endsWith("\n"));
-  const quote = up ? lead : fenceTail(lead).quote;
+  const quote = opens ? lead : fenceTail(lead).quote;
   const put = (tail ? own : own.replace(/\n+$/, "")).trimStart().split("\n").join(`\n${quote}`);
   const kept = alone ? text.slice(line.start, line.end) : lead + fence;
-  const head = up ? quote : `${kept}\n${quote}`;
+  const head = opens ? quote : `${kept}\n${quote}`;
   const to = line.start + head.length + put.length - tail;
-  return { ...line, insert: `${head}${put}${up ? `\n${kept}` : ""}`, from: to, to, beside: up ? line.start : line.end };
+  return { ...line, insert: `${head}${put}${opens ? `\n${kept}` : ""}`, from: to, to, beside: opens ? line.start : line.end };
 }
 
 /** What an insertion that made `text` of `was`, up to `caret`, leaves to do on a code block's fences. */

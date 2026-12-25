@@ -619,8 +619,8 @@ describe("a code block", () => {
     expect(typedOnFence("```\na\n```", "```R t\na\n```", 6, [])?.edit).toEqual({ start: 0, end: 6, insert: "R t\n```", from: 3, to: 3 });
     expect(typedOnFence("```js\na\n```", "```R t\na\n```", 6, [])?.edit).toEqual({ start: 0, end: 6, insert: "R t\n```", from: 3, to: 3 });
     // The last line of code, picked with its line break, stays code: its first letter typed again too.
-    for (const c of ["x", "n"]) {
-      expect(typedOnFence("```\nnpm ci\n```", `\`\`\`\n${c}\`\`\``, 5, [])?.edit).toEqual({ start: 4, end: 8, insert: `${c}\n\`\`\``, from: 5, to: 5 });
+    for (const c of ["x", "n", " "]) {
+      expect(typedOnFence("```\nnpm ci\n```", `\`\`\`\n${c}\`\`\``, 5, [])?.edit).toEqual({ start: 4, end: 5, insert: `${c}\n`, from: 5, to: 5 });
     }
   });
 
