@@ -52,6 +52,11 @@ export interface SketchIO {
 /** The longer side of a history thumbnail, in pixels. */
 const THUMB = 240;
 const UNTITLED = "Untitled sketch";
+/** A sketch's name for the line about a removed one, cut so that a long one doesn't take the drawing's room. */
+const shortName = (name: string) => {
+  const letters = [...name];
+  return letters.length > 40 ? `${letters.slice(0, 39).join("").trimEnd()}…` : name || UNTITLED;
+};
 
 class Sketch {
   readonly host = h("div", { class: "inline-sketch-editor canvas-host" });
@@ -150,7 +155,15 @@ class Sketch {
       this.expand(false);
       this.expander.focus();
     });
+    this.resized.observe(this.host);
     void this.start();
+  }
+
+  private readonly resized = new ResizeObserver(() => this.placeToast());
+  /** Tell inlineSketch.css how far the drawing's bottom edge is from the window's, for the toast: what
+   *  is under it (the note, a footer that may wrap, kept sketches, a removed one) varies. */
+  private placeToast() {
+    if (this.expanded) document.body.style.setProperty("--sketch-floor", `${Math.round(innerHeight - this.host.getBoundingClientRect().bottom)}px`);
   }
 
   /** Close it with its drawing kept, to go on with later. */
@@ -203,6 +216,7 @@ class Sketch {
     this.expander.setAttribute("title", label);
     // WebKit doesn't focus a clicked button, so the message box may still have the focus.
     if (on) this.takeFocus();
+    this.placeToast();
   }
 
   private async start() {
@@ -317,10 +331,14 @@ class Sketch {
       // A Remove under way may be about to say this drawing is the one removed.
       await this.keeping;
       // A draft read from disk whose entry was removed: what the entry held tells whether it changed.
-      const removed = this.kept ? undefined : this.gone.find(gone => gone.id === this.entry);
-      const held = removed && await history.scene(removed.id).catch(() => null);
-      if (this.disposed) return false;
-      if (removed && held && !this.kept) this.kept = { scene: held, note: removed.name };
+      // One opened from an attached sketch names no entry, so any removed one of its name may be it.
+      const name = this.note.value.trim();
+      const removed = this.kept ? [] : this.gone.filter(gone => this.entry ? gone.id === this.entry : gone.kind === "attached" && gone.name === name);
+      for (const { id, name: note } of removed) {
+        const scene = await history.scene(id).catch(() => null);
+        if (this.disposed) return false;
+        if (scene && !this.kept && unchanged(this.draft(), { scene, note })) this.kept = { scene, note };
+      }
       const current = this.draft();
       return !draftInProgress(current) || unchanged(current, this.kept) || await this.remember("draft", current);
     };
@@ -362,7 +380,7 @@ class Sketch {
   /** Say why the last change failed, if it did, and which sketch was removed last, with its Undo. */
   private showRemoved() {
     const last = this.gone[0];
-    const said = [this.failure, last && `Removed ${last.name || UNTITLED}. You can undo this for a day.`].filter(Boolean).join(" ");
+    const said = [this.failure, last && `Removed ${shortName(last.name)}. You can undo this for a day.`].filter(Boolean).join(" ");
     this.removed.replaceChildren(said, ...(last ? [" ", button("Undo", () => void this.restore(last.id), "link sketch-history-undo")] : []));
     this.removed.hidden = !said;
   }
@@ -382,7 +400,7 @@ class Sketch {
       await history.remove(item.id);
       this.items = this.items.filter(kept => kept.id !== item.id);
       this.gone = [item, ...this.gone];
-    }, `Couldn't remove ${item.name || UNTITLED}`, () => {
+    }, `Couldn't remove ${shortName(item.name)}`, () => {
       const rows = this.rows();
       return (rows[Math.min(at, rows.length - 1)] ?? this.removed).querySelector<HTMLElement>(".sketch-history-remove, .sketch-history-undo");
     });
@@ -530,6 +548,7 @@ class Sketch {
 
   destroy() {
     this.disposed = true;
+    this.resized.disconnect();
     document.removeEventListener("focusin", this.keepFocus);
     clearTimeout(this.timer);
     this.editor?.destroy();

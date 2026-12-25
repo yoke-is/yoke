@@ -9,8 +9,9 @@ import { ensureBeadIds, loadThreads } from "./chat";
 import { Arrival, SAVED_MS, SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
-import { isGuestIn } from "./role";
+import { callOwner, isGuestIn } from "./role";
 import { plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
+import { closeThreadList, openThread } from "./threadOpen";
 
 export interface KitchenInfo {
   id: string;
@@ -34,6 +35,8 @@ export interface Pending {
   id: string;
   text: string;
   context?: string;
+  /** The Owner's own agent it is for, in place of the project's. */
+  agent?: { member: string; name: string };
   /** The channel it is sent in; none for General. */
   channel?: string;
   at: number;
@@ -64,7 +67,7 @@ export interface GuestView {
   /** The project is on the server, so nothing waits on a host's Mac: where each request to an agent
    *  is, who is in it, whether this person made the project, and the server's address (`at`). Only
    *  the web app opens one so far. */
-  server?: { requests: Record<string, { state: string; reason?: string }>; mine: boolean; people: import("./serverProjectLogic").ServerPerson[]; at?: string };
+  server?: { requests: Record<string, { state: string; reason?: string }>; mine: boolean; people: import("./serverProjectLogic").ServerPerson[]; at?: string; leases?: Record<string, import("./serverProjectLogic").TaskLease> };
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
   /** How many of those were open; an older Yoke doesn't say. */
@@ -84,6 +87,8 @@ export interface GuestView {
   hires?: import("./addAgent").HeldHire[];
   /** This Mac's own agents offered to the project, and how each stands; none from an older Yoke. */
   offers?: import("./ownerAgentsLogic").OwnerOffer[];
+  /** Messages to this person's own agents that wait for their Approve or are under way; none from an older Yoke. */
+  agent_asks?: import("./ownerAgentsLogic").AgentAsk[];
 }
 
 export const state = {
@@ -210,7 +215,7 @@ export const swarmPreparing = (id: string) => !isGuestIn(id) && state.preparingS
 // A view that reads on its first draw treats a "preparing" refusal as not read yet: refusedWhilePreparing (logic.ts).
 export async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   const projectId = args.id === undefined ? undefined : state.projects.find(p => p.id === args.id)?.id;
-  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["project_registry", "rename_project", "remove_project", "set_chief", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke"].includes(cmd) || (cmd === "room_act" && args.act === "close");
+  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["project_registry", "rename_project", "remove_project", "set_chief", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke", "message_timing_read"].includes(cmd) || (cmd === "room_act" && args.act === "close");
   if (projectId && !isGuestIn(projectId) && !safe && (state.swarmFailures.has(projectId) || swarmPreparing(projectId))) {
     if (state.swarmFailures.has(projectId)) throw {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."} satisfies UiError;
     throw {kind:"preparing",message:"This project's swarm is being prepared. Try again shortly."} satisfies UiError;
@@ -218,7 +223,10 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
   try {
     return await invoke<T>(cmd, args);
   } catch (e) {
-    throw toUiError(e);
+    const error = toUiError(e);
+    // Joining and opening are about a project other than the one on screen.
+    const room = cmd === "guest_join" || cmd === "guest_open" ? null : args.id ?? (cmd.startsWith("guest_") ? state.joined?.room : null);
+    throw typeof room === "string" ? { ...error, message: callOwner(error.message, room) } : error;
   }
 }
 
@@ -239,6 +247,8 @@ export function setView(view: View) {
   // Leaving Chat or Board saves it too: a launch restored onto one never went through here.
   const build = [view, state.view].find((v) => v === "chat" || v === "board");
   if (build) localStorage.setItem("yoke.build", build);
+  // Asking for the chat shows its channel; a thread opened from the list keeps the list behind it.
+  if (view === "chat" && !(state.selected && openThread(state.selected))) closeThreadList();
   state.view = view;
   localStorage.setItem("yoke.view", view);
   render();
@@ -339,6 +349,8 @@ export function statusWriter(id: string) {
 /** Read a project's status again. `draw` is false for a caller that redraws right after. */
 export async function refreshProject(id: string, draw = true) {
   if (!isGuestIn(id) && (state.swarmFailures.has(id) || swarmPreparing(id))) return;
+  // One the web app can only name has nothing to read here.
+  if (state.projects.find((p) => p.id === id)?.on_mac) return;
   const seq = (refreshSeq.get(id) ?? 0) + 1;
   refreshSeq.set(id, seq);
   const began = Date.now();
