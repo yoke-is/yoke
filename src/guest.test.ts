@@ -1353,6 +1353,102 @@ describe("an invited person's facts", () => {
   });
 });
 
+describe("overlapping refreshes of a joined project", () => {
+  type Read = { resolve: (value: unknown) => void; reject: (error: unknown) => void };
+  let changed!: () => void;
+  let chat: typeof import("./chat")["chat"];
+  /** The reads still waiting for an answer, oldest first. */
+  let views: Read[], threads: Read[], statuses: Read[];
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const line = (id: string) => ({ type: "user", id, ts: 1, text: id });
+  const shown = () => (chat.threads.get("r") ?? []).map((e) => (e as { id: string }).id);
+
+  beforeEach(async () => {
+    const { listen } = await import("@tauri-apps/api/event");
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      if (event === "guest-changed") changed = handler as never;
+      return () => {};
+    });
+    ({ chat } = await import("./chat"));
+    const { watchGuest } = await import("./guest");
+    [views, threads, statuses] = [[], [], []];
+    const joined = view({ admitted: true, host_online: true });
+    Object.assign(app.state, { role: "host", selected: "r", joined: [joined], projects: [HERE] });
+    app.call.mockImplementation((cmd: string) => {
+      const waiting = { chat_history: threads, kitchen_status: statuses }[cmd];
+      if (waiting) return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+      return Promise.resolve(cmd === "guest_view" ? joined : null);
+    });
+    watchGuest();
+  });
+
+  it("keeps the newer chat and status when the older reads are answered last", async () => {
+    changed();
+    await settle();
+    changed();
+    await settle();
+    expect([threads.length, statuses.length]).toEqual([2, 2]);
+    threads[1].resolve([line("first"), line("second")]);
+    statuses[1].resolve({ is: "newer" });
+    await settle();
+    expect(shown()).toEqual(["first", "second"]);
+    threads[0].resolve([line("first")]);
+    statuses[0].resolve({ is: "older" });
+    await settle();
+    expect(shown()).toEqual(["first", "second"]);
+    expect(app.state.status.get("r")).toEqual({ is: "newer" });
+  });
+
+  it("shows an older answer while the newer one is still out, or once the newer one failed", async () => {
+    changed();
+    await settle();
+    changed();
+    await settle();
+    changed();
+    await settle();
+    threads[0].resolve([line("first")]);
+    statuses[0].resolve({ is: "first" });
+    await settle();
+    expect(shown()).toEqual(["first"]);
+    expect(app.state.status.get("r")).toEqual({ is: "first" });
+    threads[2].reject(new Error("no answer"));
+    statuses[2].reject(new Error("no answer"));
+    await settle();
+    threads[1].resolve([line("first"), line("second")]);
+    statuses[1].resolve({ is: "second" });
+    await settle();
+    expect(shown()).toEqual(["first", "second"]);
+    expect(app.state.status.get("r")).toEqual({ is: "second" });
+  });
+
+  it("goes by when the chat was read, not by which refresh began first", async () => {
+    const answer = app.call.getMockImplementation()!;
+    let held = true;
+    app.call.mockImplementation((cmd: string) => {
+      if (cmd !== "guest_view" || !held) return answer(cmd);
+      held = false;
+      return new Promise((resolve, reject) => views.push({ resolve, reject }));
+    });
+    changed();
+    await settle();
+    changed();
+    await settle();
+    // The first refresh is still at the project's view, so its chat read comes second.
+    expect([views.length, threads.length]).toEqual([1, 1]);
+    views[0].resolve(await answer("guest_view"));
+    await settle();
+    expect(threads.length).toBe(2);
+    threads[0].resolve([line("first")]);
+    statuses[0].resolve({ is: "older" });
+    await settle();
+    threads[1].resolve([line("first"), line("second")]);
+    statuses[1].resolve({ is: "newer" });
+    await settle();
+    expect(shown()).toEqual(["first", "second"]);
+    expect(app.state.status.get("r")).toEqual({ is: "newer" });
+  });
+});
+
 describe("a guest the host shut out leaves on their own", () => {
   type GuestMod = typeof import("./guest");
   let watchGuest: GuestMod["watchGuest"], tellShutOut: GuestMod["tellShutOut"];
