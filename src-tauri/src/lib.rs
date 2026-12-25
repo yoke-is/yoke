@@ -58,6 +58,7 @@ pub mod hands;
 mod help_tickets;
 pub mod hired_on;
 pub mod ideas;
+pub mod instant;
 pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
