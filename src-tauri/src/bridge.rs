@@ -2792,7 +2792,15 @@ impl KitchenBridge {
         check_id(&project.id)?;
         let script = format!("set -- {}\n{OUTBOX_POLL_SCRIPT}", sh_quote(&project.id));
         let out = self.run_script(&project.kitchen.host, &script)?;
-        Ok(parse_files(&out.stdout)
+        let files = parse_files(&out.stdout);
+        // What was read goes on even if another file couldn't be claimed.
+        if files.is_empty() && !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "reading the outbox: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(files
             .into_iter()
             .filter(|(f, _)| outbox_name(f))
             .map(|(file, text)| Outgoing { file, text })
@@ -3567,14 +3575,24 @@ done
 /// ack moves even if the Concierge writes the same name again; that one waits for the next poll.
 /// Claimed files are printed until acked, oldest first by when they were written (a rename keeps
 /// that time): agents name them with `mktemp`, so their names say nothing of their order, and an
-/// answer must not go out before the post it answers. `outbox_name` allows no space or newline
-/// in a name, so `ls` lists one per line.
+/// answer must not go out before the post it answers. A file `outbox_name` refuses can't be sent:
+/// it goes to `sent/` with a `.why`. None that is left has a space or newline in its name, so `ls`
+/// lists one per line. One that can't be claimed holds back none of the others.
 const OUTBOX_POLL_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; c="$d/claimed"
 [ -d "$d" ] || exit 0
 mkdir -p "$c" || exit 1
-for f in "$d"/*.md; do
+bad=0
+for f in "$d"/*.md "$c"/*.md; do
   [ -f "$f" ] || continue
-  [ -e "$c/${f##*/}" ] || mv "$f" "$c/" || exit 1
+  n=${f##*/}
+  case $n in *[!A-Za-z0-9._-]*) no=1 ;; *) no= ;; esac
+  if [ -n "$no" ] || [ ${#n} -gt 128 ]; then
+    mkdir -p "$d/sent" && mv -f "$f" "$d/sent/" || { bad=1; continue; }
+    printf '%s\n' "Not sent: Yoke takes no file with this name. Use only letters, digits, '.', '-' and '_', at most 128 characters with the .md, and post it again." > "$d/sent/$n.why"
+    continue
+  fi
+  # Another read may have claimed it meanwhile.
+  [ -e "$c/$n" ] || mv "$f" "$c/" || [ ! -f "$f" ] || bad=1
 done
 ls -1tr "$c" | while IFS= read -r n; do
   case $n in *.md) ;; *) continue ;; esac
@@ -3584,6 +3602,7 @@ ls -1tr "$c" | while IFS= read -r n; do
   cat "$f"
   printf '\n\036YOKE-END\n'
 done
+exit $bad
 "#;
 
 /// Short, so an asleep Mac holds up the presence loop (and Stop) only briefly.
@@ -4719,6 +4738,45 @@ pub(crate) mod tests {
                 "{host}"
             );
         }
+    }
+
+    #[test]
+    fn an_outbox_file_yoke_cannot_take_says_why_and_holds_back_no_other() {
+        let rig = Rig::new();
+        let project = rig.project(LOCAL, "chef", "/work/here");
+        let d = rig.dir.path().join(".yoke/outbox").join(&project.id);
+        fs::create_dir_all(d.join("claimed")).unwrap();
+        fs::write(d.join("claimed/z.md"), "claimed before").unwrap();
+        let long = format!("{}.md", "l".repeat(130));
+        for name in ["my post.md", &long, "claimed/old post.md"] {
+            fs::write(d.join(name), "never read").unwrap();
+        }
+        let files = || -> Result<Vec<String>> {
+            Ok((rig.bridge.poll_outbox(&project)?.into_iter())
+                .map(|o| o.file)
+                .collect())
+        };
+        assert_eq!(files().unwrap(), ["z.md"]);
+        for name in ["my post.md", "old post.md", &long] {
+            assert!(d.join("sent").join(name).exists(), "{name}");
+            let why = fs::read_to_string(d.join("sent").join(format!("{name}.why"))).unwrap();
+            assert!(why.starts_with("Not sent: "), "{why}");
+        }
+        // One that can't be moved: what was claimed is read all the same.
+        let set = |mode| {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&d, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        fs::write(d.join("a.md"), "stays").unwrap();
+        set(0o555);
+        let read = files();
+        fs::remove_file(d.join("claimed/z.md")).unwrap();
+        let none = files();
+        set(0o755);
+        assert_eq!(read.unwrap(), ["z.md"]);
+        // With nothing read, the reason isn't lost.
+        assert!(none.unwrap_err().to_string().contains("reading the outbox"));
+        assert_eq!(files().unwrap(), ["a.md"]);
     }
 
     #[test]

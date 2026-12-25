@@ -507,27 +507,8 @@ impl Threads {
                 let since = format!("{:x}", Sha256::digest(since.unwrap_or("").as_bytes()));
                 let file = format!("agent-thread-paused-{}.md", &since[..16]);
                 self.agent_note(&source.id, &file, &format!("{PAUSED_NOTE}\n**Agents paused, waiting for you.** They have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from you. Write in the message box at the bottom of Chat and Yoke sends their next post."))?;
-                // The sender may read neither the chat nor an inbox: it is told beside its file,
-                // once per run of posts.
-                // One try per run, even a failed one: a Mac that can't be reached isn't asked on
-                // every poll, and its sender has only the chat's note until the next run.
-                let key = format!("{}/{}/{since}", source.id, post.file);
-                if deliver()
-                    && self
-                        .outbox_notes
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(key)
-                {
-                    let why = format!("Yoke is holding this thread post: agents have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from a person. It goes out once a person writes in the project chat, so don't post it again.");
-                    if let Err(error) =
-                        bridge.note_outbox(source, &post.file, OutboxNote::Held, &why)
-                    {
-                        crate::report::record(&format!(
-                            "a held outbox post's note could not be left: {error}"
-                        ));
-                    }
-                }
+                // The sender may read neither the chat nor an inbox: it is told beside its file.
+                self.note_held(bridge, source, &post.file, &format!("Yoke is holding this thread post: agents have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from a person. It goes out once a person writes in the project chat, so don't post it again."));
                 return Ok(false);
             }
         }
@@ -1292,6 +1273,101 @@ mod tests {
             .unwrap();
         assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
         assert_eq!(held(&restarted), 1);
+    }
+
+    /// Every kind of post, written to `source`'s outbox oldest first.
+    fn one_of_each(rig: &crate::bridge::tests::Rig, source: &Project) -> std::path::PathBuf {
+        request(rig, source, "agent.md", "AD", "@AP ping");
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        for (file, text) in [
+            ("plow.md", "<!-- yoke:plow cedar -->\nLook at this."),
+            ("memory.md", &format!("{}\n{{}}", memory::MARKER)),
+            (
+                "prompt.md",
+                &format!("{}\n{{}}", crate::prompt_route::MARKER),
+            ),
+            ("react.md", &format!("{}\n{{}}", reaction::MARKER)),
+            ("channel.md", "<!-- yoke:channel nowhere -->\nHello."),
+        ] {
+            fs::write(outbox.join(file), text).unwrap();
+        }
+        outbox
+    }
+
+    #[test]
+    fn every_post_a_hold_leaves_claimed_says_why_beside_it() {
+        for review in [false, true] {
+            let rig = crate::bridge::tests::Rig::new();
+            let source = pair(&rig);
+            let outbox = one_of_each(&rig, &source);
+            fs::write(outbox.join("plain.md"), "Good morning.").unwrap();
+            let t = Threads::new(rig.bridge.store().dir());
+            t.outbox_holding(&rig.bridge, &source.id, review, &|| false, None)
+                .unwrap();
+            assert!(outbox.join("sent/plain.md").exists(), "a plain post goes");
+            let said = if review {
+                "Yoke is holding this: an automatic review"
+            } else {
+                "Yoke is holding this: everything is stopped"
+            };
+            for file in ["agent", "plow", "memory", "prompt", "react", "channel"] {
+                assert!(outbox.join(format!("claimed/{file}.md")).exists(), "{file}");
+                let held = fs::read_to_string(outbox.join(format!("claimed/{file}.md.held")))
+                    .unwrap_or_else(|e| panic!("{file}, review {review}: {e}"));
+                assert!(held.starts_with(said), "{file}: {held}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_posts_note_follows_its_reason_and_goes_with_the_post() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "ask.md", "AD", "@AP ping");
+        let note = held_file(&rig, &source, "ask.md.held");
+        let poll = |review, go: bool| {
+            t.outbox_holding(&rig.bridge, &source.id, review, &|| go, None)
+                .unwrap()
+        };
+        poll(false, false);
+        assert!(fs::read_to_string(&note).unwrap().contains("is stopped"));
+        // Written once: a sender that clears it isn't told the same again.
+        fs::remove_file(&note).unwrap();
+        poll(false, false);
+        assert!(!note.exists());
+        poll(true, false);
+        assert!(!fs::read_to_string(&note).unwrap().contains("is stopped"));
+        poll(false, true);
+        assert!(!note.exists() && !held_file(&rig, &source, "ask.md").exists());
+        // A later post of the same name is told afresh.
+        request(&rig, &source, "ask.md", "AD", "@AP ping again");
+        poll(true, false);
+        assert!(note.exists());
+    }
+
+    #[test]
+    fn a_post_an_error_keeps_back_says_so_beside_it() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        fs::create_dir_all(&outbox).unwrap();
+        fs::write(outbox.join("plain.md"), "Good morning.").unwrap();
+        // The thread can't be read, which ends the read before anything is posted.
+        let thread = t.path(&source.id);
+        fs::create_dir_all(&thread).unwrap();
+        let _ = t.outbox_while(&rig.bridge, &source.id, &|| true);
+        assert!(outbox.join("claimed/plain.md").exists());
+        let held = fs::read_to_string(outbox.join("claimed/plain.md.held")).unwrap();
+        assert!(
+            held.starts_with("Yoke hasn't finished with this: "),
+            "{held}"
+        );
+        fs::remove_dir(&thread).unwrap();
+        t.outbox_while(&rig.bridge, &source.id, &|| true).unwrap();
+        assert!(outbox.join("sent/plain.md").exists());
+        assert!(!outbox.join("claimed/plain.md.held").exists());
     }
 
     #[test]
