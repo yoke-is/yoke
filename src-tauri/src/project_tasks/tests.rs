@@ -671,6 +671,226 @@ fn after_the_import_bd_refuses_writes_and_follows_the_server() {
     assert_eq!(bd.tasks().unwrap()["tt-3"], now["tt-3"]);
 }
 
+#[test]
+fn a_task_made_ephemeral_moves_too_and_is_an_ordinary_one_from_then_on() {
+    let Some((_dir, bd)) = tracker() else { return };
+    if too_old(&bd) {
+        return;
+    }
+    for args in [
+        &[
+            "create",
+            "Scratch",
+            "--id",
+            "tt-4",
+            "--ephemeral",
+            "-l",
+            "red",
+            "-d",
+            "words",
+        ][..],
+        &["dep", "add", "tt-4", "tt-1", "--type", "parent-child"],
+        &["dep", "add", "tt-3", "tt-4"],
+        &["comment", "tt-4", "Said on it"],
+        &[
+            "create",
+            "Over",
+            "--id",
+            "tt-5",
+            "--ephemeral",
+            "--wisp-type",
+            "ping",
+        ],
+        &["close", "tt-5"],
+        &[
+            "create",
+            "bd's own",
+            "--id",
+            "tt-6",
+            "--ephemeral",
+            "-t",
+            "message",
+        ],
+    ] {
+        bd.run(args, None).unwrap();
+    }
+    let ids = |bd: &Bd| bd.tasks().unwrap().into_keys().collect::<Vec<_>>();
+    assert_eq!(ids(&bd), ["tt-1", "tt-2", "tt-3"], "bd's export omits them");
+
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    assert_eq!((moved.tasks, moved.comments), (5, 2));
+    let there = server.task("tt-4");
+    assert_eq!(
+        [
+            &there["title"],
+            &there["description"],
+            &there["parent"],
+            &there["labels"][0]
+        ],
+        ["Scratch", "words", "tt-1", "red"]
+    );
+    assert_eq!(server.task("tt-5")["status"], "closed");
+    assert_eq!(server.task("tt-6"), Value::Null);
+
+    // bd's copy gets them as ordinary tasks, which nobody put back.
+    let quiet = |seq| Mirrored {
+        seq,
+        ..Default::default()
+    };
+    assert_eq!(mirror(&bd, &server, moved.seq).unwrap(), quiet(moved.seq));
+    assert_eq!(ids(&bd), ["tt-1", "tt-2", "tt-3", "tt-4", "tt-5"]);
+    let now = bd.tasks().unwrap();
+    assert_eq!(now["tt-4"].fields["title"], "Scratch");
+    assert_eq!(now["tt-4"].comments[0]["text"], "Said on it");
+    assert_eq!(mirror(&bd, &server, moved.seq).unwrap(), quiet(moved.seq));
+    assert_eq!(bd.tasks().unwrap(), now);
+
+    server.change(
+        "tt-4",
+        json!({ "title": "Kept", "labels": [], "updated_at": "2099-01-01T00:00:00Z" }),
+    );
+    let seq = moved.seq + 1;
+    assert_eq!(mirror(&bd, &server, moved.seq).unwrap(), quiet(seq));
+    let now = bd.tasks().unwrap();
+    assert_eq!(now["tt-4"].fields["title"], "Kept");
+    assert!(now["tt-4"].labels().is_empty());
+}
+
+/// A tracker whose bd answers the reads of a move with `plain`, `all`, `infra` and `listed`: what bd
+/// 1.2.2 printed for two records under one id. bd 1.4 makes no second one, but keeps those it finds
+/// when it upgrades a tracker.
+fn answering([plain, all, infra, listed]: [&str; 4]) -> Option<(tempfile::TempDir, Bd)> {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, mut bd) = tracker_with(&[])?;
+    let real = std::env::split_paths(&bd.path)
+        .map(|d| d.join("bd"))
+        .find(|f| f.is_file())
+        .unwrap();
+    let stub = dir.path().join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    for (name, said) in [
+        ("plain", plain),
+        ("all", all),
+        ("infra", infra),
+        ("listed", listed),
+        ("version", "bd version 1.2.2 (6c124203e: 6c124203e771)\n"),
+    ] {
+        std::fs::write(stub.join(name), said).unwrap();
+    }
+    let script = format!(
+        r#"#!/bin/sh
+case "$*" in
+"export --include-memories") cat '{0}/plain' ;;
+"export --all") cat '{0}/all' ;;
+"export --include-infra") cat '{0}/infra' ;;
+"list --include-templates --all --limit 0 --json") cat '{0}/listed' ;;
+version) cat '{0}/version' ;;
+*) exec '{1}' "$@" ;;
+esac
+"#,
+        stub.display(),
+        real.display()
+    );
+    let file = stub.join("bd");
+    std::fs::write(&file, script).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bd.path = format!("{}:{}", stub.display(), bd.path);
+    Some((dir, bd))
+}
+
+const ORDINARY: &str = r#"{"_type":"issue","id":"tt-4","title":"Ordinary","status":"open","priority":2,"issue_type":"task","created_at":"2026-12-25T10:44:14Z","created_by":"fern","updated_at":"2026-12-25T10:44:14Z"}"#;
+const SCRATCH: &str = r#"{"_type":"issue","id":"tt-4","title":"Scratch","status":"open","priority":2,"issue_type":"task","created_at":"2026-12-25T10:44:28Z","created_by":"fern","updated_at":"2026-12-25T10:44:28Z","ephemeral":true}"#;
+
+fn moves_nothing_for_tt_4(said: [&str; 4]) {
+    let Some((_dir, bd)) = answering(said) else {
+        return;
+    };
+    let server = Fake::default();
+    assert_eq!(
+        import(&bd, &server).unwrap_err(),
+        "bd has both an ordinary and an ephemeral record under the same id: tt-4. Nothing was moved. Leave one under each id, then try again."
+    );
+    assert!(server.staged.borrow().is_empty(), "nothing was sent");
+    bd.run(&["create", "Still open"], None).unwrap();
+}
+
+#[test]
+fn an_id_an_ordinary_task_shares_with_an_ephemeral_record_moves_nothing() {
+    let message = r#"{"_type":"issue","id":"tt-4","title":"Note","status":"open","priority":2,"issue_type":"message","created_at":"2026-12-25T10:44:09Z","created_by":"fern","updated_at":"2026-12-25T10:44:09Z","ephemeral":true}"#;
+    for ephemeral in [SCRATCH, message] {
+        moves_nothing_for_tt_4([ORDINARY, ephemeral, ORDINARY, "[]"]);
+    }
+}
+
+#[test]
+fn an_id_an_ephemeral_task_shares_with_a_hidden_ordinary_message_moves_nothing() {
+    let hidden = r#"{"_type":"issue","id":"tt-4","title":"Original","status":"open","priority":2,"issue_type":"message","created_at":"2026-12-25T10:44:26Z","created_by":"fern","updated_at":"2026-12-25T10:44:27Z"}"#;
+    moves_nothing_for_tt_4(["", SCRATCH, hidden, "[]"]);
+}
+
+#[test]
+fn an_id_an_ephemeral_task_shares_with_a_template_moves_nothing() {
+    let template = r#"[{"id":"tt-4","title":"Pattern","status":"open","priority":2,"issue_type":"task","created_at":"2026-12-25T10:44:35Z","updated_at":"2026-12-25T10:44:35Z","is_template":true}]"#;
+    moves_nothing_for_tt_4(["", SCRATCH, "", template]);
+}
+
+#[test]
+fn a_bd_that_cant_make_an_ephemeral_task_ordinary_moves_nothing() {
+    let Some((_dir, bd)) = answering(["", SCRATCH, "", "[]"]) else {
+        return;
+    };
+    let server = Fake::default();
+    assert_eq!(
+        import(&bd, &server).unwrap_err(),
+        "This bd can't make a task created with --ephemeral an ordinary one: tt-4. Nothing was moved. Update bd, then try again."
+    );
+    assert!(server.staged.borrow().is_empty(), "nothing was sent");
+    bd.run(&["create", "Still open"], None).unwrap();
+}
+
+/// Whether this machine's bd is too old for a move with ephemeral tasks. CI's never is.
+fn too_old(bd: &Bd) -> bool {
+    let old = !bd.keeps_ephemeral().unwrap();
+    assert!(
+        !old || std::env::var_os("CI").is_none(),
+        "CI's bd is too old"
+    );
+    if old {
+        eprintln!("skipped: this machine's bd is older than 1.4");
+    }
+    old
+}
+
+#[test]
+fn a_repeat_move_takes_what_the_last_one_left_of_an_ephemeral_task() {
+    let Some((_dir, bd)) = tracker_with(&[
+        &["create", "Scratch", "--id", "tt-4", "--ephemeral"],
+        &["comment", "tt-4", "Said on it"],
+    ]) else {
+        return;
+    };
+    if too_old(&bd) {
+        return;
+    }
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    server.change(
+        "tt-4",
+        json!({ "title": "Kept", "updated_at": "2099-01-01T00:00:00Z" }),
+    );
+    let mirrored = mirror(&bd, &server, moved.seq).unwrap();
+    assert!(mirrored.put_back.is_empty(), "{mirrored:?}");
+    let left = bd.ephemeral().unwrap().0;
+    assert!(left.is_empty(), "one record under the id: {left:?}");
+
+    let again = Fake::default();
+    let moved = import(&bd, &again).unwrap();
+    assert_eq!((moved.tasks, moved.comments), (1, 1));
+    assert_eq!(again.task("tt-4")["title"], "Kept");
+    assert_eq!(again.comments("tt-4"), ["Said on it"]);
+}
+
 /// Gets a task into a locked bd behind Yoke's back, as `bd dolt pull` or an older bd's plain
 /// `bd import` can.
 fn slip_in(bd: &Bd, task: &Task, comments: &[Value]) {

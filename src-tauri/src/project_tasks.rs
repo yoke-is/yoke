@@ -50,17 +50,22 @@ const FIELDS: &[&str] = &[
     "started_at",
     "closed_at",
 ];
-/// What bd exports that isn't kept: `owner` is an email address, and the rest bd works out.
+/// What bd exports that isn't kept: `owner` is an email address, `ephemeral` and `wisp_type` say when
+/// bd may delete a task, which the server never does, and the rest bd works out.
 const LEFT_OUT: &[&str] = &[
     "_type",
     "id",
     "owner",
+    "ephemeral",
+    "wisp_type",
     "dependencies",
     "comments",
     "dependency_count",
     "dependent_count",
     "comment_count",
 ];
+/// bd's own records, which its plain export leaves out: made with `--ephemeral`, they aren't tasks.
+const BDS_OWN: &[&str] = &["agent", "role", "message"];
 /// Set when a task is made. bd never changes them, so a copy isn't compared by them.
 const MADE: &[&str] = &["created_at", "created_by"];
 
@@ -271,6 +276,100 @@ impl Bd {
             tasks.insert(task.id.clone(), task);
         }
         Ok((tasks, memories))
+    }
+
+    /// The tasks made with `--ephemeral`, which bd's plain export and its lists leave out, and the ids
+    /// of the other records made so, which aren't tasks.
+    fn ephemeral(&self) -> Result<(BTreeMap<String, Task>, BTreeSet<String>), String> {
+        let (mut tasks, mut others) = (BTreeMap::new(), BTreeSet::new());
+        for line in self.run(&["export", "--all"], None)?.lines() {
+            if !line.trim_start().starts_with('{') {
+                continue;
+            }
+            let row: Row = serde_json::from_str(line).map_err(|e| format!("bd export: {e}"))?;
+            let is = |k: &str| row.get(k) == Some(&Value::Bool(true));
+            let kind = row.get("issue_type").and_then(Value::as_str);
+            if !is("ephemeral") {
+                continue;
+            }
+            if is("is_template") || kind.is_some_and(|k| BDS_OWN.contains(&k)) {
+                others.extend(row.get("id").and_then(Value::as_str).map(str::to_string));
+                continue;
+            }
+            let task = Task::from_bd(row)?;
+            tasks.insert(task.id.clone(), task);
+        }
+        Ok((tasks, others))
+    }
+
+    /// The ids of the ordinary records that aren't tasks, which don't move. `export --all` can't say:
+    /// it gives only the ephemeral one of two records under one id.
+    fn hidden(&self) -> Result<BTreeSet<String>, String> {
+        let bad = |e| format!("bd's hidden records: {e}");
+        let infra = self.run(&["export", "--include-infra"], None)?;
+        let infra = infra.lines().filter(|l| l.trim_start().starts_with('{'));
+        let mut rows: Vec<Value> =
+            (infra.map(serde_json::from_str).collect::<Result<_, _>>()).map_err(bad)?;
+        rows.retain(|r| {
+            r["issue_type"]
+                .as_str()
+                .is_some_and(|k| BDS_OWN.contains(&k))
+        });
+        let list = [
+            "list",
+            "--include-templates",
+            "--all",
+            "--limit",
+            "0",
+            "--json",
+        ];
+        let listed: Vec<Value> = serde_json::from_str(&self.run(&list, None)?).map_err(bad)?;
+        rows.extend(listed.into_iter().filter(|r| r["is_template"] == true));
+        Ok((rows.iter().filter_map(|r| r["id"].as_str()))
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// Everything that moves: what `export` gives, and the tasks it leaves out. bd before 1.4 took an
+    /// ordinary and an ephemeral record under one id, gives each the other's comments, and an upgrade
+    /// keeps both, so that is refused.
+    fn all(&self) -> Result<Held, String> {
+        let (tasks, memories) = self.export()?;
+        let (mut all, others) = self.ephemeral()?;
+        let hidden = match all.is_empty() {
+            true => BTreeSet::new(),
+            false => self.hidden()?,
+        };
+        let shared: Vec<&str> = (tasks.keys())
+            .filter(|id| others.contains(*id) || all.contains_key(*id))
+            .chain(hidden.iter().filter(|id| all.contains_key(*id)))
+            .map(String::as_str)
+            .collect();
+        if !shared.is_empty() {
+            return Err(format!(
+                "bd has both an ordinary and an ephemeral record under the same id: {}. Nothing was moved. Leave one under each id, then try again.",
+                few(&shared)
+            ));
+        }
+        if !all.is_empty() && !self.keeps_ephemeral()? {
+            let ids: Vec<&str> = all.keys().map(String::as_str).collect();
+            return Err(format!(
+                "This bd can't make a task created with --ephemeral an ordinary one: {}. Nothing was moved. Update bd, then try again.",
+                few(&ids)
+            ));
+        }
+        all.extend(tasks);
+        Ok((all, memories))
+    }
+
+    /// Whether `update --persistent` makes an ephemeral task an ordinary one. Before 1.4 bd keeps it
+    /// among the ephemeral ones, where no import reaches it any more.
+    fn keeps_ephemeral(&self) -> Result<bool, String> {
+        let said = self.run(&["version"], None)?;
+        let version = said.lines().find_map(|l| l.strip_prefix("bd version "));
+        let mut parts = version.unwrap_or_default().split(['.', ' ']);
+        let mut next = || parts.next().and_then(|n| n.parse::<u32>().ok());
+        Ok(next().zip(next()).is_some_and(|v| v >= (1, 4)))
     }
 
     /// Every status bd takes: its own and any the project configured.
@@ -607,7 +706,7 @@ pub(crate) fn finished(server: &dyn Server) -> Result<bool, String> {
 /// Sends every task and memory to the server and compares what it holds with bd. Returns its counts of them.
 fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
     let as_sent = |(key, text): (&String, &String)| json!({ "key": key, "text": text });
-    let (tasks, memories) = bd.export()?;
+    let (tasks, memories) = bd.all()?;
     let tasks: Vec<Value> = tasks.values().map(Task::to_send).collect();
     let memories: Vec<Value> = memories.iter().map(as_sent).collect();
     let mut held = json!({});
@@ -639,7 +738,7 @@ fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
         }
         after = page["next"].clone();
     }
-    let (here, memories) = bd.export()?;
+    let (here, memories) = bd.all()?;
     let here: BTreeMap<String, Value> = here
         .iter()
         .map(|(id, t)| (id.clone(), t.to_send()))
@@ -817,6 +916,9 @@ pub fn mirror_while(
         .ok_or("The project server sent tasks Yoke can't read.")?;
     let (here, remembered) = bd.export()?;
     let statuses = bd.statuses()?;
+    // Read once a task isn't among bd's ordinary ones.
+    let mut ephemeral: Option<BTreeMap<String, Task>> = None;
+    let mut to_keep = Vec::new();
     let mut rows = String::new();
     let mut wanted = Vec::new();
     let mut known = BTreeSet::new();
@@ -835,7 +937,21 @@ pub fn mirror_while(
                 continue;
             }
         }
-        let held = here.get(&task.id);
+        let mut held = here.get(&task.id);
+        // One made with `--ephemeral`: bd takes no ordinary task beside it, so it becomes one.
+        let made_ephemeral = held.is_none() && {
+            if ephemeral.is_none() {
+                ephemeral = Some(match bd.keeps_ephemeral()? {
+                    true => bd.ephemeral()?.0,
+                    false => BTreeMap::new(),
+                });
+            }
+            held = ephemeral.as_ref().and_then(|e| e.get(&task.id));
+            held.is_some()
+        };
+        if made_ephemeral {
+            to_keep.push(task.id.clone());
+        }
         let differs = !held.is_some_and(|h| h.same(&task));
         let mut said = comments.remove(&task.id).unwrap_or_default();
         let has = |c: &Value| held.is_some_and(|h| h.comments.iter().any(|h| same_comment(h, c)));
@@ -858,7 +974,8 @@ pub fn mirror_while(
                 .filter(|c| !has(c))
                 .collect();
         }
-        if !differs && said.is_empty() {
+        // Making it ordinary may date it as changed, so it is written even when it is the same.
+        if !differs && said.is_empty() && !made_ephemeral {
             continue;
         }
         own_ids(&task.id, &mut said, &here);
@@ -913,6 +1030,9 @@ pub fn mirror_while(
     }
     if !go_on() {
         return Err(NotMirrored::Stopped);
+    }
+    for id in &to_keep {
+        bd.write(&["update", "--persistent", "--", id], None)?;
     }
     for (held, task) in &prepared {
         prepare(bd, held, task)?;
