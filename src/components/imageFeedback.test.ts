@@ -117,7 +117,57 @@ describe("an image's feedback toolbar", () => {
     el.querySelector<HTMLButtonElement>('[aria-label="Thumbs down"]')!.click();
     await flush();
     expect(chat.sendError.get("p")).toBe("Couldn't send your reaction. Try again.");
-    expect(el.querySelector<HTMLButtonElement>('[aria-label="Thumbs down"]')!.disabled).toBe(false);
+    expect(el.querySelector<HTMLButtonElement>('[aria-label="Thumbs down"]')!.hasAttribute("aria-disabled")).toBe(false);
+  });
+
+  it("sends one reaction however often the chat is redrawn before it is through", async () => {
+    let through = (_: boolean) => {};
+    sendMessage.mockImplementationOnce(() => new Promise<boolean>((r) => { through = r; }));
+    const button = (el: HTMLElement, name: string) => el.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)!;
+    button(await toolbar(), "Thumbs up").click();
+    const redrawn = await toolbar();
+    button(redrawn, "Thumbs up").click();
+    button(redrawn, "Thumbs down").click();
+    await flush();
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(button(redrawn, "Thumbs up").getAttribute("aria-disabled")).toBe("true");
+    // The message's other image isn't held up.
+    const other = await toolbar(1);
+    expect(button(other, "Thumbs up").hasAttribute("aria-disabled")).toBe(false);
+    // The buttons drawn meanwhile work again once it is through.
+    through(false);
+    await flush();
+    expect(button(redrawn, "Thumbs down").hasAttribute("aria-disabled")).toBe(false);
+    button(redrawn, "Thumbs down").click();
+    await flush();
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the keyboard on the pressed button through the send and the redraw after it", async () => {
+    const { keepingFocus } = await import("../dom");
+    const { imageTools } = await import("./imageFeedback");
+    const { messageImage } = await import("./messageImage");
+    // The thread's first message is on the page twice: in the chat, and in the thread panel.
+    const chatCopy = document.createElement("div");
+    const threadCopy = document.createElement("div");
+    const fill = () => {
+      chatCopy.replaceChildren(messageImage(PNG, "After", "p", imageTools(p as never, "m1#0"), 2));
+      threadCopy.replaceChildren(messageImage(PNG, "After", "p", imageTools(p as never, "m1#0", true), 2));
+    };
+    document.body.replaceChildren(chatCopy, threadCopy);
+    for (const at of [chatCopy, threadCopy]) for (const name of ["Thumbs up", "Thumbs down"]) {
+      fill();
+      const button = () => at.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)!;
+      const pressed = button();
+      pressed.focus();
+      pressed.click();
+      expect(pressed.disabled).toBe(false);
+      expect(document.activeElement).toBe(pressed);
+      keepingFocus(fill);
+      expect(button()).not.toBe(pressed);
+      expect(document.activeElement).toBe(button());
+      await flush();
+    }
   });
 
   it("gives a guest reactions but not Annotate, which attaches from the host's Mac", async () => {
@@ -145,6 +195,34 @@ describe("an image's feedback toolbar", () => {
     expect(recipient).toBe("Option B");
     expect(help).toBe(false);
     expect(decodeReply(context)).toMatchObject({ id: "m1", source, image: 2, option: "B", text: "[Option B, image 2: Dark header]" });
+  });
+
+  it("holds Choose and the reactions for one send across a redraw, and keeps the keyboard on Choose", async () => {
+    const { keepingFocus } = await import("../dom");
+    const { imageTools } = await import("./imageFeedback");
+    const { messageImage } = await import("./messageImage");
+    chat.sendError.clear();
+    let through = (_: boolean) => {};
+    sendMessage.mockImplementationOnce(() => new Promise<boolean>((r) => { through = r; }));
+    const fill = () => document.body.replaceChildren(messageImage(PNG, "B: Dark header", "p", imageTools(p as never, "m1#0"), 2));
+    const button = (name: string) => document.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)!;
+    fill();
+    const pressed = button("Choose option B");
+    pressed.focus();
+    pressed.click();
+    expect(document.activeElement).toBe(pressed);
+    keepingFocus(fill);
+    expect(button("Choose option B")).not.toBe(pressed);
+    expect(document.activeElement).toBe(button("Choose option B"));
+    expect(button("Choose option B").getAttribute("aria-disabled")).toBe("true");
+    button("Choose option B").click();
+    button("Thumbs up").click();
+    await flush();
+    expect(sendMessage).toHaveBeenCalledOnce();
+    through(false);
+    await flush();
+    expect(button("Choose option B").hasAttribute("aria-disabled")).toBe(false);
+    expect(chat.sendError.get("p")).toBe("Couldn't send your choice. Try again.");
   });
 
   it("shows the viewer's choice pressed, and doesn't send it twice", async () => {
