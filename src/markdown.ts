@@ -4,6 +4,8 @@
 // It produces a tree of plain strings, never HTML, so
 // the renderer only ever creates text nodes: markup in a message shows as text.
 
+import { trimSpace } from "./whiteSpace";
+
 export type Inline =
   | { kind: "text"; text: string }
   | { kind: "strong" | "em"; children: Inline[] }
@@ -162,7 +164,7 @@ const DOMAIN = new RegExp(`(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:${DOMA
 const DOMAIN_AFTER = /[\p{L}\p{N}.@/_\\-]/u;
 
 // A fence closes on a line of at least as many of its marks, so a longer fence can hold a shorter one.
-const FENCE = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/;
+const FENCE = /^\p{White_Space}*(`{3,}|~{3,})\s*([^\s`]*)/u;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*(\d{1,9})[.)]\s+(.*)$/;
@@ -213,7 +215,7 @@ export function afterPrefix(prefix: string, words: string): string {
   return [prefix, words].filter(Boolean).join(QUOTE.test(first) || FENCE.test(first) || listItem(first) ? "\n" : " ");
 }
 
-export const closesCodeFence = (line: string, marker: string) => line.trim().startsWith(marker);
+export const closesCodeFence = (line: string, marker: string) => trimSpace(line).startsWith(marker);
 
 /** A stretch of a draft that shows as code once sent: its backticks or fence lines (`tick`), or the code they hold. */
 export type CodeRange = { start: number; end: number; kind: "tick" | "code" };
@@ -373,7 +375,7 @@ function parseBlocks(src: string, depth: number): Block[] {
       continue;
     }
     // A host's thread names its images by reference (chatImages.ts), with their data URL's length.
-    const image = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.(\d+)(?:\.\d+\.\d+)?)\)$/.exec(line.trim());
+    const image = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.(\d+)(?:\.\d+\.\d+)?)\)$/.exec(trimSpace(line));
     if (image) {
       flushPara();
       flushList();
