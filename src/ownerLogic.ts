@@ -9,6 +9,9 @@ export interface AgentOwner {
   /** The signed-in person's id, when this is an earlier account of theirs (`mark_earlier_accounts`
    *  in src-tauri/src/owners.rs says what proves it). */
   same_as?: string | null;
+  /** The signed-in person's id, when only a matching name links this account to them and they
+   *  haven't said whether its agents are theirs (src/components/ownerAsk.ts asks). */
+  ask?: string | null;
 }
 
 /** The signed-in person. */
@@ -37,12 +40,12 @@ export function ownerLine(o: AgentOwner | null | undefined): string | null {
 /** The owner line's tooltip: where the name came from. */
 export function ownerTitle(o: AgentOwner, guest = false): string {
   return o.this_mac
-    ? `Owner: ${o.name.trim()}, named from ${guest ? "the host's Mac account" : "this Mac's account"} (nobody was signed in to Yoke)`
-    : `Owner: ${o.name.trim()}, signed in to Yoke`;
+    ? `${o.name.trim()}'s agent, named from ${guest ? "the owner's Mac account" : "this Mac's account"} (nobody was signed in to Yoke)`
+    : `${o.name.trim()}'s agent, named from their Yoke sign-in`;
 }
 
 /** Machine location comes from the project, independently of the owner's name source. */
-const place = (host: string, guest: boolean) => host === "local" ? guest ? "the host's Mac" : "this Mac" : host;
+const place = (host: string, guest: boolean) => host === "local" ? guest ? "the owner's Mac" : "this Mac" : host;
 
 /** A local agent's own owner is redundant on a host row, but never on a remote or guest row.
  *  Compare accounts (`isViewer`), not display names alone: two people can share a name. */
