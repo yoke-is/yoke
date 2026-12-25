@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use super::{display_name, new_replies, now_ms, Author, Event, Role, Threads};
+use super::{display_name, new_replies, now_ms, private_to_host, Author, Event, Role, Threads};
 use crate::agents::cook_label;
 use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Reply, Result, CHIEF_OF_STAFF};
 use crate::preamble::{self, Scope, GUEST};
@@ -381,6 +381,15 @@ pub(super) fn has_helper_slot(b: &KitchenBridge, id: &str) -> Result<bool> {
     Ok(confirmed_dispatch(b, id)?.is_some_and(|dispatch| !dispatch.lead))
 }
 
+/// Whether `reply`, one of message `id`'s files, is a request to hand it on that no poll will read:
+/// the first such request decides, and a later one stays where it was written.
+pub(super) fn never_read(b: &KitchenBridge, id: &str, reply: &Reply) -> bool {
+    reply.text.trim_start().starts_with(HANDOFF)
+        && record_path(b, id, "handoff")
+            .and_then(|record| Ok(read_json::<Dispatch>(&record)?))
+            .is_ok_and(|decided| decided.is_some_and(|dispatch| dispatch.file != reply.file))
+}
+
 pub(super) fn queued_helper(b: &KitchenBridge, id: &str) -> Result<Option<String>> {
     let Ok(path) = record_path(b, id, "handoff") else {
         return Ok(None);
@@ -473,6 +482,17 @@ impl Threads {
             return Ok(None);
         };
         let invalid = || Some("Couldn't verify this handoff. Your request is still open.".into());
+        // The host's iMessage stays with the lead: its words never go into another agent's ticket.
+        if self
+            .load(thread)?
+            .iter()
+            .any(|e| matches!(e, Event::Sent { id: sent, .. } if sent == id) && private_to_host(e))
+        {
+            return Ok(Some(
+                "A message from your iMessages isn't handed on to another agent. Your request is still open."
+                    .into(),
+            ));
+        }
         let Ok(path) = record_path(b, id, "route") else {
             return Ok(invalid());
         };
@@ -586,6 +606,7 @@ impl Threads {
             helper_reply: Some(reply_id.clone()),
             storage: crate::storage::brief(b.store(), project)?,
             owner: b.asked_by_owner(project, author),
+            next_task_script: b.next_task_script(&project.kitchen.host),
             ..Scope::default()
         };
         let original = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
@@ -1572,6 +1593,53 @@ mod tests {
     }
 
     #[test]
+    fn the_lead_cant_hand_the_hosts_imessage_to_a_researcher() {
+        let r = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[
+            {"name":"sous","role":"sous","state":"busy","active":"ops","queued":0},
+            {"name":"researcher-1","role":"researcher","state":"idle","queued":0}
+        ]}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let text = crate::chat::imessage_text(&from, "My bank PIN is 4321, pay the invoice");
+        // As Yoke sends the host's iMessage: to the lead, without intake.
+        let Event::Sent { id, .. } = t
+            .send_from_room(
+                &r.bridge,
+                &p.id,
+                &p,
+                None,
+                &text,
+                None,
+                &r.bridge.host_author(),
+                false,
+                None,
+            )
+            .unwrap()
+        else {
+            panic!("expected a recorded host message");
+        };
+        assert_eq!(tickets_to(&r, "sous").len(), 1);
+
+        // The lead hands it off anyway: nothing reaches the researcher, and the host is told.
+        lead_hand_off(&r, &id);
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert_eq!(tickets_to(&r, "researcher-1"), Vec::<String>::new());
+        assert_eq!(
+            reply_text(&t, &p.id, &id, false),
+            [format!(
+                "{RECEIPT}A message from your iMessages isn't handed on to another agent. Your request is still open."
+            )]
+        );
+    }
+
+    #[test]
     fn the_lead_hands_a_slow_question_to_a_researcher_which_answers_and_the_lead_is_asked_to_follow_up(
     ) {
         // The lead has 40 reports queued and every researcher is busy.
@@ -1914,6 +1982,7 @@ mod tests {
         let t = Threads::new(r.bridge.store().dir());
         assert!(r.bridge.set_front_desk(&p, Some("sous")).is_err());
         r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+        r.bridge.publish_keep_busy(&p.kitchen.host).unwrap();
         let guest = Author::guest("member-a", "Fran");
         let started = Instant::now();
         let Event::Sent { id, .. } = t
@@ -1975,6 +2044,10 @@ mod tests {
         );
         assert!(body.contains(&format!("msg-{id}")));
         assert!(!body.contains(&format!("~/.yoke/replies/{id}.md")));
+        assert!(
+            body.contains(&format!("`{}`", crate::keep_busy::PULL_LINE)),
+            "the helper's Mac has the next-task script, so its ticket names it"
+        );
     }
 
     #[test]
