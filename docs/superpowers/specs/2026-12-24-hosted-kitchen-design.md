@@ -157,7 +157,7 @@ How they were worked out, from the host's prices on 2026-12-24 [S1]: $0.0385 per
 **Limits that protect the person and Yoke**
 
 - **Bought credits only.** A machine needs an account that has bought credits. The 100 free sign-up credits alone would give every new account four hours of computing, which invites abuse. So this can't open to outside people until credits can be bought.
-- **A monthly cap** that the person sets, 5,000 credits unless changed. At the cap no more hours are bought. The machine stops when its paid minutes end, and says why. The daily charge counts toward the cap but still goes through.
+- **A monthly cap** that covers everything the machine charges in a calendar month (UTC), storage included. It is 5,000 credits unless the person changes it. Storage for the days left is set aside first: an hour is bought only if what is spent, that hour and 4 credits for each day left still fit. When one doesn't, the machine stops as its paid minutes end, and says why. So storage never goes past the cap, even for a machine that stays stopped. The lowest cap is 150 credits, which holds 31 days of storage and one hour. A cap can't be set below what is spent plus the storage left; the page says that number, and that Delete ends storage.
 - **A loss check.** Once a day the service compares each machine's use at the host with what was paid, through a second key that can only read usage. It counts disk requests too. Past $5 of loss in a month it stops the machine and tells the person and the team. This catches mining.
 - **A total cap** for the hosting account, set by DROdio. New machines stop being made at 80% of it.
 
@@ -203,8 +203,8 @@ The hosting company's name joins the page once it is chosen. Whether Yoke needs 
 ## 9. Rollout
 
 1. **Offline build** (Chunks 1–8), against a stand-in host and stand-in vendor programs. No account, no spending, no contact with another company. Nothing shows in the app.
-2. **Team trial** (Chunk 9), two weeks, only after D, G and K are a yes. One Standard machine, at most $200, for people DROdio names. They can't have bought credits yet, so they are on a trial list that the server's operator sets. For them the meter records every hour and charge but takes no credits, and DROdio's $200 pays. The total cap stops the trial at that amount. Measure memory, processor, disk and disk requests per agent, wake time, sign-ins that survive sleep, the true cost, and each item in §11.
-3. **Invited people** (Chunk 10), at most 10, only after C, H, I and J are done and the trial list is empty.
+2. **Team trial** (Chunk 9), two weeks, only after D, G and K are a yes. One Standard machine, at most $200, for people DROdio names. They can't have bought credits yet, so they are on a trial list that the server's operator sets. For them the meter records every hour and charge but takes no credits, and DROdio's $200 pays. The total cap stops the trial at that amount. Measure memory, processor, disk and disk requests per agent, wake time and the true cost. The checks in §11 come first.
+3. **Invited people** (Chunk 10), at most 10, only after C, H, I and J are done, every must-pass check in §11 has passed, and the trial list is empty.
 4. **Everyone**, on DROdio's word.
 
 ## 10. What needs DROdio
@@ -222,13 +222,23 @@ The hosting company's name joins the page once it is chosen. Whether Yoke needs 
 
 ## 11. Not checked yet
 
-Everything about the host comes from its public documentation. Nothing was run. The trial must confirm:
+Everything about the host comes from its public documentation. Nothing was run.
 
-- a key with only create, start, stop, delete, read and `proxy` can set the size at creation, and mint the two-minute passes in §3;
-- a connection without a valid pass is refused without waking the machine;
-- SSH runs through the machine's private address;
-- agents can be kept from the host's control socket inside the machine;
-- `claude auth login` works over SSH, and both sign-ins survive sleep and image updates;
+**Must pass before anyone is invited.** These protect sign-ins, isolation and Stop. A no, or no clear answer, keeps invitations off, and only a new passing check changes that:
+
+1. a pass opens one machine's private address, and nothing else on it or on any other machine;
+2. a connection with no pass, an expired one or another machine's is refused without waking the machine, and a stopped machine stays stopped;
+3. SSH runs privately through that address, end to end;
+4. the service's key can mint those passes, and is refused commands, files, consoles and checkpoints;
+5. agents can't reach the host's control socket or the node's key;
+6. `claude auth login` and `codex login --device-auth` work over SSH, both sign-ins survive sleep, and no Yoke process sees them;
+7. Stop and Delete do what §4 says on the real host.
+
+The trial checks 1–5 and 7 with the stand-in programs and a marker secret first. Nobody enters a real sign-in until they pass. Check 6 with a real sign-in comes last.
+
+**To measure.** These shape prices and comfort, and don't block by themselves:
+
+- the memory, processor, disk and disk requests an agent really uses;
 - how long a wake takes with four agents, and whether each resumes its conversation;
 - how a person's disk moves to a newer image, since security updates depend on it.
 
@@ -250,9 +260,9 @@ I'm not a lawyer. The terms are quoted so that one can check them.
 - **Chunks 1–8 are offline.** No account, purchase or message to another company, and no real vendor program in an image. They use a stand-in host and stand-in programs. Only Chunks 9 and 10 touch a real host, each after the answers it names.
 - **Nothing shows in the app** until Chunk 9 for the trial list, and Chunk 10 for invited people.
 - **Limits and times** in this spec are settings with the stated defaults.
-- **Lines are net and include tests.** About 5,900 in all. A chunk that passes its number by a third stops and says why.
+- **Lines are net and include tests.** About 6,000 in all. A chunk that passes its number by a third stops and says why.
 
-Chunks 1 and 3 can start at once. 2 and 7 need 1. 4 needs 3. 5 needs 2 and 3. 6 needs 2 and 3. 8 needs 2–7. 9 needs 8 and D, G and K. 10 needs 9 and C, H, I and J.
+Chunks 1 and 3 can start at once. 2 and 7 need 1. 4 needs 3. 5 needs 2 and 3. 6 needs 2 and 3. 8 needs 2–7. 9 needs 8 and D, G and K. 10 needs 9 with every must-pass check passed, and C, H, I and J.
 
 ### Chunk 1: The node on Linux
 
@@ -286,7 +296,7 @@ Review: adversarial (access, deletion, Stop).
 Implements: §5
 Interfaces: consumes Chunk 3's `state` and `stop`, and the ledger's `debit` · produces the hourly and daily charges, the cap, the loss check, the total cap, and the 30-day keep
 Operating point: real money, up to 100 machines.
-Done when: tests with a moved clock show: 25 credits runs a Standard machine for a full hour and then stops it; 24 with no minutes left refuses the start; minutes survive sleep; a retry charges once; a gap in readings isn't charged; a ledger outage that starts before the paid time ends allows the paid minutes plus 60, bills none of the 60, and then stops; the cap stops buying, not paid minutes; an account with only sign-up credits is refused; an account on the trial list is metered and not charged, and stops at the total cap; a disk isn't deleted unless all three emails went. The "has bought credits" rule reads the entry that buying credits writes. If that isn't on main yet, everyone outside the trial list is refused.
+Done when: tests with a moved clock show: 25 credits runs a Standard machine for a full hour and then stops it; 24 with no minutes left refuses the start; minutes survive sleep; a retry charges once; a gap in readings isn't charged; a ledger outage that starts before the paid time ends allows the paid minutes plus 60, bills none of the 60, and then stops; the cap stops buying, not paid minutes; over a full 30-day and 31-day month, with the hours used at once in the first days and the machine stopped for the rest, hours and storage together never pass the cap, and a cap too low for the storage left is refused; an account with only sign-up credits is refused; an account on the trial list is metered and not charged, and stops at the total cap; a disk isn't deleted unless all three emails went. The "has bought credits" rule reads the entry that buying credits writes. If that isn't on main yet, everyone outside the trial list is refused.
 Net LOC: about 700.
 Review: adversarial (money, deletion).
 
@@ -329,9 +339,9 @@ Review: plain.
 ### Chunk 9: Team trial
 
 Implements: §9 (step 2), §11
-Interfaces: consumes Chunks 1–8, D, G and K · produces the real host connection, the trial's numbers, and an answer to each item in §11
+Interfaces: consumes Chunks 1–8, D, G and K · produces the real host connection, the trial's numbers, and a recorded `pass`, `fail` or `unknown` for each must-pass check in §11, with the date and image version
 Operating point: one machine, two weeks, at most $200, people DROdio names.
-Done when: DROdio's yes to D, G and K is recorded before the account is opened; Stop, a stale pass after Stop, Delete, and running out of paid time are each run once on the real machine; the measured numbers replace the guesses in §5; every item in §11 is answered, and one that fails has a decision written here.
+Done when: DROdio's yes to D, G and K is recorded before the account is opened; Stop, a stale pass after Stop, Delete, and running out of paid time are each run once on the real machine; checks 1–5 and 7 are recorded as passed with stand-in programs before the first real sign-in; the measured numbers replace the guesses in §5. A failed check ends the trial with invitations off. Changing the design to fix it starts that check again.
 Net LOC: about 250.
 Review: adversarial.
 
@@ -340,8 +350,8 @@ Review: adversarial.
 Implements: §7, §9 (step 3)
 Interfaces: consumes Chunk 9, C, H, I and J · produces the changed promises and the invited list
 Operating point: at most 10 invited people.
-Done when: C, H, I and J are recorded as done; the trial list is empty; the privacy page is live before the first invited person; the changes in §7 land in the same PR that opens the list; an account not on the list is refused (test).
-Net LOC: about 50, plus the privacy page in the website's repository.
+Done when: C, H, I and J are recorded as done; the trial list is empty; the privacy page is live before the first invited person; the changes in §7 land in the same PR that opens the list; the server reads the recorded checks itself, and tests show that one `fail`, one `unknown`, one missing or one from an older image version each refuse every invited account; an account not on the list is refused.
+Net LOC: about 120, plus the privacy page in the website's repository.
 Review: adversarial.
 
 ## Sources
