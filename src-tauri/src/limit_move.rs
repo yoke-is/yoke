@@ -16,6 +16,7 @@ use crate::store::{read_json, write_json, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
+use std::sync::Arc;
 
 mod remote;
 pub use remote::{remote_accounts, remote_hosts, Remote};
@@ -37,6 +38,9 @@ const LEAD_PENDING: &str = "lead_pending";
 const LEAD_BUTTON_PENDING: &str = "lead_button_pending";
 const LEAD_UNDO_PENDING: &str = "lead_undo_pending";
 static MOVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Each project's [`resending`] lock, by its store's folder and its id.
+type Resending = BTreeMap<(std::path::PathBuf, String), Arc<std::sync::Mutex<()>>>;
+static RESENDING: std::sync::Mutex<Resending> = std::sync::Mutex::new(BTreeMap::new());
 /// A watcher pass that left an agent where it was: the account it would go to has no live sign-in,
 /// or the agent, paused on a limit, couldn't move at all ([`Stay`]).
 const REFUSED: &str = "refused";
@@ -1488,6 +1492,16 @@ pub(crate) struct TicketRoute {
 
 type TicketRoutes = BTreeMap<String, BTreeMap<String, TicketRoute>>;
 
+/// Held while a limit's reset or asking again sends `project`'s messages again, from reading which
+/// have gone to recording what it sent. A reset frees the agent before its messages go, and without
+/// this the other would take one for still unsent and send a second copy.
+pub(crate) fn resending(store: &Store, project: &str) -> Arc<std::sync::Mutex<()>> {
+    let mut all = RESENDING.lock().unwrap_or_else(|e| e.into_inner());
+    all.entry((store.dir().into(), project.into()))
+        .or_default()
+        .clone()
+}
+
 /// Record the replacement only once Kitchen confirms the new ticket's ID.
 pub(crate) fn record_ticket_move(
     store: &Store,
@@ -2486,6 +2500,8 @@ impl Mover for Live<'_> {
             };
             record_ticket_move(store, &c.project, original, route)
         };
+        let resending = resending(store, &c.project);
+        let sending = resending.lock().unwrap_or_else(|e| e.into_inner());
         let problem = release_in_place(
             &|args| self.b.kitchen_call(&k.host, &k.name, args),
             &|| self.stopped(),
@@ -2493,6 +2509,7 @@ impl Mover for Live<'_> {
             &handed_over(store, &c.project)?,
             &c.name,
         )?;
+        drop(sending);
         record_release(store, self.threads, c, problem);
         Ok(())
     }
