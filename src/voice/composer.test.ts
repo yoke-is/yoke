@@ -668,6 +668,42 @@ describe("the format buttons", () => {
     remove(0, 3);
     expect(box.value).toBe("k so **");
     remove(0, 7);
+    // Every format a press puts on a selection is followed: one on each line, or beside a space.
+    const pick = async (words: string, from: number, to: number, press: HTMLButtonElement, was: string) => {
+      box.setRangeText(words, 0, box.value.length, "end");
+      box.setSelectionRange(from, to);
+      press.click();
+      expect(box.value).toBe(was);
+    };
+    await pick("one\ntwo", 0, 7, bold, "**one**\n**two**");
+    remove(4, 12);
+    expect(box.value).toBe("ono");
+    await pick("ship it now", 0, 8, bold, "**ship it** now");
+    remove(8, 10);
+    expect(box.value).toBe("ship i now");
+    await pick("one\ntwo", 0, 7, bold, "**one**\n**two**");
+    box.setSelectionRange(5, 5);
+    type(" more ");
+    await send();
+    expect(sent.at(-1)).toBe("**one more** \n**two**");
+    for (const [one, two] of [[bold, italic], [italic, bold]]) {
+      box.setRangeText("ship", 0, box.value.length, "end");
+      box.setSelectionRange(0, 4);
+      one.click();
+      two.click();
+      expect(box.value).toBe("***ship***");
+      remove(6, 10);
+      expect(box.value).toBe("shi");
+      expect(box.selectionStart).toBe(3);
+      box.setRangeText("one\ntwo", 0, box.value.length, "end");
+      box.setSelectionRange(0, 7);
+      one.click();
+      two.click();
+      expect(box.value).toBe("***one***\n***two***");
+      remove(5, 19);
+      expect(box.value).toBe("on");
+      remove(0, 2);
+    }
     // Two formats turned on with no words yet go together, whichever came first.
     for (const [one, two] of [[bold, italic], [italic, bold]]) {
       one.click();
@@ -819,13 +855,15 @@ describe("the format buttons", () => {
       document.getSelection()!.collapseToStart();
       box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }));
     };
+    // The words are letters and a number: marks, list markers and spaces aside.
+    const wordsIn = (text: string) => text.replace(/\d+\.|[-*_~\s]/g, "");
     const shown: string[] = [];
     for (let i = 0; i < 250; i++) {
       let said = "";
       const did: string[] = [];
       const steps = 3 + next(6);
       for (let k = 0; k < steps; k++) {
-        const r = next(14);
+        const r = next(16);
         if (r < 5) {
           const word = `${next(4) ? "" : " "}w${k}${next(3) ? " " : ""}`;
           type(word);
@@ -848,6 +886,15 @@ describe("the format buttons", () => {
         } else if (r < 11) {
           box.setSelectionRange(box.value.length, box.value.length);
           did.push("end");
+        } else if (r > 13) {
+          const at = [...box.value.matchAll(/w\d/g)].map((m) => m.index);
+          if (!at.length) continue;
+          const [a, z] = [at[next(at.length)], at[next(at.length)]].sort((x, y) => x - y);
+          box.setSelectionRange(a, z + 2 + (box.value[z + 2] === " " ? next(2) : 0));
+          const b = buttons[next(buttons.length)];
+          b.click();
+          box.setSelectionRange(box.value.length, box.value.length);
+          did.push(`${b.getAttribute("aria-label") ?? b.title} on ${a}-${z}`);
         } else if (r < 12) {
           if (!key("Enter", { shiftKey: true })) type("\n");
           did.push("line");
@@ -855,7 +902,7 @@ describe("the format buttons", () => {
           const n = 1 + next(6);
           erase(n);
           did.push(`erase ${n}`);
-          said = box.value.replace(/^ *(- |\d+\. )|[*_~\s]/gm, "");
+          said = wordsIn(box.value);
         }
       }
       if (!said || next(2)) {
@@ -869,7 +916,7 @@ describe("the format buttons", () => {
       // it is the whole message.
       const got = (sent.at(-1) ?? "").replace(/(^|\n) *\d+\.$|^\s*-$/, "");
       const words = parseMarkdown(got).map((b) => JSON.stringify(b)).join();
-      if (/[*_~]/.test(words) || got.replace(/^ *(- |\d+\. )|[*_~\s]/gm, "") !== said) shown.push(`${did.join("|")}: ${draft} => ${got}`);
+      if (/[*_~]/.test(words) || wordsIn(got) !== said) shown.push(`${did.join("|")}: ${draft} => ${got}`);
     }
     expect(shown).toEqual([]);
     vc.el.remove();

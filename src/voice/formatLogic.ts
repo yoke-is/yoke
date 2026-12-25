@@ -213,10 +213,14 @@ function closingAt(text: string, at: number): FormatSpan | undefined {
 /** `ends` as the draft reads: each where its format's closing mark begins, with that format. */
 function settled(ends: Ends, text: string): { at: number; span?: FormatSpan }[] {
   const out: { at: number; span?: FormatSpan }[] = [];
+  // After a letter the draft as it stands says which format ends there, in one read for all of them.
+  const plain = new Map<number, FormatSpan>();
+  if (ends.length) for (const s of formatSpans(text)) if (isInline(s.kind)) plain.set(s.end - s.close, s);
   let past = -1;
   for (const at of [...new Set(ends)].sort((a, b) => a - b)) {
+    // Inside the mark before it: no end of its own.
     if (at < past) continue;
-    const span = closingAt(text, at);
+    const span = (/[^\s*_~`]/.test(text[at - 1] ?? "") && plain.get(at)) || closingAt(text, at);
     out.push({ at, span });
     if (span) past = span.end;
   }
@@ -298,6 +302,8 @@ export function tidied(text: string, ends: Ends): string {
 }
 
 function tidiedAt(text: string, at: number): string {
+  // Only a space or another mark before it leaves anything to do.
+  if (/[^\s*_~`]/.test(text[at - 1] ?? "")) return text;
   const { pairs, held } = atCaret(text, at);
   const pair = pairs[pairs.length - 1];
   if (pair) {
@@ -331,7 +337,14 @@ export function press(text: string, start: number, end: number, f: Format, ends:
   const e = toggleFormat(left, from, to, f);
   if (!e) return null;
   const now = left.slice(0, e.start) + e.insert + left.slice(e.end);
-  still = settled(nested([...endsAfter(still, e, now, f !== "ul" && f !== "ol" && f !== "fence"), ...movedEnds(still.filter((x) => x >= e.start && x < e.end), left, now)], now, e.to), now).map((x) => x.at);
+  // Each format a selection takes ends where its own marks do, and so does one it had, whose marks
+  // the new ones can go around. In a run of marks (`***`) the draft says which are whose.
+  const inEdit = still.filter((x) => x >= e.start && x < e.end);
+  const kinds = new Set([f, ...settled(inEdit, left).map((x) => x.span?.kind)]);
+  let last = e.start + e.insert.length;
+  while (marked(now, last)) last++;
+  const put = start !== end && isInline(f) ? formatSpans(now).filter((s) => kinds.has(s.kind) && isInline(s.kind) && s.end - s.close >= e.start && s.end <= last) : [];
+  still = settled(nested([...put.map((s) => s.end - s.close), ...endsAfter(still, e, now, f !== "ul" && f !== "ol" && f !== "fence"), ...movedEnds(inEdit, left, now)], now, e.to), now).map((x) => x.at);
   if (left === text) return { edit: e, ends: still };
   const { same, after } = unchanged(text, now);
   return { edit: { start: same, end: text.length - after, insert: now.slice(same, now.length - after), from: e.from, to: e.to }, ends: still };
