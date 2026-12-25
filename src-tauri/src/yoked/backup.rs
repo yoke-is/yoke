@@ -79,6 +79,9 @@ const MIDWAY: &str =
 const PARTIAL: &str =
     "The project's folder doesn't hold its whole history (a shallow or partial clone), so commits made there can't be saved.";
 
+/// The reasons that would have passed had there been another try.
+const PASSING: [&str; 5] = [FAILED, UNREACHED, STOPPED, ASKED, MIDWAY];
+
 /// A project's repository and remote, as read when the app named its folder.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Repo {
@@ -933,6 +936,8 @@ fn ran_out(shared: &Arc<Shared>, id: &str) {
         if s.stopped() || !s.work.holds(id) {
             return;
         }
+        let goes = s.backup.saved.goes.get(&take.project).cloned();
+        let refused = goes.is_some_and(|r| s.backup.refused(&take.project, &r));
         let Some(t) = s.backup.saved.takes.get_mut(id) else {
             return;
         };
@@ -942,11 +947,14 @@ fn ran_out(shared: &Arc<Shared>, id: &str) {
         }
         let nothing = matches!(&all, Ok(all) if all.is_empty());
         t.unsaved = all.unwrap_or_default();
-        let why = match &t.why {
-            _ if nothing => None,
-            Some(why) if why == REFUSED => return,
-            _ => Some(FAILED),
-        };
+        let stands = t.why.as_deref().is_some_and(|w| {
+            let over = w == REFUSED && !refused;
+            !over && !PASSING.contains(&w)
+        });
+        if stands && !nothing {
+            return s.backup.keep();
+        }
+        let why = (!nothing).then_some(FAILED);
         if let Some(said) = s.backup.because(id, why, false) {
             let _ = s.record(said);
         }
@@ -986,8 +994,8 @@ fn settle(shared: &Arc<Shared>, working: &[Working]) {
         // Its agent dropped what a row was about.
         let nothing = matches!(&now, Some(Some(all)) if all.is_empty()) && !t.moved;
         // It isn't tried again now, whatever is answered or resumed.
-        let waited = [FAILED, UNREACHED, STOPPED, ASKED, MIDWAY].map(Some);
-        let gave_up = !t.over && !t.moved && !nothing && waited.contains(&t.why.as_deref());
+        let passing = t.why.as_deref().is_some_and(|w| PASSING.contains(&w));
+        let gave_up = !t.over && !t.moved && !nothing && passing;
         let left = any && (t.why.is_none() || t.moved);
         let mut s = shared.lock();
         if let (Some(all), Some(t)) = (now, s.backup.saved.takes.get_mut(&id)) {

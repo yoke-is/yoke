@@ -1616,3 +1616,25 @@ fn a_finish_out_of_time_with_all_of_it_saved_says_nothing() {
         assert_eq!(s.hears(&a)["ok"], true);
     }
 }
+
+#[test]
+fn a_finish_out_of_time_keeps_a_reason_that_stands() {
+    let mut r = project(private, SOON);
+    let (mut a, b) = (r.worker("a1"), r.worker("b1"));
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    fs::rename(&b.folder, r.at("aside")).unwrap();
+    std::os::unix::fs::symlink(&a.folder, &b.folder).unwrap();
+    commit(&a.folder, "whose");
+    s.sees_why(&mut r, "Another agent works in the same folder");
+    {
+        let mut n = r.n.shared.lock();
+        n.backup.call = Duration::ZERO;
+        let id = n.work.holding("a1", "t-1").unwrap();
+        n.backup.hold(&id);
+    }
+    a.ask("finish_task", json!({"task": "t-1"}));
+    s.until("finish");
+    let why = r.why();
+    assert!(why.contains("Another agent works"), "{why}");
+}
