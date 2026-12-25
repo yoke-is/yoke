@@ -21,23 +21,25 @@ import { icon, iconButton } from "./components/icons";
 import { placeArrivals } from "./components/channelsPanel";
 import { beadLabel } from "./boardLogic";
 import { threadLinked } from "./threadLogic";
+import { heldWords } from "./components/heldWords";
 import { oldLinks } from "./components/oldLinks";
 import { domainShare } from "./components/domainShare";
+import { ROLE_NAMES, roleName } from "./roleNames";
 import { Check, ChevronDown, Globe, History, Link, Mail, Users, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: below an
  *  Owner, above a Collaborator. */
 export type RoomRole = "owner" | "lead" | "collaborator" | "viewer";
 export const ROLES: readonly { role: RoomRole; label: string }[] = [
-  { role: "owner", label: "Owner" },
-  { role: "lead", label: "Team lead" },
-  { role: "collaborator", label: "Collaborator" },
-  { role: "viewer", label: "Viewer" },
+  { role: "owner", label: ROLE_NAMES.owner },
+  { role: "lead", label: ROLE_NAMES.lead },
+  { role: "collaborator", label: ROLE_NAMES.collaborator },
+  { role: "viewer", label: ROLE_NAMES.viewer },
 ];
 /** A role's name. No role is a Collaborator's; one this window doesn't know yet reads as the
  *  relay names it, never as another role. */
 export const roleLabel = (r: RoomRole | undefined) =>
-  !r ? "Collaborator" : ROLES.find((x) => x.role === r)?.label ?? `${r[0].toUpperCase()}${r.slice(1)}`;
+  roleName(r ?? "collaborator");
 
 export interface Member {
   id: string;
@@ -603,7 +605,7 @@ function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bea
   const open = openCards.get(p.id) === card.role;
   // Until the first read answers, a card can't tell whether its role has a link.
   const unread = !links.has(p.id);
-  const create = () => withContext(button([icon(Link, 14), "Create secret link"], () => createLink(p, card.role, bead, canvas), "btn primary link-action"), controlContext(`Create a ${card.label} secret link`, p));
+  const create = () => withContext(button([icon(Link, 14), "Create secret link"], () => createLink(p, card.role, bead, canvas), "btn primary link-action"), controlContext(`Create the ${card.label} secret link`, p));
   const joined = l && l.joined !== null ? h("span", { class: "share-joined" }, joinedText(l.joined)) : null;
   const toggle = () => toggleCard(p, card.role);
   const roleKey = `share-role-${p.id}-${card.role}`;
@@ -1045,7 +1047,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         "div",
         { class: "room-held" },
         h("b", {}, recipient ? `${nameOf(x.member)} → ${recipient}${x.hire || x.offer ? "" : ": "}` : `${nameOf(x.member)}: `),
-        x.hire || x.offer ? null : x.text,
+        ...(x.hire || x.offer ? [] : heldWords(x.text, p.id, `share ${p.id} ${x.member} ${x.id}`)),
         // The host approves the destination and the accompanying context.
         context ? h("pre", { class: `room-context${context.thread ? " thread-context" : ""}`, ...(context.thread ? { tabindex: "0" } : {}) }, context.text) : null,
         " ",
@@ -1219,6 +1221,19 @@ export function hostOwnerAgents(p: Project): SharedOwnerAgent[] {
 export async function removeOwnerAgent(p: Project, a: SharedOwnerAgent): Promise<string | null> {
   try {
     setRoom(p.id, await call<RoomView | null>("room_act", { id: p.id, act: "remove_agent", member: a.member, agent: a.name }));
+    render();
+    return null;
+  } catch (e) {
+    void load(p.id);
+    return (e as UiError)?.message || "That didn't go through. Try again.";
+  }
+}
+
+/** The host's Stop of what the project's messages have an Owner's agent doing: it stays in the
+ *  project. Resolves to why it failed, if it did. */
+export async function stopOwnerAgent(p: Project, a: SharedOwnerAgent): Promise<string | null> {
+  try {
+    setRoom(p.id, await call<RoomView | null>("room_act", { id: p.id, act: "stop_agent", member: a.member, agent: a.name }));
     render();
     return null;
   } catch (e) {

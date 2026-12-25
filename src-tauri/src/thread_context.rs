@@ -459,8 +459,12 @@ pub(crate) fn conversation(
             name
         }
     };
+    let private = crate::chat::private_ids(events);
     let mut messages = Vec::new();
     for (event_index, e) in events.iter().enumerate() {
+        if crate::chat::host_only(e, &private) {
+            continue;
+        }
         let (id, at, text, by, label, context, group, posted) = match e {
             Event::Sent {
                 id,
@@ -658,6 +662,9 @@ pub(crate) fn conversation(
     // another reply never changes the key an already queued ticket names.
     let mut bot_rows = HashMap::new();
     for (event_index, e) in events.iter().enumerate() {
+        if crate::chat::host_only(e, &private) {
+            continue;
+        }
         let (id, at, text, from, kind) = match e {
             Event::Reply {
                 id,
@@ -751,6 +758,45 @@ mod tests {
             .iter()
             .map(|r| r["text"].as_str().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn a_mac_only_root_is_not_an_exported_thread_context() {
+        let events = vec![
+            sent(
+                "mac-only",
+                1,
+                "<!-- yoke:imessage quoted private -->\nMAC_ONLY_WORDS",
+                None,
+                None,
+            ),
+            sent("next", 2, "Continue", Some("mac-only"), None),
+        ];
+        for author in [Author::guest("robin", "Robin"), Author::default()] {
+            assert!(conversation(&events, &view(), "mac-only", "next", &author).is_err());
+        }
+    }
+
+    #[test]
+    fn mac_only_rows_stay_out_of_an_agents_public_thread_context() {
+        let events = vec![
+            sent("root", 1, "Ordinary question", None, None),
+            sent("mac-only", 2, "<!-- yoke:imessage quoted private -->\nMAC_ONLY_WORDS", Some("root"), None),
+            serde_json::from_value(serde_json::json!({"type":"reply","id":"mac-only","at":3,"text":"MAC_ONLY_ANSWER","file":"private.md","is_final":true,"seq":1})).unwrap(),
+            sent("next", 4, "Continue", Some("root"), None),
+        ];
+        for author in [Author::guest("robin", "Robin"), Author::default()] {
+            let mut events = events.clone();
+            if let Some(Event::Sent { author: sender, .. }) = events.last_mut() {
+                *sender = author.clone();
+            }
+            let (_, data) = conversation(&events, &view(), "root", "next", &author).unwrap();
+            assert!(texts(&data).contains(&"Ordinary question"));
+            let words = data.to_string();
+            assert!(!words.contains("MAC_ONLY_WORDS"));
+            assert!(!words.contains("MAC_ONLY_ANSWER"));
+            assert!(!words.contains("mac-only"));
+        }
     }
 
     #[test]

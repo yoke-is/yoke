@@ -58,6 +58,11 @@ it("explains Keep before Undo and reloads the backend's confirmed Off state afte
   expect(el.textContent).toContain("Atlas is kept. Turn off Keep");
 });
 
+it("says how long a follow-up message can hold up Undo", async () => {
+  const el = autoscaleSection(vi.fn(async () => ({ enabled: true, note: "", last: {}, pending: null })) as never); await flush();
+  expect(el.innerHTML).toContain("an agent that is busy, kept or, for up to a day, has a follow-up message Yoke may still have to send again cannot be retired");
+});
+
 it("says that a message may still wait for the agent when Undo is refused for it", async () => {
   const call = vi.fn(async (cmd: string) => {
     if (cmd === "autoscale_undo") throw "A person's message may still wait for that agent. Undo its addition once that is answered or cancelled.";
