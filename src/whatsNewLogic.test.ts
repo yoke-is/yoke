@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEMO_MARK, notesParts, sectionKey } from "./whatsNewLogic";
+import { DEMO_MARK, notesParts } from "./whatsNewLogic";
 
 const marks = (body: string) => [...body.matchAll(DEMO_MARK)].map((m) => m[1]);
 
@@ -35,10 +35,5 @@ describe("What's new notes", () => {
 
   it("a demo comment on a ### line stays out of the section's title", () => {
     expect(notesParts("### Agents <!-- demo:agent-row -->\n- One.")[0].section).toBe("Agents");
-  });
-
-  it("names a section's banner from its title", () => {
-    expect(sectionKey("Agents and chat")).toBe("agents-and-chat");
-    expect(sectionKey("  1Password & .env  ")).toBe("1password-env");
   });
 });

@@ -199,7 +199,7 @@ let badge = 0;
 
 /** Whether Yoke is the app in front, its window showing. */
 export const inFront = () => document.visibilityState === "visible" && document.hasFocus();
-const looking = (thread: string) => inFront() && state.mode.kind === "view" && state.view === "chat" && (state.role === "guest" || state.selected === thread);
+const looking = (thread: string) => inFront() && state.mode.kind === "view" && state.view === "chat" && state.selected === thread;
 
 function showBadge() {
   const n = attention.count();
@@ -241,8 +241,6 @@ const settled = new Set<string>();
 
 /** Which channel an item is in; undefined when that isn't known yet. */
 function placeOf(thread: string, i: Item): string | undefined {
-  // Something posted unasked is always in General.
-  if (i.key.startsWith("posted|")) return GENERAL;
   return channels?.of(thread, idOf(i)) ?? (settled.has(`${thread}|${idOf(i)}`) ? GENERAL : undefined);
 }
 const onScreen = (thread: string): OnScreen => (i) => {
@@ -331,8 +329,10 @@ export function bannerAboutTask(thread: string, title: string, body: string) {
  *  `admitted`: they're let in, without which Approve can't go. */
 export function tellAboutRequest(thread: string, news: string, admitted: boolean) {
   const name = state.projects.find((p) => p.id === thread)?.name;
-  const body = admitted ? "Approve or deny it in the Inbox." : "Admit them in Share first, or deny it in the Inbox.";
-  if (!inFront()) void call("notify", { thread, title: name ? `${news} · ${name}` : news, body, inbox: true }).catch(() => {});
+  // Someone who only joined projects has no Inbox: what waits for them is in the chat.
+  const inbox = state.role !== "guest";
+  const body = !inbox ? "Approve or deny it in the chat." : admitted ? "Approve or deny it in the Inbox." : "Admit them in Share first, or deny it in the Inbox.";
+  if (!inFront()) void call("notify", { thread, title: name ? `${news} · ${name}` : news, body, ...(inbox ? { inbox } : {}) }).catch(() => {});
   else if (!inboxShown()) toast(`${news}${name ? ` in ${name}` : ""}. ${body}`, { plain: true });
 }
 
@@ -364,7 +364,7 @@ export function noteSeen(threads: Iterable<string>) {
 
 /** What the chat on screen shows is read. */
 function readShown() {
-  const shown = state.role === "guest" ? state.joined?.room : state.selected;
+  const shown = state.selected;
   if (shown && looking(shown)) attention.read(shown, onScreen(shown));
   showBadge();
 }
