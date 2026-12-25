@@ -533,8 +533,10 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .threads-row:hover { background: var(--side-hover); }
 .threads-row.current { background: var(--side-sel); font-weight: 600; }
 .threads-row .icon { flex: none; color: var(--muted); }
-/* In the one line the channels run in while sketching in a small window. */
-main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threads-row { width: auto; padding-block: 1px; }
+/* As wide as its words in the one line the channels run in, so they show beside it: in a small window
+   while sketching, and in the host's with the terminal open. */
+main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threads-row,
+.window:not(.compact-guest) > main.chat.narrow:has(> .term-drawer) .threads-row { width: auto; padding-block: 1px; }
 .compact-guest .threads-row { margin-bottom: 4px; }
 @media (pointer: coarse) { .compact-guest .threads-row { min-height: 44px; } }
 .threads-unread { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--ink); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
