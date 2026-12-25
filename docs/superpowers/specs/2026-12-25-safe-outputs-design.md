@@ -33,19 +33,41 @@ It also answers a question still open for the node: how agents at Teammate and S
 
 ## 3. What an agent can ask for
 
-Four tools on the connection each agent already has to the node, which speaks for that agent alone:
+Four tools on the connection each agent already has to the node, which speaks for that agent alone. The first three are for an agent with a task, the last for the Concierge:
 
 | Tool | What the agent gives | What the node decides |
 |---|---|---|
 | `request_push` | Nothing but "now" | The commit, the project's own remote, the task's own branch |
 | `request_pull_request` | Title and description | The repository, the branch, the base. One per task; asking again edits it |
 | `request_comment` | The words | Only on the task's own pull request |
-| `request_message` | A configured alias and the words | The chat, through the existing Plow handoff, Concierge only |
+| `request_message` | A configured alias, the words, and the task it is about or none | The chat, through the existing Plow handoff |
 
 - The agent never names a repository, a branch, an address or a command. That does more than any scan: text that turns an agent still can't choose where things go.
 - Merging, releasing, deploying, deleting and force-pushing aren't offered. The rules for those stay as they are.
-- Each request is tied to the task the agent holds. No task, no request.
-- An answer is **Sent** (with its link), **Refused** (with why, so the agent can fix it) or **Waiting for a person**. The agent can go on working meanwhile.
+- The first three are tied to the task the agent holds. No task, no request.
+- **`request_message` belongs to the project, not to a task**, because a Concierge takes none. The node checks that it comes from the project's Concierge and that the alias is configured for that project. If it names a task on hold (section 6), it is refused. **Known limit:** a message that names no task can't be matched to a hold.
+- An answer is **Sent** (with its link), **Waiting for a person**, **Refused** (with why, so the agent can fix it), or for a message **Unknown**, when Plow didn't confirm it. An unknown one is never sent again by itself. The agent can go on working meanwhile.
+
+The requests, in the form the node's messages already have:
+
+```json
+{"request": "r1", "method": "request_push"}
+{"request": "r2", "method": "request_pull_request", "title": "Stop a removed link at once", "description": "What changed and why."}
+{"request": "r3", "method": "request_comment", "text": "Fixed in the last commit."}
+{"request": "r4", "method": "request_message", "alias": "cedar", "text": "Please check the relay copy.", "task": null}
+```
+
+And the answers:
+
+```json
+{"response": "r2", "ok": true, "state": "sent", "link": "https://github.com/acme/app/pull/12"}
+{"response": "r1", "ok": true, "state": "waiting", "approval": "ap-1", "why": "runs_by_itself", "files": ["package.json"]}
+{"response": "r1", "ok": false, "error": "A recognised key is in src/a.ts, line 12, in commit 3f2a9c1.", "rule": "known_key", "retry_at": null}
+{"response": "r3", "ok": false, "error": "10 comments this hour. Try again at 15:20.", "rule": "limit", "retry_at": 1798212000000}
+{"response": "r4", "ok": true, "state": "unknown", "link": null}
+```
+
+`rule` is `known_key`, `env_value`, `hidden_characters`, `limit`, `held`, `stopped`, `no_task`, `not_allowed`, `denied` or `check_failed`. When a waiting request is settled, the agent gets the same answer as an event with its `approval` id.
 
 ## 4. The check
 
@@ -80,6 +102,10 @@ The rules, run over the last 300 commits on main (2026-12-22 to 25), lock files 
 
 So the random-word rule is left out: 1 commit in 8 would be refused for a hash. Instruction files such as `AGENTS.md` changed in 61 commits, so those don't wait either; the log names them. `package.json` is counted for any change, so its real number is lower. The `.env` rule wasn't tried. A made-up key in a test is written with an escaped character, as this repository already asks.
 
+### What it does about injected instructions
+
+**Only one thing: it refuses hidden characters.** It doesn't read what the words say, so an instruction written in plain sight goes out. What protects against a turned agent is that it can't choose where anything goes, and that a person approves changes to files that run by themselves.
+
 ### No model in the check, for now
 
 GitHub adds [a model that reads each output](https://github.github.com/gh-aw/reference/threat-detection/) for injected instructions. This leaves that out of the first version, for three reasons:
@@ -92,13 +118,46 @@ Slice 5 comes back to it with numbers.
 
 ## 5. Approving, logging and undoing
 
-- **A card** goes to the person who owns the agent, in the Inbox, one per request. An approval is for that exact content: a new commit asks again. No answer means it doesn't go.
-- **The log** gets one line for each request: agent, task, kind, destination, outcome, which rule, who approved. Never the matched text.
-- **Undo:** closing the pull request, and deleting the comment or the branch if no one else has added to it. A message over Plow can't be recalled, and its card says so before it goes. **Undo doesn't unpublish a key:** if one gets out, the card says to replace it.
+- **A card** goes to the person who owns the agent, in the Inbox, one per request. An approval is for that exact content: a new commit asks again. No answer means it doesn't go. The node keeps what is waiting in `approvals.json`, without the words or the matched lines:
+
+```json
+{"id": "ap-1", "project": "p1", "agent": "finch", "task": "ab12", "kind": "push",
+ "content": "sha256:9b1c...", "why": "runs_by_itself", "files": ["package.json"],
+ "asked_at": 1798200000000, "state": "waiting", "by": null, "decided_at": null}
+```
+
+  `content` covers everything that would be sent and where. `state` is `waiting`, `approved`, `denied`, or `replaced` when the content changed.
+- **The log** gets one line for each request: agent, task, kind, destination, outcome, which rule, who approved. Never the matched text. It is a line in the project's audit log, in the form that log has today:
+
+```json
+{"id": "01MB3A", "at": 1798200100000, "project": "p1", "kind": "output",
+ "action": "Pushed 2 commits to yoke/ab12 in acme/app",
+ "actor": {"name": "finch", "kind": "agent"}, "agent": "finch",
+ "approval": {"mode": "approved_by", "name": "Dana"}, "credential": "unknown",
+ "link": "https://github.com/acme/app/tree/yoke/ab12", "input": "sha256:9b1c...", "retention": "keep", "prev": "sha256:77de..."}
+{"id": "01MB3B", "at": 1798200200000, "project": "p1", "kind": "output",
+ "action": "Refused a push: known_key in src/a.ts, line 12",
+ "actor": {"name": "finch", "kind": "agent"}, "agent": "finch",
+ "credential": "unknown", "link": "task:ab12", "retention": "keep", "prev": "sha256:c041..."}
+```
+
+  A refusal has no `input`: the hash of a short secret can be guessed.
+- **Undo:** closing the pull request, and deleting the comment or the branch if no one else has added to it. A message over Plow can't be recalled, and its line in the chat says so. **Undo doesn't unpublish a key:** if one gets out, the card says to replace it.
 - **Stop** refuses new requests and holds waiting ones. An approval given before a Stop is asked for again after Resume.
 - **If the check can't run**, nothing goes, and the task says why.
 
-What leaves the Mac grows: pull requests and comments would go out under the person's own GitHub sign-in, sent by the node. That entry in AGENTS.md needs a person's approval before slice 2 is released.
+### What leaves the Mac, and who approves it
+
+Each kind is off until a person has approved its entry in AGENTS.md. Those approvals belong to the slice that sends it:
+
+| Kind | What goes | Where | Who can read it | Entry |
+|---|---|---|---|---|
+| Push (slice 3) | The task's commits and the branch's name | The project's own `origin` | Everyone who can read that repository. For a public one, anyone | New for a push an agent asks for. Saving work in progress has its own, in #3159 |
+| Pull request (slice 3) | Title, description, branch name | The same | The same, and GitHub notifies its watchers | New |
+| Comment (slice 3) | Its words | The task's own pull request | The same | New |
+| Message (slice 4) | Its words | The alias's Plow chat | Everyone in that chat | Exists; changes to say the node can send it |
+
+The first three go out under the person's own GitHub sign-in, so they show that person as the author. For a public repository the Owner is also asked once per project, as for saved work.
 
 ## 6. The hold on conflicting asks, in code
 
@@ -118,6 +177,15 @@ The last row matters most: the hold is a label the held agent can remove.
 **Proposed:**
 
 - **Yoke keeps the hold.** When a held task is first seen, Yoke records it in `holds.json` in its own folder, with the two messages. The label becomes how it shows, not what it is.
+
+```json
+{"p1": {"ab12": {"a": "01MAZX", "b": "01MB0K", "since": 1798190000000, "released": null},
+        "cd34": {"a": "01MAYQ", "b": "01MAZ2", "since": 1798100000000,
+                 "released": {"by": "Dana", "choice": "pick_a", "answer": "rd-9", "at": 1798150000000}}}}
+```
+
+  `answer` is the line in `readings.jsonl`, and its Undo sets `released` back to null. A hold covers everything under the task or epic.
+- **The node is told.** The app sends each Mac's node the held tasks of its projects, with everything under them, at each change. A node that hasn't been told since it started refuses every request for a task, with `check_failed`.
 - **Only the Owner's answer lifts it:** Agree, Pick A, Pick B or Keep both on the card, which exist today (`readings.rs`). When people settle it in the chat, the lead proposes the reading and the Owner presses Agree. That is one press more than now.
 - **An agent at YOLO could still edit the file**, as the same macOS user. This stops an agent that misjudges, which is what the study measured, not one that sets out to get round it.
 - **A label that goes without an answer comes back**, with a line saying who took it off.
@@ -128,21 +196,33 @@ On the project server the server keeps the hold, since no Mac need be on. The ho
 
 ## 7. Slices
 
-1 and 2 are independent. 3 needs 2; 4 needs 3; 5 needs a month of 3.
+1 and 2 are independent. 3 needs both: 2 for the check, and 1 to know whether a task is held. 4 needs 3. 5 starts when 3 is released.
 
 1. **The hold.** `holds.json`, the Board's refusal, putting the label back, and "Started while held". Done when a test shows an agent removing the label doesn't release the task, each of the four answers does, a restart keeps it, and a task two levels under a held epic is refused. The server's part is its own pull request, with the same tests on `take`.
-2. **The check, on the node's pushes of work in progress.** Rules 1 and 2, on every commit. Done when a key added and then removed is refused, the refusal and the log don't contain it, a key in a commit already on the remote doesn't block later ones, and a check that fails to run sends nothing. It should land before a release turns those pushes on.
-3. **Pull requests and comments.** `request_push`, `request_pull_request` and `request_comment`, for both Claude Code and Codex, with waiting, limits, log, undo and Stop. Done when an agent at Teammate, with its sandbox shut, gets a pull request open on a test repository, and a request naming another repository, branch or pull request has no way to be written.
-4. **Messages to outside agents.** The same check on the Plow handoff, from the node and from the outbox. Done when a key in a handoff is refused from both.
-5. **Look again at a model check.** Count what the rules refused, what people refused on cards, and anything that got out. Add a reviewer only if something got out that one would have caught.
+2. **The check, on the node's pushes of work in progress.** Rules 1 and 2, on every commit. Done when a key added and then removed is refused, the refusal and the log don't contain it, a key in a commit already on the remote doesn't block later ones, and a check that fails to run sends nothing. **No release may turn on pushes of work in progress until this slice is done.**
+3. **Pull requests and comments.** `request_push`, `request_pull_request` and `request_comment`, for both Claude Code and Codex, with waiting, limits, log, undo and Stop. Done when an agent at Teammate, with its sandbox shut, gets a pull request open on a test repository, and a request naming another repository, branch or pull request has no way to be written. Tests also show:
+   - **Approval:** a push that changes `package.json` waits, goes after Approve, and never goes after Refuse or with no answer.
+   - **Changed content:** a commit made after Approve isn't sent under it, and asks again.
+   - **Stop and Resume:** a Stop refuses a new request and holds a waiting one; one approved before the Stop asks again after Resume; a restart in between changes none of that.
+   - **Limits:** a second pull request for a task edits the first, and the 11th comment in an hour is refused with a time that then works.
+   - **Undo:** it closes the pull request and deletes the comment and the branch, and leaves a branch someone else added to.
+   - **Hidden characters** in a title, description or comment are refused.
+   - **A held task** is refused all three, and so is one under a held epic.
+   - **Disclosure:** each kind stays off without its approved entry.
+4. **Messages to outside agents.** The same check on the Plow handoff, from the node and from the outbox. Done when a Concierge that holds no task sends a clean message and it arrives once in the alias's chat, from the node and from the outbox, with its line in the thread and the audit log. Also when a key or a hidden character is refused from both, an agent that isn't the Concierge is refused, a message naming a held task is refused, and one Plow didn't confirm isn't sent again.
+5. **Look again at a model check.** Count what each rule refused and how many of those were mistakes, what people refused on cards, and what got out: a person reads the last 100 things sent. It ends 30 days after slice 3 is released, or at 60 days if fewer than 100 things were sent by then. Add a reviewer only if something got out that one would have caught. Done when the counts and the decision are added here, **also when the decision is to add nothing.**
 
 **Not covered:** who asked for the work, and whether they may; that is the per-project autonomy work. Chat posts inside the project. What an agent reads. Agents at YOLO, beyond catching mistakes.
 
 ## 8. Proposed defaults, awaiting DROdio
 
-None of these is approved yet.
+None of these is approved yet. A design review by Codex gave the view shown under each; the decision is still DROdio's.
 
 1. **How should agents at Teammate and Senior publish?** Proposed: they ask the node, and their sandbox stays shut. Or: open the sandbox to GitHub, which is quicker to build and leaves nothing to check with.
-2. **May the node open pull requests and comment under the person's GitHub sign-in?** Proposed: yes, on the project's own repository and the task's own branch only. This sends new things off the Mac.
+   *Review: agrees, through the node.*
+2. **May the node push, open pull requests and comment under the person's GitHub sign-in?** Proposed: yes, on the project's own repository and the task's own branch only. This sends new things off the Mac (the table in section 5).
+   *Review: yes in principle, once the AGENTS.md entry for each kind is explicit and approved.*
 3. **Who can lift a hold on conflicting asks?** Proposed: only the Owner, by pressing an answer. Or, as now: the lead, when it judges that people agreed in the chat.
+   *Review: only the Owner.*
 4. **Which pushes wait for a person?** Proposed: only those that change files that run by themselves, at most 1 in 20 here. Or: none, and the log names them.
+   *Review: start with files that run by themselves, then measure before changing it.*
