@@ -1467,7 +1467,9 @@ class Board {
     })) : null;
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
     close.addEventListener("click", () => void this.close());
-    return h("div", { class: "drawer-head" }, this.idChip(id, data, heading, canvasOpen), heading, h("span", { class: "drawer-actions" }, canvas, secretLink, talk, close));
+    const chip = this.idChip(id, data, heading, canvasOpen);
+    focusKeyed(chip.querySelector<HTMLElement>(".pill-open")!, "task-id");
+    return h("div", { class: "drawer-head" }, chip, heading, h("span", { class: "drawer-actions" }, canvas, secretLink, talk, close));
   }
 
   /** Press on a card: past a few pixels it is lifted and dropped on a column. ⌥ leaves it to drag-to-ask. */
@@ -1606,10 +1608,7 @@ class Board {
       again.focus({ preventScroll: true });
       if (keep.start !== null) again.setSelectionRange(keep.start, keep.end, keep.direction ?? undefined);
       if (keep.suggestions) restorePeopleSuggestions(again, keep.suggestions.activeId);
-    } else if (keyed && !focusAgain(keyed) && keyed.dataset.focusKey!.startsWith("task-lease")) {
-      // Nothing is said of the Mac that had the task any more: stay in the task, where Enter changes nothing.
-      this.el.querySelector<HTMLElement>(".drawer-head .pill-open")?.focus({ preventScroll: true });
-    }
+    } else if (keyed) focusAgain(keyed);
     const drawer = this.el.querySelector<HTMLElement>(".drawer");
     if (drawer && !drawer.hidden) {
       const close = drawer.querySelector<HTMLElement>("button.close");
@@ -2858,10 +2857,10 @@ class Board {
     press?.addEventListener("click", () => void this.stopOrAllow(b, act!));
     const said = h("div", { class: "task-lease-lines" }, ...lines.map((line) => h("p", {}, line)));
     // The keyboard goes to what a press led to and stays there, never on to the opposite button: a held
-    // Enter on Stop would allow it again as soon as its Mac answered.
+    // Enter on Stop would allow it again as soon as its Mac answered. Once the words go too, to the task's id.
     said.tabIndex = -1;
-    focusKeyed(said, "task-lease");
-    if (press) focusKeyed(press, `task-lease-${act}`, "task-lease");
+    focusKeyed(said, "task-lease", "task-id");
+    if (press) focusKeyed(press, `task-lease-${act}`, "task-lease", "task-id");
     return h("div", { class: "task-lease", "data-state": l.state }, said, press);
   }
 

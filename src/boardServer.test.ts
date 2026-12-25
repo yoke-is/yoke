@@ -160,3 +160,16 @@ it.each([
   expect(document.activeElement).not.toBe(document.body);
   f.el.remove();
 });
+
+it("keeps the keyboard in the task through the redraws that follow", async () => {
+  const f = await takenBoard({ stop: true });
+  f.button()!.focus();
+  // The agent finished: the reads this calls for find the task closed, and draw it again.
+  const closed = { ...beads[0], status: "closed" };
+  f.call.mockImplementation(async (cmd: string) => cmd === "beads_list" ? [closed] : { bead: closed, comments: [] });
+  f.set(null);
+  await vi.waitFor(() => expect(f.el.querySelector(".card")!.getAttribute("data-status")).toBe("done"));
+  await vi.waitFor(() => expect(f.el.querySelector<HTMLSelectElement>(".drawer .task-status select")!.value).toBe("done"));
+  expect(document.activeElement).toBe(f.el.querySelector(".drawer-head .pill-open"));
+  f.el.remove();
+});
