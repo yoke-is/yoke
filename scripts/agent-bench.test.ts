@@ -195,11 +195,33 @@ describe("a replay", { timeout: 30_000 }, () => {
     expect(readFileSync(join(r.dir, "results.jsonl"), "utf8")).toBe("");
   });
 
+  it("records nothing when Ctrl-C reaches git too, as it does from a terminal", () => {
+    const r = repo();
+    const git = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    r.put("git", `[ "$1" = reset ] && { kill -INT $PPID; kill -INT $$; }; exec ${git} "$@"`);
+    const { rows, status } = r.run("printf 42 > answer.txt", "echo PASS");
+    expect(status).toBe(130);
+    expect(rows).toEqual([]);
+  });
+
+  it("stops when a result can't be saved, rather than paying for the next", () => {
+    const r = repo();
+    const list = join(r.dir, "repo/scripts/agent-bench.json"), [task] = JSON.parse(readFileSync(list, "utf8"));
+    writeFileSync(list, JSON.stringify([task, { ...task, id: "t2" }]));
+    const agent = `echo x >> ${r.dir}/calls; printf 42 > answer.txt; mv ${r.dir}/results.jsonl ${r.dir}/moved; mkdir ${r.dir}/results.jsonl`;
+    const ran = spawnSync(process.execPath, r.args(agent, "echo PASS"), { env: r.env, encoding: "utf8" });
+    expect(ran.stdout).toContain("landed t1");
+    expect(ran.status).toBe(2);
+    expect(readFileSync(join(r.dir, "calls"), "utf8")).toBe("x\n");
+  });
+
   it("goes on to the next task when one can't be set up, and says so", () => {
     const r = repo();
-    r.put("npm", "echo registry is down >&2; exit 1");
+    const list = join(r.dir, "repo/scripts/agent-bench.json"), [task] = JSON.parse(readFileSync(list, "utf8"));
+    writeFileSync(list, JSON.stringify([task, { ...task, id: "t2" }]));
+    r.put("npm", `[ -e ${r.dir}/tried ] && exit 0; touch ${r.dir}/tried; echo registry is down >&2; exit 1`);
     const { rows, stderr, status } = r.run("printf 42 > answer.txt", "echo PASS");
-    expect(rows).toEqual([]);
+    expect(rows).toEqual([expect.objectContaining({ task: "t2", landed: true })]);
     expect(stderr).toBe("skipped t1: npm ci failed: registry is down\n");
     expect(status).toBe(1);
   });

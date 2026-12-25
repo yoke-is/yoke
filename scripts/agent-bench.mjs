@@ -102,7 +102,7 @@ function sh(command, { cwd, input = "", minutes, env = process.env }) {
       child.stdout.destroy();
       child.stderr.destroy();
     });
-    child.on("close", (code) => { 
+    child.on("close", (code) => {
       children.delete(child);
       // After Ctrl-C nothing goes on from here: a run cut short isn't a result.
       if (!stopping) resolve({ code, late, out, err });
@@ -177,8 +177,7 @@ ${task.ask}
 
 The change is \`git diff ${base} HEAD\`. List each finding with its file and line and what goes wrong. End with one last line: PASS if nothing Critical, High or Important is left, otherwise FAIL.`;
 
-async function replay(task, o, dir) {
-  const work = await copyBefore(task, dir, o.prompts);
+async function replay(task, o, dir, work) {
   const started = Date.now();
   const base = git(work, "rev-parse", "HEAD").trim();
   const env = agentEnv(dir);
@@ -224,8 +223,7 @@ async function replay(task, o, dir) {
 }
 
 /** Each task's tests must fail before its pull request and pass after it, or they judge nothing. */
-async function check(task, dir) {
-  const work = await copyBefore(task, dir, null);
+async function check(task, work) {
   const { verdict: before } = await grade(task, work);
   put(work, task.merged, git(ROOT, "diff", "--name-only", "--no-renames", "--diff-filter=AM", `${task.merged}^`, task.merged).trim().split("\n"));
   const { verdict: after } = await grade(task, work);
@@ -262,14 +260,20 @@ async function main() {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-bench-")));
     copies.add(dir);
     try {
-      if (command === "check") { if (!(await check(task, dir))) process.exitCode = 1; continue; }
-      const row = await replay(task, o, dir);
-      appendFileSync(o.results, `${JSON.stringify(row)}\n`);
+      let work;
+      try { work = await copyBefore(task, dir, command === "run" ? o.prompts : null); } catch (e) {
+        console.error(`skipped ${task.id}: ${e.message}`);
+        process.exitCode = 1;
+        continue;
+      }
+      if (command === "check") { if (!(await check(task, work))) process.exitCode = 1; continue; }
+      const row = await replay(task, o, dir, work);
+      // Ctrl-C from a terminal can end a git command first; let its handler run before this counts.
+      await sleep(50);
+      if (stopping) return;
       console.log(`${row.landed ? "landed" : "not landed"} ${task.id}: ${row.rounds} review rounds, ${row.cost === null ? "cost not reported" : `$${row.cost.toFixed(2)}`}${row.problem ? `, ${row.problem}` : ""}`);
-    } catch (e) {
-      // Only setting up can fail here, before any agent ran.
-      console.error(`skipped ${task.id}: ${e.message}`);
-      process.exitCode = 1;
+      // Said first, so a result that can't be saved is still seen. That ends the run: the next would be lost too.
+      appendFileSync(o.results, `${JSON.stringify(row)}\n`);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 }
