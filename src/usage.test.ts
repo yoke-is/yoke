@@ -113,7 +113,7 @@ describe("counting", () => {
   it("leaves out the agents of a project someone else hosts", async () => {
     mac = { ...mac, on: true, ask: false };
     const before = state.joined;
-    state.joined = { room: "theirs" } as typeof state.joined;
+    state.joined = [{ room: "theirs" }] as typeof state.joined;
     state.status.set("mine", { kitchen_id: "k", agents: [{ name: "x", backend: "claude" }] } as never);
     state.status.set("theirs", { kitchen_id: "g", agents: [{ name: "y", backend: "codex" }] } as never);
     await loadPerson();

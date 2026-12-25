@@ -4,7 +4,7 @@ import { call, render, state } from "./app";
 import { onCalled, onUsed } from "./called";
 import { closeX } from "./components/closeX";
 import { button, focusAgain, h } from "./dom";
-import { isGuestIn } from "./role";
+import { guestWindow, isGuestIn } from "./role";
 import { signedInYet } from "./signin";
 import { agentsSeen, featureOf, pageOf, type Page } from "./usageLogic";
 
@@ -161,7 +161,7 @@ export function usageNote(covered: boolean): HTMLElement | null {
   if (covered || closed || !view?.available || !(view.ask || problem)) return null;
   const on = (was ??= view.on);
   // The same element throughout, so a redraw or a save that failed keeps the keyboard's place.
-  const guest = state.role === "guest";
+  const guest = guestWindow();
   if (built?.guest !== guest) built = { el: noteEl(on, guest), guest };
   const actions = built.el.querySelector<HTMLElement>(".actions")!;
   for (const b of actions.children) b.setAttribute("aria-disabled", String(saving));
