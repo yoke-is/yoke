@@ -25,7 +25,7 @@ import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
-import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
+import { callOwner, isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
 import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
@@ -560,7 +560,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
 export async function steerMessage(p: Project, text: string, context?: string): Promise<boolean> {
   const why = steerRefusal(roleIn(p.id), routeIn(p, text), context, state.joined?.access);
   if (typeof why === "string") {
-    chat.sendError.set(p.id, why);
+    chat.sendError.set(p.id, callOwner(why, p.id));
     render();
     return false;
   }
@@ -787,7 +787,7 @@ export async function agentRequestAction(p: Project, id: string, action: "cancel
     return null;
   } catch (error) {
     await poll(p.id);
-    return agentActionError(error);
+    return callOwner(agentActionError(error), p.id);
   } finally {
     agentActions.delete(key);
     render();
@@ -1020,6 +1020,13 @@ export function replaceThread(id: string, events: ChatEvent[]) {
   noteThread(id, copy, viewerIn(id));
 }
 
+/** Read a joined project's channels again, after its messages: a message that came since the last
+ *  read would show in General until the next one. */
+export async function readJoined(id: string) {
+  const joined = await call<GuestView | null>("guest_view").catch(() => null);
+  if (joined?.room === id && state.joined?.room === id) state.joined = joined;
+}
+
 /** Drop a project's thread once this Mac has left it: joined again, it is read afresh. */
 export function forgetThread(id: string) {
   for (const m of [chat.threads, savedCopies, held, roomCounted]) m.delete(id);
@@ -1123,6 +1130,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     const requests = isGuestIn(id) ? [] : agent_requests;
     const requestChanged = requests !== undefined && JSON.stringify(chat.agentRequests.get(id) ?? []) !== JSON.stringify(requests);
     if (requests) chat.agentRequests.set(id, requests);
+    if (isGuestIn(id)) await readJoined(id);
     const took = takeLines(id, sent, polled);
     const events = took.copy;
     let errorsChanged = activityChanged;
