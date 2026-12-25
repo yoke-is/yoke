@@ -304,10 +304,13 @@ export function endsInFence(text: string): boolean {
 
 /** A code block's opening line, with any words ahead of its fence: its quote and indent, those words,
  *  the fence, and what comes after. */
-const OPENS = /^((?: {0,3}>(?: |$))*\s*)([`~]{0,2}[^\s`~][^`~]*)?(`{3,}|~{3,})([^`]*)$/;
+const OPENS = /^((?: {0,3}>(?: |$))*\s*)([`~]{0,2}[^\s`~][^`~]*)?(`{3,}|~{3,})([^]*)$/;
 
-/** Whether what comes after an opening fence can be the block's own: a language, a file, or attributes. */
-const isInfo = (after: string) => /[={]/.test(after) || (/^\s*[!-~]*\s*$/.test(after) && !/[@,;!?]|:\s*$/.test(after));
+/** Whether what comes after an opening fence can be the block's own: a language or a file, and attributes. */
+function isInfo(after: string): boolean {
+  const [, tag, rest] = /^\s*(\S*)([^]*)$/.exec(after)!;
+  return /^[!-~]*$/.test(tag) && !/[@;!?]|[,:]$/.test(tag) && /^(?:\s+(?:[\w-]+=(?:"[^"]*"|'[^']*'|\S+)|\{[^}]*\}))*\s*$/.test(rest);
+}
 
 /** What typing at `caret` leaves to do on a code block's opening line, for the words to go above it.
  *  Ahead of the fence they would break the block. After it the chat reads one word as the language and
@@ -315,7 +318,8 @@ const isInfo = (after: string) => /[={]/.test(after) || (/^\s*[!-~]*\s*$/.test(a
 function aboveFence(text: string, caret: number, ends: Ends): Followed | null {
   const line = linesAt(text, caret, caret)[0];
   const [, lead, ahead, fence, after] = OPENS.exec(text.slice(line.start, line.end)) ?? [];
-  if (!fence) return null;
+  // Backticks after it can be inline code still being typed.
+  if (!fence || after.includes("`")) return null;
   const from = line.start + lead.length;
   const put = (words: string, rest: string, to: number): Followed | null => {
     // Only a block that is closed: another is still being written.

@@ -821,6 +821,11 @@ describe("the format buttons", () => {
       ["```@app look\na\n```", "```@app look\na\n```"],
       ['```js title="a b"\na\n```', '```js title="a b"\na\n```'],
       ["```12:20:src/a.ts\na\n```", "```12:20:src/a.ts\na\n```"],
+      ["```rust,ignore\na\n```", "```rust,ignore\na\n```"],
+      ["```js {1,3} n=2\na\n```", "```js {1,3} n=2\na\n```"],
+      ["```Please run with FOO=1 now\na\n```", "Please run with FOO=1 now\n```\na\n```"],
+      ["```Run `npm ci` now\na\n```", "Run `npm ci` now\n```\na\n```"],
+      ["~~~Run `npm ci` now\na\n~~~", "Run `npm ci` now\n~~~\na\n~~~"],
       ["```\nnever closed", "```\nnever closed"],
     ]) {
       sent.length = 0;
