@@ -6,7 +6,7 @@ import { beadLabel } from "../boardLogic";
 import { call, render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
 import { andList } from "../addAgent";
-import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage, threadTurns } from "../chat";
+import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { afterPrefix, codeRanges, quoteRanges } from "../markdown";
@@ -28,6 +28,7 @@ import { isBareHelp } from "../help";
 import { chooseReply, clearReply, dropReplies, hasReplies, replyFor, swapReplies } from "../replyDrafts";
 import { dropThread, heldAt, openThread, parked, placeOf, places } from "../threadOpen";
 import { encodeReply, type ReplyReference } from "../replyLogic";
+import { threadTurns } from "../chat";
 import type { DraftAttachment } from "../attachLogic";
 import { sourceAnchor, sourceAt, sourceImage } from "../replySources";
 import { replyQuote } from "./replyQuote";
@@ -574,7 +575,15 @@ function showTo(b: Built) {
 }
 
 /** What the box's message answers: the one chosen, else the thread it is written in. */
-const answering = (p: Project): ReplyReference | null => replyFor(p.id) ?? (placeOf(p.id) ? threadReply(p, placeOf(p.id)) : null);
+const replied = (p: Project): ReplyReference | null => replyFor(p.id) ?? (placeOf(p.id) ? threadReply(p, placeOf(p.id)) : null);
+
+/** The same, from whoever gets the reply: a helper's answer has the helper's name on it, but a reply
+ *  goes to whoever was asked first. */
+function answering(p: Project): ReplyReference | null {
+  const ref = replied(p);
+  const asked = ref?.source.startsWith("reply|") && threadTurns(p.id).find((t) => t.id === ref.id)?.label;
+  return ref && asked ? { ...ref, from: asked } : ref;
+}
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
 function withRef(id: string | undefined, text: string): string {
@@ -590,8 +599,7 @@ function label(b: Built, p: Project) {
   // With no agent named, a message in a project on the server is to its people: it has no Concierge.
   const to = composerAgent(p)?.label ?? (onServer(p.id) ? p.name : conciergeName(p));
   const answered = placeOf(p.id) ? answering(p) : null;
-  // A helper's answer has the helper's name on it, but a reply goes to whoever was asked first.
-  const whom = answered?.source.startsWith("reply|") ? ` to ${threadTurns(p.id).find((t) => t.id === answered.id)?.label || answered.from}` : "";
+  const whom = answered?.source.startsWith("reply|") ? ` to ${answered.from}` : "";
   b.text.placeholder = placeOf(p.id) ? `Reply${whom}… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
 }
@@ -1021,7 +1029,7 @@ function build(): Built {
       const { about, mentions, pasted, references, outgoing } = assemble(p, text);
       const chosen = replyFor(p.id);
       const place = placeOf(p.id);
-      const reply = answering(p);
+      const reply = replied(p);
       mine = { pasted, mentions: mentions ?? [], about, reply: chosen, sent: outgoing.sent, returning: false, over: new Promise((done) => (over = done)) };
       going.set(p.id, mine);
       // What is written while it goes is the next message's, unless it was already there: an earlier
