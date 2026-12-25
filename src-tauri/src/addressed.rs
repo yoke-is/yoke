@@ -74,8 +74,13 @@ impl Names {
     /// Whether `@handle` reaches the host: their own, or a group's that no agent has as its name.
     fn reaches_host(&self, handle: &str) -> bool {
         let handle = handle.trim_matches('_');
-        self.is_host(handle)
-            || (matches!(mention_key(handle).as_str(), "all" | "all-people") && !self.agent(handle))
+        let key = mention_key(handle);
+        // A handle ends where its letters change script: "@DROdioさん" is DROdio.
+        let ends = |rest: &str| {
+            !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        };
+        (self.host.iter()).any(|h| key.strip_prefix(h.as_str()).is_some_and(ends))
+            || (matches!(key.as_str(), "all" | "all-people") && !self.agent(handle))
     }
 
     /// Whether `words`, without Yoke's markers, code or quotes, open by speaking to an agent and
@@ -114,7 +119,11 @@ impl Names {
                     .is_some_and(|m| and.split(&m[1]).all(|name| self.lead(&bare(name))));
             // Everyone it opens by naming: "For Dragon, AP and DROdio: …".
             let named = said.split([':', '—', '–', '\n']).next().unwrap_or_default();
-            to_agent && !and.split(named).any(|name| self.is_host(&bare(name)))
+            to_agent
+                && !and
+                    .split(named)
+                    .flat_map(|name| handles(&bare(name)))
+                    .any(|name| self.reaches_host(&name))
         })
     }
 }

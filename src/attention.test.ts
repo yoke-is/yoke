@@ -48,8 +48,8 @@ describe("itemsIn", () => {
 
 describe("what one agent asks another", () => {
   // presence.rs reads the same cases, so Away and this Mac's banners leave out the same questions.
-  const f = JSON.parse(readFileSync(new URL("../test-fixtures/agent-addressed-posts.json", import.meta.url), "utf8")) as { host: string; leads: string[]; agents: string[]; cases: { name: string; text: string; notifies: boolean }[] };
-  const known = { leads: f.leads, agents: f.agents, viewer: [f.host, "all", "all-people"] };
+  const f = JSON.parse(readFileSync(new URL("../test-fixtures/agent-addressed-posts.json", import.meta.url), "utf8")) as { host_handles: string[]; leads: string[]; agents: string[]; cases: { name: string; text: string; notifies: boolean }[] };
+  const known = { leads: f.leads, agents: f.agents, viewer: f.host_handles };
   const news = (before: ChatEvent[], after: ChatEvent[]) => {
     const a = new Attention();
     a.observe("p", before, HOST, { ...away, known });

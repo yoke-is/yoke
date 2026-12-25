@@ -2,6 +2,7 @@
 // "@dune, …". What it asks is then not theirs to answer. src-tauri/src/addressed.rs decides the
 // same for Away (test-fixtures/agent-addressed-posts.json).
 
+import { mentionsAny } from "./peopleMentionLogic";
 import { markerLines, mentionKey, stripMarkers } from "./thread";
 
 export interface AgentNames {
@@ -20,7 +21,6 @@ const BY_NAME = /^for\s+([^\n:,—–]{1,80})[:,—–]/i;
 // A bare "@dune is stuck" or "@dune can't" is about the agent, not to it.
 const BY_HANDLE = /^(?:for\s+)?@([\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])?)(?:[\s,]+@[\p{L}\p{M}\p{N}_.-]+)*[*_]*(?:\s*[:,—–]|\s+(?:please|what|which|who|when|where|why|how|(?:can|could|will|would|do|did|are|were|have|should|shall|may)\s+(?:you|we|i))(?![\p{L}\p{N}_]))/iu;
 
-const MENTION = /(?:^|[^\p{L}\p{M}\p{N}@])@([\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])?)/gu;
 const AND = /^\s*for\s|,|\s(?:and|&)\s/i;
 const bare = (name: string) => name.replace(/^[\s*_]+|[\s*_]+$/g, "");
 
@@ -35,13 +35,17 @@ export function speaksToAgent(text: string, names: AgentNames): boolean {
   const isViewer = (name: string) => viewer.has(mentionKey(name));
   const lead = (name: string) => leads.has(mentionKey(name)) && !isViewer(name);
   const agent = (handle: string) => lead(handle) || (agents.has(mentionKey(handle)) && !isViewer(handle));
-  if ([...words.matchAll(MENTION)].some((m) => isViewer(m[1].replace(/^_+|_+$/g, "")))) return false;
+  // The parser wants a space before the @, and takes a "_" after the handle as part of it.
+  if (mentionsAny(words.replace(/[^\p{L}\p{M}\p{N}\s@](?=@)|_(?![\p{L}\p{N}_])/gu, " "), names.viewer)) return false;
   // "**For Dragon:**" is written as a signature is, so the start is tried as it stands too.
   return [words.replace(/^[\s*_]+/, ""), words.replace(BEFORE, "")].some((said) => {
     const handle = BY_HANDLE.exec(said)?.[1];
     const name = BY_NAME.exec(said)?.[1];
     if (!(handle && agent(handle)) && !name?.split(AND).every((n) => lead(bare(n)))) return false;
     // Everyone it opens by naming: "For Dragon, AP and DROdio: …".
-    return !said.split(/[:—–\n]/)[0].split(AND).some((n) => isViewer(bare(n)));
+    return !said.split(/[:—–\n]/)[0].split(AND).some((n) => {
+      const called = bare(n).split(/\s+/);
+      return isViewer(called.join("-")) || isViewer(called[0]);
+    });
   });
 }
