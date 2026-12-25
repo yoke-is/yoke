@@ -1,6 +1,6 @@
 [package]
 name = "yoke"
-version = "0.1.33"
+version = "0.1.35"
 description = "Yoke: a desktop home for your agent team"
 license = "MIT"
 edition = "2021"
@@ -76,6 +76,7 @@ required-features = ["voice", "dev-tools"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+log-formats = { path = "log-formats" }
 tauri = { version = "2", features = [] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-dialog = "2"

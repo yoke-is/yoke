@@ -176,6 +176,7 @@ export const LOG_SCHEMA = `
     CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
     CREATE TABLE IF NOT EXISTS leases (task TEXT PRIMARY KEY, state TEXT NOT NULL, user TEXT NOT NULL, node TEXT NOT NULL, agent TEXT NOT NULL, requester TEXT NOT NULL, fence INTEGER NOT NULL, expires INTEGER NOT NULL, outcome TEXT);
     CREATE INDEX IF NOT EXISTS leases_by_expiry ON leases (state, expires);
+    CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value BLOB NOT NULL);
 `;
 
 /** The tables `LOG_SCHEMA` makes. */
@@ -212,6 +213,16 @@ export class ProjectLog {
         this.sql.exec("UPDATE requests SET taken = ? WHERE state = 'taken'", Date.now());
       });
     }
+  }
+
+  /** 16 random bytes of this log's own under `name`, made the first time they are asked for and kept
+   *  until the log is erased. Never sent to anyone. */
+  secret(name: string): Uint8Array {
+    const had = this.sql.exec<{ value: ArrayBuffer }>("SELECT value FROM secrets WHERE name = ?", name).toArray()[0];
+    if (had) return new Uint8Array(had.value);
+    const made = crypto.getRandomValues(new Uint8Array(16));
+    this.sql.exec("INSERT INTO secrets (name, value) VALUES (?, ?)", name, made.buffer);
+    return made;
   }
 
   /** The number of the newest event. */
@@ -460,10 +471,12 @@ export class ProjectLog {
     return { status: 200, body: { id, seq } };
   }
 
-  /** Records that someone's role in the project is now `role`, or that they are no longer let in. */
+  /** Records that someone's role in the project is now `role`, or that they are no longer let in; and
+   *  a name they have taken since, so a live stream goes on hiding the one they had. */
   member(id: string, role: string | null, name: string | undefined) {
     const last = this.sql.exec<{ data: string }>("SELECT data FROM events WHERE kind = 'member' AND ref = ? ORDER BY seq DESC LIMIT 1", id).toArray()[0];
-    if (last && JSON.parse(last.data).role === role) return;
+    const named = this.sql.exec<{ name: string }>("SELECT json_extract(data, '$.name') AS name FROM events WHERE kind = 'member' AND ref = ? AND json_extract(data, '$.name') IS NOT NULL ORDER BY seq DESC LIMIT 1", id).toArray()[0];
+    if (last && JSON.parse(last.data).role === role && (!name || name === named?.name)) return;
     this.commit(() => this.append(SERVER, "member", id, { role, ...(name && { name }) }));
   }
 
