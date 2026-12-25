@@ -2164,7 +2164,14 @@ impl KitchenBridge {
         };
         let root = (k.host == LOCAL).then(|| self.local_kitchen_root());
         let script = crate::standing::look_script(root.as_deref(), &k.name, agent, &parts);
-        match self.run_script_within(&k.host, &script, self.look_timeout) {
+        let route = self.tailnet_routes.lock().unwrap().get(&k.host).cloned();
+        let looked = self.run_script_within(&k.host, &script, self.look_timeout);
+        if let (Some(route), Err(BridgeError::Timeout(_))) = (route, &looked) {
+            // Slow for a look isn't gone: the ticket's own call still tries that address first.
+            let mut routes = self.tailnet_routes.lock().unwrap();
+            routes.entry(k.host.clone()).or_insert(route);
+        }
+        match looked {
             Ok(out) => crate::standing::dress(body, &crate::standing::Look::read(&out.stdout)),
             Err(e) => {
                 crate::report::record(&format!(
@@ -5210,6 +5217,29 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
         assert!(rig.bridge.list_kitchens("mini").is_ok());
         let next = dialled(&rig);
         assert!(next[first.len()..].iter().all(|d| *d == ts), "{next:?}");
+    }
+
+    /// The look before a ticket has less time than other calls, so running out of it says nothing
+    /// about the address.
+    #[test]
+    fn tailnet_keeps_its_address_when_only_the_look_before_a_ticket_ran_out_of_time() {
+        let mut rig = tailnet_rig("mini", Some(TAILNET_WITH_MINI));
+        assert!(rig.bridge.list_kitchens("mini").is_ok());
+        let before = dialled(&rig).len();
+        rig.bridge.look_timeout = Duration::from_millis(1);
+        let k = KitchenRef {
+            host: "mini".into(),
+            name: "k".into(),
+        };
+        let body = format!("a\n{}", crate::standing::wrap("rules\n"));
+        assert_eq!(rig.bridge.dress(&k, "sous", &body), body);
+        assert!(rig.bridge.list_kitchens("mini").is_ok());
+        let after = dialled(&rig);
+        assert!(after.len() > before);
+        assert!(
+            after[before..].iter().all(|d| d.0 == "mini.tail1.ts.net"),
+            "{after:?}"
+        );
     }
 
     #[test]
