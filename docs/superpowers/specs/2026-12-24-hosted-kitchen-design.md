@@ -8,9 +8,9 @@ Date: 2026-12-24 · Status: draft for DROdio. Nothing here is built, bought or a
 
 ## 1. What a person gets
 
-1. On yoke.is, in a project on Yoke's server, they press **Run agents in the cloud**. They see the size, the price per hour and a monthly cap before anything starts.
+1. On yoke.is, in a project on Yoke's server, they press **Run agents in the cloud**. They see the size, the price per hour and a monthly cap before anything starts, and that signing in needs Yoke for Mac.
 2. A minute or so later they have their own Linux machine, listed beside their Macs.
-3. They sign in to Claude or Codex on that machine themselves, and give it access to the repositories they choose.
+3. They sign in to Claude or Codex on that machine themselves, in a terminal, and give it access to the repositories they choose.
 4. They add agents to it as they would on a Mac.
 5. It sleeps when no agent is working, and wakes when there is something to do. Asleep, it costs almost nothing.
 6. **Stop** ends its agents and stops it. **Delete** removes it and its disk.
@@ -26,9 +26,9 @@ Date: 2026-12-24 · Status: draft for DROdio. Nothing here is built, bought or a
 | **Yoke's server** | Cloudflare, as today (`relay/`) | Sign-in, projects, credits, the machine's node connection |
 | **Machine service** (new) | Cloudflare, a separate Worker with no public address | Creates, starts, stops and deletes machines, and meters them. The only holder of the hosting company's key |
 | **The machine** (new) | The hosting company | One Linux virtual machine for one person: Yoke's node, Claude Code, Codex, their code |
-| **Setup page** (new) | On the machine itself | Where the person signs in to Claude, Codex and Git |
+| **Sign-in terminal** (new) | The person's own Terminal, over SSH to the machine | Where they sign in to Claude, Codex and Git |
 
-Yoke's server reaches the machine service through a private binding between Workers. A fault in a public route then can't reveal the hosting key, and can ask only for the five operations in §4.
+Yoke's server reaches the machine service through a private binding between Workers. A fault in a public route then can't reveal the hosting key, and can ask only for the operations in §4.
 
 ### Which host
 
@@ -54,51 +54,56 @@ DROdio asked whether this could run on Cloudflare. The control side does. The ma
 
 | | Cloudflare Containers [C1–C3] | What would have to change |
 |---|---|---|
-| Disk | Wiped at each sleep by default. Snapshots can now save and restore it, in public beta | Snapshots leave beta with a price, and we save one before each sleep |
-| Sudden restarts | A host restart can end a machine at any time, losing work since the last snapshot | A disk that survives restarts, or snapshots every few minutes |
-| Updates | A snapshot works only with the image version it came from | A way to move a person's disk to a new image |
+| Disk | Wiped at each sleep by default. Snapshots can now save and restore it, in public beta. But a snapshot copies the whole disk, sign-ins included, which §3 rules out | A disk that lasts through sleep without a copy. Until then the person would sign in again after every sleep |
+| Sudden restarts | A host restart can end a machine at any time, with its disk | The same lasting disk |
 | Size | Named sizes stop at 20 GB of disk. A custom size goes up to 8 processors, 24 GiB and 40 GB | Enough for small projects. Large ones need more |
 
-Cost isn't the reason: the typical hour in §5 comes to about $0.14 there, against $0.13 on Sprites. Choose Cloudflare if Fly.io refuses permission. The calls to the host live in one file, so a switch rewrites that file, the image and the sleep step. Whether Cloudflare's own terms allow this use wasn't checked.
+Cost isn't the reason: the typical hour in §5 comes to about $0.14 there, against $0.13 on Sprites. It becomes the choice if Fly.io refuses permission and Cloudflare offers a lasting disk. If only the first happens, look for another host with lasting disks. The calls to the host live in one file, so a switch rewrites that file, the image and the sleep step. Whether Cloudflare's own terms allow this use wasn't checked.
 
 ## 3. Keeping each person's things theirs
 
 **One person, one machine.** Machines are never shared, reused or copied from one another. A person has one at first.
 
-**Sign-ins to Claude and Codex.** The rule: Yoke never collects, stores or passes along a sign-in.
+**Sign-ins to Claude and Codex.** The rule: Yoke never collects, stores or passes along a sign-in. So no Yoke page, app or program ever takes one as input. The person types it into the vendor's own unmodified program.
 
-1. The person presses **Sign in** beside Claude or Codex. The machine starts its setup page, and a new tab opens at the machine's own address. That address belongs to the hosting company, not yoke.is.
-2. The page runs the vendor's own unmodified program and shows what it prints: `claude auth login` or `codex login --device-auth`.
-3. The person approves on Anthropic's or OpenAI's own page. If Claude shows a code to paste back, they paste it into the machine's page. Codex shows its code on the machine and needs nothing pasted, once the person has turned on device code login in ChatGPT [O1].
-4. The vendor's program saves the sign-in on that machine's disk. The page closes after 10 minutes or when they finish, and nothing listens between sign-ins.
+1. In Yoke for Mac, the person presses **Sign in** beside Claude or Codex. Yoke opens the Mac's own Terminal with an ordinary `ssh` command to their machine.
+2. In that terminal, `claude auth login` or `codex login --device-auth` runs on the machine, unmodified and with every sign-in method it offers, API keys included. Anthropic requires that none is removed or restricted [A1].
+3. The person approves on Anthropic's or OpenAI's own page. If Claude shows a code to paste back, they paste it into Claude Code itself. Codex needs nothing pasted, once device code login is on in their ChatGPT settings [O1].
+4. The vendor's program saves the sign-in on that machine's disk.
 
-Nothing in those steps passes through Yoke's servers, not even encrypted. The person can also use their own API key, typed into the same page. Every sign-in method the vendor's program offers stays available, as Anthropic requires [A1].
+How the terminal reaches the machine:
 
-The page opens only with a ticket. Yoke's server signs one for that person and that machine, good for one use within two minutes. It travels in the link's fragment. The machine checks it against a public key in its image.
+- `ssh` on the Mac and OpenSSH on the machine encrypt everything between them. The connection goes to the machine's own address at the host, not through Yoke's servers. A small Yoke helper starts it, and sees only encrypted bytes, as the host does.
+- The Mac makes an SSH key for this machine alone. Only its public half leaves the Mac. The machine accepts a new key only with a fresh confirmation (§4).
+- The machine's address is private at the host. The helper gets a pass from Yoke's server that the host checks. It works for that machine only, only for connecting, and for two minutes. The pass alone opens nothing: SSH still needs the person's key.
 
-**What we can and can't promise.** The honest wording is: "Your sign-in stays on your machine. Yoke's software never sends it to us." We can't say "Yoke couldn't reach it": Yoke builds the image, signs the tickets and owns the hosting account. The hosting company also carries the page's traffic. So:
+**Without a Mac** a person can't sign in at first, and the web app says so before anything is charged. A sign-in page of our own would be easier, but it would put Yoke's software between the person and Anthropic or OpenAI. Showing Codex's one-time code in the web app would do the same. Once signed in, everything else works from the web app.
+
+**What we can and can't promise.** The honest wording is: "Your sign-in stays on your machine. Yoke's software never sends it to us." We can't say "Yoke couldn't reach it": Yoke builds the image, relays the public keys and owns the hosting account. So:
 
 - The key Yoke's service uses day to day can't run commands or read files on a machine.
 - The full key stays in DROdio's 1Password. Each use is written down with its reason.
 - Yoke makes no copies of the disk, since a copy would hold the sign-ins. This includes the host's checkpoints.
 - The node's logs hold no agent output, because a key that can see a machine can read its logs.
 
-**Code.** The person gives the machine a Git token limited to the repositories they pick, typed into the setup page. Yoke never holds it. The node already pushes agents' commits to a branch at least every 10 minutes (nodes design §8). That is the backup, and the page says so.
+**Code.** In the same terminal the person signs in to Git with `gh` or a token limited to the repositories they pick. They type it into `gh` or `git`, never into Yoke. The node runs `git`, which reads its own saved sign-in. The node never reads it.
 
-**Inside the machine.** Agents run as their own user, without administrator rights. They can't read the node's key, the setup page's files or the host's control socket. They can read the person's Claude or Codex sign-in, because the vendor's program runs as them. The same is true on a Mac.
+**Backup is the project's Git remote.** The nodes design says a node pushes agents' commits to a branch at least every 10 minutes (§8). Today `src-tauri/src/yoked/wip.rs` can push, but nothing calls it. Chunk 7 builds the rest: a push after each commit, every 10 minutes, and once before sleep, Stop or running out of paid time. As the nodes design says, the project's owner is asked once before the first push to a public remote. If they refuse, or a push fails, the machine shows **Not backed up** with the branch and the reason. Uncommitted files are never pushed, and the page says so.
+
+**Inside the machine.** Agents run as their own user, without administrator rights. They can't read the node's key or the host's control socket. They can read the person's Claude or Codex sign-in, because the vendor's program runs as them. The same is true on a Mac.
 
 **Outgoing traffic is open.** The host's filter would decrypt sign-ins, and its own documentation says it doesn't stop data leaving through an allowed site [S5]. A harmful web page could therefore talk an agent into sending code somewhere. The person is told this before setup, and approvals for risky actions stay on.
 
 ## 4. A machine's life
 
-The machine service has five operations: **create, start, stop, delete, read state**. One Durable Object per machine takes them in order. It keeps what the person wants (`on`, `stopped` or `deleted`) and asks the host for what is true. It never shows its own record as the machine's state.
+The machine service has six operations: **create, start, stop, delete, read state** and **give a pass** (§3). One Durable Object per machine takes them in order. It keeps what the person wants (`on`, `stopped` or `deleted`) and asks the host for what is true. It never shows its own record as the machine's state.
 
 | State shown | What it means | Billed |
 |---|---|---|
 | Setting up | Being made, or not paired yet | No |
 | Awake | The host says it is running | By the hour |
 | Asleep | No agent is working. It wakes by itself | Daily storage |
-| Stopped | The person stopped it, or credits ran out. Only the person wakes it | Daily storage |
+| Stopped | The person stopped it, or paid time ran out. Only the person wakes it | Daily storage |
 | Not confirmed | The host didn't answer | Nothing new |
 
 **Create.** The service saves the machine's random id first, then asks the host to make a machine by that name. A lost answer is safe: asking again finds the same name. The host starts the node with a pairing ticket, good for one use within 10 minutes. The node makes its own key on the machine and pairs with the ticket. A machine that hasn't paired in 15 minutes is deleted, and nothing is charged.
@@ -110,11 +115,13 @@ The machine service has five operations: **create, start, stop, delete, read sta
 - **Programs end at sleep; the disk stays.** The host can also freeze running programs and carry on later. We don't use that: a frozen agent would start working again before the node heard of a Stop.
 - **Leases.** Today a task returns to the board after 10 minutes without a ping. A machine that said it was going to sleep keeps its tasks for 24 hours (a setting), so an agent waiting for an answer doesn't lose its work. A project member can release one sooner.
 
-**Wake.** The server wakes a sleeping machine for a message to one of its agents, an answer to an agent's question, or its owner opening it. A project's other changes don't wake it. The chat says "Waking the machine" until the node has the message, and only then "Sent". On waking, the node connects, learns of any Stop, and only then resumes agents from their saved conversations. If it isn't connected in 3 minutes, the chat says so and offers Try again.
+**Wake.** The server wakes a sleeping machine for a message to one of its agents, an answer to an agent's question, or its owner opening it. A project's other changes don't wake it. The chat says "Waking the machine" until the node has the message, and only then "Sent". If the machine isn't connected in 3 minutes, the chat says so and offers Try again.
 
-**Stop.** Stopping one agent works as on a Mac. **Stop everything** also stops the machine at the host, so it works when the node is stuck. If a start is under way, the service stops the machine once that returns. Until the host confirms, the app says "not stopped yet". Only Resume lets it wake.
+**What may run after a wake.** While the machine slept, a task may have been stopped, released, taken by another machine or timed out. So the node starts nothing from its own memory. For each saved task it asks the server whether it still holds that task under that lease number, and restarts the agent only on a yes. This is the check `mayStart` in `relay/src/leases.ts` makes. A no ends the saved work and keeps its branch. No answer starts nothing, and the node asks again. An agent with no task restarts once its project is live on the connection, which is after any Stop has arrived.
 
-**Delete** asks once, naming any branch the node knows isn't pushed. It revokes the node's key, then deletes the machine and disk. It can't be undone, and the dialog says so. Deleting the Yoke account does the same, before the sign-in is deleted. If the host fails, the account deletion fails and can be retried, as with previews.
+**Stop.** Stopping one agent works as on a Mac. **Stop everything** also stops the machine at the host, so it works when the node is stuck. If a start is under way, the service stops the machine once that returns. Only Resume lets it wake, and the host has to enforce that, since a connection to a machine's address can wake it [S2]. While a machine is stopped, the server gives out no passes, and the host refuses a connection without a valid one. Stop is confirmed only when the host says the machine is stopped and the last pass has expired, at most two minutes later. Until then the app says "not stopped yet". If the host ever shows a stopped machine awake, the service stops it again and records it.
+
+**Delete** asks once, naming each branch marked **Not backed up**. If the machine is asleep, it shows what was known when it went to sleep. It revokes the node's key, then deletes the machine and disk. It can't be undone, and the dialog says so. Deleting the Yoke account does the same, before the sign-in is deleted. If the host fails, the account deletion fails and can be retried, as with previews.
 
 **Strays.** Every hour the service lists all machines at the host. It stops any that has no record, and tells the team. It deletes none by itself.
 
@@ -129,37 +136,38 @@ One credit is one US cent. Claude and Codex use is never charged: it stays on ea
 | Small | 2 processors, 4 GB, 50 GB disk | 13 credits | 4 credits |
 | Standard | 4 processors, 8 GB, 50 GB disk | 25 credits | 4 credits |
 
-| One person's month | Awake | Costs us | They pay |
+| One person's 30 days | Awake | Costs us | They pay |
 |---|---|---|---|
 | Light, Small | 40 hours | about $3 | $6.40 |
 | Regular, Standard | 160 hours | about $20 | $41.20 |
-| Always on, Standard | 720 hours | about $90 | $181.20 |
-| Worst case, Standard at full load all month | 720 hours | about $263 | $181.20 |
+| Always on, Standard, with the cap raised | 720 hours | about $90 | $181.20 |
+| Worst case, Standard at full load, with the cap raised | 720 hours | about $263 | $181.20 |
 
-How they were worked out, from the host's prices on 2026-12-24 [S1]: $0.0385 per processor-hour, $0.021875 per GB-hour of memory, $0.50 per GB-month of disk in use while awake, and $0.02 per GB-month kept. A typical Standard hour assumes 4 GB, 0.8 of a processor and 10 GB of disk in use, about $0.125. A typical Small hour assumes half that. The memory figure comes from one reading on a busy Mac, so the trial must replace these guesses. Card fees, support and tax aren't included.
+How they were worked out, from the host's prices on 2026-12-24 [S1]: $0.0385 per processor-hour, $0.021875 per GB-hour of memory, $0.50 per GB-month of disk in use while awake, and $0.02 per GB-month kept. A typical Standard hour assumes 4 GB, 0.8 of a processor and 10 GB of disk in use, about $0.125. A typical Small hour assumes half that. The memory figure comes from one reading on a busy Mac, so the trial must replace these guesses. The default cap in this section stops a machine at 5,000 credits, about 195 Standard hours. Not included: card fees, support, tax, and the host's charge of $0.005 per 1,000 disk writes and listings, which nobody can guess before the trial.
 
 **How charging works.** It follows `relay/src/deployMeter.ts`, which already charges for live previews:
 
-- An awake hour is paid before it is used, through the ledger's `debit`, as `machine:<id>:hour:<n>`. The same hour can't be charged twice.
-- Unused minutes carry over. Ten minutes today and fifty tomorrow is one hour.
-- Time counts from the host's own state, read every 5 minutes while awake. When readings leave a gap, the person isn't charged for it.
-- The daily charge is `machine:<id>:day:<date>`. It starts once the machine is paired.
-- If the ledger can't be reached, a running machine goes on for up to an hour and the charge is retried. A new start waits.
+- **Paid time is kept in minutes.** Each machine has a balance of minutes it has paid for. An hour is bought through the ledger's `debit`, as `machine:<id>:hour:<n>`, so the same hour can't be charged twice. The ledger only stops duplicates. The machine's own object keeps the minutes.
+- **Minutes last through sleep.** Ten minutes today and fifty tomorrow is one hour.
+- **The next hour is bought when 10 minutes are left.** If the ledger refuses because credits are short, the machine runs on through the minutes already paid for, then stops. So 25 credits buys a full Standard hour. With 24 and no minutes left, it can't start, and the page says how many more it needs.
+- **Time counts from the host's own state**, read every 5 minutes while awake. When readings leave a gap, the person isn't charged for it.
+- **If the ledger can't be reached**, paid minutes still work, and a machine with some left can start. When they run out, Yoke pays for up to 60 more minutes a day, and never bills them later. After that the machine stops, saying credits couldn't be checked. A machine with no minutes left can't start.
+- **The daily charge** is `machine:<id>:day:<date>`. It starts once the machine is paired. If it is refused, the 30 days below begin, and paid minutes stay usable.
 
 **Limits that protect the person and Yoke**
 
 - **Bought credits only.** A machine needs an account that has bought credits. The 100 free sign-up credits alone would give every new account four hours of computing, which invites abuse. So this can't open to outside people until credits can be bought.
-- **A monthly cap** that the person sets, 5,000 credits unless changed. The machine sleeps at the cap and says why.
-- **A loss check.** Once a day the service compares each machine's use at the host with what was paid, through a second key that can only read usage. Past $5 of loss in a month it stops the machine and tells the person and the team. This catches mining.
+- **A monthly cap** that the person sets, 5,000 credits unless changed. At the cap no more hours are bought. The machine stops when its paid minutes end, and says why. The daily charge counts toward the cap but still goes through.
+- **A loss check.** Once a day the service compares each machine's use at the host with what was paid, through a second key that can only read usage. It counts disk requests too. Past $5 of loss in a month it stops the machine and tells the person and the team. This catches mining.
 - **A total cap** for the hosting account, set by DROdio. New machines stop being made at 80% of it.
 
-**When credits run out.** The person is told when about 5 hours are left. At zero, the node pushes committed work, agents end and the machine stops. The disk is kept free for 30 days, with an email on days 1, 23 and 29, then deleted. Buying credits lets them start it again. If an email can't be sent, the deletion waits.
+**When credits run out.** The person is told when about 5 hours are left. With no credits for another hour, agents work on until 2 paid minutes are left. Then they end, and the node makes a last push of committed work. The machine stops when the minutes do. The disk is kept free for 30 days, with an email on days 1, 23 and 29, then deleted. Buying credits lets them start it again. If an email can't be sent, the deletion waits.
 
 ## 6. What the server stores
 
-For each machine: its id, owner, size, wanted state, cap, paid hours and a log of each action with who asked and when. It stores no sign-in, Git token, repository content or terminal output.
+For each machine: its id, owner, size, wanted state, cap, paid hours and a log of each action with who asked and when. It also keeps the public half of the person's SSH key for it. It stores no sign-in, Git token, repository content or terminal output.
 
-What agents print already goes from any node to the project's server, as on a Mac, and a hosted machine is no different. The setup page is not an agent, so none of its content goes there.
+What agents print already goes from any node to the project's server, as on a Mac, and a hosted machine is no different. The sign-in terminal is not an agent. The node doesn't see it, so nothing in it goes there.
 
 ## 7. Promises that change
 
@@ -175,7 +183,7 @@ DROdio's decision changes a promise Yoke makes in several places. The PR that op
 
 Proposed text for the privacy page:
 
-> **If you run agents in the cloud.** You can start a Linux machine that Yoke runs for you. Nothing goes there unless you do. Your code, your agents' files, and your Claude, Codex and Git sign-ins are then on that machine's disk, in the United States, at our hosting company. Only you have a machine; nobody shares yours. You sign in to Claude and Codex on the machine itself, and Yoke's software never sends those sign-ins to us. We own the hosting account, so a few people at Yoke could reach the disk. We do that only to fix a problem you ask about or to stop abuse, and we write it down each time. Delete removes the machine and its disk. If your credits run out, we keep the disk for 30 days, then delete it.
+> **If you run agents in the cloud.** You can start a Linux machine that Yoke runs for you. Nothing goes there unless you do. Your code, your agents' files, and your Claude, Codex and Git sign-ins are then on that machine's disk, in the United States, at our hosting company. Only you have a machine; nobody shares yours. You sign in to Claude and Codex in a terminal on the machine itself, and Yoke's software never takes or sends those sign-ins. We own the hosting account, so a few people at Yoke could reach the disk. We do that only to fix a problem you ask about or to stop abuse, and we write it down each time. Delete removes the machine and its disk. If your credits run out, we keep the disk for 30 days, then delete it.
 
 The hosting company's name joins the page once it is chosen. Whether Yoke needs a data agreement with it, and what the terms of service must say, is for a lawyer.
 
@@ -189,24 +197,24 @@ The hosting company's name joins the page once it is chosen. Whether Yoke needs 
 | The hosting key leaks | It can't run commands or read disks. It can delete machines, so it lives in one Worker, and the team can replace it in minutes |
 | A bug runs up the bill | Prepaid hours, per-person caps, the loss check and the total cap |
 | Mining, spam or attacks from a machine | Bought credits only, a small invited group first, and a way to suspend one account |
-| Work is lost | Pushed branches. The page says uncommitted files have no backup |
+| Work is lost | Pushed branches (§3), and **Not backed up** shown when a push hasn't gone. The page says uncommitted files have no backup |
 | The host has one region and can fail | Agents pause. Leases return the work to the board, and the person's Macs can take it |
 
 ## 9. Rollout
 
-1. **Build against a stand-in host** (Chunks 1–7). This needs no account and no money. Nothing shows in the app.
-2. **Team trial**, two weeks, once D is a yes: one Standard machine, at most $200. Measure memory, processor and disk use per agent, wake time, sign-ins that survive sleep, the true cost, and each item in §11. Set prices from it.
-3. **Invited people**, at most 10, once C is answered, credits can be bought and the privacy page is live.
+1. **Offline build** (Chunks 1–8), against a stand-in host and stand-in vendor programs. No account, no spending, no contact with another company. Nothing shows in the app.
+2. **Team trial** (Chunk 9), two weeks, only after D, G and K are a yes. One Standard machine, at most $200, for people DROdio names. They can't have bought credits yet, so they are on a trial list that the server's operator sets. For them the meter records every hour and charge but takes no credits, and DROdio's $200 pays. The total cap stops the trial at that amount. Measure memory, processor, disk and disk requests per agent, wake time, sign-ins that survive sleep, the true cost, and each item in §11.
+3. **Invited people** (Chunk 10), at most 10, only after C, H, I and J are done and the trial list is empty.
 4. **Everyone**, on DROdio's word.
 
 ## 10. What needs DROdio
 
 | | Needed for | Recommended |
 |---|---|---|
-| **C. Contact Anthropic, OpenAI and Fly.io** | Invited people | Yes. Ask Anthropic about hosting, the pasted code and all-day agents; OpenAI about ChatGPT plans on hosted machines; Fly.io for permission to run machines for Yoke's users, and how soon deleted disks are gone |
+| **C. Contact Anthropic, OpenAI and Fly.io** | Invited people | Yes. Ask Anthropic about hosting, sign-in over SSH and all-day agents; OpenAI about ChatGPT plans on hosted machines; Fly.io for permission to run machines for Yoke's users, and how soon deleted disks are gone |
 | **D. Trial spending and the hosting account** | The trial | Yes, up to $200. DROdio opens the account and saves its full key in 1Password |
 | **F. Talk to Plow** | Nothing here waits on it | Yes, before invited people. Plow already launches a hosted Kitchen |
-| **G. Accept Anthropic's Commercial Terms** | The trial, since the image has Claude Code installed | After a lawyer reads them |
+| **G. Accept Anthropic's Commercial Terms** | The trial, since its image has Claude Code installed | After a lawyer reads them |
 | **H. Prices** | Invited people | §5, corrected by the trial |
 | **I. The new promise** in §7 | Invited people | Yes, in the words above |
 | **J. Buying credits** | Invited people | Already being decided on its own |
@@ -216,9 +224,11 @@ The hosting company's name joins the page once it is chosen. Whether Yoke needs 
 
 Everything about the host comes from its public documentation. Nothing was run. The trial must confirm:
 
-- a token with only create, start, stop, delete and read can also set the setup page's address and size at creation;
+- a key with only create, start, stop, delete, read and `proxy` can set the size at creation, and mint the two-minute passes in §3;
+- a connection without a valid pass is refused without waking the machine;
+- SSH runs through the machine's private address;
 - agents can be kept from the host's control socket inside the machine;
-- `claude auth login` works in the setup page, and both sign-ins survive sleep and image updates;
+- `claude auth login` works over SSH, and both sign-ins survive sleep and image updates;
 - how long a wake takes with four agents, and whether each resumes its conversation;
 - how a person's disk moves to a newer image, since security updates depend on it.
 
@@ -229,19 +239,20 @@ I'm not a lawyer. The terms are quoted so that one can check them.
 ### Global constraints
 
 - **Operating point:** before product-market fit. One host, one region, one machine per person; the team first, then at most 10 invited people. Up to 10 agents on a machine.
-- **Sign-ins:** no Claude, Codex or Git credential, code or token reaches Yoke's servers, logs, fixtures or evidence, encrypted or not.
-- **Vendor programs are unmodified**, with every sign-in method available.
+- **Sign-ins:** no Yoke page, app, process or server takes a Claude, Codex or Git credential, code or token as input, or stores or logs one. The person types it into the vendor's, `gh`'s or `git`'s own program.
+- **Vendor programs are unmodified**, with every sign-in method available. Nothing copies a machine's disk.
 - **The hosting key** exists only in the machine service, and can't run commands or read files.
 - **The host is asked, not remembered.** No screen shows a machine's state from a stored mark.
 - **Every charge is prepaid and has a fixed id.** A retry never charges twice.
-- **Stop wins** over any start, wake or lease. Nothing an agent does can undo it.
-- **No inbound port** except the setup page, which is open only during a sign-in.
-- **No account, purchase or message to another company** in any chunk. Tests use a stand-in host.
-- **Nothing shows in the app** until Chunk 8.
+- **Stop wins** over any start, wake, lease or incoming connection. Nothing an agent does can undo it.
+- **After a wake, a task restarts only on the server's yes** for that task and lease number.
+- **One way in:** SSH with the person's key, behind the host's two-minute pass.
+- **Chunks 1–8 are offline.** No account, purchase or message to another company, and no real vendor program in an image. They use a stand-in host and stand-in programs. Only Chunks 9 and 10 touch a real host, each after the answers it names.
+- **Nothing shows in the app** until Chunk 9 for the trial list, and Chunk 10 for invited people.
 - **Limits and times** in this spec are settings with the stated defaults.
-- **Lines are net and include tests.** About 5,200 in all. A chunk that passes its number by a third stops and says why.
+- **Lines are net and include tests.** About 5,900 in all. A chunk that passes its number by a third stops and says why.
 
-Chunks 1, 3 and 6 can start at once. 2 needs 1. 4 needs 3. 5 needs 2 and 3. 7 needs 2–6. 8 needs 7 and §10.
+Chunks 1 and 3 can start at once. 2 and 7 need 1. 4 needs 3. 5 needs 2 and 3. 6 needs 2 and 3. 8 needs 2–7. 9 needs 8 and D, G and K. 10 needs 9 and C, H, I and J.
 
 ### Chunk 1: The node on Linux
 
@@ -255,7 +266,7 @@ Review: adversarial (keys, Stop).
 ### Chunk 2: Pairing and confirming without a Mac
 
 Implements: §4 (create, confirming)
-Interfaces: consumes Chunk 1 and `relay/src/nodes.ts` · produces a one-use pairing ticket, and one-use approvals the node accepts for one named change
+Interfaces: consumes Chunk 1 and `relay/src/nodes.ts` · produces a one-use pairing ticket, and one-use approvals the node accepts for one named change, a new SSH key among them
 Operating point: user-facing sign-in; one machine per person.
 Done when: relay tests refuse a ticket that is used, expired, for another machine or for another person; a node refuses an approval that is replayed or changed; an approval needs a sign-in made in the last few minutes, not just an open session; an agent's tools can't ask for one; Macs still need Touch ID (test).
 Net LOC: about 500.
@@ -264,55 +275,73 @@ Review: adversarial (identity).
 ### Chunk 3: The machine service
 
 Implements: §2 (machine service), §4 (create, stop, delete, strays), §6
-Interfaces: consumes nothing new · produces a Worker with no public route and `create`, `start`, `stop`, `remove` and `state`; a stand-in host for tests; person-facing routes on Yoke's server that check the owner
+Interfaces: consumes nothing new · produces a Worker with no public route and `create`, `start`, `stop`, `remove`, `state` and the two-minute pass; a stand-in host for tests; person-facing routes on Yoke's server that check the owner
 Operating point: up to 100 machines.
-Done when: tests cover a lost answer at each step, a Stop during a start, a delete during a create, a host that is down, and a stray machine; another person's machine answers 404; deleting the account deletes the machine first; the action log names who asked; a config test shows the hosting key's name only in this Worker.
-Net LOC: about 900.
-Review: adversarial (access, deletion).
+Done when: tests cover a lost answer at each step, a Stop during a start, a stale pass used after a Stop (the stand-in host refuses it and stays asleep), a delete during a create, a host that is down, and a stray machine; another person's machine answers 404; deleting the account deletes the machine first; the action log names who asked; a config test shows the hosting key's name only in this Worker.
+Net LOC: about 950.
+Review: adversarial (access, deletion, Stop).
 
 ### Chunk 4: Metering and credits
 
 Implements: §5
 Interfaces: consumes Chunk 3's `state` and `stop`, and the ledger's `debit` · produces the hourly and daily charges, the cap, the loss check, the total cap, and the 30-day keep
 Operating point: real money, up to 100 machines.
-Done when: tests with a moved clock show unused minutes carry over, a retry charges once, a gap in readings isn't charged, an account with only sign-up credits is refused, the cap and zero credits each stop the machine, a ledger outage allows one hour and no more, and a disk isn't deleted unless all three emails went. The "has bought credits" rule reads the entry that buying credits writes. If that isn't on main yet, every account is refused.
-Net LOC: about 600.
+Done when: tests with a moved clock show: 25 credits runs a Standard machine for a full hour and then stops it; 24 with no minutes left refuses the start; minutes survive sleep; a retry charges once; a gap in readings isn't charged; a ledger outage that starts before the paid time ends allows the paid minutes plus 60, bills none of the 60, and then stops; the cap stops buying, not paid minutes; an account with only sign-up credits is refused; an account on the trial list is metered and not charged, and stops at the total cap; a disk isn't deleted unless all three emails went. The "has bought credits" rule reads the entry that buying credits writes. If that isn't on main yet, everyone outside the trial list is refused.
+Net LOC: about 700.
 Review: adversarial (money, deletion).
 
 ### Chunk 5: Sleep and wake
 
-Implements: §4 (sleep, wake), the lease change
-Interfaces: consumes Chunks 1–3, `relay/src/leases.ts` and `NodeHub` · produces the node's hold on the machine, "going to sleep", the wake rules, and the 24-hour lease
+Implements: §4 (sleep, wake, what may run after a wake)
+Interfaces: consumes Chunks 1–3, `relay/src/leases.ts` and `NodeHub` · produces the node's hold on the machine, "going to sleep", the wake rules, the 24-hour lease, and a question from node to server: do I still hold this task under this lease number
 Operating point: up to 10 agents, several wakes an hour.
-Done when: a message to a sleeping agent wakes the machine once however many arrive; other project changes don't; a Stop made while asleep is seen before any agent starts (test); a sleeping machine's task stays its own for 24 hours, and a member can release it sooner; a dead node lets the machine sleep; a wake that fails says so.
-Net LOC: about 600.
+Done when: a message to a sleeping agent wakes the machine once however many arrive; other project changes don't; tests make each of these happen while the machine sleeps, and show the saved agent doesn't restart: a Stop, a member's release, another machine taking the task, and the lease running out; the same tests pass with the server's answer delayed or missing; a task still held restarts once; a dead node lets the machine sleep; a wake that fails says so.
+Net LOC: about 700.
 Review: adversarial (Stop, leases).
 
-### Chunk 6: The image and the setup page
+### Chunk 6: The image and the sign-in terminal
 
 Implements: §3 (sign-ins, code)
-Interfaces: consumes the ticket format this chunk fixes for the server · produces a public image recipe with the node, Claude Code and Codex, and a page on the machine for signing in to Claude, Codex and Git
-Operating point: user-facing, on the open internet for 10 minutes at a time.
-Done when: the page refuses a missing, used, expired or foreign ticket; it closes after 10 minutes or on finishing; a browser check signs in to stand-ins for both programs; a test puts a marker secret through the page and finds it in no log, no node message and no server request; the vendor programs' checksums match what their makers published; the image builds in CI.
-Net LOC: about 800.
-Review: adversarial (sign-ins, public page).
+Interfaces: consumes Chunk 3's pass and Chunk 2's approval for an SSH key · produces a public image recipe with the node and OpenSSH, which installs Claude Code and Codex from their makers when built for the trial; the Mac app's **Sign in** button and the helper `ssh` connects through; the web app's line that signing in needs Yoke for Mac
+Operating point: user-facing; one person's terminal at a time.
+Done when: a test types a marker secret into stand-ins for Claude Code, Codex and `gh` over a real `ssh` session, and finds it in no Yoke process's input, output, memory file or log, and in no request to the server or the stand-in host; the helper carries only SSH's encrypted bytes; the machine refuses a password, another person's key and a key added without an approval; the `ssh` command has the same safety options as `ssh_args`; the web app has no field for, and never shows, a vendor's code or key; the image builds in CI with the stand-ins, and the recipe refuses a vendor program whose checksum differs from its maker's.
+Net LOC: about 650.
+Review: adversarial (sign-ins, SSH).
 
-### Chunk 7: The screens
+### Chunk 7: Pushing work as it goes
+
+Implements: §3 (backup), nodes design §8 (work in progress)
+Interfaces: consumes `Wip::push` in `src-tauri/src/yoked/wip.rs`, which nothing calls yet · produces the schedule, the last push, the question before a public remote, and a **Not backed up** state that Chunks 4, 5 and 8 read
+Operating point: up to 10 agents. It serves Macs too.
+Done when: tests with a fixture remote show a commit arrives after it is made, after 10 minutes, and before sleep, Stop and the end of paid time; a refused question and a failed push each stay **Not backed up** with the reason, through a restart, until a push succeeds; a last push that hangs is given up after 60 seconds and shown; uncommitted files never go; the node pushes without reading the Git sign-in.
+Net LOC: about 500.
+Review: adversarial (what leaves the machine).
+
+### Chunk 8: The screens
 
 Implements: §1, §4 (states), §5 (what the person sees)
-Interfaces: consumes Chunks 2–6 · produces **Run agents in the cloud** in the web app, the machine's row with its state and spending, Stop, Resume, Delete, the cap, and the same row in the Mac app
+Interfaces: consumes Chunks 2–7 · produces **Run agents in the cloud** in the web app, the machine's row with its state, backup and spending, Stop, Resume, Delete, the cap, and the same row in the Mac app
 Operating point: user-facing; desktop and phone widths.
-Done when: browser checks cover every state in §4's table, not enough credits, the cap reached, a failed wake and Delete with an unpushed branch; price and cap show before anything starts; Stop everything reaches the machine from both apps; screenshots at both widths; the button is hidden unless the server says the account may use it.
+Done when: browser checks against the stand-in host cover every state in §4's table, not enough credits, the cap reached, a failed wake, **Not backed up**, and Delete with a branch that isn't backed up; price and cap show before anything starts; Stop everything reaches the machine from both apps; screenshots at both widths; the button is hidden unless the server says the account may use it.
 Net LOC: about 900.
 Review: plain.
 
-### Chunk 8: Trial, promises and invited people
+### Chunk 9: Team trial
 
-Implements: §7, §9
-Interfaces: consumes everything above and DROdio's answers · produces a real host connection, the changed promises, and the invited list
-Operating point: the team, then at most 10 people.
-Done when: D and G are a yes before the first real machine; the trial's numbers are written into §5 and every item in §11 is answered; the changes in §7 land in the same PR that lets the first invited person in, with the privacy page live first; C, H, I and J are done before that; Stop, Delete and running out of credits are each run once on a real machine.
-Net LOC: about 200, plus the privacy page in the website's repository.
+Implements: §9 (step 2), §11
+Interfaces: consumes Chunks 1–8, D, G and K · produces the real host connection, the trial's numbers, and an answer to each item in §11
+Operating point: one machine, two weeks, at most $200, people DROdio names.
+Done when: DROdio's yes to D, G and K is recorded before the account is opened; Stop, a stale pass after Stop, Delete, and running out of paid time are each run once on the real machine; the measured numbers replace the guesses in §5; every item in §11 is answered, and one that fails has a decision written here.
+Net LOC: about 250.
+Review: adversarial.
+
+### Chunk 10: The new promises, and invited people
+
+Implements: §7, §9 (step 3)
+Interfaces: consumes Chunk 9, C, H, I and J · produces the changed promises and the invited list
+Operating point: at most 10 invited people.
+Done when: C, H, I and J are recorded as done; the trial list is empty; the privacy page is live before the first invited person; the changes in §7 land in the same PR that opens the list; an account not on the list is refused (test).
+Net LOC: about 50, plus the privacy page in the website's repository.
 Review: adversarial.
 
 ## Sources
@@ -324,7 +353,7 @@ Read on 2026-12-24. Code was read at `f997addca`.
 - **O1** [Codex authentication](https://developers.openai.com/codex/auth), "Login on headless devices"
 - **F1** [Fly.io terms](https://fly.io/legal/terms-of-service/), "Subscription" and "Restrictions"
 - **S1** [Sprites 2 overview](https://docs.fly.io/sprites/sprites-2/overview.md): limits, prices, region, SOC 2 and EU terms
-- **S2** [How Sprites sleep and wake](https://docs.fly.io/sprites/concepts/lifecycle.md)
+- **S2** [How Sprites sleep and wake](https://docs.fly.io/sprites/concepts/lifecycle.md), "What wakes a Sprite"
 - **S3** [Durable and ephemeral disks](https://docs.fly.io/sprites/sprites-2/disks.md)
 - **S4** [Scoped tokens](https://docs.fly.io/sprites/sprites-2/scoped-tokens.md), "Actions"
 - **S5** [Egress policies](https://docs.fly.io/sprites/sprites-2/egress-policies.md), "HTTPS inspection and certificates" and "Know the limits"
