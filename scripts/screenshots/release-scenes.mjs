@@ -239,7 +239,7 @@ export const SCENES = {
       { text: 'Copy the setup command and run it in the session’s working folder.', at: '.session-setup button[aria-label="Copy code"]' },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+      await page.locator('.panel-add-agent').click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
       await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Session' }).click();
@@ -262,6 +262,48 @@ export const SCENES = {
       const form = page.getByRole('form', { name: 'Add a product' });
       await form.getByRole('textbox', { name: 'Name' }).fill('Customer portal');
       return { selector: '.deploy-product-form', pad: 30 };
+    },
+  },
+  'help-ticket': {
+    alt: 'A support ticket open beside the chat, with its number and an answer from support',
+    query: 'signedin=1',
+    steps: [
+      { text: 'Your ticket’s number. Click it to open the ticket’s page.', at: 'aside.ticket-panel .ticket-number' },
+      { text: 'Support’s answers show here, under what you wrote.', at: 'aside.ticket-panel .ticket-line:not(.mine)' },
+      { text: 'Write here to answer.', at: 'aside.ticket-panel textarea.ticket-box' },
+    ],
+    run: async ({ page }) => {
+      // The picture's own shape, so the panel's message box is in it.
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      await page.evaluate(async () => (await import('/src/chat.ts')).startHelp((await import('/src/app.ts')).selectedProject()));
+      await page.locator('.help-offers').last().getByRole('button', { name: 'Create ticket' }).click();
+      const panel = page.locator('aside.ticket-panel');
+      await panel.locator('textarea.ticket-box').fill('I need support for inviting a teammate to my project');
+      await panel.getByRole('button', { name: 'Create ticket' }).click();
+      await panel.locator('.ticket-number').waitFor();
+      await page.evaluate(async () => (await import('/src/supportTicket.ts')).refreshTicket());
+      await panel.locator('.ticket-line:not(.mine)').waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'yoke-team-messages': {
+    alt: 'A conversation with DROdio, the founder of Yoke, beside the chat',
+    query: 'signedin=1&supportdm',
+    steps: [
+      { text: 'yoke.is keeps this conversation, and your agents don’t see it.', at: '.support-dm-panel .support-dm-notice' },
+      { text: 'Answers show here, and in your Inbox.', at: '.support-dm-panel .support-dm-line:nth-last-child(1 of .support-dm-line)' },
+      { text: 'Write your message here.', at: '.support-dm-panel textarea.support-dm-box' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      await page.evaluate(async () => (await import('/src/chat.ts')).startHelp((await import('/src/app.ts')).selectedProject()));
+      await page.locator('.help-offers').last().getByRole('button', { name: 'Send DM' }).click();
+      const panel = page.locator('.support-dm-panel');
+      await panel.locator('.support-dm-line').nth(1).waitFor();
+      await panel.locator('textarea.support-dm-box').waitFor();
+      return { selector: '.window', pad: 0 };
     },
   },
   'direct-messages': {
@@ -384,16 +426,16 @@ export const SCENES = {
     },
   },
   'build-deploy-shipped': {
-    alt: 'The Build, Deploy and Shipped tabs in the top bar, with Chat and Board under Build',
+    alt: 'The Discuss, Build, Ship and Use tabs in the top bar, with Chat and Sketch under Discuss',
     steps: [
-      { text: 'Chat and Board sit under Build. Click either one to switch.', at: '.build-bar .build-views' },
-      { text: 'Deploy shows how this project ships.', at: ".app-bar .view-toggle > button[aria-label='Deploy']" },
-      { text: 'Shipped lists what your projects have deployed.', at: ".app-bar .view-toggle > button[aria-label='Shipped']" },
+      { text: 'Chat and Sketch sit under Discuss. Click either one to switch.', at: '.build-bar .discuss-views' },
+      { text: 'Ship shows how this project ships.', at: ".app-bar .view-toggle > button[aria-label='Ship']" },
+      { text: 'Use lists what your projects have deployed.', at: ".app-bar .view-toggle > button[aria-label='Use']" },
     ],
     run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
       await view(page, 'chat');
-      // Wide enough to take in Chat | Board in Build's bar below the tabs.
-      return { selector: '.app-bar .view-toggle', pad: 80 };
+      return { selector: '.window', pad: 0 };
     },
   },
   'memory-sidebar': {
@@ -580,7 +622,7 @@ export const SCENES = {
       { text: 'And how much effort it puts into each answer.', at: '[role="dialog"][aria-label="Add agents to Yoke"] select[aria-label="Effort"]' },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+      await page.locator('.panel-add-agent').click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
       await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
@@ -623,7 +665,7 @@ export const SCENES = {
   'account-menu': {
     alt: 'The account menu at the bottom of the sidebar',
     steps: [
-      { text: 'Click your name at the bottom of the sidebar for Settings, Help and What’s new.', at: ".account-menu [role=menuitem]:text-is('Settings')" },
+      { text: 'Click your name at the bottom of the sidebar for Settings and What’s new.', at: ".account-menu [role=menuitem]:text-is('Settings')" },
       { text: 'Check for updates from the same menu.', at: ".account-menu [role=menuitem]:text-is('Check for updates')" },
     ],
     run: async ({ page }) => {
@@ -701,7 +743,7 @@ export const SCENES = {
     query: 'attach',
     steps: [
       { text: 'Each picture you send shows its file name.', at: '[data-release-frame] button.attach-caption' },
-      { text: 'On the host’s Mac, click the name to show the file in Finder.', at: '[data-release-frame] .attach-tile' },
+      { text: 'On the owner’s Mac, click the name to show the file in Finder.', at: '[data-release-frame] .attach-tile' },
     ],
     run: async ({ page }) => {
       const box = page.locator('.composer-wrap');
@@ -738,8 +780,8 @@ export const SCENES = {
     alt: 'A guest’s view of a shared project’s Library',
     query: 'library=demo&mode=guest',
     steps: [
-      { text: 'Guests now see the project’s Library. It stays on the host’s Mac.', at: 'main.library .lib-guest' },
-      { text: 'Owners and Collaborators can add to it; Viewers can look.', at: 'main.library .lib-adders' },
+      { text: 'Guests now see the project’s Library. It stays on the owner’s Mac.', at: 'main.library .lib-guest' },
+      { text: 'Admins and Collaborators can add to it; Viewers can look.', at: 'main.library .lib-adders' },
     ],
     run: async ({ page }) => {
       await page.locator('nav.side').getByRole('button', { name: 'Library', exact: true }).click();
@@ -765,16 +807,16 @@ export const SCENES = {
     },
   },
   'sidebar-unread': {
-    alt: 'The Agents panel, counting what’s new between a project’s agents',
+    alt: 'The Agents panel, with Add agents and the count of agents by its heading',
     query: 'agentactivity',
     steps: [
-      { text: 'The button by Agents opens what the project’s agents said to each other.', at: 'aside.panel > .panel-head .agent-log-button' },
-      { text: 'Its count is what’s new between them since you last looked.', at: 'aside.panel > .panel-head .agent-log-button .unread-badge' },
+      { text: 'The button by Agents adds agents to the project.', at: 'aside.panel > .panel-head .panel-add-agent' },
+      { text: 'Beside it, the count of the project’s agents, working and idle.', at: 'aside.panel > .panel-head > .agent-counts' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
       await unread(page);
-      await page.locator('aside.panel > .panel-head .agent-log-button .unread-badge').waitFor();
+      await page.locator('aside.panel > .panel-head > .agent-counts').waitFor();
       return { selector: '.window', pad: 0 };
     },
   },
@@ -840,23 +882,24 @@ export const SCENES = {
     },
   },
   'task-page': {
-    alt: 'A task’s page with Details and Discussion open, and a High risk chip',
+    alt: 'A task’s page with its description, a High risk chip, and its chat',
     steps: [
       { text: 'The chip says it’s the risk. Point at it to see what that level means.', at: '.drawer .risk-pill' },
-      { text: 'Details and Discussion are always open.', at: '.drawer h3:text-matches("^Discussion")' },
+      { text: 'Its chat scrolls by itself, with the message box always under it.', at: '.drawer .task-chat' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board [data-bead="srch-42"]').click();
-      await settled(page, '.drawer dl:has(.risk-pill)');
-      return { selector: '.drawer dl:has(.risk-pill)', pad: 110 };
+      await page.locator('.drawer .task-compose .vc-send').waitFor();
+      await settled(page, '.drawer');
+      return { selector: '.drawer', pad: 0 };
     },
   },
   'audit-log': {
-    alt: 'A task’s page with its audit log open under Discussion',
+    alt: 'A task’s page with its audit log open above its chat',
     query: 'people=1',
     steps: [
-      { text: 'Open Audit log, under Discussion, to see what was done and when.', at: '.drawer .task-audit summary' },
+      { text: 'Open Audit log, above the chat, to see what was done and when.', at: '.drawer .task-audit summary' },
       { text: 'It keeps agents’ progress notes and each change of who’s Accountable.', at: '.drawer .task-audit .audit-list li .text' },
     ],
     run: async ({ page }) => {
@@ -1103,7 +1146,7 @@ export const SCENES = {
       { text: 'Press this to write a CLAUDE.md that points at it. Undo is in the project’s chat.', at: '.claude-pointer button' },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+      await page.locator('.panel-add-agent').click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
       await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
@@ -1161,7 +1204,7 @@ export const SCENES = {
     query: 'members=3&relay=up',
     steps: [
       { text: 'One person answers for everything done in the project, agents’ work included.', at: 'main.chat .project-facts dt:text-is("Accountable")' },
-      { text: 'You by default. Choose an Owner or Collaborator here instead.', at: 'main.chat .project-facts dd.project-accountable select, main.chat .project-facts .project-accountable select' },
+      { text: 'You by default. Choose an Admin or Collaborator here instead.', at: 'main.chat .project-facts dd.project-accountable select, main.chat .project-facts .project-accountable select' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
@@ -1249,17 +1292,17 @@ export const SCENES = {
     },
   },
   'epic-discussion': {
-    alt: 'An epic’s panel, with its Discussion and the box to post in it',
+    alt: 'An epic’s panel, with its chat and the message box under it',
     steps: [
-      { text: 'Every chat message about the epic, with its replies and the tasks filed from it.', at: '.drawer .epic-discussion h3' },
-      { text: 'Write here to post in the project chat about this epic.', at: '.drawer .epic-discussion .discussion-box textarea' },
+      { text: 'Every chat message about the epic, with its replies and the tasks filed from it.', at: '.drawer .epic-discussion .discussion-line .who' },
+      { text: 'Write or talk here to post in the project chat about this epic.', at: '.drawer .task-compose .vc-text' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board .lane .card.epic-card').first().click();
-      await page.locator('.drawer .epic-discussion .discussion-box textarea').waitFor();
-      await settled(page, '.drawer .epic-discussion');
-      return { selector: '.drawer .epic-discussion', pad: 24 };
+      await page.locator('.drawer .task-compose .vc-text').waitFor();
+      await settled(page, '.drawer .task-compose');
+      return { selector: '.drawer .task-compose', pad: 120 };
     },
   },
   'board-kinds': {
@@ -1462,10 +1505,10 @@ export const SCENES = {
     },
   },
   'channel-agents': {
-    alt: 'Changing which agents a channel holds, beside the list of that channel’s agents',
+    alt: 'Changing which agents a channel holds, in the settings its gear opens',
     steps: [
-      { text: 'Tick the agents this channel holds, then Save.', at: '.channels .channel-form .channel-agent' },
-      { text: 'The panel lists only this channel’s agents.', at: 'aside.panel .agent .name' },
+      { text: 'The gear in a channel’s row opens its settings.', at: '.channels .channel-settings' },
+      { text: 'Tick the agents this channel holds, then Save.', at: '.channel-settings-panel .channel-agent' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
@@ -1477,8 +1520,8 @@ export const SCENES = {
       await panel.locator('.channel-agent[value="app"]').check();
       await panel.getByRole('button', { name: 'Add', exact: true }).click();
       await page.getByRole('heading', { name: 'Agents in #launch' }).waitFor();
-      await panel.locator('.channel-row-actions').getByRole('button', { name: 'Agents' }).click();
-      await panel.locator('.channel-form .channel-agent[value="reviewer"]').check();
+      await panel.getByRole('button', { name: 'launch settings' }).click();
+      await page.locator('.channel-settings-panel .channel-agent[value="reviewer"]').check();
       return { selector: '.window', pad: 0 };
     },
   },
@@ -1615,10 +1658,10 @@ export const SCENES = {
     },
   },
   'arci-rows': {
-    alt: 'A task’s panel with Accountable, Responsible, Consult and Inform rows above Details',
+    alt: 'A task’s panel with Accountable, Responsible, Consult and Inform rows under its description',
     query: 'hooli=1&signedin=1&silent=1&update=none&relay=up',
     steps: [
-      { text: 'Who is Accountable, Responsible, Consulted and Informed: four rows above Details.', at: '.drawer .arci-rows > .arci-row' },
+      { text: 'Who is Accountable, Responsible, Consulted and Informed: four rows under the description.', at: '.drawer .arci-rows > .arci-row' },
       { text: 'Add more people to Consult and Inform.', at: '.drawer .arci-row-c' },
     ],
     run: async ({ page }) => {
@@ -1666,7 +1709,7 @@ export const SCENES = {
       { text: 'Each running one has its own Stop.', at: '.node-agents .node-agent-row-stop' },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+      await page.locator('.panel-add-agent').click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
       await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();

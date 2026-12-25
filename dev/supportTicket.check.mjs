@@ -150,6 +150,23 @@ try {
   await settle();
   assert.equal(await shown(), 'ticket', 'the ticket is back once the task closes');
 
+  // With the agents panel folded away, a ticket takes the side without unfolding it.
+  await panel.locator('.side-panel-close').click();
+  await panel.waitFor({ state: 'detached' });
+  const agents = page.locator('aside.panel');
+  const unfold = page.getByRole('button', { name: /^Open the agents panel/ });
+  await page.evaluate(async () => { (await import('/src/components/panes.ts')).setAgentsPanelCollapsed(true); (await import('/src/app.ts')).render(); });
+  await unfold.waitFor();
+  assert.equal(await agents.count(), 0, 'the agents panel is folded');
+  await pick('@ada', 'Ada Park');
+  await settle();
+  assert.equal(await shown(), 'ticket', 'the ticket shows');
+  assert.equal(await unfold.count(), 0, "the ticket has the folded panel's place, so no button offers it");
+  await panel.locator('.side-panel-close').click();
+  await unfold.waitFor();
+  assert.equal(await agents.count(), 0, 'the agents panel is still folded once the ticket closes');
+  await page.evaluate(async () => { (await import('/src/components/panes.ts')).setAgentsPanelCollapsed(false); (await import('/src/app.ts')).render(); });
+
   // A channel's settings and the ticket take turns the same way.
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&update=none&members=3&demochannels&calm&silent&relay=up`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });

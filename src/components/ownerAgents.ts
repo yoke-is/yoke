@@ -9,13 +9,13 @@ import { button, h } from "../dom";
 import type { Project } from "../logic";
 import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
 import { avatar } from "../photos";
-import { isGuestIn } from "../role";
-import { hostOwnerAgents, removeOwnerAgent } from "../room";
+import { callOwner, isGuestIn } from "../role";
+import { hostOwnerAgents, removeOwnerAgent, stopOwnerAgent } from "../room";
 import { confirmDialog } from "./confirmDialog";
 import { kindIcon } from "./kindIcon";
 
 /** The list: the host's own from the room, an invited person's from what the host shared. */
-function listed(p: Project): SharedOwnerAgent[] {
+export function listedOwnerAgents(p: Project): SharedOwnerAgent[] {
   if (!isGuestIn(p.id)) return hostOwnerAgents(p);
   const st = state.status.get(p.id);
   return st && typeof st === "object" && "agents" in st ? (st.owner_agents ?? []) : [];
@@ -33,13 +33,13 @@ function mine(p: Project): { member: string; name: string; offers: OwnerOffer[] 
 export function ownerAgentsGroup(p: Project): HTMLElement | null {
   const own = mine(p);
   // The person's own group comes from their offers, which say more than the host's copy.
-  const groups = ownerAgentGroups(listed(p).filter((a) => a.member !== own?.member));
+  const groups = ownerAgentGroups(listedOwnerAgents(p).filter((a) => a.member !== own?.member));
   if (!groups.length && !own) return null;
   const host = !isGuestIn(p.id);
   return h(
     "section",
     { class: "owner-agents-group" },
-    h("h2", {}, "Owners' agents"),
+    h("h2", {}, "Admins' agents"),
     h(
       "ul",
       { class: "owner-agents" },
@@ -59,19 +59,31 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
 
 function row(p: Project, a: SharedOwnerAgent, host: boolean): HTMLElement {
   const kind = kindOf(a.runtime);
-  let remove: HTMLElement | null = null;
+  let actions: HTMLElement | null = null;
   if (host && !a.waiting) {
     const ask: HTMLButtonElement = button("Remove", () => confirmDialog({
       ...removeOwnerAgentQuestion(a, p.name),
       from: ask,
       act: () => void removeOwnerAgent(p, a).then((why) => why && showNotice(`Couldn't remove ${a.name}: ${why}`)),
     }), "btn danger owner-agent-remove");
-    remove = withContext(ask, controlContext(`Remove ${a.name}, ${a.owner || "an Owner"}'s agent, from ${p.name}`, p));
+    const halt = button("Stop", async () => {
+      halt.disabled = true;
+      const why = await stopOwnerAgent(p, a);
+      halt.disabled = false;
+      showNotice(why ? `Couldn't stop ${a.name}: ${why}` : `Messages from ${p.name} give ${a.name} nothing more to do for now. Anything under way ends once ${a.owner || "its person"}'s Mac hears. ${a.name} stays in the project.`);
+    }, "btn owner-agent-stop");
+    halt.title = `End what messages from ${p.name} have ${a.name} doing. It stays in the project.`;
+    actions = h(
+      "span",
+      { class: "owner-offer-actions" },
+      withContext(halt, controlContext(`Stop ${a.name}, ${a.owner || "an Admin"}'s agent, in ${p.name}`, p)),
+      withContext(ask, controlContext(`Remove ${a.name}, ${a.owner || "an Admin"}'s agent, from ${p.name}`, p)),
+    );
   }
   return h(
     "li",
     { class: `owner-agent${a.waiting ? " waiting" : ""}` },
-    h("span", { class: "owner-agent-who" }, kind ? kindIcon(kind) : null, h("span", { class: "name" }, a.name), remove),
+    h("span", { class: "owner-agent-who" }, kind ? kindIcon(kind) : null, h("span", { class: "name" }, a.name), actions),
     h("span", { class: "note" }, ownerAgentLine(a)),
   );
 }
@@ -89,6 +101,9 @@ function offerRow(p: Project, o: OwnerOffer): HTMLElement {
       showNotice(`Couldn't ${verb} ${o.name}: ${(e as { message?: string })?.message || "try again."}`);
     }
   };
+  const add = acts.add
+    ? withContext(button("Add", () => void act("guest_offer_agent", "add")(), "btn owner-offer-add"), controlContext(`Add ${o.name}, your agent, to ${p.name} from this Mac`, p))
+    : null;
   const withdraw = acts.withdraw
     ? withContext(button("Withdraw", () => void act("guest_withdraw_agent", "withdraw")(), "btn danger owner-offer-withdraw"), controlContext(`Withdraw ${o.name}, your agent, from ${p.name}`, p))
     : null;
@@ -98,7 +113,7 @@ function offerRow(p: Project, o: OwnerOffer): HTMLElement {
   return h(
     "li",
     { class: `owner-agent owner-offer ${o.state}` },
-    h("span", { class: "owner-agent-who" }, kind ? kindIcon(kind) : null, h("span", { class: "name" }, o.name), h("span", { class: "owner-offer-actions" }, withdraw, again)),
-    h("span", { class: "note" }, offerLine(o)),
+    h("span", { class: "owner-agent-who" }, kind ? kindIcon(kind) : null, h("span", { class: "name" }, o.name), h("span", { class: "owner-offer-actions" }, add, withdraw, again)),
+    h("span", { class: "note" }, callOwner(offerLine(o), p.id)),
   );
 }
