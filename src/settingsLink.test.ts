@@ -51,7 +51,7 @@ const DIALOG_ONLY: Record<string, string> = {
   "src/components/blogShare.ts": "the image viewer's Share panel, which the viewer's own Close dismisses",
 };
 // A logic file's text reaches the screen through the component that draws it.
-const DRAWN_BY: Record<string, string> = { "src/limitBannerLogic.ts": "src/components/limitBanner.ts" };
+const DRAWN_BY: Record<string, string> = { "src/limitBannerLogic.ts": "src/components/limitBanner.ts", "src/addAgent.ts": "src/components/dialogs.ts" };
 // Other products' settings (Memory Stack's, the 1Password app's), named in Yoke's help text.
 const ELSEWHERE = ["API Keys", "Developer"];
 
