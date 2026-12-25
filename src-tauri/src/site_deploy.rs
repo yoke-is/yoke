@@ -1228,9 +1228,14 @@ pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
     }
 }
 
-/// Re-point project `id`'s preview to the upload before the one it shows now. `stopped` is asked
-/// once there is a token, which can take a while to renew.
-pub fn roll_back_at(base: &str, token: &Token, id: &str, stopped: &dyn Fn() -> bool) -> Outcome {
+/// Re-point project `id`'s preview to the upload before the one it shows now. `refusal` is asked
+/// for a reason not to once there is a token, which can take a while to renew.
+pub fn roll_back_at(
+    base: &str,
+    token: &Token,
+    id: &str,
+    refusal: &dyn Fn() -> Option<String>,
+) -> Outcome {
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/rollback")) else {
         return refused("Yoke's server address isn't one it can deploy through.");
     };
@@ -1238,8 +1243,8 @@ pub fn roll_back_at(base: &str, token: &Token, id: &str, stopped: &dyn Fn() -> b
         Ok(token) => token,
         Err(e) => return not_rolled_back(e),
     };
-    if stopped() {
-        return refused("Everything is stopped. Resume to roll a preview back.");
+    if let Some(why) = refusal() {
+        return refused(why);
     }
     match agent()
         .post(&url)
@@ -3404,7 +3409,7 @@ pub(crate) mod tests {
             ),
         ]);
         assert_eq!(
-            roll_back_at(&base, &token(), "01PROJECT", &|| false),
+            roll_back_at(&base, &token(), "01PROJECT", &|| None),
             Outcome::RolledBack {
                 url: "https://a.workers.dev".into()
             }
@@ -3418,7 +3423,7 @@ pub(crate) mod tests {
             "Deploys are switched off for this account. Ask for help at yoke.is/support.",
             "This preview is paused because there weren't enough credits to renew it. Deploy it again once you have credits.",
         ] {
-            assert_eq!(roll_back_at(&base, &token(), "01PROJECT", &|| false), refused(want));
+            assert_eq!(roll_back_at(&base, &token(), "01PROJECT", &|| None), refused(want));
         }
     }
 

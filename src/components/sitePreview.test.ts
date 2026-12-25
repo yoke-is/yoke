@@ -154,6 +154,18 @@ it("deploys once, shows the new address, and shows the relay's reason when refus
   sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("Everything is stopped. Resume to deploy a preview."));
 });
+it("says a project was removed when its preview can't be rolled back, not to try again", async () => {
+  const p = { id: "site-gone" } as Project;
+  const removed = "This project was removed from Yoke, so nothing was rolled back.";
+  vi.mocked(call).mockImplementation(async (cmd: string) => {
+    if (cmd === "site_roll_back") throw { kind: "invalid", message: removed };
+    return { local: true, site: "dist", live: "https://ydp-3.yoke-is.workers.dev", can_roll_back: true, history: [] };
+  });
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-roll-back")).toBeTruthy());
+  sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-roll-back")!.click();
+  await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe(removed));
+});
 it("after a deploy, says what the next one sends from the fresh read, not the first", async () => {
   const p = { id: "site-plan" } as Project;
   let reads = 0;
