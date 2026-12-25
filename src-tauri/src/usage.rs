@@ -520,6 +520,11 @@ impl Usage {
             self.begin(&mut next, now);
         }
         let kept = self.keep(&next);
+        if kept.is_err() && !on {
+            // The file may still say on, which the next launch would go by. Without it that launch
+            // shows the note again, and nothing goes before then. A full disk still lets a file go.
+            let _ = std::fs::remove_file(self.dir.join(FILE));
+        }
         // An "on" that failed too leaves an earlier "off" still to be saved.
         if kept.is_ok() || !on {
             self.unsaved.store(kept.is_err(), SeqCst);

@@ -186,6 +186,49 @@ fn off_that_could_not_be_saved_is_saved_later_and_never_sends_after_a_restart() 
     assert_eq!((v.on, v.ask), (false, false));
 }
 
+/// The folder takes no new file, so a save fails, while one in it can still be deleted: what a full
+/// disk does.
+#[cfg(target_os = "macos")]
+fn refuse_new_files(dir: &Path, refuse: bool) {
+    let mut chmod = std::process::Command::new("/bin/chmod");
+    if refuse {
+        chmod.args(["+a", "everyone deny add_file"]);
+    } else {
+        chmod.arg("-N");
+    }
+    assert!(chmod.arg(dir).status().unwrap().success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn off_that_could_not_be_saved_after_an_on_never_sends_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("projects.json"), "[]").unwrap();
+    let day = now(T, "2027-03-01");
+    let u = open(dir.path(), true, "0.1.36");
+    u.launch(&day, false);
+    u.noted(true, &day, false).unwrap();
+    u.set(true, &day, false).unwrap();
+    u.count(Feature::Board, &day, false);
+    refuse_new_files(dir.path(), true);
+    u.set(false, &day, false).unwrap_err();
+    assert_eq!(send(&u, &day), None);
+    refuse_new_files(dir.path(), false);
+    // Yoke quits before it could be saved.
+    let later = now(T + 86_400, "2027-03-02");
+    let next = open(dir.path(), true, "0.1.36");
+    next.launch(&later, false);
+    next.count(Feature::Chat, &later, false);
+    assert_eq!(send(&next, &later), None);
+    assert!(next.view().ask, "the note shows again");
+    // What was counted before "off" is gone, also once sharing goes on after the note.
+    next.set(true, &later, false).unwrap();
+    assert_eq!(
+        send(&next, &later).unwrap(),
+        ["app_first_counted", "app_launched"]
+    );
+}
+
 #[test]
 fn turning_it_off_deletes_the_id_and_what_waits_and_on_again_makes_another() {
     let dir = tempfile::tempdir().unwrap();
