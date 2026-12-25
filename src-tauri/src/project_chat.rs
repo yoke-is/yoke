@@ -415,13 +415,12 @@ impl<'a> Outgoing<'a> {
         (self.requests.contains(id.as_str())).then_some((id.as_str(), state))
     }
 
-    /// The id a reviewer's edit `e` goes to the server under, when what it corrects was deleted, and
-    /// whether the server has said that the edit was too.
-    fn edit_of_gone(&self, e: &Event) -> Option<(String, bool)> {
+    /// The id `e` goes to the server under, when it is a reviewer's edit.
+    fn edit(&self, e: &Event) -> Option<String> {
         match e {
             Event::Posted { id, text, .. } => (self.said.contains(id.as_str())
-                && post_gone(id, text, &self.deleted))
-            .then(|| (id.clone(), self.deleted.contains(id.as_str()))),
+                && corrected_post(text).is_some())
+            .then(|| id.clone()),
             Event::Reply {
                 id,
                 file,
@@ -429,14 +428,27 @@ impl<'a> Outgoing<'a> {
                 text,
                 is_final: true,
                 ..
-            } => {
-                (!file.starts_with(FILE) && reply_gone(id, file, text, &self.deleted)).then(|| {
-                    let gone = deleted_answer(id, file, &self.deleted);
-                    (reply_id(self.secret, id, file, *seq), gone)
-                })
-            }
+            } => (!file.starts_with(FILE) && corrected_reply(text).is_some())
+                .then(|| reply_id(self.secret, id, file, *seq)),
             _ => None,
         }
+    }
+
+    /// The id of [`Outgoing::edit`] when what `e` corrects was deleted, and whether the server has
+    /// said that the edit was too.
+    fn edit_of_gone(&self, e: &Event) -> Option<(String, bool)> {
+        let (of_gone, gone) = match e {
+            Event::Posted { id, text, .. } => (
+                post_gone(id, text, &self.deleted),
+                self.deleted.contains(id.as_str()),
+            ),
+            Event::Reply { id, file, text, .. } => (
+                reply_gone(id, file, text, &self.deleted),
+                deleted_answer(id, file, &self.deleted),
+            ),
+            _ => return None,
+        };
+        Some((self.edit(e).filter(|_| of_gone)?, gone))
     }
 
     /// The host's messages deleted here, each one's sends: one to several agents once every send
@@ -906,20 +918,19 @@ fn post_each(
         if !running() {
             return Ok(());
         }
-        // Held back now, so it is never on the server, unless an earlier try got no answer.
-        if let Some((id, _)) = outgoing.edit_of_gone(e) {
+        let mut posted = None;
+        // An answer to a message set aside stays here with it.
+        let goes = outgoing.post(e).filter(|(_, body)| {
+            let re = body["re"].as_str().unwrap_or_default();
+            re.is_empty() || !place.not_posted.iter().any(|(set, _)| set == re)
+        });
+        // An edit held back, for whatever reason, never gets there, unless an earlier try did.
+        if let Some(id) = outgoing.edit(e).filter(|_| goes.is_none()) {
             if !place.tried.contains_key(&id) {
                 place.deleted.insert(id);
             }
         }
-        let mut posted = None;
-        if let Some((id, mut body)) = outgoing.post(e) {
-            // An answer to a message set aside stays here with it.
-            let re = body["re"].as_str().unwrap_or_default();
-            if !re.is_empty() && place.not_posted.iter().any(|(set, _)| set == re) {
-                place.posted = i + 1;
-                continue;
-            }
+        if let Some((id, mut body)) = goes {
             let mut channel = channels::GENERAL;
             if let Some(here) = channels::added_of(&view, e) {
                 let there = match &on_server {
@@ -1226,22 +1237,30 @@ pub(crate) fn deleted_answer(message: &str, file: &str, deleted: &HashSet<&str>)
     deleted.contains(answer_line(message, file).as_str())
 }
 
+/// The file of the reply that `text`, a reviewer's edit of it, corrects.
+fn corrected_reply(text: &str) -> Option<&str> {
+    let (_, of) = (text.strip_suffix(" -->"))?.rsplit_once("\n\n<!-- yoke:reviews ")?;
+    Some(of)
+}
+
+/// The id of the posted message that `text`, a reviewer's edit of it, corrects.
+fn corrected_post(text: &str) -> Option<&str> {
+    let (_, of) = text
+        .strip_suffix('.')?
+        .rsplit_once("\n\nReply check for msg-")?;
+    Some(of)
+}
+
 /// Whether the chat no longer shows the reply to `message` in `file`, which says `text`: it was
 /// deleted, or is a reviewer's edit of one that was.
 pub(crate) fn reply_gone(message: &str, file: &str, text: &str, deleted: &HashSet<&str>) -> bool {
-    let of = (text.strip_suffix(" -->"))
-        .and_then(|t| t.rsplit_once("\n\n<!-- yoke:reviews "))
-        .map(|(_, of)| of);
     deleted_answer(message, file, deleted)
-        || of.is_some_and(|of| deleted_answer(message, of, deleted))
+        || corrected_reply(text).is_some_and(|of| deleted_answer(message, of, deleted))
 }
 
 /// Whether the chat no longer shows posted message `id`, which says `text`, as [`reply_gone`].
 pub(crate) fn post_gone(id: &str, text: &str, deleted: &HashSet<&str>) -> bool {
-    let of = (text.strip_suffix('.'))
-        .and_then(|t| t.rsplit_once("\n\nReply check for msg-"))
-        .map(|(_, of)| of);
-    deleted.contains(id) || of.is_some_and(|of| deleted.contains(of))
+    deleted.contains(id) || corrected_post(text).is_some_and(|of| deleted.contains(of))
 }
 
 /// A message read from the server as the thread shows it. An agent's answer to the message it was

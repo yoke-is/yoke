@@ -3052,3 +3052,23 @@ fn the_host_hears_that_an_edit_is_gone_when_the_servers_own_word_of_it_comes_fir
     assert_eq!(notices(&threads), [EDIT_NOT_YET_DELETED, EDIT_NOW_DELETED]);
     assert!(read(dir.path(), PROJECT).unwrap().delete_told.is_empty());
 }
+
+#[test]
+fn an_edit_held_back_with_its_question_is_never_said_to_be_on_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    let (said, edits) = said_and_edited();
+    threads.add_from_server(PROJECT, &said).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    // The question goes first, then the edit is ready, and only then the answer goes.
+    delete(&threads, ASKED);
+    threads.add_from_server(PROJECT, &edits[..1]).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    delete(&threads, &format!("{ASKED}/r1.md"));
+    tell_of_deletes(dir.path(), &threads, PROJECT).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(notices(&threads).is_empty(), "{:?}", notices(&threads));
+    assert_eq!(*log.deletes.borrow(), [ASKED]);
+}
