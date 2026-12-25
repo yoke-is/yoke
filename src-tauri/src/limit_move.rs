@@ -1735,6 +1735,19 @@ fn retry_at(v: &serde_json::Value) -> Option<i64> {
         .map(|at| at.saturating_add(RETRY_AFTER))
 }
 
+/// Whether `cook` is held because a handover to its replacement began and Yoke couldn't confirm
+/// how it ended, so the replacement may have its work. A move back or a move that failed before
+/// that leaves the agent the only one with it.
+fn replaced(store: &Store, project: &str, cook: &str, now: i64) -> Result<bool> {
+    let held = held_lines(store, now)?;
+    let line = held.get(&(project.to_string(), cook.to_string()));
+    Ok(line.is_some_and(|v| {
+        v["how"] == OLD_UNCONFIRMED
+            || v["how"] == HANDOFF_PENDING
+            || (v["how"] == "failed" && v["retry"] != true)
+    }))
+}
+
 /// The agents of [`held_agents`], each with the log line that holds it.
 fn held_lines(store: &Store, now: i64) -> Result<BTreeMap<(String, String), serde_json::Value>> {
     let text = move_log(store)?;
@@ -3005,6 +3018,15 @@ impl Mover for Live<'_> {
     /// or retry counts.
     fn release(&self, c: &Cook) -> Result<()> {
         let store = self.b.store();
+        // A move under way finishes first: resumed beside its replacement, the agent would do
+        // the same work twice.
+        let _move = MOVE.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stopped() {
+            return Err(failed("Stop is on"));
+        }
+        if replaced(store, &c.project, &c.name, now_secs())? {
+            return Err(failed("a replacement may already have its work"));
+        }
         let k = self.b.kitchen_of(&store.get_project(&c.project)?)?;
         let link = |original: &str, ticket: &str| {
             let sent = Sent {
@@ -6330,6 +6352,57 @@ mod tests {
         assert!(tickets[0].contains("Its open ticket was now-full"));
         assert!(tickets[0].ends_with("Fix the login"));
         assert!(tickets[1].ends_with("Then the logout"));
+    }
+
+    /// Its limit reset while a handover had started or its stop wasn't confirmed: resumed, it would
+    /// do the work its replacement has. A move back, a failed start or an hour gone lets it resume.
+    #[test]
+    fn an_agent_whose_replacement_may_have_its_work_is_not_resumed_when_its_limit_resets() {
+        use crate::bridge::tests::Rig;
+        let now = now_secs();
+        let handover = BridgeError::Failed(format!("{HANDOFF_PROBLEM}Check the swarm."));
+        let started = failed("the new agent didn't start");
+        for (what, resumes) in [
+            ("unconfirmed", false),
+            ("pending", false),
+            ("handover failed", false),
+            ("unconfirmed an hour ago", true),
+            ("start failed", true),
+            ("moved back", true),
+        ] {
+            let rig = Rig::with_status(
+                r#"{"agents":[{"name":"eng","role":"eng","state":"paused"}],"tickets":[]}"#,
+            );
+            let store = rig.bridge.store();
+            let project = rig.project(crate::store::LOCAL, "chef", "/work/chef").id;
+            let m = Move {
+                project: project.clone(),
+                ..eng_to_work()
+            };
+            match what {
+                "unconfirmed" => log_moved(store, &m, "auto", now, true),
+                "unconfirmed an hour ago" => log_moved(store, &m, "auto", now - RETRY_AFTER, true),
+                "pending" => log_move_line(store, &m, HANDOFF_PENDING, now, Some(""), None),
+                "handover failed" => log_failed(store, &m, &handover, None, now),
+                "start failed" => log_failed(store, &m, &started, None, now),
+                _ => log_move(store, &m, "undo", now),
+            }
+            .unwrap();
+            let stop = crate::stop::Stop::load(store.dir());
+            let live = Live {
+                b: &rig.bridge,
+                stop: &stop,
+                threads: None,
+            };
+            let mut eng = cook("eng", None, Some("rate_limit: weekly limit reached"), None);
+            eng.project = project;
+            assert_eq!(live.release(&eng).is_ok(), resumes, "{what}");
+            let resumed = rig
+                .calls()
+                .iter()
+                .any(|c| c.iter().any(|a| a.contains("release")));
+            assert_eq!(resumed, resumes, "{what}: {:?}", rig.calls());
+        }
     }
 
     #[test]
