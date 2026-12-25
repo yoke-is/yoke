@@ -115,7 +115,7 @@ impl Two {
         g.set_dm_relay(true);
         g.offer("scout", &[("scout".into(), "claude".into())])
             .unwrap();
-        g.pin_offer("scout", Some("node-1".into()));
+        g.pin_offer("scout", own("node-1"));
         let mut two = Two {
             d,
             h,
@@ -556,8 +556,8 @@ fn an_agent_this_mac_didnt_add_never_runs_for_the_host_who_lists_it() {
         room: Arc::clone(&g),
         stop: Arc::default(),
     });
-    let own = || vec![("scout".to_string(), "claude".to_string())];
-    let offers = app.offer_from(ROOM, "scout", own, || Ok(Some("node-1".into())));
+    let mine = || vec![("scout".to_string(), "claude".to_string())];
+    let offers = app.offer_from(ROOM, "scout", mine, || Ok(own("node-1")));
     let offers = offers.unwrap();
     assert_eq!(offers[0].state, OfferState::Approved);
     assert!(offers[0].chosen, "the window is told at once");
@@ -602,10 +602,10 @@ fn an_agent_added_before_its_id_was_kept_takes_no_message_until_it_is_added_agai
     // The window offers Add for it.
     let shown = || g.lock().unwrap().offers()[0].chosen;
     assert!(!shown());
-    let own = || vec![("scout".to_string(), "codex".to_string())];
+    let mine = || vec![("scout".to_string(), "codex".to_string())];
     let add = |id: Result<Option<&str>, &str>| {
-        app.offer_from(ROOM, "scout", own, || {
-            id.map(|i| i.map(String::from)).map_err(String::from)
+        app.offer_from(ROOM, "scout", mine, || {
+            id.map(|i| i.and_then(own)).map_err(String::from)
         })
     };
     assert_eq!(
@@ -638,7 +638,7 @@ fn an_agent_added_before_its_id_was_kept_takes_no_message_until_it_is_added_agai
 fn a_message_never_reaches_an_agent_added_under_its_name_after_it_came() {
     let mut t = Two::new();
     let node = FakeNode::new(true);
-    let add = |t: &Two, id: &str| t.g.lock().unwrap().pin_offer("scout", Some(id.into()));
+    let add = |t: &Two, id: &str| t.g.lock().unwrap().pin_offer("scout", own(id));
     // One added before Yoke kept ids: a new scout is added before the message is first looked at.
     t.g.lock().unwrap().j.offers[0].node = None;
     t.kim_asks("one", None).unwrap();
@@ -668,9 +668,7 @@ fn a_message_waiting_for_approve_keeps_the_agent_it_came_for() {
     let node = FakeNode::new(false);
     let id = t.kim_asks("wait", None).unwrap();
     t.step(&node);
-    t.g.lock()
-        .unwrap()
-        .pin_offer("scout", Some("node-9".into()));
+    t.g.lock().unwrap().pin_offer("scout", own("node-9"));
     t.g.lock().unwrap().answer_held(&id, true).unwrap();
     t.step(&node);
     assert_eq!(node.words(), ["wait"]);

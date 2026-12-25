@@ -1,7 +1,7 @@
 // The host's Share this Project dialog: secret links per role, email invites, and the people in
 // the project's room.
 
-import type { SharedOwnerAgent } from "./ownerAgentsLogic";
+import type { OwnerHeard, SharedOwnerAgent } from "./ownerAgentsLogic";
 import { listen } from "@tauri-apps/api/event";
 import { tellAboutRequest } from "./attention";
 import { approveTip, denyTip, heldNews, heldTo, heldSince } from "./heldLogic";
@@ -93,6 +93,8 @@ export interface RoomView {
   held: Held[];
   /** Owners' own agents: those the host approved, and those waiting for Approve. */
   owner_agents?: SharedOwnerAgent[];
+  /** What each Owner's Yoke last said of those agents, as the host's app heard it. */
+  owner_heard?: OwnerHeard[];
   requests?: JoinRequest[];
   /** People a sharing domain let in whom the relay took out once their mailbox there lapsed. */
   left_domain?: { id: string; name: string; photo?: string | null; domain: string }[];
@@ -1212,6 +1214,11 @@ export function hostOwnerAgents(p: Project): SharedOwnerAgent[] {
   const r = rooms.get(p.id);
   if (r === undefined && state.relayUp) void peek(p.id);
   return r?.owner_agents ?? [];
+}
+
+/** What each Owner's Yoke last said of their agents in the host's project `p`. */
+export function hostOwnerHeard(p: Project): OwnerHeard[] {
+  return isGuestIn(p.id) ? [] : (rooms.get(p.id)?.owner_heard ?? []);
 }
 
 /** The host's Remove of an Owner's approved agent: it leaves the project's agents for everyone.

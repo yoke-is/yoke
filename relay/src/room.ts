@@ -47,6 +47,9 @@ const SHARE_REPLY_ID = /^[A-Za-z0-9_-]{16,32}$/;
 const SHARE_REPLY_MAX = 12 * 1024;
 // The Library part ID prefix in src-tauri/src/library_room.rs.
 const LIBRARY_PREFIX = "lib-";
+// An Owner's report on their own agents, `PART` in src-tauri/src/owner_status.rs: only a let-in Owner
+// sends one, and only as presence, which is never stored.
+const OWNER_REPORT_PREFIX = "owner-agents.";
 /** The project API's answer once the log went with its creator's account: gone for everyone, unlike
  *  `not_member` (the log is there, without this caller) or `no_room` (the whole room was deleted). */
 export const ERASED = "project_erased";
@@ -2635,6 +2638,10 @@ export class Room extends DurableObject<RoomEnv> {
     if (!FRAME_TYPES.includes(type)) return this.reject(ws, "bad_type");
     if (typeof msg.body !== "string" || msg.body.length > MAX_BODY) return this.reject(ws, "bad_body");
     if (type === SHARE_REPLY) return this.reject(ws, "relay_only");
+    if (msg.body.startsWith(OWNER_REPORT_PREFIX)) {
+      if (type !== "presence") return this.reject(ws, "reserved");
+      if (att.role !== "guest" || att.access !== "owner" || !att.admitted) return this.reject(ws, "owner_only");
+    }
     if (att.role === "guest" && !GUEST_TYPES.has(type)) return this.reject(ws, "host_only");
     if (type === "registry" && (att.role !== "host" || this.meta("kind") !== "project")) return this.reject(ws, "host_only");
     if (type === "beads" && this.meta("tasks_on_server")) return this.reject(ws, "tasks_on_server");

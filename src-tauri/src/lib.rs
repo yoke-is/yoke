@@ -99,6 +99,7 @@ pub mod node_local;
 pub mod node_server;
 pub mod onepassword;
 mod outbox_loop;
+pub mod owner_status;
 pub mod owners;
 pub mod page_preview;
 pub mod page_publish;

@@ -1,5 +1,5 @@
 // Pure UI logic (no DOM, no Tauri) so it can be unit-tested.
-import type { SharedOwnerAgent } from "./ownerAgentsLogic";
+import type { OwnerHeard, SharedOwnerAgent } from "./ownerAgentsLogic";
 import type { Level } from "./agentAutonomyLogic";
 import type { AgentOwner } from "./ownerLogic";
 import { browserGuest } from "./platform";
@@ -61,6 +61,8 @@ export interface KitchenStatus {
   agents: AgentState[];
   /** In an invited person's copy: the Owners' agents the host approved, each under its person. */
   owner_agents?: SharedOwnerAgent[];
+  /** What each of those Owners' Yoke last said of their agents, as this Mac heard it. */
+  owner_heard?: OwnerHeard[];
 }
 
 export interface UiError {

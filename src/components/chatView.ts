@@ -76,6 +76,7 @@ import { isReaction } from "../imageFeedbackLogic";
 import type { ImageTools } from "./messageImage";
 import { sentAttachments, sketchId, type SentFile } from "../attachLogic";
 import { sentAttachmentStrip } from "./attachmentTile";
+import { tickOwnerLines } from "./ownerAgents";
 import { editSketch } from "./attachments";
 import { openChatScreenshot } from "./chatScreenshot";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
@@ -2126,6 +2127,7 @@ export function tickClocks() {
     const ring = el.dataset.show === "ring" ? el.previousElementSibling : null;
     if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / Number(el.dataset.wait ?? autoRetire.delayMs)));
   }
+  tickOwnerLines();
 }
 
 /** This Mac's projects in the person's browser, while Yoke runs: Yoke's own page or Plow's. */

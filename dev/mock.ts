@@ -76,6 +76,8 @@
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
 //   loglinks=off        yoke.is makes no log links: Copy logs' Make a secret link is refused
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
+//   ownerword=STATE     with owneragent: that Owner's Yoke last said finch is `running` or `ended` (just now), or
+//                       `silent`: said it runs, 3 minutes ago, so the row reads as no word
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
 //   agentasks           mode=guest&access=owner: two messages to this Mac's own agent probe wait for Approve or Deny; the second, which says MOCK-REFUSE, fails to answer
 //   unclaimed           with myagents: the host's list has kestrel, which this Mac hasn't added; Add claims it
@@ -395,6 +397,12 @@ if (params.has("members") && (params.has("owneragent") || params.has("heldoffer"
     ...(params.has("owneragent") ? [{ member: "m0", owner, name: "finch", runtime: "codex" }] : []),
     ...(params.has("heldoffer") ? [{ member: "m0", owner, name: "scout", runtime: "gemini", waiting: true }] : []),
   ];
+  // `&ownerword=running|ended|silent`: what that Owner's Yoke last said of finch, and when.
+  const word = params.get("ownerword");
+  if (params.has("owneragent") && word)
+    (r as { owner_heard?: unknown[] }).owner_heard = [
+      { member: "m0", agents: [{ name: "finch", state: word === "ended" ? "ended" : "running", at: Date.now() - (word === "silent" ? 3 * 60_000 : 0) }] },
+    ];
 }
 if (params.has("members") && params.has("requests"))
   (rooms.get("01SEEDLOCAL") as { requests?: unknown[] }).requests = [
