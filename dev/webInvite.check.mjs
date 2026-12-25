@@ -135,7 +135,7 @@ async function survives({ page, seen, room, key, secret }, press, how) {
     await page.getByText("Sign-in didn't finish.").waitFor();
     return holds("after a sign-in that didn't finish");
   }
-  await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
+  await page.locator('.app-bar').waitFor();
   if (press !== 'Join' && !direct) return holds('after signing in');
   // The join carries on by itself after the sign-in. The stand-in turns it down.
   await page.getByText(refusal).waitFor().catch(() => assert.fail("after signing in: the join didn't carry on"));

@@ -925,6 +925,20 @@ impl KitchenBridge {
         Ok(enabled)
     }
 
+    pub fn set_lead_audit(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. The lead audit wasn't changed.".into(),
+            ));
+        }
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        next.lead_audit = on;
+        self.save_config(&next)?;
+        *config = next;
+        Ok(on)
+    }
+
     pub fn set_natural_speech(&self, on: bool) -> Result<bool> {
         if !self.persist {
             return Err(BridgeError::Invalid(
@@ -2256,7 +2270,8 @@ impl KitchenBridge {
 
     /// Writes the copy of `e`, whose own ticket is queued, in its agent's waiting folder. The
     /// message itself went, so one that can't be written only leaves it to wait its turn, or for
-    /// the next look at its ticket to write.
+    /// the next look at its ticket to write. The caller holds the message, so it isn't cancelled or
+    /// sent again meanwhile.
     pub(crate) fn copy_waiting(&self, k: &KitchenRef, e: &crate::waiting::Entry) {
         use crate::waiting::Copied;
         let dir = self.store.dir();
@@ -2264,25 +2279,13 @@ impl KitchenBridge {
         if !matches!(crate::waiting::set_copied(dir, e, Copied::Maybe), Ok(true)) {
             return;
         }
-        let written = self.write_waiting(k, &e.project, &e.agent, e.at, &e.id, &e.body);
-        // Cancelled, or sent again, while it was being written. One that joined another ticket
-        // meanwhile has its own file under this name.
-        let stale = !crate::waiting::is_kept(dir, e)
-            && crate::waiting::kept(dir, &e.id).is_none_or(|now| now.own_ticket());
-        let done = match written {
-            _ if stale => self.delete_waiting(k, e),
-            Ok(()) => {
-                let _ = crate::waiting::set_copied(dir, e, Copied::Yes);
-                Ok(())
+        match self.write_waiting(k, &e.project, &e.agent, e.at, &e.id, &e.body) {
+            Ok(()) => drop(crate::waiting::set_copied(dir, e, Copied::Yes)),
+            // Once, not at every look that tries again.
+            Err(err) if e.copy == Copied::No => {
+                crate::report::record(&format!("waiting messages: the copy of {}: {err}", e.id));
             }
-            failed => failed,
-        };
-        // Once, not at every look that tries again.
-        if let Err(err) = done.or_else(|err| match e.copy {
-            Copied::No => Err(err),
-            _ => Ok(()),
-        }) {
-            crate::report::record(&format!("waiting messages: the copy of {}: {err}", e.id));
+            Err(_) => {}
         }
     }
 
@@ -2406,24 +2409,33 @@ impl KitchenBridge {
             crate::waiting::ahead(&project.id, agent)
         );
         // Out of the folder before the agent is told to answer what is there. One whose file can't
-        // be removed isn't cancelled: once it was, nothing would be sure to remove it later.
+        // be removed isn't cancelled: once it was, nothing would be sure to remove it later. It
+        // stays kept until the agent is told, so a quit in between loses no file. The caller holds
+        // the message, so the poll leaves it alone meanwhile.
+        use crate::waiting::{self, Copied};
         let dir = self.store.dir();
-        let kept = crate::waiting::take(dir, message_id)?;
-        let deleted = kept.as_ref().map_or(Ok(()), |e| self.delete_waiting(&k, e));
-        let gone = deleted.is_ok();
-        let told = deleted
-            .map_err(|err| {
-                crate::report::record(&format!("waiting messages: {message_id} stays: {err}"));
-                BridgeError::NotDelivered(NOT_WITHDRAWN.into())
-            })
-            .and_then(|()| {
-                let args = ["ticket", "--notice", "--", agent, &body];
-                self.kitchen_call(&k.host, &k.name, &args).map(drop)
-            });
-        if let Some(mut e) = kept.filter(|_| told.is_err()) {
-            // The poll writes the copy of a ticket of its own again. One that joined another
-            // ticket has only this file, for that ticket's turn.
-            if gone && !e.own_ticket() {
+        let not_withdrawn = |err: String| {
+            crate::report::record(&format!("waiting messages: {message_id} stays: {err}"));
+            BridgeError::NotDelivered(NOT_WITHDRAWN.into())
+        };
+        let kept = waiting::try_kept(dir, message_id).map_err(|e| not_withdrawn(e.to_string()))?;
+        if let Some(e) = &kept {
+            if e.copy != Copied::No {
+                waiting::set_copied(dir, e, Copied::Maybe)
+                    .map_err(|e| not_withdrawn(e.to_string()))?;
+            }
+            self.delete_waiting(&k, e)
+                .map_err(|e| not_withdrawn(e.to_string()))?;
+        }
+        let args = ["ticket", "--notice", "--", agent, &body];
+        let told = self.kitchen_call(&k.host, &k.name, &args).map(drop);
+        match &kept {
+            // One it can't forget now has no file, and is forgotten by the poll as answered.
+            Some(e) if told.is_ok() => drop(waiting::forget(dir, e)),
+            // The next poll writes the copy of a ticket of its own again.
+            Some(e) if e.own_ticket() => {}
+            // One that joined another ticket has only this file, for that ticket's turn.
+            Some(e) => {
                 if let Err(err) = self.write_waiting(&k, &e.project, &e.agent, e.at, &e.id, &e.body)
                 {
                     crate::report::record(&format!(
@@ -2431,15 +2443,7 @@ impl KitchenBridge {
                     ));
                 }
             }
-            if e.copy != crate::waiting::Copied::No {
-                e.copy = match gone {
-                    true => crate::waiting::Copied::No,
-                    false => crate::waiting::Copied::Maybe,
-                };
-            }
-            if let Err(e) = crate::waiting::keep(dir, e) {
-                crate::report::record(&format!("waiting messages: {message_id} isn't kept: {e}"));
-            }
+            None => {}
         }
         told
     }
@@ -7877,6 +7881,17 @@ esac
         assert!(bridge.store().load_config().unwrap().move_paused);
         assert!(!bridge.set_move_paused(false).unwrap());
         assert!(!bridge.store().load_config().unwrap().move_paused);
+    }
+
+    #[test]
+    fn the_lead_audit_defaults_off_and_is_saved() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().lead_audit);
+        assert!(bridge.set_lead_audit(true).unwrap());
+        assert!(bridge.store().load_config().unwrap().lead_audit);
+        assert!(!bridge.set_lead_audit(false).unwrap());
+        assert!(!bridge.store().load_config().unwrap().lead_audit);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 const openLive = vi.fn();
@@ -74,4 +74,91 @@ it("colours a remote row's mark by the task it borrows from the panel's board", 
   } finally {
     chat.beadColumns.delete("p");
   }
+});
+
+describe("an agent's @name", () => {
+ const agent = (name: string) => ({ name, role: "cook", backend: "claude", state: "idle", active: null });
+ const ask = (text: string) => ({ type: "sent", id: "m", at: 1, text, to: "p", label: "AD" });
+ const receipt = { type: "reply", id: "m", at: 2, file: "m.1.md", seq: 1, is_final: false, text: "<!-- yoke:front-desk-receipt -->@researcher-1 is on it." };
+ const answer = (text: string) => ({ type: "reply", id: "m", at: 3, file: "m.md", seq: null, is_final: true, text });
+ const record = (activity: string, from: string, to: string, project = "p") => ({ type: "agent_chat", id: `${activity}-${from}-${to}`, at: 0, activity, from: { name: from, project }, to: { name: to, project }, text: "Look into it" });
+ const draw = async (agents: unknown[], events: unknown[]) => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./threadTestHelpers");
+  app.state.projects = [project];
+  app.state.status.set("p", { kitchen_id: "k", agents });
+  chat.threads.set("p", events as never);
+  return chatView(project);
+ };
+ const pills = (el: Element) => [...el.querySelectorAll(".agent-pill")].map((x) => x.textContent);
+
+ it("is a pill in Yoke's own line that it has the message, and opens the agent", async () => {
+  await draw([agent("researcher-1")], [ask("Why is it slow?"), receipt]);
+  // The open thread, where the line is before any answer.
+  const { threadMessages } = await import("./chatView");
+  const line = threadMessages(project, "m")!.replies.find((n) => n.textContent?.includes("is on it")) as HTMLElement;
+  expect(line.textContent).toBe("@researcher-1 is on it.");
+  line.querySelector<HTMLButtonElement>("button.agent-pill")!.click();
+  expect((await import("./agentPanel")).agentPanelFor("p")).toEqual({ project: "p", cook: "researcher-1" });
+ });
+
+ it("stays a pill, one that opens nothing, once the agent has left", async () => {
+  const view = await draw([agent("hazel")], [record("ticket", "AD", "researcher-1"), ask("Did @researcher-1 finish?"), receipt, answer("Yes, @researcher-1 did.")]);
+  expect(pills(view.querySelector('[data-msg="m"]')!)).toEqual(["@researcher-1"]);
+  expect(pills(view.querySelector(".working.note:has(.agent-pill)")!)).toEqual(["@researcher-1"]);
+  expect(pills(view.querySelector('[data-msg="m#0"], [data-msg="m#1"]')!)).toEqual(["@researcher-1"]);
+  expect(view.querySelector("button.agent-pill")).toBeNull();
+ });
+
+ it("is the pill of an Owner's own agent that has the name of one that left", async () => {
+  const joined = app.state.joined;
+  app.state.joined = { ...joined, room: "p" } as never;
+  const left = [record("ticket", "AD", "finch"), ask("Did @finch finish?")];
+  const icons = (el: Element) => el.querySelectorAll('[data-msg="m"] .agent-pill .kind').length;
+  try {
+   expect(icons(await draw([agent("hazel")], left))).toBe(0);
+   app.state.status.set("p", { kitchen_id: "k", agents: [agent("hazel")], owner_agents: [{ member: "m-dana", owner: "Dana", name: "finch", runtime: "codex" }] });
+   const { chatView } = await import("./threadTestHelpers");
+   const view = chatView(project);
+   expect(pills(view)).toEqual(["@finch"]);
+   expect(icons(view)).toBe(1);
+  } finally {
+   app.state.joined = joined;
+  }
+ });
+
+ it("stays a pill by the name the agent was given, once it has left", async () => {
+  const { agents } = await import("../agents");
+  agents.aliases.p = { "cx-9": "Hazel" };
+  const view = await draw([agent("wren")], [record("report", "cx-9", "AD"), ask("Did @hazel finish?"), answer("@Hazel did, as @cx-9.")]);
+  delete agents.aliases.p;
+  expect(pills(view)).toEqual(["@Hazel", "@Hazel", "@cx-9"]);
+  expect(view.querySelector("button.agent-pill")).toBeNull();
+ });
+
+ it("takes a left agent's whole name when it has a space, and the longest name there is", async () => {
+  const { agents } = await import("../agents");
+  agents.aliases.p = { "cx-9": "Fern Helper", "cx-8": "Fern" };
+  const left = [record("report", "cx-9", "AD"), record("report", "cx-8", "AD")];
+  const receipt9 = { ...receipt, text: "<!-- yoke:front-desk-receipt -->@Fern Helper is on it." };
+  // Read before the next draw, which takes the nodes it can keep from this one.
+  const read = async (...drawn: Parameters<typeof draw>) => {
+   const view = await draw(...drawn);
+   return { all: pills(view), open: pills(view).filter((_, i) => view.querySelectorAll(".agent-pill")[i].matches("button")) };
+  };
+  const asked = ask("Did @Fern Helper or @Fern finish?");
+  const gone = await read([agent("wren")], [...left, asked, receipt9, answer("@Fern Helper did.")]);
+  // One still here whose name starts another's that left, and the other way round.
+  const fern = await read([agent("cx-8")], [...left, asked]);
+  const helper = await read([agent("cx-9")], [...left, asked]);
+  delete agents.aliases.p;
+  expect(gone).toEqual({ all: ["@Fern Helper", "@Fern", "@Fern Helper", "@Fern Helper"], open: [] });
+  expect(fern).toEqual({ all: ["@Fern Helper", "@Fern"], open: ["@Fern"] });
+  expect(helper).toEqual({ all: ["@Fern Helper", "@Fern"], open: ["@Fern Helper"] });
+ });
+
+ it("leaves words that only look like a name as text", async () => {
+  const view = await draw([agent("hazel")], [record("ticket", "outside", "researcher-1"), ask("Ask @nobody or @outside, not researcher-1, about @types/node and me@researcher-1.com"), answer("`@researcher-1` is code; @nobody isn't here.")]);
+  expect(pills(view)).toEqual([]);
+ });
 });
