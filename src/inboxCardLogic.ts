@@ -41,8 +41,9 @@ const plain = (s: string) => s.replace(/\s+/g, " ").trim();
 
 /** The card for an agent's question. A labelled line ("Why:", "Recommendation:") is read as such;
  *  otherwise the question is what's needed, the sentence before it is why, and a sentence that
- *  recommends is the recommendation. */
-export function askCard(text: string): InboxCard {
+ *  recommends is the recommendation. `below` when the question was asked inside another card, whose
+ *  conversation holds it: the chat leaves those out. */
+export function askCard(text: string, below = false): InboxCard {
   const body = text.replace(NEEDS_ANSWER_MARKER, "").replace(/```[\s\S]*?```/g, "").replace(/!\[[^\]]*\]\([^)]*\)/g, "");
   let why = "", recommend = "", recommends = 0, list = false;
   const prose: string[] = [];
@@ -68,9 +69,11 @@ export function askCard(text: string): InboxCard {
   if (several) {
     // One line of several asks would misstate what's needed: the whole message says it.
     return {
-      needs: "More than one answer. Discuss it to read the whole message.",
+      needs: below
+        ? `More than one answer. The whole message is in the conversation below${IMAGE.test(text) ? ", except its pictures, which this card can't show" : ""}.`
+        : "More than one answer. The whole message is in the chat.",
       why: why || "The agent can't go on without your answers.",
-      recommend: "Discuss it to decide each one.",
+      recommend: `Answer each one ${below ? "below" : "in the chat"}.`,
       approve: false,
       recommended: false,
     };
@@ -79,11 +82,11 @@ export function askCard(text: string): InboxCard {
   if (!why) why = rest.find((s) => s !== needs && !QUESTION.test(s)) ?? "";
   const empty = !!recommend && EMPTY_RECOMMEND.test(plain(recommend));
   // Say why Approve is missing: what the card leaves out is in the message.
-  const pictured = IMAGE.test(text) ? " It has a picture the card can't show. Discuss it to see it." : "";
+  const pictured = !IMAGE.test(text) ? "" : below ? " It has a picture, which this card can't show." : " It has a picture, which the chat shows.";
   return {
     needs: (plain(needs) || "An answer from you.") + pictured,
     why: plain(why) || "The agent can't go on without your answer.",
-    recommend: recommends > 1 ? "More than one recommendation. Discuss it to pick one." : (!empty && plain(recommend)) || "No recommendation was given. Discuss it to decide.",
+    recommend: recommends > 1 ? `More than one recommendation. Pick one ${below ? "below" : "in the chat"}.` : (!empty && plain(recommend)) || "No recommendation was given.",
     // Approve answers a question the card shows, and names the recommendation it approves.
     approve: single && QUESTION.test(plain(needs)) && !empty && (!!recommend || ASKS_APPROVAL.test(needs)),
     recommended: !!recommend && !empty && recommends === 1,
@@ -96,10 +99,31 @@ export function taskCard(plan: UnblockPlan | null): InboxCard | null {
   return {
     needs: plan.how,
     why: plan.blocker ?? plan.why,
-    recommend: plan.proposal ?? (plan.approve ? plan.how : "Discuss it with the project lead."),
+    recommend: plan.proposal ?? (plan.approve ? plan.how : "No recommendation was given."),
     approve: plan.approve,
     recommended: !!plan.proposal,
   };
+}
+
+/** Where an item's step is done: a message in the project's chat, or a pull request. */
+export type StepPlace = { kind: "message"; id: string } | { kind: "pr"; repo: string | null; number: number };
+
+const MESSAGE_ID = /(?<![\w./:-])(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})(?![\w-])/g;
+
+/** The chat messages `text` cites, in order. */
+export const citedMessages = (text: string): string[] => [...text.matchAll(MESSAGE_ID)].map((m) => m[1]);
+
+/** The first place a step names. Only the step's own words are read: a pull request that explains why
+ *  it waits isn't where it is done. A message counts only when `inThread` says this project's chat
+ *  holds it, as there is nothing to show otherwise. */
+export function stepPlace(step: string, inThread: (id: string) => boolean): StepPlace | null {
+  const message = [...step.matchAll(MESSAGE_ID)].find((m) => inThread(m[1]));
+  let at = 0;
+  for (const run of prReferences(step)) {
+    if (run.kind === "pr" && !(message && message.index! < at)) return { kind: "pr", repo: run.repo, number: run.number };
+    at += run.text.length;
+  }
+  return message ? { kind: "message", id: message[1] } : null;
 }
 
 /** What Approve sends in the chat, to the agent that asked (the Concierge when none is named): it
