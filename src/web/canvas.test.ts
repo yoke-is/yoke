@@ -8,6 +8,9 @@ import { encode, open, seal } from './seal';
 import { BrowserStore } from './store';
 import { createGuestBridge } from './tauri';
 
+/** No test here reaches the real server: opening a project asks it for the project list. */
+const fetch = (async () => { throw new Error('offline'); }) as typeof globalThis.fetch;
+
 const room = 'a'.repeat(32), relay = 'https://yoke.is';
 const key = new Uint8Array(32);
 const bead = 'yoke-7k2.6', doc = `${bead}/c1`;

@@ -3,6 +3,7 @@
 // rename or a comment is written to the bead and every move or comment is also
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
+import { callOwner } from "./role";
 import { roleName } from "./roleNames";
 import { blockedFor, noteBlockStarts } from "./blockedFor";
 import type { RiskSettings } from "./autonomyLogic";
@@ -275,6 +276,10 @@ class Board {
   };
   /** Task id → its newest comment's time, which `updated_at` doesn't count (host only). */
   private lastComments = new Map<string, string>();
+  /** In-progress tasks whose comments were read at least once; one found to have none counts. */
+  private agesRead = new Set<string>();
+  /** In-progress tasks whose comments were never read, because each try failed: their age isn't known. */
+  private ageUnknown = new Set<string>();
   /** The list version whose comment times were read, and whether a read runs or is owed. */
   private lastCommentsVersion: string | null | undefined = undefined;
   private readingComments = false;
@@ -817,7 +822,7 @@ class Board {
     const fallback = told ?? guessed;
     const unsure = this.room && cites && !told;
     const ownerRepeated = fallback.from === "host" && fallback.name.toLowerCase() === b.assignee?.trim().toLowerCase();
-    const defaultOption = unsure ? "Default (the project owner's Mac works it out)" : ownerRepeated ? "Project owner" : defaultLabel(fallback);
+    const defaultOption = unsure ? callOwner("Default (the project owner's Mac works it out)") : ownerRepeated ? "Project owner" : defaultLabel(fallback);
     // One option per person: two who share a name are told apart by their role, then their id.
     const choices = sent && this.room ? sent.choices : accountableChoices(host, p!.members);
     const roles = new Map((this.room ? [] : p!.members).map((m) => [m.id, m.role ?? "collaborator"]));
@@ -1112,7 +1117,7 @@ class Board {
   private shared(id: string): BeadDetail | UiError | null {
     if (!this.beads) return null;
     const bead = this.beads.find((b) => b.id === id);
-    return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the project owner has shared." };
+    return bead ? { bead, comments: [] } : { kind: "failed", message: callOwner("This task isn't in what the project owner has shared.") };
   }
 
   private readonly newTask: NewTask = { draft: "", adding: false };
@@ -1174,6 +1179,7 @@ class Board {
         const data = this.snapshot ? this.shared(id) : this.detail?.id === id ? this.detail.data : null;
         const head = this.taskHeader(id, data, true);
         const panel = new CanvasPanel(id, this.project.id, this.call, head, {
+          words: callOwner,
           canvas: name,
           attached: canvas !== undefined,
           kind,
@@ -1284,8 +1290,8 @@ class Board {
           }
         });
     }
-    if (ids === undefined || ids === "asking") return h("p", { class: "muted" }, "Asking the project owner for this task's canvases…");
-    if (ids === null) return h("p", { class: "muted" }, "The project owner didn't say which canvases this task has. Open it again to ask again.");
+    if (ids === undefined || ids === "asking") return h("p", { class: "muted" }, callOwner("Asking the project owner for this task's canvases…"));
+    if (ids === null) return h("p", { class: "muted" }, callOwner("The project owner didn't say which canvases this task has. Open it again to ask again."));
     if (!ids.length) return null;
     const buttons = ids.map((canvas, i) => {
       const b = h("button", { type: "button", class: "canvas-thumb", "data-canvas": canvas }, `Canvas ${i + 1}`);
@@ -1721,9 +1727,9 @@ class Board {
    *  are held, waiting on the person, kept for the host's approval or lessons. */
   private claimable(backlog: Bead[], byId: Map<string, Bead>): HTMLElement {
     const n = backlog.filter((b) => claimableNow(b, byId)).length;
-    const count = h("p", { class: "lane-claimable", title: "Tasks an agent may claim now: open, not held, waiting on no open task, with no open child task, and not kept for you, the owner's approval, an access agents lack, or a lesson." }, `${n} claimable now`);
+    const count = h("p", { class: "lane-claimable", title: callOwner("Tasks an agent may claim now: open, not held, waiting on no open task, with no open child task, and not kept for you, the owner's approval, an access agents lack, or a lesson.") }, `${n} claimable now`);
     if (!this.order.size) return count;
-    const note = h("p", { class: "lane-order-note" }, "Your tasks share one line with the owner's. An agent asking for its next task gets the highest priority first, then by epic order, then the oldest.");
+    const note = h("p", { class: "lane-order-note" }, `${callOwner("Your tasks share one line with the owner's.")} An agent asking for its next task gets the highest priority first, then by epic order, then the oldest.`);
     return h("div", {}, count, note);
   }
 
@@ -1830,7 +1836,7 @@ class Board {
    *  sent it with the tasks; a host's Yoke from before it sent them gives none, so there is no age. */
   private moved(b: Bead): number | null {
     if (this.room) return b.last_comment === undefined ? null : lastMoved(b, b.last_comment);
-    return lastMoved(b, this.lastComments.get(b.id));
+    return this.ageUnknown.has(b.id) ? null : lastMoved(b, this.lastComments.get(b.id));
   }
 
   /** Whether the host sends comment times with the tasks: without them a guest's board can tell no age. */
@@ -1934,7 +1940,8 @@ class Board {
   }
 
   /** Newest comment times for the in-progress tasks: a comment is movement too. Read once per
-   *  list version (a new comment changes bd's list through its count), one read at a time. */
+   *  list version (a new comment changes bd's list through its count), one read at a time. A task
+   *  whose read failed answers null: it keeps the time it had, and the next poll asks again. */
   private async readLastComments() {
     if (this.readingComments) {
       this.commentsOwed = true;
@@ -1944,26 +1951,35 @@ class Board {
     const ids = (this.beads ?? []).filter((b) => b.status === "in_progress" && b.issue_type !== "epic").map((b) => b.id);
     this.readingComments = true;
     const gen = this.generation;
-    const got = ids.length ? await this.call<Record<string, string> | null>("bead_activity", { id: this.project.id, beads: ids }).catch(() => null) : {};
+    const got = ids.length ? await this.call<Record<string, string | null> | null>("bead_activity", { id: this.project.id, beads: ids }).catch(() => null) : {};
     this.readingComments = false;
     // A poll that asked meanwhile is answered now; a failed read waits for the next poll.
     const owed = this.commentsOwed;
     this.commentsOwed = false;
     if (this.stopped || gen !== this.generation) return;
-    if (!got !== this.commentsFailed) {
-      this.commentsFailed = !got;
+    const unread = got ? ids.filter((id) => got[id] === null) : [];
+    const failed = !got || (unread.length > 0 && unread.length === ids.length);
+    if (failed !== this.commentsFailed) {
+      this.commentsFailed = failed;
       // A read that answers renders below; only a failed first read needs drawing here.
-      if (!got && this.readingAges()) this.render();
+      if (failed && this.readingAges()) this.render();
     }
-    if (got) {
+    if (got && !(failed && this.readingAges())) {
       const first = this.readingAges();
-      this.lastCommentsVersion = version;
+      this.lastCommentsVersion = unread.length ? null : version;
       const next = new Map(Object.entries(got).filter((e): e is [string, string] => typeof e[1] === "string"));
-      const same = next.size === this.lastComments.size && [...next].every(([k, v]) => this.lastComments.get(k) === v);
+      for (const id of unread) {
+        const had = this.lastComments.get(id);
+        if (had) next.set(id, had);
+      }
+      const unknown = new Set(unread.filter((id) => !this.agesRead.has(id)));
+      this.agesRead = new Set(ids.filter((id) => !unknown.has(id)));
+      const same = next.size === this.lastComments.size && [...next].every(([k, v]) => this.lastComments.get(k) === v) && unknown.size === this.ageUnknown.size && [...unknown].every((id) => this.ageUnknown.has(id));
       this.lastComments = next;
+      this.ageUnknown = unknown;
       if (!same || first) this.render();
     }
-    if (owed && got && this.commentsStale()) void this.readLastComments();
+    if (owed && got && !unread.length && this.commentsStale()) void this.readLastComments();
   }
 
   /** How far a done task has shipped, from the pull requests its close reason names: nothing for
@@ -2713,7 +2729,7 @@ class Board {
   /** Start now moves a task to In progress. A task can't go In progress until someone is
    *  Responsible for it, so until then the button is greyed and says why. */
   private startRow(b: Bead): Node {
-    const why = this.room ? "Only the project owner can start this task." : b.assignee?.trim() ? "" : NOBODY_RESPONSIBLE;
+    const why = this.room ? callOwner("Only the project owner can start this task.") : b.assignee?.trim() ? "" : NOBODY_RESPONSIBLE;
     const start = h("button", { type: "button", class: "start-task btn primary" }, "Start now");
     start.disabled = !!why || this.starting.has(b.id);
     if (why) start.title = why;
@@ -2799,7 +2815,7 @@ class Board {
         // The host's own card only: a guest's snapshot and the project server carry no epic comments.
         this.server || this.room ? null : this.inheritedSection(known.parent ? byId.get(known.parent) : undefined, byId),
         // The host's snapshot carries no comments: say so rather than count none.
-        this.server ? null : this.room ? h("p", { class: "muted" }, "Comments stay on the project owner's Mac.") : fromList ?? this.auditSection(b, splitComments(this.withPosted(b.id, data.comments)).notes),
+        this.server ? null : this.room ? h("p", { class: "muted" }, callOwner("Comments stay on the project owner's Mac.")) : fromList ?? this.auditSection(b, splitComments(this.withPosted(b.id, data.comments)).notes),
       ].filter((n): n is HTMLElement => n !== null);
     }
     const head = this.taskHeader(id, data);
@@ -2951,6 +2967,8 @@ class Board {
     const reading = held && thread ? { card: readingsIn(thread, { ids: new Set(byId.keys()), epic: (id) => { const x = byId.get(id); return x ? isEpic(x) : undefined; } }, this.project.id).has(b.id) } : undefined;
     const plan = unblockPlan(b, byId, comments, !this.room, reading);
     if (!plan) return null;
+    // In a joined project no comments are read, so these are Yoke's own words.
+    if (this.room) plan.how = callOwner(plan.how);
     // Blockers come from the list; instructions and approval come from comments not read yet.
     if (unread && !held) plan.how = plan.blockers.length ? `${plan.how} Any other instructions are in comments Yoke hasn't read yet.` : "Any instructions are in comments Yoke hasn't read yet.";
     const actions: HTMLElement[] = [];

@@ -391,6 +391,10 @@ describe("guest banner", () => {
     app.state.joined = view({ admitted: true, host_online: true });
     expect(guestBanner()).toBeNull();
   });
+  it("says who is offline once it knows the owner's name", () => {
+    app.state.joined = view({ admitted: true, host_online: false, host: { name: "Lena Ortiz" } });
+    expect(guestBanner()?.textContent).toContain("Lena Ortiz is offline. Messages you send wait");
+  });
   it("closes with its x until it says something else", () => {
     app.state.joined = view({ admitted: true, host_online: false });
     guestBanner()!.querySelector<HTMLButtonElement>('[aria-label="Close this notice"]')!.click();
