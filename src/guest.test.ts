@@ -192,6 +192,23 @@ describe("the web app's window once signed in", () => {
     expect(noneListed()).toBe("Couldn't load your projects");
   });
 
+  it("goes on to naming a new project after sign-in, over the project the window opened on, once", async () => {
+    const { finishCreate } = await import("./guest");
+    app.call.mockImplementation(async (cmd: string) => cmd === "auth_person" ? { user_id: "u", name: "Sam Rivera", email: "", org: null, org_name: null } : null);
+    await (await import("./signin")).loadPerson();
+    Object.assign(app.state, { role: "guest", joined: view({ room: "srv" }), projects: [onServer], selected: "srv" });
+    finishCreate();
+    expect(app.setMode).not.toHaveBeenCalled();
+    sessionStorage.setItem("yoke.web.createAfterSignIn", String(Date.now()));
+    finishCreate();
+    expect(app.setMode.mock.calls).toEqual([[{ kind: "add" }]]);
+    app.state.mode = { kind: "add" };
+    expect(welcome(() => {}).querySelector("input[name=project-name]")).not.toBeNull();
+    expect(sessionStorage.getItem("yoke.web.createAfterSignIn")).toBeNull();
+    finishCreate();
+    expect(app.setMode).toHaveBeenCalledTimes(1);
+  });
+
   it("lists the projects when only the window's first read of them failed", async () => {
     const { loadInvitations } = await import("./guest");
     app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [], failed: false } : cmd === "list_projects" ? [onMac] : null);

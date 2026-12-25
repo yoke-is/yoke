@@ -486,13 +486,20 @@ function signUpForCreate() {
 }
 
 /** Goes on to naming the project someone left to sign in for, once someone is signed in: the page
- *  is drawn signed out on the way to sign-in and back. */
-function resumeCreate() {
-  if (!signedInPerson()) return;
+ *  is drawn signed out on the way to sign-in and back. Whether there was one to go on to. */
+function resumeCreate(): boolean {
+  if (!signedInPerson()) return false;
   const left = Number(sessionStorage.getItem(CREATE_AFTER_SIGN_IN));
-  if (!left) return;
+  if (!left) return false;
   sessionStorage.removeItem(CREATE_AFTER_SIGN_IN);
-  if (Date.now() - left < SIGN_IN_WAIT) webStep = "yoke";
+  if (Date.now() - left >= SIGN_IN_WAIT) return false;
+  webStep = "yoke";
+  return true;
+}
+
+/** The window opened on one of their projects, and they had left to sign in for a new one: name that first. */
+export function finishCreate() {
+  if (state.role !== "fresh" && resumeCreate()) setMode({ kind: "add" });
 }
 
 let inAdd = false;

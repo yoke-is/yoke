@@ -304,6 +304,27 @@ async function landing(name, type, viewport, host, gus) {
     await openMenu();
     await menu.getByText('Garden').click();
     await page.locator('main').getByText('Hello Gus.').waitFor();
+
+    // Leaving to sign in for a new project comes back to naming it, with a project of theirs and an invite waiting.
+    const waiting = await project(host, 'collaborator', 'gus@example.com');
+    made.push([host, `${waiting.at}/members/user_guest`]);
+    const other = await browserFor(type, viewport, gus);
+    try {
+      const start = other.page.locator('main.web-welcome');
+      await other.page.goto(app);
+      for (const word of ['Create project', 'Hosted', 'On yoke.is']) await start.locator('button', { hasText: word }).first().click();
+      await start.locator('.web-start-yoke').getByRole('button', { name: 'Sign up or log in' }).click();
+      await other.page.getByRole('button', { name: 'Log in', exact: true }).click();
+      await other.page.locator('.app-bar').waitFor({ timeout: 20_000 });
+      await other.page.locator('.web-invites').getByText('Hana Host invited you to Garden').waitFor({ timeout: 20_000 });
+      await other.page.locator('main input[name=project-name]').waitFor().catch(() => assert.fail('the name form is lost through sign-in'));
+      assert.equal(await other.page.evaluate(() => sessionStorage.getItem('yoke.web.createAfterSignIn')), null, 'taken from the tab once used');
+      await other.page.screenshot({ path: `${out}/${name}-${size}-12-create-after-sign-in.png` });
+      await other.page.reload();
+      await other.page.locator('.vc-box').first().waitFor({ timeout: 20_000 });
+      assert.deepEqual(other.problems, []);
+    } catch (e) { await other.page.screenshot({ path: `${out}/${name}-${size}-failed-create.png` }).catch(() => {}); throw e; } finally { await other.browser.close(); }
+    await api(gus, 'POST', `${waiting.at}/join`, {});
     assert.deepEqual(problems, []);
     console.log(`${name} ${size}: the signed-in landing, with no project and with one on the server and one on a Mac, passed.`);
   } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} landing: ${e.message}\n${problems.join('\n')}` }); } finally {
