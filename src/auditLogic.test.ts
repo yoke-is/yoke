@@ -56,6 +56,7 @@ describe("audit log rows", () => {
     expect(roles({ kind: "join", action: "Bo brought their own agent nova, which runs on their Mac", agent: "nova" })).toEqual([]);
     expect(roles({ kind: "start", action: "Started nova on this Mac's node; Stop it ends it", agent: "nova" })).toEqual([]);
     expect(roles({ kind: "prompt", action: "prompt answered with option 1", actor: { name: "sous", kind: "agent" }, agent: "dragon" })).toEqual(["R sous"]);
+    expect(roles({ kind: "prompt", action: "prompt left its screen", actor: dragon, agent: "dragon" })).toEqual([]);
     expect(roles({ kind: "notice", action: "Yoke told Concierge in p", actor: { name: "Yoke", kind: "yoke" }, agent: "Concierge" })).toEqual([]);
   });
 

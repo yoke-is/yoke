@@ -146,7 +146,9 @@ function whoRuns(e: AuditEntry, joining: boolean): Run[] {
   const words = (text: string, letter?: ArciLetter): Run => ({ text, agents: false, ...(letter ? { letter } : {}) });
   const owner = e.agent_owner?.name;
   const parts: Run[][] = [];
-  if (e.actor.name) parts.push([words("By "), ...(e.actor.kind === "agent" ? [words("", "R")] : []), { text: e.actor.name, agents: e.actor.kind === "agent" }]);
+  // An agent's prompt that left its screen is entered as its own, though someone else answered it.
+  const acted = e.actor.kind === "agent" && !(e.kind === "prompt" && e.actor.name === e.agent);
+  if (e.actor.name) parts.push([words("By "), ...(acted ? [words("", "R")] : []), { text: e.actor.name, agents: e.actor.kind === "agent" }]);
   if (e.agent && (e.agent !== e.actor.name || e.actor.kind !== "agent")) parts.push([words("Agent ", roleOf(e, joining)), { text: e.agent, agents: true }, ...(owner ? [words(` (${owner}'s agent)`)] : [])]);
   else if (e.agent && owner) parts.push([words(`${owner}'s agent`)]);
   if (e.requester && e.requester !== e.actor.name) parts.push([words(`Asked by ${e.requester}`)]);
