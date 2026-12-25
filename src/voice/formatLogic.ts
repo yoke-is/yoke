@@ -297,6 +297,15 @@ function fenceBreak(text: string, block: FormatSpan): DraftEdit | null {
   return { start: from, end, insert: `\n${quote}`, from: block.end, to: block.end };
 }
 
+/** Where words put in at `at` go for the chat to draw them: above the closed code block whose opening
+ *  line `at` is on, with that line's quote. Null elsewhere. */
+export function aboveBlock(text: string, at: number): { at: number; lead: string } | null {
+  const line = linesAt(text, at, at)[0];
+  const block = formatSpans(text).find((s) => s.kind === "fence" && s.close && line.start <= s.start && s.start < line.end);
+  const [, lead, ahead] = (block && OPENS.exec(text.slice(line.start, line.end))) ?? [];
+  return lead === undefined || ahead || at < line.start + lead.length ? null : { at: line.start, lead };
+}
+
 /** Whether `text` ends on a code block's closing line, where the chat draws no words. */
 export function endsInFence(text: string): boolean {
   return formatSpans(text).some((s) => s.kind === "fence" && s.close > 0 && s.end === text.length);
@@ -305,12 +314,6 @@ export function endsInFence(text: string): boolean {
 /** A code block's opening line, with any words ahead of its fence: its quote and indent, those words,
  *  the fence, and what comes after. */
 const OPENS = /^((?: {0,3}>(?: |$))*\s*)([`~]{0,2}[^\s`~][^`~]*)?(`{3,}|~{3,})([^]*)$/;
-
-/** Whether what comes after an opening fence can be the block's own: a language or a file, and attributes. */
-function isInfo(after: string): boolean {
-  const [, tag, rest] = /^\s*(\S*)([^]*)$/.exec(after)!;
-  return /^[!-~]*$/.test(tag) && !/[@;!?]|[,:]$/.test(tag) && /^(?:\s+(?:[\w-]+=(?:"[^"]*"|'[^']*'|\S+)|\{[^}]*\}))*\s*$/.test(rest);
-}
 
 /** What typing at `caret` leaves to do on a code block's opening line, for the words to go above it.
  *  Ahead of the fence they would break the block. After it the chat reads one word as the language and
@@ -330,7 +333,7 @@ function aboveFence(text: string, caret: number, ends: Ends): Followed | null {
   };
   if (ahead) return caret === from + ahead.length ? put(ahead, fence + after, caret) : null;
   const words = after.trimStart();
-  if (isInfo(words) || caret <= line.end - words.length) return null;
+  if (/^[!-~]*\s*$/.test(words) && !/[@,:;!?]/.test(words) || caret <= line.end - words.length) return null;
   return put(words, fence, from + words.length - (line.end - caret));
 }
 
@@ -350,12 +353,13 @@ export function belowFence(text: string, caret: number, ends: Ends): Followed | 
   return { edit: { ...edit, from: to, to }, ends: endsAfter(ends, edit, "", false) };
 }
 
-/** The words on the opening line of `block` moved above it. */
+/** The words on the opening line of `block` moved above it, where they can't be the block's own: no
+ *  language has such letters, which an input method puts in with no typing to follow. */
 function openBreak(text: string, block: FormatSpan): DraftEdit | null {
   if (block.kind !== "fence" || !block.close) return null;
   const line = linesAt(text, block.start, block.start)[0];
   const [, lead, ahead, fence, after] = OPENS.exec(text.slice(line.start, line.end)) ?? [];
-  if (!fence || ahead || isInfo(after)) return null;
+  if (!fence || ahead || !/^[!-~\s]*[^\0-\x7f]/.test(after) || /[={]/.test(after)) return null;
   return { ...line, insert: `${lead}${after.trim()}\n${lead}${fence}`, from: line.end, to: line.end };
 }
 

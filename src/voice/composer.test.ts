@@ -813,19 +813,13 @@ describe("the format buttons", () => {
       ["```\na\n``` @app look", "```\na\n``` @app look"],
       ["```\na\n``` then this\n```\nb\n``` @app look", "```\na\n```\nthen this\n```\nb\n``` @app look"],
       ["```\na\n````", "```\na\n````"],
-      // Pasted or composed on the opening line, they go above, but not what can be a block's own.
-      ["```Please run:\nthen tell me\nnpm ci\n```", "Please run:\n```\nthen tell me\nnpm ci\n```"],
+      // What a block was pasted with stays on its opening line. Only words no language has go above.
+      ['```js title="a b" twoslash\na\n```', '```js title="a b" twoslash\na\n```'],
+      ["```{r, echo=FALSE}\na\n```", "```{r, echo=FALSE}\na\n```"],
       ["```これを実行してください\nnpm ci\n``` then this", "これを実行してください\n```\nnpm ci\n```\nthen this"],
-      ["> ``` **Run** this\n> a\n> ```", "> **Run** this\n> ```\n> a\n> ```"],
-      ["```run this\na\n```\nand\n~~~run that\nb\n~~~", "run this\n```\na\n```\nand\nrun that\n~~~\nb\n~~~"],
-      ["```@app look\na\n```", "```@app look\na\n```"],
-      ['```js title="a b"\na\n```', '```js title="a b"\na\n```'],
-      ["```12:20:src/a.ts\na\n```", "```12:20:src/a.ts\na\n```"],
-      ["```rust,ignore\na\n```", "```rust,ignore\na\n```"],
-      ["```js {1,3} n=2\na\n```", "```js {1,3} n=2\na\n```"],
-      ["```Please run with FOO=1 now\na\n```", "Please run with FOO=1 now\n```\na\n```"],
-      ["```Run `npm ci` now\na\n```", "Run `npm ci` now\n```\na\n```"],
-      ["~~~Run `npm ci` now\na\n~~~", "Run `npm ci` now\n~~~\na\n~~~"],
+      ["> ``` 実行 `a`\n> a\n> ```", "> 実行 `a`\n> ```\n> a\n> ```"],
+      ["~~~実行\na\n~~~\nand\n```次\nb\n```", "実行\n~~~\na\n~~~\nand\n次\n```\nb\n```"],
+      ["```@app 実行\na\n```", "```@app 実行\na\n```"],
       ["```\nnever closed", "```\nnever closed"],
     ]) {
       sent.length = 0;

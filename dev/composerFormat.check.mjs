@@ -220,6 +220,23 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       await above.waitFor();
       assert.ok((await above.innerText()).includes('Run this please:'), await above.innerText());
 
+      // Pasted there, they do too.
+      await clear();
+      await page.getByRole('button', { name: 'Code block' }).click();
+      await page.keyboard.type('npm run lint');
+      await page.keyboard.press('ArrowUp');
+      await page.evaluate(() => {
+        const e = new Event('paste', { bubbles: true, cancelable: true });
+        const data = { 'text/plain': 'First this\nthen the rest' };
+        Object.defineProperty(e, 'clipboardData', { value: { files: [], getData: (type) => data[type] ?? '' } });
+        document.activeElement.dispatchEvent(e);
+      });
+      await page.keyboard.press('Enter');
+      const lintMsg = page.locator('.msg.me .bubble').filter({ hasText: 'npm run lint' }).last();
+      await lintMsg.waitFor();
+      assert.equal(await lintMsg.locator('pre').innerText(), 'npm run lint');
+      assert.match(await lintMsg.innerText(), /First this\s+then the rest/);
+
       // Clearing words takes the marks around them along.
       await clear();
       await page.keyboard.press(`${mod}+b`);

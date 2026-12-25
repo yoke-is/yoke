@@ -11,7 +11,7 @@ import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { afterPrefix, codeRanges, formatSpans, quoteRanges, type FormatSpan } from "../markdown";
 import { pastedAt, pastedWords } from "../richPasteLogic";
-import { endsInFence } from "../voice/formatLogic";
+import { aboveBlock, endsInFence } from "../voice/formatLogic";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
 import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
@@ -1302,9 +1302,17 @@ function build(): Built {
     const plain = (e.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
     const from = text.selectionStart;
     const to = text.selectionEnd;
-    const words = pastedWords(plain, e.clipboardData?.getData("text/html") ?? "", text.value, from);
+    // The chat draws no words on a code block's opening line. One word there is its language.
+    const above = from === to && /\S\s+\S/.test(plain) ? aboveBlock(text.value, from) : null;
+    const words = pastedWords(plain, e.clipboardData?.getData("text/html") ?? "", text.value, above?.at ?? from);
     if (!current) return;
     if (!isLongPaste(words)) {
+      if (above) {
+        e.preventDefault();
+        text.setRangeText(`${above.lead}${words.trim().split("\n").join(`\n${above.lead}`)}\n`, above.at, above.at, "end");
+        text.setSelectionRange(text.selectionEnd - 1, text.selectionEnd - 1);
+        return;
+      }
       // The box puts plain words in itself.
       if (words === plain) return;
       e.preventDefault();

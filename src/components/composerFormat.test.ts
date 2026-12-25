@@ -170,3 +170,21 @@ it("pastes rich text as Markdown over the selection, in one step of Undo", () =>
   box().dispatchEvent(again);
   expect(box().value).toBe("```\nnpm ci\n```\n**Owner:** Sam");
 });
+
+it("pastes words at the top of a code block above it, and a language or code where the caret is", () => {
+  const paste = (draft: string, plain: string, html = "") => {
+    const at = draft.indexOf("¦");
+    write(draft.replace("¦", ""), at, at);
+    const e = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(e, "clipboardData", { value: { getData: (type: string) => (type === "text/plain" ? plain : type === "text/html" ? html : "") } });
+    box().dispatchEvent(e);
+    return e.defaultPrevented ? `${box().value.slice(0, box().selectionStart)}¦${box().value.slice(box().selectionEnd)}` : null;
+  };
+  expect(paste("```¦\nnpm ci\n```", "Please run:\nthen tell me")).toBe("Please run:\nthen tell me¦\n```\nnpm ci\n```");
+  expect(paste("Hi\n> ¦```js\n> a\n> ```", "Run this\nnow")).toBe("Hi\n> Run this\n> now¦\n> ```js\n> a\n> ```");
+  expect(paste("```¦\nnpm ci\n```", "Owner: Sam", "<p><b>Owner:</b> Sam</p>")).toBe("**Owner:** Sam¦\n```\nnpm ci\n```");
+  // The box puts these in itself.
+  for (const [draft, words] of [["```¦\nnpm ci\n```", "js"], ["```\n¦npm ci\n```", "npm i &&"], ["```¦\nnpm ci", "sh\nnpm i"], ["¦", "a b"], ["```\na\n```¦", "a b"]]) {
+    expect(paste(draft, words)).toBeNull();
+  }
+});
