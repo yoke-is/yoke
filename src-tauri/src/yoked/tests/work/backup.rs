@@ -899,8 +899,9 @@ fn a_rebase_that_isnt_done_yet_never_replaces_the_saved_work() {
         .output()
         .unwrap();
     assert!(!out.status.success(), "it stops after its first commit");
-    s.sees_why(&mut r, "in the middle of");
+    looks(&mut s);
     assert_eq!(r.on_remote("t-1"), two);
+    assert_eq!(r.shown()["not_saved"], json!([]));
     git(&a.folder, &["rebase", "--abort"]);
     git(&a.folder, &["rebase", "-q", "main"]);
     let done = git(&a.folder, &["rev-parse", "HEAD"]);
@@ -1396,4 +1397,93 @@ fn commits_on_two_branches_between_looks_both_go() {
     let two = commit(&a.folder, "two");
     r.n.shared.lock().backup.release(&id);
     s.sees_joined(&r, "t-1", &one, &two);
+}
+
+#[test]
+fn a_row_stays_while_any_commit_it_stands_for_isnt_on_the_branch() {
+    let mut r = project(private, SOON);
+    let (mut a, b) = (r.worker("a1"), r.worker("b1"));
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let one = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &one);
+    fs::rename(&b.folder, r.at("aside")).unwrap();
+    std::os::unix::fs::symlink(&a.folder, &b.folder).unwrap();
+    commit(&a.folder, "whose");
+    s.sees_why(&mut r, "Another agent works in the same folder");
+    finishes(&mut s, &mut a, "t-1");
+    looks(&mut s);
+    // The next one goes on from what was saved, in a folder of its own.
+    let mut c = r.worker("c1");
+    takes(&mut s, &mut c, "t-1", 2);
+    git(&c.folder, &["checkout", "-q", "--detach", &one]);
+    let two = commit(&c.folder, "two");
+    s.sees(&r, "t-1", &two);
+    looks(&mut s);
+    assert_ne!(r.why(), "");
+}
+
+#[test]
+fn a_commit_the_remote_refuses_holds_up_no_other() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    let hook = r.at("remote.git").join("hooks/pre-receive");
+    let refuse = "#!/bin/sh\nwhile read a new ref; do git log --format= --name-only $new | grep -q bad && exit 1; done; exit 0\n";
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, refuse).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "bad");
+    s.sees_why(&mut r, "didn't go through");
+    git(&a.folder, &["checkout", "-q", "--detach", "main"]);
+    let good = commit(&a.folder, "good");
+    s.sees(&r, "t-1", &good);
+    looks(&mut s);
+    assert!(r.why().contains("didn't go through"), "{}", r.why());
+}
+
+#[test]
+fn a_rebase_that_stops_at_once_leaves_the_commit_it_began_at_to_be_saved() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    fs::rename(r.at("remote.git"), r.at("away")).unwrap();
+    let one = commit(&a.folder, "one");
+    s.sees_why(&mut r, "didn't go through");
+    fs::write(r.at("project").join("one"), "other").unwrap();
+    git(&r.at("project"), &["add", "one"]);
+    git(&r.at("project"), &["commit", "-q", "-m", "clash"]);
+    let out = Command::new("git")
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false", "rebase", "-q", "main"])
+        .current_dir(&a.folder)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "it stops at the clash");
+    looks(&mut s);
+    assert_ne!(r.why(), "");
+    fs::rename(r.at("away"), r.at("remote.git")).unwrap();
+    s.sees(&r, "t-1", &one);
+}
+
+#[test]
+fn a_commit_amended_away_while_the_remote_is_looked_at_doesnt_go() {
+    let _one = HOLDS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut r = project(private, NEVER_AGAIN);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    HELD.store(true, Ordering::SeqCst);
+    CAME.store(false, Ordering::SeqCst);
+    r.n.shared.lock().backup.seen = |_, _| held_until_let_go(Visibility::Private);
+    commit(&a.folder, "one");
+    s.serve_until("a look", &|| CAME.load(Ordering::SeqCst));
+    git(&a.folder, &["commit", "-q", "--amend", "-m", "again"]);
+    let again = git(&a.folder, &["rev-parse", "HEAD"]);
+    HELD.store(false, Ordering::SeqCst);
+    // On its own, with nothing under it.
+    s.sees(&r, "t-1", &again);
 }

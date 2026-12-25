@@ -74,8 +74,6 @@ const ENDED: &str =
 const FINISHED: &str =
     "The agent finished before its last commit was seen to be saved, and it isn't tried again. The commit is in the agent's folder on this Mac.";
 const UNREAD: &str = "The agent's folder couldn't be read, so its last commit may not be saved.";
-const MIDWAY: &str =
-    "The agent's folder is in the middle of a rebase. Its commits are saved once that is done.";
 const PARTIAL: &str =
     "The project's folder doesn't hold its whole history (a shallow or partial clone), so commits made there can't be saved.";
 
@@ -108,8 +106,8 @@ struct Take {
     at: u64,
     /// What the checkout held when the agent took the task: none of it is the agent's work on it.
     base: Option<String>,
-    /// How far the checkout's own log had got then ([`Wip::mark`]).
-    mark: Option<usize>,
+    /// Where the checkout was in its own log then ([`Wip::mark`]).
+    mark: Option<String>,
     /// Whether the task's branch was read for earlier work.
     looked: bool,
     /// The earlier work it was told of.
@@ -122,7 +120,8 @@ struct Take {
     tip: Option<String>,
     /// The last push, until it is heard to land.
     unheard: Option<Unheard>,
-    tried: Option<String>,
+    /// The commits made on the task that weren't on its branch at the last look.
+    unsaved: Vec<String>,
     /// Why its last commit isn't on the remote.
     why: Option<String>,
     /// Its last commit went, and `why` is only of a remote set since.
@@ -145,12 +144,14 @@ impl Take {
             || self.tip.as_ref().is_some_and(pushed)
     }
 
-    /// The commits made on the task that aren't on its branch, oldest first.
-    fn pending(&self, wip: &Wip) -> Result<Vec<String>, String> {
-        let made = wip.committed(Path::new(&self.folder), self.mark)?;
-        let sent = made.iter().rposition(|c| Some(c) == self.sent.as_ref());
-        let after = made.into_iter().skip(sent.map_or(0, |i| i + 1));
-        Ok(after.filter(|c| !self.older(wip, c)).collect())
+    /// The commits made on the task that aren't on its branch, oldest first, and whether the newest
+    /// of all is.
+    fn pending(&self, wip: &Wip) -> Result<(Vec<String>, bool), String> {
+        let mut made = wip.committed(Path::new(&self.folder), self.mark.as_deref())?;
+        let newest = made.last().cloned();
+        made.retain(|c| !self.older(wip, c));
+        let late = made.last() != newest.as_ref();
+        Ok((made, late))
     }
 }
 
@@ -184,11 +185,9 @@ pub struct Backup {
     busy: HashSet<String>,
     /// The agents asking for a task, which haven't heard yet whether they have it.
     telling: Vec<String>,
-    /// When each take's commit was last tried; none since the node started, or since something
-    /// changed that it waited for.
-    tried: HashMap<String, Instant>,
-    /// The takes whose finish was sent without their last commit being looked at.
-    late: HashSet<String>,
+    /// When each commit of each take was last tried; none since the node started, or since
+    /// something changed that it waited for.
+    tried: HashMap<String, HashMap<String, Instant>>,
     /// [`CALL`], unless a test can't wait that long.
     pub(super) call: Duration,
     /// The projects whose folder was read since the app named it.
@@ -219,7 +218,6 @@ impl Backup {
             busy: HashSet::new(),
             telling: Vec::new(),
             tried: HashMap::new(),
-            late: HashSet::new(),
             call: CALL,
             read: HashSet::new(),
             open: Wip::open,
@@ -486,7 +484,7 @@ pub(super) fn begin(shared: &Arc<Shared>, by: &Agent, take: &Working) -> Value {
             sent_to: None,
             tip: None,
             unheard: None,
-            tried: None,
+            unsaved: Vec::new(),
             why: None,
             moved: false,
             over: false,
@@ -516,6 +514,7 @@ pub(super) fn begin(shared: &Arc<Shared>, by: &Agent, take: &Working) -> Value {
             task,
             folder,
             commit: "",
+            late: false,
             git_dir: &repo.git_dir,
             remote: &repo.remote,
             last: None,
@@ -598,16 +597,19 @@ fn shares(shared: &Shared, wip: &Wip, id: &str, folder: &str) -> Option<bool> {
     Some(same)
 }
 
-/// Look at take `id` once: push its agent's last commit when it is new, or when it didn't go
-/// before and `again` has passed. Ended at `until`. Whether it went, so the next one may go.
-fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>) -> bool {
-    let (take, waited) = {
+/// Look at take `id` once: push the first of its agent's commits that is new, or that didn't go
+/// before and was last tried before `since`. Ended at `until`. Whether another may go now.
+fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<Instant>) -> bool {
+    let (take, tried) = {
         let s = shared.lock();
         let Some(t) = s.backup.saved.takes.get(id).cloned() else {
             return false;
         };
-        let waited = (s.backup.tried.get(id)).is_none_or(|t| t.elapsed() >= again);
-        (t, waited)
+        (t, s.backup.tried.get(id).cloned().unwrap_or_default())
+    };
+    let waited = |c: &String| {
+        let at = tried.get(c);
+        at.is_none_or(|at| since.is_some_and(|since| *at < since))
     };
     let stop = {
         let (shared, id) = (shared.clone(), id.to_string());
@@ -627,9 +629,7 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
     };
     let late = || until.is_some_and(|u| Instant::now() >= u);
     let folder = Path::new(&take.folder);
-    // Asked before the commits are read, and by the push after: a rebase may end in between.
-    let midway = wip.midway(folder).unwrap_or(false);
-    let Ok(pending) = take.pending(&wip) else {
+    let Ok((pending, late_one)) = take.pending(&wip) else {
         let had = take.base.is_some() || take.sent.is_some();
         let nothing = !had && wip.bare_of_commits(folder);
         let ended = {
@@ -645,17 +645,26 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
         }
         return false;
     };
+    if take.unsaved != pending {
+        let mut s = shared.lock();
+        if let Some(t) = s.backup.saved.takes.get_mut(id) {
+            t.unsaved = pending.clone();
+        }
+        s.backup.keep();
+    }
     let saved = pending.is_empty();
     if saved && !take.moved {
         say(None);
     }
     // With all of it saved, only whether the remote is still the one it went to is looked at.
-    let Some(head) = pending.into_iter().next().or_else(|| take.sent.clone()) else {
+    let next = if saved {
+        take.sent.clone().filter(waited)
+    } else {
+        pending.into_iter().find(waited)
+    };
+    let Some(head) = next else {
         return false;
     };
-    if (saved || take.tried.as_deref() == Some(&head)) && !waited {
-        return false;
-    }
     if !saved {
         match shares(shared, &wip, id, &take.folder) {
             Some(false) => {}
@@ -669,10 +678,8 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
     }
     {
         let mut s = shared.lock();
-        s.backup.tried.insert(id.into(), Instant::now());
-        if let Some(t) = s.backup.saved.takes.get_mut(id) {
-            t.tried = Some(head.clone());
-        }
+        let tried = s.backup.tried.entry(id.into()).or_default();
+        tried.insert(head.clone(), Instant::now());
     }
     let (repo, changed) = match repo(shared, &wip, &take.project) {
         Ok(r) => r,
@@ -728,6 +735,7 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
         task: &take.task,
         folder,
         commit: &head,
+        late: late_one,
         git_dir: &repo.git_dir,
         remote: &repo.remote,
         last: match &take.sent {
@@ -738,7 +746,14 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
             .filter(|u| u.remote == repo.remote)
             .map(|u| &*u.tip),
     };
+    let unwanted = std::cell::Cell::new(false);
     let holds = |commit: &str, tip: &str, landed: bool| {
+        // Its agent may have replaced it since it was read, or built on it.
+        let under = |c: &String| *c == head || wip.within(folder, &head, c) == Some(true);
+        if !saved && !(take.pending(&wip)).is_ok_and(|(p, _)| p.iter().any(under)) {
+            unwanted.set(true);
+            return false;
+        }
         let mut s = shared.lock();
         let may =
             !s.stopped() && s.work.holds(id) && !s.backup.refused(&take.project, &repo.remote);
@@ -756,12 +771,7 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
         }
         may
     };
-    let done = if midway {
-        Ok(Pushed::Midway)
-    } else {
-        wip.push(&work, &who, &holds)
-    };
-    let done = match done {
+    let done = match wip.push(&work, &who, &holds) {
         Ok(Pushed::Commit(commit)) => Ok((commit.clone(), commit)),
         Ok(Pushed::Joined { commit, tip }) => Ok((commit, tip)),
         other => Err(other),
@@ -771,19 +781,19 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
     if let Ok((commit, tip)) = &done {
         let mut now = take.clone();
         (now.sent, now.tip) = (Some(commit.clone()), Some(tip.clone()));
-        more = now.pending(&wip).is_ok_and(|p| !p.is_empty());
+        more = now.pending(&wip).is_ok_and(|(p, _)| !p.is_empty());
         landed = rows_of(shared, &take);
         let repo = wip.repo(&take.project);
-        landed.retain(|(_, c)| wip.within(&repo, c, tip) == Some(true));
+        let on = |c: &String| wip.within(&repo, c, tip) == Some(true);
+        landed.retain(|(_, all)| all.iter().all(on));
     }
+    let mut next_may = false;
     let mut s = shared.lock();
     let why = match done {
         Ok((commit, tip)) => {
             for (id, _) in landed {
                 s.backup.saved.takes.remove(&id);
             }
-            // Its agent said it was done since, with a commit after this one.
-            let more = more && s.backup.late.contains(id);
             let Some(t) = s.backup.saved.takes.get_mut(id) else {
                 return false;
             };
@@ -814,7 +824,7 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
         Err(Ok(Pushed::Ask)) if wip.public(&take.project).as_ref() == Some(&repo.remote) => {
             s.backup.tried.remove(id);
             drop(s);
-            return look(shared, id, again, until);
+            return look(shared, id, since, until);
         }
         Err(Ok(Pushed::Ask)) => {
             if let Some(said) = s.backup.ask(&take.project, &repo.remote) {
@@ -822,33 +832,32 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
             }
             Some(ASKED)
         }
-        Err(Ok(Pushed::Midway)) => {
-            // Looked at again until it is done.
-            s.backup.tried.remove(id);
-            Some(MIDWAY)
-        }
         Err(Ok(Pushed::Partial)) => Some(PARTIAL),
         Err(Ok(Pushed::Behind)) => Some(BEHIND),
+        Err(Ok(Pushed::Lost)) if unwanted.get() && s.work.holds(id) => return true,
         Err(Ok(Pushed::Lost)) if s.backup.refused(&take.project, &repo.remote) => Some(REFUSED),
         Err(Ok(Pushed::Lost)) => Some(ENDED),
         Err(Ok(Pushed::Commit(_) | Pushed::Joined { .. })) => unreachable!(),
         Err(Err(e)) => {
             log(&take.task, &e);
-            Some(if s.work.holds(id) { FAILED } else { ENDED })
+            // The remote may refuse this one alone.
+            next_may = s.work.holds(id);
+            Some(if next_may { FAILED } else { ENDED })
         }
     };
     if let Some(said) = s.backup.because(id, why, saved) {
         let _ = s.record(said);
     }
-    false
+    next_may
 }
 
-/// The takes of the same task that ended with a commit not seen to be saved, and that commit.
-fn rows_of(shared: &Shared, take: &Take) -> Vec<(String, String)> {
+/// The takes of the same task that ended with commits not seen to be saved, and those commits.
+fn rows_of(shared: &Shared, take: &Take) -> Vec<(String, Vec<String>)> {
     let s = shared.lock();
     (s.backup.saved.takes.iter())
         .filter(|(_, t)| t.over && t.project == take.project && t.task == take.task)
-        .filter_map(|(id, t)| Some((id.clone(), t.tried.clone()?)))
+        .filter(|(_, t)| !t.unsaved.is_empty())
+        .map(|(id, t)| (id.clone(), t.unsaved.clone()))
         .collect()
 }
 
@@ -868,7 +877,6 @@ pub(super) fn last(shared: &Arc<Shared>, by: &Agent, task: &str) {
             break;
         }
         if Instant::now() >= until {
-            s.backup.late.insert(id.clone());
             if let Some(said) = s.backup.because(&id, Some(FAILED), false) {
                 let _ = s.record(said);
             }
@@ -878,7 +886,8 @@ pub(super) fn last(shared: &Arc<Shared>, by: &Agent, task: &str) {
         std::thread::sleep(POLL);
     }
     let _free = Free(shared.clone(), id.clone());
-    while look(shared, &id, Duration::ZERO, Some(until)) {}
+    let now = Some(Instant::now());
+    while look(shared, &id, now, Some(until)) {}
 }
 
 /// A take being looked at, until this is dropped.
@@ -904,15 +913,25 @@ fn settle(shared: &Arc<Shared>, working: &[Working]) {
     let old = now_secs().saturating_sub(IDS_KEPT_DAYS * 86_400);
     for (id, t, finished) in over {
         // It isn't tried again now, whatever is answered or resumed.
-        let waited = [FAILED, UNREACHED, STOPPED, ASKED, MIDWAY].map(Some);
+        let waited = [FAILED, UNREACHED, STOPPED, ASKED].map(Some);
         let gave_up = !t.over && !t.moved && waited.contains(&t.why.as_deref());
         // What was finished had its last push before the server heard, and its agent may since have
         // gone on to another task in the same folder.
-        let left = !t.over && !finished && (t.why.is_none() || t.moved) && {
-            let new = |w: Wip| t.pending(&w).map(|p| !p.is_empty());
-            wip(shared, || false).and_then(new).unwrap_or(false)
-        };
+        let maybe = !finished && (t.why.is_none() || t.moved);
+        // All a row stands for, for it to go once that is on the branch. None when it can't be read.
+        let unsaved = (!t.over && (maybe || t.why.is_some())).then(|| {
+            let new = |w: Wip| t.pending(&w).map(|(p, _)| p);
+            let mut all = wip(shared, || false).and_then(new).ok()?;
+            all.extend(t.unsaved.iter().cloned());
+            all.sort();
+            all.dedup();
+            Some(all)
+        });
+        let left = maybe && matches!(&unsaved, Some(Some(all)) if !all.is_empty());
         let mut s = shared.lock();
+        if let (Some(all), Some(t)) = (unsaved, s.backup.saved.takes.get_mut(&id)) {
+            t.unsaved = all.unwrap_or_default();
+        }
         if left || gave_up {
             let why = if finished { FINISHED } else { ENDED };
             if let Some(said) = s.backup.because(&id, Some(why), false) {
@@ -928,7 +947,6 @@ fn settle(shared: &Arc<Shared>, working: &[Working]) {
         if t.at < old || !left && chosen {
             b.saved.takes.remove(&id);
             b.tried.remove(&id);
-            b.late.remove(&id);
             b.keep();
         } else if let Some(t) = b.saved.takes.get_mut(&id).filter(|t| !t.over) {
             (t.over, t.bundle) = (true, None);
@@ -977,7 +995,7 @@ fn round(shared: &Arc<Shared>, every: Every) {
                 sent_to: None,
                 tip: None,
                 unheard: None,
-                tried: None,
+                unsaved: Vec::new(),
                 why: None,
                 moved: false,
                 over: false,
@@ -988,7 +1006,8 @@ fn round(shared: &Arc<Shared>, every: Every) {
         // one-shot: one look at one agent's commits, so a slow push holds up no other's.
         std::thread::spawn(move || {
             let free = free;
-            while look(&shared, &free.1, every.again, None) {}
+            let since = Instant::now().checked_sub(every.again);
+            while look(&shared, &free.1, since, None) {}
         });
     }
 }
