@@ -19,7 +19,7 @@ pub(crate) use activity::OBSERVED_NOTE;
 pub(crate) use front_desk::HANDOFF;
 mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
-pub(crate) use agent::slug as project_handle;
+pub(crate) use agent::{slug as project_handle, uncertain_request};
 /// The limits on agent thread posts, for the preamble's test that agents are told the real ones.
 #[cfg(test)]
 pub(crate) mod agent_limits {
