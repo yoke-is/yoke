@@ -51,6 +51,7 @@ pub mod domains;
 pub mod envbackup;
 pub mod envfiles;
 pub mod envrestore;
+pub mod epic_deploy;
 pub mod exec;
 pub mod first_contact;
 pub mod fleet;
@@ -380,6 +381,8 @@ const HOST_ONLY: &[&str] = &[
     "codex_accounts",
     "dismiss_project_action",
     "ensure_project_swarms",
+    "epic_deploy_target_set",
+    "epic_deploy_targets",
     "front_desks",
     "give_own_team",
     "host_name",
@@ -2020,6 +2023,9 @@ async fn remove_project(
         b.store()
             .remove_project_with_preview_cleanup(&id, &relay::base())?;
         preview_cleanup::start(bridge, stop);
+        if let Err(e) = epic_deploy::forget_project(b.store().dir(), &id) {
+            eprintln!("yoke: couldn't forget where the removed project's epics deploy: {e}");
+        }
         // Its chat stops going to Sparkle, and what was kept from it goes too.
         project_forget::forget_memory(b, &id);
         // The Forget prompt promises this and the sketches, so a failure is said, not only logged.
@@ -2272,6 +2278,42 @@ async fn site_deploy_state(
             },
             unlisted,
         })
+    })
+    .await
+}
+
+/// Where project `id`'s epics can deploy (`targets`: its own preview first, then its named
+/// products that are up) and where each epic chosen deploys (`chosen`, epic id → target; an
+/// epic not listed deploys to the first target).
+#[tauri::command]
+async fn epic_deploy_targets(b: State<'_, Bridge>, id: String) -> R<serde_json::Value> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let targets = epic_deploy::targets(&p, &site_deploy::named(b.store(), &p.id));
+        let chosen = epic_deploy::chosen(b.store().dir(), &p.id)?;
+        Ok(serde_json::json!({ "targets": targets, "chosen": chosen }))
+    })
+    .await
+}
+
+/// Choose where `epic` of project `id` deploys: one of its previews (`epic_deploy_targets`), or
+/// with `preview` null the project's own again. Kept on this Mac; nothing is sent.
+#[tauri::command]
+async fn epic_deploy_target_set(
+    b: State<'_, Bridge>,
+    id: String,
+    epic: String,
+    preview: Option<String>,
+) -> R<()> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let targets = epic_deploy::targets(&p, &site_deploy::named(b.store(), &p.id));
+        epic_deploy::choose(b.store().dir(), &p.id, &epic, preview.as_deref(), &targets).map_err(
+            |message| UiError {
+                kind: "invalid".into(),
+                message,
+            },
+        )
     })
     .await
 }
@@ -10695,6 +10737,8 @@ pub fn run() {
             bead_write,
             accountable_list,
             accountable_set,
+            epic_deploy_targets,
+            epic_deploy_target_set,
             project_accountable,
             project_accountable_set,
             jobs_list,
