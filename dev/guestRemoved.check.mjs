@@ -53,7 +53,8 @@ try {
   // This Yoke is a guest nowhere now, so it can take a new invite.
   await page.getByText('Join with a link').waitFor();
   await page.screenshot({ path: `${out}/3-guest-window-removed.png` });
-  assert.equal(await page.evaluate(() => localStorage.getItem('yoke.guest.shutOutNote')), null, 'told once');
+  // Told once: not kept past the toast.
+  await page.waitForFunction(() => localStorage.getItem('yoke.guest.shutOutNote') === null);
 
   await page.close();
 

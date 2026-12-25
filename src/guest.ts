@@ -27,7 +27,7 @@ import { AUTO_KEY } from "./voice/controller";
 import { accountFailure, personEdited, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
 import { needsName } from "./joinNameLogic";
 import { askJoinName } from "./components/joinName";
-import { toast } from "./components/toast";
+import { TOAST_MS, toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 import { serverPeople } from "./components/serverPeople";
 import { projectAccountableGuest } from "./components/projectAccountable";
@@ -870,10 +870,12 @@ export function guestFacts(p: Project): HTMLElement {
 const leavesOnItsOwn = (v: GuestView) => v.removed && !v.left_org && (v.revoked === true || v.deleted === true);
 
 /** What a guest is told once their Yoke has left the projects a host shut them out of. Kept in
- *  storage until shown, since leaving the last one reloads a guest's window. */
+ *  storage until their toast is over, since leaving the last one reloads a guest's window. */
 const SHUT_OUT_NOTE = "yoke.guest.shutOutNote";
 type ShutOutNote = { room: string; note: string };
 let untold: ShutOutNote[] = [];
+/** Why leaves of that kind failed, told with the notes but not kept: each is tried again. */
+let leaveFailures: string[] = [];
 /** The rooms this window is leaving on its own now, so refreshes meanwhile don't start another
  *  leave. A leave that fails is tried again at the next refresh (the window back in front, or a
  *  change from the room), and a room joined again can be left again. */
@@ -904,10 +906,10 @@ async function leaveNow(v: GuestView) {
     // At the window's start the project list may not be in yet: its name goes in the note.
     if (!state.projects.some((p) => p.id === v.room)) await loadProjects().catch(() => {});
     const note = shutOutNote(v, state.projects.find((p) => p.id === v.room)?.name || "the project");
-    const others = untold.filter((n) => n.room !== v.room);
-    keepNotes([...others, { room: v.room, note }]);
-    left = await leaveRoom(v.room);
-    if (left === "failed") keepNotes(others);
+    const others = () => untold.filter((n) => n.room !== v.room);
+    keepNotes([...others(), { room: v.room, note }]);
+    left = await leaveRoom(v.room, (why) => void leaveFailures.push(why));
+    if (left === "failed") keepNotes(others());
   } finally {
     // A reloading window tells the kept notes when it starts again.
     if (left !== "reloading") {
@@ -927,10 +929,15 @@ function keepNotes(notes: ShutOutNote[]) {
   }
 }
 
+/** The notes stay kept while their toast is up: another project left meanwhile adds its line to
+ *  them, and may reload the window. */
 function tellNotes() {
-  const text = untold.map((n) => n.note).join("\n");
-  keepNotes([]);
-  if (text) toast(text, { lines: true });
+  const told = untold;
+  const text = [...told.map((n) => n.note), ...leaveFailures].join("\n");
+  leaveFailures = [];
+  if (!text) return;
+  toast(text, { lines: true });
+  setTimeout(() => keepNotes(untold.filter((n) => !told.includes(n))), TOAST_MS);
 }
 
 /** At the window's start, show the notes kept from before it reloaded, once. A project still joined
@@ -948,7 +955,7 @@ export function tellShutOut() {
 }
 
 /** Whether the guest left; a guest's own window reloads to start over once nothing is joined. */
-async function leaveRoom(room: string): Promise<"left" | "reloading" | "failed"> {
+async function leaveRoom(room: string, sayFailed: (why: string) => void = toast): Promise<"left" | "reloading" | "failed"> {
   if (!joinedIn(room) || leavePending) return "failed";
   leavePending = room;
   render();
@@ -968,7 +975,7 @@ async function leaveRoom(room: string): Promise<"left" | "reloading" | "failed">
     await loadProjects();
     return "left";
   } catch (e) {
-    toast(plainWords(call, e, { from: "Yoke", failed: "Couldn't leave the project." }));
+    sayFailed(plainWords(call, e, { from: "Yoke", failed: "Couldn't leave the project." }));
     return "failed";
   } finally {
     leavePending = null;

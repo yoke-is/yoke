@@ -1359,9 +1359,12 @@ describe("a guest the host shut out leaves on their own", () => {
   const hooli = { id: "r", name: "Hooli", path: "", remote: null };
   const toasts = () => [...document.querySelectorAll(".toast")].map((t) => t.textContent);
   const reload = vi.fn();
+  /** The toast has had its time on screen, so its notes are no longer kept. */
+  const toastOver = () => vi.advanceTimersByTimeAsync(4000);
 
   let changed!: () => void;
   beforeEach(async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const { listen } = await import("@tauri-apps/api/event");
     vi.mocked(listen).mockImplementation(async (event, handler) => {
       if (event === "guest-changed") changed = handler as never;
@@ -1391,7 +1394,9 @@ describe("a guest the host shut out leaves on their own", () => {
     expect(app.state.selected).toBe("own");
     expect(toasts()).toEqual(["DROdio removed you from Hooli."]);
     // Told once: the note isn't kept for the next start.
+    await toastOver();
     tellShutOut();
+    expect(toasts()).toEqual([]);
     expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
   });
 
@@ -1428,7 +1433,7 @@ describe("a guest the host shut out leaves on their own", () => {
     app.state.joined = [];
     tellShutOut();
     expect(toasts()).toEqual(["DROdio removed you from Hooli."]);
-    document.querySelector(".toast")!.remove();
+    await toastOver();
     tellShutOut();
     expect(toasts()).toEqual([]);
   });
@@ -1450,7 +1455,7 @@ describe("a guest the host shut out leaves on their own", () => {
     app.state.joined = [];
     tellShutOut();
     expect(toasts()).toEqual(BOTH);
-    document.querySelector(".toast")!.remove();
+    await toastOver();
     tellShutOut();
     expect(toasts()).toEqual([]);
   });
@@ -1462,19 +1467,38 @@ describe("a guest the host shut out leaves on their own", () => {
     watchGuest();
     await vi.waitFor(() => expect(app.state.joined).toEqual([]));
     await vi.waitFor(() => expect(toasts()).toEqual(BOTH));
+    await toastOver();
     expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
   });
 
-  it("tells of the project it left when the other one's leave fails", async () => {
+  it("tells of the project it left, and why the other one's leave failed, together", async () => {
     app.state.role = "host";
     app.state.projects = [hooli, arcanist, { id: "own", name: "Mine" }];
     app.state.joined = outOfTwo();
     app.call.mockImplementation(async (cmd: string, a?: { id: string }) => {
-      if (cmd === "guest_leave" && a?.id === "s") throw { kind: "failed", message: "No." };
+      if (cmd === "guest_leave" && a?.id === "s") throw { kind: "failed", message: "You joined this project again, so Yoke didn't leave it." };
       return null;
     });
     watchGuest();
+    await vi.waitFor(() => expect(toasts()).toEqual(["DROdio removed you from Hooli.\nYou joined this project again, so Yoke didn't leave it."]));
+    await toastOver();
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("tells of both when the second removal arrives, and reloads the window, while the first note is up", async () => {
+    app.state.projects = [hooli, arcanist];
+    const [first, second] = outOfTwo();
+    app.state.joined = [first, view({ room: "s", admitted: true })];
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? second : null));
+    watchGuest();
     await vi.waitFor(() => expect(toasts()).toEqual(["DROdio removed you from Hooli."]));
+    changed();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    document.querySelector(".toast")!.remove();
+    app.state.joined = [];
+    tellShutOut();
+    expect(toasts()).toEqual(BOTH);
+    await toastOver();
     expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
   });
 
