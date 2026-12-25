@@ -35,6 +35,8 @@ export interface Pending {
   id: string;
   text: string;
   context?: string;
+  /** The Owner's own agent it is for, in place of the project's. */
+  agent?: { member: string; name: string };
   /** The channel it is sent in; none for General. */
   channel?: string;
   at: number;
@@ -65,7 +67,7 @@ export interface GuestView {
   /** The project is on the server, so nothing waits on a host's Mac: where each request to an agent
    *  is, who is in it, whether this person made the project, and the server's address (`at`). Only
    *  the web app opens one so far. */
-  server?: { requests: Record<string, { state: string; reason?: string }>; mine: boolean; people: import("./serverProjectLogic").ServerPerson[]; at?: string };
+  server?: { requests: Record<string, { state: string; reason?: string }>; mine: boolean; people: import("./serverProjectLogic").ServerPerson[]; at?: string; leases?: Record<string, import("./serverProjectLogic").TaskLease> };
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
   /** How many of those were open; an older Yoke doesn't say. */
@@ -85,6 +87,8 @@ export interface GuestView {
   hires?: import("./addAgent").HeldHire[];
   /** This Mac's own agents offered to the project, and how each stands; none from an older Yoke. */
   offers?: import("./ownerAgentsLogic").OwnerOffer[];
+  /** Messages to this person's own agents that wait for their Approve or are under way; none from an older Yoke. */
+  agent_asks?: import("./ownerAgentsLogic").AgentAsk[];
 }
 
 export const state = {
