@@ -6014,6 +6014,14 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             self.bridge.list_kitchens("box").unwrap();
         }
 
+        /// Another fake host, `box` by another name. Without this its tools are looked up through a
+        /// login shell, which can find the Kitchen installed on the Mac running the test.
+        pub(crate) fn add_host(&self, host: &str) {
+            let mut config = self.bridge.config.lock().unwrap();
+            let tools = config.remote_tools["box"].clone();
+            config.remote_tools.insert(host.into(), tools);
+        }
+
         /// Each logged kitchen call as its argv (without argv[0]).
         pub(crate) fn calls(&self) -> Vec<Vec<String>> {
             fs::read_to_string(self.dir.path().join("kitchen.log"))

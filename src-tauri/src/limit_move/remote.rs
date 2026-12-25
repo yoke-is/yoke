@@ -381,13 +381,14 @@ mod tests {
         fs::write(d.join(".kitchen/kitchen.json"), config.to_string()).unwrap();
         // Its Kitchen could switch an agent's account in place: Yoke still doesn't ask it to.
         fs::write(d.join("kitchen-move"), "").unwrap();
+        rig.add_host(host);
         let p = rig.project(host, "chef", "/work/chef");
         let mut st = crate::bridge::parse_status(status).unwrap();
         crate::owners::stamp(rig.bridge.store(), &p.id, &mut st, || Some(me())).unwrap();
         (rig, p)
     }
 
-    /// Registers folder logins on `box` as Yoke does, and gives it a `claude` that says it is signed
+    /// Registers folder logins on the fake remote as Yoke does, and gives it a `claude` that says it is signed
     /// in, except in a folder called `out`.
     fn register(rig: &Rig, accounts: &[(&str, &str)]) {
         use std::os::unix::fs::PermissionsExt;
