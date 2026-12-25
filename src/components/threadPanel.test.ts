@@ -661,9 +661,20 @@ describe("the thread panel", () => {
     setThread("p", "a");
     leaveThread();
     expect([openThread("p")?.root, threadsListed("p")]).toEqual(["a", true]);
+    // Also while another project is on screen.
+    const { state } = await import("../app");
+    const was = state.selected;
+    state.selected = "other";
+    leaveThread();
+    state.selected = was;
+    expect(threadsListed("p")).toBe(true);
     // Something for the channel closes both, or the list would show in the channel's place.
     closeThreadLeft();
     expect([openThread("p"), threadsListed("p")]).toEqual([null, false]);
+    listThreads("p");
+    setThread("other", "x");
+    leaveThread();
+    expect(threadsListed("p")).toBe(false);
     listThreads("p");
     dropThread();
     leaveThread();

@@ -177,6 +177,33 @@ async function run(engine) {
       const now = await listed();
       if (JSON.stringify(now) !== JSON.stringify(was)) bad.push(`the list and its thread, ${narrow ? 'narrow' : 'wide'}, came back as ${JSON.stringify(now)}`);
     }
+    // Scrolled down its list, past Show more, they come back to the same rows in the same place.
+    await page.setViewportSize(WIDE);
+    await page.locator('.thread-panel .side-panel-close').click();
+    await view('board');
+    await page.evaluate(async (id) => {
+      const { call } = await import('/src/app.ts');
+      for (let i = 0; i < 60; i++) {
+        await call('chat_record', { id, event: { type: 'sent', id: `q${i}`, at: Date.now() - 2_000_000 + i, to: id, label: 'Concierge', text: `Question ${i}` } });
+        await call('chat_record', { id, event: { type: 'reply', id: `q${i}`, at: Date.now() - 1_900_000 + i, file: `q${i}.md`, seq: null, is_final: true, text: `Answer ${i}` } });
+      }
+    }, HERE);
+    await view('chat');
+    await page.waitForTimeout(4500);
+    await page.locator('.threads-row').click();
+    await page.locator('.threads-more').click();
+    await page.locator('.threads-item[data-thread="q0"]').click();
+    await page.locator(LIST).waitFor();
+    const rows = () => page.evaluate(() => { const l = document.querySelector('.threads-list'); return { top: l?.scrollTop, rows: l?.querySelectorAll('.threads-item').length }; });
+    await settle();
+    const listAt = await rows();
+    assert.ok(listAt.top > 500 && listAt.rows > 55, `${engine.name()}: far down the list (${JSON.stringify(listAt)})`);
+    await view('board');
+    await settle();
+    await view('chat');
+    await settle();
+    const listNow = await rows();
+    if (listNow.rows !== listAt.rows || Math.abs(listNow.top - listAt.top) > 1) bad.push(`the list left at ${JSON.stringify(listAt)} came back at ${JSON.stringify(listNow)}`);
     // With no thread open, going back to the chat shows its channel.
     await page.setViewportSize(WIDE);
     await page.locator('.thread-panel .side-panel-close').click();

@@ -35,6 +35,10 @@ export function listThreads(project: string) {
 export function closeThreadList() {
   listed = null;
 }
+/** Close the list unless a thread of its own project is open, whichever project is on screen. */
+export function closeThreadListAlone() {
+  if (open?.project !== listed) listed = null;
+}
 
 /** The thread each project's message box writes in: absent for the channel itself. What the box holds
  *  is kept under the project's id; what it holds elsewhere there waits under `parked`. */

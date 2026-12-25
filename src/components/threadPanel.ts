@@ -5,10 +5,10 @@ import { onReaderScroll, READER_MS, whenStill } from "../scrollStill";
 import { h, mount } from "../dom";
 import type { Project } from "../logic";
 import { repliesLabel } from "../threadLogic";
-import { closeThreadList, dropThread, markThreadRead, openThread, setThreadLeft } from "../threadOpen";
+import { closeThreadListAlone, dropThread, markThreadRead, openThread, setThreadLeft } from "../threadOpen";
 import { channelName, currentChannel } from "./channelsPanel";
 import { ThreadIcon } from "./icons";
-import { type Anchor, holdAnchor, SHOWN_MS, threadMessages, threadSecretLink, topVisible, watchMentions } from "./chatView";
+import { type Anchor, holdAnchor, leaveThreadsList, SHOWN_MS, threadMessages, threadSecretLink, topVisible, watchMentions } from "./chatView";
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
 import { sidePanel } from "./sidePanel";
@@ -144,7 +144,8 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
  *  Called before that view takes the thread off the page, and on each draw until it is back. */
 export function leaveThread() {
   setThreadLeft(true);
-  if (state.mode.kind === "view" && !(state.selected && openThread(state.selected))) closeThreadList();
+  if (state.mode.kind === "view") closeThreadListAlone();
+  leaveThreadsList();
   if (!drawn?.list.isConnected || drawn.left) return;
   const { list } = drawn;
   drawn.left = { atEnd: nearEnd(list), top: list.scrollTop, anchor: topVisible(list) };

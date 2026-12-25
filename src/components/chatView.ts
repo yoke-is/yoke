@@ -556,7 +556,7 @@ const listedUnread = (p: Project, { root, sum }: MyThread) =>
 /** How many threads the list shows at first, and adds with each press of its last button. */
 const THREADS_PAGE = 50;
 /** `drawn`: the threads listed since it was opened, which stay however far down they are. */
-let list: { project: string; main: HTMLElement; box: HTMLElement; el: HTMLElement; drawn: Set<string> } | null = null;
+let list: { project: string; main: HTMLElement; box: HTMLElement; el: HTMLElement; drawn: Set<string>; /** Where it was scrolled to when another view took it off the page, until it is back there. */ top?: number } | null = null;
 
 /** The threads the viewer is in, in every channel, in place of the channel: each opens beside them. */
 export function threadsView(p: Project): HTMLElement {
@@ -566,7 +566,16 @@ export function threadsView(p: Project): HTMLElement {
   }
   const { main, box, el } = list;
   const now = list;
-  if (!main.isConnected) now.drawn = new Set();
+  // Opened afresh it starts at the top; back behind the thread left open from it, it is as it was.
+  if (!main.isConnected && !openThread(p.id)) {
+    now.drawn = new Set();
+    now.top = undefined;
+  }
+  if (now.top !== undefined) queueMicrotask(() => {
+    if (!el.isConnected || now.top === undefined) return;
+    el.scrollTop = now.top;
+    now.top = undefined;
+  });
   const all = myThreads(p);
   const answerIds = new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
   const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
@@ -595,6 +604,11 @@ export function threadsView(p: Project): HTMLElement {
   }), () => main.isConnected && chatInFront(p));
   watchMentions();
   return main;
+}
+
+/** Notes where the list of threads is scrolled to, before another view takes it off the page. */
+export function leaveThreadsList() {
+  if (list?.main.isConnected) list.top ??= list.el.scrollTop;
 }
 
 const threadWaits = (t: MyThread, answerIds: ReadonlySet<string>) => t.turns.some((x) => answersInThread(x) && answerIds.has(x.id));
