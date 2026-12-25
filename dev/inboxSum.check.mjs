@@ -29,8 +29,10 @@ try {
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
     const line = page.locator('main.inbox .inbox-sum');
-    await line.getByRole('button', { name: 'Only you can do 93' }).waitFor();
-    await line.getByRole('button', { name: 'New in your threads 4' }).waitFor();
+    // Each part loads on its own, the tasks last: measured before all four are in, the list is short.
+    for (const part of ['Only you can do 93', 'Tasks that need you 21', 'Projects that need you 2', 'New in your threads 4']) {
+      await line.getByRole('button', { name: part }).waitFor();
+    }
 
     const seen = await page.evaluate(() => ({
       badge: document.querySelector('.inbox-badge').textContent,
