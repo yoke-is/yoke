@@ -6,7 +6,7 @@ import { render, state } from "../app";
 import { agents } from "../agents";
 import { ago } from "../agoLogic";
 import { agentName, heldDetails, heldLine, stateWord } from "../agentLogic";
-import { atTip } from "../agentPrompts";
+import { atTip, leadAgents } from "../agentPrompts";
 import { recentActivity } from "../agentPanelLogic";
 import { firstLine } from "../attention";
 import { chat } from "../chat";
@@ -23,6 +23,7 @@ import { agentChatLogOpen, hideAgentChatLog, openAgentChatLog } from "./agentCha
 import { chatTaskRequest } from "./chatTaskPanel";
 import { openLive } from "./liveView";
 import { sidePanel } from "./sidePanel";
+import { hostOnlyMark } from "../imessageLogic";
 
 /** Past this many, only the newest lines are listed; the whole thread is in the chat log. */
 const ACTIVITY_SHOWN = 8;
@@ -99,7 +100,7 @@ function details(p: Project, a: AgentState, shown: string, view: string): HTMLEl
   const { bead, beadProject, first, named, doing } = agentWork(p, a, p.id !== view, view);
   // An agent held only at an optional tip reads as it does in the Agents panel, not as needing you.
   const tip = atTip(p, a.name);
-  const held = heldLine(a, tip);
+  const held = heldLine(a, tip, leadAgents(p).includes(a.name));
   const why = heldDetails(a, tip);
   const facts = [stateWord(a), a.role, modelText(a.model, a.effort)].filter(Boolean).join(" · ");
   const work = h("section", { class: "agent-panel-work" },
@@ -120,7 +121,7 @@ function details(p: Project, a: AgentState, shown: string, view: string): HTMLEl
 function activity(p: Project, a: AgentState, shown: string): HTMLElement {
   const lines = recentActivity(chat.threads.get(p.id) ?? [], p.id, a.name, ACTIVITY_SHOWN);
   const now = Date.now();
-  const rows = lines.map(({ event, way, other }) => h("li", { class: "agent-panel-line" },
+  const rows = lines.map(({ event, way, other }) => h("li", { class: "agent-panel-line", ...hostOnlyMark(chat.threads.get(p.id), event.id) },
     h("span", { class: "muted" }, `${way === "to" ? "To" : "From"} ${other} · ${ago(now - event.at)}`),
     h("span", {}, firstLine(event.text, 160))));
   const log = button("Agent-to-agent chat log", () => { openFor = null; openAgentChatLog(p.id); }, "link");

@@ -74,12 +74,12 @@ describe("Yoke's support group", () => {
   it("offers members by the start of a name only once picking one opens something", async () => {
     const team = await import("./supportTeam");
     expect(team.supportChoices([SAM, ADA], "")).toEqual([]);
-    team.provideSupportMention(() => {}, { fallback: true });
+    team.provideSupportMention(() => {});
     expect(team.supportChoices([SAM, ADA], "")).toEqual([ADA, SAM]);
     expect(team.supportChoices([SAM, ADA], "ort")).toEqual([SAM]);
     expect(team.supportChoices([SAM, ADA], "ada")).toEqual([ADA]);
     expect(team.supportChoices([SAM, ADA], "x")).toEqual([]);
-    team.provideSupportMention(null, { fallback: true });
+    team.provideSupportMention(null);
     expect(team.supportChoices([SAM, ADA], "")).toEqual([]);
   });
 });
