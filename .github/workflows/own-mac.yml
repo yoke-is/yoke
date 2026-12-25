@@ -1,0 +1,39 @@
+name: Own Mac trial
+
+# A trial build on a Mac of our own instead of one of GitHub's. Nothing waits for it: it isn't part of
+# ci-gate, the one required check, and the merge queue never starts it. Off unless the repository
+# variable YOKE_OWN_MAC_RUNNER is 'on': GitHub doesn't look for a runner for a job it skips, so
+# nothing queues while no such Mac exists.
+#
+# The Mac keeps its disk between jobs, so this uses no secrets, signs nothing and deploys nothing. The
+# condition keeps a fork's pull request off it, but a pull request runs its own copy of this file, so
+# who may use the Mac also has to be limited where the runner is set up.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: own-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  own-mac:
+    name: own Mac (trial)
+    if: vars.YOKE_OWN_MAC_RUNNER == 'on' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, macOS, yoke-own-mac]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The token would otherwise stay in the checkout's git config on the Mac.
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci
+      - name: UI build (typecheck + bundle)
+        run: npm run build
+      - name: Quick UI tests
+        run: npx vitest run src/web
