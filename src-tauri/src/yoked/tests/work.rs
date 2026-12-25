@@ -187,7 +187,7 @@ impl Srv {
     }
 
     fn find(&mut self, what: &str, want: &dyn Fn(&Value) -> bool) -> Value {
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + HANG;
         while Instant::now() < until {
             let f = self.next();
             if want(&f) {
@@ -219,8 +219,7 @@ impl Srv {
         a.answer()
     }
 
-    /// [`Rig::agent`], answering pings meanwhile: the node gives up on a server that says nothing
-    /// for a second, and a start can take longer.
+    /// [`Rig::agent`], answering pings meanwhile.
     fn starts(&mut self, r: &mut Rig, id: &str) -> Asker {
         let (c, home, room) = (&mut r.c, r.home.path(), r.room.as_str());
         // one-shot: one start, joined before the scope ends.
@@ -238,7 +237,7 @@ impl Srv {
 
     /// Keep answering until `done`.
     fn serve_until(&mut self, what: &str, done: &dyn Fn() -> bool) {
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + HANG;
         while !done() {
             assert!(Instant::now() < until, "timed out waiting for {what}");
             self.next();
@@ -344,20 +343,39 @@ fn the_agent_of_a_lost_lease_ends_and_one_that_never_heard_starts_nothing() {
 
 #[test]
 fn an_agent_whose_lease_cant_be_renewed_ends_before_the_lease_does() {
+    // The server's own lease, its minutes passed by hand: the agent has the seconds a real one has.
+    static NOW: Now = Now::new(5_000);
     let mut r = rig();
+    r.n.shared.lock().work.clock = || NOW.load(Ordering::SeqCst);
     let mut a = r.agent("a1");
-    let lease = Duration::from_millis(4000);
-    let mut s = r.server(lease.as_millis() as u64, json!([]));
+    let mut s = r.server(LEASE, json!([]));
     holds(&mut s, &mut a, "t-1");
     // Renewed for longer than one lease, it runs on.
-    let until = Instant::now() + lease + Duration::from_millis(500);
-    s.serve_until("a lease's time", &|| Instant::now() >= until);
+    let file = r.n.dir.join(work::WORK_FILE);
+    for _ in 0..2 {
+        let now = NOW.fetch_add(LEASE / 10 * 8, Ordering::SeqCst) + LEASE / 10 * 8;
+        s.serve_until("the lease to be renewed", &|| {
+            let v: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            let mut held = v["held"].as_object().unwrap().values();
+            held.any(|h| h["renewed"] == now)
+        });
+    }
+    for _ in 0..5 {
+        s.next();
+    }
     assert!(a.runs());
-    // The server is gone: its last renewal was at most now.
-    let gone = Instant::now();
+
+    // The server is gone, and nine tenths of the lease with it. What is left of it is real time,
+    // less what a real node gives an agent to exit beyond what this one does.
     drop(s);
-    a.ends();
-    assert!(gone.elapsed() < lease, "{:?}", gone.elapsed());
+    let grace = Duration::from_secs(crate::yoked::contract::STOP_GRACE_SECS);
+    let left = Duration::from_millis(LEASE / 10) - (grace - r.n.shared.grace);
+    let from = Instant::now();
+    NOW.fetch_add(LEASE / 10 * 9, Ordering::SeqCst);
+    while a.runs() {
+        assert!(from.elapsed() < left, "it still runs as its lease ends");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -367,7 +385,8 @@ fn a_leases_message_that_answers_no_ping_renews_nothing() {
     let mut s = r.server(3000, json!([]));
     holds(&mut s, &mut a, "t-1");
     s.renews = false;
-    let until = Instant::now() + Duration::from_secs(8);
+    // Renewed, it would run for good.
+    let until = Instant::now() + HANG;
     while a.runs() {
         assert!(Instant::now() < until, "it still runs");
         let _ = s.next();

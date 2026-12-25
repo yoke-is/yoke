@@ -1,3 +1,4 @@
+import { claims, decodeBase64Url, encodeBase64Url, freshSession, lastsAnother, renewFrom } from './shared-link-session.js';
 const main = document.querySelector('main');
 const status = document.querySelector('[role="status"]');
 const title = document.querySelector('h1');
@@ -6,7 +7,7 @@ const actions = document.querySelector('nav');
 const join = document.querySelector('dialog');
 const banner = document.querySelector('.banner');
 const unavailable = 'This shared item is unavailable. Ask the person who sent the link for a new one.';
-const REQUESTED = 'Requested: the owners will see it in Yoke.';
+const REQUESTED = 'Requested: the owner and Admins will see it in Yoke.';
 const WAITING = 'Waiting for the owner to let you in.';
 
 /** A signed-in reader who isn't a member: their session, where they stand with the project (`none`,
@@ -23,19 +24,12 @@ let hiddenIds = false;
 const isHidden = id => hiddenIds && /^hidden-[0-9]{1,4}$/.test(id);
 /** The id of the item this page shows: only it can be opened by the page's own link. */
 let ownId = null;
+/** The project's name as the snapshot gives it, or '' when it gives none. */
+let projectName = '';
 
 /** A run of the item's words as the page shows them: placeholders as blurs when the item was
  *  redacted. `redactedParts` is `src/redactedText.ts`, which the relay puts before this script. */
 const shown = text => (blurred && text.includes('\uE000') ? redactedParts(text, document) : [text]);
-
-function decodeBase64Url(value) {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error();
-  return Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
-}
-
-function encodeBase64Url(bytes) {
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
 
 function itemTarget({ kind, id }) {
   if (typeof id !== 'string' || id.length > 128) return null;
@@ -643,8 +637,8 @@ function showItem(item) {
 }
 
 function showProject(project) {
-  const name = typeof project === 'string' ? project.trim().slice(0, 80) : '';
-  banner.querySelector('.project').replaceChildren(...shown(name));
+  projectName = typeof project === 'string' ? project.trim().slice(0, 80) : '';
+  banner.querySelector('.project').replaceChildren(...shown(projectName));
 }
 
 /** Who this tab is signed in as, by the name the sign-in tab read from their account. */
@@ -746,8 +740,8 @@ async function requestToJoin() {
     if (read && asker.token === token) asker.standing = read.standing;
     return standingNote() || 'This account is already listed in the project. Open this item in Yoke.';
   }
-  if (error === 'is_host') return 'You host this project. Open this item in Yoke.';
-  if (error === 'requests_full') return 'The owners have too many requests waiting. Ask the person who sent you this link to add you.';
+  if (error === 'is_host') return 'This is your project. Open this item in Yoke.';
+  if (error === 'requests_full') return 'This project has too many requests waiting. Ask the person who sent you this link to add you.';
   if (error === 'rate_limited') return 'Too many requests to join from this network. Try again later.';
   if (response.status === 404) return unavailable;
   return 'Couldn\'t send the request. Try again.';
@@ -768,9 +762,6 @@ function offerApp(target) {
 }
 
 let signIn = null;
-/** The channel to the sign-in tab that brought the session. While that tab stays open it hands over
- *  a fresh session token when asked, since each one lasts only about a minute. */
-let refresher = null;
 /** The signed-in member's session, which posts their replies; none for anyone else. */
 let session = null;
 /** Set when a reply's post needed a fresh sign-in: the session it brings posts it. */
@@ -812,63 +803,11 @@ function signInHref(key) {
       const links = [...actions.querySelectorAll('a:not([data-sign-in])')]
         .map(link => ({ label: link.textContent, href: link.getAttribute('href') }));
       channel.postMessage({ done: { links, note: status.textContent, reply: !!session } });
-      refresher?.close();
-      refresher = channel;
-    });
-    channel.addEventListener('message', event => {
-      if (event.data?.gone === true && refresher === channel) {
-        refresher = null;
-        channel.close();
-      }
+      renewFrom(channel);
     });
     window.addEventListener('pagehide', () => channel.close(), { once: true });
   }
   return '/s/auth/' + signIn.id;
-}
-
-/** A session token's claims, read without checking them (the relay does), or null. */
-function claims(token) {
-  try {
-    return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-  } catch {
-    return null;
-  }
-}
-
-/** Whether a session token's own expiry is more than `seconds` away. A token that isn't a readable JWT
- *  is taken as it is: the relay's answer says whether it still holds. */
-function lastsAnother(token, seconds) {
-  const exp = claims(token)?.exp;
-  return typeof exp !== 'number' || exp * 1000 > Date.now() + seconds * 1000;
-}
-
-/** A fresh session token from the sign-in tab, or null when it is closed or doesn't answer in time. */
-function freshSession(wait = 5000) {
-  const channel = refresher;
-  if (!channel) return Promise.resolve(null);
-  const ask = encodeBase64Url(crypto.getRandomValues(new Uint8Array(12)));
-  return new Promise(resolve => {
-    const finish = token => {
-      clearTimeout(timer);
-      channel.removeEventListener('message', heard);
-      resolve(token);
-    };
-    const heard = event => {
-      if (event.data?.gone === true) finish(null);
-      else if (event.data?.ask === ask) finish(typeof event.data.fresh === 'string' && event.data.fresh ? event.data.fresh : null);
-    };
-    // No answer: the tab went without saying so, and later posts don't wait on it again. A tab only
-    // slow to answer is dropped too; its member then signs in again, as before it was kept open.
-    const timer = setTimeout(() => {
-      if (refresher === channel) {
-        refresher = null;
-        channel.close();
-      }
-      finish(null);
-    }, wait);
-    channel.addEventListener('message', heard);
-    channel.postMessage({ ask });
-  });
 }
 
 function offerSignIn(key, required) {
@@ -881,7 +820,7 @@ function offerSignIn(key, required) {
 }
 
 /** A reply box under the item. A signed-in member's Post sends the reply to the project's chat;
- *  anyone else's explains how to join instead of sending anything, and what they typed stays. */
+ *  anyone else's opens the prompt to join instead of sending anything, and what they typed stays. */
 function offerReply(key, signedIn, member) {
   let reply = document.querySelector('.reply');
   let draft = '';
@@ -980,7 +919,7 @@ async function post(key) {
     }
     if (response.status === 202) {
       took(text);
-      replyNote('Sent to the project. The host\'s Yoke posts it in the chat when it\'s online.');
+      replyNote('Sent to the project. The owner\'s Yoke posts it in the chat when it\'s online.');
       return;
     }
     if (response.status === 401) {
@@ -1037,14 +976,14 @@ function retireReply(note = 'Your draft is kept here to copy.') {
 function askToJoin(key, signedIn) {
   const heading = document.createElement('h2');
   heading.id = 'join-title';
-  heading.textContent = 'Join this project to take part';
+  heading.append('Join ', el('bdi', null, ...shown(projectName || 'this project')), ' to comment');
   const why = document.createElement('p');
   const choices = document.createElement('div');
   choices.className = 'choices';
   if (signedIn && standingNote()) {
     why.textContent = asker.standing === 'member' ? MEMBER : standingNote() + ' Once you\'re in, open this item in Yoke to reply.';
   } else if (signedIn) {
-    why.textContent = 'This account isn\'t a member of the project. Request to join and the owners will see it in Yoke, or ask the person who sent you this link to add you.';
+    why.textContent = 'This account isn\'t a member of the project. Request to join and the owner and Admins will see it in Yoke, or ask the person who sent you this link to add you.';
     const ask = document.createElement('button');
     ask.type = 'button';
     ask.className = 'primary';
@@ -1058,7 +997,6 @@ function askToJoin(key, signedIn) {
     });
     choices.append(ask);
   } else {
-    why.textContent = 'Only project members can post here. Sign up for Yoke, or log in if you already have an account.';
     const signUp = document.createElement('a');
     signUp.className = 'primary';
     signUp.textContent = 'Sign up';
@@ -1079,18 +1017,19 @@ function askToJoin(key, signedIn) {
   }
   const close = document.createElement('button');
   close.type = 'button';
-  close.className = 'quiet';
-  close.textContent = 'Not now';
+  close.className = 'close';
+  close.setAttribute('aria-label', 'Close');
+  close.append(icon(['M18 6 6 18', 'M6 6l12 12']));
   close.addEventListener('click', () => {
     dismissJoin();
     join.close();
   });
-  choices.append(close);
-  join.replaceChildren(heading, why, choices);
+  // The X is last, so the prompt opens with its first action focused.
+  join.replaceChildren(heading, ...(signedIn ? [why] : []), choices, close);
   join.showModal();
 }
 
-/** The reader turned the prompt down (Not now, or Esc): a request waiting on a fresh sign-in goes
+/** The reader turned the prompt down (its X, or Esc): a request waiting on a fresh sign-in goes
  *  with it. Sign-in closes the prompt too, but that keeps the request. */
 function dismissJoin() {
   asker.retry = false;

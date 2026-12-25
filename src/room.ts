@@ -12,30 +12,32 @@ import { button, focusKeyed, h } from "./dom";
 import { isRemote, refusedWhilePreparing, type Project, type UiError } from "./logic";
 import { isGuestIn } from "./role";
 import type { ChatEvent } from "./thread";
-import { awaitsSignIn, signInAgain, signedIn } from "./signin";
+import { awaitsSignIn, signInAgain, signedIn, signedInPerson } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
 import { ASKED_AGAIN, ASKED_AGAIN_CHECK, LINK_LASTS, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, lastsChangeable, lastsFrom, lastsValue, linkExpiry, linkFor, liveLinks, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
+import { placeArrivals } from "./components/channelsPanel";
 import { beadLabel } from "./boardLogic";
 import { threadLinked } from "./threadLogic";
 import { oldLinks } from "./components/oldLinks";
 import { domainShare } from "./components/domainShare";
+import { ROLE_NAMES, roleName } from "./roleNames";
 import { Check, ChevronDown, Globe, History, Link, Mail, Users, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: below an
  *  Owner, above a Collaborator. */
 export type RoomRole = "owner" | "lead" | "collaborator" | "viewer";
 export const ROLES: readonly { role: RoomRole; label: string }[] = [
-  { role: "owner", label: "Owner" },
-  { role: "lead", label: "Team lead" },
-  { role: "collaborator", label: "Collaborator" },
-  { role: "viewer", label: "Viewer" },
+  { role: "owner", label: ROLE_NAMES.owner },
+  { role: "lead", label: ROLE_NAMES.lead },
+  { role: "collaborator", label: ROLE_NAMES.collaborator },
+  { role: "viewer", label: ROLE_NAMES.viewer },
 ];
 /** A role's name. No role is a Collaborator's; one this window doesn't know yet reads as the
  *  relay names it, never as another role. */
 export const roleLabel = (r: RoomRole | undefined) =>
-  !r ? "Collaborator" : ROLES.find((x) => x.role === r)?.label ?? `${r[0].toUpperCase()}${r.slice(1)}`;
+  roleName(r ?? "collaborator");
 
 export interface Member {
   id: string;
@@ -138,6 +140,42 @@ const failedReads = new Set<string>();
 /** A read succeeded: drop the error an earlier failed read left. */
 function readRecovered(id: string) {
   if (failedReads.delete(id)) { notes.delete(id); unreadable.delete(id); }
+  dropReread(id);
+}
+function dropReread(id: string) {
+  clearTimeout(rereads.get(id)?.timer);
+  rereads.delete(id);
+}
+
+/** Per project, bumped when a sharing action settles the room: a read started before then that
+ *  fails after sets no retry. */
+const settled = new Map<string, number>();
+/** The longest wait between two reads of a room that keeps failing. */
+const REREAD_MAX_MS = 15 * 60 * 1000;
+/** Per project whose last read failed, the one read waiting to try again, how long it waits, and
+ *  who was signed in when the reads began failing. */
+const rereads = new Map<string, { timer: ReturnType<typeof setTimeout> | undefined; wait: number; who: string | null }>();
+/** Whether `id`'s failing room is still worth reading: still failing, still a project, and its
+ *  person hasn't signed out since. */
+const rereadable = (id: string, who: string | null) =>
+  failedReads.has(id) && state.projects.some((p) => p.id === id) && (!who || signedInPerson()?.user_id === who);
+/** With no room change to read it again, a room whose read failed is read again by itself:
+ *  PEEK_RETRY_MS later, then twice as long each time it fails again, up to REREAD_MAX_MS. */
+function rereadLater(id: string, readBy: string | null) {
+  const was = rereads.get(id);
+  if (was?.timer !== undefined) return;
+  const who = was ? was.who : readBy;
+  // A read that was out when its project was removed or its person signed out sets none.
+  if (!rereadable(id, who)) return dropReread(id);
+  const wait = was ? Math.min(was.wait * 2, REREAD_MAX_MS) : PEEK_RETRY_MS;
+  const next = { timer: undefined as ReturnType<typeof setTimeout> | undefined, wait, who };
+  rereads.set(id, next);
+  next.timer = setTimeout(() => {
+    next.timer = undefined;
+    // An action may have read the room meanwhile: then a later failure starts over.
+    if (rereadable(id, who)) void load(id, true);
+    else dropReread(id);
+  }, wait);
 }
 function readFailed(id: string, error: unknown) {
   failedReads.add(id);
@@ -170,6 +208,8 @@ async function run(p: Project, f: RoomAction, retry?: () => void) {
   }
   // Only now that the room is known: earlier, a redraw would start a fresh read mid-action.
   failedReads.delete(p.id);
+  dropReread(p.id);
+  settled.set(p.id, (settled.get(p.id) ?? 0) + 1);
   render();
 }
 
@@ -180,6 +220,8 @@ const runSignedIn = (p: Project, f: RoomAction) => run(p, f, () => void run(p, f
 async function load(id: string, ifNew = false) {
   if (loading.has(id)) return void changedSince.add(id);
   loading.add(id);
+  const readBy = signedInPerson()?.user_id ?? null;
+  const since = settled.get(id);
   const before = [JSON.stringify(rooms.get(id)), notes.get(id)];
   // A redraw between two reads may have shown the first one's error.
   let failed = false;
@@ -201,6 +243,7 @@ async function load(id: string, ifNew = false) {
   } finally {
     loading.delete(id);
   }
+  if (failedReads.has(id) && settled.get(id) === since) rereadLater(id, readBy);
   if (!ifNew || failed || before[0] !== JSON.stringify(rooms.get(id)) || before[1] !== notes.get(id)) render();
 }
 
@@ -220,7 +263,10 @@ export function watchRooms() {
     // The room first: a long chat takes seconds to read, and a request waiting on the host's
     // Approve can't wait for it, or be lost with it.
     const room = load(id, true);
-    const events = await call<ChatEvent[]>("chat_history", { id }).catch(() => null);
+    let events: ChatEvent[] | null;
+    // Read afresh after a wait for the channels, so an older copy never replaces what a poll brought.
+    do events = await call<ChatEvent[]>("chat_history", { id }).catch(() => null);
+    while (events && await placeArrivals(id, events));
     if (events && change > (chatShown.get(id) ?? 0)) {
       chatShown.set(id, change);
       replaceThread(id, events);
@@ -367,7 +413,10 @@ function inviteHistory(p: Project, members: readonly Member[]): HTMLElement | nu
     h("ul", { class: "share-invites" }, ...all.map(row)),
   ) as HTMLDetailsElement;
   fold.open = historyOpen.has(p.id);
-  fold.addEventListener("toggle", () => (fold.open ? historyOpen.add(p.id) : historyOpen.delete(p.id)));
+  const keep = (open: boolean) => void (open ? historyOpen.add(p.id) : historyOpen.delete(p.id));
+  // A press is kept at once, so a redraw before the toggle event lands doesn't undo it.
+  fold.querySelector("summary")?.addEventListener("click", (e) => void (e.defaultPrevented || keep(!fold.open)));
+  fold.addEventListener("toggle", () => keep(fold.open));
   return fold;
 }
 
@@ -554,7 +603,7 @@ function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bea
   const open = openCards.get(p.id) === card.role;
   // Until the first read answers, a card can't tell whether its role has a link.
   const unread = !links.has(p.id);
-  const create = () => withContext(button([icon(Link, 14), "Create secret link"], () => createLink(p, card.role, bead, canvas), "btn primary link-action"), controlContext(`Create a ${card.label} secret link`, p));
+  const create = () => withContext(button([icon(Link, 14), "Create secret link"], () => createLink(p, card.role, bead, canvas), "btn primary link-action"), controlContext(`Create the ${card.label} secret link`, p));
   const joined = l && l.joined !== null ? h("span", { class: "share-joined" }, joinedText(l.joined)) : null;
   const toggle = () => toggleCard(p, card.role);
   const roleKey = `share-role-${p.id}-${card.role}`;
