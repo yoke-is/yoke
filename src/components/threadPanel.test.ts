@@ -64,6 +64,40 @@ describe("the thread panel", () => {
     document.body.replaceChildren();
   });
 
+  it("marks the rows of a message only the host sees, as the channel does", async () => {
+    const { chat, to } = await start();
+    const quote = encodeReply({ id: "i", source: "reply|i|i.md", from: "AD", text: "Booked." });
+    chat.threads.set("p", [
+      sent("i", 1, '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook the clinic'), answer("i", 2, "Booked."),
+      sent("q", 3, "<!-- yoke:imessage quoted Private. -->\nThanks", { context: quote }), answer("q", 4, "Any time."),
+      ...events,
+    ] as never);
+    const marked = () => [...document.querySelectorAll<HTMLElement>(".thread-panel [data-msg][data-host-only]")].map((m) => m.dataset.msg);
+    await to("i");
+    expect(marked()).toEqual(["i", "i#0", "q", "q#0"]);
+    const title = () => document.querySelector(".thread-panel .thread-name h3")!;
+    expect([title().textContent, title().hasAttribute("data-host-only")]).toEqual(["Book the clinic", true]);
+    expect(document.querySelector(".thread-panel")!.textContent).not.toContain("yoke:imessage");
+    await to("a");
+    expect(inPanel()).toEqual(["a", "a#0", "b", "b#0"]);
+    expect(marked()).toEqual([]);
+    expect(title().hasAttribute("data-host-only")).toBe(false);
+  });
+
+  it("marks a row of the threads list that shows what only the host sees", async () => {
+    const { chat } = await start();
+    const { threadsView } = await import("./chatView");
+    const { listThreads } = await import("../threadOpen");
+    chat.threads.set("p", [
+      sent("i", 1, '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook the clinic'), answer("i", 2, "Booked."),
+      ...events,
+    ] as never);
+    listThreads("p");
+    const rows = [...threadsView(p as never).querySelectorAll<HTMLElement>(".threads-item")];
+    expect(rows.map((r) => [r.dataset.thread, r.hasAttribute("data-host-only")])).toEqual([["a", false], ["i", true]]);
+    expect(rows[1].querySelector(".threads-about")!.textContent).toBe("Book the clinic");
+  });
+
   it("opens from the line under a message, with the whole thread in it and none of it in the channel", async () => {
     await start();
     const line = document.querySelector<HTMLButtonElement>(".thread .thread-bar")!;
@@ -116,7 +150,7 @@ describe("the thread panel", () => {
     it("leaves out what only the host may see, and what answers it", async () => {
       const { open } = await shared([
         ...events,
-        sent("i", 6, "<!-- yoke:imessage quoted Private: this names or quotes the host's iMessage. -->\nPrivate words", quoting("a")), answer("i", 7, "Private answer"),
+        sent("i", 6, "<!-- yoke:imessage quoted Private: this names or quotes the owner's iMessage. -->\nPrivate words", quoting("a")), answer("i", 7, "Private answer"),
         sent("j", 8, "On the private one", quoting("i")), answer("j", 9, "More of it"),
         sent("k", 10, "For everyone", quoting("a")),
       ]);
@@ -702,8 +736,8 @@ describe("the thread panel", () => {
 
   it("shows a joined person that their first reply in a thread didn't go", async () => {
     const context = encodeReply({ id: "z", source: "message|z", from: "Owner", text: "Something else" });
-    Object.assign(app.state, { role: "guest", joined: { room: "p", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0,
-      outbox: [{ id: "o", at: 9, text: "Hi", context, ack: { status: "refused", message: "No" } }] } });
+    Object.assign(app.state, { role: "guest", joined: [{ room: "elsewhere", outbox: [] }, { room: "p", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0,
+      outbox: [{ id: "o", at: 9, text: "Hi", context, ack: { status: "refused", message: "No" } }] }] });
     try {
       await start();
       const bar = document.querySelector<HTMLElement>(".thread .thread-bar[data-thread='z']")!;
@@ -713,7 +747,7 @@ describe("the thread panel", () => {
       await flush();
       expect(document.querySelector(".thread-panel .msg.pending")!.textContent).toContain("Hi");
     } finally {
-      Object.assign(app.state, { role: "host", joined: undefined });
+      Object.assign(app.state, { role: "host", joined: [] });
     }
   });
 

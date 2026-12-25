@@ -2,7 +2,9 @@
 // the panel redraws around it.
 import { Pencil } from "lucide";
 import { render } from "../app";
+import { chat } from "../chat";
 import { button, h, mount } from "../dom";
+import { HOST_ONLY, hostOnlyIds } from "../imessageLogic";
 import type { Project, UiError } from "../logic";
 import { THREAD_NAME_MAX } from "../threadLogic";
 import { renameThread } from "./channelsPanel";
@@ -84,6 +86,7 @@ export function threadName(project: string, root: string): ThreadName {
       const title = threadTitle(p, root);
       may = title.may;
       if (words.textContent !== title.name) words.textContent = title.name;
+      words.toggleAttribute(HOST_ONLY, hostOnlyIds(chat.threads.get(p.id) ?? []).has(root));
       pencil.hidden = !may || !!row.querySelector("input");
     },
   };

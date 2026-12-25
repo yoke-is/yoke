@@ -531,13 +531,11 @@ impl Presence {
             let Ok(media) = Media::from_markdown(&self.dir, &copy_text(&item.text)) else {
                 continue;
             };
-            let first = media
-                .text
-                .lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty())
-                .unwrap_or("(a screenshot)");
-            let mut line = format!("• {}: {}", job.name, clip(first, 140));
+            let mut line = format!(
+                "• {}: {}",
+                job.name,
+                in_brief(&media.text, asks(&item.text), !media.files.is_empty())
+            );
             match media.files.len() {
                 0 => {}
                 1 => line.push_str(" (1 screenshot in Yoke)"),
@@ -654,9 +652,16 @@ impl Presence {
                 let plow = bots::owner_line(b, &dest.id)?;
                 let events = threads.load(&job.project)?;
                 let Some(item) = job.feedback(&events) else {
-                    // A routine post queued by a version of Yoke that copied every post.
-                    if matches!(events.get(job.index), Some(Event::Posted { id, .. }) if job.key == format!("post:{id}"))
-                    {
+                    // Queued by a version of Yoke that copied it, and nothing the person needs now.
+                    let still_there = match events.get(job.index) {
+                        Some(Event::Posted { id, .. }) => job.key == format!("post:{id}"),
+                        Some(Event::Reply { id, file, .. }) => {
+                            job.key == format!("reply:{id}:{file}")
+                        }
+                        Some(Event::AgentChat { id, .. }) => job.key == format!("{NOTE_KEY}{id}"),
+                        _ => false,
+                    };
+                    if still_there {
                         return self.edit(now, |s| {
                             for j in s.jobs.iter_mut().filter(|j| j.id == job.id) {
                                 j.dismissed = true;
@@ -693,15 +698,11 @@ impl Presence {
                     }
                     let files = &media.files[(part * 4).min(media.files.len())
                         ..((part + 1) * 4).min(media.files.len())];
+                    let from = sender(&job.name);
                     let text = if part == 0 {
-                        format!("{} · Yoke\n{}", job.name, media.text)
+                        format!("{from}\n{}", media.text)
                     } else {
-                        format!(
-                            "{} · Yoke — more screenshots ({}/{})",
-                            job.name,
-                            part + 1,
-                            parts
-                        )
+                        format!("{from} — more screenshots ({}/{parts})", part + 1)
                     };
                     // Last of all, after every screenshot, so it is what the person sees to tap.
                     let text = match &link {
@@ -776,12 +777,186 @@ impl Presence {
 /// Updates a digest names one by one; the rest are counted.
 const DIGEST_LINES: usize = 20;
 
+/// The most characters each half of a digest line takes.
+const BRIEF_CHARS: usize = 240;
+
+/// Who an Away copy says it is from. A project called Yoke isn't named twice.
+fn sender(project: &str) -> String {
+    if project == "Yoke" {
+        project.into()
+    } else {
+        format!("{project} · Yoke")
+    }
+}
+
+/// `text` cut to `max` characters, after a whole word where it has one.
 fn clip(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
-        text.to_string()
-    } else {
-        format!("{}…", text.chars().take(max - 1).collect::<String>())
+        return text.to_string();
     }
+    let cut: String = text.chars().take(max - 1).collect();
+    let end = cut.rfind(' ').unwrap_or(cut.len());
+    format!("{}…", cut[..end].trim_end_matches([',', ';', ':', ' ']))
+}
+
+/// A message as one line of a digest: what it is about, in its own opening words, then what it
+/// asks of the person when it needs them (`asks`). `pictures`: it has screenshots.
+fn in_brief(text: &str, asks: bool, pictures: bool) -> String {
+    if let Some(body) = text.strip_suffix(DISPUTED) {
+        return format!("{} {DISPUTED}", in_brief(body, asks, pictures));
+    }
+    static RE: OnceLock<[Regex; 3]> = OnceLock::new();
+    let [please, note, reply] = RE.get_or_init(|| {
+        [r"(?i)\bplease\b", r"(?i)\bplease note\b", r"(?i)^reply\b"]
+            .map(|p| Regex::new(p).expect("valid"))
+    });
+    let requests = |s: &str| {
+        reply.is_match(s) || please.is_match(&note.replace_all(s, "")) || asks_unmarked(s)
+    };
+    let said = sentences(text);
+    let Some(first) = said.first() else {
+        return if pictures {
+            "(a screenshot)".into()
+        } else {
+            "Open Yoke to read this message.".into()
+        };
+    };
+    let mut about = first.clone();
+    let mut rest = &said[1..];
+    // "Done." or "Got it." says nothing without the sentence after it.
+    if about.chars().count() < 40 && !requests(&about) {
+        if let Some((next, after)) = rest.split_first() {
+            about = format!("{about} {next}");
+            rest = after;
+        }
+    }
+    let line = clip(&about, BRIEF_CHARS);
+    if !asks {
+        return line;
+    }
+    // Judged on what is left after the cut, so an ask that was cut off is still said, and so is a
+    // sentence skipped on the way to the ask.
+    let mut cut_off = requests(&about) && !requests(&line);
+    let (line, after) = if requests(&line) {
+        (line, rest)
+    } else if let Some(i) = rest.iter().position(|s| requests(s)) {
+        let ask = clip(&rest[i], BRIEF_CHARS);
+        cut_off |= i > 0 || !requests(&ask);
+        (format!("{line} {ask}"), &rest[i + 1..])
+    } else {
+        return format!("{line} It needs you: open Yoke.");
+    };
+    // Anything else may be asked too, whatever its words. "Reply A to approve" only says how to
+    // answer what was asked.
+    if cut_off || after.iter().any(|s| !reply.is_match(s)) {
+        format!("{line} There's more: open Yoke.")
+    } else {
+        line
+    }
+}
+
+/// The sentences of a message's prose, without Markdown, code blocks, quotes, tables or message
+/// ids. A heading or a list item ends its sentence.
+fn sentences(text: &str) -> Vec<String> {
+    static RE: OnceLock<[Regex; 5]> = OnceLock::new();
+    let [image, link, emphasis, message, item] = RE.get_or_init(|| {
+        [
+            r"!\[[^\]\n]*\]\([^)\n]*\)|\[Image data omitted from text\]",
+            r"\[([^\]\n]+)\]\([^)\s]+\)",
+            r"(^|[\s(])[*_]([^\s*_][^*_\n]*)[*_]($|[^\w*])",
+            r"\bmsg[-_][0-9A-Za-z]{20,}\b",
+            r"^(?:[-*+]|\d+[.)]|#{1,6})\s+",
+        ]
+        .map(|p| Regex::new(p).expect("valid"))
+    });
+    let plain = |line: &str| {
+        let line = image.replace_all(line, "");
+        let line = link.replace_all(&line, "$1").replace("**", "");
+        let line = emphasis.replace_all(&line, "$1$2$3").replace('`', "");
+        message
+            .replace_all(&line, "an earlier message")
+            .into_owned()
+    };
+    let mut blocks = vec![String::new()];
+    let mut fence: Option<&str> = None;
+    for line in text.lines().map(str::trim) {
+        if let Some(mark) = ["```", "~~~"].into_iter().find(|m| line.starts_with(m)) {
+            match fence {
+                None => fence = Some(mark),
+                Some(open) if open == mark => fence = None,
+                _ => {}
+            }
+            blocks.push(String::new());
+            continue;
+        }
+        if fence.is_some() {
+            continue;
+        }
+        let rule = line.len() > 2 && line.chars().all(|c| "-*_".contains(c));
+        if line.is_empty() || line.starts_with(['>', '|']) || rule {
+            blocks.push(String::new());
+            continue;
+        }
+        let body = item.replace(line, "");
+        if body.len() < line.len() {
+            blocks.push(String::new());
+        }
+        let block = blocks.last_mut().expect("starts with one");
+        block.push(' ');
+        block.push_str(&plain(&body));
+        if line.starts_with('#') {
+            blocks.push(String::new());
+        }
+    }
+    blocks.iter().flat_map(|b| split_sentences(b)).collect()
+}
+
+fn split_sentences(block: &str) -> Vec<String> {
+    let chars: Vec<char> = block.trim().chars().collect();
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        let wide = matches!(c, '。' | '！' | '？');
+        if !wide && !matches!(c, '.' | '!' | '?' | '؟') {
+            continue;
+        }
+        let stop = i - 1;
+        let word_start = (chars[start..stop].iter())
+            .rposition(|c| c.is_whitespace())
+            .map_or(start, |p| start + p + 1);
+        while i < chars.len() && "\"'”’)]".contains(chars[i]) {
+            i += 1;
+        }
+        // "F. Revoke the link" and "e.g. Safari" go on.
+        let word: String = chars[word_start..stop].iter().collect();
+        let opens = chars[start..word_start].iter().all(|c| c.is_whitespace());
+        let label = c == '.'
+            && ((opens && word.chars().count() == 1)
+                || matches!(word.trim_start_matches('('), "e.g" | "i.e" | "vs"));
+        let next = chars[i..].iter().find(|c| !c.is_whitespace());
+        let goes_on =
+            next.is_some_and(|n| !wide && (label || !chars[i].is_whitespace() || n.is_lowercase()));
+        if !goes_on {
+            out.push(chars[start..i].iter().collect::<String>());
+            start = i;
+        }
+    }
+    out.push(chars[start..].iter().collect());
+    out.into_iter()
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|s| s.chars().any(char::is_alphanumeric))
+        .map(|s| {
+            let bare = s.trim_end_matches([':', ',', ';', '-', '—', ' ']);
+            if bare.ends_with(['.', '!', '?', '؟', '。', '！', '？', '…', '"', '”', ')']) {
+                bare.into()
+            } else {
+                format!("{bare}.")
+            }
+        })
+        .collect()
 }
 
 struct Feedback<'a> {
@@ -795,6 +970,13 @@ struct Feedback<'a> {
 /// What the key of a note of Yoke's own starts with.
 const NOTE_KEY: &str = "note:";
 fn host_response(e: &Event) -> Option<u64> {
+    // The host's iMessage brought into the thread isn't them writing in Yoke; their message that
+    // quotes one is.
+    if crate::chat::private_to_host(e)
+        && !matches!(e, Event::Sent { text, .. } if text.starts_with(crate::chat::IMESSAGE_QUOTED))
+    {
+        return None;
+    }
     match e {
         Event::Sent { at, author, .. } if author.role == Role::Host => Some(*at),
         Event::Bot {
@@ -803,7 +985,10 @@ fn host_response(e: &Event) -> Option<u64> {
             role,
             author,
             ..
-        } if role == "me" && author.role == Role::Host && !id.starts_with("plow-outbox-") => {
+        } if role == "me"
+            && author.role == Role::Host
+            && !id.starts_with(crate::audit::PLOW_HANDOFF) =>
+        {
             Some(*at)
         }
         _ => None,
@@ -837,39 +1022,79 @@ fn asks_unmarked(text: &str) -> bool {
         .map(str::trim)
         .any(|line| !line.starts_with('>') && question.is_match(&quotation.replace_all(line, "")))
 }
-/// What an Away copy says: without the markers for Yoke, which agents write at its start or on
-/// lines of their own (after a review notice, say). A marker quoted in a code block stays.
-fn copy_text(text: &str) -> Cow<'_, str> {
-    let rest = feedback_markers(text).2;
-    let mut fence: Option<&str> = None;
-    let mut dropped = false;
-    let kept: Vec<&str> = rest
-        .lines()
-        .filter(|line| {
-            let t = line.trim();
-            if let Some(f) = fence {
-                if t.starts_with(f) {
-                    fence = None;
-                }
-                return true;
-            }
-            if let Some(f) = ["```", "~~~"].into_iter().find(|f| t.starts_with(f)) {
-                fence = Some(f);
-                return true;
-            }
-            let marker = t.starts_with("<!-- yoke:") && t.ends_with("-->");
-            dropped |= marker;
-            !marker
-        })
-        .collect();
-    if !dropped {
-        return rest.into();
+/// Whether a message needs something from the person, as `itemsIn` in src/attention.ts decides.
+fn asks(text: &str) -> bool {
+    let (quiet, urgent, _) = feedback_markers(text);
+    !quiet
+        && (urgent
+            || has_marker(text, NEEDS_ANSWER_MARKER)
+            || needs_one_reading(text)
+            || asks_unmarked(text))
+}
+
+/// Ends a copy whose message a reviewer objected to and couldn't correct.
+const DISPUTED: &str = "A reviewer disputes this: check it in Yoke.";
+
+/// What an Away copy says: the message's own words, without Yoke's markers or its review status.
+/// What a review found that the person should know is said plainly. A marker quoted in a code
+/// block stays.
+fn copy_text(text: &str) -> String {
+    static REVIEW: OnceLock<Regex> = OnceLock::new();
+    let review = REVIEW.get_or_init(|| {
+        Regex::new(
+            r"\A(?:(_Reviewer objected: [^\n]*_)|A reviewer flagged this reply as urgent\.)(?:\s+|\z)",
+        )
+        .expect("valid")
+    });
+    let words = crate::sparkle::words_said(text);
+    let mut out = review.replace(&words, "").into_owned();
+    if let Some(found) = review.captures(&words) {
+        out = match (out.is_empty(), found.get(1).is_some()) {
+            (true, true) => "A reviewer disputes an earlier message: check it in Yoke.".into(),
+            (true, false) => "A reviewer marked an earlier message urgent.".into(),
+            (false, true) => format!("{out}\n\n{DISPUTED}"),
+            (false, false) => out,
+        };
     }
-    let mut out = kept.join("\n");
-    while out.contains("\n\n\n") {
-        out = out.replace("\n\n\n", "\n\n");
+    // It follows the original an edit replaced, which is left out.
+    let unlisted = crate::reply_review::CHECKLIST_NOT_UPDATED;
+    if text.trim_end().ends_with(unlisted) && !out.ends_with(unlisted) {
+        out = format!("{out}\n\n{unlisted}");
     }
-    out.trim().to_string().into()
+    if out != text.trim() {
+        // A dropped marker's line keeps its indent.
+        out = (out.split('\n'))
+            .map(|l| if l.trim().is_empty() { "" } else { l })
+            .collect::<Vec<_>>()
+            .join("\n");
+        while out.contains("\n\n\n") {
+            out = out.replace("\n\n\n", "\n\n");
+        }
+    }
+    out
+}
+
+/// Whether `request` is one agent's request to another, not the host's own message to one.
+fn between_agents(events: &[Event], request: &str) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, Event::AgentChat { id, from, .. } if id == request && !from.person))
+}
+
+/// Whether `e` only says that one agent's request to another wasn't delivered, or may not have
+/// been: the agents settle that themselves.
+fn agents_delivery_error(events: &[Event], e: &Event) -> bool {
+    let request = match e {
+        Event::Posted { file, .. } => crate::chat::uncertain_request(file),
+        Event::AgentChat {
+            id,
+            reply_to: Some(about),
+            file: None,
+            ..
+        } if id.starts_with("not-delivered-") => Some(about.as_str()),
+        _ => None,
+    };
+    request.is_some_and(|request| between_agents(events, request))
 }
 
 /// Whether `marker` stands on a line of its own outside code, as `hasMarker` in src/thread.ts
@@ -908,28 +1133,34 @@ fn prose(text: &str) -> String {
 }
 
 fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
-    let (quiet, urgent, _) = match e {
-        Event::Reply { text, .. } | Event::Posted { text, .. } => feedback_markers(text),
-        _ => (false, false, ""),
+    let (quiet, urgent, words) = match e {
+        Event::Reply { text, .. } | Event::Posted { text, .. } => {
+            let (quiet, urgent, _) = feedback_markers(text);
+            (quiet, urgent, !copy_text(text).is_empty())
+        }
+        _ => (false, false, true),
     };
-    if quiet {
+    if quiet || !words || agents_delivery_error(events, e) {
         return None;
     }
     let host_request = |id: &str| {
         events.iter().any(|x| matches!(x, Event::Sent { id: request, author, .. } if request == id && author.role == Role::Host))
     };
-    match e {
+    let found = match e {
         // What an agent posts unasked is copied only when it needs the person, as `itemsIn` in
         // src/attention.ts decides for this Mac's banners.
-        Event::Posted { id, at, text, .. } if urgent || has_marker(text, NEEDS_ANSWER_MARKER) || needs_one_reading(text) || asks_unmarked(text) => Some(Feedback { key: format!("post:{id}"), at: *at, message: id, text: text.into() }),
+        Event::Posted { id, at, text, .. } if asks(text) => Some(Feedback { key: format!("post:{id}"), at: *at, message: id, text: text.into() }),
         Event::AgentChat { id, at, reply_to, .. } => {
             let text = crate::chat::phone_text(project, events, e)?;
             Some(Feedback { key: format!("{NOTE_KEY}{id}"), at: *at, message: reply_to.as_deref().unwrap_or(id), text: text.into() })
         }
         Event::Reply { id, file, at, text, .. } if host_request(id) && (urgent || has_marker(text, NEEDS_ANSWER_MARKER) || !has_marker(text, ROOM_MARKER)) => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, message: id, text: text.into() }),
-        Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, message: id, text: text.into() }),
+        Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with(crate::audit::PLOW_HANDOFF) && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, message: id, text: text.into() }),
         _ => None,
-    }
+    };
+    // The host's iMessage, what answers it and Yoke's notes about it are never copied to Plow. Asked
+    // last, only of what would be copied: it reads the whole thread.
+    found.filter(|_| !crate::chat::host_only(e, &crate::chat::private_ids(events)))
 }
 
 /// What agents read from `~/.yoke/presence.json`: whether the person is Here (Yoke alone reaches
@@ -1625,11 +1856,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             "{}",
             sent[0].0
         );
-        assert!(
-            sent[0].1.starts_with("Yoke · Yoke\nDone, see:"),
-            "{}",
-            sent[0].1
-        );
+        assert!(sent[0].1.starts_with("Yoke\nDone, see:"), "{}", sent[0].1);
         assert!(
             !sent[0].1.contains("base64"),
             "image data stays out of the text"
@@ -1672,7 +1899,9 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         );
         assert!(text.contains("• Yoke: Shipped the login fix."), "{text}");
         assert!(
-            text.contains("• Yoke: Board redesign ready (2 screenshots in Yoke)"),
+            text.contains(
+                "• Yoke: Board redesign ready. It needs you: open Yoke. (2 screenshots in Yoke)"
+            ),
             "{text}"
         );
         assert!(
@@ -1689,7 +1918,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         let sent = sends(&s.plow);
         assert_eq!(sent.len(), 2);
         assert!(
-            sent[1].1.starts_with("Yoke · Yoke\nOne more thing."),
+            sent[1].1.starts_with("Yoke\nOne more thing."),
             "{}",
             sent[1].1
         );
@@ -1719,7 +1948,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             tick(&s, at + 1, true);
             let sent = sends(&s.plow);
             assert_eq!(sent.len(), i + 1, "{sent:?}");
-            assert_eq!(sent[i].1, format!("Yoke · Yoke\n{said}"));
+            assert_eq!(sent[i].1, format!("Yoke\n{said}"));
         }
     }
 
@@ -1831,12 +2060,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         for now in [6_000, 7_000, 8_000] {
             tick(&s, now, true);
         }
-        let text = |t: &str| {
-            (
-                "chat|send|cht_me|-|".to_string(),
-                format!("Yoke · Yoke\n{t}"),
-            )
-        };
+        let text = |t: &str| ("chat|send|cht_me|-|".to_string(), format!("Yoke\n{t}"));
         assert_eq!(
             sends(&s.plow),
             [
@@ -1878,6 +2102,73 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
     }
 
     #[test]
+    fn an_answer_to_the_hosts_imessage_is_never_copied_while_away() {
+        let s = setup();
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let mut private = Event::Sent {
+            ticket: None,
+            group_id: None,
+            unwatched: false,
+            id: "i1".into(),
+            at: 1_500,
+            text: crate::chat::imessage_text(&from, "My bank PIN is 4321"),
+            to: s.project.clone(),
+            label: String::new(),
+            cook: None,
+            context: None,
+            author: Author {
+                role: Role::Host,
+                ..Author::default()
+            },
+        };
+        add(&s, &private);
+        // An ordinary message beside it, whose answer is copied.
+        if let Event::Sent { id, at, text, .. } = &mut private {
+            *id = "m1".into();
+            *at = 1_600;
+            *text = "Is the release out?".into();
+        }
+        add(&s, &private);
+        s.presence.set(Mode::Away, 3_000, false).unwrap();
+        tick(&s, 4_000, true);
+        let reply = |id: &str, text: &str| -> Event {
+            serde_json::from_value(serde_json::json!({"type":"reply","id":id,"at":6_000,
+                "file":format!("{id}.md"),"seq":null,"is_final":true,"text":text}))
+            .unwrap()
+        };
+        add(
+            &s,
+            &reply(
+                "i1",
+                "<!-- yoke:needs-answer -->\nYou said your PIN is 4321: pay it now?",
+            ),
+        );
+        add(
+            &s,
+            &reply(
+                "m1",
+                "<!-- yoke:needs-answer -->\nThe release is out. Announce it?",
+            ),
+        );
+        tick(&s, 7_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(
+            sent[0].1.contains("The release is out. Announce it?"),
+            "{}",
+            sent[0].1
+        );
+        assert!(
+            sent.iter().all(|(_, text)| !text.contains("4321")),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
     fn a_single_away_copy_leaves_out_protocol_markers_even_after_a_review_notice() {
         let s = setup();
         // Asked before going Away: a message sent in Yoke after it would bring it back Here.
@@ -1899,13 +2190,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             "{}",
             sent[0].1
         );
-        assert!(
-            sent[1]
-                .1
-                .contains("_Unreviewed: reply review is paused._\n\nCan I ship it?"),
-            "{}",
-            sent[1].1
-        );
+        assert!(sent[1].1.ends_with("Yoke\nCan I ship it?"), "{}", sent[1].1);
         assert!(
             sent.iter().all(|(_, text)| !text.contains("<!-- yoke:")),
             "{sent:?}"
@@ -1913,7 +2198,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
     }
 
     #[test]
-    fn an_away_copy_drops_marker_lines_but_keeps_notices_and_code() {
+    fn an_away_copy_drops_marker_lines_and_review_notices_but_keeps_code() {
         let ask = "<!-- yoke:needs-answer -->";
         let room = "<!-- yoke:room-conversation -->";
         for notice in [
@@ -1923,7 +2208,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         ] {
             assert_eq!(
                 copy_text(&format!("{notice}\n\n{room}\n{ask}\nShip it?")),
-                format!("{notice}\n\nShip it?")
+                "Ship it?"
             );
         }
         assert_eq!(
@@ -1954,6 +2239,239 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             sent[0].1
         );
         assert!(!sent[0].1.contains("<!-- yoke:"));
+    }
+
+    #[test]
+    fn an_away_copy_says_plainly_what_a_review_found() {
+        for (text, copy) in [
+            (
+                "_Reviewer objected: nothing was merged_\n\nTests pass; merged.",
+                "Tests pass; merged.\n\nA reviewer disputes this: check it in Yoke.",
+            ),
+            (
+                "_Reviewer objected: nothing was merged_",
+                "A reviewer disputes an earlier message: check it in Yoke.",
+            ),
+            (
+                "Tests pass.\n\n_Reviewer edit: not merged_\n\n**Original reply**\n\nMerged.\n\n_Your checklist couldn't be updated._",
+                "Tests pass.\n\n_Your checklist couldn't be updated._",
+            ),
+        ] {
+            assert_eq!(copy_text(text), copy, "{text}");
+        }
+    }
+
+    #[test]
+    fn copies_queued_before_the_update_that_now_say_nothing_are_dropped_without_an_error() {
+        let s = setup();
+        host_says(&s, "m1", 1_500);
+        reply(&s, "m1", 2_000, "A finished answer here");
+        request(&s, "r1", 2_010, true);
+        uncertain(&s, "r1", 2_020);
+        let undelivered = "<!-- yoke:needs-answer -->\nAgent message was not delivered.";
+        let note = yokes_line(&s, "not-delivered", "r1", 2_030, undelivered);
+        add(&s, &serde_json::from_value(note).unwrap());
+        assert_eq!(tick(&s, 3_000, true).pending, 3);
+        // The same length, so the thread file reads as unchanged.
+        let thread =
+            (s.rig.bridge.store().dir().join("threads")).join(format!("{}.jsonl", s.project));
+        let was = fs::read_to_string(&thread).unwrap();
+        let now = was
+            .replace("A finished answer here", "_Shown before review._")
+            .replace("\"person\":true", "\"absent\":true");
+        assert_eq!(was.len(), now.len());
+        assert_eq!(
+            now.matches("_Shown before").count() + now.matches("absent").count(),
+            2
+        );
+        fs::write(&thread, now).unwrap();
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        for at in [5_000, 6_000, 7_000] {
+            tick(&s, at, true);
+        }
+        let snap = tick(&s, 8_000, true);
+        assert!(sends(&s.plow).is_empty());
+        assert_eq!((snap.pending, snap.can_retry), (0, false), "{snap:?}");
+        assert!(snap.problem.is_none(), "{snap:?}");
+    }
+
+    /// Agent `from`'s request `id` to another agent, or the host's own message to one (`person`).
+    fn request(s: &Setup, id: &str, at: u64, person: bool) {
+        let e = serde_json::json!({
+            "type": "agent_chat", "id": id, "at": at,
+            "from": {"name": "AP", "project": s.project, "person": person},
+            "to": {"name": "Dragon", "project": s.project}, "text": "Merge it.", "file": null,
+        });
+        add(s, &serde_json::from_value(e).unwrap());
+    }
+
+    /// The note that request `id` may not have arrived, as `uncertain_note` writes it.
+    fn uncertain(s: &Setup, id: &str, at: u64) {
+        let e = Event::Posted {
+            id: format!("u-{id}"),
+            at,
+            file: format!("agent-uncertain-{id}.md"),
+            text: "<!-- yoke:urgent -->\nYoke could not confirm delivery of this agent request. It will not resend automatically: the other Mac may have accepted it. Check the recipient before submitting a new file.".into(),
+            by_concierge: false,
+        };
+        add(s, &e);
+    }
+
+    fn reply(s: &Setup, id: &str, at: u64, text: &str) {
+        let e = serde_json::json!({
+            "type": "reply", "id": id, "file": "a.md", "at": at, "text": text, "seq": null,
+            "is_final": true,
+        });
+        add(s, &serde_json::from_value(e).unwrap());
+    }
+
+    #[test]
+    fn a_digest_says_what_each_message_is_about_and_asks() {
+        let s = setup();
+        for id in ["m1", "m2", "m3"] {
+            host_says(&s, id, 1_500);
+        }
+        reply(&s, "m1", 2_000, "_Shown before review._\n\nDone. Both are filed as P1 under the iPhone app MVP:\n\n- **Inbox:** the third tab.");
+        reply(
+            &s,
+            "m2",
+            2_050,
+            "<!-- yoke:quiet -->\n_Shown before review._\n\nStill on it.",
+        );
+        reply(&s, "m3", 2_060, "_Shown before review._");
+        request(&s, "r1", 2_100, false);
+        uncertain(&s, "r1", 2_110);
+        let undelivered = "<!-- yoke:needs-answer -->\nAgent message was not delivered. Check Dragon's live screen before submitting a new request. It was not resent automatically.";
+        let note = yokes_line(&s, "not-delivered", "r1", 2_120, undelivered);
+        add(&s, &serde_json::from_value(note).unwrap());
+        for (id, text) in [
+            ("p1", "_Shown before review._\n\n<!-- yoke:needs-answer -->\n**When you have your iPhone nearby, please install [TestFlight build 71](https://example.com/71) of the Yoke app.** It replaces build 61."),
+            ("p2", "_Shown before review._\n\n<!-- yoke:needs-answer -->\n<!-- yoke:resolved msg-01MAJH64CFG99D9QD1K5C4V8E4 -->\nTwo of my three questions from msg-01MAJH64CFG99D9QD1K5C4V8E4 are settled. The hosted reviewer will run on your own plans.\n\nI: may I turn off the invite link you sent Mark earlier? He has joined with a newer one."),
+            ("p3", "<!-- yoke:urgent -->\n<!-- yoke:needs-answer -->\n_Reviewer edit: All three asks are permitted. Two corrections. The original question was whet_\n\n<!-- yoke:needs-answer -->\n**Three approvals need you, F, G and H.** I've closed nine of my older questions.\n\n**F.** Revoke the old link.\n\nReply check for msg-01MAJHV43X9VA1XCT7078ZKV39."),
+            ("p4", "<!-- yoke:urgent -->\n<!-- yoke:needs-answer -->\nA reviewer flagged this reply as urgent.\n\nAdded to your Hands list: Replace the exposed invite link.\n\nReply check for msg-01MAJHVSKAMFM428JJQDP1F6EZ."),
+            ("p5", "<!-- yoke:urgent -->\nA reviewer flagged this reply as urgent.\n\nReply check for msg-01MAJHVSKAMFM428JJQDP1F6EZ."),
+            ("p6", "_Shown before review._\n\nMerged the login fix."),
+        ] {
+            post_as_written(&s, id, 2_200, text);
+        }
+        assert_eq!(tick(&s, 3_000, true).pending, 6);
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        tick(&s, 5_000, true);
+        tick(&s, 6_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(
+            sent[0].1,
+            "6 updates while you were away · Yoke\n\
+             • Yoke: Done. Both are filed as P1 under the iPhone app MVP.\n\
+             • Yoke: When you have your iPhone nearby, please install TestFlight build 71 of the Yoke app. There's more: open Yoke.\n\
+             • Yoke: Two of my three questions from an earlier message are settled. I: may I turn off the invite link you sent Mark earlier? There's more: open Yoke.\n\
+             • Yoke: Three approvals need you, F, G and H. I've closed nine of my older questions. It needs you: open Yoke.\n\
+             • Yoke: Added to your Hands list: Replace the exposed invite link. It needs you: open Yoke.\n\
+             • Yoke: A reviewer marked an earlier message urgent. It needs you: open Yoke."
+        );
+    }
+
+    #[test]
+    fn a_batch_of_routine_items_and_agents_delivery_errors_sends_nothing() {
+        const MINUTE: u64 = 60_000;
+        let s = setup();
+        host_says(&s, "m1", 1_500);
+        reply(&s, "m1", 2_000, "<!-- yoke:quiet -->\nStill on it.");
+        post_as_written(&s, "p1", 2_000, "Merged the login fix.");
+        request(&s, "r1", 2_100, false);
+        uncertain(&s, "r1", 2_110);
+        // They turn Away on by themselves no more than they are sent.
+        let snap = tick(&s, 20 * MINUTE, true);
+        assert_eq!((snap.mode, snap.pending), (Mode::Here, 0));
+        s.presence.set(Mode::Away, 21 * MINUTE, false).unwrap();
+        tick(&s, 22 * MINUTE, true);
+        assert!(sends(&s.plow).is_empty());
+
+        // The host's own message to an agent isn't agents' business.
+        request(&s, "r2", 23 * MINUTE, true);
+        uncertain(&s, "r2", 23 * MINUTE + 1);
+        tick(&s, 24 * MINUTE, true);
+        assert_eq!(sends(&s.plow).len(), 1);
+    }
+
+    #[test]
+    fn an_away_copy_names_the_project_once_and_never_the_review_status() {
+        assert_eq!(sender("Yoke"), "Yoke");
+        assert_eq!(sender("Pool House iMac"), "Pool House iMac · Yoke");
+        let s = setup();
+        host_says(&s, "m1", 1_500);
+        reply(
+            &s,
+            "m1",
+            2_000,
+            "_Shown before review._\n\nAgreed, those are useless.\n\n- One\n- Two",
+        );
+        tick(&s, 3_000, true);
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        tick(&s, 5_000, true);
+        assert_eq!(
+            sends(&s.plow)[0].1,
+            "Yoke\nAgreed, those are useless.\n\n- One\n- Two"
+        );
+    }
+
+    #[test]
+    fn a_line_in_brief_reads_as_plain_sentences() {
+        for (text, asks, line) in [
+            // Soft-wrapped lines are one sentence; versions, times and labels don't end one.
+            (
+                "Codex 0.179.0 can't open a shell at 1:56 p.m. on the iMac, e.g. for\nreviews. More.",
+                false,
+                "Codex 0.179.0 can't open a shell at 1:56 p.m. on the iMac, e.g. for reviews.",
+            ),
+            ("F. Revoke the link you sent. Then stop.", true, "F. Revoke the link you sent. Then stop. It needs you: open Yoke."),
+            ("## Status\n\n> quoted?\n\n`snake_case_name` and *that* moved to [the docs](https://example.com/a?b).", false, "Status. snake_case_name and that moved to the docs."),
+            (
+                "Two things need you today. May I delete the old site? May I pay the $400 invoice?",
+                true,
+                "Two things need you today. May I delete the old site? There's more: open Yoke.",
+            ),
+            ("May I delete the old site? Sign in to Cloudflare so the deploy can run.", true, "May I delete the old site? There's more: open Yoke."),
+            ("The release is built and waiting for you to check it. Sign in to Cloudflare so the deploy can run. May I delete the old site?", true, "The release is built and waiting for you to check it. May I delete the old site? There's more: open Yoke."),
+            ("The release is built and waiting for you to check it. May I delete the old site? Reply yes to delete it.", true, "The release is built and waiting for you to check it. May I delete the old site?"),
+            ("Two approvals need you.\n\n**A.** May I delete the old site?\n\n**B.** Approve the $400 invoice.\n\nReply A B to approve both.", true, "Two approvals need you. A. May I delete the old site? There's more: open Yoke."),
+            ("1. Merge #12?\n2. Merge #13?", true, "Merge #12? There's more: open Yoke."),
+            ("May I delete the old site today? Reply \"yes\" to delete it.", true, "May I delete the old site today?"),
+            ("May I delete the old site today? Please reply to the vendor by Friday.", true, "May I delete the old site today? There's more: open Yoke."),
+            (
+                "Please note the deploy finished. Approve the $400 invoice in Yoke.",
+                true,
+                "Please note the deploy finished. Approve the $400 invoice in Yoke. It needs you: open Yoke.",
+            ),
+            ("公開しますか？はい、と思います。", true, "公開しますか？ There's more: open Yoke."),
+            ("The release “Dusk” is “ready.” Ship it?", true, "The release “Dusk” is “ready.” Ship it?"),
+            ("```\nls\n```", false, "Open Yoke to read this message."),
+            ("👍", false, "Open Yoke to read this message."),
+            ("Tests pass; merged. More.\n\nA reviewer disputes this: check it in Yoke.", false, "Tests pass; merged. More. A reviewer disputes this: check it in Yoke."),
+        ] {
+            assert_eq!(in_brief(text, asks, false), line, "{text}");
+        }
+        assert_eq!(in_brief("", false, true), "(a screenshot)");
+        let long = format!("{}end.", "word ".repeat(80));
+        let cut = in_brief(&long, false, false);
+        assert!(
+            cut.ends_with(" word…") && cut.chars().count() <= 240,
+            "{cut}"
+        );
+        // A question lost in either cut is still counted.
+        let late = format!(
+            "The new release is ready for you to look at now. May I {}end?",
+            "word ".repeat(80)
+        );
+        let cut = in_brief(&late, true, false);
+        assert!(cut.ends_with(" word… There's more: open Yoke."), "{cut}");
+        let long = format!("{}end? May I pay the invoice?", "word ".repeat(80));
+        let cut = in_brief(&long, true, false);
+        assert!(
+            cut.ends_with(" word… May I pay the invoice? There's more: open Yoke."),
+            "{cut}"
+        );
     }
 
     #[test]
@@ -2033,11 +2551,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         tick(&s, 6_000, true);
         let sent = sends(&s.plow);
         assert_eq!(sent.len(), 1, "{sent:?}");
-        assert!(
-            sent[0].1.starts_with("Yoke · Yoke\nSecond."),
-            "{}",
-            sent[0].1
-        );
+        assert!(sent[0].1.starts_with("Yoke\nSecond."), "{}", sent[0].1);
     }
 
     const HOST_MSG: &str = "01MAJNVQCMBZ9X1Y1VVWKPGANS";
@@ -2062,7 +2576,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         tick(&s, 2_100, true);
         assert_eq!(
             sends(&s.plow)[0].1,
-            format!("Yoke · Yoke\nShip it?\n\n{}", at(POST))
+            format!("Yoke\nShip it?\n\n{}", at(POST))
         );
 
         // A note of Yoke's opens the message it is about: the note's own id is no message.
@@ -2073,7 +2587,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         assert_eq!(
             sends(&s.plow)[1].1,
             format!(
-                "Yoke · Yoke\nNot picked up: AP isn't working on it.\n\n{}",
+                "Yoke\nNot picked up: AP isn't working on it.\n\n{}",
                 at(HOST_MSG)
             )
         );
@@ -2096,7 +2610,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         assert_eq!(
             sent[1].1,
             format!(
-                "Yoke · Yoke — more screenshots (2/2)\n\nhttps://yoke.is/m/{}/{HOST_MSG}",
+                "Yoke — more screenshots (2/2)\n\nhttps://yoke.is/m/{}/{HOST_MSG}",
                 s.project
             )
         );
@@ -2157,6 +2671,47 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         post(&s, "o2", 2_000 + 13 * 60_000, "Another");
         tick(&s, 2_000 + 14 * 60_000, true);
         assert_eq!(sends(&s.plow).len(), 1, "back Here: nothing more goes out");
+    }
+
+    #[test]
+    fn the_hosts_imessage_in_the_thread_doesnt_end_away() {
+        let s = setup();
+        post(&s, "o1", 2_000, "A question for you");
+        let snap = tick(&s, 2_000 + 10 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let e: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id":"i", "at": 2_000 + 11 * 60_000, "to": s.project, "label":"AP",
+            "text": crate::chat::imessage_text(&from, "from my phone")
+        }))
+        .unwrap();
+        add(&s, &e);
+        // Yoke's note that it still waits, which needs the host, isn't copied to Plow.
+        let copies = sends(&s.plow).len();
+        let peer = |name: &str| serde_json::json!({"name":name,"project":s.project});
+        let note = serde_json::from_value(serde_json::json!({
+            "type":"agent_chat", "id":"not-picked-up-i", "at": 2_000 + 11 * 60_000 + 1,
+            "from":peer("Yoke"), "to":peer("you"), "reply_to":"i",
+            "text":"<!-- yoke:needs-answer -->\nNot picked up: AP isn't working on your message “from my phone”."
+        }))
+        .unwrap();
+        add(&s, &note);
+        let snap = tick(&s, 2_000 + 12 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
+        assert_eq!(sends(&s.plow).len(), copies);
+        // Their message in Yoke that quotes it does end Away.
+        let quoted = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id":"q", "at": 2_000 + 13 * 60_000, "to": s.project, "label":"AP",
+            "text": format!("{} x -->\nThanks", crate::chat::IMESSAGE_QUOTED)
+        }))
+        .unwrap();
+        add(&s, &quoted);
+        let snap = tick(&s, 2_000 + 14 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Here, false));
     }
 
     #[test]

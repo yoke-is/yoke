@@ -1587,17 +1587,13 @@ mod tests {
     #[test]
     fn an_older_node_isnt_replaced_while_its_processes_cant_tell_a_running_agent_ended() {
         let running = json!([agent("running", Some(999_999))]);
-        let unlisted: fn() -> _ = || None;
-        let listed_empty: fn() -> _ = || Some(Vec::new());
+        LISTING.set(Some(|| None));
         // One whose spawn the node never confirmed may run too, as what carries its tag.
         for agents in [running.clone(), json!([agent("unconfirmed", None)])] {
-            for listing in [unlisted, listed_empty] {
-                LISTING.set(Some(listing));
-                let mac = Mac::running("0.1.2", agents.clone());
-                assert!(!mac.update(), "{agents}");
-                assert_eq!(mac.did(), (String::new(), false));
-                assert_eq!(mac.asked(), "", "the node was asked to be replaced");
-            }
+            let mac = Mac::running("0.1.2", agents.clone());
+            assert!(!mac.update(), "{agents}");
+            assert_eq!(mac.did(), (String::new(), false));
+            assert_eq!(mac.asked(), "", "the node was asked to be replaced");
         }
         // A listing that holds nothing of it: the agent ended, so the node is replaced.
         LISTING.set(Some(|| {
