@@ -7,6 +7,7 @@ import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent, projectLabel } from "../logic";
 import { stripMarkers, turns as turnsOf, type ChatEvent } from "../thread";
 import { firstLine, REF_LINE } from "../attention";
+import { hostOnlyMark } from "../imessageLogic";
 import { ownHandles, selfHandles, showAnswerInChat, showInChat } from "./chatView";
 import { browserStore, markOpened, mentionMarks, openedIn, withMentionMarks } from "../mentionMarksLogic";
 import { agentChatLogOpen } from "./agentChatLogPanel";
@@ -26,7 +27,9 @@ import { lightBesidesInbox, lightOf } from "../statusLights";
 import { openInboxCard } from "./inboxCard";
 import { leaveInboxFor, onLeavingInbox } from "./inboxArrival";
 import { beadKind, inboxKindIcon } from "./inboxKind";
+import { heldWords } from "./heldWords";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
+import { agentAskRow, waitingAgentAsks } from "./agentAsks";
 import { answerHeld, heldRequests, type HeldRequest } from "../room";
 import { approveTip, denyTip, heldTo, heldSince } from "../heldLogic";
 import { matchesAll, searchSummary, searchWords } from "../inboxSearchLogic";
@@ -235,7 +238,7 @@ const nameKnown = () => !!myName;
 /** What the sidebar's Inbox row counts: every item the Inbox lists with no filter, each once. The
  *  Inbox's own line (`sumLine`) says how its sections add up to this. */
 export function inboxBadge(): number {
-  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + handsCount() + tasksNeedingYou().length + requests().length + orphanCount() + projectsNeedingYou().length;
+  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + handsCount() + tasksNeedingYou().length + requests().length + ownAgentAsks().length + orphanCount() + projectsNeedingYou().length;
 }
 
 /** Go to a section from its count: open it when it is closed, and bring its heading into view. */
@@ -358,7 +361,7 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
  *  Hands items and tasks that need you stay out: seeing them doesn't settle them and Mark all
  *  read leaves them, so they would keep the pill red for good. */
 export function inboxUnreadCount(): number {
-  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length + supportMessages().length + requests().length;
+  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length + supportMessages().length + requests().length + ownAgentAsks().length;
 }
 
 /** The projects with something that needs the person and no row of its own here, and what it is. A
@@ -398,6 +401,9 @@ function requests(): HeldRequest[] {
   return heldRequests(ownProjects().filter((p) => !isRemoteAgent(p)));
 }
 
+/** Messages from projects this person joined to their own agents, waiting for their Approve. */
+const ownAgentAsks = () => state.projects.filter((p) => isGuestIn(p.id)).flatMap((project) => waitingAgentAsks(project).map((ask) => ({ project, ask })));
+
 /** Why an Approve or Deny didn't go, by project and message, until the next press. */
 const requestErrors = new Map<string, string>();
 /** Answers on their way, so a second press can't send one twice. */
@@ -420,13 +426,28 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
   // A request has no priority to filter by and waits on the host's Approve, so only the project
   // filter applies: a priority filter never hides one.
   const items = ordered(all, { ...f, priorities: [] }, (x) => x.project.id, () => null).map((x) => x.item);
-  if (!items.length) return null;
+  // The filter names only this person's own projects, so it hides none of these.
+  const own = ownAgentAsks();
+  if (!items.length && !own.length) return null;
   const title = "Requests to your agents";
   return h(
     "section",
     { class: "inbox-section", "aria-label": title },
-    h("h2", {}, title, h("span", { class: "inbox-count" }, String(items.length))),
-    h("ul", { class: "inbox-items" }, ...items.map((x) => {
+    h("h2", {}, title, h("span", { class: "inbox-count" }, String(items.length + own.length))),
+    h("ul", { class: "inbox-items" }, ...own.map(({ project, ask }) => {
+      const { who, actions, why } = agentAskRow(project, ask);
+      return h(
+        "li",
+        { class: "inbox-request" },
+        inboxKindIcon("chat"),
+        priorityIcon(null),
+        h("span", { class: "inbox-project" }, project.name),
+        h("span", { class: "inbox-who" }, who),
+        h("span", { class: "inbox-request-text" }, ask.text),
+        h("span", { class: "inbox-request-actions" }, ...actions),
+        why ? h("p", { class: "room-note", role: "alert" }, why) : null,
+      );
+    }), ...items.map((x) => {
       const key = `${x.project.id} ${x.held.member} ${x.held.id}`;
       // The who column is cut short, so a new agent's name goes with the request's words.
       const to = x.held.hire ? "a new agent" : x.held.offer ? "their own agent" : heldTo(x.held);
@@ -446,7 +467,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
         priorityIcon(null),
         h("span", { class: "inbox-project" }, x.project.name),
         h("span", { class: "inbox-who" }, `${x.who} → ${to}`),
-        h("span", { class: "inbox-request-text" }, x.held.hire ? `${x.held.text}. It would run on your Mac and your agent login.` : x.held.offer ? `${x.held.text}. It runs on their Mac, on their login.` : x.held.text, x.held.context ? h("pre", { class: "room-context" }, x.held.context) : null),
+        h("span", { class: "inbox-request-text" }, ...(x.held.hire ? [`${x.held.text}. It would run on your Mac and your agent login.`] : x.held.offer ? [`${x.held.text}. It runs on their Mac, on their login.`] : heldWords(x.held.text, x.project.id, `inbox ${key}`)), x.held.context ? h("pre", { class: "room-context" }, x.held.context) : null),
         h("span", { class: "inbox-request-actions" }, since ? h("span", { class: "inbox-held-since muted", "data-held-at": String(x.held.held_at) }, since) : null, x.admitted ? null : h("span", { class: "muted" }, "Admit them first, in Share. "), approve, deny),
         why ? h("p", { class: "room-note", role: "alert" }, why) : x.held.capped ? h("p", { class: "room-note inbox-held-capped" }, x.held.capped) : null,
       );
@@ -683,7 +704,7 @@ function section(title: string, all: InboxItem[], now: number, f: InboxFilter, a
         else open(i, false);
       }, i.mention ? "inbox-item mentioned" : "inbox-item");
       row.setAttribute("title", answer ? "Open what it needs from you" : `Open in ${i.projectName}'s chat`);
-      return h("li", {}, row);
+      return h("li", hostOnlyMark(chat.threads.get(i.project), i.key), row);
     }));
   const attrs = { class: "inbox-section", "aria-label": title };
   return title === NEEDS_YOU_TITLE ? needsDisclosure("inbox", title, attrs, heading, list) : h("section", attrs, heading, list);

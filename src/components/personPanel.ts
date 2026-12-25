@@ -18,7 +18,7 @@ import { personFacts, type PersonFacts } from "../personLogic";
 import { isPersonMention } from "../peopleMentionLogic";
 import { addedBy, asksFor, sentBy } from "../personPanelLogic";
 import { memberAvatar, photoAt } from "../photos";
-import { featuresIn, isGuestIn } from "../role";
+import { featuresIn, isGuestIn, joinedIn } from "../role";
 import { roomMembers } from "../room";
 import { authorName, type Author, type ChatEvent } from "../thread";
 import { beadChip } from "./beadChip";
@@ -29,6 +29,7 @@ import { needsYouTasks } from "./needsYouTasks";
 import { messageTarget } from "./personPill";
 import { sidePanel } from "./sidePanel";
 import { answeredIn } from "../answeredAsks";
+import { hostOnlyMark } from "../imessageLogic";
 
 /** Past this many, the newest are listed: neither list holds anything that waits on a person. */
 const MESSAGES_SHOWN = 20;
@@ -37,7 +38,7 @@ const ITEMS_SHOWN = 12;
 /** What this window knows of `who` in `p`: name, role, photo, and a note such as not being let in. */
 export function factsIn(p: Project, who: Author): PersonFacts {
   const guest = isGuestIn(p.id);
-  const facts = personFacts(who, guest ? null : roomMembers(p), guest ? state.joined?.host ?? null : null);
+  const facts = personFacts(who, guest ? null : roomMembers(p), guest ? joinedIn(p.id)?.host ?? null : null);
   // An invited Owner's list is from one moment, so it gives a photo, but not a role or whether
   // someone is still in the project: those may have changed since.
   return guest && who.role === "guest" && who.id ? { ...facts, photo: rosterPhoto(p.id, who.id) } : facts;
@@ -45,7 +46,7 @@ export function factsIn(p: Project, who: Author): PersonFacts {
 
 /** Whether `who` is the person at this window. */
 function isViewer(p: Project, who: Author): boolean {
-  return isGuestIn(p.id) ? who.role === "guest" && !!who.id && who.id === state.joined?.member : who.role === "host";
+  return isGuestIn(p.id) ? who.role === "guest" && !!who.id && who.id === joinedIn(p.id)?.member : who.role === "host";
 }
 
 /** Whether each collapsible section is open, kept across redraws; Needs starts open, Only closed. */
@@ -84,7 +85,7 @@ function needs(p: Project, who: Author, you: boolean, name: string): HTMLElement
     const item = { project: p.id, projectName: p.name, key: e.id, at: e.at, who: by, text: e.text } as InboxItem;
     const row = button([by ? h("b", {}, by) : null, h("span", {}, firstLine(e.text, 120))], () => showAnswerInChat(item), "person-row");
     row.title = "Show it in the chat";
-    return h("li", {}, row);
+    return h("li", hostOnlyMark(chat.threads.get(p.id), e.id), row);
   });
   const listed = you ? handsTaskIds(p.id) : new Set<string>();
   const tasks = who.role === "host" ? needsYouTasks(p.id).filter((id) => !listed.has(id)) : [];
@@ -108,7 +109,7 @@ function messages(p: Project, who: Author, name: string): HTMLElement {
   const rows = sent.slice(0, MESSAGES_SHOWN).map((t) => {
     const row = button([h("span", { class: "muted person-when" }, ago(now - t.at)), h("span", {}, t.text.trim() ? firstLine(t.text, 120) : "A message with attachments")], () => showInChat(p.id, t.id), "person-row");
     row.title = "Show it in the chat";
-    return h("li", {}, row);
+    return h("li", hostOnlyMark(chat.threads.get(p.id), t.id), row);
   });
   return h("section", { class: "person-section person-messages", "aria-label": "Messages" },
     h("h4", {}, "Messages"),

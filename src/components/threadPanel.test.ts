@@ -64,6 +64,37 @@ describe("the thread panel", () => {
     document.body.replaceChildren();
   });
 
+  it("marks the rows of a message only the host sees, as the channel does", async () => {
+    const { chat, to } = await start();
+    const quote = encodeReply({ id: "i", source: "reply|i|i.md", from: "AD", text: "Booked." });
+    chat.threads.set("p", [
+      sent("i", 1, '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook the clinic'), answer("i", 2, "Booked."),
+      sent("q", 3, "<!-- yoke:imessage quoted Private. -->\nThanks", { context: quote }), answer("q", 4, "Any time."),
+      ...events,
+    ] as never);
+    const marked = () => [...document.querySelectorAll<HTMLElement>(".thread-panel [data-msg][data-host-only]")].map((m) => m.dataset.msg);
+    await to("i");
+    expect(marked()).toEqual(["i", "i#0", "q", "q#0"]);
+    expect(document.querySelector(".thread-panel")!.textContent).not.toContain("yoke:imessage");
+    await to("a");
+    expect(inPanel()).toEqual(["a", "a#0", "b", "b#0"]);
+    expect(marked()).toEqual([]);
+  });
+
+  it("marks a row of the threads list that shows what only the host sees", async () => {
+    const { chat } = await start();
+    const { threadsView } = await import("./chatView");
+    const { listThreads } = await import("../threadOpen");
+    chat.threads.set("p", [
+      sent("i", 1, '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook the clinic'), answer("i", 2, "Booked."),
+      ...events,
+    ] as never);
+    listThreads("p");
+    const rows = [...threadsView(p as never).querySelectorAll<HTMLElement>(".threads-item")];
+    expect(rows.map((r) => [r.dataset.thread, r.hasAttribute("data-host-only")])).toEqual([["a", false], ["i", true]]);
+    expect(rows[1].querySelector(".threads-about")!.textContent).toBe("Book the clinic");
+  });
+
   it("opens from the line under a message, with the whole thread in it and none of it in the channel", async () => {
     await start();
     const line = document.querySelector<HTMLButtonElement>(".thread .thread-bar")!;
@@ -116,7 +147,7 @@ describe("the thread panel", () => {
     it("leaves out what only the host may see, and what answers it", async () => {
       const { open } = await shared([
         ...events,
-        sent("i", 6, "<!-- yoke:imessage quoted Private: this names or quotes the host's iMessage. -->\nPrivate words", quoting("a")), answer("i", 7, "Private answer"),
+        sent("i", 6, "<!-- yoke:imessage quoted Private: this names or quotes the owner's iMessage. -->\nPrivate words", quoting("a")), answer("i", 7, "Private answer"),
         sent("j", 8, "On the private one", quoting("i")), answer("j", 9, "More of it"),
         sent("k", 10, "For everyone", quoting("a")),
       ]);
@@ -224,6 +255,40 @@ describe("the thread panel", () => {
     expect(box().value).toBe("Before\n\n> This one.\n\n> Nice\n\n");
     await to(null);
     expect(box().value).toBe("for the channel");
+  });
+
+  it("puts words that didn't go back in the channel's box from an open thread, never over what is drafted there or in the thread", async () => {
+    const { to, openThread } = await start();
+    const { editAgain } = await import("./composer");
+    write("for the channel");
+    await to("a");
+    write("for the logo");
+    expect(editAgain(p as never, "@finch look")).toBe("Send or clear what's in the channel's message box first, then press Edit.");
+    expect(box().value).toBe("for the logo");
+    await to(null);
+    expect(box().value).toBe("for the channel");
+    write("");
+    await to("a");
+    expect(editAgain(p as never, "@finch look")).toBeNull();
+    app.render();
+    await flush();
+    expect(openThread("p")).toBeNull();
+    expect(box().value).toBe("@finch look");
+    await to("a");
+    expect(box().value).toBe("for the logo");
+  });
+
+  it("doesn't put words that didn't go over a thread's while its reply is still going", async () => {
+    const { to } = await start();
+    const { editAgain } = await import("./composer");
+    call.mockImplementation((cmd) => (cmd === "chat_send" ? new Promise(() => {}) : Promise.resolve(null)));
+    await to("a");
+    write("in the thread");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    write("next reply");
+    expect(editAgain(p as never, "@finch look")).toBe("Your reply in the thread is still sending. Press Edit again once it has gone.");
+    expect(box().value).toBe("next reply");
   });
 
   it("answers the first message where nothing has answered it", async () => {
@@ -571,8 +636,8 @@ describe("the thread panel", () => {
 
   it("shows a joined person that their first reply in a thread didn't go", async () => {
     const context = encodeReply({ id: "z", source: "message|z", from: "Owner", text: "Something else" });
-    Object.assign(app.state, { role: "guest", joined: { room: "p", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0,
-      outbox: [{ id: "o", at: 9, text: "Hi", context, ack: { status: "refused", message: "No" } }] } });
+    Object.assign(app.state, { role: "guest", joined: [{ room: "elsewhere", outbox: [] }, { room: "p", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0,
+      outbox: [{ id: "o", at: 9, text: "Hi", context, ack: { status: "refused", message: "No" } }] }] });
     try {
       await start();
       const bar = document.querySelector<HTMLElement>(".thread .thread-bar[data-thread='z']")!;
@@ -582,7 +647,7 @@ describe("the thread panel", () => {
       await flush();
       expect(document.querySelector(".thread-panel .msg.pending")!.textContent).toContain("Hi");
     } finally {
-      Object.assign(app.state, { role: "host", joined: undefined });
+      Object.assign(app.state, { role: "host", joined: [] });
     }
   });
 
