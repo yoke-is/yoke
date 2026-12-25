@@ -84,7 +84,7 @@ describe("copy on hover", () => {
 
   it("copies the viewer's own message as typed", async () => {
     const el = await view();
-    const btn = el.querySelector<HTMLButtonElement>(".msg.me .bubble button.copy")!;
+    const btn = el.querySelector<HTMLButtonElement>(".msg.me .who button.copy")!;
     expect(btn.getAttribute("aria-label")).toBe("Copy message");
     expect(await copyFrom(btn)).toBe("@help why is *this* offline?");
   });

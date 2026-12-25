@@ -22,12 +22,14 @@ try {
   await page.locator('html[data-mock-ready]').waitFor();
   await page.locator('.thread [data-msg="wait3"]').waitFor({ state: 'attached' });
 
-  // Where the reader is: the scroll position, and the top visible message (by its text, since a
-  // late note renumbers its turn's replies) with its offset from the view's top.
+  // Where the reader is: the scroll position, and the first message that starts in the view, else the
+  // one the view starts inside (by its text, since a late note renumbers its turn's replies), with its
+  // offset from the view's top. One cut off at the top can still change height above what is read.
   const place = () => page.evaluate(() => {
     const t = document.querySelector('.thread');
     const box = t.getBoundingClientRect();
-    const m = [...t.querySelectorAll('[data-msg]')].find((m) => m.getBoundingClientRect().bottom > box.top + 1);
+    const all = [...t.querySelectorAll('[data-msg]')];
+    const m = all.find((m) => { const r = m.getBoundingClientRect(); return r.top >= box.top - 0.5 && r.top < box.bottom; }) ?? all.find((m) => m.getBoundingClientRect().bottom > box.top + 1);
     return { top: Math.round(t.scrollTop), fromEnd: Math.round(t.scrollHeight - t.scrollTop - t.clientHeight), msg: m?.dataset.msg, text: m?.textContent.slice(0, 160), offset: m && Math.round(m.getBoundingClientRect().top - box.top) };
   });
   /** Wait until the thread's size, position and content have been still for 400ms. */

@@ -4,6 +4,7 @@ import { type LevelSample, type Mode, type VoiceView } from "./controller";
 import { talkKeyShort } from "./talkKey";
 
 export const BACKGROUND = "Paused while Yoke is in the background";
+export const ELSEWHERE = "Paused. Click this box to talk here";
 export const SPEAK_TIP = "Talk hands-free.";
 
 export type Tone = "idle" | "busy" | "live" | "hearing" | "counting" | "muted" | "blocked" | "warn";

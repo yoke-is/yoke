@@ -160,6 +160,16 @@ async function mockNetwork(context, board = [bead, epic], access = 'viewer', age
   return { unexpected, calls };
 }
 
+// Adds the page's uncaught errors to `errors`, but for one line that isn't one. The app asks the relay
+// for its health as it starts. When this check leaves the page just before that, WebKit refuses to
+// start a request for a page that is going away and logs this line, which Playwright reports as a page
+// error; the app catches the failure (`relay_up` in src/web/tauri.ts). An answer that CORS really
+// refuses gives the same message with an empty stack, so it still counts.
+function collectErrors(page, errors) {
+  const leaving = `Fetch API cannot load ${relay}/api/health due to access control checks.\n`;
+  page.on('pageerror', error => { if (!error.stack.startsWith(leaving)) errors.push(error.message); });
+}
+
 async function checkMissingTask(browser, name) {
   // This room has no cached tasks and its board stays empty after reconnect.
   const context = await browser.newContext();
@@ -191,7 +201,7 @@ async function checkMentionMenu(browser, name, dir, viewport) {
     const { unexpected } = await mockNetwork(context, [bead, epic], 'collaborator', { chief: 'AD', agents: [{ name: 'sous', role: 'sous', state: 'idle' }, { name: 'marble', role: 'eng', state: 'idle' }] });
     const page = await context.newPage();
     const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
+    collectErrors(page, errors);
     await page.goto(origin);
     await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
@@ -269,7 +279,7 @@ async function checkChannels(browser, name, dir, viewport) {
     ]);
     const page = await context.newPage();
     const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
+    collectErrors(page, errors);
     await page.goto(origin);
     await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
@@ -292,6 +302,22 @@ async function checkChannels(browser, name, dir, viewport) {
         .catch(error => assert.fail(`General doesn't show "${text}": ${error.message}`));
     }
     await shot('general');
+    // A redraw takes the sidebar and header out before it puts the new ones in. The chat must hold its
+    // cell meanwhile: laid out in the sidebar's, it is a sliver for a moment, and WebKit can report
+    // that size and stop with a "ResizeObserver loop" error.
+    if (!phone) {
+      const [before, alone] = await page.evaluate(() => {
+        const main = document.querySelector('.window > main.chat'), others = [...main.parentElement.children].filter(e => e !== main);
+        const place = () => { const { x, y, width, height } = main.getBoundingClientRect(); return { x, y, width, height }; };
+        const before = place(), next = others.map(e => e.nextSibling);
+        others.forEach(e => e.remove());
+        const alone = place();
+        for (let i = others.length; i--;) main.parentElement.insertBefore(others[i], next[i]);
+        return [before, alone];
+      });
+      assert.ok(before.width > 600, `the chat has the window's middle column, not ${before.width}px`);
+      assert.deepEqual(alone, before, 'the chat stays in its place while the panes around it are replaced');
+    }
     if (phone) for (const row of await list.locator('.channel-row').all()) assert.ok((await row.boundingBox()).height >= 44, 'a channel is a 44px tap target');
     await list.locator('[data-channel="c-plans"]').click();
     await thread.getByText('Let us settle the icon.').waitFor();
@@ -389,7 +415,7 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
   });
   const network = await mockNetwork(context);
   const page = await context.newPage();
-  page.on('pageerror', error => errors.push(error.message));
+  collectErrors(page, errors);
   const shot = view => page.screenshot({ path: `${dir}/${width}x${height}-${view}.png` });
   try {
     await page.goto(origin);
@@ -419,7 +445,7 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
     assert.deepEqual({ ...network.calls, sent: undefined }, { grants: ['authorization_code', 'refresh_token'], redeem: 1, socket: 1, sent: undefined });
 
     const sharedTab = await context.newPage();
-    sharedTab.on('pageerror', error => errors.push(error.message));
+    collectErrors(sharedTab, errors);
     const holdShot = async () => { if (recordVideo) await sharedTab.waitForTimeout(900); };
     const sharedLink = (kind, id, roomId = room, query = '') =>
       `${origin}/${query}#${new URLSearchParams({ room: roomId, kind, id })}`;
@@ -456,7 +482,7 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
     }
 
     const cancelTab = await context.newPage();
-    cancelTab.on('pageerror', error => errors.push(error.message));
+    collectErrors(cancelTab, errors);
     await cancelTab.addInitScript(() => {
       if (location.pathname === '/oauth/callback') {
         window.pendingItemAtCallback = sessionStorage.getItem('yoke.web.pendingSharedItem');

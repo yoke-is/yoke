@@ -93,8 +93,8 @@ it("puts the host's photo on their messages to a guest, also on ones drawn befor
   const { viewer } = chat;
   const joined = app.state.joined;
   try {
-    // The host sees no avatar on their own messages; a guest's carries their initials.
-    expect(face("a")).toBeNull();
+    // Without a sign-in to give the host's own photo, theirs carries initials, as a guest's does.
+    expect(face("a")!.textContent).toBe("D");
     expect(face("b")!.textContent).toBe("K");
     chat.viewer = { id: "m1", name: "Sam", role: "guest" };
     Object.assign(app.state, { role: "guest", joined: { ...joined, host: { name: "DROdio", photo: "https://img.clerk.com/dan" } } });
@@ -198,4 +198,30 @@ it("leaves out what was said inside an Inbox card, and shows the message that to
   const shown = el.querySelector<HTMLElement>('[data-msg="m"]');
   expect(shown).not.toBeNull();
   expect(el.textContent).toContain("From an Inbox card");
+});
+
+it("shows the viewer's own photo and name on their messages, also on ones drawn before they signed in", async () => {
+  const signin = await import("../signin");
+  const { msg } = await setup([asked("a", 1, "Ship it"), answer("a", 2, "Shipped")]);
+  const row = () => { const who = msg("a")!.querySelector(".who")!; return [who.querySelector("b")!.textContent, who.querySelector(".who-you")?.textContent, who.querySelector(".msg-face img")?.getAttribute("src")]; };
+  const photo = "data:image/png;base64,YW5h";
+  app.call.mockImplementation((async (cmd: string) => (cmd === "auth_person" ? { user_id: "user_1", name: "Ana Lee", email: "ana@example.com", org: null, org_name: null } : cmd === "auth_photo" ? photo : null)) as never);
+  try {
+    expect(row()).toEqual(["You", undefined, undefined]);
+    await signin.loadPerson();
+    expect(row().slice(0, 2)).toEqual(["Ana Lee", "you"]);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(row()).toEqual(["Ana Lee", "you", photo]);
+  } finally {
+    signin.resetSignIn();
+    app.call.mockImplementation(async () => null);
+  }
+});
+
+it("gives each agent's message the mark of what runs it, and a dot once it has left", async () => {
+  const { msg } = await setup([{ ...asked("a", 1, "Ask cx-g"), cook: "cx-g" }, answer("a", 2, "Done")]);
+  const face = () => msg("a#0")!.querySelector(".who > .msg-face")!;
+  expect([face().getAttribute("aria-label"), !!face().querySelector("svg")]).toEqual(["Codex", true]);
+  app.state.status.set("p", { kitchen_id: "k", agents: [] });
+  expect([face().getAttribute("aria-label"), face().childElementCount]).toEqual(["Agent", 0]);
 });
