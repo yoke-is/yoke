@@ -4398,6 +4398,8 @@ impl HostRoom {
                 | dm::Sealed::Heard { .. }
                 | dm::Sealed::Halt { .. },
             ) => Vec::new(),
+            // This app can't join a call yet.
+            Ok(dm::Sealed::CallKey(_)) => Vec::new(),
             Err(e) => {
                 eprintln!("yoke: a direct message from room member {from:?} was refused: {e}");
                 Vec::new()
