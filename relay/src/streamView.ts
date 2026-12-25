@@ -73,15 +73,15 @@ const bare = (name: string) => name.trim().replace(/^@+/, "").trim().toLowerCase
 /** `bare` without accents or letter width, as names are matched in text. */
 const plain = (name: string) => bare(name.normalize("NFKD").replace(/\p{M}/gu, "")).replace(/[łøđ]/g, (c) => ({ ł: "l", ø: "o", đ: "d" })[c]!);
 
-/** What every id an import brought starts with, as `yoke-` in `yoke-1` and `yoke-2`, in words; none
+/** What every id an import brought starts with, as `yoke-` in `yoke-1` and `yoke-2`; empty
  *  until two of them, not counting a task's own children, share it. */
-function sharedPrefix(ids: Iterable<string>): string[] {
+function sharedPrefix(ids: Iterable<string>): string {
   const roots = new Set([...ids].map((id) => id.replace(/(?:\.\d+)+$/, "")));
-  if (roots.size < 2) return [];
+  if (roots.size < 2) return "";
   const [first, ...rest] = roots;
   let n = first.length;
   for (const id of rest) while (!id.startsWith(first.slice(0, n))) n--;
-  return words(first.slice(0, first.lastIndexOf("-", n - 1) + 1));
+  return first.slice(0, first.lastIndexOf("-", n - 1) + 1);
 }
 
 const words = (name: string) => plain(name).split(/[\s._-]+/).filter(Boolean);
@@ -104,8 +104,13 @@ export class Projection {
   /** The names shown under Hide: the host's and the agents'. */
   private open: Set<string>;
 
-  /** `key`: what makes this stream's aliases of message and request ids its own (see `alias`). */
-  constructor(readonly level: Level, readonly host: string, readonly people: People, private key: readonly [bigint, bigint] = [0n, 0n]) {
+  /** The ids `code` has let through, and those it hasn't. */
+  private codes = new Map<string, boolean>();
+
+  /** `key`: what makes this stream's aliases of message and request ids its own (see `alias`).
+   *  `shared`: the prefix every imported id has, and the people without the handles that are part of
+   *  it. Every id shows it, so in an id it says nothing of anyone; in text such a handle is hidden. */
+  constructor(readonly level: Level, readonly host: string, readonly people: People, private key: readonly [bigint, bigint] = [0n, 0n], private shared: { prefix: string; people: People } = { prefix: "", people }) {
     this.open = new Set([people.host ?? "", ...people.agents].map(bare).filter(Boolean));
   }
 
@@ -143,8 +148,15 @@ export class Projection {
     if (!ok(value)) throw new Withheld("bad shape");
     const v = value as string;
     if (this.level === "none" || VOCABULARY.has(v) || MINTED.test(v)) return v;
-    const apart = v.replace(/[_.-]+/g, " ").trim();
-    if (this.text(v) !== v || this.text(apart) !== apart) throw new Withheld("hidden in a value");
+    let shows = this.codes.get(v);
+    if (shows === undefined) {
+      const clear = (s: string, people: People) => [s, s.replace(/[_.-]+/g, " ").trim()].every((t) => !t || redact(t, this.level, people) === t);
+      const { prefix, people } = this.shared;
+      shows = prefix && v.startsWith(prefix) ? clear(v, people) && clear(v.slice(prefix.length), this.people) : clear(v, this.people);
+      if (this.codes.size >= MEMO_MAX) this.codes.clear();
+      this.codes.set(v, shows);
+    }
+    if (!shows) throw new Withheld("hidden in a value");
     return v;
   }
 
@@ -176,14 +188,14 @@ export function hidden(text: string): string {
   return out.trim();
 }
 
-/** An inline picture. Its address goes up to its closing bracket, past spaces, a quoted title and
- *  bracket pairs in it; one that never closes goes to the end of its line. Alt text that is long, or
+/** An inline picture. Its address goes up to its closing bracket, past spaces, escaped
+ *  characters, a quoted title and bracket pairs in it; one that never closes goes to the end of its line. Alt text that is long, or
  *  has a line break or a bracket in it, stays. Some branch always matches from an address on, so none
  *  of the text is read twice. */
 const PICTURE = (() => {
-  const rest = String.raw`[^()"\r\n]*(?:(?:"[^"\r\n]*"|\([^()\r\n]*\))[^()"\r\n]*)*\)`;
+  const rest = String.raw`[^()"\\\r\n]*(?:(?:\\[^\r\n]|"[^"\\\r\n]*(?:\\[^\r\n][^"\\\r\n]*)*"|\([^()\\\r\n]*(?:\\[^\r\n][^()\\\r\n]*)*\))[^()"\\\r\n]*)*\)`;
   const is = "(?:yoke-image:|data:)";
-  return new RegExp(String.raw`(!\[[^\]\r\n]{0,1000})?\]\(\s*(?:<\s*${is}[^<>\r\n]*>${rest}|${is}${rest}|<?\s*${is}[^\r\n]*)`, "gi");
+  return new RegExp(String.raw`(!\[[^\]\r\n]{0,1000})?\]\(\s*(?:<\s*${is}[^<>\\\r\n]*(?:\\[^\r\n][^<>\\\r\n]*)*>${rest}|${is}${rest}|<?\s*${is}[^\r\n]*)`, "gi");
 })();
 
 const MARKER = /<!--\s*yoke:[\s\S]*?(?:-->|$)/g;
@@ -460,8 +472,8 @@ function failed(what: string, e: unknown) {
 export class StreamView {
   readonly user: string;
   private named = { seq: 0, people: new Set<string>(), imported: new Set<string>(), agents: new Set<string>(), ids: new Set<string>() };
-  /** The words of the prefix every imported task's id shares. */
-  private prefix: string[] = [];
+  /** The prefix every imported task's id shares. */
+  private prefix = "";
   private key = "";
   private projection: Projection | null = null;
   private events = new Map<number, { event: StreamEvent | null; chars: number }>();
@@ -497,24 +509,23 @@ export class StreamView {
     // name stay in view. One with no space is a handle, a person's or an agent's, so it is hidden
     // only whole, however its words are joined: `yoke-old` hides `yoke old`, but neither `yoke` nor a
     // project id that starts with it, and `first.last` hides that full name in the same spelling. One that is
-    // the host's first name or handle is the host's own, under another tracker's name. One
-    // that is in the prefix every task's id shares stays in view: every id shows it, so it says
-    // nothing of who made one, and hiding it would hide every task.
+    // the host's first name or handle is the host's own, under another tracker's name.
     const agents = new Set([...this.named.agents].map(plain));
-    const inPrefix = (n: string) => !/\s/.test(n) && ` ${this.prefix.join(" ")} `.includes(` ${words(n).join(" ")} `);
+    const inPrefix = (n: string) => !/\s/.test(n) && ` ${words(this.prefix).join(" ")} `.includes(` ${words(n).join(" ")} `);
     const hostWords = plain(clean(ctx.host.name)).split(/\s+/).filter(Boolean);
     const hostForms = new Set([hostWords[0] ?? "", hostWords.join("-")].filter(Boolean));
-    const imported = [...this.named.imported].map(clean).filter((n) => n && !agents.has(plain(n)) && !hostForms.has(plain(n)) && !inPrefix(n));
+    const imported = [...this.named.imported].map(clean).filter((n) => n && !agents.has(plain(n)) && !hostForms.has(plain(n)));
     const others = new Set([...[...this.named.people].map(clean), ...imported.filter((n) => /\s/.test(n))]);
     others.delete(clean(ctx.host.name));
     others.delete("");
     const whole = new Set(imported.filter((n) => !/\s/.test(n)));
     const people: People = { host: clean(ctx.host.name), names: [...others].sort(), agents: [...this.named.agents].map(clean).filter(Boolean).sort(), whole: [...whole].sort() };
     const rooms = this.log.channels(ctx.host.id).map((c) => [c.id, c.people]);
-    const key = JSON.stringify([ctx.level, ctx.host.id, people, rooms]);
+    const shared = { prefix: this.prefix, people: { ...people, whole: people.whole!.filter((n) => !inPrefix(n)) } };
+    const key = JSON.stringify([ctx.level, ctx.host.id, people, this.prefix, rooms]);
     if (key !== this.key || !this.projection) {
       this.key = key;
-      this.projection = new Projection(ctx.level, ctx.host.id, people, this.aliasKey);
+      this.projection = new Projection(ctx.level, ctx.host.id, people, this.aliasKey, shared);
       this.events.clear();
       this.eventChars = 0;
       this.tasksSeen.clear();

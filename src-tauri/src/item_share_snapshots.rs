@@ -22,11 +22,11 @@ pub(crate) fn shared_text(text: &str) -> String {
         Regex::new(r"(?m)(?:\A|\r?\n\r?\n)Attached:\r?\n(?:- /[^\r\n]+\s*)+(?:!\[[^\r\n]*\]\((?:data:image/|yoke-image:)[^\r\n]*\)\s*)*\z").unwrap()
     });
     let media = MEDIA.get_or_init(|| {
-        // The address up to its closing bracket, past spaces, a quoted title and bracket pairs in
-        // it; one that never closes goes to the end of its line.
-        let rest = r#"[^()"\r\n]*(?:(?:"[^"\r\n]*"|\([^()\r\n]*\))[^()"\r\n]*)*\)"#;
+        // The address up to its closing bracket, past spaces, escaped characters, a quoted title
+        // and bracket pairs in it; one that never closes goes to the end of its line.
+        let rest = r#"[^()"\\\r\n]*(?:(?:\\[^\r\n]|"[^"\\\r\n]*(?:\\[^\r\n][^"\\\r\n]*)*"|\([^()\\\r\n]*(?:\\[^\r\n][^()\\\r\n]*)*\))[^()"\\\r\n]*)*\)"#;
         let is = "(?:yoke-image:|data:)";
-        let address = format!(r"\(\s*(?:<\s*{is}[^<>\r\n]*>{rest}|{is}{rest}|<?\s*{is}[^\r\n]*)");
+        let address = format!(r"\(\s*(?:<\s*{is}[^<>\\\r\n]*(?:\\[^\r\n][^<>\\\r\n]*)*>{rest}|{is}{rest}|<?\s*{is}[^\r\n]*)");
         Regex::new(&format!(
             r"(?i)(?P<alt>!\[[^\]\r\n]*)?\]{address}|\b(?:yoke-image:|data:[^,\s]*;base64,)[^\s)]+"
         ))
@@ -46,7 +46,7 @@ pub(crate) fn shared_text(text: &str) -> String {
         text.truncate(m.start());
     }
     let text = attachments.replace(&text, "\n\n[Attachment omitted]");
-    let text = crate::chat::text_with_image_notice(&text, "[Image omitted]");
+    let text = crate::chat::page_references(&text);
     media
         .replace_all(&text, |c: &regex::Captures| {
             // Alt text with a line break or a bracket in it stays; only the address goes.
@@ -918,6 +918,22 @@ mod tests {
             (
                 "a ![x](data:text/plain,f(1) SECRET) b (c)",
                 "a [Image omitted] b (c)",
+            ),
+            (
+                r"a ![x](data:text/plain,Case\)SECRET) b",
+                "a [Image omitted] b",
+            ),
+            (
+                r"a ![x](data:image/png,Case\)SECRET) b",
+                "a [Image omitted] b",
+            ),
+            (
+                r#"a ![x](data:text/plain,y "S\")SECRET" (\)SECRET)) b"#,
+                "a [Image omitted] b",
+            ),
+            (
+                r"a ![x](<data:text/plain,y\>\)SECRET>) b",
+                "a [Image omitted] b",
             ),
             (
                 "a ![x](data:text/plain,((1)) SECRET\nb",

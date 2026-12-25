@@ -602,8 +602,12 @@ const NAMES_LIMIT: usize = 10 * (1 << 20);
 
 /// Stands in a name's form for any run of the characters that join a handle's
 /// words, so `first.last` is one form and also finds that full name. No folded
-/// text or name holds one of its own.
+/// name holds one of its own.
 const JOINT: char = '\u{1}';
+
+/// Stands in a folded text for a control character, which shows as nothing or as
+/// a gap: it may be anywhere in a name, inside a word or between two.
+const SPLIT: char = '\u{1}';
 
 /// Whether `c` can stand between a handle's words.
 fn joins(c: char) -> bool {
@@ -623,30 +627,37 @@ struct Folded {
 }
 
 /// `text` in lowercase, with accents gone from Latin letters and full-width and
-/// other compatibility letters as plain ones, however it was composed. Control
-/// characters become `gap`, or nothing.
-fn fold(text: &str, gap: Option<char>) -> Folded {
+/// other compatibility letters as plain ones, however it was composed. Each run
+/// of control characters becomes one `SPLIT`.
+fn fold(text: &str) -> Folded {
     let mut out = Folded {
         text: String::with_capacity(text.len()),
         starts: Vec::with_capacity(text.len()),
         ends: Vec::with_capacity(text.len()),
     };
-    // Letters that `mention_key` also writes plain; no decomposition does.
+    // Letters that `mention_key` also writes plain, and the curly apostrophe; no
+    // decomposition does.
     let plain = |c: char| match c {
         'ł' => 'l',
         'ø' => 'o',
         'đ' => 'd',
         'ς' => 'σ',
+        '\u{2019}' => '\'',
         c => c,
     };
     let mut after_latin = false;
     for (at, c) in text.char_indices() {
         let end = at + c.len_utf8();
-        let c = match (is_unseen(c), gap) {
-            (false, _) => c,
-            (true, Some(gap)) => gap,
-            (true, None) => continue,
-        };
+        if is_unseen(c) {
+            if out.text.ends_with(SPLIT) {
+                *out.ends.last_mut().expect("a byte for each in the text") = end;
+            } else {
+                out.text.push(SPLIT);
+                out.starts.push(at);
+                out.ends.push(end);
+            }
+            continue;
+        }
         for d in std::iter::once(c).nfkd() {
             if is_combining_mark(d) && after_latin {
                 // Part of the letter before it, so hidden with it.
@@ -669,7 +680,7 @@ fn fold(text: &str, gap: Option<char>) -> Folded {
 
 /// A name folded as the text it is looked for in, without the `@` of a mention.
 fn folded(name: &str) -> String {
-    let name = fold(name, None).text;
+    let name = fold(name).text.replace(SPLIT, "");
     name.trim().trim_start_matches('@').trim().to_string()
 }
 
@@ -709,10 +720,7 @@ fn forms_of(name: &str) -> Vec<String> {
         }
     }
     let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
-    if !forms.iter().any(|f| several(f))
-        || edge(name.chars().next())
-        || edge(name.chars().next_back())
-    {
+    if !several(&joined(name)) || edge(name.chars().next()) || edge(name.chars().next_back()) {
         forms.push(name.to_string());
         // `yoke-` as a mention is the bare word.
         if !several(&joined(&mention)) && !name.starts_with(joins) && !name.ends_with(joins) {
@@ -752,7 +760,7 @@ fn name_forms(people: &People) -> Vec<String> {
         // How the thread writes them as an @mention: "Zoë Smith" is `zoe-smith` and `zoe`.
         forms.extend(crate::mention::handles(&bare).into_iter().skip(1));
         // As written too, so an `@` that is part of the name goes with it.
-        let written = fold(name, None).text;
+        let written = fold(name).text.replace(SPLIT, "");
         if written.trim_start().starts_with('@') {
             forms.push(written.trim().to_string());
         }
@@ -808,8 +816,9 @@ fn distinct(mut forms: Vec<String>, people: &People) -> Vec<String> {
     forms
 }
 
-/// One case-insensitive, word-bounded pattern for `forms`, within `limit`.
-fn names_pattern(forms: &[String], limit: usize) -> Result<Regex, regex::Error> {
+/// One case-insensitive, word-bounded pattern for `forms`, within `limit`; with
+/// `split`, one that finds them whatever `SPLIT`s a text has in them.
+fn names_pattern(forms: &[String], limit: usize, split: bool) -> Result<Regex, regex::Error> {
     // A word boundary only at an edge that is a word character, by the regex
     // engine's own `\w`, so a name that ends in `Jr.` or `²` matches whole.
     static WORD: LazyLock<Regex> = LazyLock::new(|| re(r"^\w$"));
@@ -823,10 +832,19 @@ fn names_pattern(forms: &[String], limit: usize) -> Result<Regex, regex::Error> 
             } else {
                 ""
             };
-            format!(
-                "{start}{}{end}",
+            let form = if split {
+                let each: Vec<String> = f
+                    .chars()
+                    .map(|c| match c {
+                        JOINT => r"[\s\x01._-]+".into(),
+                        c => regex::escape(c.encode_utf8(&mut [0; 4])),
+                    })
+                    .collect();
+                each.join(r"\x01?")
+            } else {
                 regex::escape(f).replace(JOINT, r"[\s._-]+")
-            )
+            };
+            format!("{start}{form}{end}")
         })
         .collect();
     RegexBuilder::new(&format!("(?:{})", alternatives.join("|")))
@@ -841,12 +859,16 @@ fn people_spans_within(
     limit: usize,
     hits: &mut Vec<(Range<usize>, Kind)>,
 ) {
-    let kept = || NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    // Patterns that allow for control characters are larger and rarely needed, so
+    // they are built, and kept, apart.
+    let split = text.contains(is_unseen);
+    let cache = if split { &SPLIT_NAMES } else { &NAMES };
+    let kept = || cache.lock().unwrap_or_else(PoisonError::into_inner);
     let found = kept().find(people, limit);
     // Built outside the lock: a large set takes a while, and other threads
     // may be redacting for other people meanwhile.
     let names = found.unwrap_or_else(|| {
-        let built = Arc::new(names(people, limit));
+        let built = Arc::new(names(people, limit, split));
         kept().keep(people, limit, Arc::clone(&built));
         built
     });
@@ -854,14 +876,9 @@ fn people_spans_within(
         hits.push((0..text.len(), Kind::Withheld));
         return;
     };
-    // A control character shows as nothing or as a gap, so names are looked for both ways.
-    let gaps = [None, Some(' ')];
-    let ways = if text.contains(is_unseen) { 2 } else { 1 };
-    for gap in gaps.into_iter().take(ways) {
-        let text = fold(text, gap);
-        for r in patterns.find(&text.text) {
-            hits.push((text.starts[r.start]..text.ends[r.end - 1], Kind::Person));
-        }
+    let text = fold(text);
+    for r in patterns.find(&text.text) {
+        hits.push((text.starts[r.start]..text.ends[r.end - 1], Kind::Person));
     }
 }
 
@@ -923,7 +940,7 @@ fn matches(regexes: &[Regex], text: &str) -> Vec<Range<usize>> {
 
 /// Builds the patterns for `people`'s names, each kind apart, so a handle found
 /// where a name starts doesn't leave the rest of the name in view.
-fn names(people: &People, limit: usize) -> Names {
+fn names(people: &People, limit: usize, split: bool) -> Names {
     #[cfg(test)]
     tests::BUILT.with(|n| n.set(n.get() + 1));
     let mut shown: Vec<String> = shown_names(people).filter(|f| several(f)).collect();
@@ -931,9 +948,9 @@ fn names(people: &People, limit: usize) -> Names {
     shown.dedup();
     let build = || {
         Ok::<_, regex::Error>(Patterns {
-            names: patterns(name_forms(people), limit)?,
-            whole: patterns(whole_forms(people), limit)?,
-            shown: patterns(shown, limit)?,
+            names: patterns(name_forms(people), limit, split)?,
+            whole: patterns(whole_forms(people), limit, split)?,
+            shown: patterns(shown, limit, split)?,
         })
     };
     build().map_or(Names::Unmatchable, Names::Patterns)
@@ -942,15 +959,15 @@ fn names(people: &People, limit: usize) -> Names {
 /// One pattern for the `forms` of several words and one for the rest, since a
 /// short form can match more text than a longer one (`jo.li` and `jo----` in
 /// `jo----li`). Each is one per 64 forms if that is too big to build within `limit`.
-fn patterns(forms: Vec<String>, limit: usize) -> Result<Vec<Regex>, regex::Error> {
+fn patterns(forms: Vec<String>, limit: usize, split: bool) -> Result<Vec<Regex>, regex::Error> {
     let (words, written): (Vec<String>, Vec<String>) = forms.into_iter().partition(|f| several(f));
     let mut out = Vec::new();
     for forms in [words, written].iter().filter(|f| !f.is_empty()) {
-        match names_pattern(forms, limit) {
+        match names_pattern(forms, limit, split) {
             Ok(regex) => out.push(regex),
             Err(_) => {
                 for some in forms.chunks(64) {
-                    out.push(names_pattern(some, limit)?);
+                    out.push(names_pattern(some, limit, split)?);
                 }
             }
         }
@@ -969,6 +986,10 @@ const NAMES_KEPT: usize = 4;
 const NAMES_KEPT_BYTES: usize = 256 * 1024;
 
 static NAMES: LazyLock<Mutex<NamesCache>> =
+    LazyLock::new(|| Mutex::new(NamesCache::new(NAMES_KEPT, NAMES_KEPT_BYTES)));
+
+/// As `NAMES`, for texts with control characters in them.
+static SPLIT_NAMES: LazyLock<Mutex<NamesCache>> =
     LazyLock::new(|| Mutex::new(NamesCache::new(NAMES_KEPT, NAMES_KEPT_BYTES)));
 
 /// The most recently used sets of people with their compiled names, newest
@@ -1344,7 +1365,7 @@ mod tests {
             .map(|p| 1usize << p)
             .find(|l| spans_at(*l).iter().all(|(_, k)| *k != Kind::Withheld))
             .expect("a limit that fits each group");
-        assert!(names_pattern(&all, limit).is_err(), "limit {limit}");
+        assert!(names_pattern(&all, limit, false).is_err(), "limit {limit}");
         let hits = spans_at(limit);
         let found: Vec<&str> = hits.iter().map(|(r, _)| &text[r.clone()]).collect();
         assert!(found.contains(&"Dana Example"), "{found:?}");
@@ -1695,6 +1716,13 @@ mod tests {
             ("ask Ren\u{E9}e P\u{E9}rez now", "ask <n12> now"),
             ("ask Ren\u{E9}e Perez now", "ask <n12> now"),
             ("ask Rene\u{301} now", "ask Rene\u{301} now"),
+            // Control characters between the words and inside one, together.
+            ("ask Dana\u{1}Exa\u{1}mple now", "ask <n16> now"),
+            (
+                "so\u{1}Da\u{2}\u{1}na Exa\u{7f}mple\u{1}now",
+                "so\u{1}<n16>\u{1}now",
+            ),
+            ("ask Rene\u{1}\u{301}e Per\u{1}ez now", "ask <n16> now"),
         ] {
             let got = hides(&["Dana Example", "Ren\u{E9}e P\u{E9}rez"], &[], said);
             assert_eq!(got, want, "{said:?}");
@@ -1741,6 +1769,22 @@ mod tests {
             hides(&["dana.example@example.com"], &[], "Dana Example said"),
             "<n12> said"
         );
+    }
+
+    #[test]
+    fn a_name_with_an_apostrophe_is_hidden_as_written() {
+        for (names, whole) in [
+            (vec![], vec!["O'Neil"]),
+            (vec![], vec!["o'neil@example.com"]),
+            (vec!["O'Neil@example.com"], vec![]),
+            (vec!["O\u{2019}Neil"], vec![]),
+        ] {
+            for said in ["O'Neil", "O\u{2019}Neil", "o-neil"] {
+                let got = hides(&names, &whole, &format!("Ask {said} now"));
+                assert_eq!(got, "Ask <n8> now", "{said} for {names:?} {whole:?}");
+            }
+        }
+        assert_eq!(hides(&["Mary O'Neil"], &[], "Mary O'Neil"), "<n12>");
     }
 
     #[test]

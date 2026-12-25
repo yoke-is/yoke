@@ -143,21 +143,42 @@ it("leaves out an inline picture's address however it is written, as the Mac doe
     ["a ![x](< DATA:text/plain,SECRET> 'SECRET') b", "a [Image omitted] b"],
     ['a ![x](data:image/svg+xml,<svg a="b" c="rotate(4)">SECRET</svg>) b', "a [Image omitted] b"],
     ["a ![x](data:text/plain,f(1) SECRET) b (c)", "a [Image omitted] b (c)"],
+    ["a ![x](data:text/plain,Case\\)SECRET) b", "a [Image omitted] b"],
+    ["a ![x](data:image/png,Case\\)SECRET) b", "a [Image omitted] b"],
+    ['a ![x](data:text/plain,y "S\\")SECRET" (\\)SECRET)) b', "a [Image omitted] b"],
+    ["a ![x](<data:text/plain,y\\>\\)SECRET>) b", "a [Image omitted] b"],
     ["a ![x](data:text/plain,((1)) SECRET\nb", "a [Image omitted]\nb"],
     ["a [x](https://example.com/data:1) b", "a [x](https://example.com/data:1) b"],
   ]) expect(hidden(text), text).toBe(want);
 });
 
-it("shows the ids and the words of a prefix every imported id shares, whoever is named like it", () =>
+it("shows the ids of a prefix every imported id shares, whoever is named like it, and hides the name in text", () =>
   withLog((log) => {
     people(log);
     imported(log, [{ id: "acme-app-1", title: "Acme app: one", created_by: "acme_app" }, { id: "acme-app-2", title: "Two, by wren", created_by: "acme", assignee: "wren" }], "wren");
     log.createTask({ user: HOST }, { title: "Made here" });
     const sent = new StreamView(log, "s1").tasks(ctx("full")).tasks;
     expect(sent.slice(0, 2)).toMatchObject([
-      { id: "acme-app-1", title: "Acme app: one", created_by: "\uE000n8\uE001" },
+      { id: "acme-app-1", title: "\uE000n8\uE001: one", created_by: "\uE000n8\uE001" },
       { id: "acme-app-2", title: "Two, by \uE000n4\uE001", created_by: "\uE000n4\uE001", assignee: "\uE000n4\uE001" },
     ]);
+  }));
+
+it("hides a person's name in text when every imported id starts with it, and in the rest of an id", () =>
+  withLog((log) => {
+    people(log);
+    imported(log, [{ id: "maria-lopez-1", title: "Ask @maria.lopez or María López", created_by: "maria.lopez" }, { id: "maria-lopez-2", title: "Two", parent: "maria-lopez-1" }, { id: "maria-lopez-maria-lopez", title: "Three" }]);
+    log.post({ user: HOST }, rid(), { text: "maria-lopez has maria-lopez-1" }, () => true);
+    log.changeTask({ user: HOST }, "maria-lopez-2", { priority: 1 });
+    const view = new StreamView(log, "s1");
+    const c = ctx("full");
+    expect(view.tasks(c).tasks.map((t) => [t.id, t.title, t.parent ?? null])).toEqual([
+      ["maria-lopez-1", "Ask @\uE000n12\uE001 or \uE000n12\uE001", null],
+      ["maria-lopez-2", "Two", "maria-lopez-1"],
+      [undefined, WITHHELD, null],
+    ]);
+    expect(view.messages(c, "general", Number.MAX_SAFE_INTEGER).messages.at(-1)!.data.text).toBe("\uE000n12\uE001 has \uE000n12\uE001-1");
+    expect(view.since(c, 0).events.at(-1)).toMatchObject({ ref: "maria-lopez-2", data: { priority: 1 } });
   }));
 
 it("withholds an id with a handle in it that not every id shares, or that is a member's name", () =>
