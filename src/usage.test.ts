@@ -12,7 +12,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 
 import { call, onRender, state } from "./app";
 import { loadPerson } from "./signin";
-import { pageDrawn, resetUsage, setUsage, startUsage, usageNote, usageSection } from "./usage";
+import { openUsage, pageDrawn, resetUsage, setUsage, startUsage, usageNote, usageSection } from "./usage";
 
 const flush = () => new Promise((r) => setTimeout(r));
 let mac: { available: boolean; on: boolean; ask: boolean; sent: boolean };
@@ -327,9 +327,10 @@ describe("the note", () => {
     refuse = "That couldn't be saved. Try again.";
     await startUsage();
     const note = usageNote(false)!;
+    onRender(() => void usageNote(false));
     press(note, "Share");
     press(note, "Don't share");
-    expect([...usageNote(false)!.querySelectorAll<HTMLButtonElement>(".actions button")].every((b) => b.getAttribute("aria-disabled") === "true")).toBe(true);
+    expect([...note.querySelectorAll<HTMLButtonElement>(".actions button")].every((b) => b.getAttribute("aria-disabled") === "true")).toBe(true);
     await flush();
     expect(sent("usage_set")).toEqual([{ on: true }]);
     expect(usageNote(false)!.querySelector('[role="alert"]')!.textContent).toBe("That couldn't be saved. Try again.");
@@ -351,6 +352,42 @@ describe("Settings", () => {
     expect(section.textContent).not.toContain("Show what was sent");
     await flush();
     expect(section.textContent).toContain("Show what was sent");
+  });
+
+  it("opens in a dialog for a guest, whose note says where to find it", async () => {
+    state.role = "guest";
+    try {
+      mac = { ...mac, on: true };
+      await startUsage();
+      expect(usageNote(false)!.textContent).toContain("You can change this in the menu at the bottom of the sidebar, under Anonymous usage.");
+      openUsage();
+      openUsage();
+      expect(document.querySelectorAll("dialog.usage-dialog")).toHaveLength(1);
+      document.querySelector<HTMLInputElement>('dialog.usage-dialog input[name="anonymous_usage"]')!.click();
+      await flush();
+      expect(sent("usage_set")).toEqual([{ on: false }]);
+      expect(document.querySelector("dialog.usage-dialog")!.textContent).toContain("Saved. Yoke stopped");
+      document.querySelector<HTMLElement>("dialog.usage-dialog .dialog-x")!.click();
+      expect(document.querySelector("dialog.usage-dialog")).toBeNull();
+    } finally {
+      state.role = "host";
+    }
+    expect(usageNote(false)).toBeNull();
+  });
+
+  it("closes a note whose choice couldn't be saved once Settings saves it", async () => {
+    mac = { ...mac, on: true };
+    refuse = OFF_UNSAVED;
+    await startUsage();
+    const section = usageSection()!;
+    document.body.replaceChildren(section);
+    press(usageNote(false)!, "Turn off");
+    await flush();
+    expect(usageNote(false)).not.toBeNull();
+    refuse = null;
+    section.querySelector<HTMLInputElement>('input[name="anonymous_usage"]')!.click();
+    await flush();
+    expect(usageNote(false)).toBeNull();
   });
 
   it("shows the choice made in the note while it is open", async () => {

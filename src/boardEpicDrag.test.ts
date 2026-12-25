@@ -83,6 +83,7 @@ describe("dragging an epic card between lanes", () => {
     // Its lane follows its tasks, so the toast says when it will show In progress rather than claiming it does.
     await vi.waitFor(() => expect(toast(el)).toContain("Asked the Concierge to start epic-e1. It shows In progress once one of its tasks starts."));
     expect(el.querySelector(".board-prompt")).toBeNull();
+    expect(counted).toEqual(["task_moved"]);
     // Undo takes the start back.
     el.querySelector<HTMLButtonElement>(".board-toast button")!.click();
     await vi.waitFor(() => expect(tell).toHaveBeenCalledWith("Moved yoke-e1 “Search” back to Backlog on the board before any of its tasks started. Don't start its work."));
@@ -91,6 +92,7 @@ describe("dragging an epic card between lanes", () => {
       { bead: "yoke-e1", kind: "comment", text: "Moved to Backlog by DROdio: not started yet" },
     ]);
     await vi.waitFor(() => expect(toast(el)).toContain("Moved epic-e1 back to Backlog."));
+    expect(counted).toEqual(["task_moved", "task_moved"]);
   });
 
   it("isn't asked to start twice, and a drag back before any task started takes the start back", async () => {
@@ -208,10 +210,12 @@ describe("dragging an epic card between lanes", () => {
     await vi.waitFor(() => expect(el.querySelector(".board-prompt")).not.toBeNull());
     await press(el, "Stop work");
     await vi.waitFor(() => expect(toast(el)).toContain("Stopped 2 tasks on epic-e1. 1 couldn't be moved."));
+    counted.length = 0;
     // Someone else picks task 2 up again before Undo.
     store.find((b) => b.id === "yoke-e1.2")!.assignee = "eng9";
     el.querySelector<HTMLButtonElement>(".board-toast button")!.click();
     await vi.waitFor(() => expect(toast(el)).toContain("Restarted 1 task on epic-e1. 1 changed since the stop and was left as it is."));
+    expect(counted).toEqual(["task_moved"]);
     expect(writes.filter((w) => w.kind === "status" && w.status === "in_progress")).toEqual([{ bead: "yoke-e1.1", kind: "status", status: "in_progress" }]);
   });
 

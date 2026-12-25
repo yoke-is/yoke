@@ -3,7 +3,7 @@
 import { call, render, state } from "./app";
 import { onCalled, onUsed } from "./called";
 import { closeX } from "./components/closeX";
-import { button, h } from "./dom";
+import { button, focusAgain, h } from "./dom";
 import { isGuestIn } from "./role";
 import { signedInYet } from "./signin";
 import { agentsSeen, featureOf, pageOf, type Page } from "./usageLogic";
@@ -39,7 +39,7 @@ let problem: string | null = null;
 let closed = false;
 /** Whether sharing was on when the note came up, which is what it says and asks. */
 let was: boolean | null = null;
-let built: { el: HTMLElement } | null = null;
+let built: { el: HTMLElement; guest: boolean } | null = null;
 let timer: ReturnType<typeof setInterval> | undefined;
 
 const quietly = (cmd: string, args?: Record<string, unknown>) => void call(cmd, args).catch(() => {});
@@ -161,7 +161,8 @@ export function usageNote(covered: boolean): HTMLElement | null {
   if (covered || closed || !view?.available || !(view.ask || problem)) return null;
   const on = (was ??= view.on);
   // The same element throughout, so a redraw or a save that failed keeps the keyboard's place.
-  built ??= { el: noteEl(on) };
+  const guest = state.role === "guest";
+  if (built?.guest !== guest) built = { el: noteEl(on, guest), guest };
   const actions = built.el.querySelector<HTMLElement>(".actions")!;
   for (const b of actions.children) b.setAttribute("aria-disabled", String(saving));
   const said = built.el.querySelector(".notice");
@@ -174,7 +175,7 @@ export function usageNote(covered: boolean): HTMLElement | null {
   return built.el;
 }
 
-function noteEl(on: boolean): HTMLElement {
+function noteEl(on: boolean, guest: boolean): HTMLElement {
   const choice = (label: string, to: boolean) => button(label, () => void answer(to), "btn");
   return h(
     "div",
@@ -187,7 +188,7 @@ function noteEl(on: boolean): HTMLElement {
     }),
     h("p", {}, h("strong", {}, on ? "Yoke shares anonymous usage." : "Share anonymous usage?"), " It shows the Yoke team what helps and what to fix."),
     h("p", {}, USAGE_SENT),
-    h("p", {}, `${USAGE_NEVER} You can change this in Settings under Anonymous usage.`),
+    h("p", {}, `${USAGE_NEVER} You can change this ${guest ? "in the menu at the bottom of the sidebar," : "in Settings"} under Anonymous usage.`),
     h("div", { class: "actions" }, on ? choice("Turn off", false) : choice("Don't share", false), on ? choice("OK", true) : choice("Share", true)),
   );
 }
@@ -246,6 +247,21 @@ export function usageSection(): HTMLElement | null {
     draw();
   }).catch(() => {});
   return section;
+}
+
+/** The same section in a dialog, for a window with no Settings: one that joined someone else's project. */
+export function openUsage(): void {
+  const section = usageSection();
+  if (!section || document.querySelector("dialog.usage-dialog")) return;
+  const dialog = h("dialog", { class: "usage-dialog", "aria-label": "Anonymous usage" }, closeX(() => dialog.close()), section);
+  const back = document.querySelector<HTMLElement>(".account button.account-row, .account .account-more");
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+    if (back) focusAgain(back);
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+  section.querySelector("input")?.focus();
 }
 
 /** For tests. */

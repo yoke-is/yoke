@@ -107,6 +107,24 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
     await stuck.locator(".usage-note .dialog-x").click();
     await stuck.locator(".usage-note").waitFor({ state: "detached" });
     assert.deepEqual((await told(stuck, "usage_set")).map((c) => c.on), [false]);
+    // A Mac that only joined someone else's project has no Settings: its switch is in the person menu.
+    for (const width of [1180, 760]) {
+      const guest = await open("ask&mode=guest", width);
+      await guest.locator(".usage-note").getByText("in the menu at the bottom of the sidebar, under Anonymous usage").waitFor();
+      await guest.locator(".usage-note").getByRole("button", { name: "OK" }).click();
+      const more = guest.locator(".account button.account-row, .account .account-more").first();
+      await more.click();
+      await guest.getByRole("menuitem", { name: "Anonymous usage" }).click();
+      const dialog = guest.getByRole("dialog", { name: "Anonymous usage" });
+      assert.equal(await dialog.getByRole("checkbox").isChecked(), true);
+      await guest.screenshot({ path: join(output, `${name}-guest-${width}.png`) });
+      await dialog.getByRole("checkbox").focus();
+      await guest.keyboard.press("Space");
+      await dialog.getByText("Saved. Yoke stopped").waitFor();
+      await guest.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      assert.deepEqual((await told(guest, "usage_set")).map((c) => c.on), [true, false]);
+    }
     const none = await open("");
     await openSettings(none);
     await none.getByRole("heading", { name: "What leaves the Mac" }).waitFor();
