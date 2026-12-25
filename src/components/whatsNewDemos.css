@@ -16,8 +16,7 @@
   .demo-shot:is(:hover, :focus-within), .demo-zoom:is(:hover, :focus-within) { --demo-play: running; }
 }
 
-/* Agent rows: one line each, its timer running. */
-.demo-scene .agents .agent { padding: 8px 0; }
+/* Agent rows: the first one's timer runs. */
 .demo-spin::before { content: "✻"; animation: demo-spin 0.9s steps(1) infinite; }
 @keyframes demo-spin { 0% { content: "✻"; } 25% { content: "✶"; } 50% { content: "✳"; } 75% { content: "✢"; } }
 .demo-tick::before { content: "3"; animation: demo-tick 6s steps(1) infinite; }
@@ -135,6 +134,7 @@
 
 /* Needs you: the amber box, and Approve. */
 .demo-needs-you { --still: -2.6s; padding: 0; }
+.demo-needs-you .board-view { padding: 0; }
 .demo-scene .board-view .drawer { position: static; width: auto; height: 100%; overflow: hidden; border: 0; box-shadow: none; padding: 14px 16px; }
 .demo-scene .unblock-actions > span { padding: 4px 10px; background: var(--ink); color: var(--white); border-radius: 6px; font-size: 12.5px; }
 .demo-needs-you .unblock { animation: demo-approve-box 6s infinite; }
@@ -146,9 +146,9 @@
 @keyframes demo-approved { 0%, 52% { opacity: 0; } 60%, 90% { opacity: 1; } 100% { opacity: 0; } }
 @keyframes demo-approve-pointer {
   0% { transform: translate(260px, 165px); }
-  38% { transform: translate(52px, 118px); }
-  44% { transform: translate(52px, 118px) scale(0.8); }
-  48%, 66% { transform: translate(52px, 118px); }
+  38% { transform: translate(36px, 106px); }
+  44% { transform: translate(36px, 106px) scale(0.8); }
+  48%, 66% { transform: translate(36px, 106px); }
   92%, 100% { transform: translate(260px, 165px); }
 }
 
