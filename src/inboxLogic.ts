@@ -3,7 +3,7 @@
  *  project, kept for each person on this Mac: the key of the last event seen. What comes after it in
  *  the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
  *  threads given are the backend's saved copies, which only grow. */
-import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent } from "./thread";
+import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent, goneFrom } from "./thread";
 import { isSelectionBlock } from "./drag/selection";
 import { mentionsAny } from "./peopleMentionLogic";
 import { decodeReply } from "./replyLogic";
@@ -210,10 +210,11 @@ export function inboxOf(
     }
     if (!(p.id in read)) continue;
     const skip = p.joined ? notShownOnce(events) : null;
+    const gone = goneFrom(events);
     // Newest first, so of several answers to one message the latest is the one listed.
     for (let i = events.length - 1; i >= from; i--) {
       const e = events[i];
-      if (!("text" in e) || !e.text || isRoomConversation(e.text) || quiet(e) || writtenBy(e, me) || askWindow.has(e.id) || (e.type === "sent" && skip?.has(e.id))) continue;
+      if (!("text" in e) || !e.text || isRoomConversation(e.text) || quiet(e) || writtenBy(e, me) || askWindow.has(e.id) || gone(e) || (e.type === "sent" && skip?.has(e.id))) continue;
       const by = who(e);
       if (!by) continue;
       if (namesMe(e.text)) add(out.mentions, item(e, by));
@@ -285,9 +286,10 @@ export const agentsCursor = (project: string) => `${project}#agents`;
 export function unreadIn(events: readonly ChatEvent[], cursor: Cursor | undefined, viewer: Author, kind: UnreadKind): number {
   if (!cursor) return 0;
   let n = 0;
+  const gone = goneFrom(events);
   for (let i = firstNew(events, cursor); i < events.length; i++) {
     const e = events[i];
-    if (!("text" in e) || !e.text.trim() || isRoomConversation(e.text)) continue;
+    if (!("text" in e) || !e.text.trim() || isRoomConversation(e.text) || gone(e)) continue;
     if (kind === "agents") {
       if (e.type === "agent_chat" && e.activity !== "hired" && e.activity !== "clocked_out") n++;
       continue;

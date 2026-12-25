@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { projects: [] as unknown[] } }));
 vi.mock("./app", () => app);
+const toast = vi.hoisted(() => vi.fn());
+vi.mock("./components/toast", () => ({ toast }));
 
 const DRODIO = { handle: "cs_00000000000000d1", name: "DROdio" };
 const at = "2026-12-21T10:00:00.000Z";
@@ -23,6 +25,7 @@ describe("messages with the Yoke team", () => {
     vi.resetModules();
     app.call.mockReset();
     app.render.mockReset();
+    toast.mockReset();
     const kept = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) });
     who.id = "user_ada";
@@ -160,6 +163,65 @@ describe("messages with the Yoke team", () => {
     app.call.mockRejectedValueOnce({ kind: "failed", message: "Yoke couldn't send that. Try again." });
     expect(await s.blockSupport(false)).toBe("Yoke couldn't send that. Try again.");
     expect(s.openConversation()?.blocked).toBe(true);
+  });
+
+  describe("off the Yoke team", () => {
+    const ME = "cs_00000000000000aa";
+    const from = (id: number, conversation: number, name: string) => ({ id: conversation, as: "member", with: { name }, blocked: false, messages: [{ id, from: "them", body: `Hi from ${name}`, created_at: at }] });
+    const mine = withDrodio({ id: 1, from: "me", body: "Hey" }, { id: 2, from: "them", body: "Hello" });
+    const onTeam = { ...page([mine, from(3, 4, "Bob"), from(4, 5, "Cy")], 4), member: ME };
+    const unread = (s: Awaited<ReturnType<typeof load>>) => s.unreadSupportMessages().map((i) => i.who).sort();
+    const reading = async (...pages: unknown[]) => {
+      const s = await load();
+      for (const p of pages) {
+        app.call.mockResolvedValueOnce(p);
+        await s.refreshSupport();
+      }
+      return s;
+    };
+
+    it("forgets the people who wrote to them, closes the open one and says why once", async () => {
+      const s = await reading(onTeam);
+      s.openSupportConversation(4);
+      expect(unread(s)).toEqual(["Bob", "Cy", "DROdio"]);
+      app.call.mockResolvedValue(page([], 4));
+      expect(await s.refreshSupport()).toBeNull();
+      expect(unread(s)).toEqual(["DROdio"]);
+      expect(s.supportOpen()).toBeNull();
+      await s.refreshSupport();
+      expect(toast.mock.calls).toEqual([["You're no longer on the Yoke team, so your conversation with Bob closed.", { plain: true }]]);
+    });
+
+    it("leaves their own conversation with the team open, and says nothing", async () => {
+      const s = await reading(onTeam);
+      s.openSupportConversation(7);
+      app.call.mockResolvedValueOnce(page([], 4));
+      await s.refreshSupport();
+      expect(s.supportOpen()).toMatchObject({ conversation: 7 });
+      expect(s.openConversation()?.messages.map((m) => m.body)).toEqual(["Hey", "Hello"]);
+      expect(toast).not.toHaveBeenCalled();
+    });
+
+    it("keeps everything when a read fails, which doesn't say they left", async () => {
+      const s = await reading(onTeam);
+      s.openSupportConversation(4);
+      app.call.mockRejectedValueOnce(new Error("offline"));
+      expect(await s.refreshSupport()).not.toBeNull();
+      expect(unread(s)).toEqual(["Bob", "Cy", "DROdio"]);
+      expect(s.openConversation()?.with.name).toBe("Bob");
+    });
+
+    it("reads from the start once back on the team, so what was forgotten returns", async () => {
+      const s = await reading(onTeam, page([], 4));
+      app.call.mockResolvedValueOnce({ ...page([], 4), member: ME }).mockResolvedValueOnce(onTeam);
+      await s.refreshSupport();
+      expect(app.call.mock.calls.slice(2).map((c) => c[1].after)).toEqual([4, 0]);
+      expect(unread(s)).toEqual(["Bob", "Cy", "DROdio"]);
+      // From there on it reads only what is new.
+      app.call.mockResolvedValueOnce({ ...page([], 4), member: ME });
+      await s.refreshSupport();
+      expect(app.call).toHaveBeenLastCalledWith("support_dm_list", { expectedUser: "user_ada", after: 4 });
+    });
   });
 
   it("keeps one account's messages from the next: signed out reads nothing, and another account reads its own from the start", async () => {

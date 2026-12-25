@@ -406,8 +406,41 @@ describe("inboxOf in a project the viewer joined", () => {
     expect(keys(joined(events.slice(0, 2)))).toEqual([[], [], [["a1", "AD"]]]);
   });
 
+  it("lists the answer of an Owner's own agent to them, not how the message stands, and nothing once deleted", () => {
+    const bot = (id: string, at: number, role: "me" | "bot" | "note", text: string, author?: typeof me | typeof raj): ChatEvent => ({ type: "bot", id, at, alias: "finch", role, from: role === "bot" ? "finch" : "", text, ...(author ? { author } : {}) });
+    const events = [
+      bot("b1", 1, "me", "@finch check the page", me),
+      bot("b1", 2, "note", "Waiting for Kim's Approve"),
+      bot("b1", 3, "bot", "The page is fine."),
+      bot("b2", 4, "me", "@finch and the footer", raj),
+      bot("b2", 5, "bot", "The footer too."),
+      sent("l1", 6, "@Ana my key is hunter2", lena),
+    ];
+    expect(keys(joined(events))).toEqual([[], [["l1", "Lena"]], [["b1", "finch"]]]);
+    const deleted = (id: string) => ({ type: "cancelled", id, at: 7, deleted: true }) as ChatEvent;
+    expect(keys(joined([...events, deleted("l1"), deleted("b1")]))).toEqual([[], [], []]);
+  });
+
   it("changes nothing in the viewer's own projects: a person's reply there isn't listed", () => {
     const events: ChatEvent[] = [{ type: "sent", id: "s1", at: 1, text: "Ship it", to: "p", label: "AD" }, { ...sent("x1", 2, "Done", raj, { context: quoting("s1") }) }];
     expect(inboxOf([project("p")], new Map([["p", events]]), HOST, [], { p: { k: "", n: 0 } }).replies).toEqual([]);
+  });
+});
+
+describe("a message someone else deleted", () => {
+  const deleted: ChatEvent[] = [
+    { type: "sent", id: "s0", at: 5, text: "Which key?", to: "p", label: "AD" },
+    { type: "sent", id: "s-W1", at: 30, text: "@DROdio my key is hunter2", to: "p", label: "", author: ana },
+    { type: "reply", id: "s0", at: 31, file: "server:W2", seq: null, is_final: true, text: ask("Use hunter2?") },
+    { type: "cancelled", id: "s-W1", at: 40, deleted: true },
+    { type: "cancelled", id: "s0/server:W2", at: 40, deleted: true },
+  ];
+  it("isn't in the inbox or the unread count", () => {
+    const cursor = { k: eventKey(deleted[0]), n: 0 };
+    const box = (events: ChatEvent[]) => inboxOf([project("p")], new Map([["p", events]]), HOST, ["DROdio"], { p: cursor });
+    expect(inboxCount(box(deleted))).toBe(0);
+    expect(unreadIn(deleted, cursor, HOST, "chat")).toBe(0);
+    // Both were there before.
+    expect(inboxCount(box(deleted.slice(0, 3)))).toBe(2);
   });
 });
