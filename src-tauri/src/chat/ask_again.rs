@@ -1012,6 +1012,28 @@ mod tests {
     }
 
     #[test]
+    fn an_imessages_retry_held_back_for_a_reply_goes_private_once_none_waits() {
+        let s = Swarm::on(LOCAL);
+        imessage(&s);
+        s.says(&[("sous", idle())], &[("t0", "sous", "failed")]);
+        s.rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#,
+        );
+        replies_at_status(&s, "m1.md", "Booked.");
+        assert_eq!(went(&s, [10]), Vec::<u64>::new());
+        assert!(tickets(&s).is_empty());
+        // The swarm was settled before the last look for a reply, so it is marked though nothing went.
+        assert_eq!(s.rig.bridge.config().imessage_swarms, ["i9"]);
+        fs::write(s.rig.dir.path().join("on-status"), "").unwrap();
+        fs::remove_file(s.rig.dir.path().join(".yoke/replies/m1.md")).unwrap();
+        assert_eq!(went(&s, [20, 40]), vec![40]);
+        let sent = tickets(&s);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("--kitchen-id i9"), "{}", sent[0]);
+        assert!(sent[0].contains(IMESSAGE_PRIVATE));
+    }
+
+    #[test]
     fn an_unanswered_message_is_asked_for_again_at_gaps_doubling_from_10_seconds_for_a_day() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
