@@ -24,6 +24,8 @@ const call = vi.fn(async (cmd: string, _a?: unknown): Promise<unknown> => {
     return all;
   }
   if (cmd === "chat_send") return { type: "sent", id: "m1", at: 1, text: (_a as { text: string }).text, to: "p", label: "Concierge" };
+  // Its answer never comes: the exchange is recorded as it goes.
+  if (cmd === "bot_send") return new Promise(() => {});
   return null;
 });
 const app = {
@@ -185,6 +187,20 @@ describe("@help in chat", () => {
     expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
     await m.sendMessage(p as never, "my project says offline");
     expect(call).toHaveBeenCalledWith("chat_send", { id: "p", to: "p", text: "@help my project says offline" });
+  });
+
+  it("records Help's and a Plow agent's exchanges under an id a message link takes", async () => {
+    // `message_url` in src-tauri/src/shared_item_link.rs, which an Away text's link comes from.
+    const LINKED = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+    const m = await load();
+    m.chat.threads.set("p", []);
+    await m.sendMessage(p as never, "@help");
+    m.chat.bots = { aliases: { grok: "cht_1" }, plow_home: null };
+    expect(await m.sendMessage(p as never, "@grok is it up?")).toBe(true);
+    const events = recorded() as unknown as { id: string; alias: string; role: string }[];
+    expect(events.slice(0, 3).map((e) => [e.alias, e.role])).toEqual([["help", "me"], ["help", "bot"], ["grok", "me"]]);
+    for (const e of events) expect(e.id).toMatch(LINKED);
+    expect(events[0].id).not.toBe(events[2].id);
   });
 
   it("with no Concierge running, Help opens 'Report a problem' instead", async () => {

@@ -1047,6 +1047,19 @@ describe("Push to talk", () => {
     expect(fb.logged).toContain("ptt-skipped-handed-back");
   });
 
+  it("a hold that hears nothing doesn't send words handed back to the box, which go ahead of its draft", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.typed("Then tell Ana.");
+    c.handBack("Ship the memo.");
+    expect(c.view().draft).toBe("Ship the memo. Then tell Ana.");
+    await holdSaying(c, fb, "", advance);
+    expect(sent).toEqual([]);
+    expect(fb.logged).toContain("ptt-skipped-handed-back");
+    c.sendNow();
+    await flush();
+    expect(sent).toEqual(["Ship the memo. Then tell Ana."]);
+  });
+
   /** One hold that hears `words`, released; returns once the release has settled. */
   async function holdSaying(c: VoiceController, fb: ReturnType<typeof fakeBackend>, words: string, advance: (ms: number) => void, ms = 1_500) {
     c.pttDown();
