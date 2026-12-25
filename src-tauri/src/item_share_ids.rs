@@ -226,26 +226,39 @@ fn prefix(id: &str) -> Option<String> {
 }
 
 /// How a PR or issue number is written, its digits last: `PR #1979`, `PR-12`, `PR:12`,
-/// `pull request 12`, `issue #4`, `pull/12`, `owner/repo#12` and a bare `#1979`.
-static NUMBERS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+/// `pull request 12`, `issue #4`, `pull/12`, `owner/repo#12`, `repo#4` and a bare `#1979`. An
+/// underscore may stand on either side, as in `_PR 12_`.
+static NUMBERS: LazyLock<[Regex; 5]> = LazyLock::new(|| {
     [
-        r"(?i)\b((?:PRs?|pull requests?|issues?)[\s:#-]*)([0-9]+)\b",
+        r"(?i)((?:\b|_)(?:PRs?|pull requests?|issues?)[\s:#-]*)([0-9]+)(\b|_)",
         // Before the next: once that has masked `pull/123`, the `#4` after it is no longer a repo's.
         // The owner or repo may be a name already hidden: U+E000 and U+E001 bound a placeholder.
-        r"\b([\w.\x{E000}\x{E001}-]+/[\w.\x{E000}\x{E001}-]+#)([0-9]+)\b",
+        r"\b([\w.\x{E000}\x{E001}-]+/[\w.\x{E000}\x{E001}-]+#)([0-9]+)(\b|_)",
+        // A repo with no owner. `C#9` and `F#4` stay: two characters come before the `#`.
+        r"(\w{2}#)([0-9]+)(\b|_)",
         // Also a route such as `docs/pr/2024`: hiding a number costs less than sealing one.
-        r"(?i)\b((?:pulls?|issues?|prs?)/)([0-9]+)\b",
+        r"(?i)((?:\b|_)(?:pulls?|issues?|prs?)/)([0-9]+)(\b|_)",
         // `/` may precede a bare number: `owner/repo#12` is already taken.
-        r"((?:^|[^\w&#])#)([0-9]{2,})\b",
+        r"((?:^|[^\w&#])#)([0-9]{2,})(\b|_)",
     ]
     .map(|shape| Regex::new(shape).unwrap())
+});
+
+/// Numbers listed after a plural: `PRs 8 and 9`, `PRs #8, #9`. After one PR a list isn't followed,
+/// so `PR #12, #1 priority` keeps its `#1`.
+static LISTS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)(?:\b|_)(?:PRs|pull requests|issues)[\s:#-]*[0-9]+(?:\b|_)",
+        r"(?:\s*(?:[,/&+-]\s*(?:(?:and|or)\s+)?|(?:and|or|to)\s+)#?[0-9]+(?:\b|_))+",
+    ))
+    .unwrap()
 });
 
 /// `text` with the digits of each PR or issue number masked.
 fn numbers(text: &str) -> String {
     NUMBERS.iter().fold(text.to_string(), |text, shape| {
         shape
-            .replace_all(&text, format!("${{1}}{MASK}"))
+            .replace_all(&text, format!("${{1}}{MASK}${{3}}"))
             .into_owned()
     })
 }
@@ -253,15 +266,23 @@ fn numbers(text: &str) -> String {
 /// `text`, its ids and numbers hidden, with each number that goes straight on from one masked too,
 /// though it has a single digit: the `#2` of `a/b#1/c#2`, the `#9` of `PR #8/#9`, or the `#4` of
 /// `yoke-7k2.5#4`. So is one straight after a placeholder: the `#4` of `@dana#4`, `dana` hidden.
+/// Punctuation may join them (`PR #12,#3`), but not a space: `PR #12, #1 priority` keeps its `#1`.
+/// Nor `&`, since `&#39;` is an apostrophe. After a hidden number, not a hidden id, `/`, `-` or `,`
+/// joins the next with no `#`: `PR #2264/2265`, `PR #8-9`.
 fn chained(text: &str) -> String {
-    static NEXT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"((?:/[\w.-]*)?#)([0-9]+)\b").unwrap());
+    static NEXT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"((?:(?:/[\w.-]*)+|[-,+:;)]*)#|[-/,])([0-9]+)(?:\b|_)").unwrap()
+    });
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for found in NEXT.captures_iter(text) {
         let (link, digits) = (found.get(1).unwrap(), found.get(2).unwrap());
         out.push_str(&text[at..link.start()]);
-        let hidden = ends_hidden(&out);
+        let hidden = if link.as_str().ends_with('#') {
+            ends_hidden(&out)
+        } else {
+            ends_number(&out)
+        };
         out.push_str(link.as_str());
         out.push_str(if hidden { MASK } else { digits.as_str() });
         at = digits.end();
@@ -278,12 +299,24 @@ fn ends_hidden(text: &str) -> bool {
         || name.len() < text.len() && name.ends_with("hidden-")
 }
 
-/// Where the digits of each PR or issue number in `text` are; one that two shapes find comes twice.
+/// Whether `text` ends with a masked number: a mask that isn't a task's or an epic's.
+fn ends_number(text: &str) -> bool {
+    text.strip_suffix(MASK)
+        .is_some_and(|before| !before.ends_with("task-") && !before.ends_with("epic-"))
+}
+
+/// Where the digits of each PR or issue number in `text` are; one found two ways comes twice.
 fn number_spans(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    static DIGITS: LazyLock<Regex> = LazyLock::new(|| Regex::new("[0-9]+").unwrap());
+    let listed = LISTS.find_iter(text).flat_map(|list| {
+        (DIGITS.find_iter(list.as_str()))
+            .map(move |d| list.start() + d.start()..list.start() + d.end())
+    });
     NUMBERS
         .iter()
         .flat_map(|shape| shape.captures_iter(text))
         .map(|found| found.get(2).unwrap().range())
+        .chain(listed)
 }
 
 #[cfg(test)]
@@ -542,6 +575,58 @@ mod tests {
                 assert_eq!(ids.text(text), want);
                 assert_eq!(ids.masked(text), want);
             }
+        }
+    }
+
+    #[test]
+    fn numbers_joined_or_listed_after_a_hidden_one_are_masked() {
+        for (text, want) in [
+            // No second `#`.
+            ("PR #2264/2265", "PR #•••/•••"),
+            ("PRs 12/13", "PRs •••/•••"),
+            ("PR #8-9", "PR #•••-•••"),
+            // Another joiner before it.
+            ("PR #12-#3", "PR #•••-#•••"),
+            ("PR #12,#3", "PR #•••,#•••"),
+            ("PR #12+#3", "PR #•••+#•••"),
+            ("a/b#1:#2", "a/b#•••:#•••"),
+            ("(a/b#1)#2", "(a/b#•••)#•••"),
+            ("a/b#1/c/#2", "a/b#•••/c/#•••"),
+            // A list after a plural.
+            ("PRs 8 and 9", "PRs ••• and •••"),
+            ("PRs #8, #9", "PRs #•••, #•••"),
+            ("issues 1234, 1235, and 1236", "issues •••, •••, and •••"),
+        ] {
+            assert_eq!(ids().text(text), want);
+            assert_eq!(ids().masked(text), want);
+        }
+    }
+
+    #[test]
+    fn a_number_after_a_repo_with_no_owner_or_beside_an_underscore_is_masked() {
+        for (text, want) in [
+            ("yoke#1979", "yoke#•••"),
+            ("yoke#4", "yoke#•••"),
+            ("yoke-zo7py-done#4", "task-•••-done#•••"),
+            ("a/b#12_x", "a/b#•••_x"),
+            ("_PR 12_ and _pull/12_", "_PR •••_ and _pull/•••_"),
+        ] {
+            assert_eq!(ids().text(text), want);
+            assert_eq!(ids().masked(text), want);
+        }
+    }
+
+    #[test]
+    fn ordinary_numbers_near_a_hidden_one_stay() {
+        for (text, want) in [
+            ("#1 priority", "#1 priority"),
+            ("PR #12, #1 priority", "PR #•••, #1 priority"),
+            ("PR #12&#39;s tests", "PR #•••&#39;s tests"),
+            ("PRs 12 took 3 days", "PRs ••• took 3 days"),
+            ("yoke-zo7py/2 of 3", "task-•••/2 of 3"),
+            ("C#9 on 2026-12-22, 3/4 done", "C#9 on 2026-12-22, 3/4 done"),
+        ] {
+            assert_eq!(ids().text(text), want);
         }
     }
 
