@@ -4,6 +4,8 @@
 // It produces a tree of plain strings, never HTML, so
 // the renderer only ever creates text nodes: markup in a message shows as text.
 
+import { trimSpace } from "./whiteSpace";
+
 export type Inline =
   | { kind: "text"; text: string }
   | { kind: "strong" | "em" | "del"; children: Inline[] }
@@ -37,25 +39,31 @@ export function safeHref(href: string): string | null {
   }
 }
 
+/** The line a file's path points at (`:12`, `:12:4`, `:12-20`). */
+const LINE = /(?::\d+){1,2}(?:-\d+)?$/;
+
 /**
- * The path a link's destination names when it is a Markdown or text document's: from the project's
- * folder, or absolute. Null for any scheme, a hidden name, a ".." or another kind of file, and for
- * a web address without a scheme (yoke.is/robots.txt) that has one of DOMAIN_ENDINGS; a folder
- * named like one is written ./yoke.is/. Whether the file may be read is the core's to decide
+ * The path a link's destination names when it is a file's: from the project's folder, or absolute,
+ * without the line it points at. Null for any scheme, a hidden name, a ".." or a name with no
+ * ending, and for an email or a web address without a scheme (yoke.is/robots.txt) that has one of
+ * DOMAIN_ENDINGS; a folder named like one is written ./yoke.is/. Whether the file may be read is the core's to decide
  * (`document.rs`).
  */
 export function docPath(dest: string): string | null {
-  if (dest.length > 1024 || /^[a-z][a-z0-9+.-]*:/i.test(dest)) return null;
-  DOMAIN.lastIndex = 0;
-  const site = DOMAIN.exec(dest);
-  if (site && dest[site[0].length] === "/") return null;
+  const file = dest.replace(/#.*$/, "").replace(LINE, "");
+  if (dest.length > 1024 || /^[a-z][a-z0-9+.-]*:/i.test(file)) return null;
+  DOMAIN.lastIndex = file.split("/")[0].lastIndexOf("@") + 1;
+  const site = DOMAIN.exec(file);
+  if (site && /^(?:\/|$)/.test(file.slice(DOMAIN.lastIndex))) return null;
+  // Site endings chat doesn't link, and which no text file has.
+  if (/^[^/]*\.(?:app|jp)(?:\/|$)/i.test(file)) return null;
   let path: string;
   try {
-    path = decodeURIComponent(dest.replace(/#.*$/, "")).replace(/^\.\//, "");
+    path = decodeURIComponent(file).replace(/^\.\//, "");
   } catch {
     return null;
   }
-  if (/[\\?\x00-\x1f\x7f-\x9f]/.test(path) || !/\.(?:md|markdown|txt)$/i.test(path)) return null;
+  if (/[\\?\x00-\x1f\x7f-\x9f]/.test(path) || !/\.[a-z][a-z0-9]*$/i.test(path)) return null;
   const names = path.replace(/^\//, "").split("/");
   return names.some((n) => !n || n.startsWith(".") || n === "~") ? null : path;
 }
@@ -156,7 +164,7 @@ const DOMAIN = new RegExp(`(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:${DOMA
 const DOMAIN_AFTER = /[\p{L}\p{N}.@/_\\-]/u;
 
 // A fence closes on a line of at least as many of its marks, so a longer fence can hold a shorter one.
-const FENCE = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/;
+const FENCE = /^\p{White_Space}*(`{3,}|~{3,})\s*([^\s`]*)/u;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*(\d{1,9})[.)]\s+(.*)$/;
@@ -207,7 +215,7 @@ export function afterPrefix(prefix: string, words: string): string {
   return [prefix, words].filter(Boolean).join(QUOTE.test(first) || FENCE.test(first) || listItem(first) ? "\n" : " ");
 }
 
-export const closesCodeFence = (line: string, marker: string) => line.trim().startsWith(marker);
+export const closesCodeFence = (line: string, marker: string) => trimSpace(line).startsWith(marker);
 
 /** A stretch of a draft that shows as code once sent: its backticks or fence lines (`tick`), or the code they hold. */
 export type CodeRange = { start: number; end: number; kind: "tick" | "code" };
@@ -506,7 +514,7 @@ function parseBlocks(src: string, depth: number): Block[] {
       continue;
     }
     // A host's thread names its images by reference (chatImages.ts), with their data URL's length.
-    const image = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.(\d+)(?:\.\d+\.\d+)?)\)$/.exec(line.trim());
+    const image = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.(\d+)(?:\.\d+\.\d+)?)\)$/.exec(trimSpace(line));
     if (image) {
       flushPara();
       flushList();
@@ -671,7 +679,8 @@ function linkAt(scan: Scan, at: number): Link | null {
     dest = m && to ? { end: b + 1 + m[0].length, to } : null;
     scan.dests.set(b, dest);
   }
-  if (!dest) return null;
+  // A picture named by its path isn't drawn, and stays as written.
+  if (!dest || ("path" in dest.to && scan.s[at - 1] === "!")) return null;
   let link = scan.links.get(at);
   if (!link) {
     link = { length: dest.end - at, label: scan.s.slice(at + 1, b), to: dest.to };
