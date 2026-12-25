@@ -159,7 +159,7 @@ function row(s: Shown, r: Row): HTMLElement {
     r.why ? h("p", { class: "ship-pr-note" }, r.why) : null,
     r.folded || !r.tasks?.length ? null : h("ul", { class: "ship-tasks" }, ...r.tasks.map((t) => taskCard(s, pr.number, t))),
     !r.folded && !r.tasks?.length && none ? h("p", { class: "ship-pr-note" }, none) : null,
-    !r.folded && !pr.commits_all_read ? h("p", { class: "ship-pr-note" }, "Not all of its commits were read") : null);
+    !pr.commits_all_read ? h("p", { class: "ship-pr-note" }, "Not all of its commits were read") : null);
 }
 
 function columns(s: Shown, board: ShipBoard, beads: readonly Bead[] | null): HTMLElement {

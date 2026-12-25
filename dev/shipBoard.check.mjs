@@ -88,6 +88,16 @@ for (const engine of [chromium, webkit]) {
     await page.locator('.deploy-refresh').waitFor();
     assert.equal(await page.locator('.ship-board').count(), 0);
     await page.screenshot({ path: `${out}/${tag}-${engine.name()}-deploys.png` });
+    for (const width of [1280, 900, 760]) {
+      await page.setViewportSize({ width, height: 800 });
+      const fit = await page.evaluate(() => {
+        const [deploys, bar] = [document.querySelector('.deploy-view'), document.querySelector('.deploy-view > .ship-bar')].map((e) => e.getBoundingClientRect());
+        const view = document.querySelector('.deploy-view');
+        return { over: view.scrollWidth - view.clientWidth, left: bar.left - deploys.left, short: view.clientWidth - bar.width };
+      });
+      assert.deepEqual(fit, { over: 0, left: 0, short: 0 }, at(`Deploys' bar spans the page at ${width}px`));
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.getByRole('button', { name: 'Board', exact: true }).click();
     await page.locator('.ship-pr').first().waitFor();
 
@@ -127,6 +137,8 @@ for (const engine of [chromium, webkit]) {
       await page.locator('.ship-message', { hasNotText: 'Reading' }).waitFor();
       assert.deepEqual(flat(await words(page, '.ship-message')), [said], at(how));
       assert.equal(await page.locator('.ship-column').count(), 0, at(`${how} shows no columns`));
+      const gap = await page.evaluate(() => { const r = document.querySelector('.ship-refresh'); return r && document.querySelector('.ship-bar').getBoundingClientRect().right - r.getBoundingClientRect().right; });
+      assert.ok(gap === null || gap < 40, at(`${how}: Refresh is at the right, not ${gap}px from it`));
       await shot(page, how);
       await page.context().close();
     }

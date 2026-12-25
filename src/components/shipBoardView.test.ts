@@ -167,6 +167,9 @@ it("doesn't call a task missing before the project's tasks are read, or its comm
   app.call.mockResolvedValueOnce({ ...board, prs: [{ ...board.prs[1], commits_all_read: false }] });
   press("Refresh"); await flush();
   expect(text(".ship-pr-note")).toEqual(["Not all of its commits were read"]);
+  // Folded, its count may be short, so it still says so.
+  press("Collapse all");
+  expect([text(".ship-pr-count"), text(".ship-pr-note")]).toEqual([["0 tasks"], ["Not all of its commits were read"]]);
 });
 
 it("shows one message in place of the columns with no repository to follow", async () => {
@@ -194,7 +197,7 @@ it("keeps the columns and rows it has on a redraw", async () => {
   const before = [document.querySelector(".ship-cards"), document.querySelector('[data-pr="412"]')];
   chat.beads = [...chat.beads!];
   draw();
-  expect([document.querySelector(".ship-cards"), document.querySelector('[data-pr="412"]')]).toEqual(before);
+  expect(document.querySelector(".ship-cards")).toBe(before[0]);
   expect(document.querySelector('[data-pr="412"]')).toBe(before[1]);
 });
 
