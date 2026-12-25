@@ -12,7 +12,7 @@ import { loadBots, resetTracker } from "../chat";
 import { button, focusAgain, h } from "../dom";
 import { holdForPress } from "../pressHold";
 import { isRemote, isRemoteAgent, type KitchenStatus, type Project, type UiError } from "../logic";
-import { callOwner, admittedOwner, isGuestIn, ownProjects } from "../role";
+import { callOwner, admittedOwner, isGuestIn, joinedIn, ownProjects } from "../role";
 import { ownerLinks, ownerPeople } from "../guestOwner";
 import { browserGuest } from "../platform";
 import { prepareInvite, roomFacts } from "../room";
@@ -268,7 +268,8 @@ function stopNodeAgent(id: string, agent: string, name: string, say: (text: stri
 /** Add the person's own agent `name`, running on this Mac, to joined project `p`. */
 async function addOwn(p: Project, name: string) {
   const offers = await call<OwnerOffer[]>("guest_offer_agent", { id: p.id, name });
-  if (state.joined?.room === p.id) state.joined.offers = offers;
+  const joined = joinedIn(p.id);
+  if (joined) joined.offers = offers;
   render();
 }
 
@@ -276,7 +277,7 @@ async function addOwn(p: Project, name: string) {
  *  the project hears only of one they add. */
 function runningAgents(p: Project, running: Promise<string[]>): HTMLElement {
   const box = h("div", { class: "own-running" });
-  const inProject = (n: string) => (state.joined?.room === p.id ? state.joined.offers ?? [] : []).some((o) => o.name.toLowerCase() === n.toLowerCase() && !offerActions(o).add);
+  const inProject = (n: string) => (joinedIn(p.id)?.offers ?? []).some((o) => o.name.toLowerCase() === n.toLowerCase() && !offerActions(o).add);
   void running.then((all) => {
     const free = all.filter((n) => !inProject(n));
     if (!free.length) return;
@@ -321,7 +322,7 @@ function ownAgentForm(p: Project, running: Promise<string[]>): HTMLElement {
   }
   // A name offered before keeps how it stood (withdrawn, say), and every agent of this Mac's own
   // projects keeps its own, so a new agent takes another.
-  const taken = new Set<string>(["sous", "Concierge", ...(state.joined?.room === p.id ? state.joined.offers ?? [] : []).map((o) => o.name)]);
+  const taken = new Set<string>(["sous", "Concierge", ...(joinedIn(p.id)?.offers ?? []).map((o) => o.name)]);
   for (const x of ownProjects()) {
     const st = state.status.get(x.id);
     const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
@@ -374,7 +375,7 @@ function ownAgentForm(p: Project, running: Promise<string[]>): HTMLElement {
 function ownerAddAgentForm(p: Project): HTMLElement {
   const there = h("details", { class: "agent-there" }, h("summary", {}, `Add one on the Mac that runs ${p.name} instead`), askForAgentForm(p));
   // One already asked for shows with how it stands.
-  if (state.joined?.room === p.id && state.joined.hires?.length) there.open = true;
+  if (joinedIn(p.id)?.hires?.length) there.open = true;
   const own = ownProjects().some((x) => x.kitchen.host === "local");
   const running = own ? call<[string, string][] | null>("own_agents_here").then((all) => (all ?? []).map(([n]) => n), () => []) : Promise.resolve([]);
   return h("div", { class: "add-agent" }, ownAgentForm(p, running), own ? runningAgents(p, running) : null, there);
@@ -419,8 +420,9 @@ function askForAgentForm(p: Project): HTMLElement {
       say(callOwner(guestHireText(r), p.id));
       // The request the host keeps is listed below at once, not only at the room's next change.
       if (r.state === "waiting") {
-        const v = await call<GuestView | null>("guest_view").catch(() => null);
-        if (v && state.joined?.room === v.room) state.joined.hires = v.hires;
+        const v = await call<GuestView | null>("guest_view", { id: p.id }).catch(() => null);
+        const room = joinedIn(p.id);
+        if (v && room) room.hires = v.hires;
       }
       drawHeld();
     } catch (err) {
@@ -433,13 +435,14 @@ function askForAgentForm(p: Project): HTMLElement {
   // host may answer at any time.
   const held = h("ul", { class: "held-agents", "aria-label": callOwner("Waiting for the owner", p.id) });
   const drawHeld = () => {
-    const hires = (state.joined?.room === p.id ? state.joined.hires : null) ?? [];
+    const hires = joinedIn(p.id)?.hires ?? [];
     held.replaceChildren(...hires.map((x) => h(
       "li",
       {},
       callOwner(heldHireText(x), p.id),
       ...(x.state === "waiting" ? [] : [" ", button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: x.id }).then(() => {
-        if (state.joined?.room === p.id) state.joined.hires = (state.joined.hires ?? []).filter((y) => y.id !== x.id);
+        const room = joinedIn(p.id);
+        if (room) room.hires = (room.hires ?? []).filter((y) => y.id !== x.id);
         drawHeld();
       }), "link held-agent-dismiss")]),
     )));

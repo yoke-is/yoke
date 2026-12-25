@@ -739,8 +739,8 @@ it("lists a joined project for its own tasks and questions too, which have no ot
   const why = () => [...inboxView().querySelectorAll("section[aria-label='Projects that need you'] .inbox-text")].map((t) => t.textContent);
   wholeLights.set("p", { color: "red", why: "1 question waits on your answer" });
   expect(why()).toEqual([]);
-  const app = (await import("../app")) as unknown as { state: { joined?: { room: string } } };
-  app.state.joined = { room: "p" };
+  const app = (await import("../app")) as unknown as { state: { joined?: { room: string }[] } };
+  app.state.joined = [{ room: "p" }];
   try {
     expect(why()).toEqual(["1 question waits on your answer"]);
   } finally {
@@ -815,7 +815,7 @@ it("counts and lists a message to this person's own agent in a project they join
   const mine = app.state.projects;
   state.projects = [...mine, { id: "r", name: "Garden", chief: "", kitchen: { host: "x" } }];
   const ask = { id: "a1", agent: "finch", text: "@finch check the page", name: "Kim", at: Date.now(), waiting: true };
-  state.joined = { room: "r", agent_asks: [ask, { ...ask, id: "a2", waiting: false }] };
+  state.joined = [{ room: "s", agent_asks: [] }, { room: "r", agent_asks: [ask, { ...ask, id: "a2", waiting: false }] }];
   try {
     expect([inboxBadge(), inboxUnreadCount()]).toEqual([before[0] + 1, before[1] + 1]);
     const section = inboxView().querySelector("section[aria-label='Requests to your agents']")!;

@@ -25,7 +25,7 @@ import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
-import { callOwner, isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
+import { callOwner, isGuestIn, joinedIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
 import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, cookMentionables, leadingCook, leadingMention, leadingName, nameKey, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
@@ -450,10 +450,8 @@ async function sendToOwnerAgent(p: Project, to: OwnerAgentMention, text: string,
     return false;
   }
   // It went: what follows only shows it sooner than the next look would.
-  if (isGuestIn(p.id)) {
-    const joined = await call<GuestView | null>("guest_view").catch(() => null);
-    if (joined?.room === p.id && state.joined?.room === p.id) state.joined = joined;
-  } else await poll(p.id).catch(() => {});
+  if (isGuestIn(p.id)) await readJoined(p.id);
+  else await poll(p.id).catch(() => {});
   render();
   return true;
 }
@@ -649,7 +647,7 @@ export async function steerMessage(p: Project, text: string, context?: string): 
   // Steering reaches this project's agents alone: a name that is another project's agent's, as the draft
   // marks it, isn't the agent here whose name it starts with.
   const here = to.kind !== "cook" || leadingCook(text, projectCooks(p), reachable(p));
-  const why = steerRefusal(roleIn(p.id), here ? to : { kind: "kitchen", project: p.id, label: "" }, context, state.joined?.access);
+  const why = steerRefusal(roleIn(p.id), here ? to : { kind: "kitchen", project: p.id, label: "" }, context, joinedIn(p.id)?.access);
   if (typeof why === "string") {
     chat.sendError.set(p.id, callOwner(why, p.id));
     render();
@@ -1037,8 +1035,8 @@ async function deliver(p: Project, to: string, text: string, options: { context?
     const current = chat.threads.get(p.id) ?? [];
     if (!current.some((item) => item.type === e.type && item.id === e.id)) chat.threads.set(p.id, [...current, e]);
   } else {
-    const joined = await call<GuestView | null>("guest_view");
-    if (joined?.room === p.id && state.joined?.room === p.id) state.joined = joined;
+    const joined = await call<GuestView | null>("guest_view", { id: p.id });
+    if (joined?.room === p.id) state.joined = state.joined.map((v) => (v.room === p.id ? joined : v));
   }
   // Before the redraw, so the message is never shown twice.
   taken?.();
@@ -1114,8 +1112,8 @@ export function replaceThread(id: string, events: ChatEvent[]) {
 /** Read a joined project's channels again, after its messages: a message that came since the last
  *  read would show in General until the next one. */
 export async function readJoined(id: string) {
-  const joined = await call<GuestView | null>("guest_view").catch(() => null);
-  if (joined?.room === id && state.joined?.room === id) state.joined = joined;
+  const joined = await call<GuestView | null>("guest_view", { id }).catch(() => null);
+  if (joined?.room === id) state.joined = state.joined.map((v) => (v.room === id ? joined : v));
 }
 
 /** Drop a project's thread once this Mac has left it: joined again, it is read afresh. */
