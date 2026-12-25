@@ -557,18 +557,14 @@ function showWhere(b: Built) {
   b.vc.refresh();
 }
 
-/** Who `text` would reach from the box when that isn't the Concierge, worked out as the send will. */
-function reaches(p: Project, text: string): string[] {
-  const reply = answering(p);
-  return draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text);
-}
-
-/** Names who the draft will reach when that isn't the Concierge. */
+/** Names who the draft will reach when that isn't the Concierge, worked out as the send will. */
 function showTo(b: Built) {
   const p = current;
   noteBox();
   showWhere(b);
-  const names = p ? reaches(p, b.text.value) : [];
+  const reply = p ? answering(p) : null;
+  const text = b.text.value;
+  const names = p ? draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text) : [];
   const said = names.length ? `Goes to ${andList(names)}` : "";
   if (b.to.textContent !== said) b.to.textContent = said;
   b.to.hidden = !said;
@@ -576,6 +572,12 @@ function showTo(b: Built) {
 
 /** What the box's message answers: the one chosen, else the thread it is written in. */
 const answering = (p: Project): ReplyReference | null => replyFor(p.id) ?? (placeOf(p.id) ? threadReply(p, placeOf(p.id)) : null);
+
+/** Who `text` would reach from the box, as its "Goes to" line works it out. */
+function reaches(p: Project, text: string): string[] {
+  const reply = answering(p);
+  return draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text);
+}
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
 function withRef(id: string | undefined, text: string): string {
