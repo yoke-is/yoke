@@ -44,35 +44,31 @@ async function roomsAt(server) {
 }
 
 /** Comes in with `pass`: null when it opens nothing. `renewed` waits for the pass the server renews it
- *  with; `speaks` says whether the server takes a microphone track from them. */
+ *  with; `speaks` says whether the server takes a microphone track from them or refuses it. */
 async function enter(server, pass) {
   const ws = new WebSocket(`${server}/rtc?access_token=${pass}&auto_subscribe=1&sdk=js&protocol=15&version=2.0.0`);
   ws.binaryType = "arraybuffer";
-  let heard = "";
+  const heard = [];
   let over = false;
-  ws.onmessage = (e) => { heard += typeof e.data === "string" ? e.data : Buffer.from(e.data).toString("latin1"); };
+  ws.onmessage = (e) => { heard.push(Buffer.from(e.data).toString("latin1")); };
   ws.onclose = () => { over = true; };
   const opened = await new Promise((r) => { ws.onopen = () => r(true); ws.onerror = () => r(false); });
   if (!opened) return null;
   // Its first message says they are in.
-  await until("the call server's answer", async () => heard || over);
-  assert(heard, "the call server let someone in and said nothing");
+  await until("the call server's answer", async () => heard.length || over);
+  assert(heard.length, "the call server let someone in and said nothing");
   const cid = `mic-${randomBytes(6).toString("hex")}`;
   return {
     over: () => over,
     leave: () => ws.close(),
-    renewed: () => until("a renewed pass", async () => (heard.match(/eyJ[\w-]+\.eyJ[\w-]+\.[\w-]{43}/g) ?? []).find((t) => t !== pass)),
+    renewed: () => until("a renewed pass", async () => (heard.join("\n").match(/eyJ[\w-]+\.eyJ[\w-]+\.[\w-]{43}/g) ?? []).find((t) => t !== pass)),
     async speaks() {
       const field = (n, s) => [n << 3 | 2, s.length, ...Buffer.from(s)];
       const track = [...field(1, cid), ...field(2, "mic"), 3 << 3, 0, 6 << 3, 0, 8 << 3, 2];
-      const before = heard.length;
       ws.send(Uint8Array.from([4 << 3 | 2, track.length, ...track]));
-      for (let i = 0; i < 30; i++) {
-        // The answer to a track it takes repeats the track's cid.
-        if (heard.slice(before).includes(cid)) return true;
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      return false;
+      // Both answers repeat the cid: field 6 says the track was taken, field 22 that it was refused.
+      const answer = await until("an answer about the track", async () => heard.find((m) => m.includes(cid) && (m.startsWith("\x32") || m.startsWith("\xb2\x01"))));
+      return answer.startsWith("\x32");
     },
   };
 }
