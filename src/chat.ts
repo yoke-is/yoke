@@ -526,9 +526,9 @@ function bodyFor(text: string, cook: string): string {
 }
 
 /** Whether `context` quotes what one of `p`'s agents, not its Concierge, answered. */
-function answersAgent(p: Project, context: string | undefined): boolean {
+export function answersAgent(p: Project, context: string | undefined): boolean {
   const reply = decodeReply(context);
-  return !!reply && !reply.source.startsWith("message|") && !!threadTurns(p.id).find((t) => t.id === reply.id)?.cook;
+  return !!reply?.source.startsWith("reply|") && !!threadTurns(p.id).find((t) => t.id === reply.id)?.cook;
 }
 
 /**
@@ -547,7 +547,8 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
     const { target: g } = guestTarget(p, text, recipientText, context, true, true);
     // A bare @name is refused on send, so it reaches no one.
     if (g.kind === "cook") return saysSomething(g.body) ? [g.label] : [];
-    return g.kind === "kitchen" && !onServer(p.id) && answersAgent(p, context) ? [conciergeName(p)] : [];
+    // Nor does one to the Concierge from a channel that doesn't hold it.
+    return g.kind === "kitchen" && !onServer(p.id) && !limitedChannel(p.id) && answersAgent(p, context) ? [conciergeName(p)] : [];
   }
   const groups = agentGroups(p);
   if (goesToHelp(p, text, recipientText, groups, true)) return [];

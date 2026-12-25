@@ -362,6 +362,27 @@ describe("the thread panel", () => {
     }
   });
 
+  it("names nobody for an invited person's reply that would be refused: its agent has left, in a channel without the Concierge", async () => {
+    const s = app.state as Record<string, unknown>;
+    app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }] });
+    try {
+      s.role = "guest";
+      s.joined = { room: "p", member: "sam", name: "Sam", access: "collaborator", admitted: true, connected: true, host_online: true, outbox: [], host: { name: "Dan" },
+        channels: { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "build", at: 1, agents: ["vale"] }], names: {}, placed: { c: "c1" } } };
+      (await import("./channelsPanel")).choose("p", "c1");
+      const { chat, to } = await start();
+      chat.threads.set("p", [sent("c", 6, "And you?", { cook: "vale", label: "vale" }), answer("c", 7, "From another agent.")] as never);
+      await to("c");
+      write("Again?");
+      expect(box().placeholder).toMatch(/^Reply…/);
+      expect(document.querySelector<HTMLElement>(".composer-to")!.textContent).toBe("");
+    } finally {
+      s.role = "host";
+      delete s.joined;
+      app.state.status.clear();
+    }
+  });
+
   it("answers whichever message was picked last, and the newest again once that is taken back", async () => {
     const { draw, to } = await start();
     const pick = async (key: string) => {
