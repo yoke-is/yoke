@@ -403,7 +403,8 @@ pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), RoomErro
 }
 
 /// Tell a room the signed-in guest left it, so a host who hadn't admitted them yet stops
-/// waiting on them. A member already admitted stays until the host removes them.
+/// waiting on them. A member already admitted stays until the host removes them, unless the
+/// project is on the server: there it takes them out.
 pub fn leave_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
     agent()
         .post(&format!("{base}/api/rooms/{room}/leave"))
@@ -1950,6 +1951,11 @@ fn session(
                     out.queue.extend(released);
                     changed();
                 }
+                let (asked, settled) = lock().settle_asked(crate::chat::now_ms(), sous);
+                out.queue.extend(asked);
+                if settled {
+                    changed();
+                }
                 ticked = Instant::now();
             }
             let seen = tasks.next(snapped.elapsed() >= SNAPSHOT_EVERY);
@@ -3068,11 +3074,8 @@ mod tests {
 
     #[test]
     fn nothing_listening_or_no_such_name_is_unavailable() {
-        let closed = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        assert!(!answers(&format!("http://{closed}")), "nothing listening");
+        // No port a test is given is as low as 9.
+        assert!(!answers("http://127.0.0.1:9"), "nothing listening");
         assert!(
             !answers("http://relay.invalid"),
             "a name that doesn't resolve"

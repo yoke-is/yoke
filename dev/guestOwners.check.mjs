@@ -23,9 +23,9 @@ try {
   const has = (name, said, inbox) => assert.ok(others.some((r) => r[0] === name && r[1] === "1 agent" && r[2].includes(said) && r[3] === inbox), `${name}: ${said}`);
   has("Sam", "Admin in", true);
   has("Ana", "Collaborator in", true);
-  has("Ana", "Signed in to Yoke on the project owner's Mac", false);
+  has("Ana", "Signed in to Yoke on DROdio's Mac", false);
   has("DROdio", "Not a member of this project", false);
-  has("DROdio", "Signed in to Yoke on the project owner's Mac", false);
+  has("DROdio", "Signed in to Yoke on DROdio's Mac", false);
   assert.equal(seen.length, 6);
   assert.ok(!(await p.locator("main.directory").innerText()).includes("account on"), "no signed-in owner reads as a Mac account");
   await p.screenshot({ path: `${out}/guest-owners-people.png`, animations: "disabled" });

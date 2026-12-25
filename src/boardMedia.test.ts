@@ -30,7 +30,7 @@ it("shows task media above the discussion, enlarges it, and refreshes on chat-on
   const section = el.querySelector(".task-media")!;
   expect(section).not.toBeNull();
   expect(section.querySelector(".media-caption")?.textContent).toBe("A");
-  expect(section.nextElementSibling?.classList.contains("card-discussion")).toBe(true);
+  expect(section.compareDocumentPosition(el.querySelector(".card-discussion")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   section.querySelector<HTMLButtonElement>(".message-image")!.click();
   expect(document.querySelector(".image-dialog img")?.getAttribute("alt")).toBe("A");
   document.querySelector<HTMLButtonElement>(".image-dialog button")!.click();

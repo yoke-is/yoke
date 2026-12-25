@@ -10,9 +10,9 @@ import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
-import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome, invitations, loadInvitations } from "./guest";
+import { addOrJoin, becomeGuest, finishCreate, landInBrowser, laterView, setBrowserStart, webStartShown, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome, invitations, loadInvitations } from "./guest";
 import { waitingRoom } from "./components/waitingRoom";
-import { admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
+import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut, guestWindow } from "./role";
 import { browserGuest } from "./platform";
 import { startTheme } from "./theme";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
@@ -42,6 +42,7 @@ import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chat
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
+import { arrivalBar } from "./components/inboxArrival";
 import { dmPanel } from "./components/dmPanel";
 import { clearForSupport, supportDmPanel } from "./components/supportDmPanel";
 import { offerSupportDm, startSupportPolling } from "./supportDm";
@@ -191,7 +192,8 @@ function renderWindow(came?: ReadonlySet<string>) {
     void loadBots();
   }
   inSettings = state.mode.kind === "settings";
-  const starting = state.role === "fresh" && state.mode.kind !== "settings";
+  // Signed in to the web app, the window is the app's own from the start, whether or not a project is open.
+  const starting = state.role === "fresh" && state.mode.kind !== "settings" && !(browserGuest && signedInPerson());
   showWindowTitle(starting || inSetup() ? undefined : selectedProject());
   if (starting) {
     // The form's fields are kept between renders; so is the focus and caret in them.
@@ -214,7 +216,10 @@ function renderWindow(came?: ReadonlySet<string>) {
 function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   if (state.mode.kind !== "people") leaveDirectory();
   if (state.mode.kind === "view") dropForms();
-  const p = selectedProject();
+  const chosen = selectedProject();
+  // A project still on a Mac is only named here: nothing below can read it.
+  const later = chosen?.on_mac ? chosen : undefined;
+  const p = later ? undefined : chosen;
   const guest = guestHere();
   const taskRequest = p && state.mode.kind === "view" && state.view !== "board" ? chatTaskRequest(p.id) : null;
   if (!taskRequest) clearChatTask();
@@ -224,7 +229,9 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   if (stays) main = drawn!.main;
   else if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings, setLimitMovePaused));
-  } else if (state.mode.kind === "add") main = state.role === "guest"
+  } else if (browserGuest && webStartShown()) main = welcome(start);
+  else if (later) main = laterView(later);
+  else if (state.mode.kind === "add") main = state.role === "guest"
     ? h("main", { class: "form-view" }, guestAddProject(() => startHosting(loadProjects())))
     : h("main", { class: "form-view" }, ...addOrJoin(cachedForm("add", addForm)));
   else if (state.mode.kind === "inbox" && state.role !== "guest") main = inboxView();
@@ -243,8 +250,8 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   else if (admittedOwner(p.id) && (state.view === "deploy" || state.view === "shipped")) {
     const deploy = state.view === "deploy";
     main = h("main", { class: "form-view" }, h("h2", {}, deploy ? "Ship" : "Use"), h("p", { class: "note" }, deploy
-      ? "Deploy settings for this project are on the owner’s Mac."
-      : "Shipped products for this project are listed on the owner’s Mac."));
+      ? callOwner("Deploy settings for this project are on the owner’s Mac.", p.id)
+      : callOwner("Shipped products for this project are listed on the owner’s Mac.", p.id)));
   }
   else if (waiting && state.view === "board") main = h("main", { class: "board waiting-room" }, waiting);
   else if (waiting) main = h("main", { class: "form-view waiting-room" }, waiting);
@@ -275,7 +282,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // A conversation with the Yoke team belongs to no project, so it shows with none on screen too.
   const side = state.mode.kind !== "view" ? null : !p ? supportDmPanel() : agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? supportDmPanel() ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) ?? ticketPanel(p);
   // A narrow guest window opens and closes its Agents pane from the bar already, so it has no fold.
-  const compact = state.role === "guest" && compactWidth?.matches === true;
+  const compact = guestWindow() && compactWidth?.matches === true;
   // Folded away, the panel the chat would show gives its place to a button in the bar.
   const folded = !side && !!p && main.classList.contains("chat") && !compact && agentsPanelCollapsed();
   const parts = new Map<string, HTMLElement>();
@@ -338,7 +345,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   }
   const className = `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}`;
   const beforeDialog = [
-    compact ? bar : nav, compact ? nav : bar, main, panel, thread, taskPanel,
+    compact ? bar : nav, compact ? nav : bar, arrivalBar(p), main, panel, thread, taskPanel,
     settled(parts, "side handle", came, compact || sideCollapsed() ? null : paneHandle("side")), settled(parts, "panel handle", came, !compact && panel && !side ? paneHandle("panel") : null), liveOverlay(),
   ];
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available,
@@ -375,7 +382,7 @@ document.addEventListener("dragover", preventFileNavigation);
 document.addEventListener("drop", preventFileNavigation);
 compactWidth?.addEventListener("change", () => {
   guestPane = null;
-  if (state.role === "guest") render();
+  if (guestWindow()) render();
 });
 if (!browserGuest) installShortcuts();
 onBoardTask(notePlace);
@@ -424,6 +431,9 @@ function startHosting(loaded: Promise<unknown>) {
   watchRooms();
 }
 
+/** How long the web app's first draw waits to hear who is signed in. */
+const PERSON_WAIT = 3_000;
+
 async function boot() {
   startTheme(browserGuest ? undefined : (theme) => void call("set_theme", { theme }).catch((e) => console.warn("couldn't set the window's theme", e)));
   const m = await call<{ mode: "host" | "guest" | "fresh"; room: GuestView | null }>("app_mode");
@@ -434,13 +444,23 @@ async function boot() {
   // A project this window left on its own before reloading: say why it's gone.
   tellShutOut();
   if (browserGuest) {
+    // The project just opened, not the first listed, which may still be on a Mac.
+    if (m.room) state.selected = m.room.room;
+    setBrowserStart(start);
+    const person = loadPerson();
     if (state.role === "fresh") {
-      state.projects = await call("list_projects");
+      // Who is signed in decides the whole window, so it is drawn once that is known, or soon after.
+      await Promise.race([person, new Promise((done) => setTimeout(done, PERSON_WAIT))]);
+      // A sign-in read later than that can change the account while the list is asked for.
+      const list = () => call<typeof state.projects>("list_projects");
+      state.projects = await list().catch(list);
+      state.loaded = true;
+      landInBrowser();
       render();
     } else start();
     void loadInvitations();
     window.addEventListener("focus", () => void loadInvitations());
-    await Promise.all([watchJoinLinks(), loadPerson()]);
+    await Promise.all([watchJoinLinks(), person]);
     const target = await call<BrowserSharedItem | null>("web_shared_item", { signedIn: !!signedInPerson() });
     if (target) {
       signedIn("open the shared item", () => {
@@ -459,7 +479,7 @@ async function boot() {
       if (invite) {
         const needsStart = state.role === "fresh";
         resumeBrowserJoin(root, invite, () => void (needsStart ? start() : loadProjects()));
-      }
+      } else finishCreate();
     }
     watchRelay();
     setInterval(tickClocks, 1000);

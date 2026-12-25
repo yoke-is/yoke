@@ -13,7 +13,7 @@ const app = vi.hoisted(() => ({
   },
   call: vi.fn(async (cmd: string, args?: { photo?: string; id?: string }) => {
     if (cmd === "host_name") return "DROdio";
-    if (cmd === "guest_members" && membersFail.on) throw { message: "The project owner's Yoke didn't answer." };
+    if (cmd === "guest_members" && membersFail.on) throw { message: "DROdio's Yoke didn't answer." };
     if (cmd === "guest_members") return [
       { id: "u1", name: "Sam", admitted: true, role: "owner" },
       { id: "kim", name: "Kim", admitted: true, role: "collaborator" },
@@ -176,7 +176,7 @@ it("says when the host's app couldn't list the people, and asks again on Try aga
     expect(directoryView().textContent).not.toContain("Reading who's in this project");
     app.state.mode = { kind: "people" };
     const note = directoryView().querySelector<HTMLElement>(".dir-failed")!;
-    expect(note.textContent).toBe("Couldn't ask the project owner's Yoke who's here: The project owner's Yoke didn't answer. Try again");
+    expect(note.textContent).toBe("Couldn't ask DROdio's Yoke who's here: DROdio's Yoke didn't answer. Try again");
     membersFail.on = false;
     note.querySelector("button")!.click();
     await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Sam"]')).not.toBeNull());
@@ -217,6 +217,8 @@ it("opens a person's page from their name, and shows that person alone with what
     expect(mine.getAttribute("aria-label")).toBe("DROdio in Yoke");
     expect(mine.textContent).toContain("Away");
     expect(mine.querySelector(".dir-agent")!.textContent).toContain("Concierge");
+    // The graph comes right after their name, above their roles and agents.
+    expect([...mine.querySelector(".dir-person")!.children].map((c) => c.className || c.tagName)).toEqual(["H2", "ship-stats", "dir-roles", "dir-agents", "dir-links"]);
     expect(mine.querySelector(".ship-stats")!.textContent).toBe("Shipped by DROdio");
     expect(shippingSection).toHaveBeenLastCalledWith(expect.objectContaining({ id: "p" }), "DROdio");
     expect(mine.querySelector(".person-stub")!.textContent).toBe("host:");
@@ -299,7 +301,7 @@ it("never calls a signed-in owner a Mac's account to an invited Admin, and gives
     for (const [whose, said] of [
       ["other", "Not a member of this project; their agents are in it."],
       ["tag-late", "A member of this project."],
-      [undefined, "Signed in to Yoke on the project owner's Mac when these agents were added."],
+      [undefined, "Signed in to Yoke on DROdio's Mac when these agents were added."],
     ]) {
       app.state.status.set("q", { agents: [{ name: "kit", role: "eng", state: "idle", owner: { name: "Zed", this_mac: false, whose } }] });
       await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Sam"]')).not.toBeNull());

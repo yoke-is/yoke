@@ -28,6 +28,7 @@ pub mod bridge;
 pub mod builder_index;
 pub mod builder_index_report;
 pub mod builder_index_usage;
+pub mod calls;
 pub mod canvas;
 pub mod canvas_room;
 pub mod capacity;
@@ -57,6 +58,8 @@ pub mod hands;
 mod help_tickets;
 pub mod hired_on;
 pub mod ideas;
+pub mod imessage_inbound;
+pub mod instant;
 pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
@@ -75,6 +78,7 @@ pub mod knightwatch;
 pub mod knightwatch_reviews;
 pub mod knightwatch_runner;
 pub mod knightwatch_setup;
+mod lead_audit;
 pub mod library;
 pub mod library_room;
 pub mod limit_move;
@@ -107,6 +111,7 @@ pub mod project_channels;
 pub mod project_chat;
 mod project_forget;
 pub mod project_tasks;
+mod prompt_route;
 pub mod pull_requests;
 pub mod quote;
 mod readings;
@@ -258,7 +263,9 @@ const HOST_ONLY: &[&str] = &[
     "set_autonomy_instructions",
     "set_backlog_sweep",
     "set_knightwatch_mode",
+    "set_lead_audit",
     "set_risk_levels",
+    "ship_board",
     "site_access_set",
     "site_deploy",
     "site_deploy_state",
@@ -299,6 +306,7 @@ const HOST_ONLY: &[&str] = &[
     "pdf_pages",
     "reveal_file",
     "short_clip_record",
+    "sketch_scene",
     // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
     "chat_react",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
@@ -347,7 +355,9 @@ const HOST_ONLY: &[&str] = &[
     "agent_type",
     "arci_list_set",
     "arci_lists",
+    "audit_download",
     "audit_log",
+    "audit_message",
     "bd_init",
     "bead_activity",
     "bead_blocked_comments",
@@ -603,8 +613,10 @@ const GUEST_SAFE: &[&str] = &[
     "guest_links",
     "guest_members",
     // An Owner guest's own agents, offered to the host's project from this Mac.
+    "guest_answer_agent_ask",
     "guest_offer_agent",
     "guest_withdraw_agent",
+    "owner_agent_ask",
     // Writes a file the person picked on their own Mac.
     "canvas_export",
     // Reads pixels already visible in the person's own Yoke window.
@@ -1780,6 +1792,46 @@ async fn guest_offer_agent(
     blocking(&b, move |_| from_room(g.offer_agent(&id, &name))).await
 }
 
+/// Send `text` to the own agent `agent` of the Owner `member`, in `channel` of project `id`: its
+/// person's Yoke runs it or waits for their Approve, and the answer comes back to the thread.
+#[tauri::command]
+async fn owner_agent_ask(
+    g: GuestState<'_>,
+    r: RoomsState<'_>,
+    id: String,
+    member: String,
+    agent: String,
+    text: String,
+    channel: Option<String>,
+) -> R<()> {
+    let to = room::OwnerAgentRef {
+        member,
+        name: agent,
+    };
+    on_dms(g, r, move |g, r| {
+        if g.hosts(&id) {
+            r.ask_owner_agent(&id, &to, &text, channel.as_deref())
+        } else {
+            g.ask_owner_agent(&id, &to, &text, channel.as_deref())
+        }
+    })
+    .await
+}
+
+/// This person's Approve (`yes`) or Deny of message `ask` to one of their own agents, from the
+/// joined project `id`.
+#[tauri::command]
+async fn guest_answer_agent_ask(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    ask: String,
+    yes: bool,
+) -> R<()> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.answer_agent_ask(&id, &ask, yes))).await
+}
+
 /// The host's reusable secret link for `role`, made by the host's app for an Owner guest if
 /// there is no live one yet, working for `lasts` milliseconds (none: until revoked); the host's
 /// links after it, each naming the project `name` (each carries the room key: show it, never log
@@ -2168,16 +2220,18 @@ async fn site_deploy_state(
         let live = site_deploy::live_deploy(b.store(), &id);
         let write = b.preview_write(&p.id);
         let store = b.store();
+        // Read once, so the Worker line below matches whether the relay was asked.
+        let stopped = stop.is_stopped();
         // one-shot: both reads end, and the scope joins them before the deploy goes on.
         let (pack, unlisted) = std::thread::scope(|scope| {
-            let unlisted = (local && id == p.id && !stop.is_stopped()).then(|| {
+            let unlisted = (local && id == p.id && !stopped).then(|| {
                 scope.spawn(|| {
                     site_deploy::unlisted_while_quiet(store, &id, &write, || {
                         site_deploy::hosted_at(&relay::base(), &relay::clerk_token())
                     })
                 })
             });
-            let pack = (local && !stop.is_stopped())
+            let pack = (local && !stopped)
                 .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
                 .flatten();
             (
@@ -2195,11 +2249,7 @@ async fn site_deploy_state(
             without_worker,
         } = folder
             .map(|f| {
-                site_deploy::shown(
-                    site_deploy::plan(&id, &f, &|| hosts),
-                    &f,
-                    std::path::Path::new(&p.folder),
-                )
+                site_deploy::tab_shown(&id, &f, std::path::Path::new(&p.folder), hosts, stopped)
             })
             .unwrap_or_default();
         // Only a preview that is up has an access to show: the next deploy sets its own.
@@ -2276,9 +2326,8 @@ async fn site_deploy(
         let account = site_deploy::DeployAccount::default();
         let by = b.host_author().name;
         let asked = site_deploy::Who {
-            by: deployer(),
             product,
-            commit: None,
+            ..Default::default()
         };
         deploy_preview(b, &stop, &relay, &account, &id, asked, |p, entry| {
             keep_deployed_preview(b.store(), p, entry, &by);
@@ -2314,7 +2363,8 @@ fn deploy_preview(
     };
     let project = preview_project(b.store(), id)?.id;
     // Whose deploy this is, before any wait in which someone else can sign in.
-    let settled = account.settle();
+    let settled = account.settle().map_err(site_deploy::no_token);
+    let by = account.by();
     // Behind any change already under way, so only a later one counts as made after this deploy.
     let pressed = {
         let _changes = preview_cleanup::changing();
@@ -2384,7 +2434,7 @@ fn deploy_preview(
         }
     };
     let who = site_deploy::Who {
-        by: asked.by,
+        by,
         commit: site_deploy::commit_of(std::path::Path::new(&p.folder)),
         product,
     };
@@ -2512,15 +2562,20 @@ async fn product_thumbnail(b: State<'_, Bridge>, id: String) -> R<Option<String>
     blocking(&b, move |b| Ok(products::thumbnail_data(b.store(), &id))).await
 }
 
-/// The signed-in person's name (or email) for the deploy history; `None` when it can't be read.
-fn deployer() -> Option<String> {
+/// The signed-in person's id, and their name (or email) for the deploy history; `None` when it
+/// can't be read.
+pub(crate) fn signed_in() -> Option<(String, String)> {
     let p = auth::person().ok().flatten()?;
-    Some(if p.name.trim().is_empty() {
+    let name = if p.name.trim().is_empty() {
         p.email
     } else {
         p.name
-    })
-    .filter(|n| !n.is_empty())
+    };
+    (!name.is_empty()).then_some((p.user_id, name))
+}
+
+fn deployer() -> Option<String> {
+    signed_in().map(|(_, name)| name)
 }
 
 /// Re-point a preview to the upload before the live one. Rolling back again undoes it.
@@ -2532,33 +2587,58 @@ async fn site_roll_back(
 ) -> R<site_deploy::Entry> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        let _changes = preview_cleanup::changing();
-        let project = preview_project(b.store(), &id)?;
-        let write = b.preview_write(&project.id);
-        let _write = write.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some(err) = stopped_refusal(stop.is_stopped(), "site_roll_back") {
-            return Err(err);
-        }
-        let relay = relay::base();
         let account = site_deploy::DeployAccount::default();
-        let outcome = site_deploy::roll_back_at(&relay, &account.token(), &id);
-        let who = site_deploy::Who {
-            by: deployer(),
-            ..Default::default()
-        };
-        let entry = site_deploy::log_on(
-            b.store(),
-            &id,
-            "roll_back",
-            &outcome,
-            limit_move::now_secs(),
-            &who,
-            account.origin(&relay),
-        );
-        screenshot(b.store(), &entry, &stop, b.host_author().name);
-        Ok(entry)
+        roll_back_preview(b, &stop, &relay::base(), &account, &id, |entry| {
+            screenshot(b.store(), entry, &stop, b.host_author().name)
+        })
     })
     .await
+}
+
+/// Roll a preview back and log it. `logged` runs once the answer is logged, with the locks every
+/// change to a preview takes still held.
+fn roll_back_preview(
+    b: &KitchenBridge,
+    stop: &stop::Stop,
+    relay: &str,
+    account: &site_deploy::DeployAccount,
+    id: &str,
+    logged: impl FnOnce(&site_deploy::Entry),
+) -> R<site_deploy::Entry> {
+    let refused = || stopped_refusal(stop.is_stopped(), "site_roll_back");
+    preview_project(b.store(), id)?;
+    if let Some(err) = refused() {
+        return Err(err);
+    }
+    // Whose roll back this is, before any wait in which someone else can sign in.
+    let settled = account.settle();
+    let by = account.by();
+    let _changes = preview_cleanup::changing();
+    let project = preview_project(b.store(), id)?;
+    let write = b.preview_write(&project.id);
+    let _write = write.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(err) = refused() {
+        return Err(err);
+    }
+    let outcome = match settled {
+        Ok(()) => site_deploy::roll_back_at(relay, &account.token(), id),
+        Err(e) => site_deploy::not_rolled_back(e),
+    };
+    let who = site_deploy::Who {
+        by,
+        ..Default::default()
+    };
+    let entry = site_deploy::log_on(
+        b.store(),
+        id,
+        "roll_back",
+        &outcome,
+        limit_move::now_secs(),
+        &who,
+        account.origin(relay),
+    );
+    logged(&entry);
+    Ok(entry)
 }
 
 /// What Add CI would write into the project's repo (the whole file, shown before anything is
@@ -2934,8 +3014,9 @@ async fn kitchen_status(
 }
 
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
-/// starting its agents again (`restarting`), or that it couldn't (`restart_failed`, with
-/// kitchen's words as the message, which the window puts in details).
+/// starting its agents again (`restarting`), or that it couldn't (`restart_failed`), or that they
+/// aren't running (`not_running`), both with kitchen's words as the message, which the
+/// window keeps out of its own.
 fn revive_error(down: kitchen_revive::Down) -> UiError {
     match down {
         kitchen_revive::Down::Error(e) => e.into(),
@@ -2945,6 +3026,10 @@ fn revive_error(down: kitchen_revive::Down) -> UiError {
         },
         kitchen_revive::Down::Failed(problem) => UiError {
             kind: "restart_failed".into(),
+            message: problem,
+        },
+        kitchen_revive::Down::NotRunning(problem) => UiError {
+            kind: "not_running".into(),
             message: problem,
         },
     }
@@ -4154,6 +4239,25 @@ async fn pull_request_stage(
     .await
 }
 
+/// A project's pull requests with their tasks, and how far each has got.
+#[tauri::command]
+async fn ship_board(
+    b: State<'_, Bridge>,
+    stop: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<pull_requests::ship_board::ShipBoard> {
+    let go = stop.unstopped_since();
+    blocking(&b, move |b| {
+        Ok(pull_requests::ship_board::read(
+            b,
+            &id,
+            chat::now_ms(),
+            &go,
+        )?)
+    })
+    .await
+}
+
 /// Open an http(s) link from a reply in the default browser.
 #[tauri::command]
 async fn open_url(url: String) -> R<()> {
@@ -4246,14 +4350,15 @@ async fn bead_blocked_comments(
     .await
 }
 
-/// Bead id → when it last had a comment, for the named tasks that have one: the Board's
-/// "Last update" counts these as well as bd's `updated_at`, which comments leave alone.
+/// Bead id → when it last had a comment, for the named tasks that have one, or null when it
+/// couldn't be read: the Board's "Last update" counts these as well as bd's `updated_at`, which
+/// comments leave alone.
 #[tauri::command]
 async fn bead_activity(
     b: State<'_, Bridge>,
     id: String,
     beads: Vec<String>,
-) -> R<std::collections::BTreeMap<String, String>> {
+) -> R<beads::LastTimes> {
     blocking(&b, move |b| {
         Ok(beads::last_comments(
             b,
@@ -4454,6 +4559,36 @@ async fn accountable_history(
 #[tauri::command]
 async fn audit_log(b: State<'_, Bridge>, id: String) -> R<audit::Log> {
     blocking(&b, move |b| Ok(audit::read(b.store().dir(), &id)?)).await
+}
+
+/// The words of the message `entry` of project `id`'s audit log is about.
+#[tauri::command]
+async fn audit_message(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+    entry: String,
+) -> R<audit::Words> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        Ok(audit::words(b.store().dir(), &t, &id, &entry)?)
+    })
+    .await
+}
+
+/// Save an audit log, as Markdown, in ~/Downloads and show it in Finder. Returns the file's name.
+#[tauri::command]
+async fn audit_download(b: State<'_, Bridge>, name: String, text: String) -> R<String> {
+    blocking(&b, move |_| {
+        let to = library::save_markdown(&store::home().join("Downloads"), &name, &text)?;
+        // The copy is made either way; Finder not coming forward isn't worth an error.
+        let _ = links::reveal(&to);
+        Ok(to
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default())
+    })
+    .await
 }
 
 /// Make the member `member`, or with none whoever is called `name`, Accountable for `bead` as
@@ -4929,6 +5064,8 @@ struct SettingsView {
     /// Whether the watcher moves agents paused on a limit.
     move_paused: bool,
     backlog_sweep: bool,
+    /// Whether the hourly lead audit runs.
+    lead_audit: bool,
     /// Whether the Shipped chart counts this Mac's Claude Code and Codex sessions.
     agent_sessions: bool,
     /// Whether this Mac's token use goes to the Builder Index (Settings → Integrations).
@@ -5057,6 +5194,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             switch_at,
             move_paused: c.move_paused,
             backlog_sweep: c.backlog_sweep,
+            lead_audit: c.lead_audit,
             agent_sessions: !c.no_agent_sessions,
             builder_index: c.builder_index,
             builder_index_username,
@@ -5311,6 +5449,11 @@ async fn set_agent_sessions(b: State<'_, Bridge>, on: bool) -> R<bool> {
 #[tauri::command]
 async fn set_backlog_sweep(b: State<'_, Bridge>, enabled: bool) -> R<bool> {
     blocking(&b, move |b| Ok(b.set_backlog_sweep(enabled)?)).await
+}
+
+#[tauri::command]
+async fn set_lead_audit(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| Ok(b.set_lead_audit(on)?)).await
 }
 
 #[tauri::command]
@@ -5845,21 +5988,24 @@ async fn library_add_attachment(
 }
 
 /// Keep the picture of `sketch`, one the composer just attached, in project `id`'s Library as
-/// `title`, under the host's name. None when the Library already took that sketch.
+/// `title`, under the host's name. None when the Library already took that sketch, or takes it
+/// only once its message is sent (`Threads::keep_attached_sketch`).
 #[tauri::command]
 async fn library_add_sketch(
     b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
     id: String,
     sketch: String,
     title: String,
 ) -> R<Option<library::Shown>> {
+    let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         let store = b.store();
         let path = sketch::sent_pictures(store.dir(), &[sketch])
             .pop()
             .ok_or_else(|| BridgeError::Invalid("That sketch isn't saved on this Mac.".into()))?;
         let by = b.host_author().name;
-        let kept = sketch::keep_in_library(store, &id, &path, &title, &by, chat::now_ms())?;
+        let kept = t.keep_attached_sketch(store, &id, &path, &title, &by)?;
         Ok(kept.map(|item| item.shown(true)))
     })
     .await
@@ -6338,7 +6484,7 @@ fn memory_read_for(
             } = &mut state
             {
                 *ask_agents = config.sparkle_agents_pending(&id);
-                *ask_transcripts = config.sparkle_transcripts_pending(&id);
+                *ask_transcripts = b.sparkle_transcripts_pending(&id);
             }
             return Ok(state);
         }
@@ -6350,10 +6496,26 @@ fn memory_read_for(
             auth::while_user(&who, change).map_err(|e| e.to_string())
         };
         let now = chat::now_ms();
-        let (events, unkept) = memory_events(&id, events, &dir, now, &hold, &|| b.config(), || {
-            screens_of(b, &p, now, &|| stop.is_stopped())
-        });
-        let ask_transcripts = config.sparkle_transcripts_pending(&id);
+        // The swarm is named by its runtime id once, from this one copy of the project, before
+        // any lock and only when the host allowed sessions. Its screens are then read by that id
+        // alone, and each check compares it with the saved marks, so a mark saved during the
+        // read still holds and a move or a reused name can't swap the swarm that is read.
+        let read = if config.sparkle_transcripts_chosen(&id) {
+            b.memory_swarm(&p)
+        } else {
+            None
+        };
+        let swarm: Vec<String> = read.iter().map(|(swarm, _)| swarm.clone()).collect();
+        let allowed = || b.config().sparkle_transcripts_allowed(&id, &swarm);
+        let (events, unkept) = match &read {
+            Some((swarm, pinned)) => {
+                memory_events(&id, events, &dir, now, &hold, &|| b.config(), swarm, || {
+                    screens_of(b, pinned, now, &|| stop.is_stopped())
+                })
+            }
+            None => (events, false),
+        };
+        let ask_transcripts = b.sparkle_transcripts_pending(&id);
         let host = b.host_author().name;
         let asking = |state| memory_asking(state, ask_agents, ask_transcripts, unkept);
         let Some(seconds) = sparkle::needed_seconds(&dir, &id, &events, &host) else {
@@ -6379,6 +6541,7 @@ fn memory_read_for(
             &host,
             sparkle::WAIT,
             &|| b.config().sparkle_projects.contains(&id),
+            &allowed,
             &hold,
         );
         Ok(asking(state))
@@ -6414,12 +6577,16 @@ fn memory_asking(
     state
 }
 
-/// The events Memory reads for `id`: `events`, plus the agents' terminal sessions only when its
-/// host allowed them (`sparkle_transcripts_allowed`, asked of the live config `config` reads).
-/// Only then, and at most once a minute (`transcripts::due`), are the screens read (`screens`)
+/// The events Memory reads for `id`: `events`, plus the agents' terminal sessions of swarm
+/// `swarm` (a runtime id) only when its host allowed them and that swarm's lead was never handed
+/// the host's iMessage (`sparkle_transcripts_allowed`, asked of the live config `config` reads).
+/// Only then, and at most once a minute (`transcripts::due`), are the screens read (`screens`,
+/// from that swarm)
 /// and taken into the transcript log, while `hold` keeps the signed-in person steady and only if
-/// the config still allows them then; the log's chunks are added in time order. True beside them
-/// when the host allowed the sessions but their log can't be read or written, so none are kept.
+/// the config still allows them then; the log's chunks from that swarm are added in time order,
+/// only if it still allows them after that. True beside them when the host
+/// allowed the sessions but their log can't be read or written, so none are kept.
+#[allow(clippy::too_many_arguments)]
 fn memory_events(
     id: &str,
     mut events: Vec<chat::Event>,
@@ -6427,9 +6594,11 @@ fn memory_events(
     now: u64,
     hold: sparkle::Holder,
     config: &dyn Fn() -> store::Config,
+    swarm: &str,
     screens: impl FnOnce() -> Result<Vec<(String, Vec<String>)>, String>,
 ) -> (Vec<chat::Event>, bool) {
-    let allowed = || config().sparkle_transcripts_allowed(id);
+    let swarm_ids = [swarm.to_string()];
+    let allowed = || config().sparkle_transcripts_allowed(id, &swarm_ids);
     if !allowed() {
         return (events, false);
     }
@@ -6450,7 +6619,7 @@ fn memory_events(
                 return Ok(());
             }
             // `capture` tells the app log why.
-            unkept = transcripts::capture(dir, id, screens, now).is_err();
+            unkept = transcripts::capture(dir, id, swarm, screens, now).is_err();
             Ok(())
         });
         if let Some(e) = failed.or(kept.err()) {
@@ -6459,7 +6628,11 @@ fn memory_events(
             ));
         }
     }
-    events.extend(transcripts::events(dir, id));
+    // A mark that landed during the read keeps the log, but none of it goes.
+    if !allowed() {
+        return (events, false);
+    }
+    events.extend(transcripts::events(dir, id, swarm));
     events.sort_by_key(chat::Event::at);
     (events, unkept)
 }
@@ -6512,6 +6685,7 @@ async fn allow_memory_agents(b: State<'_, Bridge>, id: String) -> R<()> {
 
 /// One Memory read through `api`, kept in `dir` (the reader's own cache folder) with every
 /// change to it made through `hold`. `key` is `"own"` when `api` uses the person's own key.
+/// `sessions` says, just before lines go, whether the agents' terminal sessions still may.
 #[allow(clippy::too_many_arguments)]
 fn memory_read_in(
     api: &dyn sparkle::Api,
@@ -6524,18 +6698,22 @@ fn memory_read_in(
     host: &str,
     wait: std::time::Duration,
     still_on: sparkle::StillOn,
+    sessions: sparkle::StillOn,
     hold: sparkle::Holder,
 ) -> sparkle::MemoryState {
-    match sparkle::read_held(api, dir, id, name, events, host, wait, still_on, hold) {
+    match sparkle::read_held(
+        api, dir, id, name, events, host, wait, still_on, sessions, hold,
+    ) {
         Ok(sparkle::Read {
             moments,
             reading,
             feedback,
         }) => {
-            // A read that found no memories may be one that can't: Sparkle has no built-in
-            // memory kind. Asked only while none are found; a check that fails, or a list
-            // it can't read whole, says nothing rather than guess.
-            let missing = if moments.iter().any(|m| m.kind == "memory") {
+            // A kind with nothing found may be one Sparkle can't find: it builds in none of the
+            // catalog's. Asked until each has a find; a check that fails, or a list it can't
+            // read whole, says nothing rather than guess.
+            let found = |k: &String| moments.iter().any(|m| m.kind == *k);
+            let missing = if sparkle::CUSTOM_KINDS.iter().all(found) {
                 Vec::new()
             } else {
                 missing()
@@ -8166,7 +8344,8 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
 }
 
 /// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
-/// `approve`/`discard` (deny) a held message, `remove_agent` an Owner's approved `agent`, or
+/// `approve`/`discard` (deny) a held message, `remove_agent` an Owner's approved `agent`,
+/// `stop_agent` what the project's messages have one doing, or
 /// `close` the room.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -8209,6 +8388,12 @@ async fn room_act(
                 h.remove_agent(&m, agent.as_deref().unwrap_or_default()),
                 Vec::new(),
             ),
+            "stop_agent" => {
+                match h.stop_owner_agent(&m, agent.as_deref().unwrap_or_default(), sous) {
+                    Ok(frames) => (Ok(()), frames),
+                    Err(e) => (Err(e), Vec::new()),
+                }
+            }
             other => (Err(format!("unknown room action {other:?}")), Vec::new()),
         })?;
         Ok(r.view(&id))
@@ -9524,6 +9709,16 @@ async fn sketch_history_scene(
     .await
 }
 
+/// The drawing of the sketch attached as `sketch`, to edit it again.
+#[tauri::command]
+async fn sketch_scene(b: State<'_, Bridge>, id: String, sketch: String) -> R<String> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        Ok(sketch::scene(b.store().dir(), &sketch)?)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn screenshot_open_settings() -> R<()> {
     // one-shot: opens System Settings
@@ -9562,11 +9757,14 @@ async fn agent_paste_image(
 #[tauri::command]
 async fn agent_prompts(
     b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
     cooks: Vec<String>,
 ) -> R<agents::PromptRead> {
+    let s = Arc::clone(&s);
     blocking(&b, move |b| {
-        Ok(agents::prompts(b, &b.store().get_project(&id)?, &cooks)?)
+        let project = b.store().get_project(&id)?;
+        Ok(prompt_route::read(b, &project, &cooks, &|| s.is_stopped())?)
     })
     .await
 }
@@ -9771,6 +9969,63 @@ pub fn run() {
             }
         })
     };
+    // The host's iMessages into the thread and to the Concierge, once each, while turned on.
+    let imessage_watch = {
+        let (b, g) = (Arc::clone(&bridge), Arc::clone(&guest));
+        let t = Arc::clone(&threads);
+        presence::PresenceLoop::new(imessage_inbound::EVERY, move || {
+            let dir = b.store().dir().to_path_buf();
+            let Some(on) = imessage_inbound::setting(&dir) else {
+                return;
+            };
+            if !g.hosts(&on.project) {
+                return;
+            }
+            let project = match b.store().get_project(&on.project) {
+                Ok(p) => p,
+                Err(e) => {
+                    applog::write(&format!("The owner's iMessages: {e}"));
+                    return;
+                }
+            };
+            let source = imessage_inbound::PlowSource { b: &b };
+            let mut deliver = |from: &chat::FromImessage, body: &str| {
+                // To the swarm the mark was saved for, without finding it again.
+                let pinned = b.hold_imessage_session(&project)?;
+                t.send_from_host(
+                    &b,
+                    &project.id,
+                    &pinned,
+                    None,
+                    &chat::imessage_text(from, body),
+                    None,
+                    None,
+                    &[],
+                    false,
+                    None,
+                )
+                .map(drop)
+            };
+            // The host is told in the thread, without the message's words, which only Yoke's own
+            // refusals explain.
+            let mut gave_up = |from: &chat::FromImessage, e: &BridgeError| {
+                let why = match e {
+                    BridgeError::Refused(why) => Some(why.as_str()),
+                    _ => None,
+                };
+                let note = chat::imessage_undelivered_text(from.sent.as_deref(), why);
+                if let Err(e) = t.record_notice(&project, None, None, &note) {
+                    applog::write(&format!(
+                        "The owner's iMessage {} couldn't be noted as undelivered: {e}",
+                        from.message
+                    ));
+                }
+            };
+            if let Err(e) = imessage_inbound::tick(&dir, &source, &mut deliver, &mut gave_up) {
+                applog::write(&format!("The owner's iMessages: {e}"));
+            }
+        })
+    };
     let limit_watch = {
         let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
         let t = Arc::clone(&threads);
@@ -9844,6 +10099,31 @@ pub fn run() {
             }
         })
     };
+    // Once an hour, has one of each project's agents audit the Concierge's answers to the host.
+    let lead_audit_loop = {
+        let (b, t) = (Arc::clone(&bridge), Arc::clone(&threads));
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(lead_audit::EVERY, move || {
+            let running = || !s.is_stopped() && !b.config().no_ai_enabled;
+            if !running() {
+                return;
+            }
+            let projects: Vec<_> = match b.store().load_projects() {
+                Ok(p) => p.unwrap_or_default(),
+                Err(e) => return applog::write(&format!("Lead audit: {e}")),
+            };
+            let hosted: Vec<_> = projects.into_iter().filter(|p| g.hosts(&p.id)).collect();
+            let live = lead_audit::Live {
+                bridge: &b,
+                threads: &t,
+            };
+            let path = lead_audit::path(b.store().dir());
+            let on = b.config().lead_audit;
+            if let Err(e) = lead_audit::tick(&live, &path, &hosted, on, &running, chat::now_ms()) {
+                applog::write(&format!("Lead audit: {e}"));
+            }
+        })
+    };
     // Tells each project's Concierge its project id and how to answer in Yoke, once per engine.
     let brief_loop = {
         let b = Arc::clone(&bridge);
@@ -9855,6 +10135,17 @@ pub fn run() {
             }
             if let Err(e) = concierge_brief::tick(&b, &|id| g.hosts(id), &running) {
                 applog::write(&format!("Concierge briefs: {e}"));
+            }
+        })
+    };
+    // Sends the lead of each project its agents' permission prompts, whatever the window shows.
+    let prompt_loop = {
+        let b = Arc::clone(&bridge);
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(prompt_route::EVERY, move || {
+            let running = || !s.is_stopped();
+            if let Err(e) = prompt_route::tick(&b, &|id| g.hosts(id), &running) {
+                applog::write(&format!("Prompts for leads: {e}"));
             }
         })
     };
@@ -9896,9 +10187,6 @@ pub fn run() {
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
         presence::PresenceLoop::new(project_chat::EVERY, move || {
             let running = || !s.is_stopped();
-            if !running() {
-                return;
-            }
             let changed = |project: &str| {
                 if let Some(app) = window.get() {
                     use tauri::Emitter;
@@ -10100,8 +10388,12 @@ pub fn run() {
             presence_for_agents.start();
             stop.govern(Arc::clone(&informed_loop) as Arc<dyn stop::Halt>);
             informed_loop.start();
+            stop.govern(Arc::clone(&lead_audit_loop) as Arc<dyn stop::Halt>);
+            lead_audit_loop.start();
             stop.govern(Arc::clone(&brief_loop) as Arc<dyn stop::Halt>);
             brief_loop.start();
+            stop.govern(Arc::clone(&prompt_loop) as Arc<dyn stop::Halt>);
+            prompt_loop.start();
             stop.govern(Arc::clone(&bd_mirror_loop) as Arc<dyn stop::Halt>);
             bd_mirror_loop.start();
             stop.govern(Arc::clone(&tracker_upkeep_loop) as Arc<dyn stop::Halt>);
@@ -10143,6 +10435,8 @@ pub fn run() {
             app.manage(facts);
             stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
             limit_watch.start();
+            stop.govern(Arc::clone(&imessage_watch) as Arc<dyn stop::Halt>);
+            imessage_watch.start();
             stop.govern(Arc::clone(&autoscale_watch) as Arc<dyn stop::Halt>);
             autoscale_watch.start();
             let review = Arc::clone(&knightwatch_runner);
@@ -10374,7 +10668,9 @@ pub fn run() {
             arci_lists,
             arci_list_set,
             accountable_history,
+            audit_download,
             audit_log,
+            audit_message,
             bead_field_changes,
             host_name,
             canvas_load,
@@ -10386,6 +10682,7 @@ pub fn run() {
             open_url,
             pull_request,
             pull_request_stage,
+            ship_board,
             open_spoken_content,
             open_in_app,
             get_settings,
@@ -10474,6 +10771,7 @@ pub fn run() {
             set_switch_at,
             set_move_paused,
             set_backlog_sweep,
+            set_lead_audit,
             agent_sessions,
             set_agent_sessions,
             updater::app_version,
@@ -10594,7 +10892,9 @@ pub fn run() {
             guest_members,
             guest_channel_join,
             guest_hire,
+            guest_answer_agent_ask,
             guest_offer_agent,
+            owner_agent_ask,
             guest_withdraw_agent,
             own_agents_here,
             guest_link,
@@ -10638,6 +10938,7 @@ pub fn run() {
             sketch_history_removed,
             sketch_history_restore,
             sketch_history_scene,
+            sketch_scene,
             page_preview_open,
             screenshot_open_settings,
         ]);
@@ -10944,6 +11245,9 @@ mod tests {
         fn add(&self, _: &str, _: &[crate::sparkle::Turn]) -> Result<(), String> {
             Ok(())
         }
+        fn end(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
         fn follow(
             &self,
             _: &str,
@@ -10966,6 +11270,9 @@ mod tests {
             sent.extend(turns.iter().map(|t| t.text.clone()));
             Ok(())
         }
+        fn end(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
         fn follow(
             &self,
             _: &str,
@@ -10977,6 +11284,96 @@ mod tests {
     }
 
     const SECRET: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+
+    /// The swarm runtime's ids for the swarm project `p1` is in.
+    fn swarm() -> Vec<String> {
+        vec!["i1".into()]
+    }
+
+    #[test]
+    fn a_project_moved_out_of_a_swarm_never_sends_what_was_read_there() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let screen = |line: &str| -> Vec<String> { vec![line.into()] };
+        // Read in swarm i1 within a minute's gap, so its chunk is kept but the next read is due.
+        let (kept, _) = super::memory_events(
+            "p1",
+            Vec::new(),
+            d.path(),
+            1_000,
+            &|c| c(),
+            &|| config.clone(),
+            "i1",
+            || Ok(vec![("eng1".into(), screen("in the old swarm"))]),
+        );
+        assert_eq!(kept.len(), 1);
+        // i1's lead is then handed the host's iMessage, and the project moves to swarm i2.
+        config.hold_imessage_swarm(&swarm());
+        let (after, _) = super::memory_events(
+            "p1",
+            Vec::new(),
+            d.path(),
+            61_000,
+            &|c| c(),
+            &|| config.clone(),
+            "i2",
+            || Ok(vec![("eng1".into(), screen("in the new swarm"))]),
+        );
+        let texts: Vec<_> = after
+            .iter()
+            .map(|e| match e {
+                crate::chat::Event::AgentChat { text, .. } => text.as_str(),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(texts, ["(terminal session)\nin the new swarm"]);
+    }
+
+    #[test]
+    fn a_session_log_kept_before_an_imessage_mark_landed_mid_read_isnt_sent() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let config = std::cell::RefCell::new(config);
+        let live = || config.borrow().clone();
+        let screen: Vec<String> = ["o1", "o2", "o3", "> input", "? for shortcuts"]
+            .map(String::from)
+            .to_vec();
+        let (first, _) = super::memory_events(
+            "p1",
+            Vec::new(),
+            d.path(),
+            1_000,
+            &|c| c(),
+            &live,
+            "i1",
+            || Ok(vec![("eng1".into(), screen.clone())]),
+        );
+        assert_eq!(first.len(), 1, "a chunk is kept and sent: {first:?}");
+        // The next read: the swarm's lead is handed the host's iMessage while screens are read.
+        let (later, _) = super::memory_events(
+            "p1",
+            Vec::new(),
+            d.path(),
+            61_000,
+            &|c| c(),
+            &live,
+            "i1",
+            || {
+                config.borrow_mut().hold_imessage_swarm(&swarm());
+                Ok(vec![(
+                    "eng1".into(),
+                    [screen.clone(), vec!["n1".into()]].concat(),
+                )])
+            },
+        );
+        assert!(later.is_empty(), "no chunk is replayed: {later:?}");
+        assert!(
+            d.path().join("memory/transcripts-p1.json").exists(),
+            "the log kept before is left as it was"
+        );
+    }
 
     /// What Sparkle is sent for project `p1`'s Memory read under `config` at `now`, with one
     /// chat line and an agent whose screen is `screen`; and whether the screens were read at all.
@@ -11007,6 +11404,7 @@ mod tests {
             now,
             &|change| change(),
             &|| config.clone(),
+            "i1",
             || {
                 read.set(true);
                 Ok(vec![("eng1".into(), screen.to_vec())])
@@ -11023,6 +11421,7 @@ mod tests {
             &events,
             "",
             std::time::Duration::ZERO,
+            &|| true,
             &|| true,
             &|change| change(),
         );
@@ -11053,6 +11452,7 @@ mod tests {
                 now,
                 &|c| c(),
                 &|| config.clone(),
+                "i1",
                 || {
                     tries.set(tries.get() + 1);
                     Err("ssh: timed out".into())
@@ -11073,13 +11473,21 @@ mod tests {
         config.set_sparkle("p1", true);
         let config = std::cell::RefCell::new(config);
         let live = || config.borrow().clone();
-        let (events, _) =
-            super::memory_events("p1", Vec::new(), d.path(), 1_000, &|c| c(), &live, || {
+        let (events, _) = super::memory_events(
+            "p1",
+            Vec::new(),
+            d.path(),
+            1_000,
+            &|c| c(),
+            &live,
+            "i1",
+            || {
                 // The host unticks the project, which deletes the log, mid-read.
                 config.borrow_mut().set_sparkle("p1", false);
                 crate::transcripts::forget(d.path(), "p1");
                 Ok(vec![("eng1".into(), vec!["$ cargo test".into()])])
-            });
+            },
+        );
         assert!(events.is_empty(), "{events:?}");
         assert!(
             !d.path().join("memory/transcripts-p1.json").exists(),
@@ -11100,7 +11508,7 @@ mod tests {
         let reads = std::cell::Cell::new(0);
         let look = |now, hold: crate::sparkle::Holder| {
             let live = || config.clone();
-            super::memory_events("p1", Vec::new(), d.path(), now, hold, &live, || {
+            super::memory_events("p1", Vec::new(), d.path(), now, hold, &live, "i1", || {
                 reads.set(reads.get() + 1);
                 Ok(vec![("eng1".into(), vec!["$ cargo test".into()])])
             })
@@ -11149,6 +11557,7 @@ mod tests {
                 1_000,
                 &|c| c(),
                 &|| config.clone(),
+                "i1",
                 || {
                     read.set(true);
                     Ok(Vec::new())
@@ -11201,7 +11610,8 @@ mod tests {
         let store = crate::store::Store::new(d.path().into());
         let kitchen = crate::store::KitchenRef {
             host: "local".into(),
-            name: "k".into(),
+            // Unnamed, so the read never asks this Mac which swarm it is.
+            name: String::new(),
         };
         let quiet = store
             .add_project("Quiet", "/quiet", kitchen.clone())
@@ -11238,7 +11648,7 @@ mod tests {
             config.set_sparkle(&project.id, true);
             // Without this the read asks this Mac's own swarm and sign-in for the agents' screens.
             config.sparkle_transcript_projects.clear();
-            assert!(!config.sparkle_transcripts_allowed(&project.id));
+            assert!(!config.sparkle_transcripts_chosen(&project.id));
             config.no_ai_enabled = ai_off;
             store.save_config(&config).unwrap();
             let store = crate::store::Store::new(d.path().into());
@@ -11324,6 +11734,77 @@ mod tests {
     }
 
     #[test]
+    fn a_read_that_found_a_memory_still_says_which_other_kinds_are_missing() {
+        /// A Sparkle that finds one of each of `0`.
+        struct Finds(Vec<String>);
+        impl crate::sparkle::Api for Finds {
+            fn open(&self, _: &str) -> Result<String, String> {
+                Ok("cnv_1".into())
+            }
+            fn add(&self, _: &str, _: &[crate::sparkle::Turn]) -> Result<(), String> {
+                Ok(())
+            }
+            fn end(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn follow(
+                &self,
+                _: &str,
+                _: Option<&str>,
+                _: std::time::Duration,
+            ) -> Result<crate::sparkle::Followed, String> {
+                let found = |kind: &String| {
+                    serde_json::from_value(serde_json::json!({"id": kind, "kind": kind,
+                        "title": null, "text": "Ship it", "speaker": {"key": "person:Ana"},
+                        "turn_ids": ["sent-m1"]}))
+                    .unwrap()
+                };
+                Ok(crate::sparkle::Followed {
+                    moments: self.0.iter().map(found).collect(),
+                    ..Default::default()
+                })
+            }
+        }
+        let missing_after = |found: &[String]| {
+            let dir = tempfile::tempdir().unwrap();
+            let events = [crate::chat::Event::Sent {
+                ticket: None,
+                group_id: None,
+                unwatched: false,
+                id: "m1".into(),
+                at: 5,
+                text: "Ship it".into(),
+                to: "p".into(),
+                label: "AD".into(),
+                cook: None,
+                context: None,
+                author: Default::default(),
+            }];
+            let state = super::memory_read_in(
+                &Finds(found.to_vec()),
+                &|| vec!["gotcha".into()],
+                None,
+                dir.path(),
+                "p1",
+                "Search",
+                &events,
+                "",
+                std::time::Duration::ZERO,
+                &|| true,
+                &|| true,
+                &|change| change(),
+            );
+            match state {
+                crate::sparkle::MemoryState::Ready { missing, .. } => missing,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(missing_after(&["memory".into()]), ["gotcha"]);
+        // Every kind has a find, so there is nothing to ask Sparkle.
+        assert!(missing_after(&crate::sparkle::CUSTOM_KINDS).is_empty());
+    }
+
+    #[test]
     fn a_read_with_the_persons_own_key_keeps_its_cache_only_in_their_folder() {
         use crate::memory_store::root;
         let store = tempfile::tempdir().unwrap();
@@ -11353,6 +11834,7 @@ mod tests {
                 &events,
                 "",
                 std::time::Duration::ZERO,
+                &|| true,
                 &|| true,
                 hold,
             )
@@ -12007,6 +12489,165 @@ mod tests {
         }
     }
 
+    type Answer = Result<String, String>;
+    type SignIn = std::sync::Arc<std::sync::Mutex<Answer>>;
+
+    /// An account that answers as `now` says, which this launch hasn't loaded anyone for.
+    fn account_of(now: &SignIn) -> crate::site_deploy::DeployAccount {
+        let asked = std::sync::Arc::clone(now);
+        let source = std::sync::Arc::new(move || asked.lock().unwrap().clone());
+        crate::site_deploy::DeployAccount::asking(source, || None)
+    }
+
+    /// Rolls a preview back behind another change to it, with the sign-in answering `press`
+    /// before the wait and `later` after it. The answer, and how many requests were sent.
+    fn roll_back_after_a_wait(press: Answer, later: Answer) -> (crate::site_deploy::Entry, usize) {
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+        let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
+        let now = std::sync::Arc::new(std::sync::Mutex::new(press));
+        let account = account_of(&now).named(std::sync::Arc::new(|| {
+            Some(("user_a".into(), "Ana".into()))
+        }));
+        let write = rig.bridge.preview_write(&project.id);
+        let entry = std::thread::scope(|scope| {
+            let changing = write.lock().unwrap();
+            let roll_back = scope.spawn(|| {
+                super::roll_back_preview(&rig.bridge, &stop, &base, &account, &project.id, |_| {})
+            });
+            eventually("the roll back waits", || {
+                std::sync::Arc::strong_count(&write) == 3
+            });
+            *now.lock().unwrap() = later;
+            drop(changing);
+            roll_back.join().unwrap().unwrap()
+        });
+        let sent = seen.lock().unwrap().len();
+        (entry, sent)
+    }
+
+    #[test]
+    fn a_roll_back_that_waits_its_turn_is_still_the_account_that_pressed_it() {
+        use crate::site_deploy::tests::token_for;
+        let a = |n| Ok(token_for("user_a", n));
+        let (entry, sent) = roll_back_after_a_wait(a(1), a(2));
+        assert!(entry.ok, "{entry:?}");
+        assert_eq!(entry.account.as_deref(), Some("user_a"));
+        assert_eq!(entry.by.as_deref(), Some("Ana"));
+        assert_eq!(sent, 1);
+        let failed = |e: crate::auth::AuthError| Err(e.to_string());
+        let offline = || {
+            failed(crate::auth::AuthError::Failed(
+                "couldn't reach Clerk (Dns)".into(),
+            ))
+        };
+        let out = || failed(crate::auth::AuthError::SignedOut);
+        let b = || Ok(token_for("user_b", 1));
+        for (press, later, why) in [
+            (a(1), b(), "Someone else signed in to Yoke after you pressed Roll back, so nothing was rolled back. Log in with the account that deployed this preview to roll it back."),
+            (offline(), b(), "Yoke couldn't check your sign-in, so nothing was rolled back. Check the connection and try again."),
+            (a(1), offline(), "Yoke couldn't check your sign-in, so nothing was rolled back. Check the connection and try again."),
+            (out(), b(), "Log in to Yoke to roll the preview back."),
+            (a(1), out(), "Log in to Yoke to roll the preview back."),
+        ] {
+            let (entry, sent) = roll_back_after_a_wait(press, later);
+            assert!(!entry.ok, "{entry:?}");
+            assert_eq!(entry.reason.as_deref(), Some(why));
+            assert_eq!(sent, 0, "{why}");
+        }
+    }
+
+    #[test]
+    fn a_roll_back_that_cant_run_asks_nobody_who_is_signed_in() {
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let source = std::sync::Arc::new(|| -> Result<String, String> {
+            panic!("the sign-in was asked for")
+        });
+        let account = crate::site_deploy::DeployAccount::asking(source, || None);
+        let roll_back = |id: &str| {
+            super::roll_back_preview(
+                &rig.bridge,
+                &stop,
+                "http://127.0.0.1:9",
+                &account,
+                id,
+                |_| {},
+            )
+        };
+        assert!(roll_back("01GONE").is_err());
+        stop.stop("Ada");
+        assert_eq!(roll_back(&project.id).unwrap_err().kind, "stopped");
+    }
+
+    /// Deploys a static site, with `person` reading who is signed in for the log's name.
+    fn deploy_named(
+        now: &SignIn,
+        person: crate::site_deploy::SignedIn,
+    ) -> (crate::site_deploy::Entry, usize) {
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("index.html"), "hi").unwrap();
+        let project = rig.project(
+            crate::store::LOCAL,
+            "chef",
+            &folder.path().to_string_lossy(),
+        );
+        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+        let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
+        let account = account_of(now).named(person);
+        let entry = super::deploy_preview(
+            &rig.bridge,
+            &stop,
+            &base,
+            &account,
+            &project.id,
+            Default::default(),
+            |_, _| {},
+        )
+        .unwrap();
+        let sent = seen.lock().unwrap().len();
+        (entry, sent)
+    }
+
+    #[test]
+    fn a_deploy_is_never_one_persons_under_anothers_name() {
+        use crate::site_deploy::tests::token_for;
+        let a = || std::sync::Arc::new(std::sync::Mutex::new(Ok(token_for("user_a", 1))));
+        // Someone else signs in while Ana's name is being read.
+        let now = a();
+        let signs_in = std::sync::Arc::clone(&now);
+        let (entry, sent) = deploy_named(
+            &now,
+            std::sync::Arc::new(move || {
+                *signs_in.lock().unwrap() = Ok(token_for("user_b", 1));
+                Some(("user_a".into(), "Ana".into()))
+            }),
+        );
+        assert_eq!(entry.by.as_deref(), Some("Ana"));
+        assert!(!entry.ok, "{entry:?}");
+        assert_eq!(sent, 0);
+        // They signed in before the name was read: it isn't Ana's.
+        let (entry, _) = deploy_named(
+            &a(),
+            std::sync::Arc::new(|| Some(("user_b".into(), "Bo".into()))),
+        );
+        let named = (entry.account.as_deref(), entry.by.as_deref());
+        assert_eq!(named, (Some("user_a"), None));
+        // A token that doesn't say whose it is names nobody.
+        let now = std::sync::Arc::new(std::sync::Mutex::new(Ok("test-token".into())));
+        let (entry, _) = deploy_named(
+            &now,
+            std::sync::Arc::new(|| Some(("user_a".into(), "Ana".into()))),
+        );
+        assert!(entry.ok, "{entry:?}");
+        assert_eq!((entry.account, entry.by), (None, None));
+    }
+
     #[test]
     fn a_worker_that_builds_keeps_no_other_preview_waiting() {
         let (answer, uploads) = deploy_while(
@@ -12646,6 +13287,7 @@ mod tests {
             "chat_agent_action",
             "library_make_memories",
             "bd_init",
+            "sketch_scene",
         ] {
             assert_eq!(refused(&g, cmd, json!({ "id": "mine" })), None, "{cmd}");
             assert_eq!(refused(&g, cmd, json!({ "id": room })), no, "{cmd}");
