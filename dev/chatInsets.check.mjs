@@ -60,12 +60,15 @@ async function run(engine, view, width, channels, panel) {
       const beside = list && getComputedStyle(list).borderRightWidth !== '0px';
       const col = main.querySelector('.thread .col'); const composer = main.querySelector('.composer-wrap .col');
       const [l, r] = box(col);
+      // A thread bar's padding and hover border hang left of the column, so that what it shows lines up with it.
+      const start = (e) => (e.matches('.thread-bar') ? e.firstElementChild : e).getBoundingClientRect().left;
+      const bars = [...col.querySelectorAll('.msg.them + .thread-bar')].map((e) => Math.round(start(e) * 10) / 10);
       const out = [...col.querySelectorAll('*'), ...composer.querySelectorAll('*')].filter((e) => {
         if (e.closest('pre, .msg-menu') || !e.checkVisibility()) return false; // A message's menu button hangs in the margin.
-        const b = e.getBoundingClientRect(); return b.width > 1 && (b.left < l - 1 || b.right > r + 1);
+        const b = e.getBoundingClientRect(); return b.width > 1 && (start(e) < l - 1 || b.right > r + 1);
       }).map((e) => `${e.tagName}.${e.className} ${box(e)}`).slice(0, 5);
       const row = composer.querySelector('.vc-row').getBoundingClientRect(); const send = composer.querySelector('.vc-send').getBoundingClientRect();
-      return { send: Math.round(row.right - send.right), edges: [beside ? box(list)[1] : box(main)[0], box(main.querySelector('.rail-line'))[0]], messages: [l, r], composer: box(composer), panel: !!document.querySelector('aside.panel'), channels: !!list,
+      return { send: Math.round(row.right - send.right), edges: [beside ? box(list)[1] : box(main)[0], box(main.querySelector('.rail-line'))[0]], messages: [l, r], composer: box(composer), bars, panel: !!document.querySelector('aside.panel'), channels: !!list,
         narrow: main.classList.contains('narrow'), attached: composer.querySelectorAll('.attach-strip > *').length, out, sideways: main.querySelector('.thread').scrollWidth - main.querySelector('.thread').clientWidth };
     }, { panel, channels });
     console.log(`${name}: ${JSON.stringify(got)}`);
@@ -76,6 +79,8 @@ async function run(engine, view, width, channels, panel) {
     near(got.messages[0], got.composer[0], 'left edges of the messages and the message box');
     near(got.messages[1], got.composer[1], 'right edges of the messages and the message box');
     near(got.messages[0] - got.edges[0], got.edges[1] - got.messages[1], 'space left and right of the column');
+    assert.ok(got.bars.length, `${name}: a thread bar shows under a message on the left`);
+    for (const bar of got.bars) near(bar, got.messages[0], 'left edges of a thread bar\'s contents and the messages');
     assert.ok(got.send <= 12, `${name}: Send is ${got.send}px from the right edge of its row`);
     if (view === 'host') assert.equal(got.attached, 2, `${name}: a file and a picture are attached`);
     assert.deepEqual([got.out, got.sideways], [[], 0], `${name}: nothing sticks out of the column`);

@@ -25,7 +25,7 @@ import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
-import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
+import { callOwner, isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
 import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
@@ -64,7 +64,8 @@ export const chat = {
   beadsUnread: new Map<string, Map<string, ChatEvent>>(),
   /** Each project's beads' columns, for a chip's status dot. */
   beadColumns: new Map<string, Map<string, Column>>(),
-  /** Each project's chat messages that its beads cite, with the citing beads' ids. */
+  /** Each project's chat messages that its beads cite, with the citing beads' ids; no entry until
+   *  the project's task list has been read. */
   filedFor: new Map<string, Map<string, string[]>>(),
   /** Each project's in-progress beads by assignee, for an agent's task pill. */
   beadClaims: new Map<string, Map<string, string>>(),
@@ -201,6 +202,8 @@ export function resetTracker(p: Project) {
   noted.delete(p.id);
   noteBeads(p.id, []);
   noted.delete(p.id);
+  // Which asks the new tracker's tasks cite isn't known until it is read.
+  chat.filedFor.delete(p.id);
   void loadBeadIds(p.id);
 }
 
@@ -557,7 +560,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
 export async function steerMessage(p: Project, text: string, context?: string): Promise<boolean> {
   const why = steerRefusal(roleIn(p.id), routeIn(p, text), context, state.joined?.access);
   if (typeof why === "string") {
-    chat.sendError.set(p.id, why);
+    chat.sendError.set(p.id, callOwner(why, p.id));
     render();
     return false;
   }
@@ -784,7 +787,7 @@ export async function agentRequestAction(p: Project, id: string, action: "cancel
     return null;
   } catch (error) {
     await poll(p.id);
-    return agentActionError(error);
+    return callOwner(agentActionError(error), p.id);
   } finally {
     agentActions.delete(key);
     render();

@@ -61,6 +61,8 @@ interface SettingsData {
   /** Whether the watcher moves agents paused on a limit to another of the person's accounts. */
   move_paused?: boolean;
   backlog_sweep: boolean;
+  /** Whether one of each project's agents audits the Concierge's answers to the host every hour. */
+  lead_audit?: boolean;
   /** Whether the Shipped chart counts this Mac's Claude Code and Codex sessions, the host's own and their agents'. */
   agent_sessions?: boolean;
   /** Whether this Mac's Claude Code and Codex token use goes to the Builder Index; off unless turned on. */
@@ -229,6 +231,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let data: SettingsData | null = null;
   let status = "";
   let pendingSweep: boolean | null = null;
+  let pendingLeadAudit: boolean | null = null;
+  const leadAuditSlot = h("div", { class: "lead-audit" });
   let pendingSessions: boolean | null = null;
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
 
@@ -406,6 +410,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       h("p", { class: "help" }, "Risk thresholds still apply to automatic deploys. Overrides replace this level’s defaults."),
       h("label", { class: "check" }, ownerMerges, "Merge what Admins ask for without asking me"),
       h("p", { class: "help", id: "owner-merges-help" }, "Only at YOLO, and only for people let in to the project as an Admin, whether by you or by another Admin. Their PRs merge below your merge threshold, after checks and review. At or above it, they wait for you.")),
+    leadAuditSlot,
     h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
     settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
     h("p", { class: "help" }, "YOLO stays off until you save it, and saving another level turns it off. At YOLO, requests from people in your projects go to your agents without your Approve, including ones already waiting, except agents you set to another level. PRs an Admin asked for merge below your merge threshold without asking you; Fine-tune this level turns that off. You answer for what your agents do, whoever asked. ", docsLink, docsNote),
@@ -611,6 +616,21 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       sweepBox.disabled = true;
       void save(() => call("set_backlog_sweep", { enabled }), "", () => { pendingSweep = null; });
     });
+
+    const leadAuditBox = h("input", { type: "checkbox", name: "lead_audit" });
+    leadAuditBox.checked = pendingLeadAudit ?? d?.lead_audit ?? false;
+    leadAuditBox.disabled = d === null || pendingLeadAudit !== null;
+    leadAuditBox.addEventListener("change", () => {
+      if (!d || pendingLeadAudit !== null) return;
+      const on = leadAuditBox.checked;
+      pendingLeadAudit = on;
+      leadAuditBox.disabled = true;
+      void save(() => call("set_lead_audit", { on }), "", () => { pendingLeadAudit = null; });
+    });
+    leadAuditSlot.replaceChildren(
+      h("label", { class: "check" }, leadAuditBox, "Audit the Concierge's answers to me every hour"),
+      settingsHelp("Once an hour, Yoke sends the hour's messages from you to each project's Concierge, with its answers, to another of the project's agents. It scores how much admin you did that the Concierge should have, and files a task for each lesson it learns. The score shows in the project's chat. That agent sends what it reads to its own model provider. Stop and AI off pause it."),
+    );
 
     const sessionsBox = h("input", { type: "checkbox", name: "agent_sessions" });
     sessionsBox.checked = pendingSessions ?? d?.agent_sessions ?? true;
