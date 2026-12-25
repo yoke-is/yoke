@@ -846,8 +846,6 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
     let mut s = shared.lock();
     let why = match done {
         Ok((commit, tip)) => {
-            let tried = s.backup.tried.get(id);
-            let waits = tried.is_some_and(|all| more.iter().any(|c| all.contains_key(c)));
             for (id, _) in landed {
                 s.backup.saved.takes.remove(&id);
             }
@@ -857,11 +855,17 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
             t.sent = Some(commit.clone());
             (t.sent_to, t.tip) = (Some(repo.remote.clone()), Some(tip));
             t.unheard = None;
-            // What is left and wasn't tried yet is looked at now.
-            if !waits && (more.is_empty() || t.why.as_deref() != Some(FAILED)) {
+            // What is left is looked at now, but one that itself didn't go waits, and is why.
+            let own = [FAILED, BEHIND, PARTIAL];
+            let waits = t.why.as_deref().is_some_and(|w| own.contains(&w));
+            let clear = more.is_empty() || !waits;
+            if clear {
                 t.why = None;
             }
             t.unsaved = more;
+            if clear {
+                s.backup.tried.remove(id);
+            }
             // It went with no answer: the remote is private after all.
             s.backup.saved.asks.remove(&take.project);
             s.backup.keep();

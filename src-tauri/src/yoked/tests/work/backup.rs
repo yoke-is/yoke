@@ -1829,7 +1829,7 @@ fn a_folder_in_another_repository_is_said_to_be() {
 }
 
 #[test]
-fn a_reason_stays_while_the_commit_it_is_of_waits_for_another_try() {
+fn a_commit_that_waits_goes_at_once_when_what_held_it_up_is_over() {
     let mut r = project(private, NEVER_AGAIN);
     let mut a = r.worker("a1");
     let mut s = r.server(LEASE, json!([]));
@@ -1837,16 +1837,19 @@ fn a_reason_stays_while_the_commit_it_is_of_waits_for_another_try() {
     // Only as far as knowing who can read it.
     r.n.shared.lock().backup.seen = unknown;
     fs::rename(r.at("remote.git"), r.at("away")).unwrap();
-    commit(&a.folder, "one");
+    let one = commit(&a.folder, "one");
     s.sees_why(&mut r, "couldn't be reached");
     fs::rename(r.at("away"), r.at("remote.git")).unwrap();
     r.n.shared.lock().backup.seen = private;
     git(&a.folder, &["checkout", "-q", "--detach", "main"]);
     let two = commit(&a.folder, "two");
-    s.sees(&r, "t-1", &two);
-    wait_for("the push to be noted", &|| r.log_count("work.saved") == 1);
+    let remote = r.at("remote.git");
+    s.serve_until("both on the remote", &|| {
+        let all = git(&remote, &["log", "--all", "--format=%H"]);
+        all.contains(&one) && all.contains(&two)
+    });
     looks(&mut s);
-    assert!(r.why().contains("couldn't be reached"), "{}", r.why());
+    assert_eq!(r.shown()["not_saved"], json!([]));
 }
 
 /// A path whose git hangs the first time it lists commits, and notes in `reading` that it did.
