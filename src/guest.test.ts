@@ -129,9 +129,34 @@ describe("the web app's window once signed in", () => {
     await loadInvitations();
     expect(app.call.mock.calls.map((c) => c[0])).not.toContain("guest_open");
     listed = { ...onMac, on_mac: undefined };
+    app.state.mode = { kind: "add" };
+    await loadInvitations();
+    expect(app.call.mock.calls.map((c) => c[0])).not.toContain("guest_open");
+    app.state.mode = { kind: "view" };
     await loadInvitations();
     await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("mac"));
     expect(app.call).toHaveBeenCalledWith("guest_open", { room: "mac" });
+  });
+
+  it("opens a moved project with another one open, and tries again after an open that failed", async () => {
+    const { loadInvitations } = await import("./guest");
+    Object.assign(app.state, { role: "guest", joined: view({ room: "srv" }), projects: [onServer, onMac], selected: "mac" });
+    app.loadProjects.mockImplementationOnce(async () => void (app.state.projects = [onServer, { ...onMac, on_mac: undefined }]));
+    let refuse = true;
+    const opens = () => app.call.mock.calls.filter((c) => c[0] === "guest_open").length;
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "guest_open" && refuse) throw { kind: "failed", message: "no answer" };
+      return cmd === "web_invites" ? { invites: [], failed: false } : cmd === "guest_open" ? view({ room: "mac" }) : null;
+    });
+    await loadInvitations();
+    await vi.waitFor(() => expect(opens()).toBe(1));
+    refuse = false;
+    await new Promise((r) => setTimeout(r));
+    await loadInvitations();
+    await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("mac"));
+    app.state.selected = "mac";
+    await loadInvitations();
+    expect(opens()).toBe(2);
   });
 
   it("lists the projects when only the window's first read of them failed", async () => {
