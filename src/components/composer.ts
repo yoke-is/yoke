@@ -315,7 +315,7 @@ function toChannel(p: Project) {
   const live = built && current?.id === p.id ? built : null;
   if (live) {
     drafts.set(p.id, live.text.value);
-    keepWait(p.id, live);
+    keepWait(p.id, live, live.text.value);
   }
   swapPlace(p.id, "");
   if (live) take(live, p, "");
@@ -624,8 +624,8 @@ async function switchTo(b: Built) {
       handedOff += 1;
       b.note.textContent = `Finishing what you said${old.id === to.id ? "" : ` to ${old.name}`}…`;
       b.note.hidden = false;
-      keepWait(old.id, b);
       const words = await b.vc.controller.handOff();
+      keepWait(old.id, b, words);
       keepDraft(old.id, words);
       take(b, to, place);
     }
@@ -659,9 +659,11 @@ const mic = handover({
       // A redraw that fails still lets the words go to the drafts, and stops holding up updates.
       if (b) {
         try {
-          if (p) keepWait(p.id, b);
           const words = await b.vc.controller.release();
-          if (p) keepDraft(p.id, words);
+          if (p) {
+            keepWait(p.id, b, words);
+            keepDraft(p.id, words);
+          }
         } finally {
           lettingGo = false;
           b.vc.destroy();
@@ -679,9 +681,9 @@ export function composerShown() {
   built?.vc.refreshFront();
 }
 
-/** What project `id`'s box holds goes on waiting for Send where it is kept. */
-function keepWait(id: string, b: Built) {
-  if (b.vc.controller.view().pauseWontSend && b.text.value.trim()) waitForSend.set(id, true);
+/** `words`, let go by project `id`'s box, go on waiting for Send where they are kept. */
+function keepWait(id: string, b: Built, words: string) {
+  if (b.vc.controller.view().pauseWontSend && words.trim()) waitForSend.set(id, true);
 }
 
 /** Keep `words` as a project's draft, after any sent earlier that came back meanwhile. */

@@ -1677,6 +1677,36 @@ describe("a voice note's words", () => {
     }
   });
 
+  it("hold what was said just before the note, though it is heard as the box moves on", async () => {
+    const { VoiceController } = await import("../voice/controller");
+    const q = { ...p, id: "q", name: "Other" };
+    app.state.projects.push(q);
+    draw();
+    await flush();
+    // The last words reach the box while it lets go.
+    const waits = vi.spyOn(VoiceController.prototype, "waitForSend");
+    const handOff = vi.spyOn(VoiceController.prototype, "handOff").mockImplementationOnce(async function (this: InstanceType<typeof VoiceController>) {
+      this.waitForSend();
+      return "said before the note";
+    });
+    const show = async (to: object) => {
+      document.body.replaceChildren(composer.composer(to as never));
+      await flush();
+    };
+    try {
+      expect(box().value).toBe("");
+      await show(q);
+      waits.mockClear();
+      await show(p);
+      expect(box().value).toBe("said before the note");
+      expect(waits).toHaveBeenCalledTimes(1);
+    } finally {
+      handOff.mockRestore();
+      waits.mockRestore();
+      app.state.projects.pop();
+    }
+  });
+
   it("are for that channel too when another project's box was open as they came", async () => {
     const rest = call.getMockImplementation()!;
     let heard!: (words: string) => void;

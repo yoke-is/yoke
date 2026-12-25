@@ -568,7 +568,6 @@ export class VoiceController {
   /** A voice note has the mic: what is in the box, and what was said before it but is still being
    *  transcribed, waits for Send, since the note's words are to join it. */
   noteTakesMic(): void {
-    if (this.forNote) return;
     this.forNote = true;
     this.waitForSend();
   }

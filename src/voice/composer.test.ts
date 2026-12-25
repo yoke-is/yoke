@@ -989,6 +989,34 @@ describe("a voice note beside a box in use", () => {
     expect((await sentAfterNote("transcribing", "Ship the memo to everyone today. Send it.")).sent).toEqual([]);
   });
 
+  it("holds a draft typed since an earlier note, though nothing was said between them", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { vc, sent, emit } = await mount();
+      noteHasMic(true);
+      noteHasMic(false);
+      vc.controller.typed("First.");
+      vc.controller.sendNow();
+      await flush();
+      vc.controller.typed("Ship the memo to everyone today.");
+      noteHasMic(true);
+      noteHasMic(false);
+      emit({ type: "speaking", speaking: true });
+      emit({ type: "speaking", speaking: false });
+      emit({ type: "speech-end" });
+      for (let i = 0; i < 40; i++) {
+        vi.setSystemTime(Date.now() + 1000);
+        vc.controller.tick();
+        await flush();
+      }
+      expect(sent).toEqual(["First."]);
+    } finally {
+      noteHasMic(false);
+      vi.useRealTimers();
+    }
+  });
+
   it("sends on a pause again once more is said after it", async () => {
     const { sent } = await sentAfterNote("transcribing", undefined, "Then tell Ana it is ready.");
     expect(sent).toEqual(["Ship the memo to everyone today. Then tell Ana it is ready."]);
