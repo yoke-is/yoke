@@ -18,18 +18,28 @@ struct Request {
     emoji: String,
 }
 
-/// The reply sources (`replySources.ts`) a reaction can name in `events`: a person's message
-/// (`message|id`), a reply file (`reply|id|file`) and a post (`posted|id`).
+/// The reply source (`replySources.ts`) by which a reaction names `e`: a person's message
+/// (`message|id`), a reply file (`reply|id|file`) or a post (`posted|id`).
+fn source(e: &Event) -> Option<String> {
+    match e {
+        Event::Sent { id, .. } | Event::Steered { id, .. } => Some(format!("message|{id}")),
+        Event::Reply { id, file, .. } => Some(format!("reply|{id}|{file}")),
+        Event::Posted { id, .. } => Some(format!("posted|{id}")),
+        _ => None,
+    }
+}
+
+/// The reply sources a reaction can name in `events`.
 fn targets(events: &[Event]) -> HashSet<String> {
-    events
-        .iter()
-        .filter_map(|e| match e {
-            Event::Sent { id, .. } | Event::Steered { id, .. } => Some(format!("message|{id}")),
-            Event::Reply { id, file, .. } => Some(format!("reply|{id}|{file}")),
-            Event::Posted { id, .. } => Some(format!("posted|{id}")),
-            _ => None,
-        })
-        .collect()
+    events.iter().filter_map(source).collect()
+}
+
+/// The line of `events` that the reaction at line `at` is on; none for any other line.
+pub(crate) fn reacted_to(events: &[Event], at: usize) -> Option<usize> {
+    let Event::Reaction { target, .. } = events.get(at)? else {
+        return None;
+    };
+    (events[..at].iter()).rposition(|e| source(e).as_ref() == Some(target))
 }
 
 /// Whether `a` and `b` are the same person or agent, as the window counts them (`whoKey` in
