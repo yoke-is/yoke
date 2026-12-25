@@ -533,9 +533,10 @@ const TO_REFRESH_MS = 15_000;
 
 /** The message the words typed in `p`'s composer go out as, with what's attached to it now. */
 function assemble(p: Project, text: string) {
-  const about = refs.get(p.id);
-  const mentions = taskMentions.get(p.id);
-  const pasted = pastes.get(p.id) ?? [];
+  const g = going.get(p.id);
+  const about = refs.get(p.id) === g?.about ? undefined : refs.get(p.id);
+  const mentions = taskMentions.get(p.id)?.filter((x) => !g?.mentions.includes(x));
+  const pasted = (pastes.get(p.id) ?? []).filter((x) => !g?.pasted.includes(x));
   // References are context, never leading @names that could route to an agent.
   const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
   // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
@@ -543,7 +544,7 @@ function assemble(p: Project, text: string) {
   const lead = references.length ? leadingMention(text) : null;
   const split = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
   const words = references.reduceRight((w, id) => withRef(id, w), split ? text.slice(split).trimStart() : text);
-  const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
+  const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)), g?.sent);
   return { about, mentions, pasted, references, outgoing };
 }
 
@@ -573,8 +574,12 @@ function showTo(b: Built) {
   b.to.hidden = !said;
 }
 
-/** What the box's message answers: the one chosen, else the thread it is written in. */
-const answering = (p: Project): ReplyReference | null => replyFor(p.id) ?? (placeOf(p.id) ? threadReply(p, placeOf(p.id)) : null);
+/** What the next message answers: its chosen Reply, else the thread it is written in. */
+const answering = (p: Project): ReplyReference | null => {
+  const chosen = replyFor(p.id);
+  return (chosen !== going.get(p.id)?.reply ? chosen : null)
+    ?? (placeOf(p.id) ? threadReply(p, placeOf(p.id)) : null);
+};
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
 function withRef(id: string | undefined, text: string): string {
