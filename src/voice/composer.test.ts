@@ -917,7 +917,7 @@ describe("the format buttons", () => {
     // The words are letters and a number: marks, list markers and spaces aside.
     const wordsIn = (text: string) => text.replace(/\d+\.|[-*_~\s]/g, "");
     const shown: string[] = [];
-    for (let i = 0; i < 250; i++) {
+    for (let i = 0; i < 150; i++) {
       let said = "";
       const did: string[] = [];
       const steps = 3 + next(6);

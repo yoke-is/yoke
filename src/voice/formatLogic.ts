@@ -297,12 +297,9 @@ function fenceBreak(text: string, block: FormatSpan): DraftEdit | null {
   return { start: from, end, insert: `\n${quote}`, from: block.end, to: block.end };
 }
 
-/** What goes ahead of words put at the end of `text`: a new line where that is a code block's closing
- *  fence, in the block's own quote. */
-export function pastFence(text: string): string {
-  const block = formatSpans(text).find((s) => s.kind === "fence" && s.close && s.end === text.length);
-  const tail = block && fenceTail(text.slice(text.lastIndexOf("\n") + 1));
-  return tail && !tail.after ? `\n${tail.quote}` : "";
+/** Whether `text` ends on a code block's closing line, where the chat draws no words. */
+export function endsInFence(text: string): boolean {
+  return formatSpans(text).some((s) => s.kind === "fence" && s.close > 0 && s.end === text.length);
 }
 
 /** What typing at `caret` leaves to do after a code block's closing fence, so that the words show. */

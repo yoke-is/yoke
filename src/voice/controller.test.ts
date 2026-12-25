@@ -109,7 +109,7 @@ describe("joinTranscript", () => {
     expect(joinTranscript("Hello.", "  ")).toBe("Hello.");
     // The chat draws no words on a code block's closing line.
     expect(joinTranscript("```\nnpm ci\n```", "App, run this.")).toBe("```\nnpm ci\n```\nApp, run this.");
-    expect(joinTranscript("> ```\n> a\n> ``` ", "Run this.")).toBe("> ```\n> a\n> ```\n> Run this.");
+    expect(joinTranscript("> ```\n> a\n> ``` ", "Run this.")).toBe("> ```\n> a\n> ```\nRun this.");
     expect(joinTranscript("```\nnpm ci", "test")).toBe("```\nnpm ci test");
     expect(joinTranscript("```\nnpm ci\n```\nApp,", "run this.")).toBe("```\nnpm ci\n```\nApp, run this.");
   });
@@ -563,6 +563,20 @@ describe("hands-free sends (yoke-07q)", () => {
 
   it("logs only names the Rust side accepts", () => {
     expect({ events: [...LOG_EVENTS], fields: [...LOG_FIELDS] }).toEqual(voiceLog);
+  });
+});
+
+describe('spoken "send it" after a code block', () => {
+  it.each(["```\nnpm ci\n```", "```\nnpm ci\n``` ", "> ```\n> a\n> ```"])("sends the block alone: %j", async (draft) => {
+    const { c, fb, sent, advance } = await setup("speak");
+    c.typed(draft);
+    advance(5_000);
+    fb.emit({ type: "speaking", speaking: true });
+    fb.emit({ type: "speaking", speaking: false });
+    fb.emit({ type: "partial", text: "Send it." });
+    fb.emit({ type: "speech-end" });
+    advance(1_000);
+    expect(sent).toEqual([draft.trim()]);
   });
 });
 
