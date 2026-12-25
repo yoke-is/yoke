@@ -1263,6 +1263,9 @@ export function roomMembers(p: Project): Member[] | null {
   return r?.members ?? null;
 }
 
+/** Whether project `p` was read and has no room: it was never shared, or sharing ended. */
+export const noRoom = (p: Project): boolean => rooms.get(p.id) === null;
+
 /** What pressing a member's circle does: open their panel, and whether it is the one open now. */
 export interface AvatarPick {
   open: (m: Member) => void;

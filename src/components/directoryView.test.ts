@@ -255,7 +255,7 @@ it("follows who joins the host's project, and their own agent, while People is o
   watchRooms();
   const changed = () => listen.mock.calls.find(([event]) => event === "room-changed")![1]({ payload: "q" });
   const real = app.call.getMockImplementation()!;
-  let room: object = { members: [] };
+  let room: object | null = { members: [] };
   app.call.mockImplementation(async (cmd, args) => (cmd === "room_view" && args?.id === "q" ? room as never : real(cmd, args)));
   const lee = () => directoryView().querySelector('section[aria-label="Lee"]');
   leaveDirectory();
@@ -271,7 +271,17 @@ it("follows who joins the host's project, and their own agent, while People is o
     room = { ...room, owner_agents: [] };
     await changed();
     expect(lee()!.querySelector(".dir-agent-count")!.textContent).toBe("No agents");
+    const joined = room;
     room = { members: [] };
+    await changed();
+    expect(lee()).toBeNull();
+    // Sharing ended: no one from before shows again.
+    room = joined;
+    leaveDirectory();
+    directoryView();
+    await changed();
+    expect(lee()).not.toBeNull();
+    room = null;
     await changed();
     expect(lee()).toBeNull();
   } finally {

@@ -12,7 +12,7 @@ import { roleName } from "../roleNames";
 import { initials } from "../memberAvatarsLogic";
 import { askMembers } from "../ownerRoster";
 import type { SharedOwnerAgent } from "../ownerAgentsLogic";
-import { hostOwnerAgents, roomMembers } from "../room";
+import { hostOwnerAgents, noRoom, roomMembers } from "../room";
 import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
 import { openAgent, openPerson, openPersonInbox } from "./directoryOpen";
@@ -119,7 +119,7 @@ export function currentDirectory(): Person[] {
       const local = p.kitchen.host === "local";
       // The room as this window keeps it up to date, once it has it. People and their agents come from
       // one copy of it, so an agent never shows without its person.
-      const live = v ? null : roomMembers(p);
+      const live = v ? null : roomMembers(p) ?? (noRoom(p) ? [] : null);
       // One still waiting for the host's Approve isn't in the project yet.
       const ownAgents = v ? (st && typeof st === "object" && "agents" in st ? st.owner_agents : undefined) : (live ? hostOwnerAgents(p) : ownAgentsRead.get(p.id) ?? []).filter((a) => !a.waiting);
       return { id: p.id, name: p.name, ownAgents, members: v ? joinedPeople(p.id) : live ?? members.get(p.id) ?? [], agents, remote: isRemoteAgent(p), mac: v ? "the project owner's Mac" : local ? "this Mac" : p.kitchen.host };
