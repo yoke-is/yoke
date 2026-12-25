@@ -19,7 +19,10 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod key_change;
+mod owner_asks;
+
 pub use key_change::{HostKeys, KeyChange, KeyRelay, KeyState, Why, CHANGING};
+pub use owner_asks::OwnerAgentRef;
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -162,9 +165,9 @@ fn undelivered(error: String) -> Ack {
 const LIBRARY_UNREADABLE: &str = "The Library on the project owner's Mac can't be read right now.";
 
 /// What an Owner's Memory ask hears while the host's app can't tell whose Memory to read.
-const MEMORY_UNREADY: &str = "The host's Memory isn't ready yet. Try again in a moment.";
+const MEMORY_UNREADY: &str = "The owner's Memory isn't ready yet. Try again in a moment.";
 /// What an Owner's Memory ask hears when the host hasn't turned Memory on for the project.
-pub(crate) const MEMORY_OFF: &str = "The host hasn't turned on Memory for this project.";
+pub(crate) const MEMORY_OFF: &str = "The owner hasn't turned on Memory for this project.";
 
 /// Whether the host ticked `project` for Memory, as its saved settings say. Settings that
 /// can't be read are not taken to mean it's off.
@@ -234,9 +237,10 @@ impl RoomRole {
         }
     }
 
+    /// What people read. "Owner" is the project's one Owner, its host.
     pub fn label(self) -> &'static str {
         match self {
-            RoomRole::Owner => "Owner",
+            RoomRole::Owner => "Admin",
             RoomRole::Lead => "Team lead",
             RoomRole::Collaborator => "Collaborator",
             RoomRole::Viewer => "Viewer",
@@ -299,6 +303,10 @@ pub struct Held {
     /// The channel they sent it in; none for General.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
+    /// That channel was private when the host's app took this in: so it stays its people's,
+    /// though the channel is opened before this goes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_private: bool,
     /// Its request is in the project's audit log. Not yet for one waiting for Admit, or one held
     /// by a version of Yoke that didn't enter it: the host's answer enters it first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -623,6 +631,12 @@ pub struct Room {
     /// The members whose Yoke has said it can read private channels (`dm::Sealed::Reads`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     channel_readers: BTreeSet<String>,
+    /// The members whose Yoke has said it takes messages for their own agents (`Reads::asks`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    ask_takers: BTreeSet<String>,
+    /// The messages to Owners' own agents whose answers haven't come (`owner_asks`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    asked: Vec<owner_asks::Asked>,
     /// Message id → channel, for what the room was sent before each message said its channel
     /// (`Placed`); none until the first round of a Yoke that says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1004,6 +1018,11 @@ pub trait Sous {
     fn today(&self) -> String {
         crate::request_cap::today()
     }
+    /// Keep `line` of an exchange with an Owner's own agent (an [`Event::Bot`]) in the thread.
+    fn record_line(&self, line: &Event) -> Result<(), String> {
+        let _ = line;
+        Err("This project's chat can't be written to here.".into())
+    }
     /// The room's thread after collecting replies.
     fn thread(&self) -> Result<Vec<Event>, String>;
     /// Whether the project moved to its server, which then carries its chat
@@ -1064,7 +1083,7 @@ pub trait Sous {
         _choices: &[Entry],
         _expect: crate::accountable::Expect,
     ) -> Result<crate::accountable::Changed, String> {
-        Err("The host's Yoke can't change who is Accountable".into())
+        Err("The owner's Yoke can't change who is Accountable".into())
     }
     /// `text` typed into `cook`'s live session for `author`, with the host's checks.
     fn steer(
@@ -1074,7 +1093,7 @@ pub trait Sous {
         _author: &Author,
         _message: Option<String>,
     ) -> Result<Event, String> {
-        Err("The host's Yoke can't steer agents".into())
+        Err("The owner's Yoke can't steer agents".into())
     }
     /// Cancel unanswered `message` if room member `member` sent it, as the host's own cancel does.
     fn cancel(&self, _message: &str, _member: &str) -> Result<(), String> {
@@ -1084,7 +1103,7 @@ pub trait Sous {
     /// under the host's own agent login, as the host's Add agents starts one. Whether the asker
     /// may is the room's check, made before this.
     fn hire(&self, _name: &str, _backend: &str) -> Result<(), String> {
-        Err("The host's Yoke can't add agents".into())
+        Err("The owner's Yoke can't add agents".into())
     }
     /// `hire`, then `done` with how it went: off the room's thread where this sous can, so a
     /// slow start doesn't hold up the room's other frames. Here it runs in place.
@@ -1105,7 +1124,7 @@ pub trait Sous {
         _by: &str,
         _expect: usize,
     ) -> Result<crate::jobs::View, String> {
-        Err("The host's Yoke can't change jobs".into())
+        Err("The owner's Yoke can't change jobs".into())
     }
 }
 
@@ -1209,6 +1228,9 @@ struct GuestSend {
     /// The channel it is sent in, which the host checks they can read; none for General.
     #[serde(default)]
     channel: Option<String>,
+    /// An Owner's own agent it is for, in place of the project's agents.
+    #[serde(default)]
+    agent: Option<OwnerAgentRef>,
     #[serde(default, rename = "id")]
     _id: Option<IgnoredAny>,
     #[serde(default, rename = "to")]
@@ -1314,6 +1336,15 @@ pub enum OwnerAsk {
     /// Take back the asker's agent `name`: a waiting offer is dropped, an approved agent removed.
     WithdrawAgent {
         name: String,
+    },
+    /// Put the asker in public channel `channel`. Anyone's who is let in but a Viewer, whose
+    /// asks the relay doesn't carry; everyone can read a public one either way.
+    JoinChannel {
+        channel: String,
+    },
+    /// Take the asker out of public channel `channel`: the undo of `JoinChannel`.
+    LeaveChannel {
+        channel: String,
     },
 }
 
@@ -1447,6 +1478,11 @@ pub enum Answer {
     AgentJoined(String),
     /// An Owner's own agent taken back, by name.
     AgentWithdrawn(String),
+    /// Whether the asker is in `channel` after joining or leaving it.
+    Channel {
+        channel: String,
+        joined: bool,
+    },
 }
 
 /// The frame kind an answer is sealed as, inside its `answered` ack.
@@ -1454,17 +1490,17 @@ pub const ANSWER: &str = "answer";
 /// How a `send` body that is no message is refused; a host that predates asks says it of one.
 pub const NOT_A_MESSAGE: &str = "not a message";
 /// Why the host turns down an ask that waited in the relay while the host's app was away.
-pub const ASK_MISSED: &str = "The host's Yoke was away when you asked; try again";
+pub const ASK_MISSED: &str = "The owner's Yoke was away when you asked; try again";
 /// Why the host turns down an ask when the relay can't say what the asker may do.
-pub const ROLE_UNCHECKED: &str = "The host's Yoke couldn't check your role right now; try again";
+pub const ROLE_UNCHECKED: &str = "The owner's Yoke couldn't check your role right now; try again";
 /// Why the host turns down an Admit or Remove for someone not in the project.
 pub const NOT_IN_ROOM: &str = "They aren't in this project";
 /// An Owner's Admit for someone the host removed: only the host lets them back.
-pub const HOST_READMITS: &str = "Only the host can let back in someone they removed";
+pub const HOST_READMITS: &str = "Only the owner can let back in someone they removed";
 /// Why the host turns down a link revoke for an id that isn't one of its links.
 pub const NOT_A_LINK: &str = "That isn't one of this project's secret links";
 /// Why the host turns down a link ask when its relay can't make links.
-pub const NO_LINKS: &str = "The host's Yoke can't make secret links right now";
+pub const NO_LINKS: &str = "The owner's Yoke can't make secret links right now";
 /// A relay that keeps no requests to join, asked to change one.
 pub const NO_JOIN_REQUESTS: &str = "This sharing service doesn't take requests to join yet.";
 /// A request to join that the relay no longer has: they joined, or it is over 30 days old.
@@ -1475,23 +1511,23 @@ pub const REQUESTER_JOINED: &str = "They've used the invite already. Remove take
 /// Why the host turns down an invite, link, admit, remove or members ask from anyone but an
 /// admitted Owner or Team lead.
 pub const OWNERS_ONLY: &str =
-    "Only an Owner or Team lead who has been let in can invite, admit or remove people";
+    "Only an Admin or Team lead who has been let in can invite, admit or remove people";
 /// Why the host turns down revoking a secret link from anyone but an admitted Owner.
-pub const OWNERS_REVOKE: &str = "Only an Owner or Team lead who has been let in can revoke a link";
+pub const OWNERS_REVOKE: &str = "Only an Admin or Team lead who has been let in can revoke a link";
 /// Why the host turns down a Team lead's revoke of a link a Team lead didn't make.
 pub const LEAD_REVOKES: &str = "A Team lead can revoke only a link a Team lead made";
 /// Why the host turns down a Team lead's invite or link for an Owner.
 pub const LEAD_INVITES: &str = "A Team lead can invite people as Team lead, Collaborator or Viewer";
 /// Why the host turns down a Team lead's removal of an Owner.
-pub const LEAD_REMOVES: &str = "A Team lead can't remove an Owner";
+pub const LEAD_REMOVES: &str = "A Team lead can't remove an Admin";
 /// Why the host turns down a Team lead's Admit of someone invited as an Owner.
-pub const LEAD_ADMITS: &str = "A Team lead can't let in someone invited as an Owner";
+pub const LEAD_ADMITS: &str = "A Team lead can't let in someone invited as an Admin";
 /// Why the host turns down any other ask from anyone but an admitted Owner.
-pub const OWNERS_ASK: &str = "Only an Owner who has been let in can do that";
+pub const OWNERS_ASK: &str = "Only an Admin who has been let in can do that";
 /// Why the host turns down a steer from anyone but an admitted Owner.
-pub const OWNERS_STEER: &str = "Only an Owner who has been let in can steer an agent";
+pub const OWNERS_STEER: &str = "Only an Admin who has been let in can steer an agent";
 /// Why the host turns down a new agent from anyone but an admitted Owner.
-pub const OWNERS_HIRE: &str = "Only an Owner who has been let in can add agents";
+pub const OWNERS_HIRE: &str = "Only an Admin who has been let in can add agents";
 /// Why the host turns down a new agent's name.
 pub const AGENT_NAME: &str = "A name is letters, digits, - or _, with no spaces";
 /// The runtimes an Owner can add an agent on, as the host's Add agents offers them.
@@ -1499,14 +1535,14 @@ const HIRE_RUNTIMES: [&str; 2] = ["claude", "codex"];
 /// The kinds of agent an Owner can bring from their own Mac.
 pub const OWNER_RUNTIMES: [&str; 5] = ["claude", "codex", "gemini", "antigravity", "grok"];
 /// Why the host turns down an offered agent from anyone but an admitted Owner.
-pub const OWNERS_OFFER: &str = "Only an Owner who has been let in can bring their own agents";
+pub const OWNERS_OFFER: &str = "Only an Admin who has been let in can bring their own agents";
 /// Why the host turns down an offered agent of a kind it doesn't know.
 pub const NOT_AN_AGENT_KIND: &str =
-    "Owners can bring Claude Code, Codex, Gemini, Antigravity and Grok agents";
+    "Admins can bring Claude Code, Codex, Gemini, Antigravity and Grok agents";
 /// Why the host turns down a second offer of an agent already waiting for Approve.
-pub const OFFER_WAITING: &str = "That agent is already waiting for the host's Approve";
+pub const OFFER_WAITING: &str = "That agent is already waiting for the owner's Approve";
 /// Why the host turns down an offered agent while everything is stopped.
-pub const OFFER_STOPPED: &str = "The host's Yoke is stopped; offer the agent again after Resume";
+pub const OFFER_STOPPED: &str = "The owner's Yoke is stopped; offer the agent again after Resume";
 /// Why the host's Remove of an Owner's agent didn't go: it is no longer one of theirs here.
 pub const NOT_OWNER_AGENT: &str = "That agent is no longer in the project";
 /// Why the host's Remove of an Owner's agent didn't go: everything is stopped.
@@ -1519,7 +1555,7 @@ pub const AGENT_NAME_RESERVED: &str = "That name is the Concierge's; pick anothe
 const OFFERS_WAITING_MAX: usize = 20;
 /// Why the host turns down an offer past `OFFERS_WAITING_MAX`.
 pub const OFFERS_WAITING_FULL: &str =
-    "Too many of your agents wait for the host's Approve; offer more once the host answers";
+    "Too many of your agents wait for the owner's Approve; offer more once the owner answers";
 /// How many of one Owner's agents may be in the project at once, since each joins unasked.
 const OWNER_AGENTS_MAX: usize = 50;
 /// Why the host turns down an agent past `OWNER_AGENTS_MAX`.
@@ -1528,23 +1564,23 @@ pub const OWNER_AGENTS_FULL: &str =
 /// How a waiting offer the Owner took back is answered.
 pub const OFFER_WITHDRAWN: &str = "You took that agent back";
 /// Why the host turns down a new agent on any other runtime.
-pub const NOT_A_RUNTIME: &str = "Owners can add Claude and Codex agents";
+pub const NOT_A_RUNTIME: &str = "Admins can add Claude and Codex agents";
 /// Why the host turns down a change of the project's jobs from anyone but an admitted Owner.
-pub const OWNERS_JOBS: &str = "Only an Owner who has been let in can change the project's jobs";
+pub const OWNERS_JOBS: &str = "Only an Admin who has been let in can change the project's jobs";
 /// Why the host turns down an Accountable change from anyone but an admitted Owner or Collaborator.
 pub const ACCOUNTABLE_ROLE: &str =
-    "Only an Owner or Collaborator who has been let in can change who is Accountable";
+    "Only an Admin or Collaborator who has been let in can change who is Accountable";
 /// Why the host turns down an Accountable change for a task not in its task list.
-pub const NOT_A_TASK: &str = "That task isn't in the host's task list";
+pub const NOT_A_TASK: &str = "That task isn't in the owner's task list";
 /// Why the host turns down an Accountable change while it holds no task list (none read yet,
 /// or the last read failed).
-pub const NO_TASKS_YET: &str = "The host's Yoke can't read its task list right now; try again";
+pub const NO_TASKS_YET: &str = "The owner's Yoke can't read its task list right now; try again";
 /// Why the host turns down a cancel from anyone but an admitted Owner or Collaborator.
 pub const CANCEL_ROLE: &str =
-    "Only an Owner or Collaborator who has been let in can cancel a message";
+    "Only an Admin or Collaborator who has been let in can cancel a message";
 /// What a guest is told when their request couldn't be entered in the project's audit log.
 const NOT_LOGGED: &str =
-    "The host's Yoke couldn't record this in the project's audit log, so it didn't go to the agent. Send it again";
+    "The owner's Yoke couldn't record this in the project's audit log, so it didn't go to the agent. Send it again";
 /// Why Approve sent nothing.
 const APPROVAL_NOT_LOGGED: &str =
     "Yoke couldn't write the approval to this project's audit log, so the message wasn't sent. It's still waiting; try again";
@@ -1556,23 +1592,32 @@ const CANCEL_NOT_LOGGED: &str =
     "Yoke couldn't write your cancel to this project's audit log, so the message is still waiting. Try again";
 /// Why the host turns down a steer while it approves guests' messages first.
 pub const STEER_HELD: &str =
-    "The host approves each request to their agents first, so a steer can't go. Send it as a message instead";
+    "The owner approves each request to their agents first, so a steer can't go. Send it as a message instead";
 /// Why a message can't go in the channel it names. None of them names it or its agents: an ack
 /// reaches everyone let in.
 pub const CHANNEL_GONE: &str = "That channel is gone. Choose another one.";
 const CHANNEL_AGENTS: &str =
     "That agent can't be asked in this channel. Write to one that is in it, or send this in General.";
+/// Why the host turns down joining or leaving a channel from a Viewer or anyone it hasn't let in.
+pub const CHANNEL_JOIN_ROLE: &str =
+    "Only someone who has been let in, and isn't a Viewer, can join or leave a channel";
+/// Why joining or leaving a channel changed nothing.
+const CHANNEL_JOIN_FAILED: &str =
+    "The owner's Yoke couldn't change who is in that channel. Try again";
 const CHANNELS_UNREAD: &str =
-    "The host's Yoke couldn't read this project's channels, so the message didn't go. Try again.";
+    "The owner's Yoke couldn't read this project's channels, so the message didn't go. Try again.";
 /// An Owner's new agent under a name another one waiting for the host's Approve holds.
 pub const HIRE_NAME_WAITING: &str =
-    "A new agent with that name already waits for the host's approval. Choose another name";
+    "A new agent with that name already waits for the owner's approval. Choose another name";
 /// A room starts one Owner's new agent at a time.
-pub const HIRE_BUSY: &str = "The host's Mac is still starting another agent. Try again in a moment";
+pub const HIRE_BUSY: &str =
+    "The owner's Mac is still starting another agent. Try again in a moment";
 /// An Owner's new agent whose start ended without saying how it went.
-pub const HIRE_LOST: &str = "The host's Mac couldn't start the agent. Try again";
+pub const HIRE_LOST: &str = "The owner's Mac couldn't start the agent. Try again";
 /// What a guest is told when the host denies their message.
-pub const DECLINED: &str = "the host declined it";
+pub const DECLINED: &str = "the owner declined it";
+/// What the host's app sends for `DECLINED`: released apps recognise a decline by these words.
+pub const DECLINED_SENT: &str = "the host declined it";
 /// Deny on a message that isn't held any more.
 const NO_LONGER_WAITING: &str = "That message is no longer waiting.";
 /// What a guest's window shows of a held message they cancelled, if it missed the answer.
@@ -1611,6 +1656,8 @@ pub struct HostRoom {
     /// None until a `hello` names it: then everything counts as backlog. The relay sends
     /// `hello` before a connection's replay, so it always comes first.
     backlog_until: Option<u64>,
+    /// The messages to Owners' own agents sent on this connection.
+    asks_sent: BTreeSet<String>,
     /// How many removals, Admits, returnees' leaves and new members this app has seen since it
     /// opened the room: a member list read without the room held counts someone as back only if
     /// none came in between.
@@ -1813,6 +1860,7 @@ impl HostRoom {
             cursors: Vec::new(),
             cursor_at: std::collections::HashMap::new(),
             backlog_until: None,
+            asks_sent: BTreeSet::new(),
             changes: 0,
             unchecked_leaves: Vec::new(),
             missing: Vec::new(),
@@ -2136,6 +2184,7 @@ impl HostRoom {
             "hello" => {
                 self.lost_track();
                 self.backlog_until = f.seq;
+                self.asks_sent.clear();
                 self.library_unicast = f.library_unicast == Some(true);
                 self.registry_supported = f.registry == Some(true);
                 self.dm_relay = f.dm == Some(true);
@@ -2310,7 +2359,7 @@ impl HostRoom {
             }
             "yjs" => Vec::new(),
             crate::dm::KIND if from != HOST && !from.is_empty() => {
-                self.on_dm(from, f.body.as_deref().unwrap_or(""))
+                self.on_dm(from, f.body.as_deref().unwrap_or(""), sous)
             }
             other => {
                 eprintln!("yoke: refused a {other:?} frame from room member {from:?}");
@@ -2409,6 +2458,7 @@ impl HostRoom {
                 canvas: None,
                 cook: None,
                 channel: None,
+                in_private: false,
                 logged: false,
                 hire: None,
                 offer: None,
@@ -2433,6 +2483,7 @@ impl HostRoom {
             canvas: None,
             cook: None,
             channel: None,
+            agent: None,
             _id: None,
             _to: None,
             _role: None,
@@ -2611,6 +2662,9 @@ impl HostRoom {
         members: &dyn Members,
     ) -> Vec<Frame> {
         let id = id.to_string();
+        if let Some(to) = &msg.agent {
+            return self.take_owner_ask(member, &id, to, &msg, sous);
+        }
         if let Some(c) = &msg.canvas {
             let known = crate::canvas::canvas_path(&c.bead, &c.canvas).is_ok()
                 && self.beads.as_ref().is_some_and(|b| b.contains(&c.bead));
@@ -2632,6 +2686,7 @@ impl HostRoom {
             canvas: msg.canvas,
             cook: msg.cook,
             channel: msg.channel,
+            in_private: false,
             logged: false,
             hire: None,
             offer: None,
@@ -2639,6 +2694,7 @@ impl HostRoom {
             capped: None,
             approved: None,
         };
+        held.in_private = self.in_private(&held);
         let unchecked = self.unchecked_leaves.iter().any(|u| u == member);
         if self.member(member).is_none() || unchecked {
             if let Err(e) = self.refresh(members) {
@@ -2738,9 +2794,20 @@ impl HostRoom {
     /// to send it under. None in General.
     fn place(&self, h: &Held) -> Result<Option<String>, String> {
         let (dir, project) = (&self.store_dir, &self.room.project);
-        crate::channels::place_new(dir, project, h.channel.as_deref()).map_err(|e| {
+        let channel = h.channel.as_deref();
+        crate::channels::place_held(dir, project, channel, h.in_private).map_err(|e| {
             eprintln!("yoke: a room message couldn't be recorded in its channel: {e}");
             CHANNELS_UNREAD.into()
+        })
+    }
+
+    /// Whether the channel `h` names is private now; so when the channels can't be read.
+    fn in_private(&self, h: &Held) -> bool {
+        let Some(id) = h.channel.as_deref() else {
+            return false;
+        };
+        crate::channels::view(&self.store_dir, &self.room.project).map_or(true, |v| {
+            v.channels.iter().any(|c| c.id == id && c.people.is_some())
         })
     }
 
@@ -2779,8 +2846,17 @@ impl HostRoom {
         );
         // Who is Accountable is a Collaborator's (or Team lead's) to change too, and so is
         // cancelling their own message; inviting, admitting and removing people is a Team
-        // lead's too, within the checks below; every other ask is an Owner's.
+        // lead's too, within the checks below; joining or leaving a channel is anyone's who is
+        // let in but a Viewer; every other ask is an Owner's.
+        let seat = matches!(
+            a.ask,
+            OwnerAsk::JoinChannel { .. } | OwnerAsk::LeaveChannel { .. }
+        );
         let allowed = |h: &HostRoom| {
+            if seat {
+                return h.let_in(member)
+                    && h.member(member).is_some_and(|m| m.role != RoomRole::Viewer);
+            }
             h.member(member).is_some_and(|m| {
                 m.admitted
                     && (m.role == RoomRole::Owner
@@ -2820,6 +2896,8 @@ impl HostRoom {
                 OWNERS_HIRE
             } else if offer {
                 OWNERS_OFFER
+            } else if seat {
+                CHANNEL_JOIN_ROLE
             } else if matches!(a.ask, OwnerAsk::RevokeLink { .. }) {
                 OWNERS_REVOKE
             } else if people {
@@ -2930,6 +3008,7 @@ impl HostRoom {
                         canvas: None,
                         cook: Some(cook.clone()),
                         channel: channel.clone(),
+                        in_private: false,
                         logged: false,
                         hire: None,
                         offer: None,
@@ -3133,6 +3212,12 @@ impl HostRoom {
                     }
                 }
                 OwnerAsk::WithdrawAgent { name } => self.withdraw_agent(member, name),
+                OwnerAsk::JoinChannel { channel } => {
+                    (Vec::new(), self.set_joined(member, channel, true))
+                }
+                OwnerAsk::LeaveChannel { channel } => {
+                    (Vec::new(), self.set_joined(member, channel, false))
+                }
                 // Only an id from the host's own list: it goes into a request the host signs.
                 OwnerAsk::RevokeLink { link } if !self.room.links.iter().any(|l| &l.id == link) => {
                     (Vec::new(), Err(NOT_A_LINK.into()))
@@ -3159,6 +3244,38 @@ impl HostRoom {
         self.log_ask(member, &a.ask, &done);
         frames.push(self.answer(member, id, &reply, done));
         frames
+    }
+
+    /// Put `member` in public channel `id`, or take them out, logged under their name as the host
+    /// knows it. A private channel they aren't in answers as one that doesn't exist.
+    fn set_joined(&mut self, member: &str, id: &str, join: bool) -> Result<Answer, String> {
+        let by = self.member(member).map_or("", |m| m.name.as_str());
+        let (dir, project) = (&self.store_dir, &self.room.project);
+        let failed = |e: crate::bridge::BridgeError| match e {
+            crate::bridge::BridgeError::Invalid(why) => why,
+            e => {
+                eprintln!("yoke: a member's join or leave of a channel: {e}");
+                CHANNEL_JOIN_FAILED.to_string()
+            }
+        };
+        let view = crate::channels::view(dir, project).map_err(failed)?;
+        if !(view.channels.iter()).any(|c| c.id == id && c.open_to(member)) {
+            return Err(CHANNEL_GONE.into());
+        }
+        let change = if join {
+            crate::channels::join
+        } else {
+            crate::channels::leave
+        };
+        let view = change(dir, project, id, member, by).map_err(failed)?;
+        let joined = (view.channels.iter()).any(|c| c.id == id && c.joined_by(member));
+        // Handed their channels again at the next round, even when they are back to what they were
+        // last told: their window shows its own change until then.
+        self.room.channel_told.remove(member);
+        Ok(Answer::Channel {
+            channel: id.into(),
+            joined,
+        })
     }
 
     /// Start an Owner's new agent; answered by `hired` once started, which can take a while on
@@ -3216,6 +3333,7 @@ impl HostRoom {
             context: None,
             canvas: None,
             cook: None,
+            in_private: false,
             channel: None,
             logged: true,
             hire: Some(HeldHire {
@@ -3308,6 +3426,7 @@ impl HostRoom {
             context: None,
             canvas: None,
             cook: None,
+            in_private: false,
             channel: None,
             logged: true,
             hire: None,
@@ -3422,7 +3541,7 @@ impl HostRoom {
             "name": self.member(member).map(|m| m.name.clone()),
             "agent": gone.name,
             "runtime": gone.runtime,
-            "undo": format!("{} offers {} again and the host approves it", self.name_of(member), gone.name),
+            "undo": format!("{} offers {} again and the owner approves it", self.name_of(member), gone.name),
         });
         let write = |dir: PathBuf| -> io::Result<()> {
             let mut f = std::fs::OpenOptions::new()
@@ -4219,7 +4338,7 @@ impl HostRoom {
     }
 
     /// A direct message, or a receipt for one, from an invited person to the host.
-    fn on_dm(&mut self, from: &str, body: &str) -> Vec<Frame> {
+    fn on_dm(&mut self, from: &str, body: &str, sous: &dyn Sous) -> Vec<Frame> {
         use crate::dm;
         let Some(me) = self.me.clone() else {
             return Vec::new();
@@ -4256,14 +4375,29 @@ impl HostRoom {
                 }
                 Vec::new()
             }
-            Ok(dm::Sealed::Reads { .. }) => {
-                if self.room.channel_readers.insert(from.into()) {
+            Ok(dm::Sealed::Reads { asks, .. }) => {
+                let reads = self.room.channel_readers.insert(from.into());
+                // One who went back to an older Yoke doesn't take them any more.
+                let takes = match asks {
+                    true => self.room.ask_takers.insert(from.into()),
+                    false => self.room.ask_takers.remove(from),
+                };
+                if reads || takes {
                     self.persist();
                 }
                 Vec::new()
             }
+            Ok(dm::Sealed::Stands {
+                id, agent, state, ..
+            }) => self.on_stands(from, &id, &agent, state, sous),
             // Only the host's app sends these.
-            Ok(dm::Sealed::Moved { .. } | dm::Sealed::Channels { .. }) => Vec::new(),
+            Ok(
+                dm::Sealed::Moved { .. }
+                | dm::Sealed::Channels { .. }
+                | dm::Sealed::Ask(_)
+                | dm::Sealed::Heard { .. }
+                | dm::Sealed::Halt { .. },
+            ) => Vec::new(),
             Err(e) => {
                 eprintln!("yoke: a direct message from room member {from:?} was refused: {e}");
                 Vec::new()
@@ -5290,22 +5424,25 @@ impl HostRoom {
             eprintln!("yoke: counting requests from other people to {cook}: {e}");
             unread_note(&agent)
         };
-        // No limit set: nothing to count, so what runs the agent needn't be read.
-        if (limit(&self.store_dir, &self.room.project)
-            .map_err(unread)?
-            .per_day)
-            .is_none()
-        {
+        let role = self.role_of(&h.member);
+        // No limit on them: nothing to count, so what runs the agent needn't be read.
+        let limits = limit(&self.store_dir, &self.room.project).map_err(unread)?;
+        if !limits.counts(role) {
             return Ok(None);
         }
         if !on_subscription(sous.backend_of(&cook).as_deref()) {
             return Ok(None);
         }
         let day = sous.today();
-        match take(&self.store_dir, &self.room.project, &cook, &day).map_err(unread)? {
-            Take::Go => Ok(Some(Spent { cook, day })),
-            Take::Full { limit } => Err(full_note(&agent, &sous.host_name(), limit)),
+        match take(&self.store_dir, &self.room.project, &cook, role, &day).map_err(unread)? {
+            Take::Go => Ok(Some(Spent { cook, role, day })),
+            Take::Full { limit, from } => Err(full_note(&agent, &sous.host_name(), limit, from)),
         }
+    }
+
+    /// The role `member` has now, for the limit on their requests; the least for one not listed.
+    fn role_of(&self, member: &str) -> RoomRole {
+        self.member(member).map_or(RoomRole::Viewer, |m| m.role)
     }
 
     /// Give back a request `cap` counted that then didn't go: its entry or its place in a
@@ -5313,7 +5450,7 @@ impl HostRoom {
     fn refund(&self, spent: Option<Spent>) {
         let Some(s) = spent else { return };
         let (dir, project) = (&self.store_dir, &self.room.project);
-        if let Err(e) = crate::request_cap::give_back(dir, project, &s.cook, &s.day) {
+        if let Err(e) = crate::request_cap::give_back(dir, project, &s.cook, s.role, &s.day) {
             eprintln!(
                 "yoke: a request to {} that didn't go stays counted: {e}",
                 s.cook
@@ -5326,7 +5463,9 @@ impl HostRoom {
     fn still_capped(&self, h: &Held, sous: &dyn Sous) -> bool {
         h.capped.is_some() && {
             let cook = cap_cook(h, sous);
-            crate::request_cap::full(&self.store_dir, &self.room.project, &cook, &sous.today())
+            let role = self.role_of(&h.member);
+            let (dir, project) = (&self.store_dir, &self.room.project);
+            crate::request_cap::full(dir, project, &cook, role, &sous.today())
         }
     }
 
@@ -5734,7 +5873,7 @@ impl HostRoom {
             };
             self.log_ask(member, &ask, &Err(DECLINED.into()));
         }
-        let error = DECLINED.into();
+        let error = DECLINED_SENT.into();
         let out = vec![self.finish(member, id, Ack::Refused { error })];
         self.persist();
         (out, Ok(()))
@@ -5893,7 +6032,7 @@ impl HostRoom {
         crate::audit::host_name(&self.store_dir)
             .map(|n| crate::chat::display_name(&n))
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| "the host".into())
+            .unwrap_or_else(|| "the owner".into())
     }
 
     /// Remove a member: the relay closes their sockets; their held messages go, each entered in
@@ -6079,7 +6218,26 @@ impl HostRoom {
             }
             self.room.placed_before = Some(before);
         }
-        let mut out = self.channel_keys(&view);
+        // Which of the new events were written in private; the channels' people are in `view`.
+        let written = match from < events.len() {
+            true => crate::channels::written(&self.store_dir, &self.room.project),
+            false => Ok(Default::default()),
+        };
+        let written = match written {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("yoke: the room waits to share the thread: what was private in its channels can't be read: {e}");
+                return Vec::new();
+            }
+        };
+        // Channels open to everyone now, with lines from when they were private still to go.
+        let waiting = (events.iter().enumerate().skip(from))
+            .filter(|(_, e)| !crate::chat::stays_on_this_mac(e))
+            .filter_map(|(at, e)| crate::channels::private_at(&view, &written, at, e))
+            .filter(|c| c.people.is_none())
+            .map(|c| c.id.clone())
+            .collect();
+        let mut out = self.channel_keys(&view, &written, &waiting);
         let mut shown = events.len();
         let let_in = self.all_let_in();
         for (i, e) in events[from..].iter().enumerate() {
@@ -6091,7 +6249,7 @@ impl HostRoom {
                 continue;
             };
             let id = format!("e{}", from + i);
-            let Some(channel) = crate::channels::private_of(&view, &e) else {
+            let Some(channel) = crate::channels::private_at(&view, &written, from + i, &e) else {
                 let channel = crate::channels::added_of(&view, &e).map(|c| c.id.clone());
                 out.push(self.out("event", &id, &Placed { event: &e, channel }));
                 if let Some(key) = crate::front_facts::key_of(&e) {
@@ -6138,13 +6296,27 @@ impl HostRoom {
         self.room.placed_before = None;
     }
 
-    /// The messages `member` can't read: those in private channels they aren't in.
+    /// The messages `member` can't read: those in private channels they aren't in, and those with
+    /// a line written while their channel, open to everyone now, was private without them.
     fn hidden_from(&self, member: &str) -> crate::bridge::Result<BTreeSet<String>> {
         let view = crate::channels::view(&self.store_dir, &self.room.project)?;
+        let written = crate::channels::written(&self.store_dir, &self.room.project)?;
         let closed =
             |id: &String| (view.channels.iter()).any(|c| &c.id == id && !c.open_to(member));
         let placed = (view.placed.iter()).filter(|(_, channel)| closed(channel));
-        Ok(placed.map(|(message, _)| message.clone()).collect())
+        let mut hidden: BTreeSet<String> = placed.map(|(message, _)| message.clone()).collect();
+        let theirs = |c: &crate::channels::Channel| {
+            crate::channels::private_people(&written, c)
+                .is_some_and(|people| people.iter().any(|p| p == member))
+        };
+        let events = crate::chat::Threads::new(&self.store_dir).load(&self.room.project)?;
+        let private = (events.iter().enumerate())
+            .filter(|(at, e)| {
+                crate::channels::private_at(&view, &written, *at, e).is_some_and(|c| !theirs(c))
+            })
+            .filter_map(|(_, e)| crate::channels::message_of(e));
+        hidden.extend(private.map(String::from));
+        Ok(hidden)
     }
 
     /// The key a private channel's messages are sealed with now: its newest. Always at epoch 0: a
@@ -6160,12 +6332,22 @@ impl HostRoom {
     /// becomes private; removing someone from it, or from the room, starts a new key that only
     /// those still in it are handed, so they alone can open what comes after. Someone added is
     /// handed all of the channel's keys. Each member's set goes as one `dm` frame, routed to them
-    /// alone, when it changes and again each day it is unchanged. Persisted by the caller.
-    fn channel_keys(&mut self, view: &crate::channels::View) -> Vec<Frame> {
+    /// alone, when it changes and again each day it is unchanged. A channel in `waiting` is open to
+    /// everyone now, and those it was for keep its keys until its private lines have gone.
+    /// Persisted by the caller.
+    fn channel_keys(
+        &mut self,
+        view: &crate::channels::View,
+        written: &crate::channels::Written,
+        waiting: &BTreeSet<String>,
+    ) -> Vec<Frame> {
         (self.room.channel_keys).retain(|id, _| view.channels.iter().any(|c| &c.id == id));
         let mut private: Vec<(String, Vec<String>)> = Vec::new();
         for c in &view.channels {
-            if let Some(people) = &c.people {
+            if c.people.is_none() && !waiting.contains(&c.id) {
+                continue;
+            }
+            if let Some(people) = crate::channels::private_people(written, c) {
                 let people = (people.iter())
                     .filter(|p| self.let_in(p))
                     .cloned()
@@ -6245,6 +6427,9 @@ impl HostRoom {
         let mut readers = std::mem::take(&mut self.room.channel_readers);
         readers.retain(|m| self.let_in(m));
         self.room.channel_readers = readers;
+        let mut takers = std::mem::take(&mut self.room.ask_takers);
+        takers.retain(|m| self.let_in(m));
+        self.room.ask_takers = takers;
         out
     }
 
@@ -6608,6 +6793,8 @@ pub(crate) fn fit_event(mut e: Event) -> Option<Event> {
     if let Event::Sent { ticket, .. } = &mut e {
         *ticket = None;
     }
+    // A ticket's link is for whoever filed it.
+    crate::help_tickets::clean(&mut e);
     let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
     if size(&e) <= MAX_PLAIN {
         return Some(e);
@@ -6713,7 +6900,7 @@ impl AppSous<'_> {
     ) -> Result<Event, String> {
         let report_failure = |detail: String| {
             eprintln!("yoke: room message failed: {detail}");
-            "The host's Yoke couldn't send this message. Try again.".to_string()
+            "The owner's Yoke couldn't send this message. Try again.".to_string()
         };
         let p = self.project().map_err(report_failure)?;
         // Naming the Concierge skips the front desk and goes to the lead.
@@ -6772,6 +6959,9 @@ impl Sous for AppSous<'_> {
             .map_err(|e| eprintln!("yoke: what runs {name}: {e}"))
             .ok()?;
         st.agents.into_iter().find(|a| a.name == name)?.backend
+    }
+    fn record_line(&self, line: &Event) -> Result<(), String> {
+        (self.threads.record(&self.project, line)).map_err(|e| e.to_string())
     }
     fn thread(&self) -> Result<Vec<Event>, String> {
         self.threads
@@ -6959,7 +7149,7 @@ impl Sous for AppSous<'_> {
                 // The rest can name the host's machines and commands.
                 other => {
                     eprintln!("yoke: an Owner's steer to {cook} failed: {other}");
-                    format!("The host's Yoke couldn't reach {cook} right now; try again")
+                    format!("The owner's Yoke couldn't reach {cook} right now; try again")
                 }
             })
     }
@@ -7001,7 +7191,7 @@ fn hire_on(
     backend: &str,
 ) -> Result<(), String> {
     let couldnt = || {
-        format!("The host's Mac couldn't start {name} right now. The host can see why in Add agents there.")
+        format!("The owner's Mac couldn't start {name} right now. The owner can see why in Add agents there.")
     };
     let p = bridge.store().get_project(project).map_err(|e| {
         eprintln!("yoke: an Owner's new agent {name}: reading the project: {e}");
@@ -7188,6 +7378,7 @@ fn cap_cook(h: &Held, sous: &dyn Sous) -> String {
 /// A request counted against `cook`'s requests from other people on `day`.
 struct Spent {
     cook: String,
+    role: RoomRole,
     day: String,
 }
 
@@ -7280,6 +7471,8 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         channel_keys: BTreeMap::new(),
         channel_told: BTreeMap::new(),
         channel_readers: BTreeSet::new(),
+        ask_takers: BTreeSet::new(),
+        asked: Vec::new(),
         placed_before: Some(BTreeMap::new()),
     }
 }
@@ -7583,6 +7776,13 @@ pub(crate) mod tests {
     }
 
     impl Sous for FakeSous {
+        fn record_line(&self, line: &Event) -> Result<(), String> {
+            if let Some(e) = self.fail.borrow().clone() {
+                return Err(e);
+            }
+            self.events.borrow_mut().push(line.clone());
+            Ok(())
+        }
         fn on_server(&self) -> bool {
             if let Some(n) = self.moved_for.get() {
                 self.moved_for.set(Some(n.saturating_sub(1)));
@@ -8210,13 +8410,16 @@ pub(crate) mod tests {
         assert_eq!(told.unwrap_err(), APPROVAL_NOT_LOGGED);
         assert_eq!(h.room.held.len(), 1);
         assert!(h.room.held[0].approved.is_none() && h.room.held[0].capped.is_none());
-        let full = |day: &str| crate::request_cap::full(d.path(), "P", "app", day);
+        let full =
+            |day: &str| crate::request_cap::full(d.path(), "P", "app", RoomRole::Collaborator, day);
         assert!(!full("2026-12-21"), "nothing went that day");
     }
 
     #[test]
     fn a_message_the_move_stops_as_it_is_delivered_gives_back_its_place_in_the_day() {
-        let full = |d: &Path| crate::request_cap::full(d, "P", "app", "2026-12-20");
+        let full = |d: &Path| {
+            crate::request_cap::full(d, "P", "app", RoomRole::Collaborator, "2026-12-20")
+        };
         // Sent at once, and approved from Hold, with the move finishing at each check in turn.
         for hold in [false, true] {
             let mut stopped = 0;
@@ -8900,7 +9103,7 @@ pub(crate) mod tests {
     }
 
     /// Requests from other people to `cook`, the host's limit on them reached.
-    const APP_FULL: &str = "app has taken 50 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.";
+    const APP_FULL: &str = "app has taken 50 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.";
 
     fn ask_app(h: &mut HostRoom, seq: u64, id: &str, sous: &FakeSous) -> Vec<Ack> {
         let ask = serde_json::json!({"text": "@app hi", "cook": "app"});
@@ -8963,7 +9166,10 @@ pub(crate) mod tests {
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
         h.room.auto_approve = false;
-        let one = crate::request_cap::Limit { per_day: Some(1) };
+        let one = crate::request_cap::Limit {
+            per_day: Some(1),
+            ..Default::default()
+        };
         crate::request_cap::set(d.path(), "P", one, "Dan", 0).unwrap();
         assert_eq!(ask_app(&mut h, 1, "c1", &sous), [Ack::Held { error: None }]);
         h.approve("m1", "c1", &sous).1.unwrap();
@@ -8990,7 +9196,10 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
-        let two = crate::request_cap::Limit { per_day: Some(2) };
+        let two = crate::request_cap::Limit {
+            per_day: Some(2),
+            ..Default::default()
+        };
         crate::request_cap::set(d.path(), "P", two, "Dan", 0).unwrap();
         assert!(matches!(
             ask_app(&mut h, 1, "c1", &sous)[..],
@@ -9000,10 +9209,13 @@ pub(crate) mod tests {
             ask_app(&mut h, 2, "c2", &sous)[..],
             [Ack::Sent { .. }]
         ));
-        let error = Some("app has taken 2 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.".into());
+        let error = Some("app has taken 2 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".into());
         assert_eq!(ask_app(&mut h, 3, "c3", &sous), [Ack::Held { error }]);
         // Raised, it goes at the next tick.
-        let three = crate::request_cap::Limit { per_day: Some(3) };
+        let three = crate::request_cap::Limit {
+            per_day: Some(3),
+            ..Default::default()
+        };
         crate::request_cap::set(d.path(), "P", three, "Dan", 1).unwrap();
         let out = h.release_passing(&sous);
         assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]));
@@ -9015,7 +9227,10 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = host_room(dir.path());
-        let one = crate::request_cap::Limit { per_day: Some(1) };
+        let one = crate::request_cap::Limit {
+            per_day: Some(1),
+            ..Default::default()
+        };
         crate::request_cap::set(dir.path(), "P", one, "Dan", 0).unwrap();
         let hello = Frame {
             v: 1,
@@ -9061,7 +9276,10 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
-        let one = crate::request_cap::Limit { per_day: Some(1) };
+        let one = crate::request_cap::Limit {
+            per_day: Some(1),
+            ..Default::default()
+        };
         crate::request_cap::set(d.path(), "P", one, "Dan", 0).unwrap();
         (sous.backends.borrow_mut()).insert("app".into(), "grok".into());
         assert!(matches!(
@@ -9092,14 +9310,17 @@ pub(crate) mod tests {
         h.room.auto_approve = false;
         h.room.members[0].role = RoomRole::Owner;
         autonomy(d.path(), "app", crate::risk::Autonomy::Yolo);
-        let one = crate::request_cap::Limit { per_day: Some(1) };
+        let one = crate::request_cap::Limit {
+            per_day: Some(1),
+            ..Default::default()
+        };
         crate::request_cap::set(d.path(), "P", one, "Dan", 0).unwrap();
         assert!(matches!(
             steer(&mut h, 1, "s1", "app", &sous)[..],
             [Ack::Answered { .. }]
         ));
         let told = steer(&mut h, 2, "s2", "app", &sous);
-        let error = "app has taken 1 request from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.";
+        let error = "app has taken 1 request from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.";
         assert_eq!(
             told,
             [Ack::Refused {
@@ -9130,10 +9351,13 @@ pub(crate) mod tests {
     }
 
     /// `app`'s limit of 1 reached, as `m1` is told.
-    const APP_FULL_AT_ONE: &str = "app has taken 1 request from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.";
+    const APP_FULL_AT_ONE: &str = "app has taken 1 request from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.";
 
     fn limit_of(dir: &Path, n: u32, expect: usize) {
-        let limit = crate::request_cap::Limit { per_day: Some(n) };
+        let limit = crate::request_cap::Limit {
+            per_day: Some(n),
+            ..Default::default()
+        };
         crate::request_cap::set(dir, "P", limit, "Dan", expect).unwrap();
     }
 
@@ -9161,7 +9385,7 @@ pub(crate) mod tests {
             ask_app(&mut h, 3, "c3", &sous)[..],
             [Ack::Sent { .. }]
         ));
-        let error = Some("app has taken 2 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Project details.".into());
+        let error = Some("app has taken 2 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".into());
         assert_eq!(ask_app(&mut h, 4, "c4", &sous), [Ack::Held { error }]);
     }
 
@@ -9230,6 +9454,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_request_counts_against_the_limit_for_the_role_its_sender_has_now() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let by_role = crate::request_cap::Limit {
+            admins: Some(2),
+            collaborators: Some(1),
+            ..Default::default()
+        };
+        crate::request_cap::set(d.path(), "P", by_role, "Dan", 0).unwrap();
+        h.room.members[0].role = RoomRole::Owner;
+        for n in 1..=2 {
+            let told = ask_app(&mut h, n, &format!("c{n}"), &sous);
+            assert!(matches!(told[..], [Ack::Sent { .. }]), "{n}: {told:?}");
+        }
+        let error = Some("app has taken 2 requests from Admins today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".into());
+        assert_eq!(ask_app(&mut h, 3, "c3", &sous), [Ack::Held { error }]);
+        // Made a Collaborator, their waiting request is the first of that day's one.
+        h.room.members[0].role = RoomRole::Collaborator;
+        let out = h.release_passing(&sous);
+        assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]));
+        let told = ask_app(&mut h, 4, "c4", &sous);
+        assert!(
+            matches!(&told[..], [Ack::Held { error: Some(e) }] if e.contains("1 request from Collaborators")),
+            "{told:?}"
+        );
+        // A lead has no limit here, so theirs goes.
+        h.room.members[0].role = RoomRole::Lead;
+        let out = h.release_passing(&sous);
+        assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]));
+    }
+
+    #[test]
     fn a_request_held_at_the_limit_goes_once_the_limit_is_turned_off() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
@@ -9244,7 +9501,10 @@ pub(crate) mod tests {
         };
         assert_eq!(ask_app(&mut h, 2, "c2", &sous), [held]);
         assert!(h.release_passing(&sous).is_empty(), "still full");
-        let off = crate::request_cap::Limit { per_day: None };
+        let off = crate::request_cap::Limit {
+            per_day: None,
+            ..Default::default()
+        };
         crate::request_cap::set(d.path(), "P", off, "Dan", 1).unwrap();
         let out = h.release_passing(&sous);
         assert!(
@@ -9691,6 +9951,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_help_tickets_link_stays_on_the_mac_that_filed_it() {
+        let link = "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
+        let line = |alias: &str, role: &str| Event::Bot {
+            id: "m1".into(),
+            at: 1,
+            alias: alias.into(),
+            role: role.into(),
+            from: "Help".into(),
+            text: format!("Filed. Your ticket is at {link}. The Yoke team replies by email."),
+            author: Default::default(),
+        };
+        let Some(Event::Bot { text, .. }) = fit_event(line("help", "bot")) else {
+            panic!("the line still goes")
+        };
+        assert_eq!(
+            text,
+            "Filed. Your ticket is at a private link. The Yoke team replies by email."
+        );
+        // What a person writes goes as they wrote it.
+        assert_eq!(
+            fit_event(line("help", "me")),
+            Some(line("help", "me")),
+            "a person's own words"
+        );
+    }
+
+    #[test]
     fn a_messages_ticket_id_stays_off_the_room() {
         let e = Event::Sent {
             id: "01M".into(),
@@ -9875,7 +10162,7 @@ pub(crate) mod tests {
         assert_eq!(acks(&h, &out), [Ack::Held { error: None }]);
         h.shut(&Lost, false).unwrap();
         let by = Approval::WithdrawnBy {
-            name: "the host".into(),
+            name: "the owner".into(),
         };
         let link = || "message:c1".to_string();
         assert_eq!(
@@ -10545,6 +10832,24 @@ pub(crate) mod tests {
         let got: Vec<_> = moments.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(got, ["general", "sams", "open", "another-id"]);
 
+        // Opened to everyone, what was said in it before is still only its people's.
+        let line = |id: &str| Event::Cancelled {
+            id: id.into(),
+            at: 1,
+            deleted: false,
+        };
+        crate::chat::Threads::new(dir.path())
+            .add_from_server(&project, &["s2", "s3", "s4"].map(line))
+            .unwrap();
+        for channel in [&theirs, &sams] {
+            crate::channels::set_people(dir.path(), &project, channel, None, "Dan").unwrap();
+        }
+        let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
+            panic!("an admitted Owner gets the host's Memory");
+        };
+        let got: Vec<_> = moments.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(got, ["general", "sams", "open", "another-id"]);
+
         // Without knowing which messages are private, no finds go.
         let channels = dir.path().join("channels").join(format!("{project}.json"));
         std::fs::write(channels, "not json").unwrap();
@@ -10711,7 +11016,7 @@ pub(crate) mod tests {
         let failed = sous.steer("eng1", "FAILTYPE now", &sam, None).unwrap_err();
         assert_eq!(
             failed,
-            "The host's Yoke couldn't reach eng1 right now; try again"
+            "The owner's Yoke couldn't reach eng1 right now; try again"
         );
     }
 
@@ -10910,8 +11215,9 @@ pub(crate) mod tests {
         assert_eq!(
             acks(&h, &out),
             [Ack::Refused {
-                error: DECLINED.into()
-            }]
+                error: "the host declined it".into()
+            }],
+            "the words released apps recognise"
         );
         assert!(rig.calls().is_empty());
         let (out, done) = h.approve("m1", "c1", &sous);
@@ -11174,7 +11480,7 @@ pub(crate) mod tests {
             .unwrap_err();
         assert_eq!(
             error,
-            "The host's Yoke couldn't send this message. Try again."
+            "The owner's Yoke couldn't send this message. Try again."
         );
         assert!(threads.load(&p.id).unwrap().is_empty());
     }
@@ -11314,6 +11620,7 @@ pub(crate) mod tests {
     fn an_invite_role_hint_preserves_the_invite_secret_and_key() {
         let key = RoomKey::random().encode();
         let plain = format!("https://yoke.is/join/{}#k={key}&i=abc", "0".repeat(32));
+        // The names other apps and the relay read, whatever people are shown.
         for (role, code) in [
             (RoomRole::Owner, "owner"),
             (RoomRole::Lead, "lead"),
@@ -11322,6 +11629,7 @@ pub(crate) mod tests {
         ] {
             let link = invite_link_role(plain.clone(), role);
             assert_eq!(link, format!("{plain}&r={code}"));
+            assert_eq!(RoomRole::parse(code), Some(role));
             let invite = crate::guest::parse_link(&link, "").unwrap();
             assert_eq!(
                 (&invite.key, invite.secret.as_str()),
