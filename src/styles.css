@@ -1179,7 +1179,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 /* Add project's two ways in, one under the other. */
 .form-view:not(.welcome) > .add-form + .add-form, .add-own { margin-top: 28px; padding-top: 28px; border-top: 1px solid var(--line); }
 .add-own { width: min(520px, 100% - 64px); margin: 28px auto 14px; }
-.add-form button:disabled { opacity: 0.55; cursor: default; }
+.add-form button:is(:disabled, [aria-disabled="true"]) { opacity: 0.55; cursor: default; }
 .errors, .error { color: var(--danger); }
 .empty { display: grid; place-items: center; align-content: center; gap: 8px; color: var(--muted); }
 .chat-start { margin: 56px 0 24px; display: grid; gap: 10px; justify-items: start; }

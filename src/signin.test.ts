@@ -389,6 +389,49 @@ describe("sign-in", () => {
     expect(shown).toContain("didn't accept your sign-in");
   });
 
+  it.each([
+    ["is refused", { kind: "failed", message: "This link can't let your Yoke account in." }],
+    ["finds the session ended, once the Sign in step is closed", { kind: "auth", message: "signed out; sign in again" }],
+  ])("Join keeps focus while it joins, and has it when the join %s", async (_, failure) => {
+    const page = document.body.appendChild(document.createElement("div"));
+    let link: string | undefined;
+    app.render.mockImplementation(() => keepingFocus(() => {
+      page.replaceChildren(welcome(() => {}));
+      if (link) page.querySelector("textarea")!.value = link;
+      const o = signInOverlay();
+      if (o && !o.isConnected) document.body.append(o);
+      else if (!o) document.querySelector(".whats-new-scrim")?.remove();
+    }));
+    let fail = (_: unknown) => {};
+    app.call.mockImplementation((cmd: string) =>
+      cmd === "guest_join" ? new Promise((_, no) => (fail = no)) : Promise.resolve(cmd === "auth_person" ? ANA : null));
+    app.state.role = "fresh";
+    await loadPerson();
+    link = "https://yoke.is/join/r#k=x&i=y";
+    app.render();
+    const join = [...page.querySelectorAll("button")].find((b) => b.textContent === "Join")!;
+    join.focus();
+    join.click();
+    await vi.waitFor(() => expect(calls()).toContain("guest_join"));
+    const joining = document.activeElement as HTMLButtonElement;
+    expect(joining.textContent).toBe("Joining…");
+    expect(joining.getAttribute("aria-disabled")).toBe("true");
+    joining.click();
+    fail(failure);
+    await settle();
+    if (failure.kind === "auth") {
+      expect(document.querySelector(".signin")).not.toBeNull();
+      dropSignIn("join this project");
+      await settle();
+    }
+    expect(document.querySelector(".signin")).toBeNull();
+    expect(document.activeElement?.textContent).toBe("Join");
+    expect(document.activeElement?.hasAttribute("aria-disabled")).toBe(false);
+    expect(calls().filter((c) => c === "guest_join")).toHaveLength(1);
+    page.remove();
+    app.render.mockReset();
+  });
+
   it("puts Sign in before Join, then joins under the Clerk name", async () => {
     const form = welcome(() => {}).querySelector("form")!;
     form.querySelector("textarea")!.value = "https://yoke.is/join/r#k=x&i=y";
