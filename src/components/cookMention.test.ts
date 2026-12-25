@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { TextBox } from "../voice/textBox";
+import type { VoiceEvent } from "../voice/backend";
 
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
   if (cmd === "chat_interrupt") return { type: "interrupted", id: "i1", at: Date.now(), to: a!.to, label: "Builder", cook: a!.cook };
@@ -477,6 +478,34 @@ describe("@ a cook", () => {
     expect(draft("@help how do I add an agent?")).toBeNull();
   });
 
+  it("names the agent dictated words will reach as soon as they are in the box, and no one once they are sent", async () => {
+    let hear!: (e: VoiceEvent) => void;
+    vi.doMock("../voice/backend", async (real) => ({
+      ...(await real<typeof import("../voice/backend")>()),
+      tauriVoiceBackend: () => ({
+        status: async () => ({ available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false }),
+        prepare: async () => {}, start: async () => "Mic", stop: async () => "", openSettings: async () => {},
+        onEvent: async (cb: (e: VoiceEvent) => void) => ((hear = cb), () => {}),
+      }),
+    }));
+    onTestFinished(() => void vi.doUnmock("../voice/backend"));
+    const m = await load();
+    m.chat.threads.set("p", []);
+    const { composer } = await import("./composer");
+    document.body.replaceChildren(composer(p as never));
+    await vi.waitFor(() => expect(hear).toBeTypeOf("function"));
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    const to = document.querySelector<HTMLElement>(".composer-to")!;
+    hear({ type: "partial", text: "Builder, fix the flaky test" });
+    expect(text.value).toBe("Builder, fix the flaky test");
+    expect(to.hidden ? null : to.textContent).toBe("Goes to Builder");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    // Before the send has ended, which redraws the box.
+    expect(text.value).toBe("");
+    expect(to.hidden).toBe(true);
+    await vi.waitFor(() => expect(call.mock.calls.filter(([c]) => c === "chat_send").at(-1)?.[1]).toEqual(expect.objectContaining({ cook: "codex-1" })));
+  });
+
   it("lets the line go once the agent's question is too old to catch the draft", async () => {
     vi.useFakeTimers({ now: 1_000_000_000 });
     try {
@@ -498,7 +527,7 @@ describe("@ a cook", () => {
       // No typing and no redraw: the line still follows the send's choice.
       vi.advanceTimersByTime(ANSWER_WINDOW_MS + 60_000);
       expect(to.hidden).toBe(true);
-      // The voice composer empties the box after a send without an input event: the line still goes.
+      // Words that change with nothing said of it: the line still catches up.
       text.value = "Builder, fix it";
       text.dispatchEvent(new Event("input"));
       expect(to.hidden).toBe(false);
