@@ -2748,7 +2748,7 @@ fn a_delete_the_old_rooms_server_never_got_is_said_to_stay_there() {
         for _ in 0..2 {
             sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
         }
-        assert_eq!(notices(&threads).last().unwrap(), NOT_DELETED);
+        assert_eq!(notices(&threads).last().unwrap(), LEFT_BEHIND);
         assert_eq!(notices(&threads).len(), 1 + usize::from(told_first));
         assert!(new.deletes.borrow().is_empty());
         assert_eq!(held(&old), ["my password"]);
@@ -2775,7 +2775,7 @@ fn a_delete_pending_when_the_room_changes_is_said_to_stay_there_by_the_next_pass
     }
     new.importing.set(false);
     sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
-    assert_eq!(notices(&threads), [NOT_DELETED]);
+    assert_eq!(notices(&threads), [LEFT_BEHIND]);
     assert!(new.deletes.borrow().is_empty());
 }
 
@@ -2809,4 +2809,198 @@ fn a_reviewers_edit_of_what_was_deleted_on_the_server_never_goes_there() {
     threads.add_from_server(PROJECT, &edits).unwrap();
     sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
     assert_eq!(posted_texts(&log), ["ask", "a secret", "a key", "the rest"]);
+}
+
+/// An answer and a Concierge post, each with a reviewer's edit.
+fn said_and_edited() -> ([Event; 3], [Event; 2]) {
+    let post = |id: &str, text: &str| Event::Posted {
+        id: id.into(),
+        at: 1,
+        file: format!("{id}.md"),
+        text: text.into(),
+        by_concierge: true,
+    };
+    let said = [
+        host_message(ASKED, "ask", Some("ada")),
+        reply(ASKED, "r1.md", "a secret"),
+        post("01POST", "a key"),
+    ];
+    let edits = [
+        reply(ASKED, "r2.md", "the secret\n\n<!-- yoke:reviews r1.md -->"),
+        post("01EDIT", "the key\n\nReply check for msg-01POST."),
+    ];
+    (said, edits)
+}
+
+/// Delete on the server, as the host, the answer and the post of [`said_and_edited`].
+fn originals_deleted(log: &Log) {
+    let answer = log.posted.borrow()[1]["id"].clone();
+    for id in [answer, json!("01POST")] {
+        log.raw(json!({"at": 9, "by": "user_host", "kind": "message_deleted", "ref": "general", "data": {"id": id}}));
+        for e in log.events.borrow_mut().iter_mut() {
+            if e["kind"] == "message" && e["data"]["id"] == id {
+                e["kind"] = json!("gone");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_reviewers_edit_goes_from_the_server_with_what_it_corrects() {
+    // Posted with the original, or ready before this Mac has read the server's delete.
+    for posted_first in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        moved(dir.path());
+        let threads = Threads::new(dir.path());
+        let log = Log::new();
+        let (said, edits) = said_and_edited();
+        threads.add_from_server(PROJECT, &said).unwrap();
+        if posted_first {
+            threads.add_from_server(PROJECT, &edits).unwrap();
+        }
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+        originals_deleted(&log);
+        if !posted_first {
+            threads.add_from_server(PROJECT, &edits).unwrap();
+        }
+        for _ in 0..3 {
+            sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+        }
+        assert_eq!(held(&log), ["ask"], "posted first: {posted_first}");
+        assert_eq!(log.deletes.borrow().len(), 2, "each asked for once");
+        assert!(notices(&threads).is_empty());
+    }
+}
+
+#[test]
+fn the_host_hears_of_an_edit_that_stays_on_the_server_after_its_original() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    let (said, edits) = said_and_edited();
+    threads.add_from_server(PROJECT, &said).unwrap();
+    threads.add_from_server(PROJECT, &edits[..1]).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    originals_deleted(&log);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    for _ in 0..2 {
+        tell_of_deletes(dir.path(), &threads, PROJECT).unwrap();
+    }
+    assert_eq!(notices(&threads), [EDIT_NOT_YET_DELETED]);
+    *log.refuse_delete.borrow_mut() = Some("not_yours");
+    for _ in 0..2 {
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    }
+    assert_eq!(notices(&threads), [EDIT_NOT_YET_DELETED, EDIT_NOT_DELETED]);
+}
+
+#[test]
+fn a_message_left_in_an_earlier_room_is_said_to_stay_there_whenever_it_is_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    in_room(dir.path(), "room-a");
+    moved(dir.path());
+    let old = Log::new();
+    let several = to_several(&["01SEND1", "01SEND2"]);
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "my password", None)])
+        .unwrap();
+    threads.add_from_server(PROJECT, &several).unwrap();
+    sync(dir.path(), &threads, PROJECT, &old, &always).unwrap();
+    // Two rooms on, a message is still in the first.
+    for room in ["room-b", "room-c"] {
+        in_room(dir.path(), room);
+        // Never in any room's server: said here before the first pass in the new one.
+        let here = format!("01HERE-{room}");
+        threads
+            .add_from_server(PROJECT, &[host_message(&here, "only here", None)])
+            .unwrap();
+        let new = Log::new();
+        sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
+    }
+    let new = Log::new();
+    let say = || {
+        for _ in 0..2 {
+            sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
+        }
+        notices(&threads)
+    };
+    delete(&threads, "01HERE-room-b");
+    delete(&threads, "01SEND1");
+    assert!(say().is_empty(), "the other send still shows it");
+    delete(&threads, ASKED);
+    assert_eq!(say(), [LEFT_BEHIND]);
+    delete(&threads, "01SEND2");
+    assert_eq!(say(), [LEFT_BEHIND, LEFT_BEHIND]);
+    assert!(new.deletes.borrow().is_empty());
+}
+
+#[test]
+fn an_edit_of_what_was_deleted_is_said_to_stay_in_a_room_the_project_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    in_room(dir.path(), "room-a");
+    moved(dir.path());
+    let old = Log::new();
+    let (said, edits) = said_and_edited();
+    threads.add_from_server(PROJECT, &said).unwrap();
+    threads.add_from_server(PROJECT, &edits[1..]).unwrap();
+    sync(dir.path(), &threads, PROJECT, &old, &always).unwrap();
+    originals_deleted(&old);
+    sync(dir.path(), &threads, PROJECT, &old, &always).unwrap();
+    in_room(dir.path(), "room-b");
+    let new = Log::new();
+    for _ in 0..2 {
+        sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
+    }
+    assert_eq!(notices(&threads), [EDIT_LEFT_BEHIND]);
+    assert!(new.deletes.borrow().is_empty());
+}
+
+#[test]
+fn a_delete_recorded_while_the_room_changes_is_still_said_to_stay_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    in_room(dir.path(), "room-a");
+    moved(dir.path());
+    let old = Log::new();
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "my password", None)])
+        .unwrap();
+    let mut left = sync(dir.path(), &threads, PROJECT, &old, &always).unwrap();
+    post_deletes(
+        dir.path(),
+        &threads,
+        PROJECT,
+        &LeftBehind,
+        &always,
+        &mut left,
+        true,
+    )
+    .unwrap();
+    // After the last look at the old room's deletes, before the new room's place is made.
+    delete(&threads, ASKED);
+    let events = threads.load(PROJECT).unwrap();
+    let mut place = Place {
+        posted: events.len(),
+        start: events.len(),
+        left_behind: still_there(PROJECT, &events, left),
+        ..Place::default()
+    };
+    let new = Log::new();
+    for _ in 0..2 {
+        post_deletes(
+            dir.path(),
+            &threads,
+            PROJECT,
+            &new,
+            &always,
+            &mut place,
+            false,
+        )
+        .unwrap();
+    }
+    assert_eq!(notices(&threads), [LEFT_BEHIND]);
+    assert!(new.deletes.borrow().is_empty());
 }
