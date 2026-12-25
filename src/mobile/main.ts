@@ -11,12 +11,13 @@ import {
   scan,
 } from "@tauri-apps/plugin-barcode-scanner";
 import { afterFailure, failure, type Account } from "./accountLogic";
-import { shellView, type ShellState } from "./shell";
+import { createChat } from "./chat";
+import { shellView, stopBar, stopButtons, type ShellState } from "./shell";
 import { scanAndPair, type PairedView } from "./pairingLogic";
 import { followLink } from "./linkLogic";
 import { createPushRegistration } from "./pushLogic";
 import { followControl, type Mirror } from "./controlLogic";
-import { afterLink, afterState, afterWait, REPORT_WAIT_MS, type CommandState, type Stop, type StopAction } from "./stopLogic";
+import { afterLink, afterState, afterWait, canStop, REPORT_WAIT_MS, type CommandState, type Stop, type StopAction } from "./stopLogic";
 import type { Link, Tab } from "./shellLogic";
 import "../theme.css";
 import "./mobile.css";
@@ -43,7 +44,41 @@ let accountTurn = 0;
 function render() {
   document.documentElement.classList.toggle("scanning", state.scanning);
   const root = document.getElementById("app")!;
-  root.replaceChildren(shellView(state, { go, scan: startScan, cancelScan, unpair, signIn, signOut, stop }));
+  const project = state.control?.projects?.find((p) => p.id === openProject);
+  // Gone from the Mac, or the phone no longer reaches it as its owner: back to the list, which says why.
+  if (!project || !canStop(state.link)) openProject = null;
+  if (project && openProject && !state.scanning) {
+    chat.update({
+      project,
+      events: state.control?.threads[project.id] ?? [],
+      link: state.link,
+      stop: { button: stopButtons(state, { stop }, "ask"), bar: stopBar(state, { stop }) },
+    });
+    // Put on the page once: taking it off and back would close the keyboard.
+    if (root.firstElementChild !== chat.el) {
+      root.replaceChildren(chat.el);
+      chat.shown();
+    }
+    return;
+  }
+  root.replaceChildren(shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop }));
+}
+
+/** The project whose chat is open. */
+let openProject: string | null = null;
+const chat = createChat({
+  send: (project, text) => invoke<string>("send_message", { project, text }),
+  withdraw: (id) => invoke<boolean>("withdraw_command", { id }),
+  read: (id) => invoke<CommandState | null>("command_state", { id }),
+  back: () => {
+    openProject = null;
+    render();
+  },
+});
+
+function open(project: string) {
+  openProject = project;
+  render();
 }
 
 function go(tab: Tab) {
@@ -99,6 +134,7 @@ async function unpair() {
     state.pairError = null;
     // The core drops a stop queued for the Mac this phone just left.
     state.stop = { kind: "idle" };
+    chat.forget();
   } catch (e) {
     state.pairError = typeof e === "string" ? e : "The pairing couldn't be forgotten. Try again.";
   } finally {
@@ -180,6 +216,7 @@ function moveStop(next: Stop) {
 
 listen<{ id: string; state: CommandState }>("control-command", (e) => {
   moveStop(afterState(state.stop, e.payload.id, e.payload.state));
+  chat.command(e.payload.id, e.payload.state);
   render();
 }).catch(() => {});
 
@@ -202,6 +239,7 @@ followLink({
     void notifications.update(l);
     render();
     refreshStop();
+    chat.refresh();
   },
 }).catch(() => {});
 // What the Mac has said: the core keeps all of it, so a late page misses nothing.
@@ -219,6 +257,17 @@ document.addEventListener("visibilitychange", () => {
   notifications.reset();
   invoke("link_wake").catch(() => {});
   refreshStop();
+  chat.refresh();
+});
+// The keyboard covers the page: the chat takes the height left above it, so its text box stays in sight.
+const seen = window.visualViewport;
+seen?.addEventListener("resize", () => {
+  const covered = window.innerHeight - seen.height > 100;
+  document.documentElement.classList.toggle("keyboard", covered);
+  if (covered) document.documentElement.style.setProperty("--seen", `${seen.height}px`);
+  else document.documentElement.style.removeProperty("--seen");
+  // iOS scrolls the page to the text box itself, which would push the header off the top.
+  window.scrollTo(0, 0);
 });
 const launchTurn = accountTurn;
 invoke<Account>("account_state").then(

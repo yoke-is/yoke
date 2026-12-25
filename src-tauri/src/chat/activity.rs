@@ -72,6 +72,14 @@ struct Agent {
     name: String,
     execution: String,
     ready: bool,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    blocked: Option<serde_json::Value>,
+    #[serde(default)]
+    paused: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
 struct Ticket {
@@ -79,6 +87,8 @@ struct Ticket {
     #[serde(default)]
     full_id: Option<String>,
     cook: String,
+    #[serde(default)]
+    status: String,
     #[serde(default)]
     from: Option<String>,
     #[serde(default)]
@@ -381,6 +391,12 @@ impl Threads {
         })
     }
 
+    /// Let the next poll read a swarm on this Mac again, as if [`LOCAL_EVERY`] had passed.
+    #[cfg(test)]
+    pub(crate) fn local_read_due(&self) {
+        self.local_activity.lock().unwrap().clear();
+    }
+
     /// Whether a project on this Mac may have its activity read now, and if so, when next.
     fn local_due(&self, thread: &str) -> bool {
         let now = Instant::now();
@@ -437,6 +453,7 @@ impl Threads {
                 .map_err(|e| BridgeError::Parse(format!("agent activity status --full: {e}")))
         };
         let cursor = previous.as_ref().and_then(|c| c.cursor.as_deref());
+        let asked = now_ms();
         let mut snapshot = match fetch(cursor) {
             Ok(snapshot) => snapshot,
             // An expired cursor is refused; a Mac out of reach, or a swarm that isn't open, would
@@ -455,7 +472,33 @@ impl Threads {
         {
             snapshot = fetch(None)?;
         }
+        self.time_pickups(project, &snapshot, asked);
         self.ingest_activity(project, snapshot, previous, &path)
+    }
+
+    /// Notes which people's messages this read, asked for at `asked`, shows taken up.
+    fn time_pickups(&self, project: &Project, snapshot: &Snapshot, asked: u64) {
+        use crate::message_timing::{Seen, Who};
+        let changed: Vec<Seen> = (snapshot.tickets.iter())
+            .map(|t| {
+                let agent = (snapshot.agents.iter())
+                    .map(|v| &v.agent)
+                    .find(|a| a.name == t.cook);
+                Seen {
+                    ticket: &t.id,
+                    full_id: t.full_id.as_deref(),
+                    status: &t.status,
+                    held: agent.is_some_and(|a| a.blocked.is_some() || a.paused.is_some()),
+                    who: Who {
+                        agent: Some(t.cook.clone()),
+                        model: agent.and_then(|a| a.model.clone()),
+                        account: agent.and_then(|a| a.account.clone()),
+                    },
+                }
+            })
+            .collect();
+        self.timing
+            .look(self.app_dir(), &project.id, asked, now_ms(), &changed);
     }
 
     fn ingest_activity(
