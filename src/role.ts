@@ -5,13 +5,18 @@
 import { state, type GuestView } from "./app";
 import { chat } from "./chat";
 import type { Project } from "./logic";
+import { ownerWords } from "./ownerWords";
+import { browserGuest } from "./platform";
 import { featuresFor, ON_SERVER, type Access, type Features } from "./roleFeaturesLogic";
 import type { Author } from "./thread";
 
 type Id = string | null | undefined;
 
+/** Whether this window has a guest's layout and controls. The web app always does, also before a project is open. */
+export const guestWindow = () => browserGuest || state.role === "guest";
+
 export function isGuestIn(id: Id): boolean {
-  return state.role === "guest" || (state.role === "host" && !!id && state.joined?.room === id);
+  return guestWindow() || (state.role === "host" && !!id && state.joined?.room === id);
 }
 
 /** The server's side of project `id`, when it is on the server rather than someone's Mac; else undefined. */
@@ -20,6 +25,11 @@ export const onServer = (id: Id) => (id && state.joined?.room === id ? state.joi
 export function roleIn(id: Id): typeof state.role {
   return isGuestIn(id) ? "guest" : state.role;
 }
+
+/** `text` with the owner of the open shared project called by name, once this Yoke has the name. Text
+ *  about another project stays as it is: its owner is someone else. */
+export const callOwner = (text: string, id: Id = state.selected): string =>
+  isGuestIn(id) && id === state.joined?.room ? ownerWords(text, state.joined?.host?.name) : text;
 
 /** Whether the project on screen is someone else's. */
 export const guestHere = () => isGuestIn(state.selected);

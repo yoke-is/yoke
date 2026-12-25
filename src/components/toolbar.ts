@@ -12,6 +12,7 @@ import { ChatIcon, DiscussIcon, icon, SketchIcon, type Icon } from "./icons";
 import { inlineSketch, keepInlineSketch } from "./inlineSketch";
 import { needsYouTasks } from "./needsYouTasks";
 import { withShortcut } from "../shortcuts";
+import { browserGuest } from "../platform";
 import { Hammer, PackageCheck, Plus, UserPlus, Rocket } from "lucide";
 import { inviteOffer } from "./inviteOffer";
 import { memberAvatars, type Member } from "../room";
@@ -35,7 +36,7 @@ export function toolbar(): HTMLElement {
   const availability = () => availabilityControl(owner);
   const crumbs = pageCrumbs();
   if (crumbs) return crumbBar(crumbs, availability());
-  if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"), h("span", { class: "spacer" }), availabilityControl());
+  if (!p || p.on_mac) return h("header", { class: "app-bar" }, h("h1", {}, p?.name ?? "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
   const guest = guestHere();
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
@@ -142,7 +143,7 @@ function pageCrumbs(): Crumb[] | null {
       return mode.inbox ? [...crumbs, { label: "Inbox", go: () => setMode(mode), says: `Show ${person}'s inbox` }] : crumbs;
     }
   }
-  if (!p) return null;
+  if (!p || p.on_mac) return null;
   if (state.view === "library") return of(p, "Library", () => setView("library"));
   if (state.view === "memory" && featuresIn(p.id).memory) return of(p, "Memory", () => setView("memory"));
   return null;
@@ -204,7 +205,8 @@ function projectView(): "chat" | "board" | null {
 export function buildBar(p: Project): HTMLElement {
   if (projectView() === "board") return h("div", { class: "sub-bar build-bar" }, boardFilters(p.id));
   // A Viewer can't attach a sketch, and someone shut out has no message box to draw over.
-  const canSketch = !viewing(p.id) && !guestShutOut(p.id);
+  // The web app can't either: sketches are kept by Yoke for Mac.
+  const canSketch = !browserGuest && !viewing(p.id) && !guestShutOut(p.id);
   const sketching = canSketch && !!inlineSketch(p.id);
   const tab = (glyph: Icon, word: string, says: string, pressed: boolean, go: () => void) => {
     const b = button([icon(glyph, 14), word], go, "");

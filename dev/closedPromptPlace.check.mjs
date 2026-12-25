@@ -18,6 +18,16 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       page.on('pageerror', (e) => errors.push(e.message));
       await page.goto(`${process.env.YOKE_MOCK_URL}?prompt=two&signedin=1&silent=1&update=none`);
       await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+      // The app next reads the agents' screens up to 15 seconds after it opens: read them now.
+      await page.evaluate(async () => {
+        const { state } = await import('/src/app.ts');
+        const { prompts, readPrompts } = await import('/src/agentPrompts.ts');
+        const asked = (p) => (prompts.open.get(p.id) ?? []).some((a) => a.id === 'pmock2');
+        for (let i = 0; i < 100 && !state.projects.some(asked); i++) {
+          for (const p of state.projects) if (state.status.get(p.id)) await readPrompts(p, state.status.get(p.id));
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      });
       await page.locator('.agent-prompt[data-ask="pmock2"]').first().waitFor({ state: 'attached' });
       if (view === 'inbox') {
         await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
@@ -26,7 +36,9 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       const list = view === 'inbox' ? page.locator('.inbox-section.hands .hands-live').first() : page.locator('.thread');
       const first = list.locator('.agent-prompt[data-ask="pmock1"]');
       const next = list.locator('.agent-prompt[data-ask="pmock2"] button').first();
-      // It scrolls there too, and tries again when a redraw replaces the button.
+      // The card may be redrawn while scrollIntoViewIfNeeded waits for it to hold still.
+      await next.evaluate((el) => el.scrollIntoView({ block: 'nearest' }), null, { timeout: 10_000 });
+      // It tries again when a redraw replaces the button.
       await next.hover({ timeout: 10_000 });
       await page.waitForTimeout(500);
       const box = async (l) => l.evaluate((e) => { const r = e.getBoundingClientRect(); return { y: r.y, height: r.height }; });
