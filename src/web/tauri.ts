@@ -347,6 +347,13 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = null;
         break;
       }
+      case 'owner_agent_ask': {
+        const destination = commandRoom(args.id);
+        if (!destination) throw new Error('Open a project first.');
+        await destination.send(args.text, undefined, undefined, args.channel, { member: String(args.member), name: String(args.agent) });
+        result = null;
+        break;
+      }
       case 'guest_members': {
         if (args.act !== 'list') throw { kind: 'not_in_browser', message: 'Change who can join from Yoke for Mac.' };
         const destination = commandRoom(args.id);

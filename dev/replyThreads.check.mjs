@@ -132,7 +132,7 @@ async function run(engine) {
     await inApp(page, '/src/components/chatView.ts', (chat, id) => { chat.showInChat(id, 'd#0'); }, ID);
     await panel.locator('[data-msg="d#0"].shown').waitFor();
     // So does one to a post there, which names it without the reply's number.
-    await page.evaluate(async (id) => (await import('/src/components/chatView.ts')).showInChat(id, 'f'), ID);
+    await inApp(page, '/src/components/chatView.ts', (chat, id) => { chat.showInChat(id, 'f'); }, ID);
     await panel.locator('[data-msg="f#0"].shown').waitFor();
     await shot('post-in-thread');
     assert.deepEqual(errors, []);

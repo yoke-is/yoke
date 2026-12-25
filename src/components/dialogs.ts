@@ -16,12 +16,13 @@ import { callOwner, admittedOwner, isGuestIn, ownProjects } from "../role";
 import { ownerLinks, ownerPeople } from "../guestOwner";
 import { browserGuest } from "../platform";
 import { prepareInvite, roomFacts } from "../room";
+import { withSettingsLinks } from "../settingsLink";
 import { AGENT_TYPES, guestHireText, heldHireText, ownAgentHelp, ownAgentStarted, signinText, type CodexAccounts, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { stopOutcome } from "../nodeAgentsLogic";
 import { closeX } from "./closeX";
 import { noteLatest } from "./team";
-import type { OwnerOffer } from "../ownerAgentsLogic";
+import { offerActions, type OwnerOffer } from "../ownerAgentsLogic";
 import { CLAUDE_POINTER, type ProjectAction } from "../teamLogic";
 import { openIn } from "./msgMenu";
 import { APP_NAME, type DesktopApp } from "../openInApp";
@@ -275,7 +276,7 @@ async function addOwn(p: Project, name: string) {
  *  the project hears only of one they add. */
 function runningAgents(p: Project, running: Promise<string[]>): HTMLElement {
   const box = h("div", { class: "own-running" });
-  const inProject = (n: string) => (state.joined?.room === p.id ? state.joined.offers ?? [] : []).some((o) => o.name.toLowerCase() === n.toLowerCase());
+  const inProject = (n: string) => (state.joined?.room === p.id ? state.joined.offers ?? [] : []).some((o) => o.name.toLowerCase() === n.toLowerCase() && !offerActions(o).add);
   void running.then((all) => {
     const free = all.filter((n) => !inProject(n));
     if (!free.length) return;
@@ -310,7 +311,7 @@ function ownAgentForm(p: Project, running: Promise<string[]>): HTMLElement {
     return h(
       "div",
       { class: "own-agent" },
-      h("p", { class: "help" }, ownAgentHelp(p.name)),
+      h("p", { class: "help" }, ...withSettingsLinks(ownAgentHelp(p.name), closeDialog)),
       h("p", { class: "notice" }, "Your agent works in a project of your own on this Mac, and you have none yet."),
       h("div", { class: "actions" }, button("Add a project on this Mac", () => {
         closeDialog();
@@ -337,7 +338,7 @@ function ownAgentForm(p: Project, running: Promise<string[]>): HTMLElement {
   const start = h("button", { type: "submit", class: "btn primary" }, "Start on this Mac");
   const out = h("div", { class: "hire-status", role: "status" });
   const say = (text: string, ...more: HTMLElement[]) => out.replaceChildren(h("p", { class: "notice" }, text, ...more));
-  const form = h("form", { class: "hire own-agent", "aria-label": "Your own agent" }, h("p", { class: "help" }, ownAgentHelp(p.name)), h("label", {}, h("span", {}, "Name"), name), h("label", {}, h("span", {}, "Works in"), place), h("div", { class: "actions" }, start), out);
+  const form = h("form", { class: "hire own-agent", "aria-label": "Your own agent" }, h("p", { class: "help" }, ...withSettingsLinks(ownAgentHelp(p.name), closeDialog)), h("label", {}, h("span", {}, "Name"), name), h("label", {}, h("span", {}, "Works in"), place), h("div", { class: "actions" }, start), out);
   let busy = false;
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
