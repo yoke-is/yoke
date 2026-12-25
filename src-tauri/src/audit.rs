@@ -28,8 +28,9 @@ use crate::owners;
 use crate::store::{read_json, Config};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::{HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -354,44 +355,116 @@ fn record_as(
     f.write_all(buf.as_bytes())
 }
 
-/// `project`'s log, oldest first, and where its chain first breaks.
-pub fn read(app_dir: &Path, project: &str) -> io::Result<Log> {
+/// Entries in a page of the log.
+const PAGE: usize = 100;
+
+/// Part of a project's log, oldest first.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Page {
+    pub entries: Vec<Entry>,
+    /// The position (from 0) of the first of `entries`: how many older ones there are, and what
+    /// `page` takes as `before` for the next page back.
+    pub from: usize,
+    /// How many entries the whole log has.
+    pub total: usize,
+    /// As in `Log`, over the whole log.
+    pub broken_at: Option<usize>,
+    /// The entries before the page that are about the same things as those in it: a reply's
+    /// says which project's agent answered.
+    pub context: Vec<Entry>,
+}
+
+/// Hand each entry of `project`'s log to `each` with its position, oldest first, holding one line
+/// at a time. Returns how many entries there are and where the chain first breaks.
+fn scan(
+    app_dir: &Path,
+    project: &str,
+    mut each: impl FnMut(usize, Entry),
+) -> io::Result<(usize, Option<usize>)> {
     let file = path(app_dir, project)?;
-    // Not while an append is half written: its last line would read as torn.
-    let bytes = {
+    // Only the length is taken under the lock: what is there by then never changes, and an append
+    // half written after it isn't read.
+    let opened = {
         let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-        match fs::read(file) {
-            Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(e),
-        }
+        fs::File::open(file).and_then(|f| f.metadata().map(|m| (f, m.len())))
     };
-    let mut entries = Vec::new();
-    let mut broken_at = None;
+    let (f, len) = match opened {
+        Ok(found) => found,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((0, None)),
+        Err(e) => return Err(e),
+    };
+    let mut lines = BufReader::new(f.take(len));
+    let (mut total, mut broken_at) = (0, None);
     let mut prev = String::new();
-    let lines = bytes
-        .split(|&b| b == b'\n')
-        .filter(|l| !l.iter().all(u8::is_ascii_whitespace));
-    for line in lines {
+    let mut line = Vec::new();
+    while {
+        line.clear();
+        lines.read_until(b'\n', &mut line)? > 0
+    } {
+        if line.ends_with(b"\n") {
+            line.pop();
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
         // A line that isn't UTF-8 (a crash cut a character in two) is no entry: a break.
-        match std::str::from_utf8(line)
+        match std::str::from_utf8(&line)
             .ok()
             .and_then(|l| serde_json::from_str::<Entry>(l).ok())
         {
             Some(e) => {
                 if broken_at.is_none() && e.prev != prev {
-                    broken_at = Some(entries.len());
+                    broken_at = Some(total);
                 }
-                entries.push(e);
+                each(total, e);
+                total += 1;
             }
             // A line that isn't an entry was changed or cut short: the chain breaks here.
             None => {
-                broken_at.get_or_insert(entries.len());
+                broken_at.get_or_insert(total);
             }
         }
-        prev = hash_line(line);
+        prev = hash_line(&line);
     }
+    Ok((total, broken_at))
+}
+
+/// `project`'s log, oldest first, and where its chain first breaks.
+pub fn read(app_dir: &Path, project: &str) -> io::Result<Log> {
+    let mut entries = Vec::new();
+    let (_, broken_at) = scan(app_dir, project, |_, e| entries.push(e))?;
     Ok(Log { entries, broken_at })
+}
+
+/// The last `PAGE` entries of `project`'s log, or the last before the position `before`.
+pub fn page(app_dir: &Path, project: &str, before: Option<usize>) -> io::Result<Page> {
+    let mut entries = VecDeque::new();
+    let mut from = 0;
+    let (total, broken_at) = scan(app_dir, project, |at, e| {
+        if before.is_none_or(|b| at < b) {
+            if entries.len() == PAGE {
+                entries.pop_front();
+                from += 1;
+            }
+            entries.push_back(e);
+        }
+    })?;
+    let mut context = Vec::new();
+    if from > 0 {
+        let about: HashSet<_> = entries.iter().filter_map(|e| e.link.as_deref()).collect();
+        scan(app_dir, project, |at, e| {
+            if at < from && e.link.as_deref().is_some_and(|l| about.contains(l)) {
+                context.push(e);
+            }
+        })?;
+    }
+    Ok(Page {
+        entries: entries.into(),
+        from,
+        total,
+        broken_at,
+        context,
+    })
 }
 
 /// The message an entry is about, as `words` found it.
@@ -414,8 +487,13 @@ pub enum Words {
 /// entry about what an agent wrote gets the text with the hash it kept, so one of several replies
 /// to a message is never taken for another. Any other entry gets the person's message by its id.
 pub fn words(app_dir: &Path, threads: &Threads, project: &str, entry: &str) -> io::Result<Words> {
-    let log = read(app_dir, project)?;
-    let Some(entry) = log.entries.into_iter().find(|e| e.id == entry) else {
+    let mut found = None;
+    scan(app_dir, project, |_, e| {
+        if found.is_none() && e.id == entry {
+            found = Some(e);
+        }
+    })?;
+    let Some(entry) = found else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "That entry isn't in the log any more.",
@@ -1059,6 +1137,66 @@ mod tests {
             .collect();
         fs::write(&file, without.join("\n") + "\n").unwrap();
         assert_eq!(read(d.path(), "p").unwrap().broken_at, Some(1));
+    }
+
+    #[test]
+    fn a_page_holds_the_newest_entries_and_the_next_one_back_those_before_it() {
+        let d = dir();
+        let none = page(d.path(), "p", None).unwrap();
+        assert_eq!((none.entries.len(), none.from, none.total), (0, 0, 0));
+        let facts: Vec<_> = (0..250)
+            .map(|i| Fact::new(i, "message", format!("m{i}"), Actor::agent("a")))
+            .collect();
+        record(d.path(), "p", &facts).unwrap();
+        let held = |p: &Page| {
+            let at: Vec<_> = p.entries.iter().map(|e| e.at).collect();
+            (at[0], at[at.len() - 1], at.len(), p.from, p.total)
+        };
+        let newest = page(d.path(), "p", None).unwrap();
+        assert_eq!(held(&newest), (150, 249, 100, 150, 250));
+        // An entry written meanwhile moves nothing.
+        let later = Fact::new(250, "message", "m250".into(), Actor::agent("a"));
+        record(d.path(), "p", &[later]).unwrap();
+        let middle = page(d.path(), "p", Some(newest.from)).unwrap();
+        assert_eq!(held(&middle), (50, 149, 100, 50, 251));
+        let oldest = page(d.path(), "p", Some(middle.from)).unwrap();
+        assert_eq!(held(&oldest), (0, 49, 50, 0, 251));
+        assert_eq!(oldest.broken_at, None);
+    }
+
+    #[test]
+    fn a_page_says_where_the_log_breaks_outside_it() {
+        let d = dir();
+        let facts: Vec<_> = (0..150)
+            .map(|i| Fact::new(i, "message", format!("m{i}"), Actor::agent("a")))
+            .collect();
+        record(d.path(), "p", &facts).unwrap();
+        let file = path(d.path(), "p").unwrap();
+        let raw = fs::read_to_string(&file).unwrap();
+        fs::write(&file, raw.replace("\"m7\"", "\"edited\"")).unwrap();
+        let newest = page(d.path(), "p", None).unwrap();
+        assert_eq!((newest.from, newest.broken_at), (50, Some(8)));
+    }
+
+    #[test]
+    fn a_page_brings_the_older_entries_its_own_are_about() {
+        let d = dir();
+        let about = |at: u64, kind: &str, link: &str| {
+            let mut f = Fact::new(at, kind, format!("{kind} {at}"), Actor::agent("a"));
+            f.link = Some(link.into());
+            f
+        };
+        let mut facts = vec![
+            about(0, "message", "message:asked"),
+            about(1, "message", "message:other"),
+        ];
+        facts.extend((2..101).map(|i| about(i, "agent_message", &format!("agent:{i}"))));
+        facts.push(about(101, "reply", "message:asked"));
+        record(d.path(), "p", &facts).unwrap();
+        let newest = page(d.path(), "p", None).unwrap();
+        assert_eq!((newest.entries.len(), newest.from), (100, 2));
+        let context: Vec<_> = newest.context.iter().map(|e| e.action.as_str()).collect();
+        assert_eq!(context, ["message 0"]);
     }
 
     #[test]

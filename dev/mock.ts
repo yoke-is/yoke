@@ -2705,6 +2705,7 @@ mockIPC(async (cmd, args) => {
       jobChanges.set(job, [...log, before ?? { on: false, version: 0 }]);
       return jobsView();
     }
+    case "audit_page":
     case "audit_log": {
       // A project's log as the backend reads it, for ?audit: a message, then the gate's
       // entries as src-tauri/src/room.rs writes them (its test reads the same file): a request and
@@ -2713,7 +2714,7 @@ mockIPC(async (cmd, args) => {
       const base = { project: a.id, credential: "unknown", retention: "keep", prev: "", accountable: "DROdio" };
       const minutesAgo = [40, 35, 25, 20, 5];
       const long = params.get("audit") === "long";
-      return {
+      const log = {
         broken_at: params.get("audit") === "broken" ? 3 : null,
         entries: [
           ...Array.from({ length: long ? 250 : 0 }, (_, i) => ({ ...base, id: `old${i}`, at: now - (400 - i) * 60_000, kind: "agent_message", action: "dragon wrote to Concierge", actor: { name: "dragon", kind: "agent" }, agent: "dragon", requester: "dragon", link: `agent:c${i}`, output: "sha256:0" })),
@@ -2721,6 +2722,11 @@ mockIPC(async (cmd, args) => {
           ...gateEntries.map((e, i) => ({ ...base, ...e, id: `a${i + 2}`, at: now - minutesAgo[i] * 60_000 })),
         ],
       };
+      if (cmd === "audit_log") return log;
+      const total = log.entries.length;
+      const end = (args as { before: number | null }).before ?? total;
+      const from = Math.max(0, end - 100);
+      return { entries: log.entries.slice(from, end), from, total, broken_at: log.broken_at, context: [] };
     }
     case "audit_message": {
       const entry = (args as { entry: string }).entry;

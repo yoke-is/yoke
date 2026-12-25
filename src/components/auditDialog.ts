@@ -5,7 +5,7 @@ import { MessagesSquare } from "lucide";
 import { agentName } from "../agentLogic";
 import { agents } from "../agents";
 import { call, showNotice, state } from "../app";
-import { auditMarkdown, auditRows, brokenText, type AuditLog, type AuditRow } from "../auditLogic";
+import { auditMarkdown, auditRows, brokenText, pageRows, type AuditLog, type AuditPage, type AuditRow } from "../auditLogic";
 import { channelOf, channelTag, readChannels, type ChannelsView } from "../channelsLogic";
 import { button, h } from "../dom";
 import { withoutTicket } from "../help";
@@ -22,8 +22,6 @@ import { markdown } from "./markdownView";
 import { messagePill } from "./messageReference";
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
-/** Rows drawn at a time: a busy project's log runs to many thousands. */
-const PAGE = 100;
 
 /** Brings the open log's agent pills up to date; the dialog keeps its rows between draws. */
 let refresh = () => {};
@@ -42,38 +40,53 @@ export function auditForm(p: Project, close: () => void): HTMLElement {
     const others = new Set(state.projects.filter((x) => x.id !== p.id).flatMap((x) => rosterOf(x.id).flatMap((a) => namesOf(x, a))));
     for (const n of names) drawNames(p, n, mine, others, close);
   };
-  const read = async (): Promise<Read> => {
-    const [log, channels] = await Promise.all([
-      call<AuditLog>("audit_log", { id: p.id }),
-      call<unknown>("channels_list", { id: p.id }).then(readChannels, () => null),
-    ]);
-    return { log, channels, rows: auditRows(log, (id) => state.projects.find((x) => x.id === id)?.name) };
+  const projectName = (id: string) => state.projects.find((x) => x.id === id)?.name;
+  const readChannelsNow = () => call<unknown>("channels_list", { id: p.id }).then(readChannels, () => null);
+  // A busy project's log runs to many thousands of entries: the window reads and draws a page of
+  // them at a time, and only Download reads them all.
+  const readPage = (before: number | null) => call<AuditPage>("audit_page", { id: p.id, before });
+  const readAll = async (): Promise<Read> => {
+    const [log, channels] = await Promise.all([call<AuditLog>("audit_log", { id: p.id }), readChannelsNow()]);
+    return { log, channels, rows: auditRows(log, projectName) };
   };
   void (async () => {
-    let now: Read;
+    let page: AuditPage;
+    let channels: ChannelsView | null;
     try {
-      now = await read();
+      [page, channels] = await Promise.all([readPage(null), readChannelsNow()]);
     } catch (e) {
       root.replaceChildren(h("p", { class: "help", role: "alert" }, `Couldn't read the audit log: ${message(e)}`));
       return;
     }
-    const { log, rows, channels } = now;
-    const broken = brokenText(log);
+    const broken = brokenText(page, page.total);
     const list = h("ol", { class: "audit-rows" });
-    const older = button("", () => more(), "btn audit-older");
-    const more = () => {
-      const from = list.childElementCount;
-      list.append(...rows.slice(from, from + PAGE).map((r) => row(p, r, channels, names, close)));
+    let failed: HTMLElement | null = null;
+    let reading = false;
+    const older = button("", async () => {
+      if (reading) return;
+      reading = true;
+      failed?.remove();
+      try {
+        page = await readPage(page.from);
+        draw();
+      } catch (e) {
+        failed = h("p", { class: "help", role: "alert" }, `Couldn't read older entries: ${message(e)}`);
+        older.after(failed);
+      } finally {
+        reading = false;
+      }
+    }, "btn audit-older");
+    const draw = () => {
+      list.append(...pageRows(page, projectName).map((r) => row(p, r, channels, names, close)));
       refresh();
-      const left = rows.length - list.childElementCount;
-      older.textContent = `Show older entries (${left.toLocaleString()} more)`;
-      older.hidden = left === 0;
+      older.textContent = `Show older entries (${page.from.toLocaleString()} more)`;
+      older.hidden = page.from === 0;
     };
-    more();
+    draw();
     root.replaceChildren(
       ...(broken ? [h("p", { class: "error", role: "alert" }, broken)] : []),
-      ...(rows.length
-        ? [download(p, read), list, older]
+      ...(page.total
+        ? [download(p, readAll), list, older]
         : [h("p", { class: "help" }, "Nothing has happened in this project yet.")]),
     );
   })();
