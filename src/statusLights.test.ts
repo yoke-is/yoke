@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => {
   const state = { projects: [{ id: "p", kitchen: { host: "imac" } }], status: new Map<string, unknown>() };
-  return { call: vi.fn(), render: vi.fn(), state, statusWriter: (id: string) => (st: unknown) => state.status.set(id, st) };
+  return { call: vi.fn(), render: vi.fn(), state, swarmPreparing: () => false, statusWriter: (id: string) => (st: unknown) => state.status.set(id, st) };
 });
 vi.mock("./app", () => app);
 const room = vi.hoisted(() => ({ waitingToJoin: vi.fn((): { name: string }[] => []), askingToJoin: vi.fn((): string[] => []) }));
@@ -34,6 +34,33 @@ afterEach(() => {
 });
 
 describe("status lights", () => {
+  it("reads nothing of a project the web app can only name, and gives it no light", async () => {
+    vi.useFakeTimers();
+    app.state.projects = [{ id: "mac", on_mac: true, kitchen: { host: "Dana's Mac" } } as never, ...initial];
+    app.call.mockReset();
+    answer([async () => busy]);
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
+    const asked = app.call.mock.calls.map(([, args]) => (args as { id?: string } | undefined)?.id);
+    expect(asked).toContain("p");
+    expect(asked).not.toContain("mac");
+    expect(lightOf(app.state.projects[0] as never)).toBeNull();
+  });
+
+  it("reads the tasks of a project as soon as it moves off its Mac", async () => {
+    const { ensureLights } = await import("./statusLights");
+    const p = { id: "moving", on_mac: true, kitchen: { host: "Dana's Mac" } };
+    app.state.projects = [p as never];
+    app.call.mockReset();
+    answer([]);
+    const asked = () => app.call.mock.calls.some(([cmd, args]) => cmd === "beads_list" && (args as { id: string }).id === "moving");
+    ensureLights();
+    expect(asked()).toBe(false);
+    p.on_mac = false;
+    ensureLights();
+    await vi.waitFor(() => expect(asked()).toBe(true));
+  });
+
   it("redraws after a background read only when what it shows changed", async () => {
     vi.useFakeTimers();
     const at = (seconds: number) => ({ kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "busy", active: "t1", active_seconds: seconds }] });
