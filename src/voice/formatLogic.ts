@@ -303,7 +303,7 @@ export function aboveBlock(text: string, at: number): { at: number; lead: string
   const line = linesAt(text, at, at)[0];
   const block = formatSpans(text).find((s) => s.kind === "fence" && s.close && line.start <= s.start && s.start < line.end);
   const [, lead, ahead, , after] = (block && OPENS.exec(text.slice(line.start, line.end))) ?? [];
-  return lead === undefined || ahead || !isTag(after) ? null : { at: line.start, lead };
+  return lead === undefined || ahead || (at > line.start + lead.length && !isTag(after)) ? null : { at: line.start, lead };
 }
 
 /** Whether `text` ends on a code block's closing line, where the chat draws no words. */
