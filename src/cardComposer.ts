@@ -35,7 +35,7 @@ export function cardComposer(opts: {
     thread: () => opts.project,
     onlyOnScreen: true,
     standsBy: true,
-    send: opts.send,
+    send: (words) => opts.send(words),
   });
   vc.el.classList.add("card-composer");
   const text = vc.el.querySelector<TextBox>(".vc-text")!;

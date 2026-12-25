@@ -11552,6 +11552,7 @@ mod tests {
         let missing_after = |found: &[String]| {
             let dir = tempfile::tempdir().unwrap();
             let events = [crate::chat::Event::Sent {
+                source: None,
                 ticket: None,
                 group_id: None,
                 unwatched: false,
