@@ -9,7 +9,7 @@ import { extname, resolve, sep } from 'node:path';
 import { build } from 'esbuild';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
-import { noNetwork, webBuild } from './webBuild.mjs';
+import { collectErrors, noNetwork, webBuild } from './webBuild.mjs';
 
 const dist = webBuild(), proxy = await noNetwork();
 const out = process.argv[2] ?? 'evidence/web/arrival';
@@ -79,7 +79,7 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
   });
   const open = async () => {
     const page = await context.newPage();
-    page.on('pageerror', error => seen.errors.push(error.message));
+    collectErrors(page, seen.errors);
     page.on('console', message => seen.sent.push(message.text()));
     page.on('dialog', dialog => void (seen.decline ? dialog.dismiss() : dialog.accept()));
     return page;
