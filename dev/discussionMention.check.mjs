@@ -91,6 +91,44 @@ const check = async (name, engine) => {
     await guest.locator(".drawer .discussion-line.mine", { hasText: "look?" }).locator(".discussion-status", { hasText: `Sent to ${AGENT}` }).waitFor();
     assert.deepEqual(await guest.evaluate(() => window.__yokeTickets.map((t) => t.cook)), [AGENT]);
     await guest.locator(".drawer").screenshot({ path: `${out}/${name}-6-guest.png` });
+
+    // An Owner's own agent, on a task another agent has: it alone is asked, or the words stay in the
+    // box with what to do. Never the agent that has the task.
+    for (const [who, query] of [["host", "members=3&owneragent=1"], ["guest", "mode=guest&access=collaborator&guestowneragent=1"]]) {
+      const p = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+      p.on("pageerror", (error) => errors.push(error.message));
+      await p.goto(`${process.env.YOKE_MOCK_URL}?${query}&relay=up&filed&silent=1&update=none`);
+      await p.locator("html[data-mock-ready]").waitFor({ state: "attached" });
+      await p.locator('.view-toggle button[aria-label^="Build"]').click();
+      await p.locator(".board .card:not(.epic-card)", { hasText: "Mock data for the board" }).first().click();
+      const words = p.locator(".drawer .task-compose .vc-text");
+      // WebKit types a space at the end of the box as a no-break one.
+      const asked = () => p.evaluate(() => window.mockOwnerAgentCalls.map((c) => [c[0], c[2], c[3].replace(/task-\S+/, "task").replaceAll("\u00a0", " ")]));
+      await p.evaluate(() => { window.__yokeTickets.length = 0; });
+      await words.click();
+      await p.keyboard.type("@fin");
+      await p.locator(".drawer .mention-row", { hasText: "@finch" }).waitFor();
+      await p.keyboard.press("Enter");
+      await p.keyboard.type("check this?");
+      await p.keyboard.press("Enter");
+      await p.waitForFunction(() => window.mockOwnerAgentCalls.length === 1);
+      assert.deepEqual(await asked(), [["ask", "finch", "re: task @finch check this?"]]);
+      await words.click();
+      await p.keyboard.type("Could @finch check this?");
+      assert.equal(await words.locator(".vc-mark.agent-mention").textContent(), "@finch");
+      await p.keyboard.press("Enter");
+      if (who === "host") {
+        await p.waitForFunction(() => window.mockOwnerAgentCalls.length === 2);
+        assert.deepEqual((await asked())[1], ["ask", "finch", "re: task Could @finch check this?"]);
+      } else {
+        await p.locator(".drawer").getByText("To ask @finch, start your message with its name.").first().waitFor();
+        assert.equal(await words.evaluate((b) => b.value.replaceAll("\u00a0", " ")), "Could @finch check this?");
+        assert.equal((await asked()).length, 1);
+      }
+      assert.deepEqual(await p.evaluate(() => window.__yokeTickets.map((t) => t.cook)), [], "nothing to the agent that has the task");
+      await p.locator(".drawer").screenshot({ path: `${out}/${name}-7-owner-agent-${who}.png` });
+      await p.close();
+    }
     assert.deepEqual(errors, []);
     console.log(`${name}: ok`);
   } finally {

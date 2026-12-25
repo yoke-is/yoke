@@ -104,33 +104,98 @@ it("sends an invited person's message to the agent they name further in, not to 
   }
 });
 
-it("doesn't offer an Owner's own agent in a card, where the task's holder could get the message instead", async () => {
+/** A card for a task otter holds, with Dana's own agents drake and wren in the project. */
+async function cardWithOwnerAgents(role: "host" | "guest") {
   const { boardView } = await import("./boardView");
   const { openBead, stopBoard } = await import("../board");
-  const { knownMentions } = await import("./chatView");
-  const { beads, cardBox } = await import("../boardTestFixtures");
+  const { hostOwnerAgents } = await import("../room");
+  const { beads, cardBox, cardSend, typeInCard } = await import("../boardTestFixtures");
+  const held = { ...beads[0], assignee: "otter" };
+  const owner_agents = ["drake", "wren"].map((name) => ({ member: "m-dana", owner: "Dana", name, runtime: "codex" }));
   const joined = { room: "p", member: "m9", name: "Sam", host: null, access: "collaborator", admitted: true, connected: true, outbox: [] };
-  app.state.joined = joined;
-  app.state.status.set("p", { ...roster, owner_agents: [{ member: "m-dana", owner: "Dana", name: "drake", runtime: "codex" }] });
-  app.call.mockImplementation(async (cmd: string) =>
-    cmd === "beads_list" ? [beads[0]] : cmd === "guest_view" ? joined : cmd === "bead_show" ? { bead: beads[0], comments: [] } : null);
+  const state = app.state as Record<string, unknown>;
+  state.joined = role === "guest" ? joined : null;
+  state.relayUp = true;
+  app.state.status.set("p", { ...roster, owner_agents });
+  const sends: unknown[][] = [];
+  app.call.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+    if (cmd === "beads_list") return [held];
+    if (cmd === "bead_show") return { bead: held, comments: [] };
+    if (cmd === "guest_view") return state.joined;
+    if (cmd === "room_view") return { members: [], links: [], held: [], owner_agents };
+    if (cmd === "owner_agent_ask") sends.push([args.agent, args.text]);
+    if (cmd === "chat_send") sends.push([args.cook, args.text]);
+    return null;
+  });
+  if (role === "host") await vi.waitFor(() => expect(hostOwnerAgents(p as never)).toHaveLength(2));
   const el = document.createElement("div");
+  document.body.append(el);
   app.render.mockImplementation(() => el.replaceChildren(boardView(p as never)));
   app.render();
+  await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+  await openBead("demo-1");
+  await vi.waitFor(() => expect(cardBox(el)).not.toBeNull());
+  return {
+    sends,
+    offered(words: string) {
+      const box = cardBox(el)!;
+      box.value = words;
+      box.selectionStart = box.selectionEnd = words.length;
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+      return [...el.querySelectorAll(".drawer .mentions li b")].map((b) => b.textContent);
+    },
+    send(words: string) {
+      typeInCard(el, words);
+      cardSend(el).click();
+    },
+    draft: () => cardBox(el)!.value,
+    says: () => el.querySelector(".drawer")!.textContent,
+    close() {
+      stopBoard();
+      el.remove();
+      Object.assign(state, { joined: null, relayUp: undefined });
+      app.state.status.set("p", roster);
+    },
+  };
+}
+
+it("offers the host an Owner's own agent anywhere in a card's message, which goes to it alone and not to the holder", async () => {
+  const card = await cardWithOwnerAgents("host");
   try {
-    await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
-    await openBead("demo-1");
-    await vi.waitFor(() => expect(cardBox(el)).not.toBeNull());
-    expect(knownMentions(p as never).map((m) => m.handle)).toContain("drake");
-    const box = cardBox(el)!;
-    box.value = "@dra";
-    box.selectionStart = box.selectionEnd = 4;
-    box.dispatchEvent(new Event("input", { bubbles: true }));
-    expect([...el.querySelectorAll(".drawer .mentions li b")].map((b) => b.textContent)).toEqual(["@Dragon"]);
+    expect(card.offered("@dra")).toEqual(["@Dragon", "@drake"]);
+    expect(card.offered("Could @dra")).toEqual(["@Dragon", "@drake"]);
+    card.send("@drake check this?");
+    await vi.waitFor(() => expect(card.sends).toEqual([["drake", "re: task-1 @drake check this?"]]));
+    card.send("Could @drake check this?");
+    await vi.waitFor(() => expect(card.sends.slice(1)).toEqual([["drake", "re: task-1 Could @drake check this?"]]));
+    // Beside one of the project's agents it is only spoken of, as in the chat.
+    card.send("Could @Dragon ask @drake?");
+    await vi.waitFor(() => expect(card.sends.slice(2)).toEqual([["Dragon", "re: task-1 Could @Dragon ask @drake?"]]));
+    // Two of them reach neither, so the words stay in the box with what to do.
+    card.send("Could @wren and @drake check this?");
+    await vi.waitFor(() => expect(card.says()).toContain("To ask @wren, start your message with its name."));
+    expect(card.draft()).toBe("Could @wren and @drake check this?");
+    // In code it asks no one: the holder has it, as with any words that name no agent.
+    card.send("What is `@drake`?");
+    await vi.waitFor(() => expect(card.sends.slice(3)).toEqual([["otter", "@otter re: task-1 What is `@drake`?"]]));
   } finally {
-    stopBoard();
-    app.state.joined = null;
-    app.state.status.set("p", roster);
+    card.close();
+  }
+});
+
+it("offers an invited person an Owner's own agent at the start of a card's message, and keeps one that names it further in", async () => {
+  const card = await cardWithOwnerAgents("guest");
+  try {
+    expect(card.offered("@dra")).toEqual(["@Dragon", "@drake"]);
+    expect(card.offered("Could @dra")).toEqual([]);
+    card.send("Could @drake check this?");
+    await vi.waitFor(() => expect(card.says()).toContain("To ask @drake, start your message with its name."));
+    expect(card.draft()).toBe("Could @drake check this?");
+    expect(card.sends).toEqual([]);
+    card.send("@drake check this?");
+    await vi.waitFor(() => expect(card.sends).toEqual([["drake", "re: task-1 @drake check this?"]]));
+  } finally {
+    card.close();
   }
 });
 
