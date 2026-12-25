@@ -3736,7 +3736,8 @@ fn local_path(tools: &ToolPaths) -> String {
 /// Load only PATH from a login shell; profiles cannot read the payload or keep SSH
 /// channels open through background children. On failure keep the inherited PATH. Either way,
 /// the usual tool folders follow it: a bare SSH PATH would start a kitchen supervisor that
-/// can't find tmux, and keeps that PATH for as long as it runs.
+/// can't find tmux, and keeps that PATH for as long as it runs. Last comes Yoke's own kitchen, if
+/// that Mac has one (`install_kitchen` in setup.rs): a swarm's scheduled commands call `kitchen`.
 fn login_script(script: &str) -> String {
     let capture = format!(
         "exec /bin/sh -c {}",
@@ -3764,6 +3765,8 @@ yoke_bridge_login_path
 for yoke_bridge_dir in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin; do
   case ":$PATH:" in *":$yoke_bridge_dir:"*) ;; *) PATH=${{PATH:+$PATH:}}$yoke_bridge_dir ;; esac
 done
+yoke_bridge_dir="$HOME/.yoke/kitchen/current"
+case ":$PATH:" in *":$yoke_bridge_dir:"*) ;; *) [ ! -d "$yoke_bridge_dir" ] || PATH=$PATH:$yoke_bridge_dir ;; esac
 export PATH
 unset -f yoke_bridge_login_path
 unset yoke_bridge_shell yoke_bridge_path_file yoke_bridge_path yoke_bridge_dir YOKE_BRIDGE_LOGIN_PATH_FILE
@@ -6567,6 +6570,12 @@ esac
         assert_eq!(
             path("export PATH=/opt/homebrew/bin:/login/bin\n"),
             format!("/opt/homebrew/bin:/login/bin:{h}/.local/bin:/usr/local/bin")
+        );
+        // Yoke's own kitchen there, for the commands the swarm's schedules run.
+        fs::create_dir_all(home.join(".yoke/kitchen/current")).unwrap();
+        assert_eq!(
+            path("export PATH=/opt/homebrew/bin:/login/bin\n"),
+            format!("/opt/homebrew/bin:/login/bin:{h}/.local/bin:/usr/local/bin:{h}/.yoke/kitchen/current")
         );
     }
 
