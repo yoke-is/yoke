@@ -748,14 +748,16 @@ fn held_for_one_reading(b: &Bead, beads: &[Bead]) -> bool {
 
 /// One bead with its comments, for the card detail.
 pub fn show(b: &KitchenBridge, project: &Project, id: &str) -> Result<BeadDetail> {
-    show_checked(b, project, id, || Ok(()))
+    show_checked(b, project, id, None, || Ok(()))
 }
 
-/// Read a bead with a caller check between the detail and comments commands.
+/// Read a bead with a caller check between the detail and comments commands. `comments` already
+/// read for it are used as they are, without the second command.
 pub(crate) fn show_checked(
     b: &KitchenBridge,
     project: &Project,
     id: &str,
+    comments: Option<Vec<Comment>>,
     before_comments: impl FnOnce() -> Result<()>,
 ) -> Result<BeadDetail> {
     check_bead_id(id)?;
@@ -768,7 +770,10 @@ pub(crate) fn show_checked(
         .next()
         .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?;
     before_comments()?;
-    let comments = parse_comments(&bd_read(b, project, &["comments", id, "--json"])?)?;
+    let comments = match comments {
+        Some(comments) => comments,
+        None => parse_comments(&bd_read(b, project, &["comments", id, "--json"])?)?,
+    };
     Ok(BeadDetail { bead, comments })
 }
 
@@ -801,7 +806,7 @@ const COMMENT_READS: usize = 4;
 
 /// The most tasks whose comments are read one bd run each. Every run waits its turn on the
 /// store's lock and opens it, so past this one `bd export` costs less than the runs would.
-const READ_ALONE: usize = 2;
+pub(crate) const READ_ALONE: usize = 2;
 
 /// How long one export's comments may answer another read: long enough for the Board's two reads
 /// of one refresh. Until then a comment deleted and another added since, which leaves the count as
@@ -1371,9 +1376,22 @@ pub fn blocked_comments(
     project: &Project,
     ids: &[String],
 ) -> Result<std::collections::BTreeMap<String, Option<Vec<Comment>>>> {
-    let counts: std::collections::HashMap<String, u64> = recent(b, project, READ_TIMEOUT)?
-        .into_iter()
-        .filter_map(|bead| Some((bead.id, bead.comment_count?)))
+    let listed = recent(b, project, READ_TIMEOUT)?;
+    blocked_comments_in(b, project, &listed, ids)
+}
+
+/// `blocked_comments` for a whole list already read, whose comment counts say which tasks to read
+/// again. When more than `READ_ALONE` are due and the one read for them all fails, the first
+/// `READ_ALONE` of `ids` that are due are the ones tried alone.
+pub(crate) fn blocked_comments_in(
+    b: &KitchenBridge,
+    project: &Project,
+    listed: &[Bead],
+    ids: &[String],
+) -> Result<std::collections::BTreeMap<String, Option<Vec<Comment>>>> {
+    let counts: std::collections::HashMap<String, u64> = listed
+        .iter()
+        .filter_map(|bead| Some((bead.id.clone(), bead.comment_count?)))
         .collect();
     if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
         // A provider switch can reuse task ids with the same counts. Keep the local
