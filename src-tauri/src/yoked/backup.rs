@@ -108,6 +108,8 @@ struct Take {
     sent_to: Option<String>,
     /// What that push left on the task's branch: `sent`, or a commit on top of it.
     tip: Option<String>,
+    /// The remote a push was sent to and what it was to leave there, until it is heard to land.
+    unheard: Option<(String, String)>,
     tried: Option<String>,
     /// Why its last commit isn't on the remote.
     why: Option<String>,
@@ -122,10 +124,13 @@ impl Take {
     /// is before, what was sent, or what the agent began with.
     fn older(&self, wip: &Wip, head: &str) -> bool {
         let folder = Path::new(&self.folder);
+        let repo = wip.repo(&self.project);
+        let pushed = |tip: &String| wip.within(&repo, head, tip) == Some(true);
         let from = [&self.base, &self.earlier, &self.sent];
         from.into_iter()
             .flatten()
             .any(|c| c == head || wip.within(folder, head, c) == Some(true))
+            || self.tip.as_ref().is_some_and(pushed)
     }
 }
 
@@ -256,8 +261,11 @@ impl Backup {
     /// commit went: what to log when that changed.
     fn because(&mut self, id: &str, why: Option<&str>, moved: bool) -> Option<Value> {
         let t = self.saved.takes.get_mut(id)?;
-        t.moved = moved;
+        let was = std::mem::replace(&mut t.moved, moved);
         if t.why.as_deref() == why {
+            if was != moved {
+                self.keep();
+            }
             return None;
         }
         t.why = why.map(str::to_string);
@@ -443,6 +451,7 @@ pub(super) fn begin(shared: &Arc<Shared>, by: &Agent, take: &Working) -> Value {
             sent: None,
             sent_to: None,
             tip: None,
+            unheard: None,
             tried: None,
             why: None,
             moved: false,
@@ -475,6 +484,7 @@ pub(super) fn begin(shared: &Arc<Shared>, by: &Agent, take: &Working) -> Value {
             git_dir: &repo.git_dir,
             remote: &repo.remote,
             last: None,
+            unheard: None,
         };
         let base = first.flatten();
         let found = wip.earlier(&work, base.as_deref(), &dir.join("work.bundle"));
@@ -529,29 +539,28 @@ fn log(task: &str, e: &str) {
 }
 
 /// Whether another of the node's agents may run in the checkout that holds `folder`, that of take
-/// `id`, whether or not it has a task.
-fn shares(shared: &Shared, wip: &Wip, id: &str, folder: &str) -> bool {
+/// `id`, whether or not it has a task. None once this Mac has the task no longer.
+fn shares(shared: &Shared, wip: &Wip, id: &str, folder: &str) -> Option<bool> {
     let others: Vec<String> = {
         let s = shared.lock();
-        let Some(own) = s.work.at_work().into_iter().find(|w| w.id == id) else {
-            return false;
-        };
+        let own = s.work.at_work().into_iter().find(|w| w.id == id)?;
         (s.agents.live().into_iter())
             .filter(|a| a.id != own.agent.id)
             .map(|a| a.folder.clone())
             .collect()
     };
     if others.is_empty() {
-        return false;
+        return Some(false);
     }
     let mine = wip.checkout(Path::new(folder));
-    others
+    let same = others
         .iter()
         .any(|f| match (&mine, wip.checkout(Path::new(f))) {
             (Ok(mine), Ok(other)) => *mine == other,
             // Git can't tell of one of them.
             _ => real(f).starts_with(real(folder)),
-        })
+        });
+    Some(same)
 }
 
 /// Look at take `id` once: push its agent's last commit when it is new, or when it didn't go
@@ -611,8 +620,13 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
         }
         return;
     }
-    if !saved && shares(shared, &wip, id, &take.folder) {
-        return say(Some(SHARED));
+    if !saved {
+        match shares(shared, &wip, id, &take.folder) {
+            Some(false) => {}
+            Some(true) => return say(Some(SHARED)),
+            // Its hold ended meanwhile, and what is said of it by then stands.
+            None => return,
+        }
     }
     {
         let mut s = shared.lock();
@@ -679,10 +693,19 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
         git_dir: &repo.git_dir,
         remote: &repo.remote,
         last: take.tip.as_deref().filter(|_| there),
+        unheard: (take.unheard.as_ref())
+            .filter(|(remote, _)| *remote == repo.remote)
+            .map(|(_, tip)| &**tip),
     };
-    let holds = || {
-        let s = shared.lock();
-        !s.stopped() && s.work.holds(id) && !s.backup.refused(&take.project, &repo.remote)
+    let holds = |tip: &str| {
+        let mut s = shared.lock();
+        let may =
+            !s.stopped() && s.work.holds(id) && !s.backup.refused(&take.project, &repo.remote);
+        if let Some(t) = s.backup.saved.takes.get_mut(id).filter(|_| may) {
+            t.unheard = Some((repo.remote.clone(), tip.into()));
+            s.backup.keep();
+        }
+        may
     };
     let done = wip.push(&work, &who, &holds);
     let newest = wip.head(work.folder).ok();
@@ -701,6 +724,7 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
             };
             t.sent = Some(commit.clone());
             (t.sent_to, t.tip) = (Some(repo.remote.clone()), Some(tip));
+            t.unheard = None;
             if !more {
                 t.why = None;
             }
@@ -808,7 +832,7 @@ fn settle(shared: &Arc<Shared>, working: &[Working]) {
         let gave_up = !t.over && !t.moved && waited.contains(&t.why.as_deref());
         // What was finished had its last push before the server heard, and its agent may since have
         // gone on to another task in the same folder.
-        let left = !t.over && !finished && t.why.is_none() && {
+        let left = !t.over && !finished && (t.why.is_none() || t.moved) && {
             let new = |w: Wip| {
                 let h = w.head(Path::new(&t.folder))?;
                 Ok(!t.older(&w, &h))
@@ -878,6 +902,7 @@ fn round(shared: &Arc<Shared>, every: Every) {
                 sent: None,
                 sent_to: None,
                 tip: None,
+                unheard: None,
                 tried: None,
                 why: None,
                 moved: false,

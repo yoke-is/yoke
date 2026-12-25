@@ -1155,3 +1155,97 @@ fn a_folder_that_reads_again_is_no_longer_said_not_to() {
         s.next();
     }
 }
+
+/// The server ends `a`'s hold on `task`.
+fn lost(r: &Rig, s: &mut Srv, a: &Asker, task: &str, fence: u64) {
+    let stops = json!([{"task": task, "fence": fence}]);
+    s.send(json!({"type": "leases", "project": r.room, "lost": [], "stops": stops}));
+    s.sees_end(a);
+}
+
+/// Until nothing is said to be unsaved.
+fn comes_to_nothing_unsaved(s: &mut Srv, r: &mut Rig) {
+    let until = Instant::now() + HANG;
+    while r.shown()["not_saved"] != json!([]) {
+        assert!(Instant::now() < until, "{}", r.shown());
+        s.next();
+    }
+}
+
+#[test]
+fn a_push_that_landed_unheard_doesnt_stop_the_ones_after_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let one = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &one);
+    // The remote takes the next push, and the connection is gone before it says so.
+    let hook = r.at("remote.git/hooks/post-receive");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\nkill -9 $PPID\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&a.folder, &["commit", "-q", "--amend", "-m", "again"]);
+    s.serve_until("the push to land", &|| r.on_remote("t-1") != one);
+    s.sees_why(&mut r, "didn't go through");
+    fs::remove_file(&hook).unwrap();
+    comes_to_nothing_unsaved(&mut s, &mut r);
+    let tip = r.on_remote("t-1");
+    git(&a.folder, &["commit", "-q", "--amend", "-m", "and again"]);
+    let last = git(&a.folder, &["rev-parse", "HEAD"]);
+    s.sees_joined(&r, "t-1", &tip, &last);
+}
+
+#[test]
+fn a_commit_that_never_landed_doesnt_go_once_it_is_amended_away() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    fs::rename(r.at("remote.git"), r.at("away")).unwrap();
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "didn't go through");
+    git(&a.folder, &["commit", "-q", "--amend", "-m", "again"]);
+    let again = git(&a.folder, &["rev-parse", "HEAD"]);
+    fs::rename(r.at("away"), r.at("remote.git")).unwrap();
+    s.sees(&r, "t-1", &again);
+}
+
+#[test]
+fn a_hold_that_ends_shows_only_work_that_isnt_on_the_branch() {
+    let mut r = project(private, SOON);
+    let (mut a, mut b) = (r.worker("a1"), r.worker("b1"));
+    let mut s = r.server(LEASE, json!([]));
+    // Back at a commit the branch holds only under a newer one.
+    takes(&mut s, &mut a, "t-1", 1);
+    let one = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &one);
+    git(&a.folder, &["commit", "-q", "--amend", "-m", "again"]);
+    let again = git(&a.folder, &["rev-parse", "HEAD"]);
+    s.sees_joined(&r, "t-1", &one, &again);
+    git(&a.folder, &["checkout", "-q", "--detach", &one]);
+    lost(&r, &mut s, &a, "t-1", 1);
+    looks(&mut s);
+    assert_eq!(r.shown()["not_saved"], json!([]));
+
+    // A commit made as the hold ended, on work asked about only for a remote set since.
+    takes(&mut s, &mut b, "t-2", 2);
+    let two = commit(&b.folder, "two");
+    s.sees(&r, "t-2", &two);
+    let nowhere = r.at("nowhere.git").to_string_lossy().into_owned();
+    git(&b.folder, &["remote", "set-url", "origin", &nowhere]);
+    s.sees_why(&mut r, "couldn't be reached");
+    // Not looked at in between.
+    let id = {
+        let mut n = r.n.shared.lock();
+        let id = n.work.holding("b1", "t-2").unwrap();
+        n.backup.hold(&id);
+        id
+    };
+    commit(&b.folder, "three");
+    lost(&r, &mut s, &b, "t-2", 2);
+    s.serve_until("the hold to end", &|| !r.n.shared.lock().work.holds(&id));
+    r.n.shared.lock().backup.release(&id);
+    s.sees_why(&mut r, "hold on the task ended");
+}

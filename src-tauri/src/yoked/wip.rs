@@ -51,6 +51,8 @@ pub struct Work<'a> {
     pub remote: &'a str,
     /// What this same agent's last push left on the task's branch there.
     pub last: Option<&'a str>,
+    /// What a later push of its was to leave there, which wasn't heard to land.
+    pub unheard: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -416,7 +418,7 @@ impl Wip {
         good_remote(remote) || (cfg!(test) && self.protocols == "file" && !remote.is_empty())
     }
 
-    fn repo(&self, project: &str) -> PathBuf {
+    pub(super) fn repo(&self, project: &str) -> PathBuf {
         self.dir.join(format!("{project}.git"))
     }
 
@@ -575,12 +577,12 @@ impl Wip {
 
     /// Push what `work`'s agent has committed, if anything is new. `visibility` is
     /// [`Wip::visibility`]; `holds` says whether this Mac's lease on the task still stands, asked
-    /// last, just before the push.
+    /// last, just before the push, with what the push is to leave on the branch.
     pub fn push(
         &self,
         work: &Work,
         visibility: &dyn Fn(&str) -> Visibility,
-        holds: &dyn Fn() -> bool,
+        holds: &dyn Fn(&str) -> bool,
     ) -> Result<Pushed, String> {
         let branch = branch(work.task).ok_or("that task's id can't name a branch")?;
         if !valid_id(work.project) {
@@ -611,23 +613,42 @@ impl Wip {
                 Err(e)
             };
         }
+        let over = format!("GIT_ALLOW_PROTOCOL={}", self.protocols);
+        // One that did land is on the branch, so the next goes on top of it. One that didn't isn't
+        // sent now: its agent may have amended it away.
+        let mut landed = None;
+        if let Some(unheard) = work.unheard {
+            let of = format!("refs/heads/{branch}");
+            let ask = ["ls-remote", "--", work.remote, &of];
+            let there = Self::ok(
+                self.git(&self.dir, &[&over], &ask, NETWORK)?,
+                "looking for the last push",
+            )?;
+            landed = there.starts_with(unheard).then_some(unheard);
+        }
         let mut tip = commit.clone();
-        if let Some(last) = work.last {
+        if let Some(last) = landed.or(work.last) {
             let within = |a: &str, b: &str| {
                 self.within(&repo, a, b)
                     .ok_or("comparing it with the last push failed")
             };
             if within(&commit, last)? {
-                return Ok(Pushed::Nothing);
+                return Ok(match landed {
+                    None => Pushed::Nothing,
+                    Some(_) if last == commit => Pushed::Commit(commit),
+                    Some(tip) => Pushed::Joined {
+                        commit,
+                        tip: tip.into(),
+                    },
+                });
             }
             if !within(last, &commit)? {
                 tip = self.joined(&repo, last, &commit)?;
             }
         }
-        if !holds() {
+        if !holds(&tip) {
             return Ok(Pushed::Lost);
         }
-        let over = format!("GIT_ALLOW_PROTOCOL={}", self.protocols);
         let to = format!("{tip}:refs/heads/{branch}");
         // Never by force: what is on the branch stays there.
         let args = [
@@ -750,8 +771,9 @@ mod tests {
                 git_dir: &self.at("project/.git"),
                 remote: &self.remote,
                 last: last.as_deref(),
+                unheard: None,
             };
-            let done = self.wip.push(&work, &|_| seen, &|| holds);
+            let done = self.wip.push(&work, &|_| seen, &|_| holds);
             if let Ok(Pushed::Commit(c) | Pushed::Joined { tip: c, .. }) = &done {
                 *self.last.borrow_mut() = Some(c.clone());
             }
@@ -963,12 +985,13 @@ mod tests {
             git_dir: &r.at("project/.git"),
             remote: &r.remote,
             last: None,
+            unheard: None,
         };
         let see = |_: &str| {
             asked.set(true);
             Visibility::Private
         };
-        assert!(r.wip.push(&work, &see, &|| true).is_err());
+        assert!(r.wip.push(&work, &see, &|_| true).is_err());
         assert!(!asked.get());
     }
 
@@ -1057,6 +1080,7 @@ mod tests {
             git_dir: &dot,
             remote: &r.remote,
             last: None,
+            unheard: None,
         };
         // Swapped once everything was looked at.
         let look = |_: &str| {
@@ -1064,7 +1088,7 @@ mod tests {
             std::os::unix::fs::symlink(other.join(".git"), &dot).unwrap();
             Visibility::Private
         };
-        assert!(r.wip.push(&work, &look, &|| true).is_err());
+        assert!(r.wip.push(&work, &look, &|_| true).is_err());
         assert_eq!(r.branches(), "");
     }
 
