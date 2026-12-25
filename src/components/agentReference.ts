@@ -5,13 +5,20 @@ import type { AgentState, Project } from "../logic";
 import { shownMark } from "./agentColor";
 import { kindIcon } from "./kindIcon";
 
-/** Resolve prose names against this project's current roster, never a global alias list. */
+/** A pattern for `name` in any case. */
+const anyCase = (name: string) => [...name].map((c) => (c.toLowerCase() === c.toUpperCase() ? c.replace(ESCAPE, "\\$&") : `(?:${c.toLowerCase()}|${c.toUpperCase()})`)).join("");
+const ESCAPE = /[.*+?^${}()|[\]\\]/g;
+
+/** Resolve prose names against this project's current roster, never a global alias list. `had`: the
+ *  agents it has ever had. One no longer here is named only with its @, in any case, and its pill
+ *  opens nothing. */
 export function agentReferences(
   p: Project,
   text: string,
   roster: AgentState[],
   aliases: Record<string, string> | undefined,
   open: (project: Project, cook: string) => void,
+  had: readonly string[] = [],
 ): (Node | string)[] {
   const names = new Map<string, AgentState | null>();
   for (const agent of roster) {
@@ -21,17 +28,24 @@ export function agentReferences(
       names.set(name, previous === undefined || previous?.name === agent.name ? agent : null);
     }
   }
-  const candidates = [...names.keys()].filter(name => names.get(name)).sort((a, b) => b.length - a.length);
+  const here = new Set([...names.keys()].map((name) => name.toLowerCase()));
+  // A long-lived project has had hundreds of agents: only the ones written here go in the pattern.
+  const written = text.toLowerCase();
+  const left = new Map(had.filter((name) => !here.has(name.toLowerCase()) && written.includes(`@${name.toLowerCase()}`)).map((name) => [name.toLowerCase(), name]));
+  const candidates = [
+    ...[...names.keys()].filter(name => names.get(name)).map((name) => ({ name, pattern: `@?${name.replace(ESCAPE, "\\$&")}` })),
+    ...[...left.values()].map((name) => ({ name, pattern: `@${anyCase(name)}` })),
+  ].sort((a, b) => b.name.length - a.name.length);
   if (!candidates.length) return [text];
-  const escaped = candidates.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   // Include an optional @ in the match so the same boundary excludes paths and email addresses.
-  const pattern = new RegExp(`(?<![\\p{L}\\p{N}_@/.-])@?(${escaped.join("|")})(?![\\p{L}\\p{N}_/-]|\\.[\\p{L}\\p{N}_])`, "gu");
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}_@/.-])(?:${candidates.map((c) => c.pattern).join("|")})(?![\\p{L}\\p{N}_/-]|\\.[\\p{L}\\p{N}_])`, "gu");
   const runs: (Node | string)[] = [];
   let start = 0;
   for (const match of text.matchAll(pattern)) {
     const index = match.index!;
     if (index > start) runs.push(text.slice(start, index));
-    runs.push(agentPill(p, names.get(match[1])!, match[0], open));
+    const agent = names.get(match[0].replace(/^@/, ""));
+    runs.push(agent ? agentPill(p, agent, match[0], open) : leftPill(left.get(match[0].slice(1).toLowerCase()) ?? match[0].slice(1)));
     start = index + match[0].length;
   }
   if (start < text.length) runs.push(text.slice(start));
@@ -44,6 +58,9 @@ export function pillWords(kind: Kind | null, said: string): Node[] {
   const name = said.replace(/^@/, "");
   return [...(kind ? [kindIcon(kind)] : []), h("span", { class: "agent-name" }, ...(name !== said ? [h("span", { class: "mention-at" }, "@")] : []), name)];
 }
+
+/** The pill of an agent that has left, whose runtime isn't known any more. */
+const leftPill = (name: string) => h("span", { class: "chip agent-pill", title: name }, ...pillWords(null, `@${name}`));
 
 /** `agent`'s pill in `p`, as `said` names it: pressing it calls `open`, which shows the agent. */
 export function agentPill(p: Project, agent: AgentState, said: string, open: (project: Project, cook: string) => void): HTMLElement {

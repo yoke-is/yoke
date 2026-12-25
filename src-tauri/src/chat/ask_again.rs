@@ -265,7 +265,7 @@ impl Threads {
         };
         if author.role != Role::Host {
             return Err(BridgeError::Invalid(
-                "only the host's own messages can be asked again".into(),
+                "only the owner's own messages can be asked again".into(),
             ));
         }
         // A person may ask at any age: that starts another day of looking for the answer.
@@ -1141,6 +1141,36 @@ mod tests {
         assert_eq!(retries(&s, 70, 80), Vec::<u64>::new());
         steer(85, true);
         assert_eq!(retries(&s, 90, 90), vec![90]);
+    }
+
+    #[test]
+    fn an_interrupt_while_a_retry_is_being_sent_ends_the_rest_until_asked_again_by_hand() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        failed(&s);
+        // The retry due at 10 s is recorded once it has gone, after the interrupt at 12 s.
+        s.add(Event::Interrupted {
+            id: "i1".into(),
+            at: s.sent + 12_000,
+            to: s.project.id.clone(),
+            label: "AP".into(),
+            cook: "sous".into(),
+            author: Author::default(),
+        });
+        let asked = |second: u64, retry: Option<u8>| {
+            s.add(Event::AskedAgain {
+                id: "m1".into(),
+                at: s.sent + second * 1000,
+                resent: true,
+                ticket: Some("t1".into()),
+                retry,
+                author: Author::default(),
+            })
+        };
+        asked(10, Some(1));
+        assert_eq!(retries(&s, 13, 7200), Vec::<u64>::new());
+        asked(7300, None);
+        assert_eq!(retries(&s, 7300, 7340), vec![7310, 7330]);
     }
 
     #[test]

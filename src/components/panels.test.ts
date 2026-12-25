@@ -170,7 +170,7 @@ describe("agents panel", () => {
       .map((li) => li.classList.contains("owner-head") ? `# ${li.querySelector(".owner-name")!.textContent}` : `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
     const host = await panel();
     expect(tree(host)).toEqual(["# DROdio", "Concierge", "  app", "# Mark", "ops", "rev"]);
-    expect(host.querySelector(".owner-head")!.getAttribute("title")).toBe("Owner: DROdio, signed in to Yoke");
+    expect(host.querySelector(".owner-head")!.getAttribute("title")).toBe("DROdio's agent, named from their Yoke sign-in");
     app.state.role = "guest";
     try {
       // A guest's own row comes first, even with none of their agents in the project yet.
@@ -543,6 +543,14 @@ describe("agents panel", () => {
       lv.openLive(p as never, "stuck");
       expect(lv.liveOverlay()!.querySelector(".live-name")!.className).toBe("live-name idle mark-amber");
       lv.closeLive();
+      // The project's lead has this one's permission prompt: it waits, and not on the person.
+      const { prompts } = await import("../agentPrompts");
+      prompts.open.set("p", [{ id: "x", project: "p", agent: "ops", question: "Proceed?", options: ["Yes", "No"], route: { at: "lead" } } as never]);
+      lv.openLive(p as never, "ops");
+      expect(lv.liveOverlay()!.querySelector(".live-name")!.className).toBe("live-name problem mark-amber");
+      lv.closeLive();
+      expect(row(await panel(), "ops").className).toMatch(/ problem mark-amber/);
+      prompts.open.delete("p");
     } finally {
       call.mockImplementation(async () => null);
     }
@@ -681,7 +689,7 @@ describe("agents panel", () => {
     const el = await panel();
     const owner = (name: string) => row(el, name).querySelector(".owner");
     expect(owner("Concierge")!.textContent).toBe("DROdio's agent · this Mac");
-    expect(owner("Concierge")!.getAttribute("title")).toBe("Owner: DROdio, signed in to Yoke");
+    expect(owner("Concierge")!.getAttribute("title")).toBe("DROdio's agent, named from their Yoke sign-in");
     expect(owner("app")!.textContent).toBe("Bo's agent · this Mac");
     expect(owner("rev")).toBeNull();
     // Under the name, above what it's doing (the live preview, or its line).
@@ -698,7 +706,7 @@ describe("agents panel", () => {
     st.agents[1].owner = { name: "drodio@example.org", this_mac: false, user_id: "someone-else" };
     const signin = await import("../signin");
     vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "viewer", name: "", email: "drodio@example.com", org: null, org_name: null });
-    expect([...(await panel()).querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["drodio", "drodio@example.org", "Owner unknown"]);
+    expect([...(await panel()).querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["drodio", "drodio@example.org", "Someone unknown"]);
   });
 
   it("keeps the viewer's local ownership in the live header, while preserving other owners and remote machines on rows", async () => {
@@ -710,8 +718,10 @@ describe("agents panel", () => {
     const local = await panel();
     expect(row(local, "Concierge").querySelector(".owner")).toBeNull();
     expect(row(local, "app").querySelector(".owner")!.textContent).toBe("Erica's agent · this Mac");
-    // An earlier account of the viewer's is still them.
-    st.agents[1].owner = { name: "drodio", this_mac: false, user_id: "viewer-before" };
+    // An earlier account the core knows as the viewer's is still them; one with only their name isn't.
+    st.agents[1].owner = { name: "DROdio", this_mac: false, user_id: "viewer-before" };
+    expect(row(await panel(), "app").querySelector(".owner")!.textContent).toBe("DROdio's agent · this Mac");
+    st.agents[1].owner = { name: "DROdio", this_mac: false, user_id: "viewer-before", same_as: "viewer" };
     expect(row(await panel(), "app").querySelector(".owner")).toBeNull();
     const { agentsPanel } = await import("./agentsPanel");
     const remote = agentsPanel({ ...p, kitchen: { ...p.kitchen, host: "imac" } } as never);
@@ -725,9 +735,13 @@ describe("agents panel", () => {
     app.state.role = "guest";
     try {
       const owner = row(await panel(), "app").querySelector(".owner")!;
-      expect(owner.textContent).toBe("Dan Rodio's agent · the host's Mac");
-      expect(owner.getAttribute("title")).toContain("the host's Mac account");
-    } finally { app.state.role = "host"; }
+      expect(owner.textContent).toBe("Dan Rodio's agent · the owner's Mac");
+      expect(owner.getAttribute("title")).toContain("the owner's Mac account");
+      Object.assign(app.state, { joined: { room: "p", host: { name: "Lena Ortiz" } } });
+      const named = row(await panel(), "app").querySelector(".owner")!;
+      expect(named.textContent).toBe("Dan Rodio's agent · Lena Ortiz's Mac");
+      expect(named.getAttribute("title")).toContain("Lena Ortiz's Mac account");
+    } finally { Object.assign(app.state, { role: "host", joined: null }); }
   });
 
   it("shows a guest the task each agent works on, by the room's bead and the Board's title, never the ticket id", async () => {
@@ -1463,7 +1477,8 @@ describe("remote agents", () => {
   it("lists the person once over all their Macs when their agents were recorded under two sign-ins", async () => {
     const signin = await import("../signin");
     vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "user_now", name: "DROdio", email: "drodio@example.com", org: null, org_name: null });
-    const by = (user_id: string, name: string) => ({ name, user_id, this_mac: false });
+    // The core marks an earlier account of theirs, whichever name its agents were recorded under.
+    const by = (user_id: string, name: string) => ({ name, user_id, this_mac: false, ...(user_id === "user_before" && { same_as: "user_now" }) });
     app.state.status.set("p", { kitchen_id: "k", agents: [
       { name: "sous", role: "sous", state: "busy", active: null, owner: by("user_now", "drodio@example.com") },
       { name: "researcher-1", role: "researcher", state: "idle", active: null, owner: by("user_before", "drodio@example.com") },
@@ -1600,7 +1615,7 @@ describe("remote agents", () => {
     click(agentsPanel(p as never).querySelector(".remote-mac .more-btn"));
     click([...agentsPanel(p as never).querySelectorAll(".remote-mac [role=menuitem]")].find((b) => b.getAttribute("aria-label") === "Forget this Mac")!);
     const ask = agentsPanel(p as never).querySelector(".remote-mac .ask-del")!;
-    expect(ask.textContent).toContain("Forget Pool House iMac?");
+    expect(ask.textContent).toContain("Forget Pool House iMac? Its Library and past sketches kept here are deleted. Links you shared from it stop working.");
     click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);
     await vi.waitFor(() => expect(app.forgetMac).toHaveBeenCalledWith(ph));
   });
