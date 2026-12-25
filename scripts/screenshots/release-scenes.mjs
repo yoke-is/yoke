@@ -1787,6 +1787,17 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
+      // One invited person, Sam, in projects DROdio owns. The mock signs in as Ana Lee and has her
+      // answer for a joined project, which would show two names for each of them.
+      await page.evaluate(async () => {
+        (await import('/src/signin.ts')).signedInPerson().name = 'Sam';
+        const ipc = window.__TAURI_INTERNALS__, mock = ipc.invoke.bind(ipc);
+        ipc.invoke = async (cmd, ...rest) => {
+          const answer = await mock(cmd, ...rest);
+          return cmd === 'room_accountable' ? JSON.parse(JSON.stringify(answer).replaceAll('Ana Lee', 'DROdio')) : answer;
+        };
+        (await import('/src/app.ts')).render();
+      });
       await page.locator('main textarea[name=link]').waitFor();
       await page.locator('main').getByRole('button', { name: 'Join', exact: true }).click();
       await page.locator('.app-bar h1', { hasText: 'Arcanist' }).waitFor();
