@@ -478,6 +478,36 @@ it("a relay that restarts at any saved step finishes the change", async () => {
   expect(steps).toBeGreaterThanOrEqual(4);
 }, 120_000);
 
+it("a relay that restarts with a room asked for and no answer yet never asks for that name again", async () => {
+  const p = await calling();
+  const [ada, bo] = [await p.member("ada"), await p.member("bo")];
+  const first = await p.enter(ada), pass = await p.enter(bo);
+  server.asked = [];
+  let arrive = () => {};
+  server.hold = { method: "CreateRoom", until: new Promise((r) => { arrive = r; }) };
+  await p.api(p.host, "DELETE", `/members/${bo.user}`);
+  const { call: waiting } = await p.until((s) => !s.closing.length && s.call?.state === "changing");
+  const name = waiting!.room;
+  type Inner = { calls: { kv: SyncKvStorage; server: never; room: never } };
+  await vi.waitFor(async () => expect(await runInDurableObject(p.stub, (_, s) => s.storage.kv.get<{ asked: string }>("calls")!.asked)).toBe(name));
+  await runInDurableObject(p.stub, (room) => {
+    const inner = room as unknown as Inner;
+    const { kv, server: to, room: around } = inner.calls;
+    // What the old one hears from now on goes nowhere.
+    inner.calls.kv = { get() {}, put() {}, delete() {} } as unknown as SyncKvStorage;
+    inner.calls = new Calls(kv, to, around) as unknown as Inner["calls"];
+  });
+  server.hold = null;
+  await later(p, 0);
+  const { call: next } = await p.live(2);
+  expect(next!.room).not.toBe(name);
+  arrive();
+  await vi.waitFor(() => expect(server.asked).toContain(`make ${name}`));
+  // The late one makes a room nobody was ever given a pass to.
+  expect(server.asked).toEqual([`drop ${(await server.claims(first.pass)).video.room}`, `drop ${name}`, `make ${next!.room}`, `make ${name}`]);
+  for (const old of [first, pass]) expect(await server.enter(old)).toBeUndefined();
+});
+
 describe("who is in the call", () => {
   it("drops someone whose app is gone, brings back someone it missed, and ends a minute after the last", async () => {
     const p = await calling();
