@@ -19,7 +19,7 @@ import { bindPushToTalk } from "./pushToTalk";
 import { dropVoice, hearsVoice, onVoiceHolder, takeVoice, whereToTell } from "./holder";
 import { withSettingsLinks } from "../settingsLink";
 import { bridgeFnKey, holdFnFor, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
-import { formatsAt, nextItem, spaceAt, tidied, toggleFormat, type DraftEdit, type Format } from "./formatLogic";
+import { endsAfter, followEnds, formatsAt, nextItem, press, spaceAt, tidied, type DraftEdit, type Ends, type Format } from "./formatLogic";
 import { glyphs, sameKey } from "../shortcutsLogic";
 import { onMac, runNodes, textBox, type AgentIcon, type Run } from "./textBox";
 
@@ -264,10 +264,21 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     ghostDraft.replaceChildren(...runNodes(runs, opts.agentIcon));
   };
 
+  // Where the formats turned on here end, followed through whatever changes the draft.
+  let ends: Ends = [];
+  let followed = "";
+  const follow = () => {
+    ends = followEnds(ends, followed, text.value);
+    followed = text.value;
+  };
   const apply = (edit: DraftEdit) => {
+    follow();
+    const before = ends;
     // Moving the caret alone is no step of Undo.
     if (edit.start === edit.end && !edit.insert) text.setSelectionRange(edit.from, edit.to);
     else text.put(edit);
+    followed = text.value;
+    ends = endsAfter(before, edit, followed);
     showFormats();
   };
   const format = (f: Format) => {
@@ -275,7 +286,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     // Like a key in the box, it holds the send countdown even where it changes nothing.
     controller.gesture();
     text.focus();
-    const edit = toggleFormat(text.value, text.selectionStart, text.selectionEnd, f);
+    follow();
+    const edit = press(text.value, text.selectionStart, text.selectionEnd, f, ends);
     if (edit) apply(edit);
   };
   /** Each button says whether its format is on where the caret is. */
@@ -316,8 +328,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     backend: opts.backend ?? tauriVoiceBackend(),
     send: opts.send,
     asSent: (draft) => {
-      const caret = text.selectionStart;
-      return opts.format && draft === text.value && caret !== null && caret === text.selectionEnd ? tidied(draft, caret) : draft;
+      follow();
+      return draft === text.value ? tidied(draft, ends) : draft;
     },
     thread: opts.thread,
     canSendEmpty: opts.canSendEmpty,
@@ -334,7 +346,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     },
     onChange: (v) => render(v),
     onDraftReplaced: (draft) => {
+      follow();
       text.value = draft;
+      follow();
       text.setSelectionRange(draft.length, draft.length);
       autosize();
       // No input event comes with it: this tells whoever reads the box's words that they changed.
@@ -459,6 +473,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
 
   text.addEventListener("scroll", () => (ghost.scrollTop = text.scrollTop));
   text.addEventListener("input", () => {
+    follow();
     drawDraft();
     autosize();
     showFormats();

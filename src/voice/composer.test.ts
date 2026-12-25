@@ -520,6 +520,39 @@ describe("the format buttons", () => {
     expect(held).toHaveBeenCalledTimes(1);
   });
 
+  it("sends a format still on, or left by the caret, without a space beside its mark", async () => {
+    const sent: string[] = [];
+    const backend = { status: async () => ({ available: false }), onEvent: async () => () => {} } as unknown as VoiceBackend;
+    const vc = createVoiceComposer({ send: (words) => void sent.push(words), backend, format: true, prefs: { get: () => null, set: () => {} } });
+    document.body.append(vc.el);
+    await flush();
+    const box = vc.el.querySelector<TextBox>(".vc-text")!;
+    const bold = vc.el.querySelector<HTMLButtonElement>(".vc-format button")!;
+    const type = (words: string) => {
+      const at = box.selectionStart!;
+      box.setRangeText(words, at, at, "end");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const send = async () => {
+      vc.controller.sendNow();
+      await flush();
+    };
+    bold.click();
+    type("ship it ");
+    await send();
+    bold.click();
+    type("Owner: ");
+    box.setSelectionRange(box.value.length, box.value.length);
+    type("Sam");
+    await send();
+    // Marks typed by hand go as written.
+    type("rm **/a **/b");
+    box.setSelectionRange(8, 8);
+    await send();
+    expect(sent).toEqual(["**ship it**", "**Owner:** Sam", "rm **/a **/b"]);
+    vc.el.remove();
+  });
+
   it("stop following the caret once the composer is gone", async () => {
     const off = vi.spyOn(document, "removeEventListener");
     const on = vi.spyOn(document, "addEventListener");

@@ -155,6 +155,21 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.ok(!(await sailed.innerText()).includes('*'), await sailed.innerText());
       assert.equal(await sailed.locator('strong').innerText(), 'sail it today');
 
+      // Two labels, each left with the arrow keys after its space.
+      await clear();
+      for (const [label, words] of [['Lead: ', 'Sam, '], ['Due: ', 'Friday']]) {
+        await page.keyboard.press(`${mod}+b`);
+        await page.keyboard.type(label);
+        await page.keyboard.press('ArrowRight');
+        await page.keyboard.press('ArrowRight');
+        await page.keyboard.type(words);
+      }
+      await page.keyboard.press('Enter');
+      const labels = page.locator('.msg.me .bubble').filter({ hasText: 'Friday' }).last();
+      await labels.waitFor();
+      assert.deepEqual(await labels.locator('strong').allInnerTexts(), ['Lead:', 'Due:']);
+      assert.ok(!(await labels.innerText()).includes('*'), await labels.innerText());
+
       // A new item after bold words leaves their marks whole.
       await clear();
       await button('Bulleted list').click();

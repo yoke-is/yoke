@@ -162,19 +162,64 @@ export function spaceAt(text: string, start: number, end: number): DraftEdit | n
   return { start: pair.start, end: pair.end - 1, insert, from: start + 1, to: start + 1 };
 }
 
-/** The draft to send with the caret at `at`, where a format may still be on: the last spaces of its
- *  words go after its marker, which would show beside one, and a pair with no words goes. Marks
- *  elsewhere are as the person left them. */
-export function tidied(text: string, at: number): string {
-  const { pairs, held } = atCaret(text, at);
-  const pair = pairs[pairs.length - 1];
-  if (pair) return tidied(text.slice(0, pair.start) + text.slice(pair.end - 1), pair.start);
-  for (const s of held) {
-    // Right before a word a lone star is likelier the word's first character (`*.ts *.js`).
-    const edit = s.kind === "code" || (s.close === 1 && /^[^\s@]/.test(text.slice(s.end))) ? null : endAt(text, held, s, at);
-    if (edit?.insert) return text.slice(0, edit.start) + edit.insert + text.slice(edit.end);
+/** Where the formats a person turned on end: the offsets of their closing markers. */
+export type Ends = readonly number[];
+
+/** `ends` once the draft `was` reads `now`: one beside the change goes with the words after it. */
+export function followEnds(ends: Ends, was: string, now: string): Ends {
+  if (!ends.length || was === now) return ends;
+  const short = Math.min(was.length, now.length);
+  let same = 0;
+  while (same < short && was[same] === now[same]) same++;
+  let after = 0;
+  while (after < short - same && was[was.length - 1 - after] === now[now.length - 1 - after]) after++;
+  return ends.flatMap((at) => (at >= was.length - after ? [at + now.length - was.length] : at <= same ? [at] : []));
+}
+
+/** `ends` once a button or key made `edit`, which leaves the draft reading `now`. */
+export function endsAfter(ends: Ends, edit: DraftEdit, now: string): Ends {
+  const by = edit.insert.length - (edit.end - edit.start);
+  const kept = ends.flatMap((at) => (at > edit.end ? [at + by] : at < edit.start ? [at] : []));
+  return "*_~".includes(now[edit.to] ?? " ") ? [...new Set([...kept, edit.to])] : kept;
+}
+
+/** The draft to send. At each of `ends`, the last spaces of the format's words go after its marker,
+ *  which would show beside one, and a pair with no words goes. Marks a person typed stay as they are. */
+export function tidied(text: string, ends: Ends): string {
+  for (const at of [...ends].sort((a, b) => b - a)) {
+    const { pairs, held } = atCaret(text, at);
+    const pair = pairs[pairs.length - 1];
+    if (pair) {
+      text = text.slice(0, pair.start) + text.slice(pair.end - 1);
+      // The format it was in can end there too.
+      const outer = held.some((s) => s.end - s.close === pair.end - 1);
+      if (outer) text = tidied(text, [pair.start]);
+      continue;
+    }
+    for (const s of held) {
+      const edit = s.kind === "code" ? null : endAt(text, held, s, at);
+      if (!edit?.insert) continue;
+      text = text.slice(0, edit.start) + edit.insert + text.slice(edit.end);
+      break;
+    }
   }
   return text;
+}
+
+/** What pressing `f` does in a box that follows `ends`. The formats the caret has left are tidied in
+ *  the same edit: a mark of theirs beside a space would be read with the new one's. */
+export function press(text: string, start: number, end: number, f: Format, ends: Ends): DraftEdit | null {
+  const left = tidied(text, ends.filter((at) => at < start || at > end));
+  const [from, to] = left === text ? [start, end] : [start, end].map((at) => followEnds([at], text, left)[0] ?? -1);
+  if (left === text || from < 0 || to < from) return toggleFormat(text, start, end, f);
+  const e = toggleFormat(left, from, to, f);
+  if (!e) return null;
+  const now = left.slice(0, e.start) + e.insert + left.slice(e.end);
+  let same = 0;
+  while (text[same] === now[same] && same < text.length) same++;
+  let after = 0;
+  while (after < Math.min(text.length, now.length) - same && text[text.length - 1 - after] === now[now.length - 1 - after]) after++;
+  return { start: same, end: text.length - after, insert: now.slice(same, now.length - after), from: e.from, to: e.to };
 }
 
 /** The formats on at the selection: every word of it has each one. */
