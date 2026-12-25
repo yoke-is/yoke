@@ -12,6 +12,7 @@ import { roleName } from "../roleNames";
 import { initials } from "../memberAvatarsLogic";
 import { askMembers } from "../ownerRoster";
 import type { SharedOwnerAgent } from "../ownerAgentsLogic";
+import { hostOwnerAgents, roomMembers } from "../room";
 import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
 import { openAgent, openPerson, openPersonInbox } from "./directoryOpen";
@@ -25,8 +26,7 @@ import type { Project, UiError } from "../logic";
 
 /** Each project's room members, read when the directory opens on it; a project without a room has none. */
 const members = new Map<string, DirMember[]>();
-/** Admins' own agents in each project on this Mac, from the same read as its members, so an agent
- *  never shows here before its person does. */
+/** Admins' own agents in each project on this Mac, from the same read as its members. */
 const ownAgentsRead = new Map<string, SharedOwnerAgent[]>();
 /** Why the host's app couldn't list a joined project's people, by project. */
 const failed = new Map<string, string>();
@@ -117,9 +117,12 @@ export function currentDirectory(): Person[] {
         return { ...a, shown: agentName(p, a, agentsState.aliases[p.id]), on: bead ? beadTitle(p.id, bead) ?? null : null };
       });
       const local = p.kitchen.host === "local";
+      // The room as this window keeps it up to date, once it has it. People and their agents come from
+      // one copy of it, so an agent never shows without its person.
+      const live = v ? null : roomMembers(p);
       // One still waiting for the host's Approve isn't in the project yet.
-      const ownAgents = v ? (st && typeof st === "object" && "agents" in st ? st.owner_agents : undefined) : (ownAgentsRead.get(p.id) ?? []).filter((a) => !a.waiting);
-      return { id: p.id, name: p.name, ownAgents, members: v ? joinedPeople(p.id) : members.get(p.id) ?? [], agents, remote: isRemoteAgent(p), mac: v ? "the project owner's Mac" : local ? "this Mac" : p.kitchen.host };
+      const ownAgents = v ? (st && typeof st === "object" && "agents" in st ? st.owner_agents : undefined) : (live ? hostOwnerAgents(p) : ownAgentsRead.get(p.id) ?? []).filter((a) => !a.waiting);
+      return { id: p.id, name: p.name, ownAgents, members: v ? joinedPeople(p.id) : live ?? members.get(p.id) ?? [], agents, remote: isRemoteAgent(p), mac: v ? "the project owner's Mac" : local ? "this Mac" : p.kitchen.host };
     }),
     v ? { member: v.member, hostId: v.host_id ?? null, hostPhoto: v.host?.photo ?? null } : undefined,
   );

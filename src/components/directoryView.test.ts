@@ -35,6 +35,8 @@ const app = vi.hoisted(() => ({
   inboxShown: () => { const m = app.state.mode as { kind: string; person?: string; inbox?: boolean }; return m.kind === "people" && !!m.inbox && m.person === "you" && !app.state.joined; },
 }));
 vi.mock("../app", () => app);
+const listen = vi.hoisted(() => vi.fn(async (_event: string, _heard: (e: { payload: string }) => unknown) => () => {}));
+vi.mock("@tauri-apps/api/event", () => ({ listen }));
 vi.mock("../availability", () => ({ availability: { value: { mode: "away" } } }));
 vi.mock("../agents", () => ({ agents: { briefs: new Map(), aliases: {} } }));
 vi.mock("../chat", () => ({ chat: { beadIds: new Map([["p", new Set(["yoke-9"])]]), beadClaims: new Map() }, beadTitle: (_p: string, id: string) => (id === "yoke-9" ? "Tidy the map" : undefined) }));
@@ -244,6 +246,38 @@ it("counts an Admin's own agent on the host's page too, once it has joined", asy
   } finally {
     leaveDirectory();
     app.call.mockImplementation(real);
+  }
+});
+
+it("follows who joins the host's project, and their own agent, while People is open", async () => {
+  const { directoryView, leaveDirectory } = await import("./directoryView");
+  const { watchRooms } = await import("../room");
+  watchRooms();
+  const changed = () => listen.mock.calls.find(([event]) => event === "room-changed")![1]({ payload: "q" });
+  const real = app.call.getMockImplementation()!;
+  let room: object = { members: [] };
+  app.call.mockImplementation(async (cmd, args) => (cmd === "room_view" && args?.id === "q" ? room as never : real(cmd, args)));
+  const lee = () => directoryView().querySelector('section[aria-label="Lee"]');
+  leaveDirectory();
+  app.state.selected = "q";
+  try {
+    directoryView();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(lee()).toBeNull();
+    room = { members: [{ id: "lee", name: "Lee", admitted: true, role: "owner" }], owner_agents: [{ member: "lee", owner: "Lee", name: "scout", runtime: "claude" }] };
+    await changed();
+    expect(lee()!.querySelector(".dir-roles")!.textContent).toContain("Admin in Site");
+    expect(lee()!.querySelector(".dir-agent-count")!.textContent).toBe("1 agent");
+    room = { ...room, owner_agents: [] };
+    await changed();
+    expect(lee()!.querySelector(".dir-agent-count")!.textContent).toBe("No agents");
+    room = { members: [] };
+    await changed();
+    expect(lee()).toBeNull();
+  } finally {
+    app.call.mockImplementation(real);
+    app.state.selected = "p";
+    leaveDirectory();
   }
 });
 
