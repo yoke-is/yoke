@@ -155,7 +155,7 @@ const STAYS: Partial<Record<PlanHow, string>> = {
   kept: "you keep it paused",
   concierge: "the Concierge",
   codex: "Codex",
-  not_yours: "someone else’s",
+  not_yours: "not confirmed as yours",
   unsaved: "an account Yoke hasn’t saved",
   not_running: "not running",
 };

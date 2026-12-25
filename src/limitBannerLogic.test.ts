@@ -209,9 +209,15 @@ describe("planLines", () => {
     expect(planLines(plan, "a")).toEqual([
       "Replaced by a new agent with the same tickets: 3 agents.",
       "Wait for you after a Move back or a failed move: an agent.",
-      "Stay: the Concierge, an agent (Codex), an agent (someone else’s), an agent (not running).",
+      "Stay: the Concierge, an agent (Codex), an agent (not confirmed as yours), an agent (not running).",
     ]);
     expect(planLines(plan, "z")).toEqual([]);
+  });
+
+  // The core sends not_yours for another person's agent and for one whose owner matches the person
+  // only by name (limit_move.rs), so the words have to be true of both.
+  it("never says an agent is someone else's when its owner may be the person", () => {
+    expect(planLines([agent("qa", "not_yours")], "a")).toEqual(["Stay: an agent (not confirmed as yours)."]);
   });
 
   it("names an agent only by the name the person gave it, and counts the rest by project", () => {
@@ -235,7 +241,7 @@ describe("planLines", () => {
       project: (id: string) => ({ p: "Yoke", q: "Site", r: "Site" })[id] ?? null,
     };
     expect(planLines(plan, "a", names)).toEqual([
-      "Stay: Ada (Codex), an agent in Site (Codex), an agent in Site (Codex), an agent in Yoke (someone else’s).",
+      "Stay: Ada (Codex), an agent in Site (Codex), an agent in Site (Codex), an agent in Yoke (not confirmed as yours).",
     ]);
   });
 });
