@@ -269,18 +269,21 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   let followed = "";
   // They are kept with the box's steps of Undo, which bring back words whose ends a comparison of
   // the drafts can't find again.
-  const follow = (stepped = false) => {
-    ends = (stepped && (text.kept as Ends | undefined)) || followEnds(ends, followed, text.value);
+  const follow = (event?: Event) => {
+    const stepped = /^history/.test((event as InputEvent | undefined)?.inputType ?? "");
+    ends = (stepped && (text.kept as Ends | undefined)) || followEnds(ends, followed, text.value, event && text.selectionEnd);
     text.kept = ends;
     followed = text.value;
   };
   const apply = (edit: DraftEdit, inline = true) => {
     follow();
+    // The box tells of its change before this knows where the edit left them.
+    const before = ends;
     // Moving the caret alone is no step of Undo.
     if (edit.start === edit.end && !edit.insert) text.setSelectionRange(edit.from, edit.to);
     else text.put(edit);
     followed = text.value;
-    ends = endsAfter(ends, edit, followed, inline);
+    ends = endsAfter(before, edit, followed, inline);
     text.kept = ends;
     showFormats();
   };
@@ -476,7 +479,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
 
   text.addEventListener("scroll", () => (ghost.scrollTop = text.scrollTop));
   text.addEventListener("input", (e) => {
-    follow(/^history/.test((e as InputEvent).inputType ?? ""));
+    follow(e);
     drawDraft();
     autosize();
     showFormats();
@@ -499,7 +502,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       }
     }
     if (opts.format && e.key === "Enter" && e.shiftKey && !e.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      const edit = nextItem(text.value, text.selectionStart, text.selectionEnd);
+      follow();
+      const edit = nextItem(text.value, text.selectionStart, text.selectionEnd, ends);
       if (edit) {
         e.preventDefault();
         apply(edit);
@@ -507,7 +511,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       }
     }
     if (opts.format && e.key === " " && !e.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      const edit = spaceAt(text.value, text.selectionStart, text.selectionEnd);
+      follow();
+      const edit = spaceAt(text.value, text.selectionStart, text.selectionEnd, ends);
       if (edit) {
         e.preventDefault();
         apply(edit);

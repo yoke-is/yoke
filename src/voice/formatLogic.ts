@@ -151,10 +151,10 @@ function showing(text: string): number {
   return n;
 }
 
-/** A space typed first in an empty pair goes in front of it: a marker beside a space formats nothing.
- *  Null for a plain space. */
-export function spaceAt(text: string, start: number, end: number): DraftEdit | null {
-  if (start !== end || !start || !"*_~".includes(text[start - 1])) return null;
+/** A space typed first in an empty pair a button made goes in front of it: a marker beside a space
+ *  formats nothing. Null for a plain space. */
+export function spaceAt(text: string, start: number, end: number, ends: Ends): DraftEdit | null {
+  if (start !== end || !ends.includes(start) || !"*_~".includes(text[start - 1])) return null;
   const { pairs } = atCaret(text, start);
   const pair = pairs[pairs.length - 1];
   if (!pair) return null;
@@ -175,10 +175,16 @@ function unchanged(was: string, now: string): { same: number; after: number } {
   return { same, after };
 }
 
-/** `ends` once the draft `was` reads `now`: one beside the change goes with the words after it. */
-export function followEnds(ends: Ends, was: string, now: string): Ends {
+/** `ends` once the draft `was` reads `now`: one beside the change goes with the words after it. The
+ *  `caret` typing left says which of several like characters is the new one. */
+export function followEnds(ends: Ends, was: string, now: string, caret?: number): Ends {
   if (!ends.length || was === now) return ends;
-  const { same, after } = unchanged(was, now);
+  let { same, after } = unchanged(was, now);
+  if (caret !== undefined && was.endsWith(now.slice(caret))) {
+    const rest = now.length - caret;
+    const kept = Math.min(was.length, now.length) - rest;
+    if (kept >= 0 && was.slice(0, kept) === now.slice(0, kept)) [same, after] = [kept, rest];
+  }
   return ends.flatMap((at) => (at >= was.length - after ? [at + now.length - was.length] : at <= same ? [at] : []));
 }
 
@@ -186,29 +192,33 @@ export function followEnds(ends: Ends, was: string, now: string): Ends {
  *  have turned on a format that ends at the caret, as a list or a code block can't. */
 export function endsAfter(ends: Ends, edit: DraftEdit, now: string, inline = true): Ends {
   const by = edit.insert.length - (edit.end - edit.start);
-  const kept = ends.flatMap((at) => (at > edit.end ? [at + by] : at < edit.start ? [at] : []));
-  return inline && "*_~".includes(now[edit.to] ?? " ") ? [...new Set([...kept, edit.to])] : kept;
+  const kept = ends.flatMap((at) => (at >= edit.end ? [at + by] : at < edit.start ? [at] : []));
+  return inline && "*_~`".includes(now[edit.to] ?? " ") ? [...new Set([...kept, edit.to])] : kept;
 }
 
 /** The draft to send. At each of `ends`, the last spaces of the format's words go after its marker,
  *  which would show beside one, and a pair with no words goes. Marks a person typed stay as they are. */
 export function tidied(text: string, ends: Ends): string {
-  for (const at of [...ends].sort((a, b) => b - a)) {
-    const { pairs, held } = atCaret(text, at);
-    const pair = pairs[pairs.length - 1];
-    if (pair) {
-      text = text.slice(0, pair.start) + text.slice(pair.end - 1);
-      // The format it was in can end there too.
-      const outer = held.some((s) => s.end - s.close === pair.end - 1);
-      if (outer) text = tidied(text, [pair.start]);
-      continue;
-    }
-    for (const s of held) {
-      const edit = s.kind === "code" ? null : endAt(text, held, s, at);
-      if (!edit?.insert) continue;
-      text = text.slice(0, edit.start) + edit.insert + text.slice(edit.end);
-      break;
-    }
+  // The inner of two formats first: an empty pair hides the spaces of the one it is in.
+  for (let left = [...ends].sort((a, b) => a - b); left.length; ) {
+    const now = tidiedAt(text, left[0]);
+    left = [...followEnds(left.slice(1), text, now)];
+    text = now;
+  }
+  return text;
+}
+
+function tidiedAt(text: string, at: number): string {
+  const { pairs, held } = atCaret(text, at);
+  const pair = pairs[pairs.length - 1];
+  if (pair) {
+    const now = text.slice(0, pair.start) + text.slice(pair.end - 1);
+    // The format it was in can end there too.
+    return held.some((s) => s.end - s.close === pair.end - 1) ? tidiedAt(now, pair.start) : now;
+  }
+  for (const s of held) {
+    const edit = s.kind === "code" ? null : endAt(text, held, s, at);
+    if (edit?.insert) return text.slice(0, edit.start) + edit.insert + text.slice(edit.end);
   }
   return text;
 }
@@ -505,10 +515,12 @@ function toggleFence(text: string, start: number, end: number): DraftEdit | null
 /** What a new line at the caret does where it isn't a plain line break. In a list it starts the next
  *  item, or, on an item with no words yet, ends the list. Formats that hold the caret end before the
  *  break, and start again after it if words of theirs follow: their markers don't reach over a
- *  paragraph or a list item. Where a marker would change whom the draft names, the break is plain. */
-export function nextItem(text: string, start: number, end: number): DraftEdit | null {
+ *  paragraph or a list item. Where a marker would change whom the draft names, the break is plain.
+ *  Marks a person typed that format nothing yet stay as they are. */
+export function nextItem(text: string, start: number, end: number, ends: Ends): DraftEdit | null {
   if (start !== end) return null;
-  const real = atCaret(text, start).pairs.length ? [] : formatSpans(text);
+  const made = ends.includes(start);
+  const real = made && atCaret(text, start).pairs.length ? [] : formatSpans(text);
   if (real.some((s) => s.kind === "fence" && s.start <= start && start <= s.end)) return null;
   // Out of a marker the caret is in the middle of.
   let at = start;
@@ -517,7 +529,9 @@ export function nextItem(text: string, start: number, end: number): DraftEdit | 
     if (s.start < at && at < s.start + s.open) at = s.start;
     else if (s.end - s.close < at && at < s.end) at = s.end;
   }
-  const { pairs, held } = atCaret(text, at);
+  const on = atCaret(text, at);
+  const pairs = made ? on.pairs : [];
+  const held = made ? on.held : on.held.filter((s) => real.some((r) => r.start === s.start && r.end === s.end));
   // An empty pair goes.
   const pair = pairs[pairs.length - 1];
   const [a, b] = pair ? [pair.start, pair.end - 1] : [at, at];

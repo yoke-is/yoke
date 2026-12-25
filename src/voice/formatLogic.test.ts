@@ -349,7 +349,7 @@ describe("lists", () => {
   it("starts the next item on a new line, and ends on one with no words", () => {
     const enter = (s: string) => {
       const { text, start, end } = read(s);
-      const e = nextItem(text, start, end);
+      const e = nextItem(text, start, end, [start]);
       return e && write(text, e);
     };
     expect(enter("- one|")).toBe("- one\n- |");
@@ -360,6 +360,16 @@ describe("lists", () => {
     expect(enter("|- one")).toBeNull();
     expect(enter("```\n- one|")).toBeNull();
     expect(enter("one|\n\ntwo")).toBeNull();
+    // Marks typed by hand that format nothing yet stay, and the ones that do go on.
+    const typed = (s: string) => {
+      const { text, start, end } = read(s);
+      const e = nextItem(text, start, end, []);
+      return e && write(text, e);
+    };
+    expect(typed("delete *.js |*.ts")).toBeNull();
+    expect(typed("- delete **/a **|/b")).toBe("- delete **/a **\n- |/b");
+    expect(typed("- *|*.js")).toBe("- *\n- |*.js");
+    expect(typed("**one|two**")).toBe("**one**\n**|two**");
     // A marker right beside the name would lose whom the message goes to.
     for (const was of ["**ask |@app to check**", "- **ask| @app**", "_ask @app| to check_", "**run `npm i|` @app to check**", "***ask|* @app to check**", "_**ask |@app**, to check_"]) {
       expect(enter(was), was).toBeNull();
@@ -391,19 +401,20 @@ describe("lists", () => {
     ["`` a`b| c ``", "`` a`b ``\n`` |c ``"],
   ])("ends formats before a new line, and goes on with them after it: %s", (was, now) => {
     const { text, start, end } = read(was);
-    expect(write(text, nextItem(text, start, end)!)).toBe(now);
+    expect(write(text, nextItem(text, start, end, [start])!)).toBe(now);
   });
 });
 
 describe("spaces beside a marker", () => {
   it("puts one typed first in an empty pair in front of it", () => {
-    const space = (s: string) => {
+    const space = (s: string, made = true) => {
       const { text, start, end } = read(s);
-      const e = spaceAt(text, start, end);
+      const e = spaceAt(text, start, end, made ? [start] : []);
       return e && write(text, e);
     };
     expect(space("please**|**")).toBe("please **|**");
     expect(space("***|***")).toBe(" ***|***");
+    expect(space("*|*.js", false)).toBeNull();
     expect(space("**a|**")).toBeNull();
     expect(space("**|a**")).toBeNull();
     expect(space("`|`")).toBeNull();
@@ -466,6 +477,10 @@ describe("spaces beside a marker", () => {
     expect(box("|\nsecond line", bold, "Owner: ", { at: 9, to: 23 }, { press: "ul" })).toBe("- **Owner:** \n- second line");
     expect(box("|", bold, "a", { at: 5 }, " x ", bold, "b ", { at: 3 }, " ", { press: "ul" })).toBe("- **a**  x **b** ");
     expect(box("|", bold, "one\n", { at: 8 }, "Sam", { press: "ul" })).toBe("**one**\n- Sam");
+    expect(box("ok |", { press: "del" }, "docs ", bold, { at: 14 }, "Sam, ")).toBe("ok ~~docs Sam,~~ ");
+    expect(box("ok |", { press: "em" }, bold, { press: "em" })).toBe("ok ");
+    expect(box("ok |", { press: "em" }, bold, { press: "em" }, "so ")).toBe("ok **so** ");
+    expect(box("|", { press: "em" }, bold, "so ")).toBe("***so*** ");
     expect(box("|", bold, "Owner: ", { press: "fence" })).toBe("```\n**Owner:** \n```");
     // Marks a person typed go as written, even with the caret by them.
     for (const as of ["rm *.ts *", "*.ts *.js", "f(**a, **b)", "delete **/a **/b", "**a **"]) {
@@ -490,7 +505,7 @@ describe("a message as a person writes it", () => {
       let ends: Ends = [];
       const take = (e: DraftEdit, pressed = false) => {
         const now = text.slice(0, e.start) + e.insert + text.slice(e.end);
-        ends = pressed ? endsAfter(ends, e, now) : followEnds(ends, text, now);
+        ends = pressed ? endsAfter(ends, e, now) : followEnds(ends, text, now, e.from);
         text = now;
         at = e.from;
       };
@@ -500,7 +515,7 @@ describe("a message as a person writes it", () => {
           const word = (next(3) ? "" : " ") + words[next(words.length)] + (next(2) ? " " : "");
           // Key by key, as the box takes them.
           for (const c of word) {
-            const space = c === " " ? spaceAt(text, at, at) : null;
+            const space = c === " " ? spaceAt(text, at, at, ends) : null;
             take(space ?? { start: at, end: at, insert: c, from: at + 1, to: at + 1 }, !!space);
           }
           said += word;
@@ -518,7 +533,7 @@ describe("a message as a person writes it", () => {
             expect(formatsAt(text, at, at).has(f), did.join("|")).toBe(!was.has(f));
           }
         } else {
-          const item = nextItem(text, at, at);
+          const item = nextItem(text, at, at, ends);
           take(item ?? { start: at, end: at, insert: "\n", from: at + 1, to: at + 1 }, !!item);
           did.push("line");
         }

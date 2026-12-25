@@ -9,6 +9,7 @@ import { ROOM_NOTICE } from "./controller";
 // fresh copy that the composers they mount don't use.
 import { onSpeakPicked, setRepliesMuted, setSpeechPlaying } from "../speech/playback";
 import type { TextBox } from "./textBox";
+import { parseMarkdown } from "../markdown";
 import { voiceMoved } from "./holder";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -605,12 +606,57 @@ describe("the format buttons", () => {
     expect(box.value).toBe(pressed);
     await send();
     expect(sent.at(-1)).toBe("**mend it**");
+    // A list keeps following the format it is turned on beside, or in, or below.
+    const list = [...vc.el.querySelectorAll<HTMLButtonElement>(".vc-format button")].find((b) => /bullet/i.test(b.getAttribute("aria-label") ?? b.title))!;
+    const labelled = (rest: string) => {
+      bold.click();
+      type("Owner: ");
+      box.setSelectionRange(box.value.length, box.value.length);
+      type(rest);
+    };
+    labelled("Sam");
+    list.click();
+    await send();
+    expect(sent.at(-1)).toBe("- **Owner:** Sam");
+    bold.click();
+    type("ship it ");
+    list.click();
+    await send();
+    expect(sent.at(-1)).toBe("- **ship it** ".trim());
+    type("- one\n");
+    labelled("Sam");
+    box.setSelectionRange(5, 5);
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
+    await send();
+    expect(sent.at(-1)).toBe("- one\n- \n**Owner:** Sam");
+    // Marks typed inside one that is on are part of its words.
+    bold.click();
+    for (const c of "a *b* ") type(c);
+    await send();
+    expect(sent.at(-1)).toBe("**a *b***");
     // A list turned on beside marks typed by hand leaves them as written.
     type("delete **/a **/b");
     box.setSelectionRange(12, 12);
-    [...vc.el.querySelectorAll<HTMLButtonElement>(".vc-format button")].find((b) => /bullet/i.test(b.getAttribute("aria-label") ?? b.title))!.click();
+    list.click();
     await send();
     expect(sent.at(-1)).toBe("- delete **/a **/b");
+    // So do a space and a new line typed among them.
+    const typed = (k: string, more: KeyboardEventInit = {}) => {
+      const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...more });
+      box.dispatchEvent(e);
+      if (!e.defaultPrevented) type(k === "Enter" ? "\n" : k);
+    };
+    type("*.js");
+    box.setSelectionRange(0, 0);
+    type("*");
+    typed(" ");
+    await send();
+    expect(sent.at(-1)).toBe("* *.js");
+    type("delete *.js *.ts");
+    box.setSelectionRange(12, 12);
+    typed("Enter", { shiftKey: true });
+    await send();
+    expect(sent.at(-1)).toBe("delete *.js \n*.ts");
     // Another conversation's draft comes back with nothing left to follow.
     bold.click();
     type("Owner: ");
@@ -619,6 +665,73 @@ describe("the format buttons", () => {
     expect(await vc.controller.handOff()).toBe("**Owner:** Sam");
     vc.el.remove();
   });
+
+  it("sends whatever a person does with them with no word lost and no mark showing", async () => {
+    const sent: string[] = [];
+    const backend = { status: async () => ({ available: false }), onEvent: async () => () => {} } as unknown as VoiceBackend;
+    const vc = createVoiceComposer({ send: (words) => void sent.push(words), backend, format: true, prefs: { get: () => null, set: () => {} } });
+    document.body.append(vc.el);
+    await flush();
+    const box = vc.el.querySelector<TextBox>(".vc-text")!;
+    const buttons = [...vc.el.querySelectorAll<HTMLButtonElement>(".vc-format button")].filter((b) => !/code/i.test(b.getAttribute("aria-label") ?? b.title));
+    expect(buttons).toHaveLength(5);
+    const key = (k: string, more: KeyboardEventInit = {}) => {
+      const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...more });
+      box.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    const type = (words: string) => {
+      for (const c of words) {
+        if (c === " " && key(" ")) continue;
+        const at = box.selectionStart;
+        box.setRangeText(c, at, at, "end");
+      }
+    };
+    let seed = 41;
+    const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const shown: string[] = [];
+    for (let i = 0; i < 150; i++) {
+      let said = "";
+      const did: string[] = [];
+      for (let k = 0; k < 8; k++) {
+        const r = next(12);
+        if (r < 5) {
+          const word = `w${k} `;
+          type(word);
+          said += word.trim();
+          did.push(word);
+        } else if (r < 9) {
+          const b = buttons[next(buttons.length)];
+          b.click();
+          did.push(b.getAttribute("aria-label") ?? b.title);
+          if (!next(3)) {
+            key("z", { ctrlKey: true });
+            did.push("undo");
+            if (next(2)) {
+              key("z", { ctrlKey: true, shiftKey: true });
+              did.push("redo");
+            }
+          }
+        } else if (r < 11) {
+          box.setSelectionRange(box.value.length, box.value.length);
+          did.push("end");
+        } else {
+          if (!key("Enter", { shiftKey: true })) type("\n");
+          did.push("line");
+        }
+      }
+      type("last");
+      said += "last";
+      const draft = box.value;
+      vc.controller.sendNow();
+      await flush();
+      const got = sent.at(-1) ?? "";
+      const words = parseMarkdown(got).map((b) => JSON.stringify(b)).join();
+      if (/[*_~]/.test(words) || got.replace(/[*_~\s]|^(- |\d+\. )/gm, "") !== said) shown.push(`${did.join("|")}: ${draft} => ${got}`);
+    }
+    expect(shown).toEqual([]);
+    vc.el.remove();
+  }, 30_000);
 
   it("stop following the caret once the composer is gone", async () => {
     const off = vi.spyOn(document, "removeEventListener");

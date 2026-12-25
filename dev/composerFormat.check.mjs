@@ -197,6 +197,20 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.deepEqual(await back.locator('strong').allInnerTexts(), ['Deleted once']);
       assert.ok(!(await back.innerText()).includes('*'), await back.innerText());
 
+      // A list turned on after a label.
+      await clear();
+      await page.keyboard.press(`${mod}+b`);
+      await page.keyboard.type('Listed: ');
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.type('Sam');
+      await page.locator('.vc-format button[aria-label^="Bulleted list"]').first().click();
+      await page.keyboard.press('Enter');
+      const listed = page.locator('.msg.me .bubble').filter({ hasText: 'Listed:' }).last();
+      await listed.waitFor();
+      assert.deepEqual(await listed.locator('li strong').allInnerTexts(), ['Listed:']);
+      assert.ok(!(await listed.innerText()).includes('*'), await listed.innerText());
+
       // A new item after bold words leaves their marks whole.
       await clear();
       await button('Bulleted list').click();
