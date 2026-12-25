@@ -899,12 +899,13 @@ fn valid_task(task: &str) -> bool {
 /// runs. Apart from the connection, so it goes on while the server can't be reached.
 pub fn work_loop(shared: &Arc<Shared>, quit: &AtomicBool) {
     // Any agent from before may hold a task whose Stop could no longer be matched to it, also one in
-    // a project that isn't followed any more.
+    // a project that isn't followed any more. A Concierge takes none.
     let mut orphans = Vec::new();
     {
         let mut s = shared.lock();
         if s.work.unread {
             orphans = s.agents.running();
+            orphans.retain(|a| a.role != super::agents::Role::Concierge);
         }
         for a in &orphans {
             let _ = s.record(

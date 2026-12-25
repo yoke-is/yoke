@@ -92,9 +92,13 @@ pub(super) struct Asker {
 
 /// Start [`ASKER`] as `id` in `project`, in a folder of its own under `home`.
 pub(super) fn asker(c: &mut Client, home: &Path, project: &str, id: &str) -> Asker {
+    asker_as(c, home, project, id, "agent")
+}
+
+fn asker_as(c: &mut Client, home: &Path, project: &str, id: &str, role: &str) -> Asker {
     let folder = home.join(id);
     fs::create_dir_all(&folder).unwrap();
-    let start = json!({"name": id, "project": project, "folder": folder, "prompt": "work", "autonomy": "teammate"});
+    let start = json!({"name": id, "project": project, "folder": folder, "prompt": "work", "role": role, "autonomy": "teammate"});
     let r = c.ask(id, "agent.start", start);
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     Asker {
@@ -1007,7 +1011,7 @@ fn an_agent_told_its_take_got_no_answer_can_take_another_task() {
 }
 
 #[test]
-fn unreadable_work_ends_every_agent_since_any_may_hold_some() {
+fn unreadable_work_ends_every_agent_that_may_hold_some() {
     let home = tempfile::tempdir().unwrap();
     fs::create_dir_all(home.path().join("yoked")).unwrap();
     fs::write(home.path().join("yoked").join(work::WORK_FILE), "{half").unwrap();
@@ -1022,6 +1026,7 @@ fn unreadable_work_ends_every_agent_since_any_may_hold_some() {
         asker(&mut c, home.path(), &"a".repeat(32), "a1"),
         asker(&mut c, home.path(), "p1", "b1"),
     );
+    let lead = asker_as(&mut c, home.path(), "p1", "c1", "concierge");
     let quit = Arc::new(AtomicBool::new(false));
     let (s, q) = (n.shared.clone(), quit.clone());
     // one-shot: ends when the test sets `quit`.
@@ -1030,6 +1035,7 @@ fn unreadable_work_ends_every_agent_since_any_may_hold_some() {
     by_app.ends();
     quit.store(true, Ordering::SeqCst);
     t.join().unwrap();
+    assert!(lead.runs(), "a Concierge takes no task");
     let said = n.shared.lock().events_after(0).unwrap();
     let mut named: Vec<Value> = (said.iter().map(body))
         .filter(|e| e["kind"] == "work.unread")
