@@ -668,6 +668,11 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .person-pill { padding: 0 2px; border: 0; border-radius: var(--radius-chip); background: none; color: inherit; font: inherit; cursor: pointer; }
 .person-pill:hover, .person-pill[aria-pressed="true"] { background: var(--side); }
 /* A person's side panel and their People page (personPanel.ts). */
+/* The card a name or picture in chat opens on hover (personCard.ts), over the thread panel and under toasts. */
+.person-card { position: fixed; z-index: 40; box-sizing: border-box; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; width: 220px; padding: 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--white); box-shadow: 0 6px 24px rgb(var(--shade) / 0.16); color: var(--ink); font-size: 13px; }
+.person-card .member-avatar { width: 96px; height: 96px; font-size: 32px; }
+.person-card-name { max-width: 100%; font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
+.person-card .person-message { max-width: 100%; margin-top: 0; }
 .person-head { display: flex; gap: 10px; align-items: center; margin: 4px 0 12px; }
 .person-head .member-avatar { width: 40px; height: 40px; font-size: 15px; }
 .person-head > div { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }

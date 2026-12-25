@@ -44,7 +44,7 @@ export function factsIn(p: Project, who: Author): PersonFacts {
 }
 
 /** Whether `who` is the person at this window. */
-function isViewer(p: Project, who: Author): boolean {
+export function isViewer(p: Project, who: Author): boolean {
   return isGuestIn(p.id) ? who.role === "guest" && !!who.id && who.id === joinedIn(p.id)?.member : who.role === "host";
 }
 
@@ -134,7 +134,7 @@ function library(p: Project, name: string, fresh: boolean): HTMLElement | null {
 }
 
 /** "Message Mark": a direct message to them, where this window may write to them. */
-function messageButton(p: Project, who: Author, facts: PersonFacts): HTMLElement | null {
+export function messageButton(p: Project, who: Author, facts: PersonFacts): HTMLElement | null {
   const to = messageTarget(p, who, facts.note);
   if (!to) return null;
   return button(`Message ${facts.name.split(/\s+/)[0]}`, () => {

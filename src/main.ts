@@ -51,6 +51,7 @@ import { roomForTicket } from "./components/ticketRoom";
 import { provideTicket } from "./supportTicket";
 import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
 import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
+import { installPersonCard, redrawPersonCard } from "./components/personCard";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
 import { directoryView, leaveDirectory } from "./components/directoryView";
@@ -362,6 +363,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   mount(frame, [...beforeDialog, dialog, ...afterDialog]);
   mount(root, [...top, frame]);
   drawn = { showing: showing(), main, parts };
+  redrawPersonCard();
   notePlace();
 }
 
@@ -369,6 +371,7 @@ if (!browserGuest) installCommandPalette(dismissGuestProjects);
 logUiErrors();
 onRender(render);
 installPressHold(document);
+installPersonCard();
 // A "Settings → …" link in one of Yoke's own messages opens that section.
 window.addEventListener(OPEN_SETTINGS_EVENT, (event) => {
   setMode({ kind: "settings" });
