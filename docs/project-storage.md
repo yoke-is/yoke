@@ -56,6 +56,8 @@ On a Board that uses Linear, add the `epic` label to an issue to represent an ep
 
 Chat remains a local append-only JSONL delivery log, including images, context and agent messages. When Postgres or WebDAV is selected, Yoke also archives complete lines during project polling. Anyone with access to the destination can read the full log. Stop pauses new copies. A failed copy leaves the local log intact and shows a retry notice in Chat.
 
+The archive never gets the link of a support ticket that Help filed. Versions before that rule may have copied one, so Yoke reads each older batch once and puts “a private link” in its place, filled with spaces to the same length so the offsets still hold. Links people wrote themselves stay. If a WebDAV file or Postgres row is missing, Yoke stops there and doesn’t look at the ones after it.
+
 To recover the archive, concatenate WebDAV files named `<project id>-<zero-padded byte offset>.jsonl` in filename order. For Postgres, concatenate the `events` bytes returned by the following query in order. Check that every offset equals the length of the data recovered so far. Keep the original log until you have verified the recovery.
 
 ```sql
