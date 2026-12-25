@@ -39,16 +39,19 @@ async function run(type) {
     const load = async (from = 'Load live page') => { await press(inCard(from)); await frame.waitFor({ state: 'attached' }); };
 
     await load();
-    await step('Load live page', 'live page: Snapshot');
+    await step('Load live page', 'live page: Reload');
+    await page.keyboard.press('Enter');
+    await step('a second Enter', 'live page: Reload');
+    assert.equal(await frame.count(), 1, 'a second Enter leaves the page live');
     await press(inLayer('Snapshot'));
     await inCard('Load live page').waitFor();
-    await step('Snapshot', 'card: Load live page');
+    await step('Snapshot', 'card: Snapshot');
 
     await load('Reload');
     await step('Reload', 'live page: Reload');
     await frame.evaluate((el) => el.dispatchEvent(new Event('error')));
     await inCard('Load live page').waitFor();
-    await step('an unavailable page', 'card: Load live page');
+    await step('an unavailable page', 'card: Reload');
 
     // Focus inside the page itself comes back too.
     await load();
@@ -61,7 +64,10 @@ async function run(type) {
     await step('Expand', 'live page: Close preview');
     await press(inLayer('Load live page'));
     await frame.waitFor({ state: 'attached' });
-    await step('Load live page in the expanded page', 'live page: Snapshot');
+    await step('Load live page in the expanded page', 'live page: Reload');
+    await press(inLayer('Close preview'));
+    await step('Close preview with the page still live', 'live page: Expand');
+    await press(inLayer('Expand'));
     await press(inLayer('Snapshot'));
     await step('Snapshot in the expanded page', 'live page: Snapshot');
     await press(inLayer('Close preview'));

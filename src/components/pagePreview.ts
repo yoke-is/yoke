@@ -39,6 +39,9 @@ function watch() {
 }
 onStop(() => { generation++;for(const viewer of [...live.values()]) viewer.destroy("Stopped. Load the page again after Resume."); });
 const surfaces = (key: string) => [...document.querySelectorAll<HTMLElement>(".page-surface[data-page-key]")].filter(surface=>surface.dataset.pageKey===key);
+/** The button in `tools` that does what `held` does: a card and its live page have the same ones. */
+const sameButton = (tools: HTMLElement, held: Element, except?: HTMLButtonElement) =>
+  [...tools.querySelectorAll<HTMLButtonElement>("button")].find(b=>b!==except&&!b.disabled&&b.textContent===held.textContent);
 const write = (element: HTMLElement, text: string) => { if(element.textContent!==text)element.textContent=text; };
 
 function deploymentButton(page: PageMedia, access: PageAccess, status: HTMLElement): HTMLButtonElement | null {
@@ -59,7 +62,7 @@ class Viewer {
   readonly close = button("Close preview",()=>this.collapse(),"btn");
   readonly viewer: HTMLDialogElement;
   private readonly start = button("Load live page",()=>void this.load(),"btn");
-  private readonly still = button("Snapshot",()=>this.snapshot(),"btn");
+  private readonly reload = button("Reload",()=>void this.load(),"btn");
   private frame: HTMLIFrameElement | null = null;
   private pending = false;
   private expanded = false;
@@ -72,14 +75,14 @@ class Viewer {
   constructor(readonly key: string, readonly page: PageMedia, readonly access: PageAccess) {
     this.surface.append(page.snapshot ? h("img",{src:page.snapshot,alt:page.alt}) : h("p",{},"No snapshot supplied."));
     this.status.textContent=page.snapshot ? "Snapshot · not live" : "No snapshot supplied.";
-    const reload=button("Reload",()=>void this.load(),"btn");
+    const still=button("Snapshot",()=>this.snapshot(),"btn");
     const expand=button("Expand",()=>this.expand(),"btn page-inline-expand");
     const hostOnly=access.guest&&hostOnlyPage(page.src);
     const external=button("Open externally",()=>{if(!hostOnly)void access.open(page.src).catch(()=>write(this.status,"Couldn't open the page in your browser."));},"btn");
-    this.start.disabled=hostOnly;reload.disabled=hostOnly;external.disabled=hostOnly;
+    this.start.disabled=hostOnly;this.reload.disabled=hostOnly;external.disabled=hostOnly;
     this.viewer=h("dialog",{class:"page-live-layer",open:"","aria-label":page.alt,"aria-modal":"false"},
       h("header",{},h("strong",{},page.alt),h("span",{},new URL(page.src).origin)),
-      h("div",{class:"page-live-tools"},this.start,reload,this.still,expand,external,deploymentButton(page,access,this.status),this.close),this.surface,this.status);
+      h("div",{class:"page-live-tools"},this.start,this.reload,still,expand,external,deploymentButton(page,access,this.status),this.close),this.surface,this.status);
     this.viewer.addEventListener("cancel",event=>{event.preventDefault();this.collapse();});
     live.set(key,this);document.body.append(this.viewer);watch();
     if(typeof ResizeObserver!=="undefined")this.observer=new ResizeObserver(schedule);
@@ -123,8 +126,8 @@ class Viewer {
     if(!this.expanded)return;
     this.expanded=false;this.viewer.close();this.viewer.show();this.viewer.setAttribute("aria-modal","false");
     for(const saved of this.positions)if(saved.el.isConnected){saved.el.scrollTop=saved.top;saved.el.scrollLeft=saved.left;}
-    const card=surfaces(this.key)[0]?.closest(".page-preview");card?.querySelector<HTMLButtonElement>(".page-expand")?.focus({preventScroll:true});
-    if(!this.frame&&!this.pending)this.destroy(this.status.textContent??undefined,".page-expand");else this.sync();
+    this.viewer.querySelector<HTMLButtonElement>(".page-inline-expand")!.focus({preventScroll:true});
+    if(!this.frame&&!this.pending)this.destroy(this.status.textContent??undefined);else this.sync();
   }
 
   adopt(card: HTMLElement) {
@@ -139,10 +142,9 @@ class Viewer {
     if(!source){this.destroy();return;}
     const card=source.closest(".page-preview")!;
     const tools=card.querySelector<HTMLElement>(".page-tools")!;
-    // The viewer's buttons cover the card's, so a press on one of those goes on from the same button here.
-    const pressed=tools.contains(document.activeElement)?document.activeElement!.textContent:null;
+    const held=tools.contains(document.activeElement)?document.activeElement:null;
     this.adopt(card as HTMLElement);
-    if(this.frame&&document.activeElement===this.start)this.still.focus({preventScroll:true});
+    if(this.frame&&document.activeElement===this.start)this.reload.focus({preventScroll:true});
     this.start.hidden=!!this.frame;
     if(this.observed!==source){this.observer?.disconnect();this.observer?.observe(source);this.observed=source;}
     if(this.expanded)return;
@@ -156,16 +158,12 @@ class Viewer {
     }
     const css=`left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;visibility:${right>left&&bottom>top?"visible":"hidden"};clip-path:inset(${Math.max(0,top-rect.top)}px ${Math.max(0,rect.right-right)}px ${Math.max(0,rect.bottom-bottom)}px ${Math.max(0,left-rect.left)}px)`;
     if(this.css!==css){this.viewer.style.cssText=css;this.css=css;}
-    if(pressed!==null){
-      // Load live page goes once the page is there, so its press goes on from Snapshot, which undoes it.
-      const same=[...this.viewer.querySelectorAll<HTMLButtonElement>(".page-live-tools button")].find(b=>b!==this.start&&b.textContent===pressed);
-      (same??this.still).focus({preventScroll:true});
-    }
+    // These buttons cover the card's. Load live page goes once the page is there; Reload does the same and stays.
+    if(held)(sameButton(this.viewer.querySelector(".page-live-tools")!,held,this.start)??this.reload).focus({preventScroll:true});
   }
 
-  /** `back` is the card's button that takes focus when it was in here. */
-  destroy(text?:string,back=".page-load") {
-    const held=this.viewer.contains(document.activeElement);
+  destroy(text?:string) {
+    const held=this.viewer.contains(document.activeElement)?document.activeElement:null;
     if(live.get(this.key)===this)live.delete(this.key);
     if(!live.size)stopWatching?.();
     this.serial++;this.observer?.disconnect();this.frame?.remove();this.viewer.close();this.viewer.remove();
@@ -174,7 +172,8 @@ class Viewer {
       const load=card.querySelector<HTMLButtonElement>(".page-load")!;load.hidden=false;load.disabled=this.access.guest&&hostOnlyPage(this.page.src);
       if(text)write(card.querySelector<HTMLElement>('[role="status"]')!,text);
     }
-    if(held)surfaces(this.key)[0]?.closest(".page-preview")!.querySelector<HTMLButtonElement>(back)?.focus({preventScroll:true});
+    const tools=surfaces(this.key)[0]?.closest(".page-preview")!.querySelector<HTMLElement>(".page-tools");
+    if(held&&tools)(sameButton(tools,held)??tools.querySelector<HTMLButtonElement>(".page-load"))?.focus({preventScroll:true});
   }
 }
 
