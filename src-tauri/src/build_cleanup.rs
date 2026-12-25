@@ -62,7 +62,7 @@ pub struct Saved {
 }
 impl Saved {
     fn place(&self) -> Place {
-        place(&self.host, &self.folder)
+        (self.host.clone(), self.folder.clone())
     }
 }
 
@@ -126,9 +126,13 @@ pub struct Run {
     /// The other names, each a Mac and a path, that projects have this same folder saved under.
     #[serde(default)]
     pub also: Vec<(String, String)>,
+    /// Those its own names are `alike`, which its Mac said are other folders.
+    #[serde(default)]
+    pub apart: Vec<(String, String)>,
 }
 impl Run {
-    fn new(t: &Target, also: &[(String, String)], now: i64) -> Self {
+    fn new(group: &Group, now: i64) -> Self {
+        let t = &group.target;
         Run {
             at: now,
             project: t.project.clone(),
@@ -141,13 +145,14 @@ impl Run {
             unconfirmed: None,
             problem: None,
             left_alone: false,
-            also: also.to_vec(),
+            also: group.also.clone(),
+            apart: group.apart.clone(),
         }
     }
     fn places(&self) -> impl Iterator<Item = Place> + '_ {
         std::iter::once((&self.host, &self.folder))
             .chain(self.also.iter().map(|(host, folder)| (host, folder)))
-            .map(|(host, folder)| place(host, folder))
+            .map(|(host, folder)| (host.clone(), folder.clone()))
     }
 }
 
@@ -209,20 +214,38 @@ pub fn shown(busy: &Busy, stopped: bool, dir: &Path, saved: &[Saved]) -> Result<
     let (mut folders, mut runs) = (0, Vec::<Run>::new());
     let last = latest(dir)?;
     let names = names(saved, &last);
+    // A name counts as the folder of one it is like, until a run of it says they are two.
+    let elsewhere = |name: &Place, run: Option<&Run>| {
+        let apart = |other: &Place| run.is_some_and(|r| r.apart.contains(other));
+        saved
+            .iter()
+            .filter(|s| !s.beads)
+            .map(Saved::place)
+            .any(|other| alike(&other, name) && !apart(&other))
+    };
     let mut left_out = Vec::new();
     for s in saved.iter().filter(|s| s.beads) {
-        let run = names.iter().find(|(name, _)| *name == s.place());
-        let looked_at =
-            run.is_some_and(|(_, run)| run.is_none_or(|r| r.outcome != Outcome::LeftOut));
+        let looked_at = names.iter().any(|(name, run)| {
+            *name == s.place()
+                && run.is_none_or(|r| r.outcome != Outcome::LeftOut)
+                && !elsewhere(name, *run)
+        });
         if !looked_at && !left_out.contains(&s.project) {
             left_out.push(s.project.clone());
         }
     }
-    for (_, run) in names {
+    for (n, (name, run)) in names.iter().enumerate() {
+        let told = |(at, (other, run)): (usize, &(Place, Option<&Run>))| {
+            (run.is_some() || at < n) && alike(other, name)
+        };
+        if elsewhere(name, *run) {
+            continue;
+        }
         match run {
             // Told once, whichever of its names it goes by here.
             Some(run) if run.outcome == Outcome::LeftOut || runs.contains(run) => continue,
-            Some(run) => runs.push(run.clone()),
+            Some(run) => runs.push((*run).clone()),
+            None if names.iter().enumerate().any(told) => continue,
             None => {}
         }
         folders += 1;
@@ -574,6 +597,7 @@ struct Group {
     target: Target,
     names: Vec<Place>,
     also: Vec<(String, String)>,
+    apart: Vec<(String, String)>,
     beads: bool,
     /// Why it isn't known which projects share it. Nothing goes then.
     doubt: Option<String>,
@@ -615,7 +639,7 @@ fn sort_out(
     let mut groups: Vec<Vec<&Saved>> = Vec::new();
     for s in saved {
         let same = |g: &&mut Vec<&Saved>| match (at(g[0]), at(s)) {
-            (None, None) => g[0].place() == s.place(),
+            (None, None) => alike(&g[0].place(), &s.place()),
             (one, other) => one == other,
         };
         match groups.iter_mut().find(same) {
@@ -691,6 +715,7 @@ fn sort_out(
             },
             names: Vec::new(),
             also: Vec::new(),
+            apart: Vec::new(),
             beads: g.iter().all(|s| s.beads),
             doubt: doubt(&g),
         };
@@ -705,6 +730,12 @@ fn sort_out(
                 one.names.push(s.place());
             }
         }
+        let others = saved
+            .iter()
+            .map(Saved::place)
+            .filter(|p| !one.names.contains(p));
+        let like = others.filter(|p| one.names.iter().any(|name| alike(name, p)));
+        one.apart = like.collect::<BTreeSet<_>>().into_iter().collect();
         one
     };
     Some(groups.into_iter().map(group).collect())
@@ -762,7 +793,7 @@ fn clean(
     lost: &mut Vec<Lost>,
 ) -> Result<Option<Run>> {
     let t = &group.target;
-    let mut run = Run::new(t, &group.also, now);
+    let mut run = Run::new(group, now);
     if !group.beads {
         run.outcome = Outcome::LeftOut;
         return Ok(Some(run));
@@ -1010,11 +1041,13 @@ fn clean_due(
 /// A Mac's name and a path on it.
 type Place = (String, String);
 
-/// A folder as its Mac's disk compares names: neither letter case nor how an accent is written
-/// counts. A Mac's name is kept as it is, since ssh may lead another spelling of it to another Mac.
-fn place(host: &str, folder: &str) -> Place {
-    let folded = folder.nfd().flat_map(char::to_lowercase).nfd().collect();
-    (host.into(), folded)
+/// Whether two names are of one folder as most Macs' disks compare them, where neither letter case nor
+/// how an accent is written counts. A case-sensitive disk can hold both, so it is only a guess for when
+/// their Mac hasn't said. A Mac's own name counts as it is, since ssh may lead another spelling of it to
+/// another Mac.
+fn alike(one: &Place, other: &Place) -> bool {
+    let folded = |s: &str| -> String { s.nfd().flat_map(char::to_lowercase).nfd().collect() };
+    one.0 == other.0 && folded(&one.1) == folded(&other.1)
 }
 
 pub struct Live<'a>(pub &'a KitchenBridge);
@@ -2082,6 +2115,103 @@ echo '{"mode":"apply","items":[{"worktree":"/w","artifact":"node_modules","actio
         assert_eq!((settings().folders, settings().runs.len()), (1, 1));
         w.tick(d.path(), 1000 + DAY).unwrap();
         assert_eq!(w.calls().len(), 2);
+    }
+
+    /// `/v/App` and `/v/app` on this Mac, whose disk says what each leads to.
+    fn two_cases(app: Option<&'static str>, lower: Option<&'static str>) -> Fake {
+        let mut w = fake(&[]);
+        w.targets = vec![target("local", "/v/App"), target("local", "/v/app")];
+        w.here = Some(match (app, lower) {
+            (Some("7"), Some("7")) => |_| {
+                Ok(places(
+                    "m1",
+                    501,
+                    &[("/v/App", Some("7")), ("/v/app", Some("7"))],
+                    &[],
+                ))
+            },
+            (Some("7"), Some("8")) => |_| {
+                Ok(places(
+                    "m1",
+                    501,
+                    &[("/v/App", Some("7")), ("/v/app", Some("8"))],
+                    &[],
+                ))
+            },
+            _ => |_| {
+                Ok(places(
+                    "m1",
+                    501,
+                    &[("/v/App", None), ("/v/app", None)],
+                    &[],
+                ))
+            },
+        });
+        w
+    }
+
+    #[test]
+    fn two_folders_that_differ_only_in_letter_case_are_two_lines_in_settings() {
+        let d = tempfile::tempdir().unwrap();
+        let w = two_cases(Some("7"), Some("8"));
+        w.tick(d.path(), 1000).unwrap();
+        w.tick(d.path(), 1000 + DAY - 1).unwrap();
+        assert_eq!(w.calls(), ["local look", "local look"]);
+        let shown = shown(&Busy::default(), false, d.path(), &saved(&w.targets)).unwrap();
+        let folders: Vec<_> = shown.runs.iter().map(|r| r.folder.as_str()).collect();
+        assert_eq!((shown.folders, folders), (2, vec!["/v/App", "/v/app"]));
+    }
+
+    #[test]
+    fn one_folder_saved_in_two_letter_cases_is_one_line_in_settings() {
+        // On the disk, or not there when the Mac was asked.
+        for (n, leads_to) in [Some("7"), None].into_iter().enumerate() {
+            let d = tempfile::tempdir().unwrap();
+            let w = two_cases(leads_to, leads_to);
+            let settings = || shown(&Busy::default(), false, d.path(), &saved(&w.targets)).unwrap();
+            assert_eq!((settings().folders, settings().runs.len()), (1, 0), "{n}");
+            w.tick(d.path(), 1000).unwrap();
+            w.tick(d.path(), 1000 + DAY - 1).unwrap();
+            assert_eq!(w.calls(), ["local look"], "{n}");
+            assert_eq!((settings().folders, settings().runs.len()), (1, 1), "{n}");
+        }
+    }
+
+    #[test]
+    fn a_second_letter_case_added_after_a_run_is_looked_at_and_counts_once_it_has_run() {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = two_cases(Some("7"), Some("8"));
+        let lower = w.targets.pop().unwrap();
+        w.tick(d.path(), 1000).unwrap();
+        w.targets.push(lower);
+        let settings = || shown(&Busy::default(), false, d.path(), &saved(&w.targets)).unwrap();
+        assert_eq!((settings().folders, settings().runs.len()), (1, 1));
+        w.tick(d.path(), 1001).unwrap();
+        assert_eq!(w.calls().len(), 2);
+        assert_eq!((settings().folders, settings().runs.len()), (2, 2));
+    }
+
+    #[test]
+    fn tasks_outside_bd_leave_out_the_other_letter_case_only_where_it_is_the_same_folder() {
+        for (lower, folders, left_out) in [("7", 0, vec!["App"]), ("8", 1, vec![])] {
+            let d = tempfile::tempdir().unwrap();
+            let mut w = two_cases(Some("7"), Some(lower));
+            w.targets[1].swarms = vec!["linear".into()];
+            let settings = || shown(&Busy::default(), false, d.path(), &saved(&w.targets)).unwrap();
+            // Nothing has told them apart yet.
+            assert_eq!(
+                (settings().folders, settings().left_out),
+                (0, vec!["App".to_string()])
+            );
+            w.tick(d.path(), 1000).unwrap();
+            assert_eq!(w.calls().len(), folders, "{lower}");
+            assert_eq!(
+                (settings().folders, settings().runs.len()),
+                (folders, folders),
+                "{lower}"
+            );
+            assert_eq!(settings().left_out, left_out, "{lower}");
+        }
     }
 
     #[test]
