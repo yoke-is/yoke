@@ -6158,9 +6158,17 @@ pub(crate) mod tests {
                 expected.push(kim);
             }
             assert_eq!(all, serde_json::json!({"people": expected, "more": 0}));
-            // Once this person is out, nobody is listed.
+            // Once this person is out, or signed in as someone the relay won't let in, nobody is.
+            let shown = |g: &GuestRoom| g.view(Instant::now()).roster.is_some();
+            g.other_account = true;
+            assert!(!shown(&g));
+            g.other_account = false;
+            g.not_let_in = true;
+            assert!(!shown(&g));
+            g.not_let_in = false;
+            assert!(shown(&g));
             g.j.removed = true;
-            assert_eq!(g.view(Instant::now()).roster, None);
+            assert!(!shown(&g));
         }
     }
 
@@ -6192,6 +6200,67 @@ pub(crate) mod tests {
         assert_eq!(roster.people.len() + roster.more, 4001);
         assert!(roster.people.len() > 150);
         assert!(serde_json::json!(roster.people).to_string().len() <= 16_001);
+    }
+
+    #[test]
+    fn guests_are_told_whose_an_agent_is_only_when_its_owner_is_the_host_or_let_in() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        let relay = people(
+            crate::room::RoomRole::Collaborator,
+            crate::room::RoomRole::Viewer,
+        );
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, None);
+        let snap = serde_json::json!({
+            "kitchen_id": "k", "agents": [],
+            "owner_accounts": {"app": "host", "moss": "m1", "waits": "m2", "gone": "user_gone"},
+        });
+        let f = h.snapshot("agents", &snap).unwrap();
+        for f in relayed(vec![f], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        let sent = g.agents().unwrap();
+        assert_eq!(
+            sent["whose"],
+            serde_json::json!({"app": "host", "moss": "m1"})
+        );
+        for kept in ["owner_accounts", "user_gone", "m2", "waits"] {
+            assert!(!sent.to_string().contains(kept), "{kept}");
+        }
+    }
+
+    #[test]
+    fn a_full_agents_frame_still_goes_with_fewer_people_or_none_listed() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, _) = pair(d.path());
+        let sous = FakeSous::default();
+        let relay = people(
+            crate::room::RoomRole::Collaborator,
+            crate::room::RoomRole::Viewer,
+        );
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        for i in 0..400 {
+            h.room.members.push(crate::room::Member {
+                id: format!("user_{i:028}"),
+                name: format!("Viewer {i}"),
+                role: crate::room::RoomRole::Viewer,
+                admitted: true,
+                ..Default::default()
+            });
+        }
+        let empty = serde_json::json!({"agents": [], "jobs": ""})
+            .to_string()
+            .len();
+        // Each length up to the frame's own limit goes; one past it never did.
+        for spare in [20_000, 5_000, 200, 61, 60, 59, 30, 0] {
+            let jobs = "j".repeat(crate::room::MAX_PLAIN - empty - spare);
+            let snap = serde_json::json!({"agents": [], "jobs": jobs});
+            assert!(h.snapshot("agents", &snap).is_some(), "{spare} bytes left");
+        }
     }
 
     #[test]

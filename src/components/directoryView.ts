@@ -9,6 +9,7 @@ import { availability } from "../availability";
 import { button, h } from "../dom";
 import { directory, type DirMember, type Person, type PersonAgent } from "../directoryLogic";
 import { roleName } from "../roleNames";
+import { NO_NAME } from "../peopleMentionLogic";
 import { initials } from "../memberAvatarsLogic";
 import { askMembers } from "../ownerRoster";
 import type { SharedOwnerAgent } from "../ownerAgentsLogic";
@@ -88,8 +89,11 @@ function shownProject(): Project | null {
 function joinedPeople(id: string): DirMember[] {
   const v = state.joined;
   if (!v || admittedOwner(id)) return members.get(id) ?? [];
-  const others = (v.roster?.people ?? []).filter((m) => m.id !== v.member);
-  return [...others.map((m) => ({ ...m, admitted: true })), { id: v.member, name: v.name, admitted: true, role: v.access }];
+  const listed = v.roster?.people ?? [];
+  // They may have changed their name since they joined under `v.name`.
+  const now = listed.find((m) => m.id === v.member)?.name;
+  const self = { id: v.member, name: now && now !== NO_NAME ? now : v.name, admitted: true, role: v.access };
+  return [...listed.filter((m) => m.id !== v.member).map((m) => ({ ...m, admitted: true })), self];
 }
 
 /** How many people of a joined project didn't fit in what the host's app sent. This person is listed
@@ -110,11 +114,12 @@ export function currentDirectory(): Person[] {
     (shown ? [shown] : []).map((p) => {
       const st = state.status.get(p.id);
       const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
+      const whose = v && st && typeof st === "object" && "agents" in st ? st.whose : undefined;
       const tickets = agentsState.briefs.get(p.id)?.tickets;
       const known = chat.beadIds.get(p.id) ?? new Set<string>();
       const agents = list.map((a) => {
         const bead = taskBead(a, tickets, known, chat.beadClaims.get(p.id));
-        return { ...a, shown: agentName(p, a, agentsState.aliases[p.id]), on: bead ? beadTitle(p.id, bead) ?? null : null };
+        return { ...a, whose: whose && (whose[a.name] ?? null), shown: agentName(p, a, agentsState.aliases[p.id]), on: bead ? beadTitle(p.id, bead) ?? null : null };
       });
       const local = p.kitchen.host === "local";
       // The room as this window keeps it up to date, once it has it. People and their agents come from
@@ -257,7 +262,9 @@ export function directoryView(): HTMLElement {
     const waits = isGuestIn(p.id) && state.joined?.room === p.id && featuresIn(p.id).people && waitsForAdmit(state.joined);
     return h("main", { class: "form-view directory", "aria-label": `People in ${p.name}` }, h("p", { class: "muted" }, waits
       ? `You'll see who's in ${p.name} once you're let in.`
-      : `You can't see who's in ${p.name} here.`));
+      : isGuestIn(p.id) && state.joined?.room === p.id && shutOut(state.joined)
+        ? `You can't see who's in ${p.name}: you're no longer in it.`
+        : `You can't see who's in ${p.name} here.`));
   }
   const people = currentDirectory();
   const key = state.mode.kind === "people" ? state.mode.person : undefined;

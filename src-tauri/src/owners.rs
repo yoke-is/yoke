@@ -265,6 +265,19 @@ struct Earlier {
     ask: BTreeSet<String>,
 }
 
+/// The accounts of `me` that agents here are recorded under: the one they use now and their earlier
+/// ones, as the window marks them (`same_as`).
+pub fn accounts_of(store: &Store, me: &Person) -> BTreeSet<String> {
+    let earlier = earlier_accounts(store, me).unwrap_or_else(|e| {
+        eprintln!("yoke: couldn't tell which owners are the same person: {e}");
+        Earlier::default()
+    });
+    (earlier.proven.into_iter())
+        .chain(earlier.named)
+        .chain([me.user_id.clone()])
+        .collect()
+}
+
 fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) -> Result<()> {
     let theirs = earlier_accounts(store, me)?;
     for a in v["agents"].as_array_mut().into_iter().flatten() {
@@ -936,6 +949,14 @@ pub(crate) mod tests {
         let mut st = status(cooks);
         stamp(s, "p", &mut st, || panic!("every cook is recorded")).unwrap();
         let v = for_window(s, st, Some(me)).unwrap();
+        // A room is told the same agents are the host's.
+        let mine = accounts_of(s, me);
+        assert!(mine.contains(&me.user_id));
+        for a in v["agents"].as_array().unwrap() {
+            let id = a["owner"]["user_id"].as_str().unwrap_or_default();
+            let marked = a["owner"]["same_as"].is_string() || id == me.user_id;
+            assert_eq!(mine.contains(id), marked, "{a}");
+        }
         (v["agents"].as_array().unwrap().iter())
             .map(|a| a["owner"]["same_as"].as_str().map(String::from))
             .collect()

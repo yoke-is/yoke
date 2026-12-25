@@ -4,7 +4,6 @@
 import { isViewer, type AgentOwner, type Viewer } from "./ownerLogic";
 import { stateWord } from "./agentLogic";
 import { ownerAgentLine, type SharedOwnerAgent } from "./ownerAgentsLogic";
-import { NO_NAME } from "./peopleMentionLogic";
 
 export interface DirMember {
   /** Stable sign-in identity, when the room has one. */
@@ -29,6 +28,9 @@ export interface DirAgent {
   blocked?: unknown;
   paused?: string | null;
   owner?: AgentOwner | null;
+  /** To an invited person: "host", or the member id its owner has here; null when they are neither,
+   *  and undefined when the host's Yoke is too old to say. */
+  whose?: string | null;
   /** The task it's on, in words, when known; never a bare ticket id. */
   on?: string | null;
 }
@@ -169,20 +171,16 @@ export function directory(host: string, viewer: Viewer | null, projects: readonl
       const id = o?.user_id;
       // As the agents panel groups them (`own` in ownerLogic.ts): by account when the owner has one.
       // An owner without one is this Mac's account, whose agents are the person's at this Mac.
-      // An invited person has only the name to go by: the host's app takes the account id out before
-      // it sends the agents (`shared_agents` in src-tauri/src/room.rs). So one named from a Yoke
-      // sign-in is the member's with that name, when only one has it. A Mac account stays its own
-      // entry: a guest can't tell whose it is.
-      const mine = joined
+      // An invited person goes by what the host's app says (`whose` in src-tauri/src/room.rs), since
+      // the account id stays there; from an older one, by the host's name alone. A Mac account stays
+      // its own entry: a guest can't tell whose it is.
+      const known = joined ? a.whose : undefined;
+      const mine = known !== undefined ? known === "host" || !owner : joined
         ? id ? (joined.hostId ? id === joined.hostId : !!owner && folded(owner) === folded(me.name)) : !owner || (!o?.this_mac && folded(owner) === folded(me.name))
         : id ? isViewer(o!, viewer) : !owner || !!o?.this_mac;
+      const theirs = known ?? id;
       // Each Mac's account is its own: the same name on two Macs is two accounts.
-      const named = joined && !id && !o?.this_mac && owner !== NO_NAME
-        ? p.members.filter((m) => m.admitted && m.id && folded(m.name) === folded(owner)) : [];
-      const to = mine ? me
-        : id ? account(id, owner)
-        : named.length === 1 ? account(named[0].id!, owner)
-        : legacy(owner, joined && !o?.this_mac ? null : p.mac);
+      const to = mine ? me : theirs ? account(theirs, owner) : legacy(owner, joined && !o?.this_mac ? null : p.mac);
       const now = status(a);
       to.agents.push({
         key: a.name,

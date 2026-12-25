@@ -174,8 +174,8 @@ it.each(["collaborator", "lead", "viewer"])("lists a %s's joined project from th
   leaveDirectory();
   app.call.mockClear();
   const seeded = app.state.status.get("q");
-  // As the host's app sends them: no account id, and Ana's own agent apart.
-  app.state.status.set("q", { agents: [{ name: "sous", role: "sous", state: "idle" }, { name: "moss", role: "eng", state: "idle", owner: { name: "Kim", user_id: null, this_mac: false } }],
+  // As the host's app sends them: whose each is, no account id, and Ana's own agent apart.
+  app.state.status.set("q", { whose: { moss: "kim" }, agents: [{ name: "sous", role: "sous", state: "idle" }, { name: "moss", role: "eng", state: "idle", owner: { name: "Kimberly", this_mac: false } }],
     owner_agents: [{ member: "ana", owner: "Ana Lee", name: "scout", runtime: "claude" }] });
   try {
     app.state.joined = {
@@ -349,9 +349,18 @@ it("says when the host's app sent no one, and shows no one to a person waiting t
     expect(older.querySelector('section[aria-label="Sam"] .dir-roles')!.textContent).toBe("Viewer in Site: can look, not act");
     app.state.joined = { ...joined, admitted: false };
     expect(directoryView().textContent).toBe("You'll see who's in Site once you're let in.");
-    app.state.joined = { ...joined, admitted: false, removed: true };
-    expect(directoryView().textContent).toBe("You can't see who's in Site here.");
-    for (const shut of [{ removed: true }, { other_account: true }, { not_let_in: true }]) {
+    // Someone who has changed their name since they joined goes by the one the others see.
+    const me = (name: string) => ({ ...joined, roster: { more: 0, people: [{ id: "u1", name, role: "viewer" }] } });
+    const names = () => [...directoryView().querySelectorAll("section.dir-person")].map((x) => x.getAttribute("aria-label"));
+    app.state.joined = me("Samantha");
+    expect(names()).toContain("Samantha");
+    app.state.joined = me("Someone with no name");
+    expect(names()).toContain("Sam");
+    for (const out of [{ admitted: false, removed: true }, { removed: true }, { deleted: true }, { left_org: true }]) {
+      app.state.joined = { ...joined, ...out, roster: null };
+      expect(directoryView().textContent, JSON.stringify(out)).toBe("You can't see who's in Site: you're no longer in it.");
+    }
+    for (const shut of [{ other_account: true }, { not_let_in: true }]) {
       app.state.joined = { ...joined, ...shut, roster: null };
       expect(directoryView().textContent, JSON.stringify(shut)).toBe("You can't see who's in Site here.");
     }

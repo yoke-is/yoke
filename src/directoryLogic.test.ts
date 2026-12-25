@@ -232,32 +232,25 @@ describe("directory for an invited person", () => {
     expect(people[1].mac).toBe("the owner's Mac");
   });
 
-  it("puts an agent under the member its owner's name is, as the host's app sends it without an account id, unless two have that name", () => {
-    const sent = [
-      { name: "moss", role: "eng", state: "idle", owner: { name: "kim ", user_id: null, this_mac: false } },
-      { name: "reviewer", role: "reviewer", state: "idle", owner: { name: "Kim", user_id: null, this_mac: true } },
-      { name: "gone", role: "eng", state: "idle", owner: { name: "Lee", user_id: null, this_mac: false } },
-      { name: "waits", role: "eng", state: "idle", owner: { name: "Pat", user_id: null, this_mac: false } },
-      { name: "nameless", role: "eng", state: "idle", owner: { name: "Someone with no name", user_id: null, this_mac: false } },
-    ];
+  it("puts each agent under whoever the host's app says it is, whatever name it was added under", () => {
     const by = { member: "sam", hostId: "host-1", hostPhoto: null };
-    const [project] = joinedProject(sent);
-    project.members.push({ id: "x", name: "Someone with no name", admitted: true, role: "viewer" });
-    const rows = (people: ReturnType<typeof directory>) => people.map((p) => [p.name, p.mac, p.roles.map((r) => r.role).join(), p.agents.map((a) => a.key).join()]);
-    expect(rows(directory("DROdio", v("sam"), [project], by))).toEqual([
-      ["DROdio", null, "host", ""],
+    const agent = (name: string, owner: string, whose?: string | null, this_mac = false) => ({ name, role: "eng", state: "idle", owner: { name: owner, this_mac }, whose });
+    const rows = (sent: object[]) => directory("DROdio", v("sam"), joinedProject(sent), by).map((p) => [p.name, p.mac, p.roles.map((r) => r.role).join(), p.agents.map((a) => a.key).join()]);
+    expect(rows([
+      // The host's, from before they changed their name: never the member's who has that name now.
+      agent("old", "Kim", "host"), agent("moss", "Kimberly", "kim"), agent("gone", "Kim", null), agent("namesake", "DROdio", null),
+      agent("mac", "Kim", null, true), { name: "AD", role: "sous", state: "idle", whose: null },
+    ])).toEqual([
+      ["DROdio", null, "host", "old,AD"],
+      ["DROdio", null, "", "namesake"],
       ["Kim", null, "collaborator", "moss"],
-      // A Mac's account only shares the name.
-      ["Kim", "the owner's Mac", "", "reviewer"],
-      ["Lee", null, "", "gone"],
-      ["Pat", null, "", "waits"],
+      ["Kim", null, "", "gone"],
+      ["Kim", "the owner's Mac", "", "mac"],
       ["Sam", null, "owner", ""],
-      ["Someone with no name", null, "viewer", ""],
-      ["Someone with no name", null, "", "nameless"],
     ]);
-    project.members.push({ id: "kim2", name: "Kim", admitted: true, role: "viewer" });
-    expect(rows(directory("DROdio", v("sam"), [project], by)).filter(([name, mac]) => name!.toLowerCase() === "kim" && !mac)).toEqual([
-      ["kim", null, "", "moss"], ["Kim", null, "collaborator", ""], ["Kim", null, "viewer", ""],
+    // An older host's Yoke doesn't say: a member who shares the name isn't given the agent.
+    expect(rows([agent("app", "DROdio"), agent("moss", "Kim")])).toEqual([
+      ["DROdio", null, "host", "app"], ["Kim", null, "collaborator", ""], ["Kim", null, "", "moss"], ["Sam", null, "owner", ""],
     ]);
   });
 

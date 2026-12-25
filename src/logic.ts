@@ -61,6 +61,9 @@ export interface KitchenStatus {
   agents: AgentState[];
   /** In an invited person's copy: the Owners' agents the host approved, each under its person. */
   owner_agents?: SharedOwnerAgent[];
+  /** In an invited person's copy: whose each agent is, by its name: "host", or the member id of
+   *  someone let in. An agent of anyone else isn't there; none at all from an older Yoke. */
+  whose?: Record<string, string>;
 }
 
 export interface UiError {
