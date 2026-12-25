@@ -921,10 +921,10 @@ pub fn install_kitchen(yoke: &Path) -> Result<String, String> {
 }
 
 /// Write `bin` as `kitchen/VERSION/kitchen` under `yoke`, and point `kitchen/current` at that
-/// folder: the one place the tool lookup, on this Mac or from another, and the scheduled checks
-/// look. The version's folder is then read-only. `kitchen update` replaces the file it runs from and restarts every supervisor on the
-/// Mac, the person's own included; it first makes a lock file beside itself, so from this folder it
-/// stops there, with nothing changed.
+/// folder: where the tool lookup finds it, on this Mac or from another. The version's folder is
+/// then read-only. `kitchen update` replaces the file it runs from and restarts every supervisor
+/// on the Mac, the person's own included; it first makes a lock file beside itself, so from this
+/// folder it stops there, with nothing changed.
 fn keep_kitchen(yoke: &Path, bin: &[u8]) -> Result<String, String> {
     let all = yoke.join("kitchen");
     let dir = all.join(KITCHEN_VERSION);

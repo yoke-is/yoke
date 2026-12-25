@@ -2922,7 +2922,13 @@ impl KitchenBridge {
     pub fn publish_keep_busy(&self, host: &str) -> Result<()> {
         self.no_guest()?;
         // Bounded as presence's write is: both run on the presence loop.
-        let script = crate::keep_busy::install();
+        // The checks run with the swarm's PATH, which may lack this kitchen or have another first.
+        let kitchen = self.tools_within(host, PRESENCE_TIMEOUT)?.kitchen;
+        let script = format!(
+            "YOKE_KITCHEN={}\n{}",
+            sh_quote(kitchen.as_deref().unwrap_or_default()),
+            crate::keep_busy::install()
+        );
         let out = if host == LOCAL {
             self.run_script(host, &script)?
         } else {
@@ -4904,6 +4910,11 @@ pub(crate) mod tests {
         fs::remove_file(&home).unwrap();
         rig.bridge.publish_keep_busy(LOCAL).unwrap();
         assert!(home.join(".yoke/keep-busy/pull-next.sh").is_file());
+        assert_eq!(
+            fs::read_to_string(home.join(".yoke/keep-busy/kitchen")).ok(),
+            rig.bridge.tools(LOCAL).unwrap().kitchen,
+            "the scheduled checks call the app's kitchen"
+        );
         assert_eq!(command(&rig, &here), "named");
         assert_eq!(command(&rig, &there), "spelled out");
     }
