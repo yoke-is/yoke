@@ -845,6 +845,42 @@ describe("messages that wait on the person's answer", () => {
     expect(by.get("app")!.map((e) => e.id)).toEqual(["c"]);
   });
 
+  describe("once the message that answered is deleted", () => {
+    const question: ChatEvent = { type: "posted", id: "Q", at: 1, file: "q.md", text: ask };
+    const line: ChatEvent = { type: "agent_chat", id: "L", at: 1, from: { name: "eng1", project: "p" }, to: { name: "you", project: "p" }, text: ask, file: "l.md", is_final: true };
+    const answer = (id: string, cook?: string): ChatEvent => ({ type: "sent", id, group_id: "g", at: 2, text: "The usual one.", to: "p", label: cook ?? "Concierge", ...(cook ? { cook } : {}) });
+    const dropped = (id: string): ChatEvent => ({ type: "cancelled", id, at: 3, deleted: true });
+    const ids = (events: ChatEvent[], viewer: Author = HOST) => waitingAsks(events, viewer, new Set(["eng1"])).map((e) => e.id);
+
+    it("asks again, and stays settled by an answer that stays", () => {
+      expect(ids([question, answer("a")])).toEqual([]);
+      expect(ids([question, answer("a"), dropped("a")])).toEqual(["Q"]);
+      expect(ids([question, answer("a"), { ...answer("b"), group_id: "h", at: 2.5 } as ChatEvent, dropped("a")])).toEqual([]);
+      // Stopping the work on it isn't taking it back.
+      expect(ids([question, answer("a"), { type: "cancelled", id: "a", at: 3 }])).toEqual([]);
+    });
+
+    it("asks again after a message to several agents only once every send of it is deleted", () => {
+      const both = [question, line, answer("a"), answer("b", "eng1")];
+      expect(ids(both)).toEqual([]);
+      expect(ids([...both, dropped("a")])).toEqual([]);
+      expect(ids([...both, dropped("a"), dropped("b")])).toEqual(["L", "Q"]);
+    });
+
+    it("asks an invited person again by their own message, not the owner's", () => {
+      const sam: Author = { role: "guest", id: "u_sam", name: "Sam" };
+      const theirs = { ...answer("s"), group_id: "s", author: sam } as ChatEvent;
+      expect(ids([question, theirs, answer("a"), dropped("a")], sam)).toEqual([]);
+      expect(ids([question, theirs, answer("a"), dropped("s")], sam)).toEqual(["Q"]);
+    });
+
+    it("doesn't ask about a pause again: the agents went on at the host's word", () => {
+      const paused: ChatEvent = { type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: `${NEEDS_ANSWER_MARKER}\n**Agents paused, waiting for you.**` };
+      const events = [paused, answer("a"), dropped("a")];
+      expect([ids(events), agentsPaused(events)]).toEqual([[], false]);
+    });
+  });
+
   it("tells Yoke's own note that the agents' thread is paused from a question the Concierge asked", () => {
     const paused: ChatEvent = { type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: `${NEEDS_ANSWER_MARKER}\n**Agents paused, waiting for you.**` };
     const asked: ChatEvent = { type: "posted", id: "o1", at: 2, file: "o1.md", text: ask };
