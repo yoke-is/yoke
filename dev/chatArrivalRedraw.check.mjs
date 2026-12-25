@@ -38,6 +38,10 @@ const arrive = async ({ id, tag }) => {
   let inThread = 0;
   const within = new MutationObserver((ms) => { for (const m of ms) inThread += [...m.addedNodes].filter((e) => e instanceof Element).length; });
   within.observe(main.querySelector('.thread'), { childList: true, subtree: true });
+  // Each draw of the chat makes its details box anew, and keeps the one on the page only while the two
+  // are the same. Marked, it never is, so it goes with the next draw, even one that changes nothing else.
+  const mark = main.querySelector('.thread .facts-box');
+  mark.dataset.mark = '';
   const text = (k) => `Arrived ${tag} ${k}.`;
   for (const k of [1, 2]) void call('chat_record', { id, event: { type: 'posted', id: `${tag}${k}`, at: Date.now(), file: `${tag}${k}.md`, text: text(k) } });
   // Past the next poll and the batch its redraw waits for.
@@ -47,7 +51,7 @@ const arrive = async ({ id, tag }) => {
   within.disconnect();
   delete window.__drew;
   delete window.__renderWhy;
-  return { asked, put: [...new Set(put)].sort(), draws: Object.values(draws), inThread, sameMain: main === document.querySelector('main'), shown: document.querySelectorAll(`.thread [data-msg^="${tag}"]`).length };
+  return { asked, chatDrawn: !mark.isConnected, put: [...new Set(put)].sort(), draws: Object.values(draws), inThread, sameMain: main === document.querySelector('main'), shown: document.querySelectorAll(`.thread [data-msg^="${tag}"]`).length };
 };
 
 async function run(engine) {
@@ -81,15 +85,22 @@ async function run(engine) {
     assert.deepEqual(here.put, [], `${name}: a message in the chat on screen leaves the panels beside it`);
     assert.ok(elsewhere.draws.length && elsewhere.draws.every((n) => n === 1), `${name}: another project's messages, once a frame at most`);
     assert.deepEqual(elsewhere.put, ['sidebar'], `${name}: another project's message redraws its count in the sidebar alone`);
-    assert.ok(elsewhere.sameMain && elsewhere.inThread === 0, `${name}: the chat on screen isn't drawn again`);
+    assert.ok(elsewhere.sameMain && !elsewhere.chatDrawn && elsewhere.inThread === 0, `${name}: the chat on screen isn't drawn again`);
     // A message here that went to the other project, answered or not, says how it stands there.
     await page.evaluate(([id, to]) => import('/src/app.ts').then(({ call }) => call('chat_record', { id, event: { type: 'sent', id: 'across', at: Date.now(), to, label: 'Concierge', text: 'Over to you.' } })), [HERE, ELSEWHERE]);
     await page.locator('.thread', { hasText: 'Over to you.' }).waitFor();
     await page.evaluate((id) => import('/src/app.ts').then(({ call }) => call('chat_record', { id, event: { type: 'posted', id: 'got', at: Date.now(), file: 'got.md', text: 'Got it.' } })), HERE);
     await page.locator('.thread', { hasText: 'Got it.' }).waitFor();
+    // The first reply poll for a message still waiting draws its own project, once: not the arrival's.
+    const polled = await page.evaluate(async (id) => {
+      const { chat } = await import('/src/chat.ts');
+      for (const end = performance.now() + 15_000; !chat.stillAsking.has(id) && performance.now() < end;) await new Promise((r) => setTimeout(r, 50));
+      return chat.stillAsking.has(id);
+    }, HERE);
+    assert.ok(polled, `${name}: the waiting message is polled for its reply`);
     const across = await page.evaluate(arrive, { id: ELSEWHERE, tag: 'answer' });
     console.log(`${name}: in a project a message here went to, ${JSON.stringify(across)}`);
-    assert.ok(across.inThread > 0, `${name}: the chat on screen is drawn again for a project one of its messages went to`);
+    assert.ok(across.chatDrawn, `${name}: the chat on screen is drawn again for a project one of its messages went to`);
     assert.deepEqual(errors, [], `${name}: no page errors`);
   } finally {
     await browser.close();
