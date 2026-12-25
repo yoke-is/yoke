@@ -15,13 +15,15 @@ async function view(...events: unknown[]) {
   const { chatView } = await import("./threadTestHelpers");
   app.state.projects = [p];
   chat.beadIds.set("p", new Set(["yoke-7k2"]));
+  // Yoke has looked, and asks for no answer on its own.
+  chat.stillAsking.set("p", new Set());
   chat.threads.set("p", events as never);
   return chatView(p as never);
 }
 /** Cancel or Delete in the message's menu, opened, on a Mac that joined the project as Lee, or with no
  *  `room` on its owner's; null when neither is offered. */
 async function menu(room: object | null, ...events: unknown[]) {
-  if (room) Object.assign(app.state, { joined: { room: "p", member: "g", name: "Lee", admitted: true, removed: false, access: "collaborator", outbox: [], ...room } });
+  if (room) Object.assign(app.state, { joined: [{ room: "p", member: "g", name: "Lee", admitted: true, removed: false, access: "collaborator", outbox: [], ...room }] });
   try {
     const details = (await view(...events)).querySelector<HTMLDetailsElement>('[data-msg="m1"] details.msg-menu')!;
     details.open = true;

@@ -159,21 +159,21 @@ export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { 
 
 /** What Add agents says about one of those. */
 export function heldHireText(x: HeldHire): string {
-  if (x.state === "waiting") return `${x.name} waits for the host's approval.`;
-  if (x.state === "added") return `The host approved ${x.name}. It shows under Agents when it's ready.`;
+  if (x.state === "waiting") return `${x.name} waits for the owner's approval.`;
+  if (x.state === "added") return `The owner approved ${x.name}. It shows under Agents when it's ready.`;
   return `${x.name} wasn't added: ${x.error}`;
 }
 
 /** What Add agents says once the host's Yoke has answered `guest_hire`. */
 export function guestHireText(r: GuestHire): string {
   return r.state === "added"
-    ? `Added ${r.name} on the host's Mac. It shows under Agents when it's ready.`
-    : `Asked the host to add ${r.name}. Nothing starts until they approve it; their answer shows here.`;
+    ? `Added ${r.name} on the owner's Mac. It shows under Agents when it's ready.`
+    : `Asked the owner to add ${r.name}. Nothing starts until they approve it; their answer shows here.`;
 }
 
 /** What Add agents says of the person's own agent, for the joined project `project`. */
 export function ownAgentHelp(project: string): string {
-  return `Your own agent runs on this Mac, on your own Claude login, in a project of yours. It joins ${project} under your name, with nobody to ask. People there can see its name, but can't send it messages from ${project} yet.`;
+  return `Your own agent runs on this Mac, on your own Claude login, in a project of yours. It joins ${project} under your name, with nobody to ask. People there can write to it with @ and its name; Settings → Autonomy says whether each message waits for your Approve.`;
 }
 
 /** What Add agents says once `name` has started in the person's own project `at`. */

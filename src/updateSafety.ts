@@ -20,7 +20,7 @@ export function updateSafety(): UpdateSafety {
   const unawaited = new Set(all.filter(t => t.toPeople || isReaction(t)).map(t => t.id));
   return {
     draft: hasComposerDrafts() || memoryBlocksRestart() || state.projects.some(p => messageFor(p.id, "").sent.length > 0) ||
-      [...document.querySelectorAll<HTMLTextAreaElement | HTMLInputElement>('textarea[name="discussion"], .live-input, [data-update-draft]')].some(field => !!field.value.trim()),
+      [...document.querySelectorAll<HTMLTextAreaElement | HTMLInputElement>('.live-input, [data-update-draft]')].some(field => !!field.value.trim()),
     recording: voiceBlocksRestart(),
     dialog: !!document.querySelector('[role="dialog"]:not(.update-prompt), dialog[open]'),
     replying: chat.live.size > 0 || [...chat.pollError.keys()].some(id => !unawaited.has(id)) || state.projects.some(p => !chat.threads.has(p.id)) ||
