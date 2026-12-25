@@ -66,8 +66,9 @@ input, select { font: inherit; color: inherit; }
 .side-panel-resize:hover::after, .side-panel-resize:focus-visible::after, .resizing .side-panel-resize::after { background: var(--line); }
 .side-panel-resize:focus-visible { outline: none; }
 /* Its cell is named, not left to auto-placement: a redraw takes the sidebar and header out for a moment,
-   and the main view would be laid out in the sidebar's cell meanwhile. */
-.window > main { grid-area: 2 / 2; min-height: 0; overflow: auto; }
+   and the main view would be laid out in the sidebar's cell meanwhile. The last row, not the second:
+   a strip under the toolbar (inboxArrival.css) takes a row of its own. */
+.window > main { grid-area: -2 / 2; min-height: 0; overflow: auto; }
 
 /* Projects and the right panel share the main view's row in narrow guest windows. */
 .window.compact-guest { width: 100%; height: 100dvh; grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--bar-h) minmax(0, 1fr); }
@@ -258,6 +259,9 @@ input, select { font: inherit; color: inherit; }
 .dialog-x:hover { background: rgb(var(--tint) / 0.06); color: var(--ink); }
 .whats-new .notes { overflow-y: auto; line-height: 1.5; }
 .whats-new .notes ul { padding-left: 20px; }
+.whats-new .credit { margin: 14px 0 0; font-size: 12px; color: var(--muted); }
+.whats-new .credit a { text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.whats-new .credit a:hover, .whats-new .credit a:focus-visible { color: var(--ink); }
 .whats-new .actions { display: flex; justify-content: flex-end; margin-top: 14px; }
 
 /* Toolbar: a project's bar on Discuss, Build, Ship and Use (with "Project › Ship" or "› Use"); a "Project › Page" (or "Yoke › Page") breadcrumb on every other page */
@@ -929,8 +933,8 @@ button.person-mention[aria-pressed="true"] { background: rgb(var(--tint) / 0.14)
 .working .dots-cancel .cancel:hover { background: rgba(166, 27, 27, 0.08); }
 .working .poll-error { color: var(--faint); }
 .working.note { color: var(--faint); margin: 0 0 20px; font-size: 12.5px; }
-.msg .chip, .filed .chip, .ref-chip .chip { display: inline-block; font: 500 12px/1.6 ui-monospace, "SF Mono", monospace; padding: 0 7px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); cursor: pointer; }
-.msg .chip:hover, .filed .chip:hover, .ref-chip .chip:hover { background: var(--side-sel); }
+.msg .chip, .filed .chip, .ref-chip .chip, .working.note .agent-pill { display: inline-block; font: 500 12px/1.6 ui-monospace, "SF Mono", monospace; padding: 0 7px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); cursor: pointer; }
+.msg .chip:hover, .filed .chip:hover, .ref-chip .chip:hover, .working.note .agent-pill:hover { background: var(--side-sel); }
 .msg .bead-pill, .filed .bead-pill, .ref-chip .bead-pill { display: inline-flex; align-items: center; gap: 5px; }
 .working.filed { gap: 6px; flex-wrap: wrap; }
 /* An ask's work state: its status square, then the words. */
@@ -1081,6 +1085,10 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 /* A sketch in the message box gives way as in the channel, keeping a few lines of the thread. */
 .thread-panel:has(.composer-wrap.sketching) .thread-list { min-height: 64px; }
 @media (max-height: 540px) { .thread-panel:has(.composer-wrap.sketching) .thread-list { min-height: 24px; } }
+/* The panel has none of the chat's edges to keep clear of, so its message box fills it, 10px in, with
+   a sketch open too. */
+.thread-panel .composer-wrap { padding: 10px; }
+.window .thread-panel .composer-wrap > .col { width: 100%; }
 .thread-box-slot { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .thread-panel .thread-list:focus-visible { outline-offset: -2px; }
 .thread-count { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--muted); font-size: 12.5px; }
@@ -1308,6 +1316,9 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .agent-prompt .source { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
 .agent-prompt .about { margin: 0 0 8px; white-space: pre-wrap; font-size: 12px; color: var(--muted); }
 .agent-prompt .question { margin: 0 0 10px; }
+.agent-prompt :is(.doing, .why, .recommends, details) { margin: 0 0 8px; }
+.agent-prompt summary { font-size: 12.5px; color: var(--muted); cursor: pointer; }
+.agent-ask .question { white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-prompt .options { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .agent-prompt .cut-off { margin: 0; font-size: 12.5px; color: var(--muted); }
 .agent-prompt .options .btn { text-align: left; font-weight: 500; }
@@ -1316,7 +1327,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .agent-prompt.closed h3::before { content: attr(data-was); visibility: hidden; }
 .agent-prompt.closed h3::before, .agent-prompt.closed h3 > span { grid-area: 1 / 1; }
 .agent-prompt.closed h3 > span { font-weight: 500; }
-.agent-prompt.closed .source, .agent-prompt.closed .options { visibility: hidden; }
+.agent-prompt.closed :is(.source, .why, .recommends, .options) { visibility: hidden; }
 .agent-offer { display: flex; align-items: center; gap: 12px; padding: 8px 12px; background: transparent; border-style: dashed; }
 .agent-offer .offer { margin: 0; flex: 1; font-size: 12.5px; color: var(--muted); }
 .agent-offer .offer-dismiss { flex: none; font-weight: 500; }
@@ -1396,10 +1407,12 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .message-image img { display: block; max-width: 100%; width: auto; max-height: 240px; object-fit: contain; }
 .message-image.loading img, .message-image.missing img { background: var(--rule); }
 .message-image:not(.sized).loading img, .message-image:not(.sized).missing img { width: 240px; height: 160px; }
-/* A box that can't show its image is drawn blank: the note under it says why, and its button's name says so to screen readers. */
+/* A box that can't show its image is drawn blank: the note over it says why, and its button's name says so to screen readers. */
 .message-image.missing { cursor: default; background: var(--rule); }
 .message-image.missing img { visibility: hidden; }
-.media-missing { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
+/* Over the box and out of the flow, so the message is as tall as before and the chat doesn't move. On a narrow box it runs on past the edge. */
+.message-media:has(> .media-missing) { position: relative; }
+.media-missing { position: absolute; top: 4px; left: 8px; width: max-content; color: var(--ink); font-size: 12px; line-height: 1; pointer-events: none; }
 /* Feedback on an image: its toolbar sits over the image's top corner, shown on hover or keyboard focus. */
 .message-media:has(> .image-feedback) { position: relative; width: fit-content; max-width: 100%; }
 .image-tools { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); opacity: 0; pointer-events: none; }
@@ -1420,7 +1433,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .viewer-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .viewer-detail { flex: 1; color: #c9c6bd; white-space: nowrap; }
 /* Outlined, so a black button has an edge on the dark backdrop. */
-.viewer-close, .viewer-annotation-actions .btn:not(.primary) { flex: none; box-shadow: inset 0 0 0 1px #cfccc4; }
+.viewer-edit, .viewer-close, .viewer-annotation-actions .btn:not(.primary) { flex: none; box-shadow: inset 0 0 0 1px #cfccc4; }
 .image-dialog:has(> .viewer-actions) > img { max-height: calc(100vh - 168px); }
 .viewer-actions { display: flex; flex-wrap: nowrap; align-self: center; gap: 4px; padding: 4px; border-radius: 6px; background: var(--white); }
 .viewer-action { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 4px; color: var(--ink); cursor: pointer; }
@@ -1484,7 +1497,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .task-id-pill .pill-open { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .task-id-pill .pill-open:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .chip.task-id-pill .prio { border-radius: 4px; }
-.task-id-pill .pill-size { border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; padding: 2px 4px; border: 1px solid var(--rule); font: 700 10.5px/1 system-ui, sans-serif; }
+:is(.task-id-pill, .task-labels) .pill-size { border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; padding: 2px 4px; border: 1px solid var(--rule); font: 700 10.5px/1 system-ui, sans-serif; }
 
 .task-id-pill .pill-badges { display: inline-flex; align-items: center; flex: none; gap: 4px; }
 .task-id-pill .pill-open { min-width: 0; max-width: 100%; }
@@ -1679,6 +1692,12 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .inbox .inbox-filter-chip.on { background: var(--ink, #1f1e1a); border-color: var(--ink, #1f1e1a); color: var(--white, #fff); }
 .inbox .inbox-filter-project { margin-left: 8px; font-size: 12px; }
 .inbox .inbox-filter-note { margin-left: 8px; color: var(--muted); font-size: 12px; }
+/* What the Inbox's count is made of: each part goes to its section. */
+.inbox .inbox-sum { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin-top: 12px; margin-bottom: 0; color: var(--muted); font-size: 12px; }
+.inbox .inbox-sum-part { padding: 2px 0; color: var(--ink); font-size: 12px; cursor: pointer; }
+.inbox .inbox-sum-part:hover { text-decoration: underline; }
+.inbox .inbox-sum-part:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
+.inbox .inbox-sum-n { color: var(--muted); font-variant-numeric: tabular-nums; }
 /* The priority chiclet, as on the Board: P0 red … P3 gray, P4 outlined, "P–" dashed for none. */
 .inbox .prio { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 2px 4px; border-radius: var(--radius-chip); white-space: nowrap; font: 700 10.5px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; color: var(--on-colour); background: var(--pc); border: 1px solid var(--pc); }
 .inbox .prio.outline { background: var(--white); color: var(--muted); border: 1px solid var(--rule-strong); }
@@ -1749,7 +1768,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .directory .dir-person h2 .member-avatar { align-self: center; }
 .directory .dir-person-name { border: 0; padding: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
 .directory .dir-person-name:hover, .directory .dir-person-name:focus-visible { text-decoration: underline; }
-.person-page .ship-stats { margin-top: 24px; }
+.person-page .ship-stats { margin: 12px 0 18px; }
+.person-page .ship-stats h3 { margin: 0 0 6px; font-size: 13px; }
+.person-page .ship-stats > p { margin: 0 0 6px; }
+.person-page .ship-stats > ul > li { border-top: 0; padding: 0; }
 .directory .dir-here { font-size: 11px; font-weight: 500; padding: 0 6px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); }
 .directory .dir-roles { list-style: none; margin: 0 0 8px; padding: 0; font-size: 13px; color: var(--muted); }
 .directory .dir-roles strong { color: var(--ink); font-weight: 600; }
@@ -1814,6 +1836,15 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .dialog .audit-head time { flex: none; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .dialog .audit-action { font-weight: 600; }
 .dialog .audit-who, .dialog .audit-terms { font-size: 12.5px; color: var(--muted); }
+.dialog .audit-tools { display: flex; gap: 10px; align-items: center; padding-bottom: 10px; }
+.dialog .audit-links { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12.5px; }
+.dialog .audit-links .channel-mention { padding: 0 4px; box-shadow: none; line-height: 1.6; }
+.dialog .audit-row .agent-pill { display: inline-flex; align-items: center; gap: 4px; padding: 0 5px; border: 1px solid var(--rule); border-radius: var(--radius-chip); background: var(--side); color: var(--ink); font: inherit; line-height: 1.4; }
+.dialog .audit-row .agent-pill:hover { background: var(--side-sel); }
+.dialog .audit-message { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--side); font-weight: 400; overflow-wrap: anywhere; }
+.dialog .audit-message > :first-child { margin-top: 0; }
+.dialog .audit-message > :last-child { margin-bottom: 0; }
+.dialog .audit-older { margin-top: 10px; }
 
 /* iOS Safari zooms in on a focused field whose text is under 16px, on a phone either way up and on
    an iPad. A Mac reports a fine pointer, so the app keeps its sizes there. The floor has to beat
@@ -1832,6 +1863,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .dialog .where-worker { box-shadow: none; border: 1.5px dashed var(--line); }
 .dialog .where-worker .label, .dialog .where-worker .blurb { grid-column: 1 / -1; }
 
+/* The host's message brought in from iMessage: where it came from and when it was sent. */
+.msg .imessage-origin { font-size: 12px; color: var(--muted); margin: 0 0 2px; white-space: normal; }
 /* A ? that explains a term in place (src/components/termHelp.ts). */
 /* The same ? as an ask-about ? (src/drag/drag.css), but always shown, since it is the only way in. */
 .term-help { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
