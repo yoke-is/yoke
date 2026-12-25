@@ -32,7 +32,7 @@ import { openInboxCard } from "./inboxCard";
 import { leaveInboxFor, onLeavingInbox } from "./inboxArrival";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
-import { agentAskRow, waitingAgentAsks } from "./agentAsks";
+import { agentAskRow, answerAgentAsk, waitingAgentAsks } from "./agentAsks";
 import { answerHeld, heldRequests, type HeldRequest } from "../room";
 import { approveTip, denyTip, heldTo, heldSince } from "../heldLogic";
 import { matchesAll, searchSummary, searchWords } from "../inboxSearchLogic";
@@ -274,6 +274,17 @@ export function phoneInboxEntries(): PhoneInboxEntry[] {
       ...(x.admitted ? [{ id: "approve", label: "Approve", run: async () => { const error = await answerHeld(x, true); if (error) throw new Error(error); } }] : []),
       { id: "deny", label: "Deny", run: async () => { const error = await answerHeld(x, false); if (error) throw new Error(error); } },
     ],
+  });
+  for (const { project, ask } of ownAgentAsks()) entries.push({
+    id: `own-agent-request:${project.id}:${ask.id}`, project: project.name,
+    section: "Requests to your agents", title: `${ask.name.trim() || "Someone who joined"} → @${ask.agent}`,
+    body: ask.text, version: JSON.stringify(ask),
+    actions: ([true, false] as const).map((yes) => ({
+      id: yes ? "approve" : "deny", label: yes ? "Approve" : "Deny", run: async () => {
+        const why = await answerAgentAsk(project, ask, yes);
+        if (why) throw new Error(why);
+      },
+    })),
   });
   entries.push(...inbox.answer.flatMap((i) => phoneChat(i, "Needs you", cardOf(i)) ?? []));
   for (const item of phoneHands()) {

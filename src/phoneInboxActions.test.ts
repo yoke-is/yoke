@@ -375,11 +375,12 @@ it("omits Mac-only discussion lines from an ordinary phone card", async () => {
   const { phoneChat } = await import("./phoneInboxActions");
   chat.savedThread.mockReturnValue([{ type: "sent", id: "private-line", at: 2, text: '<!-- yoke:imessage quoted {} -->\nMac-only discussion', to: "p", label: "AD" }]);
   chat.threadTurns.mockReturnValue([
-    { id: "private-line", at: 2, text: "Mac-only discussion", author: { role: "host", name: "Sam" }, context: encodeCardChat({ card: "ask:p:q1", about: "Question" }), replies: [{ key: "private-line#1", at: 3, from: "Fern", text: "Mac-only answer", isFinal: true }] },
-    { id: "ordinary-line", at: 4, text: "Ordinary discussion", author: { role: "host", name: "Sam" }, context: encodeCardChat({ card: "ask:p:q1", about: "Question" }), replies: [] },
+    { id: "private-line", at: 2, text: "Mac-only discussion", author: { role: "host", name: "Sam" }, context: encodeCardChat({ card: "ask:p:q1", about: "Question" }), replies: [{ key: "reply|private-line|answer.md", at: 3, from: "Fern", text: "Mac-only answer", isFinal: true }] },
+    { id: "ordinary-line", at: 4, text: "Ordinary discussion", author: { role: "host", name: "Sam" }, context: encodeCardChat({ card: "ask:p:q1", about: "Question" }), replies: [{ key: "reply|ordinary-line|answer.md", at: 5, from: "Fern", text: "Ordinary answer", isFinal: true }] },
   ] as unknown as import("./thread").Turn[]);
   const entry = phoneChat(item, "Needs you")!;
   expect(entry.body).toContain("Ordinary discussion");
+  expect(entry.body).toContain("Ordinary answer");
   expect(entry.body).not.toContain("Mac-only");
 });
 

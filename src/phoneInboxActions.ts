@@ -153,7 +153,7 @@ export function phoneChat(item: InboxItem, section: string, discussion: CardChat
   const card = askCard(item.text);
   const conversation = discussion ?? { card: `ask:${item.project}:${item.key}`, about: `${item.who} asks: ${stripMarkers(item.text).slice(0, 400)}` };
   const origin = [...(savedThread(item.project) ?? [])].reverse().find((e) => "id" in e && e.id === item.key && "text" in e && e.text === item.text);
-  const history = (section === "Needs you" || origin?.type === "agent_chat") ? cardLines(cardTurns(threadTurns(item.project), conversation.card)).filter((line) => !hidden.has(line.key.split("#")[0]!)).map((line) => `${line.who}: ${line.text}`).join("\n\n") : "";
+  const history = (section === "Needs you" || origin?.type === "agent_chat") ? cardLines(cardTurns(threadTurns(item.project), conversation.card).filter((turn) => !hidden.has(turn.id))).map((line) => `${line.who}: ${line.text}`).join("\n\n") : "";
   const send = async (text: string, approve = false) => {
     if (isPrivate()) throw new Error("This item is available only on the Mac.");
     const p = state.projects.find((p) => p.id === item.project);

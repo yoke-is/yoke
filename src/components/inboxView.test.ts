@@ -1104,3 +1104,29 @@ it("represents unread Yoke team messages on the phone without copying the conver
   support.unread = [];
   expect(phone.items()).toEqual([]);
 });
+
+it.each(["approve", "deny"])("publishes joined-project agent requests on the phone and handles %s", async (action) => {
+  const { phoneInboxEntries } = await import("./inboxView");
+  const state = app.state as unknown as Record<string, unknown>;
+  const mine = app.state.projects;
+  const ask = { id: "a1", agent: "finch", text: "@finch check the page", name: "Kim", at: 100, waiting: true };
+  state.projects = [...mine, { id: "r", name: "Garden", chief: "", kitchen: { host: "x" } }];
+  state.joined = { room: "r", agent_asks: [ask, { ...ask, id: "a2", waiting: false }] };
+  try {
+    const entries = phoneInboxEntries().filter((e) => e.project === "Garden" && e.section === "Requests to your agents");
+    expect(entries).toHaveLength(1);
+    const entry = entries[0];
+    expect(entry.title).toContain("Kim");
+    expect(entry.title).toContain("finch");
+    expect(entry.body).toContain(ask.text);
+    app.call.mockRejectedValueOnce({ message: "Everything is stopped. Resume, then try again." });
+    await expect(entry.actions.find((a) => a.id === action)!.run("")).rejects.toThrow("Everything is stopped");
+    await entry.actions.find((a) => a.id === action)!.run("");
+    expect(app.call).toHaveBeenCalledWith("guest_answer_agent_ask", { id: "r", ask: "a1", yes: action === "approve" });
+    state.joined = { room: "r", agent_asks: [{ ...ask, waiting: false }] };
+    expect(phoneInboxEntries().some((e) => e.id === entry.id)).toBe(false);
+    app.call.mockClear();
+    await expect(entry.actions[0].run("")).rejects.toThrow("no longer waiting");
+    expect(app.call).not.toHaveBeenCalledWith("guest_answer_agent_ask", expect.anything());
+  } finally { state.projects = mine; state.joined = undefined; }
+});
