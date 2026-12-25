@@ -125,17 +125,29 @@ function actionRuns(e: AuditEntry, action: string): Run[] {
   return runs;
 }
 
-/** Who acted, whose agent, who asked and who is Accountable. An agent that acted or was asked is
- *  Responsible; one Yoke only told something is Informed. No one is marked Consulted: the log keeps
- *  that an agent wrote to another, not whether it was to consult it. */
-function whoRuns(e: AuditEntry): Run[] {
+/** A new agent being added: the ask, the host's answer, or its withdrawal. */
+const adds = (e: AuditEntry) => !!e.agent && [` to add ${e.agent}`, ` adding ${e.agent} for `].some((s) => e.action.includes(s));
+
+/** The kinds of entry in which a person asks `agent` for work, or answers such an ask. */
+const ASKS = ["message", "steer", "interrupt", "request", "approval", "denial", "withdrawal"];
+
+/** The role an entry records for an agent it names besides whoever acted: Responsible for what it
+ *  was asked, or Informed of what Yoke told it. None for one it is only about, such as one that is
+ *  joining (`joining`) or stopped at a prompt. No one is Consulted: the log keeps that an agent
+ *  wrote to another, not whether it was to consult it. */
+function roleOf(e: AuditEntry, joining: boolean): ArciLetter | undefined {
+  // Yoke's line for the host alone names no agent, which the log keeps as the Concierge.
+  if (e.kind === "notice") return e.agent === "Concierge" ? undefined : "I";
+  return e.actor.kind === "person" && ASKS.includes(e.kind) && !joining ? "R" : undefined;
+}
+
+/** Who acted, whose agent, who asked and who is Accountable. */
+function whoRuns(e: AuditEntry, joining: boolean): Run[] {
   const words = (text: string, letter?: ArciLetter): Run => ({ text, agents: false, ...(letter ? { letter } : {}) });
-  const other = !!e.agent && (e.agent !== e.actor.name || e.actor.kind !== "agent");
-  const role = e.kind === "notice" ? "I" : "R";
   const owner = e.agent_owner?.name;
   const parts: Run[][] = [];
-  if (e.actor.name) parts.push([words("By "), ...(e.actor.kind === "agent" && !other ? [words("", "R")] : []), { text: e.actor.name, agents: e.actor.kind === "agent" }]);
-  if (e.agent && other) parts.push([words("Agent ", role), { text: e.agent, agents: true }, ...(owner ? [words(` (${owner}'s agent)`)] : [])]);
+  if (e.actor.name) parts.push([words("By "), ...(e.actor.kind === "agent" ? [words("", "R")] : []), { text: e.actor.name, agents: e.actor.kind === "agent" }]);
+  if (e.agent && (e.agent !== e.actor.name || e.actor.kind !== "agent")) parts.push([words("Agent ", roleOf(e, joining)), { text: e.agent, agents: true }, ...(owner ? [words(` (${owner}'s agent)`)] : [])]);
   else if (e.agent && owner) parts.push([words(`${owner}'s agent`)]);
   if (e.requester && e.requester !== e.actor.name) parts.push([words(`Asked by ${e.requester}`)]);
   if (e.accountable) parts.push([words("Accountable: ", "A"), words(e.accountable)]);
@@ -175,8 +187,9 @@ export function auditRows(log: AuditLog, projectName: (id: string) => string | u
   const sent = new Map(log.entries.filter((e) => e.kind === "message" || e.kind === "notice").map((e) => [e.link, placed(e, projectName).elsewhere]));
   // A withdrawn offer doesn't say it was one; it links to what the ask did.
   const offered = new Set(log.entries.filter((e) => e.link && offers(e)).map((e) => e.link));
+  const added = new Set(log.entries.filter((e) => e.link && adds(e)).map((e) => e.link));
   return log.entries.map((e) => {
-    const by = whoRuns(e);
+    const by = whoRuns(e, offers(e) || adds(e) || offered.has(e.link) || added.has(e.link));
     const who = by.map((r) => r.text).join("");
     const terms = [approvalText(e.approval), CREDENTIAL[e.credential] ?? ""].filter(Boolean).join(" · ");
     const message = linkedMessage(e.link);
