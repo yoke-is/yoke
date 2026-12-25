@@ -4,12 +4,13 @@
 //! to start from.
 //!
 //! Kept in `backup.json`: where each project's repository and remote are, as they were when the app
-//! first named the project; what its owner was asked about a remote anyone may read; and each take's
+//! named the project's folder; what its owner was asked about a remote anyone may read; and each take's
 //! commits, with why the last one isn't on the remote while it isn't. An agent can write its
-//! project's `.git`, so a remote that changed since is asked about too, whoever can read it.
+//! project's `.git`, so a remote that changed since is asked about too, whoever can read it, and so is one
+//! read only once an agent had been there.
 //!
-//! What can't be told apart isn't sent: two agents at work in one checkout share its commits, so
-//! neither one's go. Nothing goes while everything is stopped, or once this Mac lost the task. An
+//! What can't be told apart isn't sent: two of the node's agents running in one checkout share its
+//! commits, so neither one's go. Nothing goes while everything is stopped, or once this Mac lost the task. An
 //! agent that ended by itself has its last commit sent while the lease still stands.
 
 use super::agents::Agent;
@@ -52,7 +53,7 @@ impl Every {
     }
 }
 
-const ASKED: &str = "The project's git remote may be public, and you haven't said yet whether agents' work may go there.";
+const ASKED: &str = "The project's git remote may be public, or not the one you set, and you haven't said yet whether agents' work may go there.";
 const REFUSED: &str = "You chose not to save agents' work to the project's git remote.";
 const NO_REPO: &str = "The project's folder isn't a git repository this Mac's node can read.";
 const NO_REMOTE: &str =
@@ -69,13 +70,15 @@ const UNREACHED: &str = "The project's git remote couldn't be reached. It is tri
 const STOPPED: &str = "Everything was stopped before the last commit was pushed.";
 const ENDED: &str = "The agent's hold on the task ended before its last commit was pushed.";
 
-/// A project's repository and remote, as first read.
+/// A project's repository and remote, as read when the app named its folder.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Repo {
     /// The project's folder as the app named it then.
     folder: String,
     git_dir: PathBuf,
     remote: String,
+    /// An agent had been there before they were read, and may have written them.
+    unsure: bool,
 }
 
 /// What a project's owner was asked: whether work may go to `remote`.
@@ -132,8 +135,6 @@ pub(super) struct Working {
     pub project: String,
     pub task: String,
     pub agent: Agent,
-    /// Its agent hasn't ended.
-    pub runs: bool,
 }
 
 pub struct Backup {
@@ -145,6 +146,8 @@ pub struct Backup {
     /// When each take's commit was last tried; none since the node started, or since something
     /// changed that it waited for.
     tried: HashMap<String, Instant>,
+    /// The projects whose folder was read since the app named it.
+    read: HashSet<String>,
     pub(super) open: fn(&Path, &str) -> io::Result<Wip>,
     pub(super) seen: fn(&Wip, &str) -> Visibility,
 }
@@ -170,6 +173,7 @@ impl Backup {
             saved,
             busy: HashSet::new(),
             tried: HashMap::new(),
+            read: HashSet::new(),
             open: Wip::open,
             seen: Wip::visibility,
         })
@@ -194,6 +198,7 @@ impl Backup {
         self.saved.folders.extend(folders.into_iter().filter(good));
         if self.saved.folders != was {
             self.tried.clear();
+            self.read.clear();
             self.keep();
         }
     }
@@ -239,6 +244,11 @@ impl Backup {
         Some(json!({"kind": "work.ask_public", "project": project, "remote": remote}))
     }
 
+    /// Whether the owner said no to `remote`.
+    fn refused(&self, project: &str, remote: &str) -> bool {
+        (self.saved.asks.get(project)).is_some_and(|q| q.no && q.remote == remote)
+    }
+
     fn unanswered(&self, project: &str) -> &'static str {
         match self.saved.asks.get(project) {
             Some(q) if q.no => REFUSED,
@@ -282,8 +292,43 @@ fn wip(
     Ok(w.until(give_up))
 }
 
-/// Where `project`'s work goes, and whether its owner must say so first because the remote isn't
-/// the one first read.
+/// Read where the projects are whose folder the app named since, before an agent starts there.
+fn pin(shared: &Arc<Shared>) {
+    let new: Vec<(String, String)> = {
+        let mut s = shared.lock();
+        let b = &mut s.backup;
+        let new: Vec<_> = (b.saved.folders.iter())
+            .filter(|(p, f)| b.saved.repos.get(*p).is_none_or(|r| r.folder != **f))
+            .filter(|(p, _)| !b.read.contains(*p))
+            .map(|(p, f)| (p.clone(), f.clone()))
+            .collect();
+        b.read.extend(new.iter().map(|(p, _)| p.clone()));
+        new
+    };
+    for (project, folder) in new {
+        // One with nowhere to push to yet is read when an agent first has work there.
+        let read = wip(shared, || false).and_then(|w| w.project(Path::new(&folder)));
+        let Ok((git_dir, Some(remote))) = read else {
+            continue;
+        };
+        let mut s = shared.lock();
+        let been = s.agents.saved().any(|a| {
+            s.follow.room(&a.project).unwrap_or(&a.project) == project
+                || Path::new(&a.folder).starts_with(&folder)
+        });
+        let repo = Repo {
+            folder,
+            git_dir,
+            remote,
+            unsure: been,
+        };
+        s.backup.saved.repos.insert(project, repo);
+        s.backup.keep();
+    }
+}
+
+/// Where `project`'s work goes, and whether its owner must say so first because an agent may have
+/// set the remote.
 fn repo(shared: &Shared, wip: &Wip, project: &str) -> Result<(Repo, bool), &'static str> {
     let (folder, first) = {
         let s = shared.lock();
@@ -296,22 +341,21 @@ fn repo(shared: &Shared, wip: &Wip, project: &str) -> Result<(Repo, bool), &'sta
         folder,
         git_dir,
         remote: remote.ok_or(NO_REMOTE)?,
+        unsure: true,
     };
-    match first {
-        // The app names another folder: the person moved the project.
-        Some(f) if f.folder == now.folder && f.git_dir != now.git_dir => Err(MOVED),
-        Some(f) if f.remote != now.remote => {
-            let changed = wip.public(project).as_deref() != Some(now.remote.as_str());
-            Ok((now, changed))
-        }
-        Some(f) if f == now => Ok((now, false)),
+    let sure = match first {
+        Some(f) if f.folder == now.folder && f.git_dir != now.git_dir => return Err(MOVED),
+        Some(f) if f.folder == now.folder => !f.unsure && f.remote == now.remote,
+        // Not read before an agent was there, in the folder the app names now.
         _ => {
             let mut s = shared.lock();
             s.backup.saved.repos.insert(project.into(), now.clone());
             s.backup.save().map_err(|_| FAILED)?;
-            Ok((now, false))
+            false
         }
-    }
+    };
+    let ask = !sure && wip.public(project).as_deref() != Some(now.remote.as_str());
+    Ok((now, ask))
 }
 
 /// Take `id` is told to its agent: note what its checkout holds, and what an earlier agent left on
@@ -364,7 +408,7 @@ pub(super) fn begin(shared: &Arc<Shared>, by: &Agent, id: &str, task: &str) -> V
         let (repo, ask) = match repo(shared, &wip, &by.project) {
             Ok(r) => r,
             // Nothing was ever pushed from a project with nowhere to push to.
-            Err(NO_REPO | NO_REMOTE) => return Ok(None),
+            Err(NO_REMOTE) => return Ok(None),
             Err(why) => return Err(why.to_string()),
         };
         if ask {
@@ -439,23 +483,34 @@ fn log(task: &str, e: &str) {
     );
 }
 
-/// Whether another agent is at work in `folder`, that of take `id`.
-fn shares(id: &str, folder: &str, working: &[Working]) -> bool {
+/// Whether another of the node's agents may run in `folder`, that of take `id`, whether or not it
+/// has a task.
+fn shares(shared: &Shared, id: &str, folder: &str) -> bool {
+    let others: Vec<String> = {
+        let s = shared.lock();
+        let Some(own) = s.work.at_work().into_iter().find(|w| w.id == id) else {
+            return false;
+        };
+        (s.agents.live().into_iter())
+            .filter(|a| a.id != own.agent.id)
+            .map(|a| a.folder.clone())
+            .collect()
+    };
     let real = |f: &str| std::fs::canonicalize(f).unwrap_or_else(|_| f.into());
     let mine = real(folder);
-    (working.iter()).any(|w| w.id != id && w.runs && real(&w.agent.folder) == mine)
+    others.iter().any(|f| real(f) == mine)
 }
 
 /// Look at take `id` once: push its agent's last commit when it is new, or when it didn't go
 /// before and `again` has passed. Ended at `until`.
 fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>) {
-    let (take, working, waited) = {
+    let (take, waited) = {
         let s = shared.lock();
         let Some(t) = s.backup.saved.takes.get(id).cloned() else {
             return;
         };
         let waited = (s.backup.tried.get(id)).is_none_or(|t| t.elapsed() >= again);
-        (t, s.work.at_work(), waited)
+        (t, waited)
     };
     let stop = {
         let (shared, id) = (shared.clone(), id.to_string());
@@ -480,7 +535,7 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
     if take.sent.as_deref() == Some(&head) || take.sent.is_none() && !take.made(&head) {
         return say(None);
     }
-    if shares(id, &take.folder, &working) {
+    if shares(shared, id, &take.folder) {
         return say(Some(SHARED));
     }
     if take.tried.as_deref() == Some(&head) && !waited {
@@ -495,8 +550,23 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
     }
     let (repo, changed) = match repo(shared, &wip, &take.project) {
         Ok(r) => r,
-        Err(why) => return say(Some(why)),
+        Err(why) => {
+            // A read ended because the task or everything was says nothing of the project.
+            let ended = {
+                let mut s = shared.lock();
+                if s.stopped() {
+                    s.backup.tried.remove(id);
+                    Some(STOPPED)
+                } else {
+                    (!s.work.holds(id)).then_some(ENDED)
+                }
+            };
+            return say(Some(ended.unwrap_or(why)));
+        }
     };
+    if (shared.lock().backup).refused(&take.project, &repo.remote) {
+        return say(Some(REFUSED));
+    }
     let unreached = std::cell::Cell::new(false);
     let seen = shared.lock().backup.seen;
     let who = |remote: &str| {
@@ -520,7 +590,7 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
     };
     let holds = || {
         let s = shared.lock();
-        !s.stopped() && s.work.holds(id)
+        !s.stopped() && s.work.holds(id) && !s.backup.refused(&take.project, &repo.remote)
     };
     let done = wip.push(&work, &who, &holds);
     let mut s = shared.lock();
@@ -530,6 +600,11 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
                 return;
             };
             (t.sent, t.why) = (Some(commit.clone()), None);
+            // It went with no answer: the remote is private after all.
+            let asks = &mut s.backup.saved.asks;
+            if asks.get(&take.project).is_some_and(|q| !q.no) {
+                asks.remove(&take.project);
+            }
             s.backup.keep();
             let _ = s.record(
                 json!({"kind": "work.saved", "name": take.name, "project": take.project,
@@ -551,6 +626,7 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
             Some(s.backup.unanswered(&take.project))
         }
         Ok(Pushed::Behind) => Some(BEHIND),
+        Ok(Pushed::Lost) if s.backup.refused(&take.project, &repo.remote) => Some(REFUSED),
         Ok(Pushed::Lost) => Some(ENDED),
         Err(e) => {
             log(&take.task, &e);
@@ -654,6 +730,7 @@ pub fn backup_loop(shared: &Arc<Shared>, every: Every, quit: &AtomicBool) {
 }
 
 fn round(shared: &Arc<Shared>, every: Every) {
+    pin(shared);
     let working = shared.lock().work.at_work();
     settle(shared, &working);
     for w in working {

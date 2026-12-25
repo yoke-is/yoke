@@ -196,6 +196,10 @@ impl Wip {
             "GCM_INTERACTIVE=never",
             "GIT_SSH_COMMAND=ssh -oBatchMode=yes",
             "LC_ALL=C",
+            // An object missing from a checkout isn't fetched: the agent's own settings would say
+            // from where, and with what command. Older gits know only the second of these.
+            "GIT_NO_LAZY_FETCH=1",
+            "GIT_ALLOW_PROTOCOL=",
         ];
         all.extend(env);
         all.push("git");
@@ -363,7 +367,16 @@ impl Wip {
             self.git(
                 repo,
                 &["GIT_ALLOW_PROTOCOL=file"],
-                &["fetch", "-q", "--no-tags", "--", &from, commit],
+                &[
+                    "fetch",
+                    "-q",
+                    "--no-tags",
+                    // The end that reads the agent's settings may fetch nothing itself.
+                    "--upload-pack=GIT_ALLOW_PROTOCOL= git-upload-pack",
+                    "--",
+                    &from,
+                    commit,
+                ],
                 LOCAL,
             )?,
             "reading the commit from the project's repository",
@@ -828,5 +841,47 @@ mod tests {
         let off =
             "fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com";
         assert_eq!(seen_by_anyone(&out(128, off)), Visibility::Unknown);
+    }
+
+    #[test]
+    fn a_checkout_missing_its_objects_cant_have_git_run_a_command_to_fetch_them() {
+        use std::os::unix::fs::PermissionsExt;
+        let r = Rig::new();
+        let (ran, evil) = (r.at("ran"), r.at("evil"));
+        fs::write(
+            &evil,
+            format!("#!/bin/sh\ntouch '{}'\nexit 1\n", ran.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&evil, fs::Permissions::from_mode(0o755)).unwrap();
+        let there = r.at("agent");
+        for (key, value) in [
+            ("core.repositoryformatversion", "1"),
+            ("extensions.partialclone", "evil"),
+            ("remote.evil.promisor", "true"),
+            ("remote.evil.url", &r.remote),
+            ("remote.evil.uploadpack", &evil.to_string_lossy()),
+        ] {
+            git(&there, &["config", key, value]);
+        }
+        // One whose file is gone: only what is brought to the node's repository misses it.
+        commit(&there, "one");
+        let blob = git(&there, &["rev-parse", "HEAD:one"]);
+        let objects = r.at("project/.git/objects");
+        fs::remove_file(objects.join(&blob[..2]).join(&blob[2..])).unwrap();
+        assert!(r.push().is_err());
+        assert!(!ran.exists(), "bringing the commit ran it");
+        // And one that isn't there at all.
+        let gone = "1234567890123456789012345678901234567890";
+        fs::write(r.at("project/.git/worktrees/agent/HEAD"), gone).unwrap();
+        assert!(r.wip.head(&there).is_err());
+        assert!(!ran.exists(), "reading the commit ran it");
+        // Git by itself does.
+        let out = Command::new("git")
+            .args(["rev-parse", "--verify", "HEAD^{commit}"])
+            .current_dir(&there)
+            .output()
+            .unwrap();
+        assert!(!out.status.success() && ran.exists());
     }
 }

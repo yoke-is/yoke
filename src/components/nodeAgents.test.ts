@@ -114,7 +114,7 @@ it("asks about a public remote with no agent running, sends the answer for that 
   await settle();
   const el = nodeAgents(p)!;
   expect(el.hidden).toBe(false);
-  expect(el.querySelector(".node-backup p")!.textContent).toContain(`${remote} as they work? Anyone may be able to read it. Recommended`);
+  expect(el.querySelector(".node-backup p")!.textContent).toContain(`${remote} as they work? Check the address: anyone may be able to read it, or an agent may have set it. Recommended`);
   expect(el.querySelector(".node-not-saved")!.textContent).toBe("Not backed up t-1 (Atlas). You haven't said yet.");
   const buttons = () => [...nodeAgents(p)!.querySelectorAll<HTMLButtonElement>(".node-backup button")];
   expect(buttons().map((b) => b.textContent)).toEqual(["Save them there", "Don't save"]);

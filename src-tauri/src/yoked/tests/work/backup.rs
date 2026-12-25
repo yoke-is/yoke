@@ -69,6 +69,10 @@ fn project(seen: fn(&Wip, &str) -> Visibility, every: Every) -> Rig {
     // one-shot: ends when the test sets `quit`.
     let saves = std::thread::spawn(move || backup_loop(&s, every, &q));
     r.loops.push(saves);
+    let kept = r.n.dir.join(crate::yoked::backup::BACKUP_FILE);
+    wait_for("the project's remote to be read", &|| {
+        fs::read_to_string(&kept).is_ok_and(|t| t.contains("git_dir"))
+    });
     r
 }
 
@@ -448,10 +452,10 @@ fn nothing_goes_while_stopped_or_once_the_task_is_another_macs() {
 #[test]
 fn two_agents_in_one_checkout_send_neither_ones_commits() {
     let mut r = project(private, SOON);
-    let (mut a, mut b) = (r.worker("a1"), r.worker("b1"));
+    let (mut a, b) = (r.worker("a1"), r.worker("b1"));
     let mut s = r.server(LEASE, json!([]));
+    // The second one has no task, and still commits there.
     takes(&mut s, &mut a, "t-1", 1);
-    takes(&mut s, &mut b, "t-2", 1);
     // The second one's folder is now the first one's, by another name.
     fs::rename(&b.folder, r.at("aside")).unwrap();
     std::os::unix::fs::symlink(&a.folder, &b.folder).unwrap();
@@ -460,8 +464,109 @@ fn two_agents_in_one_checkout_send_neither_ones_commits() {
     for _ in 0..12 {
         s.next();
     }
-    assert_eq!(
-        (r.on_remote("t-1"), r.on_remote("t-2")),
-        (String::new(), String::new())
+    assert_eq!(r.on_remote("t-1"), "");
+}
+
+#[test]
+fn a_no_holds_though_the_remote_turns_private_and_an_unanswered_question_goes_away() {
+    for no in [true, false] {
+        let mut r = project(public, SOON);
+        let mut a = r.worker("a1");
+        let mut s = r.server(LEASE, json!([]));
+        takes(&mut s, &mut a, "t-1", 1);
+        let c = commit(&a.folder, "one");
+        s.sees_why(&mut r, "haven't said yet");
+        if no {
+            assert_eq!(r.may_go("w1", false)["ok"], true);
+        }
+        r.n.shared.lock().backup.seen = private;
+        if no {
+            commit(&a.folder, "two");
+            s.sees_why(&mut r, "You chose not to");
+            for _ in 0..12 {
+                s.next();
+            }
+            assert_eq!(r.on_remote("t-1"), "");
+        } else {
+            s.sees(&r, "t-1", &c);
+            wait_for("the question to go", &|| {
+                let s = r.n.shared.lock();
+                crate::yoked::backup::shown(&s, &r.room)["ask"].is_null()
+            });
+        }
+    }
+}
+
+#[test]
+fn a_remote_an_agent_set_before_its_first_take_is_asked_about() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    fs::create_dir(r.at("other.git")).unwrap();
+    git(&r.at("other.git"), &["init", "-q", "--bare"]);
+    let other = r.at("other.git").to_string_lossy().into_owned();
+    git(&a.folder, &["remote", "set-url", "origin", &other]);
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    assert_eq!(r.shown()["ask"], json!(other));
+    assert_eq!(git(&r.at("other.git"), &["for-each-ref"]), "");
+}
+
+#[test]
+fn a_project_whose_agents_were_there_before_the_node_read_its_remote_is_asked_about() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let remote = r.at("remote.git").to_string_lossy().into_owned();
+    let moved = r.at("moved").to_string_lossy().into_owned();
+    git(&r.at("project"), &["clone", "-q", ".", &moved]);
+    git(&r.at("moved"), &["remote", "set-url", "origin", &remote]);
+    let told = json!({"projects": [r.room], "folders": {&r.room: moved}});
+    assert_eq!(body(&r.c.ask("f3", "node.follow", told))["ok"], true);
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    assert_eq!(r.shown()["ask"], json!(remote));
+}
+
+#[test]
+fn a_read_of_the_project_ended_by_a_stop_doesnt_say_it_is_no_repository() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    // Stop comes as the project is read: its folder is slow to answer, and never does.
+    let slow = r.at("slow");
+    fs::create_dir(&slow).unwrap();
+    let real = Command::new("which").arg("git").output().unwrap().stdout;
+    let real = String::from_utf8(real).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let (git, reading) = (slow.join("git"), r.at("reading"));
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *git-common-dir*) touch '{}'; exec sleep 60;; esac\nexec '{}' \"$@\"\n",
+        reading.display(),
+        real.trim()
     );
+    fs::write(&git, script).unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    static SLOW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SLOW.set(format!("{}:/usr/bin:/bin", slow.display()))
+        .unwrap();
+    r.n.shared.lock().backup.open = |dir, _| {
+        let mut w = Wip::open(dir, SLOW.get().unwrap())?;
+        w.protocols = "file";
+        Ok(w)
+    };
+    commit(&a.folder, "one");
+    s.serve_until("the project to be read", &|| reading.exists());
+    let stop = r.c.ask("x1", "stop", json!({"agents_only": true}));
+    assert_eq!(body(&stop)["ok"], true, "{stop:?}");
+    wait_for("why it didn't go", &|| {
+        let s = r.n.shared.lock();
+        let shown = crate::yoked::backup::shown(&s, &r.room);
+        shown["not_saved"][0]["why"].is_string()
+    });
+    let why = r.why();
+    assert!(why.contains("Everything was stopped"), "{why}");
 }
