@@ -92,8 +92,15 @@ export function rereadMergeAsks(project: string) {
 /** What a waiting task asks: its latest Unblock note, null when it has none, undefined until its
  *  comments are read. */
 export function unblockNote(project: string, id: string): Comment | null | undefined {
-  const comments = reads.get(project)?.comments.get(id);
-  return comments && ([...comments].reverse().find((c) => UNBLOCK.test(c.text.replace(/\r\n?/g, "\n"))) ?? null);
+  return latestNote(reads.get(project)?.comments.get(id));
+}
+
+export const latestNote = (comments: readonly Comment[] | undefined): Comment | null | undefined => comments && ([...comments].reverse().find((c) => UNBLOCK.test(c.text.replace(/\r\n?/g, "\n"))) ?? null);
+
+/** Keep what an open card read of a task when it has more comments than the list's own read. */
+export function noteComments(project: string, id: string, comments: Comment[]) {
+  const had = reads.get(project)?.comments;
+  if (had && comments.length > (had.get(id)?.length ?? 0)) had.set(id, comments);
 }
 
 /** The waiting tasks whose Unblock note asks for approval to merge a pull request it names, each

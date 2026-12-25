@@ -18,8 +18,8 @@ import { landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
 import { dmLists, dmName, openDm } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
-import { handledTaskIds, handledItems, handsCount, handsItems, handsSection, handsTaskIds } from "./hands";
-import { mergeAsks, mergeSection, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
+import { handledTaskIds, handledItems, handsCount, handsItems, handsRead, handsSection, handsTaskIds } from "./hands";
+import { latestNote, mergeAsks, mergeSection, noteComments, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { dropAsks } from "../mergeAskStore";
 import { blockedFor } from "../blockedFor";
 import { needsYouTasks } from "./needsYouTasks";
@@ -33,7 +33,7 @@ import { answerHeld, heldRequests, type HeldRequest } from "../room";
 import { approveTip, denyTip, heldTo, heldSince } from "../heldLogic";
 import { matchesAll, searchSummary, searchWords } from "../inboxSearchLogic";
 import { priorityIcon } from "./chiclet";
-import { priorityLabel } from "../boardLogic";
+import { priorityLabel, type Comment } from "../boardLogic";
 import { beadReferences } from "../beadReferenceLogic";
 import { NO_FILTER, PRIORITY_CHOICES, byPriority, chatPriority, inView, isFiltered, keeps, readFilter, toggle, type InboxFilter, type Priority, type PriorityChoice } from "../inboxPriority";
 import { anyDismissed, dismissedBefore, endDismissNotice, isDismissed, settleDismissed } from "../inboxDismissed";
@@ -263,7 +263,7 @@ function waitingItems(now = Date.now()): DismissItem[] {
  *  what else was taken off. */
 function dismissedItems(now: number, f: InboxFilter): DismissItem[] {
   const all = [...waitingItems(now).filter(isDismissed), ...handledItems()];
-  return [...new Map(all.map((i) => [i.key, i])).values()].filter((i) => f.project === null || i.key.split("|")[1] === f.project);
+  return [...new Map(all.map((i) => [i.key, i])).values()].filter((i) => f.project === null || kindOf(i.key) === "agentask" || i.key.split("|")[1] === f.project);
 }
 
 /** The items listed since launch: an on-screen choice that went away stopped, even while another
@@ -278,7 +278,8 @@ function stopped(key: string): boolean {
   const answered = !!status && typeof status === "object" && !("kind" in status);
   switch (kindOf(key)) {
     case "ask": return answered && !!savedThread(project);
-    case "task": return chat.beadNeedsYou.has(project);
+    // A checklist item can stand for it.
+    case "task": return handsRead() && chat.beadNeedsYou.has(project);
     // One that just closed still holds its place on screen, so its dismissal holds with it.
     case "prompt": return !prompts.closed.get(project)?.some((x) => itemKey("prompt", project, x.id) === key) && (prompts.read.has(project) || (answered && seenItems.has(key)));
     default: return false;
@@ -341,6 +342,12 @@ function waitingTasks(): Waiting[] {
   return all.filter((w) => !handled.get(w.project)?.has(w.id));
 }
 
+/** Dismiss a task from its open card: for what that card shows, which the list may have read before or since. */
+function dismissTask(project: string, id: string, title: string, read?: Comment[]) {
+  if (read) noteComments(project, id, read);
+  dismissItems([taskItem(project, id, title, latestNote(read))]);
+}
+
 /** Open a merge approval's card. Approving it there settles its news, and its task is read again. */
 function reviewMerge(a: MergeAsk) {
   openInboxCard({
@@ -351,7 +358,7 @@ function reviewMerge(a: MergeAsk) {
       if (a.news) seenTaskNews([a.news]);
       rereadMergeAsks(a.project);
     },
-    dismiss: () => dismissItems([taskItem(a.project, a.id, a.title)]),
+    dismiss: (read) => dismissTask(a.project, a.id, a.title, read),
   });
 }
 
@@ -695,7 +702,7 @@ function openTaskCard(project: string, id: string) {
 function openNews(n: TaskNews) {
   if (n.to !== "blocked") return openTask(n);
   // It stays listed until it is approved or opened on the Board: closing the card isn't acting on it.
-  openInboxCard({ kind: "task", news: n, discuss: () => openTask(n), approved: () => seenTaskNews([n]), dismiss: () => dismissItems([newsItem(n)]) });
+  openInboxCard({ kind: "task", news: n, discuss: () => openTask(n), approved: () => seenTaskNews([n]), dismiss: (read) => dismissTask(n.project, n.id, n.title, read) });
 }
 
 function open(item: InboxItem, answer: boolean) {

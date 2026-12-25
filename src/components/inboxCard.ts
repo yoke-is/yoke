@@ -5,7 +5,7 @@
 // the project lead inside the card, kept out of the main chat until the person takes it there.
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { firstLine } from "../attention";
-import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
+import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail, type Comment } from "../boardLogic";
 import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat } from "../cardChatLogic";
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
 import { channelOfMessage, forChosenPeople, showChannel } from "./channelsPanel";
@@ -23,10 +23,10 @@ import { leaveInboxFor } from "./inboxArrival";
 
 /** `approved` runs once Approve has recorded the approval, even if the card was closed by then.
  *  `card` is set on a question asked inside another card's conversation: it opens that one.
- *  `dismiss` hides the item from the Inbox and answers nothing. */
+ *  `dismiss` hides the item from the Inbox and answers nothing; a task's is told the comments the card read. */
 export type CardSource =
   | { kind: "ask"; item: InboxItem; discuss: () => void; approved?: () => void; dismiss?: () => void; card?: CardChat }
-  | { kind: "task"; news: Pick<TaskNews, "project" | "id" | "title">; discuss: () => void; approved?: () => void; dismiss?: () => void };
+  | { kind: "task"; news: Pick<TaskNews, "project" | "id" | "title">; discuss: () => void; approved?: () => void; dismiss?: (read?: Comment[]) => void };
 
 let open: CardSource | null = null;
 /** A blocked task's card, read from its project; a string while it couldn't be. */
@@ -436,7 +436,7 @@ export function inboxCardOverlay(): HTMLElement | null {
     );
     // Once it is approved there is nothing left to dismiss, and one being sent may still fail.
     if (source.dismiss && !done) shown.querySelector(".inbox-card-actions")!.append(
-      Object.assign(button("Dismiss", () => { closeInboxCard(); source.dismiss!(); }, "link inbox-card-dismiss"), { disabled: posting === opening, title: "Hide this from your Inbox. Nothing is answered or changed." }));
+      Object.assign(button("Dismiss", () => { const read = task && typeof task !== "string" ? task.detail.comments : undefined; closeInboxCard(); source.dismiss!(read); }, "link inbox-card-dismiss"), { disabled: posting === opening, title: "Hide this from your Inbox. Nothing is answered or changed." }));
   }
   return shown;
 }

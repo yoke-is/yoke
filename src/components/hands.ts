@@ -24,12 +24,15 @@ export interface HandsItem { id: string; project: string; source: string; need: 
 interface Snapshot { items: HandsItem[]; problem?: string | null }
 interface TaskWarning { project: string; title: string; body: string }
 let snapshot: Snapshot = { items: [] };
+/** Whether the checklist has been read since launch. */
+let read = false;
+export const handsRead = () => read;
 let loading = false, refreshing = false, version = 0, loadedAt = -Infinity, error = "";
 const pending = () => snapshot.items.filter(i => i.active && !i.done);
 /** The Inbox's own name for a checklist item, to dismiss it by. One from a reply that names a task
  *  asks what that task's item asks (`same_ask` in src-tauri/src/hands.rs), so it goes with it. */
 const itemOf = (i: HandsItem): DismissItem => {
-  const task = taskOf(i) ?? (i.task ? snapshot.items.map(x => (x.active && x.project === i.project ? taskOf(x) : null)).find(id => id?.endsWith(`-${i.task}`)) : null);
+  const task = taskOf(i) ?? (i.task ? snapshot.items.map(x => (x.project === i.project ? taskOf(x) : null)).find(id => id?.endsWith(`-${i.task}`)) : null);
   return task ? taskItem(i.project, task, i.need.title) : checklistItem(i);
 };
 /** The checklist items that wait and weren't dismissed. */
@@ -81,7 +84,7 @@ export async function refreshHands(force = false) {
   try {
     const next = await call<Snapshot>("hands_list");
     if (!next || !Array.isArray(next.items)) throw new Error("Invalid checklist");
-    if (requestedAt === version) { snapshot = next; error = next.problem ?? ""; }
+    if (requestedAt === version) { snapshot = next; read = true; error = next.problem ?? ""; }
   }
   catch { if (requestedAt === version) error = "Your checklist couldn't be fully checked. Try again shortly."; }
   finally {

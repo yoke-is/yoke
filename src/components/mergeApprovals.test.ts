@@ -24,7 +24,7 @@ vi.mock("../chat", () => ({
   beadTitle: (p: string, id: string) => (world.beads[p] as Bead[] | undefined)?.find((b) => b.id === id)?.title,
   beadPriority: (p: string, id: string) => (world.beads[p] as Bead[] | undefined)?.find((b) => b.id === id)?.priority,
 }));
-vi.mock("./hands", () => ({ handledTaskIds: () => new Set<string>(), handsItems: () => [], handsCount: () => world.hands.length, handsTaskIds: () => new Set(world.hands), handsSection: () => null, handledItems: () => [] }));
+vi.mock("./hands", () => ({ handsRead: () => true, handledTaskIds: () => new Set<string>(), handsItems: () => [], handsCount: () => world.hands.length, handsTaskIds: () => new Set(world.hands), handsSection: () => null, handledItems: () => [] }));
 vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => ((world.beads[p] ?? []) as Bead[]).filter((b) => b.labels.includes("needs-you")).map((b) => b.id) }));
 vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), ownHandles: () => [], selfHandles: () => [] }));
 const card = vi.hoisted(() => ({ openInboxCard: vi.fn() }));

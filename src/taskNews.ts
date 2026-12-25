@@ -52,7 +52,10 @@ function save(all: TaskNews[], store: Store | undefined, live?: ReadonlySet<stri
     let gone = 0;
     list = list.filter((n) => live.has(n.project) || gone++ < room);
   }
-  list = list.slice(0, MOST);
+  // A finished task needs nothing from anyone, so its news goes before a blocked one's.
+  const room = Math.max(0, MOST - list.filter((n) => n.to === "blocked").length);
+  let done = 0;
+  list = list.filter((n) => n.to === "blocked" || done++ < room).slice(0, MOST);
   const before = readTaskNews(store);
   if (list.length === before.length && list.every((n, i) => n === before[i])) return false;
   store?.setItem(KEY, JSON.stringify(list));

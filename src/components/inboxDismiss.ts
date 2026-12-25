@@ -38,6 +38,8 @@ export function dismissItems(gone: readonly DismissItem[], at = INBOX) {
 /** Put `back` in the Inbox, and move to `next` or the first one's row, else, when a filter or a closed
  *  section hides that, to the search. */
 async function restore(back: readonly DismissItem[], next?: string) {
+  // Nothing is left to undo: only the note goes.
+  if (!back.length) return render();
   await putBack(back);
   queueMicrotask(() => {
     const at = (key: string) => document.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(key)}"]`);
@@ -53,11 +55,13 @@ async function restore(back: readonly DismissItem[], next?: string) {
 let note: { from: string; el: HTMLElement } | null = null;
 
 export function dismissedNote(at = INBOX): HTMLElement | null {
-  const { latest, problem } = dismissNotice(at);
+  const { latest, problem, unsaved } = dismissNotice(at);
   if (!latest.length && !problem) return null;
-  const from = JSON.stringify([at, latest.map((i) => [i.key, i.title]), problem]);
+  const from = JSON.stringify([at, latest.map((i) => [i.key, i.title]), problem, unsaved.length]);
   if (note?.from === from) return note.el;
-  const undo = latest.length ? focusKeyed(button("Undo", () => void restore(dismissNotice(at).latest), "link"), "inbox-dismiss-undo") : null;
+  // What failed comes first; once it is put back, the last Undo is offered again.
+  const [label, any, back] = problem ? ["Put back", unsaved.length, () => dismissNotice(at).unsaved] as const : ["Undo", latest.length, () => dismissNotice(at).latest] as const;
+  const undo = any ? focusKeyed(button(label, () => void restore(back()), "link"), "inbox-dismiss-undo") : null;
   const el = h("p", { class: "inbox-dismissed-note", role: "status" }, problem || `Dismissed ${named(latest)}.`, undo ? " " : null, undo);
   note = { from, el };
   return el;

@@ -289,7 +289,7 @@ it("an Undo that wasn't saved is offered again, for all it undoes", async () => 
   core.fail = true;
   $(".inbox-dismissed-note button")!.click();
   await w.settle();
-  const failed = [0, "2 items weren't put back. Try again. Undo"];
+  const failed = [0, "2 items weren't put back. Try again. Put back"];
   expect([w.badge(), $(".inbox-dismissed-note")?.textContent]).toEqual(failed);
   for (let i = 0; i < 2; i++) {
     $(".inbox-dismissed-note button")!.click();
@@ -352,6 +352,161 @@ it("a checklist item dismissed in the person's own panel has its Undo and its fa
   $(".inbox-dismissed-note button")!.click();
   await w.settle();
   expect([w.badge(), $(".inbox-dismissed-note")]).toEqual([1, null]);
+});
+
+it("Undo pressed again after the item stopped waiting takes the note away and nothing else", async () => {
+  kinds["on-screen choice"].wait();
+  live.read.add("p");
+  const w = await open();
+  dismissButtons()[0].click();
+  await w.settle();
+  live.open.delete("p");
+  await w.settle();
+  expect(core.items.size).toBe(0);
+  const failed = vi.fn();
+  process.on("uncaughtException", failed);
+  const undo = $(".inbox-dismissed-note button")!;
+  undo.click();
+  app.render.mockClear();
+  undo.click();
+  await new Promise((r) => setTimeout(r));
+  process.off("uncaughtException", failed);
+  expect(failed).not.toHaveBeenCalled();
+  expect(app.render).toHaveBeenCalled();
+  await w.settle();
+  expect([$(".inbox-dismissed-note"), w.badge()]).toEqual([null, 0]);
+});
+
+/** Open the merge approval's card, whose own read finds the comments as they are now. */
+async function openCard(w: Awaited<ReturnType<typeof open>>) {
+  const base = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => (cmd === "bead_show" ? { bead: { id: "t-m", title: "Land the composer", status: "blocked", labels: ["needs-you"], dependencies: [] }, comments: structuredClone(core.comments["t-m"]) } : base(cmd, args)));
+  $(".merge-review")!.click();
+  await w.settle();
+  app.call.mockImplementation(base);
+  return { says: () => w.card()!.querySelector(".inbox-card-body")!.textContent, dismiss: () => [...w.card()!.querySelectorAll<HTMLButtonElement>(".inbox-card-actions button")].at(-1)!.click() };
+}
+
+it("a card's Dismiss is for the ask the card shows: a newer one read behind it stays listed", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000_000_000 });
+  try {
+    kinds["merge approval"].wait();
+    const w = await open();
+    const card = await openCard(w);
+    kinds["merge approval"].anew!();
+    vi.setSystemTime(Date.now() + 61_000);
+    await w.settle();
+    expect(card.says()).toContain("PR #49");
+    card.dismiss();
+    await w.settle();
+    expect(w.badge()).toBe(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it("a card that shows a newer ask than the list had dismisses that one", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000_000_000 });
+  try {
+    kinds["merge approval"].wait();
+    const w = await open();
+    kinds["merge approval"].anew!();
+    const card = await openCard(w);
+    expect(card.says()).toContain("PR #50");
+    card.dismiss();
+    await w.settle();
+    expect(w.badge()).toBe(0);
+    vi.setSystemTime(Date.now() + 61_000);
+    await w.settle();
+    expect(w.badge()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it("a Put back that wasn't saved is tried again for that item alone, and the last Undo stays", async () => {
+  for (const name of ["checklist item", "project row"]) kinds[name].wait();
+  const w = await open();
+  dismissAll().click();
+  await w.settle();
+  pick("dismissed");
+  await w.settle();
+  core.fail = true;
+  $(".inbox-put-back")!.click();
+  await w.settle();
+  expect($(".inbox-dismissed-note")?.textContent).toBe("“Sign in” wasn't put back. Try again. Put back");
+  core.fail = false;
+  $(".inbox-dismissed-note button")!.click();
+  await w.settle();
+  expect([[...core.items.keys()], $(".inbox-dismissed-note")?.textContent]).toEqual([["project|p"], "Dismissed “AD is blocked”. Undo"]);
+});
+
+it("an Undo that fails after the person left the Inbox says so when they are back", async () => {
+  kinds["project row"].wait();
+  const w = await open();
+  const { noteInboxSeen } = await import("./inboxView");
+  dismissButtons()[0].click();
+  await w.settle();
+  core.fail = true;
+  let go = () => {};
+  core.hold = new Promise((r) => (go = r));
+  $(".inbox-dismissed-note button")!.click();
+  app.state.mode = { kind: "view" };
+  noteInboxSeen();
+  go();
+  for (let i = 0; i < 4; i++) { await new Promise((r) => setTimeout(r)); noteInboxSeen(); }
+  app.state.mode = { kind: "inbox" };
+  await w.settle();
+  expect([w.badge(), $(".inbox-dismissed-note")?.textContent]).toEqual([0, "“AD is blocked” wasn't put back. Try again. Put back"]);
+  // Seen now, so leaving ends it.
+  app.state.mode = { kind: "view" };
+  noteInboxSeen();
+  app.state.mode = { kind: "inbox" };
+  await w.settle();
+  expect($(".inbox-dismissed-note")).toBeNull();
+});
+
+it("says nothing when neither a dismissal nor its Undo was saved: the item is listed, as asked", async () => {
+  kinds["project row"].wait();
+  const w = await open();
+  let go = () => {};
+  core.hold = new Promise((r) => (go = r));
+  core.fail = true;
+  dismissButtons()[0].click();
+  await new Promise((r) => setTimeout(r));
+  document.body.replaceChildren((await import("./inboxView")).inboxView());
+  $(".inbox-dismissed-note button")!.click();
+  go();
+  await w.settle();
+  expect([w.badge(), $(".inbox-dismissed-note")]).toEqual([1, null]);
+});
+
+it("a reply's checklist item dismissed with its task stays dismissed once the task is finished", async () => {
+  const task = { id: "h2", project: "p", source: "task/p/t-1", need: { title: "Approve", steps: ["Say yes."] }, done: false, active: true };
+  const reply = { id: "h1", project: "p", source: "reply/1", need: { title: "Approve it", steps: ["Say yes."] }, done: false, active: true, task: "1" };
+  core.hands = [reply, task];
+  chat.beadNeedsYou.set("p", new Set(["t-1"]));
+  let w = await open();
+  dismissButtons()[0].click();
+  await w.settle();
+  expect(w.badge()).toBe(0);
+  core.hands = [reply, { ...task, active: false }];
+  chat.beadNeedsYou.set("p", new Set());
+  w = await open();
+  expect(w.badge()).toBe(0);
+});
+
+it("a message to the person's own agent, listed under any project, is among the dismissed under any too", async () => {
+  app.state.projects = [PROJECT, { ...PROJECT, id: "j", name: "Joined", role: "guest", guest: true }];
+  Object.assign(app.state, { joined: { room: "j", agent_asks: [{ id: "a1", agent: "Bot", text: "Please run it", name: "Bea", at: 1, waiting: true }] } });
+  try {
+    const w = await open();
+    const show = $(".inbox-filter-project") as HTMLSelectElement;
+    show.value = "p";
+    show.dispatchEvent(new Event("change"));
+    await w.settle();
+    dismissButtons()[0].click();
+    await w.settle();
+    pick("dismissed");
+    await w.settle();
+    expect(all(".inbox-dismissed-row .inbox-text").map((x) => x.textContent)).toEqual(["Please run it"]);
+  } finally { Object.assign(app.state, { joined: undefined }); }
 });
 
 it("a panel's Undo ends once the panel is closed", async () => {

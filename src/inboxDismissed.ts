@@ -19,6 +19,10 @@ let loading = false;
 /** What was dismissed last, by one press, for the Undo offered right after. */
 let latest: readonly DismissItem[] = [];
 let problem = "";
+/** What a failed Put back left dismissed, to try again. */
+let unsaved: readonly DismissItem[] = [];
+/** Whether `problem` has been on screen: a change that fails once the person has left waits there. */
+let read = true;
 /** Where that was pressed: the Inbox, or a project whose person panel lists checklist items. */
 let place: string = INBOX;
 /** Whether a panel has shown the notice since the last redraw began. */
@@ -40,16 +44,19 @@ export const anyDismissed = (kind: string) => [...saved.keys(), ...sending.keys(
 
 /** The notice as `at` shows it: its own, and in the Inbox also that nothing could be read. */
 export function dismissNotice(at: string) {
-  if (place !== at) return { latest: [], problem: at === INBOX && !loaded ? problem : "" };
-  shown = true;
-  return { latest, problem };
+  if (place !== at) return { latest: [], problem: at === INBOX && !loaded ? problem : "", unsaved: [] };
+  shown = read = true;
+  return { latest, problem, unsaved };
 }
 
 /** Before each redraw: the notice ends once the person leaves the Inbox, or the panel it is in. */
 export function endDismissNotice(inInbox: boolean) {
   if (place === INBOX ? !inInbox : !shown) {
     latest = [];
-    if (loaded) problem = "";
+    if (loaded && read) {
+      problem = "";
+      unsaved = [];
+    }
     place = INBOX;
   }
   shown = false;
@@ -63,18 +70,23 @@ const take = (got: unknown) => {
 /** Items by what the person reads them as: one by its words, several by how many. */
 export const named = (items: readonly DismissItem[]) => (items.length === 1 ? `“${items[0].title}”` : `${items.length} items`);
 
-function send(items: readonly DismissItem[], dismissed: boolean, failed: () => void) {
+function send(items: readonly DismissItem[], dismissed: boolean) {
   const rows = items.map(({ key, ask, logged }) => ({ key, ask: ask ?? null, title: logged }));
   const changes = rows.map((i) => ({ to: dismissed ? { ...i, at: Date.now() } : null }));
   rows.forEach((i, n) => sending.set(i.key, changes[n]));
   problem = "";
+  unsaved = [];
   last = last.then(async () => {
     try {
       take(await call<Dismissed[]>("inbox_dismiss", { items: rows, dismissed }));
       loaded = true;
     } catch {
-      problem = `${named(items)} ${items.length === 1 ? "wasn't" : "weren't"} ${dismissed ? "dismissed" : "put back"}. Try again.`;
-      failed();
+      // One whose dismissal wasn't saved either is listed, as Put back asked.
+      const wrong = dismissed ? items : items.filter((i) => saved.has(i.key));
+      problem = wrong.length ? `${named(wrong)} ${wrong.length === 1 ? "wasn't" : "weren't"} ${dismissed ? "dismissed" : "put back"}. Try again.` : "";
+      unsaved = dismissed ? [] : wrong;
+      read = !problem;
+      if (dismissed && latest === items) latest = [];
     }
     rows.forEach((i, n) => { if (sending.get(i.key) === changes[n]) sending.delete(i.key); });
     render();
@@ -86,16 +98,14 @@ export function dismiss(items: readonly DismissItem[], at: string) {
   latest = items;
   place = at;
   shown = true;
-  send(items, true, () => { if (latest === items) latest = []; });
+  send(items, true);
 }
 
 /** List `items` again, whether a dismissal or something else took them off. */
 export async function putBack(items: readonly DismissItem[]) {
-  const undoing = items === latest;
   latest = latest.filter((i) => !items.some((x) => x.key === i.key));
   const mine = items.filter((i) => kept(i.key));
-  // An Undo that wasn't saved is offered again, unless something else was dismissed since.
-  if (mine.length) send(mine, false, () => { if (undoing && !latest.length) latest = mine; });
+  if (mine.length) send(mine, false);
   await Promise.all(items.map((i) => i.release?.()));
 }
 

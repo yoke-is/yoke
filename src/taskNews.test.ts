@@ -61,3 +61,11 @@ it("past the cap, drops news of projects no longer in Yoke before older news of 
   expect(list.filter((n) => n.project === "removed").at(-1)!.id).toBe("r10");
   expect(list.map((n) => n.at)).toEqual([...list.map((n) => n.at)].sort((a, b) => b - a));
 });
+
+it("past the cap, news of finished tasks goes before that of blocked ones, which still wait", () => {
+  const s = store();
+  addTaskNews("p", [{ change: { id: "old", title: "Blocked on you", to: "blocked" }, why: "accountable" }], 1, s);
+  for (let i = 0; i < 200; i++) addTaskNews("p", [{ change: { id: `d${i}`, title: "D", to: "done" }, why: "accountable" }], 10 + i, s);
+  const kept = readTaskNews(s);
+  expect([kept.length, kept.some((n) => n.id === "old"), kept.some((n) => n.id === "d0")]).toEqual([200, true, false]);
+});

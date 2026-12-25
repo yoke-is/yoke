@@ -34,9 +34,8 @@ export function questionItem(i: InboxItem): DismissItem {
 export const messageItem = (i: InboxItem): DismissItem => ({ key: itemKey("msg", i.project, i.key, i.at), ask: "", title: `${i.who}: ${firstLine(stripMarkers(i.text), TITLE)}`, where: i.projectName, logged: `A message in ${i.projectName}` });
 
 /** A task waiting on the person, whichever section lists it: it asks what its latest Unblock note
- *  says, and being blocked again asks anew. */
-export function taskItem(project: string, id: string, title: string): DismissItem {
-  const note = unblockNote(project, id);
+ *  says (`note`, when a card showed another), and being blocked again asks anew. */
+export function taskItem(project: string, id: string, title: string, note = unblockNote(project, id)): DismissItem {
   const written = note?.created_at ? Date.parse(note.created_at) : NaN;
   return {
     key: itemKey("task", project, id),
