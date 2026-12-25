@@ -560,11 +560,16 @@ function showWhere(b: Built) {
   b.vc.refresh();
 }
 
-/** Names who the draft will reach when that isn't the Concierge, worked out as the send will. */
+/** Brings what the box says of its draft up to date: where the words go, and who they reach. */
 function showTo(b: Built) {
-  const p = current;
   noteBox();
   showWhere(b);
+  nameRecipients(b);
+}
+
+/** Names who the draft will reach when that isn't the Concierge, worked out as the send will. */
+function nameRecipients(b: Built) {
+  const p = current;
   const reply = p ? answering(p) : null;
   const text = b.text.value;
   const names = p ? draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text) : [];
@@ -1250,8 +1255,10 @@ function build(): Built {
   // so an edit after them that comes with no beforeinput still starts from them.
   for (const edit of ["beforeinput", "keydown", "cut", DRAFT_REPLACED]) text.addEventListener(edit, () => (before = text.value), true);
   text.addEventListener("input", () => showTo(b));
-  // An agent's question stops catching the next message after a while, and the voice composer
-  // replaces the draft (emptied after a send, or dictated words) without an input event.
+  // Only the names: this also comes as a send empties the box, before the send has the words, so
+  // what is noted of where they were written stays as it is.
+  text.addEventListener(DRAFT_REPLACED, () => nameRecipients(b));
+  // An agent's question stops catching the next message after a while.
   const refresh = setInterval(() => {
     if (built !== b) clearInterval(refresh);
     else showTo(b);
