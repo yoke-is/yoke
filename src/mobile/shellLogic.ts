@@ -36,15 +36,15 @@ export interface Empty {
   body: string;
 }
 
+/** Where the Mac shows its code, and what reads it: the Camera app can't pair this phone. */
+export const PAIR_HINT = "On your Mac, open Yoke, then Settings, Your phone, Pair iPhone. Scan the code from here, not the Camera app.";
+
 /** What a tab says when it has nothing to list (`control`: what the Mac has said). */
 export function emptyState(tab: Tab, link: Link, control: Mirror | null = null): Empty | null {
   if (tab === "settings") return null;
   switch (link.kind) {
     case "unpaired":
-      return {
-        title: "Pair with your Mac",
-        body: "On your Mac, open Yoke, then Settings, Your phone, Pair iPhone.",
-      };
+      return { title: "Pair with your Mac", body: PAIR_HINT };
     case "signed_out":
       return {
         title: `Log in to reach ${link.mac}`,
@@ -62,8 +62,8 @@ export function emptyState(tab: Tab, link: Link, control: Mirror | null = null):
       };
     case "deleted":
       return {
-        title: `${link.mac}'s room was deleted`,
-        body: "This phone's room on the Mac was deleted, so it won't reconnect. In Settings, unpair, then pair again from Yoke on your Mac.",
+        title: `${link.mac}'s pairing was deleted`,
+        body: "This phone's pairing with the Mac was deleted, so it won't reconnect. In Settings, unpair, then pair again from Yoke on your Mac.",
       };
     case "mismatch":
       return {
@@ -71,7 +71,7 @@ export function emptyState(tab: Tab, link: Link, control: Mirror | null = null):
         body: `${link.mac} was paired by a different person from the one signed in on this phone. Log in as the Mac's owner.`,
       };
     case "incompatible":
-      return { title: "Update Yoke on both devices", body: `This room uses a different message version. Update Yoke on this phone and ${link.mac}, then reconnect.` };
+      return { title: "Update Yoke on both devices", body: `This pairing uses a different message version. Update Yoke on this phone and ${link.mac}, then reconnect.` };
     case "connecting":
       return { title: `Connecting to ${link.mac}…`, body: "This takes a moment." };
     case "offline":
@@ -113,7 +113,7 @@ export function linkLine(link: Link): string {
     case "retired":
       return `Unpaired by ${link.mac}`;
     case "deleted":
-      return `Room deleted on ${link.mac}`;
+      return `Pairing deleted on ${link.mac}`;
     case "removed":
       return `Can't reach ${link.mac}`;
     case "incompatible":

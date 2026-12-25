@@ -1,3 +1,4 @@
+import { filedUnsaid, helpTicket, helpTicketsVersion } from "./helpCard";
 import { agentRequestControls } from "./agentRequestControls";
 import { heldAgo } from "../heldLogic";
 import { readingCard, readingMarker, type BeadFacts } from "../readingLogic";
@@ -9,49 +10,61 @@ import { agentPill, agentReferences, pillWords, repaintAgentPills } from "./agen
 import { mentionedAgent, type MentionWorld } from "../agentMentionLogic";
 import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
+import { openAgentPanel } from "./agentPanel";
 import { messagePill, messageReferences } from "./messageReference";
 import { call, initBeads, render, setView, state } from "../app";
 import { keepAttachmentButton, keepMessageAction } from "./keepInLibrary";
-import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
+import { drewAllAfterPress, earlierLabel, fillPage, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
-import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
+import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
-import { channelTurns, channelsOf, channelsPanel, choose as openChannel, currentChannel, hasChannels, revealChannel } from "./channelsPanel";
+import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
-import { button, focusKeyed, h, mount, type Child } from "../dom";
-import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
+import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
+import { pressInProgress } from "../pressHold";
+import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
+import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
+import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
-import { peopleMentions } from "../people";
+import { accountHandles, peopleMentions } from "../people";
 import { isPersonMention, mentionAuthor, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
+import { photoKey, rosterKey } from "../ownerRoster";
 import { memberAvatar, photoAt } from "../photos";
+import { signedInPerson } from "../signin";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
-import { helpCard, helpName } from "./helpCard";
-import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
+import { agentFace, asFace, ownSpeaker, ownSpeakerKey } from "./messageFace";
+import { helpCard, helpFace, helpOffers, isGreeting, placeHelpEmails } from "./helpCard";
+import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { prText } from "./prPill";
 import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
-import { agentReviewBadge, reviewBadge } from "./reviewBadge";
-import { personPill } from "./personPill";
+import { reviewBadge } from "./reviewBadge";
+import { personPill, pressesPanel, repaintPersonPills } from "./personPill";
 import { factsIn, togglePersonPanel } from "./personPanel";
+import { waitingRoom } from "./waitingRoom";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
+import { answersInThread, groupTurns, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
+import { closeThreadList, dropThread, openThread, setThread, threadsListed, threadUnread } from "../threadOpen";
+import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
+import { sourceAt } from "../replySources";
 import { imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
 import { isReaction } from "../imageFeedbackLogic";
@@ -59,7 +72,7 @@ import type { ImageTools } from "./messageImage";
 import { sentAttachments } from "../attachLogic";
 import { sentAttachmentStrip } from "./attachmentTile";
 import { openChatScreenshot } from "./chatScreenshot";
-import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
+import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { watchMentionsRead } from "./mentionReading";
@@ -67,9 +80,11 @@ import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
 import { firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
+import { channelsFrom } from "../attention";
+import { mentionChannels } from "./channelsPanel";
 import { admittedMembers, needsYokeUpdate, roomMembers, waitingCards } from "../room";
-import { listenButton } from "./listenButton";
-import { chatShown, readNewReply } from "./readAloudSwitch";
+import { listenButton, redrawListen } from "./listenButton";
+import { chatHidden, chatShown, readNewReply } from "./readAloudSwitch";
 import { copyButton, copyableReply } from "./copyButton";
 import { withImages } from "../chatImages";
 import { icon, iconButton } from "./icons";
@@ -84,6 +99,7 @@ import { splitLibraryRefs } from "../libraryRefLogic";
 import { libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
 import { connectionsRunning } from "../stopSignal";
+import { noAnswerYet } from "../thread";
 import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
@@ -92,6 +108,7 @@ import { browserGuest } from "../platform";
 import { requestLine } from "../serverProjectLogic";
 import { admittedOwner, isGuestIn, onServer, ownProjects, roleIn, viewerIn } from "../role";
 import { mayCancel } from "../steerLogic";
+import { withSettingsLinks } from "../settingsLink";
 
 /** Which board column's colour each work state's mark takes. */
 const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: "backlog", working: "in_progress", blocked: "blocked", done: "done" };
@@ -102,16 +119,25 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
 // Only the newest turns are drawn (see `listWindow`): a redraw costs about as much as the rows it draws.
 /** `pinned`: the scrollTop of the latest jump to the end, while the view follows the end (until
  *  the reader scrolls elsewhere or the view is put somewhere else). `anchor`: the reader's place
- *  further up, until they scroll. `grown` watches the drawn thread's size, so the view follows
- *  growth the redraw didn't cause (an image's size arriving), at the end or at the anchor.
+ *  further up, until they scroll. `grown` watches the drawn thread's size and the view's, so the view follows
+ *  growth the redraw didn't cause (an image's size arriving, a line more in the message box), at the end or at the anchor.
  *  `seen`: the messages (turns and replies, by id) of the channel on screen at the last draw, drawn
  *  or beyond the window. `unseen`: one not among them came while the reader wasn't at the end,
  *  which the `pill` offers to go to. `main` and `box` hold the thread on the page across redraws
- *  (see `mount`). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+ *  (see `mount`). `below`: how far the reader is from the end, held as `anchor` is where no message
+ *  could be read for one.
+ *  `next` puts the latest redraw's messages on the page, once the reader's position can be trusted
+ *  (see `step`); `callOff` stops waiting for that. `pressed`: something in the thread is being
+ *  pressed, whose redraw doesn't wait for a scroll to end. `filling` calls off the
+ *  wait to draw older turns above a reader who left the end (see `fillAbove`). `slowAt`: when the last slow redraw ended.
+ *  `places`: where the reader left each channel, by its id (see `changeChannel`). */
+interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; places: Map<string, Place>; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
+/** What a redraw made, to go on the page in one step: `show` puts it there and answers with the
+ *  message to go to, if one was asked for. */
+interface Next { show: () => string | null; refocus: boolean }
 /** Where the reader was reading when New messages took the view to the end: its place
  *  (`anchor`, or `top` when that message is gone) and when it was left. */
 interface Back { anchor: Anchor; top: number; at: number }
@@ -119,22 +145,31 @@ interface Back { anchor: Anchor; top: number; at: number }
  *  `id` names a reply by its event, not its place: a late progress note sorts before a turn's
  *  final reply, so `key` (`turn#n`) can name a different reply after a redraw. */
 interface Anchor { id: string; key: string; offset: number }
+/** Where the reader left a channel: the messages drawn and their place among them, and which they
+ *  had there then, so what came in while they were away is offered as new. */
+type Place = Pick<Scroller, "win" | "top" | "anchor" | "seen" | "unseen">;
 const scrollers = new Map<string, Scroller>();
 /** Where the browser clamps a view at the end: rounding a fractional scrollTop leaves up to a
  *  pixel, and any real scroll up moves further than that. */
 const AT_END_PX = 1;
 /** How long the thread is still before the reader's place is read again after a scroll. */
 const SETTLED_MS = 150;
+/** Whether the reader is scrolling the thread now. Nothing here writes the scroll position then: a
+ *  write would stop a glide. The browser's own scroll anchoring stays off (`overflow-anchor: none` in styles.css):
+ *  WebKit's moves the reader by the height of what is added below them. */
+const readerScrolling = (s: Scroller) => s.inputAt !== undefined && performance.now() - s.inputAt < READER_MS;
 
 /** How long the rail marks the place a reader left by pressing New messages, and how long that mark then takes to fade. */
 export const BACK_MS = 30_000;
 export const BACK_FADE_MS = 4_000;
 
-/** Turns drawn at first, and added by each "Show earlier" press. */
+/** Turns added by each "Show earlier" press, and drawn once a reader scrolls up from the end. */
 export const CHAT_PAGE = 100;
+/** Turns drawn while the reader is at the end, where every message that arrives redraws them. */
+export const CHAT_OPENING = 30;
 
 /** A message to bring into view at the next draw of its project's thread (see `showInChat`). */
-let jump: { project: string; key: string; until: number } | null = null;
+let jump: { project: string; key: string; until: number; thread?: boolean } | null = null;
 /** How long a jump waits for its message to be drawn (the thread may still be loading); then it's dropped. */
 export const JUMP_MS = 3000;
 /** The message shown that way, highlighted until `until` across redraws, which rebuild it. */
@@ -142,9 +177,10 @@ let shown: { project: string; key: string; until: number } | null = null;
 /** How long a message shown from elsewhere stays highlighted. */
 export const SHOWN_MS = 2000;
 
-/** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. */
-export function showInChat(project: string, key: string, onMissing?: () => void) {
-  const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS };
+/** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. `thread` opens its thread too. */
+export function showInChat(project: string, key: string, onMissing?: () => void, thread = false) {
+  closeThreadList();
+  const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS, thread };
   jump = requested;
   if (onMissing) setTimeout(() => {
     if (jump !== requested) return;
@@ -191,10 +227,23 @@ agentGroupsFrom((p) => knownMentions(p).filter((m) => isGroupMention(m) && reach
 
 // The viewer's own handles, as the chat marks them: none where an agent has the name. @all and
 // @all-people mention every person, the viewer included.
-export const ownHandles = (p: Project) => knownMentions(p).filter((m) => (isPersonMention(m) && m.person.self) || (isGroupMention(m) && reachesPeople(m.group))).map((m) => m.handle);
+export const ownHandles = (p: Project) => handlesOf(p, (m) => (isPersonMention(m) && !!m.person.self) || (isGroupMention(m) && reachesPeople(m.group)));
 /** The viewer's own name's handles alone: what makes their own message a reminder to themself. */
-export const selfHandles = (p: Project) => knownMentions(p).filter((m) => isPersonMention(m) && m.person.self).map((m) => m.handle);
+export const selfHandles = (p: Project) => handlesOf(p, (m) => isPersonMention(m) && !!m.person.self);
+function handlesOf(p: Project, own: (m: Mentionable) => boolean): string[] {
+  const known = knownMentions(p);
+  return [...known.filter(own).map((m) => m.handle), ...accountHandles(p, known.map((m) => m.handle))];
+}
 mentionHandlesFrom(ownHandles);
+channelsFrom({
+  ...mentionChannels,
+  listed(project) {
+    const p = state.projects.find((x) => x.id === project);
+    if (!p || !threadsListed(project)) return null;
+    const root = openThread(project)?.root;
+    return (id) => !!root && channelThreads(p).threads.top(id) === root;
+  },
+});
 showMessagesWith((project, key) => showInChat(project, key));
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by.
@@ -204,7 +253,7 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
   const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null);
   const who = mentionAuthor(m.person, isGuestIn(p.id));
   if (!who) return h("span", { class: "mention person-mention", title: m.label }, face, written);
-  const pill = button([face, written], () => togglePersonPanel(p, who), "mention person-mention");
+  const pill = pressesPanel(button([face, written], () => togglePersonPanel(p, who), "mention person-mention"), p, who);
   pill.setAttribute("title", m.label);
   return pill;
 }
@@ -231,30 +280,9 @@ function agentMentionPill(p: Project, written: string): HTMLElement | null {
   if (!found) return null;
   const said = `@${found.name}`;
   const project = state.projects.find((x) => x.id === found.project);
-  if (found.agent && project) return agentPill(project, found.agent, said, openLive);
+  if (found.agent && project) return agentPill(project, found.agent, said, openAgentPanel);
   // One whose roster isn't read here (or a Plow chat's) has no live view or state to show.
   return h("span", { class: "chip agent-pill", title: found.name }, ...pillWords(kindOf(found.kind), said));
-}
-
-type TurnGroup = [Turn, ...Turn[]];
-
-/** Page and draw one authored message at a time, while every recipient keeps its own turn. */
-function groupTurns(turns: Turn[]) {
-  const groups: TurnGroup[] = [];
-  const byGroup = new Map<string, TurnGroup>();
-  const firstId = new Map<string, string>();
-  for (const t of turns) {
-    const group = t.group_id ? byGroup.get(t.group_id) : undefined;
-    if (group) {
-      group.push(t);
-      firstId.set(t.id, group[0].id);
-    } else {
-      const next: TurnGroup = [t];
-      if (t.group_id) byGroup.set(t.group_id, next);
-      groups.push(next);
-    }
-  }
-  return { groups, firstId };
 }
 
 /** Questions asked about a selection, which stay in their Ask window: all but one the person may
@@ -277,51 +305,110 @@ const chatTurns = (p: Project) => {
 /** What the chat shows: the channel on screen. */
 const mainTurns = (p: Project) => channelTurns(p.id, chatTurns(p));
 
+/** The channel on screen's messages in `p`, in threads. */
+function channelThreads(p: Project, turns = mainTurns(p)) {
+  const { groups, firstId } = groupTurns(turns);
+  const threads = threadsIn(groups, firstId);
+  return { groups, firstId, threads };
+}
+
+/** How the channel draws the message a thread hangs from: a posted one is its first reply. */
+const topKey = (turns: readonly Turn[], id: string) => (turns.find((t) => t.id === id)?.posted ? `${id}#0` : id);
+
+/** Open the thread message `id` is in beside the chat. False when it has none: Help's, or a message
+ *  that isn't in the channel on screen. */
+export function openThreadOf(p: Project, id: string, show?: string): boolean {
+  const { groups, threads } = channelThreads(p);
+  const root = groups.find(([first]) => first.id === threads.top(id))?.[0];
+  if (!root || isHelpTurn(root)) return false;
+  setThread(p.id, root.id, show);
+  return true;
+}
+
+/** What a message written in the thread under `root` answers: the newest answer there, so it goes to
+ *  whoever gave it, else the message the thread hangs from. */
+export function threadReply(p: Project, root: string): ReplyReference | null {
+  const { groups, threads } = channelThreads(p);
+  const top = groups.find(([first]) => first.id === root);
+  if (!top) return null;
+  let newest = { at: -Infinity, key: topKey(top, root) };
+  for (const t of [top, ...(threads.under.get(root) ?? [])].flat()) {
+    if (answersInThread(t)) t.replies.forEach((r, n) => { if (r.isFinal && !r.note && r.at >= newest.at) newest = { at: r.at, key: `${t.id}#${n}` }; });
+  }
+  const events = chat.threads.get(p.id) ?? [];
+  return sourceAt(events, newest.key) ?? sourceAt(events, topKey(top, root));
+}
+
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
-  const held = reviewLine();
   const s = scroller(p.id);
+  const began = performance.now();
   const pendingRestore = s.restore;
   // A reply can redraw the thread before the browser dispatches the user's scroll event.
   rememberScroll(s, true);
-  // Turns above the reader can grow in a redraw (a late note, a re-rendered pill), so the place
-  // is kept by the message at the top of the view rather than by a distance from the top. A
-  // reader at the very top stays there, to see the notice and project details above the turns.
-  const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : pendingRestore ? pendingRestore.anchor : steadyAnchor(s);
-  const kept = pendingRestore ? pendingRestore.kept : s.el.isConnected;
-  const anchoredAt = pendingRestore ? pendingRestore.at : s.el.scrollTop;
+  // Read here, before anything changes, so it lays nothing out.
+  const wasAt = s.el.scrollTop;
+  const left = pendingRestore ?? placeNow(s);
   const known = knownMentions(p, "host");
   // A message asked for from elsewhere opens the channel it is in.
   const channelsRead = jump?.project !== p.id || revealChannel(p.id, jump.key, jump);
+  const switched = !!s.seen && s.seen.channel !== currentChannel(p.id);
+  const place = switched ? changeChannel(s, left, currentChannel(p.id)) : left;
+  // What the reader asked for doesn't wait for a scroll before it to end: another channel, a
+  // message to go to, what a press in the thread changed. Older messages already waiting for it
+  // (`next`) go on waiting.
+  const asked = !!s.pressed || (s.fromBottom !== null && !s.next) || jump?.project === p.id || switched;
+  if (asked) s.inputAt = undefined;
   const turns = mainTurns(p);
-  const { groups, firstId } = groupTurns(turns);
+  const { groups: all, threads } = channelThreads(p, turns);
+  // What answers a message is in its thread, not here.
+  const groups = all.filter(([first]) => threads.top(first.id) === first.id);
   const viewer = viewerIn(p.id);
   const answers = currentInbox().answer.filter((item) => item.project === p.id);
   const answerIds = new Set(answers.map((item) => item.key));
   if (jump && Date.now() >= jump.until) jump = null;
+  if (jump?.project === p.id) {
+    const id = jump.key.split("#")[0];
+    const t = turns.find((x) => x.id === id);
+    const root = threads.top(id);
+    if (t && (jump.key.includes("#") ? answersInThread(t) : false) || (t && !groups.some((group) => group.includes(t)))) {
+      setThread(p.id, root, jump.key);
+      jump.key = topKey(turns, root);
+    } else if (t && jump.thread && !isHelpTurn(t)) setThread(p.id, root);
+    else if (t && openThread(p.id)?.root !== root) dropThread();
+  }
+  const reading = openThread(p.id);
+  if (reading && chat.threads.has(p.id) && !groups.some(([first]) => first.id === reading.root)) dropThread();
   // A message asked for from elsewhere is drawn even when it is older than the window.
   // So is a Concierge question (a reply, post or bot line) still waiting on the person: its event
   // id is its turn's id. Waiting agent lines are placed separately (see `chatMessages`).
-  const wanted = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).filter((e) => e.type !== "agent_chat").map((e) => firstId.get(e.id) ?? e.id);
-  for (const key of answerIds) wanted.push(firstId.get(key) ?? key);
+  const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p));
+  const wanted = asks.filter((e) => e.type !== "agent_chat").map((e) => threads.top(e.id));
+  for (const key of answerIds) wanted.push(threads.top(key));
+  // So is the first message of a thread where the viewer's own didn't go.
+  if (isGuestIn(p.id)) for (const m of channelTurns(p.id, state.joined?.outbox ?? [])) {
+    const root = notSent(m) ? threads.goesTo(m.context) : null;
+    if (root) wanted.push(root);
+  }
   // So is each unopened message that @-mentions the viewer, so its blue mark can be drawn.
   const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
-  for (const t of mentioned) wanted.push(firstId.get(t.id) ?? t.id);
+  for (const t of mentioned) wanted.push(threads.top(t.id));
   // The place New messages left stays drawn while its mark can take the reader back there.
   const backId = s.back?.anchor.key.split("#")[0];
-  if (backId) wanted.push(firstId.get(backId) ?? backId);
+  if (backId) wanted.push(threads.top(backId));
   const ids = groups.map(([first]) => first.id);
   if (jump?.project === p.id) {
     const id = jump.key.split("#")[0];
-    showAround(s.win, ids, firstId.get(id) ?? id);
+    showAround(s.win, ids, threads.top(id));
   }
   const start = windowStart(s.win, ids, wanted);
   const end = windowEnd(s.win, ids);
   s.earlier ??= button("", () => earlier(s), "link chat-earlier");
   s.earlier.textContent = earlierLabel(s.win, start);
   s.later ??= button("", () => {
-    showLater(s.win, groupTurns(mainTurns(p)).groups.map(([first]) => first.id));
+    const { groups: now, threads: { top } } = channelThreads(p);
+    showLater(s.win, now.map(([first]) => first.id).filter((id) => top(id) === id));
     render();
   }, "link chat-earlier chat-later");
   s.later.textContent = laterLabel(s.win, ids.length - end);
@@ -329,118 +416,207 @@ export function chatView(p: Project): HTMLElement {
   const guest = isGuestIn(p.id);
   const prompts: RailPrompt[] = [];
   chatShown(p.id, s.el.isConnected);
-  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)));
-  s.grown?.disconnect();
-  s.grown?.observe(s.el.firstElementChild!);
-  // Whatever arrives, the person's own message too, leaves a reader further up where they are.
-  const seen = { channel: currentChannel(p.id), ids: new Set(turns.flatMap((t) => [t.id, ...t.replies.map((r) => r.key)])) };
-  // Another channel's messages aren't new to the reader.
-  if (s.seen && s.seen.channel !== seen.channel) s.unseen = false;
-  else if (s.seen && !s.win.atBottom && [...seen.ids].some((id) => !s.seen!.ids.has(id))) s.unseen = true;
-  s.seen = seen;
+  // The column stays and only what changed in it is swapped, so the browser keeps the reader's place.
+  const col = (s.col ??= h("div", { class: "col" }));
+  // The messages are the slow part, made ahead of the change to the page. The rest is made with it:
+  // some of it holds fields kept across redraws, which making it takes off the page.
+  const messages = windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds, threads);
   s.pill ??= newMessagesPill(p.id, s);
-  s.pill.hidden = !s.unseen || s.win.atBottom;
-  const rail = s.rail;
-  const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
-  const ticks = answers.flatMap((item): RailAnswer[] => {
-    const key = answerKey(item, turns.find((t) => t.id === item.key));
-    const el = msg(key);
-    return el ? [{ el, label: `Needs you: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) }] : [];
-  });
-  for (const t of mentioned) {
-    const el = msg(t.id);
-    if (el) ticks.push({ el, mention: true, label: `Mentions you: ${firstLine(t.text, 160)}`, open: () => {
-      markOpened(browserStore(), p.id, mentionKey(t));
-      showInChat(p.id, t.id);
-    } });
-  }
-  ticks.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
-  rail.update(prompts, ticks);
-  // Reading a mention clears it, as opening its mark does.
-  watchMentionsRead(s.el, mentioned.flatMap((t) => {
-    const el = msg(t.id);
-    return el ? [{ key: `${p.id}|${mentionKey(t)}`, el, open: () => {
-      markOpened(browserStore(), p.id, mentionKey(t));
-      render();
-    } }] : [];
-  }), () => s.el.isConnected && !s.el.closest<HTMLElement>("main")?.inert && (guest || state.selected === p.id) && state.mode.kind === "view" && state.view === "chat" && document.visibilityState === "visible" && document.hasFocus());
-  const left = s.back && anchorIn(s.el, s.back.anchor);
-  rail.back(s.back && left ? { el: left, at: s.back.at, stay: BACK_MS, fade: BACK_FADE_MS, open: () => goBack(s) } : null);
-  // A recipient's bare id opens the shared bubble. A posted message is drawn as its first reply.
-  const target = jump?.project === p.id && channelsRead
-    ? msg(jump.key) ?? (jump.key.includes("#") ? null : msg(firstId.get(jump.key) ?? `${jump.key}#0`))
-    : null;
-  if (target) {
-    unfold(target);
-    shown = { project: p.id, key: target.dataset.msg!, until: Date.now() + SHOWN_MS };
-    jump = null;
-    const was = shown;
-    setTimeout(() => {
-      if (shown !== was) return;
-      shown = null;
-      scrollers.get(was.project)?.el.querySelector(`[data-msg="${CSS.escape(was.key)}"]`)?.classList.remove("shown");
-    }, SHOWN_MS);
-  }
-  if (shown?.project === p.id && Date.now() < shown.until) msg(shown.key)?.classList.add("shown");
-  // Selection can redraw a reattached thread before its scroll is restored. Use the
-  // final draw's elements and keep the reader's place from before the first redraw.
-  s.restore = {
-    anchor,
-    target: target?.dataset.msg ?? pendingRestore?.target ?? null,
-    refocus: refocus || !!pendingRestore?.refocus,
-    kept,
-    at: anchoredAt,
+  const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...(answersInThread(t) ? [] : t.replies.map((r) => r.key))])) };
+  const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
+  const show = (): string | null => {
+    mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)]));
+    placeHelpEmails(col);
+    redrawListen(col);
+    if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
+    s.grown?.disconnect();
+    s.grown?.observe(col);
+    // The view too: a message box that grows takes its room.
+    s.grown?.observe(s.el);
+    noteUnseen(s, seen);
+    s.seen = seen;
+    const rail = s.rail;
+    const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
+    // One in a thread is marked at the message its thread hangs from.
+    const near = (key: string) => msg(key) ?? msg(topKey(turns, threads.top(key.split("#")[0])));
+    const ticks = answers.flatMap((item): RailAnswer[] => {
+      const key = answerKey(item, turns.find((t) => t.id === item.key));
+      const el = near(key);
+      return el ? [{ el, label: `Needs you: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) }] : [];
+    });
+    for (const t of mentioned) {
+      const el = near(t.id);
+      if (el) ticks.push({ el, mention: true, label: `Mentions you: ${firstLine(t.text, 160)}`, open: () => {
+        markOpened(browserStore(), p.id, mentionKey(t));
+        showInChat(p.id, t.id);
+      } });
+    }
+    ticks.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+    rail.update(prompts, ticks);
+    // Reading a mention clears it, as opening its mark does.
+    watchMentions = () => watchMentionsRead(s.el, mentioned.flatMap((t) => {
+      const inPanel = msg(t.id) ? null : inThreadPanel(t.id);
+      const el = inPanel ?? msg(t.id);
+      return el ? [watchedMention(p, t, el, inPanel?.closest(".thread-list") ?? undefined)] : [];
+    }), () => s.el.isConnected && !s.el.closest<HTMLElement>("main")?.inert && chatInFront(p));
+    watchMentions();
+    const left = s.back && anchorIn(s.el, s.back.anchor);
+    rail.back(s.back && left ? { el: left, at: s.back.at, stay: BACK_MS, fade: BACK_FADE_MS, open: () => goBack(s) } : null);
+    // A recipient's bare id opens the shared bubble. A posted message is drawn as its first reply.
+    const target = jump?.project === p.id && channelsRead
+      ? msg(jump.key) ?? (jump.key.includes("#") ? null : near(jump.key))
+      : null;
+    if (target) {
+      unfold(target);
+      shown = { project: p.id, key: target.dataset.msg!, until: Date.now() + SHOWN_MS };
+      jump = null;
+      const was = shown;
+      setTimeout(() => {
+        // The timer can outlive the page (a test file's environment torn down).
+        if (shown !== was || typeof document === "undefined") return;
+        shown = null;
+        scrollers.get(was.project)?.el.querySelector(`[data-msg="${CSS.escape(was.key)}"]`)?.classList.remove("shown");
+      }, SHOWN_MS);
+    }
+    if (shown?.project === p.id && Date.now() < shown.until) msg(shown.key)?.classList.add("shown");
+    return target?.dataset.msg ?? null;
   };
-  if (!pendingRestore) queueMicrotask(() => {
-    const restore = s.restore;
-    const fromBottom = s.fromBottom;
-    s.restore = null;
-    s.fromBottom = null;
-    s.anchor = null;
-    if (!restore || !s.el.isConnected) return;
-    const destination = restore.target === null ? null : msg(restore.target);
-    if (destination) {
-      destination.scrollIntoView({ block: "center" });
-      s.top = s.el.scrollTop;
-      s.win.atBottom = false;
-      s.pinned = null;
-    } else if (fromBottom !== null) {
-      s.el.scrollTop = s.el.scrollHeight - fromBottom;
-      s.pinned = null;
-      keepFromBottom(s.el, fromBottom);
-    } else if (s.win.atBottom) pin(s);
-    else {
-      // A thread kept on the page is still where the reader has it, and writing its scroll would
-      // stop a scroll under way: what moved since the anchor was read is theirs, and only growth
-      // above it is put right. One taken off the page lost its scroll, so it is put back.
-      const moved = restore.kept ? s.el.scrollTop - restore.at : 0;
-      if (!restore.kept) s.el.scrollTop = s.top;
-      const place = restore.anchor && { ...restore.anchor, offset: restore.anchor.offset - moved };
-      if (place) holdAnchor(s.el, place);
-      s.top = s.el.scrollTop;
-      s.anchor = place;
-      s.pinned = null;
-    }
-    // The button that had focus is gone: put the keyboard on the oldest message instead.
-    const first = restore.refocus ? s.el.querySelector<HTMLElement>(".msg[data-msg]") : null;
-    if (first) {
-      first.tabIndex = -1;
-      first.focus({ preventScroll: true });
-    }
-    rail.layout();
-  });
-  // What waits on the person, by message id, so a channel not on screen still says it has some.
-  const unsent = guest ? state.joined?.outbox ?? [] : [];
-  // A message that @-mentions them is counted apart, in blue: it asks for their attention, not their answer.
-  const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
-  const mentionIds = new Set(mentionMarks(chatTurns(p), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id));
+  if (!place.kept || (!STILL.ms && !readerScrolling(s))) {
+    // Nobody is scrolling a thread, or a channel, that is only now coming onto the page.
+    s.next = undefined;
+    const target = show();
+    // Selection can redraw a reattached thread before its scroll is restored. Use the
+    // final draw's elements and keep the reader's place from before the first redraw.
+    s.restore = { ...place, target: target ?? place.target, refocus: refocus || place.refocus };
+    if (!pendingRestore) queueMicrotask(() => {
+      if (switched) tookLong(s, began);
+      putBack(s);
+    });
+  } else {
+    noteUnseen(s, seen);
+    s.next = { show, refocus: refocus || !!s.next?.refocus };
+    // After the rest of the window is drawn, so the time that takes counts as this redraw's.
+    queueMicrotask(() => {
+      // WebKit's layout after a redraw of the message box can move a reader near the end up. Left so,
+      // it would read as their own scroll.
+      const lost = wasAt - s.el.scrollTop;
+      if (lost >= 1 && !readerScrolling(s)) s.el.scrollBy({ top: lost, behavior: "instant" });
+      if (tookLong(s, began) || !asked) waitToStep(s);
+      else step(s);
+    });
+  }
   const body = (s.box ??= h("div", { class: "thread-box" }));
-  mount(body, [hasChannels(p.id) ? channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) })), mentionIds) : null, s.el, rail.el, s.pill]);
+  mount(body, [channelsNav(p, answerIds, asks), s.el, s.rail.el, s.pill]);
   const main = (s.main ??= h("main", {}));
-  for (const name of main.getAttributeNames()) main.removeAttribute(name);
-  main.className = "chat";
-  mount(main, [problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, held, composer(p), terminalDrawer(p)]);
+  // `narrow` (chatNarrow.ts) stays on: drawing the message box below can set its contenteditable, for
+  // which Chromium lays the page out at once. Without the mark the thread would get another width
+  // there, and Chromium drops a smooth scroll under way when it does.
+  for (const name of main.getAttributeNames()) if (name !== "class") main.removeAttribute(name);
+  main.className = main.classList.contains("narrow") ? "chat narrow" : "chat";
+  mount(main, [problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, composer(p), terminalDrawer(p)]);
   return main;
+}
+
+/** The channels beside the chat, or beside the list of threads. */
+function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly { id: string }[]): HTMLElement | null {
+  if (!hasChannels(p.id)) return missingChannels(p.id);
+  // What waits on the person, by message id, so a channel not on screen still says it has some.
+  const unsent = isGuestIn(p.id) ? state.joined?.outbox ?? [] : [];
+  // A message that @-mentions them is counted apart, in blue: it asks for their attention, not their answer.
+  const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...asks.map((e) => e.id)]);
+  const mentionIds = new Set(unopenedMentions(p, chatTurns(p), answerIds).map((t) => t.id));
+  const people = admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) }));
+  return channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length);
+}
+
+const unopenedMentions = (p: Project, turns: readonly Turn[], answerIds: ReadonlySet<string>) =>
+  mentionMarks(turns, viewerIn(p.id), ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
+
+/** The threads the viewer is in as last worked out, kept while no message, channel or name changed. */
+let inThreads: { events: unknown; view: unknown; key: string; threads: MyThread[] } | null = null;
+function myThreads(p: Project): MyThread[] {
+  const events = chat.threads.get(p.id);
+  const view = channelsOf(p.id);
+  const me = ownHandles(p);
+  const askOnly = askWindowOnly(p);
+  const viewer = viewerIn(p.id);
+  const key = JSON.stringify([p.id, viewer.role, viewer.id, me, [...askOnly]]);
+  if (!inThreads || inThreads.events !== events || inThreads.view !== view || inThreads.key !== key) inThreads = { events, view, key, threads: threadsOf(chatTurns(p), view, viewer, me) };
+  return inThreads.threads;
+}
+
+/** One open on screen is being read: its panel, drawn after the list, marks it so. */
+const listedUnread = (p: Project, { root, sum }: MyThread) =>
+  !(openThread(p.id)?.root === root.id && document.visibilityState === "visible") && !!sum.lastOther && threadUnread(p.id, root.id, sum.lastOther);
+
+/** How many threads the list shows at first, and adds with each press of its last button. */
+const THREADS_PAGE = 50;
+/** `drawn`: the threads listed since it was opened, which stay however far down they are. */
+let list: { project: string; main: HTMLElement; box: HTMLElement; el: HTMLElement; drawn: Set<string> } | null = null;
+
+/** The threads the viewer is in, in every channel, in place of the channel: each opens beside them. */
+export function threadsView(p: Project): HTMLElement {
+  if (list?.project !== p.id) {
+    const el = h("section", { class: "threads-list", "aria-label": "Threads" });
+    list = { project: p.id, main: h("main", { class: "chat" }), box: h("div", { class: "thread-box" }), el, drawn: new Set() };
+  }
+  const { main, box, el } = list;
+  const now = list;
+  if (!main.isConnected) now.drawn = new Set();
+  const all = myThreads(p);
+  const answerIds = new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
+  const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
+  const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(t, answerIds) || listedUnread(p, t));
+  for (const t of shown) now.drawn.add(t.root.id);
+  // Replies waiting to be read aloud are the channel's, which is off screen.
+  chatHidden();
+  mount(el, sameAsBefore(el, [
+    h("h2", {}, "Threads"),
+    ...(all.length ? [] : [h("p", { class: "note" }, "No threads yet. Ones you start, reply in or are mentioned in show here.")]),
+    ...shown.map((t) => threadRow(p, t, answerIds)),
+    ...(all.length > shown.length ? [button(`Show ${Math.min(THREADS_PAGE, all.length - shown.length)} more`, () => {
+      // Read at the press: a redraw keeps a button that looks the same, with this handler.
+      for (const t of myThreads(p).filter((t) => !now.drawn.has(t.root.id)).slice(0, THREADS_PAGE)) now.drawn.add(t.root.id);
+      render();
+    }, "link threads-more")] : []),
+  ]));
+  mount(box, [channelsNav(p, answerIds, asks), el]);
+  const problem = unreachableProblem(p);
+  mount(main, [problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), box, terminalDrawer(p)]);
+  // Only the thread open beside the list can be read here.
+  const mentioned = unopenedMentions(p, chatTurns(p), answerIds);
+  watchMentions = () => watchMentionsRead(null, mentioned.flatMap((t) => {
+    const found = inThreadPanel(t.id);
+    return found ? [watchedMention(p, t, found, found.closest(".thread-list") ?? undefined)] : [];
+  }), () => main.isConnected && chatInFront(p));
+  watchMentions();
+  return main;
+}
+
+const threadWaits = (t: MyThread, answerIds: ReadonlySet<string>) => t.turns.some((x) => answersInThread(x) && answerIds.has(x.id));
+
+function threadRow(p: Project, t: MyThread, answerIds: ReadonlySet<string>): HTMLElement {
+  const { root, channel, sum } = t;
+  const unread = listedUnread(p, t);
+  const waiting = threadWaits(t, answerIds);
+  const name = channelName(p.id, channel);
+  const by = sum.newest!.by;
+  const who = sum.newest!.own ? "You" : "person" in by ? factsIn(p, by.person).name : by.agent || answererOf(p, by.turn);
+  const words = (text: string) => firstLine(quoteText(withoutTicket(sentWithFiles(text))), 200);
+  const open = openThread(p.id)?.root === root.id;
+  const row = focusKeyed(button([
+    h("span", { class: "threads-where" }, h("span", { class: "threads-channel" }, `#${name}`), h("span", { class: "threads-when" }, lastReplyAt(sum.last))),
+    h("span", { class: "threads-about" }, words(root.posted ? root.replies[0]?.text ?? "" : root.text) || "Thread"),
+    h("span", { class: "threads-last" }, h("b", {}, `${who}: `), words(sum.newest!.text)),
+    h("span", { class: "threads-foot" },
+      h("span", { class: "thread-faces" }, ...sum.who.slice(0, 5).map((w) => participantFace(p, w))),
+      repliesLabel(sum.count),
+      unread ? h("span", { class: "threads-new" }, "New") : null,
+      waiting ? h("span", { class: "thread-waiting" }, "Needs your answer") : null),
+  ], () => openListed(p.id, channel, root.id), `threads-item${unread ? " unread" : ""}${open ? " current" : ""}`), `thread:${p.id}|${root.id}`);
+  row.dataset.thread = root.id;
+  if (open) row.setAttribute("aria-current", "true");
+  return row;
 }
 
 /** Shown while messages that came in wait below a reader further up: it goes to the end, and the
@@ -453,6 +629,7 @@ function newMessagesPill(project: string, s: Scroller): HTMLButtonElement {
     s.anchor = null;
     s.top = s.el.scrollTop;
     s.win.atBottom = true;
+    pressing(s);
     render();
   }, "chat-new-messages");
   pill.hidden = true;
@@ -461,42 +638,41 @@ function newMessagesPill(project: string, s: Scroller): HTMLButtonElement {
 
 /** The message groups from `start` to `end`. A window that stops short of the end ends with
  *  `later`, then any group still waiting on the person beyond the window. */
-function windowed(p: Project, groups: TurnGroup[], start: number, end: number, waiting: string[], later: HTMLElement, known: Mentionable[], prompts: RailPrompt[], answerIds: ReadonlySet<string>): Node[] {
-  if (end >= groups.length) return chatMessages(p, groups.slice(start), known, prompts, answerIds);
+function windowed(p: Project, groups: TurnGroup[], start: number, end: number, waiting: string[], later: HTMLElement, known: Mentionable[], prompts: RailPrompt[], answerIds: ReadonlySet<string>, threads: Threads): Node[] {
+  if (end >= groups.length) return chatMessages(p, groups.slice(start), known, prompts, answerIds, threads);
   const wait = new Set(waiting);
   const beyond = groups.slice(end).filter(([first]) => wait.has(first.id));
-  const nodes = chatMessages(p, [...groups.slice(start, end), ...beyond], known, prompts, answerIds);
+  const nodes = chatMessages(p, [...groups.slice(start, end), ...beyond], known, prompts, answerIds, threads);
   const from = new Set(beyond.flatMap((group) => group.map((t) => t.id)));
   const at = nodes.findIndex((n) => n instanceof Element && from.has((n.getAttribute("data-msg") ?? n.querySelector("[data-msg]")?.getAttribute("data-msg") ?? "").split("#")[0]));
   nodes.splice(at < 0 ? nodes.length : at, 0, later);
   return nodes;
 }
 
-/** Keep human reply metadata beside its message while interleaving timestamped agent lines. */
-function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], prompts: RailPrompt[], answerIds: ReadonlySet<string>): Node[] {
+/** The messages of `groups` with the line for each one's thread, and timestamped agent lines between.
+ *  What is in the threads is drawn too, since a new answer is read aloud from it. */
+function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], prompts: RailPrompt[], answerIds: ReadonlySet<string>, threads: Threads): Node[] {
   const rows: { at: number; node: Node }[] = [];
-  const roster = rosterOf(p);
-  // Image reactions and replies are events elsewhere in the thread. Each change sets a new array.
-  const world = `${identity(chat.threads.get(p.id))} ${worldKey(p, known, roster)}`;
-  // Anything else changed: every turn is drawn anew.
-  const last = kept.get(p.id)?.world === world ? kept.get(p.id)!.turns : undefined;
-  const now = new Map<string, Kept>();
-  for (const group of groups) {
-    for (const t of group) {
+  drawing = { project: p.id, threads };
+  const { draw, done } = keeper(p, p.id, known);
+  for (const top of groups) {
+    const replies = threads.under.get(top[0].id) ?? [];
+    const turns = [top, ...replies].flatMap((group) => group.map((t) => ({ t, group, k: draw(t, group) })));
+    const newest = replies.at(-1);
+    const stuck = !!newest && isMine(newest[0], viewerIn(p.id)) && turns.some(({ group, k }) => group === newest && k.nodes.some((n) => n instanceof Element && n.matches(".working.slow, .interrupted-wait")));
+    let bar = threadBar(p, top, replies, answerIds, threadSending(p, threads, top[0].id) ?? (stuck ? { text: "No answer yet" } : null));
+    for (const { t, group, k } of turns) {
       let at = t.at;
-      const key = keepTurns.on && settled(t) ? JSON.stringify(t) : null;
-      let k = key === null ? undefined : last?.get(t.id);
-      if (k && k.key === key) repaintAgentPills(p, k.nodes, roster, projectRoster);
-      else {
-        const after: Replay[] = [];
-        k = { key, nodes: [...turn(p, t, known, after, group).childNodes], after };
-      }
-      if (key !== null) now.set(t.id, k);
-      for (const replay of k.after) replay(prompts);
+      for (const replay of k.after) replay(group === top ? prompts : []);
       for (const node of k.nodes) {
+        if (group !== top || inThread.has(node)) continue;
         const msgKey = node instanceof HTMLElement ? node.dataset.msg : undefined;
         if (msgKey?.startsWith(`${t.id}#`)) at = t.replies[Number(msgKey.slice(t.id.length + 1))]?.at ?? at;
         rows.push({ at, node });
+        if (bar && msgKey) {
+          rows.push({ at, node: bar });
+          bar = null;
+        }
       }
     }
   }
@@ -504,20 +680,235 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   const stored = chat.threads.get(p.id) ?? [];
   const shown = new Map(agentChatLog(projectChatEvents(stored, viewerIn(p.id), writableAgents(p))).map((e) => [e.id, e]));
   const asks = agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id)).map((e) => shown.get(e.id) ?? e);
-  kept.set(p.id, { world, turns: now });
-  for (const id of kept.keys()) if (!state.projects.some((x) => x.id === id)) kept.delete(id);
+  done();
   return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
+}
+
+/** Whether Yoke is in front with `p`'s chat on screen. */
+const chatInFront = (p: Project) => (isGuestIn(p.id) || state.selected === p.id) && state.mode.kind === "view" && state.view === "chat" && document.visibilityState === "visible" && document.hasFocus();
+
+/** Reading the mention `t`, drawn as `el`, clears its mark. */
+const watchedMention = (p: Project, t: Turn, el: HTMLElement, root?: Element) => ({ root, key: `${p.id}|${mentionKey(t)}`, el, open: () => {
+  markOpened(browserStore(), p.id, mentionKey(t));
+  render();
+} });
+
+/** Watches the drawn mentions for being read; the thread panel does it again once it is drawn. */
+export let watchMentions = () => {};
+const inThreadPanel = (key: string) => document.querySelector<HTMLElement>(`.thread-panel .thread-list [data-msg="${CSS.escape(key)}"]`);
+
+/** The nodes that are answers to a message, which its thread shows and the channel doesn't. */
+const inThread = new WeakSet<Node>();
+const bars = new Map<string, HTMLElement>();
+
+/** How the viewer's own messages on their way to a thread stand; one that didn't go comes first. */
+function threadSending(p: Project, threads: Threads, root: string): { text: string; bad?: boolean } | null {
+  const here = (m: { context?: string }) => threads.goesTo(m.context) === root;
+  const mine = isGuestIn(p.id) ? channelTurns(p.id, state.joined?.outbox ?? []).filter(here) : [];
+  if (mine.some(notSent)) return { text: "Not sent", bad: true };
+  if (mine.some((m) => m.ack?.status === "held")) return { text: "Waiting for approval" };
+  return mine.length || stillSending(p).some(here) ? { text: "Sending…" } : null;
+}
+
+/** Under a message with a thread: who is in it, how many replies, when the last came. */
+function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: ReadonlySet<string>, state: { text: string; bad?: boolean } | null): HTMLElement | null {
+  const viewer = viewerIn(p.id);
+  const sum = summarize(top, replies, (t) => isMine(t, viewer));
+  if (!sum && !state) return null;
+  const root = top[0].id;
+  const waiting = [top, ...replies].some((group) => group.some((t) => answersInThread(t) && answerIds.has(t.id)));
+  const unread = !!sum?.lastOther && threadUnread(p.id, root, sum.lastOther);
+  const label = sum ? repliesLabel(sum.count) : "Your reply";
+  const el = focusKeyed(button([
+    h("span", { class: "thread-faces" }, ...(sum?.who ?? []).slice(0, 5).map((who) => participantFace(p, who))),
+    h("b", {}, label),
+    waiting ? h("span", { class: "thread-waiting" }, "Needs your answer") : null,
+    state ? h("span", { class: state.bad ? "thread-waiting" : "thread-state" }, state.text) : null,
+    sum?.count ? h("span", { class: "thread-last" }, `Last reply ${lastReplyAt(sum.last)}`) : null,
+  ].filter((n) => n !== null), () => {
+    setThread(p.id, root);
+    render();
+  }, `thread-bar${unread ? " unread" : ""}`), `thread:${p.id}|${root}`);
+  el.setAttribute("aria-label", `${unread ? "New: " : ""}${label} in thread${waiting ? ", needs your answer" : ""}${state ? `, ${state.text.toLowerCase()}` : ""}`);
+  el.dataset.thread = root;
+  const was = bars.get(`${p.id}|${root}`);
+  if (was?.isEqualNode(el)) return was;
+  bars.set(`${p.id}|${root}`, el);
+  return el;
+}
+
+function lastReplyAt(at: number): string {
+  const today = new Date().toDateString() === new Date(at).toDateString();
+  return today ? time(at) : new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+/** A person's photo or initials, or the mark of what runs an agent. */
+function participantFace(p: Project, who: ThreadSummary["who"][number]): HTMLElement {
+  if ("person" in who) {
+    const viewer = viewerIn(p.id);
+    const self = who.person.role === viewer.role && (viewer.role === "host" || who.person.id === viewer.id) ? signedInPerson() : null;
+    const face = factsIn(p, who.person);
+    const name = self?.name || face.name;
+    const el = memberAvatar(initials(name), name, photoAt(face.photo), null);
+    el.title = name;
+    return el;
+  }
+  const agent = agentFor(state.projects.find((x) => x.id === who.turn.to) ?? p, who.turn, who.agent || undefined);
+  const name = agent?.name ?? (who.agent || who.turn.label);
+  const kind = kindOf(agent?.backend);
+  if (!kind) return memberAvatar(initials(name), name, null, null);
+  return h("span", { class: "thread-agent", title: name }, kindIcon(kind));
+}
+
+/** The open thread's messages: the first, what answers it, and what is still being sent. How the
+ *  first stands ("Filed as…") is after its answer, or under it once others have replied. Null once it is gone. */
+export function threadMessages(p: Project, root: string): { top: Node[]; replies: Node[]; notes: Node[]; sum: ThreadSummary | null } | null {
+  const { groups, threads } = channelThreads(p);
+  const first = groups.find(([t]) => t.id === root);
+  if (!first) return null;
+  drawing = { project: p.id, threads };
+  const { draw, done } = keeper(p, `${p.id}|thread`, knownMentions(p, "host"));
+  const replies = threads.under.get(root) ?? [];
+  const top: Node[] = [];
+  const notes: Node[] = [];
+  const rows: { at: number; node: Node }[] = [];
+  for (const group of [first, ...replies]) for (const t of group) {
+    let at = t.at;
+    for (const node of draw(t, group).nodes) {
+      const msgKey = node instanceof HTMLElement ? node.dataset.msg : undefined;
+      if (group === first && !inThread.has(node)) (msgKey ? top : notes).push(node);
+      else {
+        if (msgKey?.startsWith(`${t.id}#`)) at = t.replies[Number(msgKey.slice(t.id.length + 1))]?.at ?? at;
+        rows.push({ at, node });
+      }
+    }
+  }
+  done();
+  const mine = (context: string | undefined) => threads.goesTo(context) === root;
+  const viewer = viewerIn(p.id);
+  return {
+    top: replies.length ? [...top, ...notes] : top,
+    replies: rows.sort((a, b) => a.at - b.at).map((r) => r.node),
+    notes: [...(replies.length ? [] : notes), ...pendingTurns(p, mine), ...sendingTurns(p, mine)],
+    sum: summarize(first, replies, (t) => isMine(t, viewer)),
+  };
+}
+
+/** The words of a sent message, with its files by name. */
+function sentWithFiles(text: string): string {
+  const files = sentAttachments(text);
+  if (!files) return text;
+  const names = files.files.map(({ name }) => name ? `[Attachment: ${name}]` : "[Attachment]");
+  return [files.body, ...names].filter(Boolean).join("\n\n");
+}
+
+/** Who answers `t`: the bot, else that project's Concierge (the label, if its project is gone). */
+function answererOf(p: Project, t: Turn): string {
+  const target = t.posted ? p : state.projects.find((x) => x.id === t.to);
+  return isHelpTurn(t) ? HELP : t.bot || t.cook || !target ? t.label : conciergeName(target);
+}
+
+const mayShare = (p: Project, id: string) => !privateIds(chat.threads.get(p.id) ?? []).has(id);
+
+/** The secret link to the whole thread under `root`, as it is when pressed, without what only the
+ *  host may see. None for a thread that hangs from such a message. */
+export function threadSecretLink(p: Project, root: string): HTMLButtonElement | null {
+  return mayShare(p, root) ? secretLinkButton(p.id, () => {
+    const { groups, threads } = channelThreads(p);
+    const rows: { who: string; at: number; text: string }[] = [];
+    for (const group of [...groups.filter(([t]) => t.id === root), ...(threads.under.get(root) ?? [])]) {
+      const [first] = group;
+      if (!group.every((t) => mayShare(p, t.id)) || first.interrupted) continue;
+      if (!first.posted) rows.push({ who: authorName(first.author), at: first.at, text: stripMarkers(sentWithFiles(first.text)) });
+      for (const t of group) for (const r of t.steered ? [] : t.replies) {
+        if (!r.note) rows.push({ who: r.from || answererOf(p, t), at: r.at, text: withoutTicket(stripMarkers(r.text)) });
+      }
+    }
+    // The first stays first, whatever the clocks of those who answered it say.
+    const [top, ...rest] = rows;
+    if (!top) return { kind: "message", id: threadLinkId(root), title: "Thread", text: "" };
+    return { kind: "message", id: threadLinkId(root), title: `Thread started by ${top.who}, ${threadTime(top.at)}`, author: top.who, text: threadText([top, ...rest.sort((a, b) => a.at - b.at)]) };
+  }) : null;
 }
 
 /** Off rebuilds every turn on each draw, as before turns were kept: for benchmarks (dev/benchThread.mjs). */
 export const keepTurns = { on: true };
 
+/** Whether what `t` quotes is in the thread it is drawn in, so the quote says nothing new. One of a
+ *  single image still says which. */
+function quotesItsThread(p: Project, t: Turn): boolean {
+  const ref = decodeReply(t.context);
+  return !!ref && ref.image === undefined && drawing?.project === p.id && drawing.threads.top(t.id) !== t.id && drawing.threads.top(ref.id) === drawing.threads.top(t.id);
+}
+
+/** The threads of the messages being drawn. */
+let drawing: { project: string; threads: Threads } | null = null;
+
 /** What a turn's build did besides making nodes, done again each draw it is kept. */
 type Replay = (prompts: RailPrompt[]) => void;
+/** A turn's nodes from a draw. `key` is null for a turn still changing, which is drawn anew. */
 interface Kept { key: string | null; nodes: Node[]; after: Replay[] }
-/** Each project's settled turns from its last draw, by turn id, and the world they were drawn in.
- *  A turn is kept only while it and its world are the same; agent pill colours are repainted. */
+/** Each project's turns from its last draw, by turn id, and the world they were drawn in. A settled
+ *  turn is kept without being drawn while it and its world are the same (agent pill colours and
+ *  whether a person pill's panel is open are repainted); any other turn is drawn, and keeps its old
+ *  nodes when it comes out the same. */
 const kept = new Map<string, { world: string; turns: Map<string, Kept> }>();
+
+/** Draws the turns of one redraw of `place` (a project's channel or its open thread), keeping the
+ *  nodes of each that comes out as it was. `done` keeps what was drawn for the next redraw. */
+function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Turn, group: TurnGroup) => Kept; done: () => void } {
+  const roster = rosterOf(p);
+  // Image reactions and replies are events elsewhere in the thread. Each change sets a new array.
+  const world = `${identity(chat.threads.get(p.id))} ${worldKey(p, known, roster)}`;
+  // Anything else changed: every turn is drawn anew, and one that comes out as it was keeps its nodes.
+  const drawn = kept.get(place);
+  const last = drawn?.world === world ? drawn.turns : undefined;
+  const now = new Map<string, Kept>();
+  return {
+    draw(t, group) {
+      const key = keepTurns.on && settled(t) ? JSON.stringify(t) : null;
+      let k = key === null ? undefined : last?.get(t.id);
+      if (k && k.key === key) {
+        repaintAgentPills(p, k.nodes, roster, projectRoster);
+        repaintPersonPills(p, k.nodes);
+      } else {
+        const after: Replay[] = [];
+        const nodes = [...turn(p, t, known, after, group).childNodes];
+        const was = drawn?.turns.get(t.id);
+        // Drawn the same as last time: the nodes on the page stay, so the message being read is never
+        // replaced, and with them the replays that point at them.
+        k = was && sameNodes(was.nodes, nodes) ? { key, nodes: was.nodes, after: was.after } : { key, nodes, after };
+      }
+      now.set(t.id, k);
+      return k;
+    },
+    done() {
+      kept.set(place, { world, turns: now });
+      for (const id of kept.keys()) if (!state.projects.some((x) => x.id === id.split("|")[0])) kept.delete(id);
+    },
+  };
+}
+
+/** `nodes` with each new element that the column already shows drawn the same (the project's
+ *  details, a card) swapped for the one on the page, so a redraw replaces nothing it didn't change.
+ *  Messages are left to `chatMessages`, which keeps a turn's nodes together with its replays. */
+function sameAsBefore(col: HTMLElement, nodes: Child[]): Child[] {
+  const message = (e: Element) => e.hasAttribute("data-msg") || e.querySelector("[data-msg]") !== null;
+  const slot = (e: Element) => e.className;
+  const shown = new Map<string, Element[]>();
+  for (const c of col.children) if (!message(c)) shown.set(slot(c), [...(shown.get(slot(c)) ?? []), c]);
+  return nodes.map((n) => {
+    if (!(n instanceof Element) || n.parentNode === col || message(n)) return n;
+    const like = shown.get(slot(n));
+    const i = like?.findIndex((c) => c.isEqualNode(n)) ?? -1;
+    return i < 0 ? n : like!.splice(i, 1)[0];
+  });
+}
+
+/** Whether two draws of a turn made the same nodes. */
+function sameNodes(was: Node[], now: Node[]): boolean {
+  return was.length === now.length && was.every((n, i) => n.isEqualNode(now[i]));
+}
 
 const ids = new WeakMap<object, number>();
 let nextId = 0;
@@ -550,9 +941,12 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     Object.keys(chat.bots.aliases),
     known.map((m) => m.handle),
     roster.map((a) => [a.name, a.role, a.backend]),
+    readyHelpOffers().map((o) => o.key),
+    helpTicketsVersion(),
     agents.aliases[p.id] ?? null,
     state.projects.map((x) => beadMaps.map((m) => identity(m.get(x.id)))),
     [...chat.beadReadPending].sort(),
+    [...chat.beadsUnread].map(([project, messages]) => [project, ...messages.keys()]),
     identity(savedMemoryList(p.id)),
     channelsOf(p.id).channels.map((c) => [c.id, c.name]),
     readAloudOffered(aiStatusNow()),
@@ -561,9 +955,12 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     canShareSecretItem(p.id),
     // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
     state.joined?.host,
-    // The other people's names and photos, on their messages to the host.
-    isGuestIn(p.id) ? null : (roomMembers(p) ?? []).map((m) => [m.id, m.name, m.photo ?? null]),
+    // The other people's names and photos, on their messages to the host or an invited Owner;
+    // each photo loads after those are first drawn.
+    isGuestIn(p.id) ? rosterKey(p.id) : photoKey(roomMembers(p) ?? []),
     !!photoAt(state.joined?.host?.photo),
+    // The viewer's own, on theirs.
+    ownSpeakerKey(viewerIn(p.id)),
   ]);
 }
 
@@ -618,7 +1015,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()),
-      h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), agentReviewBadge(e.text), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
+      h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
   }
   // Reuse the native disclosure: its open state and keyboard focus survive polling redraws.
   const key = JSON.stringify([chatPreferencePerson(), e.id]);
@@ -643,7 +1040,6 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
       lead,
       where && h("span", { class: "agent-chat-mac", title: where }, where),
       h("span", { class: "agent-chat-preview" }, ...rowText(prText(said, p.id, (t) => unwrapPills(beadRuns(p, t)), call, saysPr(agentPreview(e)), true), lead)),
-      agentReviewBadge(e.text),
     ].filter((n) => n instanceof HTMLElement));
     stops();
   } else repaintAgentPills(p, [summary], rosterOf(p), projectRoster);
@@ -684,22 +1080,6 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
 /** That the question above was settled by its own agent, with the message that settled it. */
 function settledNote(p: Project, by: string, tag: "div" | "span" = "div", cls = "working note settled", show = (key: string) => showInChat(p.id, key)): HTMLElement {
   return h(tag, { class: cls }, "Settled in ", messagePill(by, show));
-}
-
-/** A picture's stand-in takes its height only once decoded, and WebKit decodes even a data-URL
- *  SVG after the render, so the turns can still grow (the whole window is drawn anew, so below the
- *  reader too). As each one does, put the reader back the same distance from the bottom, unless
- *  they have scrolled since. */
-function keepFromBottom(el: HTMLElement, fromBottom: number) {
-  let placed = el.scrollTop;
-  const again = () => {
-    if (!el.isConnected || Math.abs(el.scrollTop - placed) >= 1) return;
-    el.scrollTop = el.scrollHeight - fromBottom;
-    placed = el.scrollTop;
-  };
-  for (const img of el.querySelectorAll<HTMLImageElement>(".message-image.sized img")) {
-    if (typeof img.decode === "function") img.decode().then(again, again);
-  }
 }
 
 /** What the reader is reading, while the thread is laid out: the first message that starts in the
@@ -750,14 +1130,181 @@ function holdAnchor(el: HTMLElement, anchor: Anchor) {
   const m = found?.closest<HTMLElement>(".chat-fold:not([open])") ?? found;
   if (!m) return;
   const shift = m.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset;
-  if (Math.abs(shift) >= 0.5) el.scrollTop = Math.round(el.scrollTop + shift);
+  // By a distance, not to a position: WebKit can have taken scroll steps this page hasn't heard of
+  // yet, which a written position would undo.
+  if (Math.abs(shift) >= 0.5) el.scrollBy({ top: Math.round(el.scrollTop + shift) - el.scrollTop, behavior: "instant" });
 }
 
-/** Keep the anchor in place through growth after a redraw, unless the reader has scrolled since. */
-function rehold(s: Scroller) {
-  if (!s.anchor || !s.el.isConnected || Math.abs(s.el.scrollTop - s.top) >= 1) return;
-  holdAnchor(s.el, s.anchor);
+/** Where the reader is, read before a redraw changes the thread.
+ *  Turns above the reader can grow in a redraw (a late note, a re-rendered pill), so the place
+ *  is kept by the message at the top of the view rather than by a distance from the top. A
+ *  reader at the very top stays there, to see the notice and project details above the turns.
+ *  A thread off the page has the place last read: it can come back at another width, where its old
+ *  scroll position is another message, or past the end. */
+function placeNow(s: Scroller): ScrollRestore {
+  return { anchor: s.win.atBottom || s.top <= AT_END_PX ? null : s.el.isConnected ? steadyAnchor(s) : s.anchor, target: null, refocus: false, kept: s.el.isConnected, at: s.el.scrollTop };
+}
+
+/** Keep the reader's place (`left`) in the channel on screen, and take up the one they left in
+ *  channel `to`: its end, the first time. */
+function changeChannel(s: Scroller, left: ScrollRestore, to: string): ScrollRestore {
+  const { win, top, seen, unseen } = s;
+  s.places.set(seen!.channel, { win, top, seen, unseen, anchor: left.anchor });
+  const back: Place = s.places.get(to) ?? { win: listWindow(CHAT_PAGE, CHAT_OPENING), top: 0, anchor: null, unseen: false };
+  s.filling?.();
+  s.filling = undefined;
+  s.fromBottom = s.reading = s.anchor = null;
+  s.win = back.win;
+  s.top = back.top;
+  s.seen = back.seen;
+  s.unseen = back.unseen;
+  return { anchor: back.anchor, target: null, refocus: false, kept: false, at: 0 };
+}
+
+// The chat moves by itself in one step only (`step`): it puts what a redraw made on the page and
+// corrects the view for it (`putBack`), or for what grew without one (`regrow`), in one short piece
+// of work, and only when the position it reads is the reader's own. A redraw can hold the page for
+// seconds while macOS goes on scrolling it, so after one the step waits (`waitToStep`). Everything
+// else that moves the chat is something the reader pressed, or the reading aloud they follow.
+
+/** Take the step once the reader's position has arrived, they aren't scrolling, and no press is
+ *  under way that the step would take the element of. */
+function waitToStep(s: Scroller) {
+  s.callOff ??= whenStill(s.el, () => readerScrolling(s) || pressInProgress(), () => {
+    s.callOff = undefined;
+    step(s);
+  });
+}
+
+function step(s: Scroller) {
+  const { next } = s;
+  s.next = undefined;
+  // One off the page is drawn anew when it comes back.
+  if (!s.el.isConnected) return;
+  regrow(s);
+  if (!next) return;
+  rememberScroll(s, true);
+  // Gone back to the end while the step waited, they follow it instead.
+  if (s.win.atBottom) s.fromBottom = s.reading = null;
+  else if (s.fromBottom !== null) readEarlier(s);
+  const place = placeNow(s);
+  let target: string | null = null;
+  const room = s.win.atBottom && s.fromBottom === null ? makeRoom(s) : 0;
+  keepingFocus(() => { target = next.show(); });
+  s.restore = { ...place, target, refocus: next.refocus };
+  if (target !== null) dropRoom(s);
+  putBack(s, target === null ? room : 0);
+}
+
+/** Room below the thread for a step taken at the end, and how much; `pin` drops it. A thread that gets shorter
+ *  (older turns leave the window as new ones come in) would otherwise be moved up by the browser,
+ *  to a position: that undoes a scroll the page hasn't heard of, as a written one does. */
+function makeRoom({ el, col }: Scroller): number {
+  if (!col) return 0;
+  const before = el.scrollHeight;
+  col.style.paddingBottom = `${before}px`;
+  return el.scrollHeight - before;
+}
+
+function dropRoom({ col }: Scroller) {
+  if (col) col.style.paddingBottom = "";
+}
+
+/** Whether the work begun at `began` was long enough to miss the reader scrolling, noted for what
+ *  grows right after it. */
+function tookLong(s: Scroller, began: number): boolean {
+  const now = performance.now();
+  const long = STILL.ms > 0 && now - began > STILL.ms;
+  if (long) s.slowAt = now;
+  return long;
+}
+
+function putBack(s: Scroller, room = 0) {
+  const { restore, reading } = s;
+  const fromBottom = s.fromBottom;
+  s.restore = null;
+  s.fromBottom = s.reading = null;
+  s.anchor = null;
+  s.below = null;
+  if (!restore || !s.el.isConnected) return;
+  const destination = restore.target === null ? null : s.el.querySelector(`[data-msg="${CSS.escape(restore.target)}"]`);
+  if (destination) {
+    destination.scrollIntoView({ block: "center" });
+    s.top = s.el.scrollTop;
+    s.win.atBottom = false;
+    s.pinned = null;
+  } else if (fromBottom !== null) {
+    // Earlier messages were drawn above. What came in below is drawn too, and moves the end: go by
+    // the message they read.
+    if (reading && anchorIn(s.el, reading)) s.anchor = reading;
+    else s.below = fromBottom;
+    s.pinned = null;
+    hold(s);
+    // WebKit decodes even a data-URL picture after the redraw, and its stand-in takes its height
+    // only then.
+    for (const img of s.el.querySelectorAll<HTMLImageElement>(".message-image.sized img")) {
+      if (typeof img.decode === "function") img.decode().then(() => grew(s), () => grew(s));
+    }
+  } else if (s.win.atBottom) pin(s, room);
+  else {
+    // A thread kept on the page is still where the reader has it: what moved since the anchor was
+    // read is theirs, and only growth above it is put right. One taken off the page lost its
+    // scroll, so it is put back.
+    const moved = restore.kept ? s.el.scrollTop - restore.at : 0;
+    if (!restore.kept) s.el.scrollTop = s.top;
+    s.anchor = restore.anchor && { ...restore.anchor, offset: restore.anchor.offset - moved };
+    s.pinned = null;
+    hold(s);
+    // The redraw took that message away: keep the place by another from here on.
+    if (s.anchor && !anchorIn(s.el, s.anchor)) s.anchor = topVisible(s.el);
+  }
+  // The button that had focus is gone: put the keyboard on the oldest message instead.
+  const first = restore.refocus ? s.el.querySelector<HTMLElement>(".msg[data-msg]") : null;
+  if (first) {
+    first.tabIndex = -1;
+    first.focus({ preventScroll: true });
+  }
+  s.rail.layout();
+}
+
+/** Put the kept place where the reader had it. */
+function hold(s: Scroller) {
+  if (s.anchor) holdAnchor(s.el, s.anchor);
+  else if (s.below !== null) s.el.scrollTop = s.el.scrollHeight - s.below;
   s.top = s.el.scrollTop;
+}
+
+/** The thread grew without a redraw (a picture's size arriving). Corrected before the next frame
+ *  shows it, unless the reader's position can't be trusted yet or a step is on its way anyway. */
+function grew(s: Scroller) {
+  if (!s.el.isConnected || s.restore) return;
+  if (readerScrolling(s) || (s.slowAt !== undefined && performance.now() - s.slowAt < 2 * STILL.ms)) return waitToStep(s);
+  regrow(s);
+}
+
+/** Keep the end, or the reader's place, through growth, unless they have scrolled since. */
+function regrow(s: Scroller) {
+  if (s.pinned === null) {
+    if (Math.abs(s.el.scrollTop - s.top) < 1) hold(s);
+    return;
+  }
+  rememberScroll(s, true);
+  if (s.pinned !== null) pin(s);
+}
+
+/** Offer New messages when `seen` holds one that wasn't there before, to a reader further up:
+ *  whatever arrives, their own message too, leaves them where they are. */
+function noteUnseen(s: Scroller, seen: NonNullable<Scroller["seen"]>) {
+  if (s.seen && !s.win.atBottom && [...seen.ids].some((id) => !s.seen!.ids.has(id))) s.unseen = true;
+  if (s.pill) s.pill.hidden = !s.unseen || s.win.atBottom;
+}
+
+/** The reader is pressing something in the thread: what that redraws is drawn at once, with the
+ *  glide before it still running or not. */
+function pressing(s: Scroller) {
+  s.inputAt = undefined;
+  s.pressed = true;
+  setTimeout(() => { s.pressed = false; }, 0);
 }
 
 /** Mark `back` as the place the reader left, replacing any earlier mark, until it has faded. */
@@ -785,11 +1332,32 @@ function goBack(s: Scroller) {
   s.top = s.el.scrollTop;
 }
 
+/** Where the reader is as older turns are drawn above them, at the very top too. */
+function readEarlier(s: Scroller) {
+  s.fromBottom = s.el.scrollHeight - s.el.scrollTop;
+  s.reading = topVisible(s.el);
+}
+
 /** Draw a page of older turns above, keeping the reader's place. */
 function earlier(s: Scroller) {
-  s.fromBottom = s.el.scrollHeight - s.el.scrollTop;
+  readEarlier(s);
   showEarlier(s.win);
   render();
+}
+
+/** The reader left the end: draw the rest of a page above them, keeping their place. They pressed
+ *  nothing, so it waits until they have stopped, and for nothing if they went back or away. */
+function fillAbove(s: Scroller) {
+  s.filling ??= whenStill(s.el, () => readerScrolling(s) || pressInProgress(), () => {
+    s.filling = undefined;
+    if (s.restore || !s.el.isConnected || !s.earlier?.isConnected) return;
+    rememberScroll(s, true);
+    // While Show earlier is on screen they stay with it and the project's details above it, which
+    // the older messages would carry away.
+    if (s.earlier.offsetTop + s.earlier.offsetHeight >= s.top || !fillPage(s.win)) return;
+    readEarlier(s);
+    render();
+  });
 }
 
 function rememberScroll(s: Scroller, beforeLayoutChange = false) {
@@ -800,6 +1368,9 @@ function rememberScroll(s: Scroller, beforeLayoutChange = false) {
   if (top === s.pinned || (beforeLayoutChange && s.pinned === null && top === s.top)) return;
   const height = el.clientHeight;
   if (beforeLayoutChange && height === 0) return;
+  // The reader moved, so the place kept for them is gone; a redraw reads a new one. Dropped here,
+  // where the move is taken in: a redraw can read it before its scroll event, which then sees none.
+  if (Math.abs(top - s.top) >= 1) s.anchor = s.below = null;
   s.top = top;
   const atEnd = el.scrollHeight - top - height <= AT_END_PX;
   // The end of a window that stops short of the thread's end isn't the newest message.
@@ -816,47 +1387,49 @@ function scroller(id: string): Scroller {
   if (!s) {
     // Its scroll is this file's to keep (see `ScrollRestore`), not the window redraw's.
     const el = h("div", { class: "thread", "data-scroll-managed": "true" });
-    const made: Scroller = { el, rail: promptRail(el, []), top: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null, anchor: null, restore: null, back: null, unseen: false };
+    const made: Scroller = { el, rail: promptRail(el, []), top: 0, win: listWindow(CHAT_PAGE, CHAT_OPENING), places: new Map(), fromBottom: null, factsOpen: false, pinned: null, anchor: null, below: null, restore: null, back: null, unseen: false };
     let still: ReturnType<typeof setTimeout> | undefined;
+    onReaderScroll(el, () => { made.inputAt = performance.now(); });
+    el.addEventListener("click", () => pressing(made), true);
     el.addEventListener("scroll", () => {
       if (made.restore) return;
-      // The reader moved, so the place kept for them is gone; a redraw reads a new one.
-      if (Math.abs(el.scrollTop - made.top) >= 1) made.anchor = null;
       rememberScroll(made);
       // Once they stop, their new place is kept too, so what grows above it without a redraw (a
       // pull request's state, a picture) leaves it where it is. Not during the scroll: putting the
       // view right then would stop a glide. A reader at the very top stays there, as a redraw keeps them.
       clearTimeout(still);
       still = setTimeout(() => {
+        if (!made.win.atBottom) fillAbove(made);
         if (made.restore || made.pinned !== null || made.top <= AT_END_PX || !el.isConnected || Math.abs(el.scrollTop - made.top) >= 1) return;
-        made.anchor = steadyAnchor(made);
+        // One still kept may be waiting for growth above it to be put right: a new one would lose that.
+        made.anchor ??= steadyAnchor(made);
       }, SETTLED_MS);
     });
     // A row the reader opens grows the thread too, but they want it where they opened it.
     el.addEventListener("click", (e) => {
       if (!(e.target as Element | null)?.closest?.("summary")) return;
       made.pinned = null;
-      made.anchor = null;
+      made.anchor = made.below = null;
       made.win.atBottom = false;
       made.top = el.scrollTop;
     });
     // WebKit can give a picture above the reader its height after the redraw put them back: put
     // them back again as it loads, before the next frame, and on any other growth.
-    el.addEventListener("load", () => rehold(made), true);
-    if (typeof ResizeObserver !== "undefined") made.grown = new ResizeObserver(() => {
-      if (!el.isConnected || !el.clientHeight) return;
-      if (made.pinned === null) return rehold(made);
-      rememberScroll(made, true);
-      if (made.pinned !== null) pin(made);
-    });
+    el.addEventListener("load", () => { if (made.pinned === null) grew(made); }, true);
+    if (typeof ResizeObserver !== "undefined") made.grown = new ResizeObserver(() => { if (el.clientHeight) grew(made); });
     scrollers.set(id, (s = made));
   }
   return s;
 }
 
-function pin(s: Scroller) {
-  s.el.scrollTop = s.el.scrollHeight;
-  s.pinned = s.el.scrollTop;
+/** Go to the end, above any `room` made below it. By the distance left, and not at all when there:
+ *  see `holdAnchor`. */
+function pin(s: Scroller, room = 0) {
+  const { el } = s;
+  const short = el.scrollHeight - room - el.clientHeight - el.scrollTop;
+  if (Math.abs(short) >= 1) el.scrollBy({ top: short, behavior: "instant" });
+  if (room) dropRoom(s);
+  s.pinned = el.scrollTop;
 }
 
 /** Forget thread views of projects that are gone. */
@@ -864,11 +1437,12 @@ export function dropScrollers(keep: Set<string>) {
   for (const id of scrollers.keys()) if (!keep.has(id)) scrollers.delete(id);
 }
 
-function time(at: number, hour: "numeric" | "2-digit" = "numeric"): string {
+export function time(at: number, hour: "numeric" | "2-digit" = "numeric"): string {
   return new Date(at).toLocaleTimeString([], { hour, minute: "2-digit" });
 }
 
 function messageSecretLink(p: Project, id: string, author: string, read: () => string): HTMLButtonElement | null {
+  if (!mayShare(p, id.split("#")[0])) return null;
   const share = secretLinkButton(p.id, () => ({
     kind: "message",
     id,
@@ -877,6 +1451,34 @@ function messageSecretLink(p: Project, id: string, author: string, read: () => s
     text: stripMarkers(read()),
   }), "secret-link-button message-secret-link", "styled");
   return share && focusKeyed(share, `message-secret-link:${p.id}:${id}`);
+}
+
+/** A sent message's words as its bubble draws them: Markdown, with people, agents, groups and tasks as pills. */
+export function sentWords(p: Project, body: string, roster: Mentionable[], scope: string, tools?: ReturnType<typeof imageTools>): HTMLElement[] {
+  // Mark whole source mentions before Markdown splits adjacent text into separate runs.
+  let marker = "\uE000";
+  for (let suffix = 0; body.includes(marker); suffix++) marker = `\uE000${suffix}\uE001`;
+  const handles: string[] = [];
+  const marked = splitMentions(body, roster).map((run) => {
+    if (!run.mention) return run.text;
+    return `${marker}${handles.push(run.text) - 1}${marker}`;
+  }).join("");
+  const markedMention = new RegExp(`${marker}(\\d+)${marker}`, "g");
+  const literal = (run: string) => run.replace(markedMention, (_, index) => handles[Number(index)]);
+  const paint = withArci((run) => run.split(marker).flatMap((part, i) => {
+    if (!part) return [];
+    if (i % 2) {
+      const written = handles[Number(part)];
+      const person = roster.filter(isPersonMention).find((k) => handleKey(k.handle) === handleKey(written.slice(1)));
+      const group = person ? undefined : roster.filter(isGroupMention).find((k) => k.handle === written.slice(1).toLowerCase());
+      if (person) return [personMentionPill(p, person, written)];
+      // An agent's @name is its pill, as a reply's mention of it is: pressing it opens the agent.
+      const agent = group ? undefined : agentMentionPill(p, written);
+      return [agent ?? h("span", { class: "mention", ...(group ? { title: group.label } : {}) }, written)];
+    }
+    return agentRuns(p, unwrapPills(beadRuns(p, part)));
+  }));
+  return markdown(marked, paint, undefined, scope, tools, p.id, literal);
 }
 
 /** A turn's nodes; each status line under the message (`.working`) names it in `data-for`, since it sits beside the message's node, not inside. */
@@ -896,6 +1498,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     project: p.id,
     events: () => chat.threads.get(p.id) ?? [],
     choose: (ref) => replyTo(p, ref),
+    thread: !isHelpTurn(t),
     show: (key) => showInChat(p.id, key),
   };
   // A posted message has no asker: it is this project's Concierge speaking.
@@ -911,29 +1514,6 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const files = sentAttachments(t.text);
     const body = files ? files.body : t.text;
     const roster = t.author.role === "guest" ? knownMentions(p, "guest") : known;
-    // Mark whole source mentions before Markdown splits adjacent text into separate runs.
-    let marker = "\uE000";
-    for (let suffix = 0; body.includes(marker); suffix++) marker = `\uE000${suffix}\uE001`;
-    const handles: string[] = [];
-    const marked = splitMentions(body, roster).map((run) => {
-      if (!run.mention) return run.text;
-      return `${marker}${handles.push(run.text) - 1}${marker}`;
-    }).join("");
-    const markedMention = new RegExp(`${marker}(\\d+)${marker}`, "g");
-    const literal = (run: string) => run.replace(markedMention, (_, index) => handles[Number(index)]);
-    const paint = withArci((run) => run.split(marker).flatMap((part, i) => {
-      if (!part) return [];
-      if (i % 2) {
-        const written = handles[Number(part)];
-        const person = roster.filter(isPersonMention).find((k) => handleKey(k.handle) === handleKey(written.slice(1)));
-        const group = person ? undefined : roster.filter(isGroupMention).find((k) => k.handle === written.slice(1).toLowerCase());
-        if (person) return [personMentionPill(p, person, written)];
-        // An agent's @name is its pill, as a reply's mention of it is: pressing it opens the agent.
-        const agent = group ? undefined : agentMentionPill(p, written);
-        return [agent ?? h("span", { class: "mention", ...(group ? { title: group.label } : {}) }, written)];
-      }
-      return agentRuns(p, unwrapPills(beadRuns(p, part)));
-    }));
     // The host's own window, for a file the host attached: a guest can name any path.
     const hostFiles = roleIn(p.id) === "host" && t.author.role === "host";
     // Keep reads the file on this Mac, so only in a project here (`attached_in` in library.rs).
@@ -941,11 +1521,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     // Each other person's message carries their photo, or their initials.
     const face = mine ? null : factsIn(p, t.author);
     const copySent = () => withImages(p.id, t.text);
-    const sentText = () => {
-      if (!files) return body;
-      const names = files.files.map(({ name }) => name ? `[Attachment: ${name}]` : "[Attachment]");
-      return [body, ...names].filter(Boolean).join("\n\n");
-    };
+    const sentText = () => sentWithFiles(t.text);
     // The message as the thread has it now: a kept row outlives the turns it was drawn from.
     const sends = () => {
       const ids = new Set(group.map((x) => x.id));
@@ -961,20 +1537,19 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     })];
     const sent = h(
       "div",
-      { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-      mine ? h("div", { class: "who mine" }, h("b", {}, "You"), h("span", {}, time(t.at))) : h("div", { class: "who" }, face ? memberAvatar(initials(face.name), face.name, photoAt(face.photo), null) : null, personPill(p, t.author), h("span", {}, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
-      t.context ? quotedContext(t.context, replies) : null,
+      { class: `msg spoken ${mine ? "me" : "them"}`, "data-msg": t.id },
+      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null)) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
+      t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
         "div",
         { class: "bubble" },
-        ...markdown(marked, paint, undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id, literal),
+        ...sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id)),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(
           files.files, p.id, hostFiles, t.id,
           keepable ? (f) => (f.path ? keepAttachmentButton(p.id, t.id, f.path, f.name) : null) : undefined,
           (image, opener) => openChatScreenshot(p, t.id, image, opener),
         ) : null,
-        ...(mine ? sentTools : []),
       ),
       reactionRow(p, t.id),
     );
@@ -986,9 +1561,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     f.append(steeredNote(p, t));
     return f;
   }
-  // Who answers: the bot, else that project's Concierge (the label, if its project is gone).
   const help = isHelpTurn(t);
-  const label = help ? HELP : t.bot || t.cook || !target ? t.label : conciergeName(target);
+  const label = answererOf(p, t);
   const sharedName = grouped && group.some((other) => other !== t && other.label === t.label);
   const name = sharedName ? `${label} (${t.cook ? `@${t.cook}` : target?.name ?? t.to})` : label;
   const replyNodes = (n: number, r: ReplyPart): Node[] => {
@@ -1003,23 +1577,30 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     // The Concierge's word that two people's asks need one reading: both asks show above its
     // proposal. Only for this project's own work, whose asks are in this thread.
     const reading = r.isFinal && !t.bot && !elsewhere && readingMarker(r.text) ? readingCard(r.text, t.id, r.at, chat.threads.get(p.id) ?? [], readingFacts(p.id), roleIn(p.id) === "host" ? answersIn(p.id) ?? [] : []) : null;
+    const agent = agentFor(target ?? p, t, r.from);
     const msg = h(
       "div",
-      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key },
+      { class: `msg spoken${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key },
       h("div", { class: "who" },
-        who === HELP ? helpName() : h("b", {}, who),
-        r.isFinal && !help ? answerRole(agentFor(target ?? p, t, r.from)) : null,
-        h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
-        reviewBadge(r.text, r.review),
-        r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
-        reactionAdd(p, replyKey),
-        copyButton(copyReply, "Copy message"),
-        ...replyActions(replyKey, copyReply, replies, {
-          share: messageSecretLink(p, replyKey, who, () => display),
-          addToLibrary: keepMessageAction(p.id, replyKey, () => copyableReply(r.text)),
-        })),
+        help ? asFace(helpFace())
+          // A Plow chat can answer with a person's words, and nothing here says which it was.
+          : t.bot ? asFace(memberAvatar(initials(who), who, null, null))
+          : agentFace(kindOf(agent?.backend)),
+        h("b", {}, who),
+        r.isFinal && !help ? answerRole(agent) : null,
+        h("span", { class: "who-at" }, `${where}${r.isFinal ? "" : " · progress"}`),
+        reviewBadge(r.review),
+        h("div", { class: "who-tools" },
+          r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
+          reactionAdd(p, replyKey),
+          copyButton(copyReply, "Copy message"),
+          ...replyActions(replyKey, copyReply, replies, {
+            share: messageSecretLink(p, replyKey, who, () => display),
+            addToLibrary: keepMessageAction(p.id, replyKey, () => copyableReply(r.text)),
+          }))),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
+      who === HELP && isGreeting(r.text) ? helpOffers(p) : null,
       reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );
@@ -1027,16 +1608,19 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     out.push(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
     const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
     if (settledBy !== undefined) out.push(settledNote(p, settledBy));
-    if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), readAloudVoice));
+    if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => (msg.isConnected ? msg : inThreadPanel(replyKey) ?? msg).querySelector(":scope > .reply-body"), readAloudVoice));
     return out;
   };
   for (const piece of foldReplies(t.replies)) {
-    if (piece.kind === "reply") f.append(...replyNodes(piece.at, t.replies[piece.at]));
-    else f.append(updatesFold(`${p.id}|${t.replies[piece.at[0]].key}`, piece.at.map((n) => t.replies[n].from || name), piece.at.map((n) => agentFor(target ?? p, t, t.replies[n].from)), piece.at.flatMap((n) => replyNodes(n, t.replies[n]))));
+    const nodes = piece.kind === "reply" ? replyNodes(piece.at, t.replies[piece.at]) : [updatesFold(piece.at.map((n) => `${p.id}|${t.replies[n].key}`), piece.at.map((n) => t.replies[n].from || name), piece.at.map((n) => agentFor(target ?? p, t, t.replies[n].from)), piece.at.flatMap((n) => replyNodes(n, t.replies[n])))];
+    if (answersInThread(t)) for (const node of nodes) inThread.add(node);
+    f.append(...nodes);
   }
   const ticket = pendingTicket(t);
   // Help is the host's, so filing its ticket is theirs.
-  if (ticket && !isGuestIn(p.id)) f.append(helpCard(p, t, ticket));
+  if (ticket && !isGuestIn(p.id) && !filedUnsaid(t)) f.append(helpCard(p, t, ticket));
+  const filedTicket = isGuestIn(p.id) ? null : helpTicket(t);
+  if (filedTicket) f.append(filedTicket);
   // Beads that cite this message but that no reply names: shown under the answer, so filed work is tied to its ask.
   const filed = help ? [] : (chat.filedFor.get(t.to)?.get(t.id) ?? []);
   const named = new Set(filed.length ? t.replies.flatMap((r) => beadIdsIn(r.text, filed)) : []);
@@ -1056,7 +1640,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // Only the viewer's own asks, and only once the project's bead ids have loaded.
   const ids = chat.beadIds.get(t.to);
   const server = onServer(p.id);
-  if (!help && !server && mine && ids && !chat.beadReadPending.has(t.to) && notFiled(t, ids, filed)) {
+  if (!help && !server && mine && ids && !chat.beadReadPending.has(t.to) && !chat.beadsUnread.get(t.to)?.has(t.id) && notFiled(t, ids, filed)) {
     f.append(h("div", { class: "working note not-filed", title: `No reply names a bead for this message, so ${name} may not have filed it.` }, grouped ? `${name}: not filed yet` : "Not filed yet"));
   }
   if (t.bot) {
@@ -1065,6 +1649,11 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   }
   // A reaction is feedback: an answer may come, but nobody waits on one.
   const wait = isReaction(t) && !t.cancelled ? "answered" : waitState(t, Date.now());
+  // Shown above the wait it restarted, so the person sees their press took.
+  const again = wait === "working" || wait === "slow" ? askedAgainNote(t, name, grouped) : [];
+  // After a few of Yoke's own tries, in that line's place: that there is still no answer.
+  const none = wait === "working" || wait === "slow" ? noAnswerYet(t, Date.now()) : null;
+  const told = none && !isAskingAgain(t.id) ? triesLine(p, t, none, mine, name, grouped) : null;
   if (server) {
     // Only a message to an agent waits on anything; what people write to each other doesn't.
     const line = t.cook ? requestLine(server.requests[t.id], name, t.answered) : null;
@@ -1079,33 +1668,73 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       f.append(h("div", { class: "working" }, cancel));
     }
   }
-  else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(interruptedWait(p, t, name, wait === "slow" && mine, grouped));
-  else if (wait === "working") f.append(working(p, t, target, mine, name, grouped));
+  else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
+  else if (told && none?.over) f.append(told);
+  // While Yoke looks for the answer, the wait goes on, with its Cancel.
+  else if (wait === "working" || (wait === "slow" && none)) f.append(...(told ? [told] : again), working(p, t, target, mine, name, grouped));
   else if (wait === "slow") {
     f.append(
+      ...again,
       h(
         "div",
         { class: "working slow" },
         `No answer from ${name} after 10 minutes.`,
-        // Asking again resends as the viewer, so only for their own messages.
-        mine ? withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link"), controlContext(`Send this message to ${name} again`, p)) : null,
+        // Only on the viewer's own message, and only for the host (askAgainButton checks that).
+        mine ? askAgainButton(p, t, name, grouped) : null,
       ),
     );
   }
   return f;
 }
 
-/** Which disclosures of routine updates are open, by project and first update: a redraw keeps them. */
+/** That there is no answer though Yoke has asked again a few times, with the press to ask now. It says
+ *  when Yoke last asked, not when it asks next: a try that falls due can still be held back. Once
+ *  stopped it speaks of that moment, since an answer that came later may not have been looked for. */
+function triesLine(p: Project, t: Turn, none: NonNullable<ReturnType<typeof noAnswerYet>>, mine: boolean, name: string, grouped: boolean): HTMLElement {
+  const count = `${none.tries} times${t.askedByHand ? " since you did" : ""}`;
+  const answered = none.started ? "finished answering" : "answered";
+  return h(
+    "div",
+    { class: "working slow", ...(none.stopped ? {} : { title: `Yoke asks again on its own, less and less often, for about a day. It waits while everything is stopped or ${name} can't take it.` }) },
+    none.stopped ? `${name} hadn't ${answered} when Yoke stopped asking. It asked again ${count}.` : `${name} hasn't ${answered}. Yoke has asked again ${count}, last at ${time(none.at)}.`,
+    mine ? askAgainButton(p, t, name, grouped) : null,
+  );
+}
+
+/** The press that asks `name` again for an answer to `t`; held while that is under way. The host's
+ *  alone: their app reads the agent's queue to remind it instead of sending a second copy, which an
+ *  invited person's Yoke can't ask the host's app to do. */
+function askAgainButton(p: Project, t: Turn, name: string, grouped: boolean): HTMLElement | null {
+  if (roleIn(p.id) !== "host") return null;
+  const b = withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link ask-again"), controlContext(`Ask ${name} again for an answer to this message`, p));
+  (b as HTMLButtonElement).disabled = isAskingAgain(t.id);
+  return b;
+}
+
+/** That `t` was asked again, and when: what the person sees right after pressing Ask again. */
+function askedAgainNote(t: Turn, name: string, grouped: boolean): HTMLElement[] {
+  const who = grouped ? `${name}: ` : "";
+  if (isAskingAgain(t.id)) return [h("div", { class: "working note asked-again" }, `${who}Asking again…`)];
+  if (!t.askedAgain) return [];
+  const { at, resent, retry } = t.askedAgain;
+  const how = resent ? `${name} no longer had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
+  if (retry) return [h("div", { class: "working note asked-again", title: `Yoke asked again on its own: ${how}` }, `${who}Retry ${retry} of ${AUTO_RETRIES} at ${time(at)}`)];
+  return [h("div", { class: "working note asked-again", title: how }, `${who}Asked again at ${time(at)}`)];
+}
+
+/** Which disclosures of routine updates are open, by project and first update: a redraw keeps them,
+ *  also when the answer joins one to the updates before it. */
 const openFolds = new Set<string>();
 
 /** A run of routine progress updates as one keyboard-reachable line, "3 agent updates · AD", with
  *  each sender's kind; it opens in place to the updates themselves, in order, with their actions. */
-function updatesFold(key: string, names: string[], senders: (AgentState | undefined)[], nodes: Node[]): HTMLElement {
+function updatesFold(keys: string[], names: string[], senders: (AgentState | undefined)[], nodes: Node[]): HTMLElement {
+  const key = keys[0];
   const kinds = [...new Map(senders.flatMap((a) => { const k = kindOf(a?.backend); return k ? [[k.key, k] as const] : []; })).values()];
   const summary = focusKeyed(h("summary", { class: "chat-fold-line" }, ...kinds.map(kindIcon), h("span", {}, foldLabel(names))), `chat-fold:${key}`);
   const box = h("details", { class: "chat-fold", "data-fold": key }, summary, h("div", { class: "chat-fold-body" }, ...nodes)) as HTMLDetailsElement;
-  box.open = openFolds.has(key);
-  const keep = (open: boolean) => void (open ? openFolds.add(key) : openFolds.delete(key));
+  box.open = keys.some((k) => openFolds.has(k));
+  const keep = (open: boolean) => void (open ? openFolds.add(key) : keys.forEach((k) => openFolds.delete(k)));
   // A press is kept at once, so a redraw before the toggle event lands doesn't undo it.
   summary.addEventListener("click", (e) => void (e.defaultPrevented || keep(!box.open)));
   box.addEventListener("toggle", () => keep(box.open));
@@ -1201,8 +1830,8 @@ function interruptedWait(p: Project, t: Turn, name: string, slow: boolean, group
   // lets that person's requests through and otherwise refuses with its reason. No steer goes from a browser.
   const steers = roleIn(p.id) === "host" || (!!admittedOwner(p.id) && !browserGuest);
   const back = steers && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
-  // Past 10 minutes, the sender can still ask again, as for any message left unanswered.
-  const again = slow ? withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link"), controlContext(`Send this message to ${name} again`, p)) : null;
+  // Past 10 minutes, the host can still ask again about their own message, as for any left unanswered.
+  const again = slow ? askAgainButton(p, t, name, grouped) : null;
   return h("div", { class: "working note interrupted-wait" }, `${name} was interrupted, so no answer will come until it's told to go on. `, back, back && again ? " " : null, again);
 }
 
@@ -1222,6 +1851,9 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   // Only this person's own messages; in a joined project the project owner's app drops it for them.
   const cancel = mine && mayCancel(roleIn(p.id), isGuestIn(p.id) ? state.joined : null, browserGuest) ? withContext(iconButton(Trash2, grouped ? `Cancel message to ${name}` : "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext(`Cancel this message to ${name}`, p)) : null;
   if (cancel && isCancelling(t.id)) (cancel as HTMLButtonElement).disabled = true;
+  // After this long, none of "to pick it up", "has it" and "working on it" is still known: an agent can take a
+  // message and end its turn with no word, or be busy with another by now.
+  const long = waitState(t, Date.now()) === "slow";
   if (t.cook) {
     // A cook works its tickets in turn: busy may be on something else, so this says only that.
     // Escape ended the turn this waits on, so no answer comes until the agent is told to go on.
@@ -1230,8 +1862,8 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
     // Idle after a word on it, it isn't working on it, but it did pick it up, or may have.
     const events = chat.threads.get(p.id) ?? [];
     const said = pickupConfirmed(events, t.id) || pickupUnsure(events, t.id);
-    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : said ? `Waiting for ${name}` : `Waiting for ${name} to pick it up`;
-    return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
+    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : said || long ? `Waiting for ${name}` : `Waiting for ${name} to pick it up`;
+    return waitingLine(lead, waitingSince(t), err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
   }
   const sous = all?.find((a) => a.role === "sous");
   // An agent stuck at a sign-in screen looks busy with the very message it isn't working on.
@@ -1245,17 +1877,20 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   const unsure = !picked && pickupUnsure(chat.threads.get(p.id) ?? [], t.id);
   // A guest sees what their message waits behind, when the thread shows it.
   const ahead = !picked && !unsure && isGuestIn(p.id) && mine && target ? queuedBehind(threadTurns(target.id), t, viewerIn(p.id), Date.now(), isReaction) : null;
-  const lead = confirmed
+  // The host's own message is a ticket in the lead's queue; a guest's may still wait for the host.
+  const readAt = target ? state.statusReadAt?.get(target.id) : undefined;
+  const queued = readAt !== undefined && readAt >= t.at ? sous?.queued : null;
+  const lead = confirmed && !long
     ? `${name} is working on it`
     : ahead
       ? `Queued behind ${authorName(ahead.author)}'s message`
-      : !sous || doubted || picked || unsure
+      : !sous || doubted || picked || unsure || long && sous.state !== "busy"
         ? `Waiting for ${name}`
         : sous.state === "busy"
-          ? `Waiting for ${name}, who is busy`
+          ? isGuestIn(p.id) || long ? `Waiting for ${name}, who is busy` : busyLeadLine(name, queued)
           : `Waiting for ${name} to pick it up`;
   const err = chat.pollError.get(t.id);
-  return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
+  return waitingLine(lead, waitingSince(t), err ? ` · can't check for a reply right now (${err})` : null, cancel);
 }
 
 function waitingLine(lead: string, since: number, problem: string | null, cancel: HTMLElement | null = null, interrupt: HTMLElement | null = null): HTMLElement {
@@ -1288,7 +1923,7 @@ function channelRuns(p: Project, text: string): (Node | string)[] {
   if (!hasChannels(p.id) || !text.includes("#")) return [text];
   return splitChannelTags(text, channelsOf(p.id).channels).map(({ text: t, channel }) => {
     if (!channel) return t;
-    const pill = button(t, () => openChannel(p.id, channel), "mention channel-mention");
+    const pill = button(t, () => showChannel(p.id, channel), "mention channel-mention");
     pill.title = "Show this channel";
     return pill;
   });
@@ -1299,7 +1934,7 @@ function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
   const status = state.status.get(p.id);
   const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
   return runs.flatMap((run) => (typeof run === "string" ? channelRuns(p, run) : [run]))
-    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openLive) : [run]);
+    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openAgentPanel) : [run]);
 }
 
 /** Text an agent wrote, with each @-mention the chat knows drawn as a typed message draws it:
@@ -1362,10 +1997,12 @@ export function memoryChip(key: string, project: string): HTMLElement {
   return withContext(pill, controlContext(`Open memory ${pill.textContent} in the Memory view`));
 }
 
-/** A new project's empty chat: what to ask, and the host's way to invite people. */
+/** A new project's empty chat: what to ask, and the host's way to invite people. In someone else's
+ *  project, what it waits for. */
 function startHere(p: Project): HTMLElement | null {
   const events = chat.threads.get(p.id);
-  if (isGuestIn(p.id) || !events) return null;
+  if (isGuestIn(p.id)) return waitingRoom(p, "chat");
+  if (!events || stillSending(p).length) return null;
   // Questions asked about a selection stay in their Ask window, so they leave the chat empty.
   const asked = askWindowOnly(p);
   if (events.some((e) => !asked.has((e as { id?: string }).id ?? ""))) return null;
@@ -1393,7 +2030,7 @@ function activityProblem(p: Project): HTMLElement | null {
 
 function sendProblem(p: Project): HTMLElement | null {
   const e = chat.sendError.get(p.id);
-  return e ? h("p", { class: "error" }, `Couldn't send: ${e}`) : null;
+  return e ? h("p", { class: "error" }, "Couldn't send: ", ...withSettingsLinks(e)) : null;
 }
 
 /** Keep every "working…" clock and auto-retire countdown current without a full render. */
@@ -1409,8 +2046,18 @@ export function tickClocks() {
     el.textContent = retireText(left, el.dataset.show === "ring");
     // The ring beside the count drains with it, without a whole-window redraw.
     const ring = el.dataset.show === "ring" ? el.previousElementSibling : null;
-    if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / autoRetire.delayMs));
+    if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / Number(el.dataset.wait ?? autoRetire.delayMs)));
   }
+}
+
+/** This Mac's projects in the person's browser, while Yoke runs: Yoke's own page or Plow's. */
+function localWeb(p: Project): HTMLElement {
+  const status = h("span", { class: "error", role: "status" });
+  const open = (plow: boolean) => button(plow ? "Open Plow" : "Open Yoke", () => {
+    status.textContent = "";
+    void call("open_local_web", { id: p.id, plow }).catch((e) => { status.textContent = ` ${(e as UiError).message}`; });
+  }, plow ? "link local-web-plow" : "link local-web-yoke");
+  return h("span", {}, open(false), " · ", open(true), status);
 }
 
 function facts(p: Project): HTMLElement {
@@ -1427,6 +2074,12 @@ function facts(p: Project): HTMLElement {
       h("dd", {}, `${conciergeName(p)}, ${kitchenLabel(p)}`),
       h("dt", {}, "Folder"),
       h("dd", {}, p.folder || "not known yet"),
+      ...(isGuestIn(p.id) ? [] : [
+        h("dt", {}, "Project ID"),
+        h("dd", {}, h("code", { class: "project-id" }, p.id), " ", copyButton(() => p.id, "Copy the project ID")),
+        h("dt", {}, "Local web"),
+        h("dd", {}, localWeb(p)),
+      ]),
       h("dt", {}, "Tasks"),
       h(
         "dd",
@@ -1434,8 +2087,8 @@ function facts(p: Project): HTMLElement {
         label,
         canInit ? " · " : null,
         canInit ? withContext(button("Run bd init", () => initBeads(p), "link"), controlContext("Set up beads in this project's folder", p)) : null,
-        postgres ? null : " · ",
-        postgres ? null : button(linear ? "Manage Linear" : "Connect Linear", () => openLinear(p.id), "link"),
+        linear ? " · " : null,
+        linear ? button("Manage Linear", () => openLinear(p.id), "link") : null,
       ),
       h("dt", {}, "Jobs"),
       h("dd", {}, withContext(button("Set up jobs", () => openJobs(p.id), "link"), controlContext("Lead agents and their rules for this project", p))),
@@ -1452,5 +2105,10 @@ function facts(p: Project): HTMLElement {
   const details = h("details", { class: "project-facts" }, h("summary", {}, "Project details"), content);
   details.open = saved.factsOpen || beads === false || (beads !== undefined && typeof beads === "object");
   details.addEventListener("toggle", () => { if (details.isConnected) saved.factsOpen = details.open; });
+  // The press is kept at once, as updatesFold does: a redraw held during it comes before the toggle
+  // event and rebuilds this.
+  details.querySelector("summary")?.addEventListener("click", (e) => {
+    if (!e.defaultPrevented) saved.factsOpen = !details.open;
+  });
   return details;
 }

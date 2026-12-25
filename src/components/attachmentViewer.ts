@@ -1,11 +1,13 @@
 // An attachment or a message's image, shown large over the window. A PDF opens on the picture
 // of its first page and fills in the rest, a few pages at a time, as the person scrolls.
-import { Copy, Download, MessageSquare, SquarePen } from "lucide";
+import { Copy, Download, MessageSquare, Video } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
+import { cameraToggle } from "./cameraBubble";
 import { writeClipboard } from "./copyButton";
 import { blogShare } from "./blogShare";
-import { iconButton, ShareBoxIcon } from "./icons";
+import { CanvasIcon, iconButton, ShareBoxIcon } from "./icons";
+import { topLayer } from "./modal";
 import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
 import { createViewerAnnotation } from "./viewerAnnotation";
 
@@ -25,6 +27,8 @@ export interface ViewerActions {
   /** Opens Chat after the image viewer closes. */
   chat: (picture: string) => void;
   requiresAnnotationToChat?: boolean;
+  /** Records the area this image was taken from as a video, once the viewer has closed. */
+  video?: () => void;
 }
 
 /** Pages drawn per request; the next ones come as the person scrolls near the end. */
@@ -144,7 +148,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     }
   });
   document.addEventListener("keydown", key, true);
-  document.body.append(scrim);
+  topLayer().append(scrim);
   close.focus();
   if (v.pdf) void showPages(v, body, detail, note, () => scrim.isConnected, (w) => (watcher = w));
   return scrim;
@@ -172,7 +176,7 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     return true;
   }, "Image copied.", "Couldn't copy the image. Try again."), "viewer-action");
   const download = iconButton(Download, "Download", () => void run(() => actions.download(image.src), "Image saved.", "Couldn't save the image. Try again."), "viewer-action");
-  const annotate = iconButton(SquarePen, "Annotate", () => { if (!busy) startAnnotation(); }, "viewer-action");
+  const annotate = iconButton(CanvasIcon, "Annotate", () => { if (!busy) startAnnotation(); }, "viewer-action");
   const original = image.src;
   const canChat = () => !actions.requiresAnnotationToChat || image.src !== original;
   const chat = iconButton(MessageSquare, "Chat", () => {
@@ -190,8 +194,14 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     note.textContent = available ? "" : explanation;
   };
   updateChat();
-  const buttons = [copy, download, annotate, ...(share ? [share] : []), chat];
-  return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons), buttons, annotate, updateChat };
+  const video = actions.video && iconButton(Video, "Video", () => {
+    if (busy) return;
+    close();
+    actions.video?.();
+  }, "viewer-action viewer-video");
+  const camera = video && cameraToggle();
+  const buttons: HTMLElement[] = [copy, download, annotate, ...(video && camera ? [video, camera.input] : []), ...(share ? [share] : []), chat];
+  return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons.map((b) => (b === camera?.input ? camera.el : b))), buttons, annotate, updateChat };
 }
 
 function shareActions(image: HTMLImageElement, note: HTMLElement) {

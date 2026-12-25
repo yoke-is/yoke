@@ -76,7 +76,7 @@ it("loads the selected item before opening and dispatches narrow native requests
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
   const [[item, actions]] = showDialog.mock.calls;
   expect(item).toEqual({
-    title: selected.title, textBlock: selected.text, headers: "# Heading", cardPreview: true, link, membersApart: false,
+    title: selected.title, textBlock: selected.text, headers: "# Heading", link, membersApart: false,
   });
   expect(apart).toHaveBeenCalledExactlyOnceWith({ id: "project" });
   expect(actions.emailLink).toBeUndefined();
@@ -108,9 +108,13 @@ it("makes a message's link with its sender, for the card the Mac builds, and say
   itemSharePublisher.open({ ...selected, author: "Dragon" }, opener());
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
   const [[item, actions]] = showDialog.mock.calls;
-  expect(item.cardPreview).toBe(true);
+  expect(item.textBlock).toBe(selected.text);
+  await actions.addressLink!("anyone", true, new AbortController().signal);
   await actions.createLink("anyone", true, new AbortController().signal);
-  expect(call.mock.calls[1]).toEqual(["item_share_create", expect.objectContaining({ author: "Dragon", text: selected.text })]);
+  expect(call.mock.calls[2]).toEqual(["item_share_create", expect.objectContaining({ author: "Dragon", text: selected.text })]);
+  // The address comes first, for the same item, words and audience.
+  expect(call.mock.calls[1]).toEqual(["item_share_create", { ...call.mock.calls[2][1], address: true }]);
+  expect(call.mock.calls[2][1]).not.toHaveProperty("address");
 });
 
 it("tells the dialog when the project's links live in a room only its owner is in", async () => {

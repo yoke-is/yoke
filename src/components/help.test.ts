@@ -2,9 +2,25 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const preview = { version: "0.1.3", os: "macos 15.1 aarch64", diagnostics: "Yoke 0.1.3\nmacos 15.1 aarch64\n\nRecent log (1 lines, secrets removed):\nyoke: token «redacted»" };
+const LINK = "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
+/** As help-tickets.json on this Mac; `keeps` false when it can't be written. */
+let kept: Record<string, string[]> = {};
+let keeps = true;
+let unreadable = false;
+let slow: Promise<void> | null = null;
 const call = vi.fn(async (cmd: string, _a?: unknown): Promise<unknown> => {
   if (cmd === "report_preview") return preview;
-  if (cmd === "report_send") return "https://yoke.is/support/t/#abc";
+  if (cmd === "report_send") {
+    const { help } = _a as { help?: string };
+    if (help && keeps) kept[help] = [...(kept[help] ?? []), LINK];
+    return LINK;
+  }
+  if (cmd === "help_tickets") {
+    if (unreadable) throw { kind: "unreadable", message: "bad file" };
+    const all = structuredClone(kept);
+    if (slow) await slow;
+    return all;
+  }
   if (cmd === "chat_send") return { type: "sent", id: "m1", at: 1, text: (_a as { text: string }).text, to: "p", label: "Concierge" };
   return null;
 });
@@ -16,7 +32,7 @@ const app = {
   setMode: vi.fn(),
   initBeads: vi.fn(),
   selectedProject: () => app.state.projects.find((x) => x.id === app.state.selected),
-  state: { role: "host", projects: [] as (typeof p)[], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
+  state: { joined: null as object | null, role: "host", projects: [] as (typeof p)[], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
 };
 vi.mock("../app", () => app);
 const store = new Map<string, string>();
@@ -36,13 +52,25 @@ async function load() {
   return { ...chat, draw, version, report };
 }
 
+const asked = [
+  { type: "sent" as const, id: "m1", at: 1, text: "@help my project says offline", to: "p", label: "Concierge" },
+  { type: "reply" as const, id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: TICKET_REPLY },
+];
+
+/** Press File on the card, and the chat once the ticket's link shows. */
+async function fileIt(m: Awaited<ReturnType<typeof withTicket>>): Promise<HTMLElement> {
+  const card = m.el().querySelector(".help-card")!;
+  card.querySelector<HTMLInputElement>("input[name=email]")!.value = "pat@example.com";
+  [...card.querySelectorAll("button")].find((b) => b.textContent === "File")!.click();
+  await vi.waitFor(() => expect(recorded()).toHaveLength(1));
+  await vi.waitFor(() => expect(m.el().querySelector(".help-ticket")).not.toBeNull());
+  return m.el();
+}
+
 /** A thread where the user asked Help and the Concierge's reply ended with a ticket block. */
 async function withTicket() {
   const m = await load();
-  m.chat.threads.set("p", [
-    { type: "sent", id: "m1", at: 1, text: "@help my project says offline", to: "p", label: "Concierge" },
-    { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: TICKET_REPLY },
-  ]);
+  m.chat.threads.set("p", [...asked]);
   m.draw();
   await vi.waitFor(() => expect(m.draw().querySelector(".help-card pre")!.textContent).toBe(preview.diagnostics));
   return { ...m, el: m.draw };
@@ -53,13 +81,18 @@ describe("@help in chat", () => {
     vi.resetModules();
     call.mockClear();
     store.clear();
+    kept = {};
+    keeps = true;
+    unreadable = false;
+    slow = null;
+    app.state.joined = null;
     app.state.role = "host";
     app.state.projects = [p];
     app.state.selected = "p";
     app.state.status = new Map([["p", sous]]);
   });
 
-  it("the account menu's Help posts @help as the user and Help answers 'How can I help?'", async () => {
+  it("the sidebar's Help posts @help as the user and Help answers 'How can I help?'", async () => {
     const m = await load();
     m.chat.threads.set("p", []);
     const { openHelp } = await import("./helpCard");
@@ -68,12 +101,58 @@ describe("@help in chat", () => {
     expect(recorded().map((e) => [e.role, e.from, e.text])).toEqual([["me", "me", "@help"], ["bot", "Help", "How can I help?"]]);
     const el = m.draw();
     const help = [...el.querySelectorAll(".msg")].at(-1)!;
-    expect(help.querySelector(".who .help-name")!.textContent).toBe("Help");
-    expect(help.querySelector(".who .help-name svg")).not.toBeNull();
+    expect(help.querySelector(".who > b")!.textContent).toBe("Help");
+    expect(help.querySelector(".who > .msg-face svg")).not.toBeNull();
     expect(help.textContent).not.toContain("via Plow");
     expect(help.textContent).not.toContain("another project");
     expect(help.classList.contains("other")).toBe(false);
     expect(m.report.reportModal()).toBeNull();
+  });
+
+  it("the greeting offers the chat box and no button whose piece isn't ready", async () => {
+    const m = await load();
+    m.chat.threads.set("p", []);
+    await m.sendMessage(p as never, "@help");
+    const offers = m.draw().querySelector(".help-offers")!;
+    expect(offers.textContent).toBe("Try:Asking me anything in the chat box below");
+    expect(offers.querySelector("button")).toBeNull();
+  });
+
+  it("each ready offer's button opens its piece in this project with the box's first words", async () => {
+    const m = await load();
+    const help = await import("../help");
+    const opened: [string, string, string][] = [];
+    for (const key of ["dm", "ticket", "logs"] as const) help.provideHelpOffer(key, (q, prefill) => opened.push([key, q.id, prefill]));
+    m.chat.threads.set("p", []);
+    await m.sendMessage(p as never, "@help");
+    const offers = m.draw().querySelector(".help-offers")!;
+    expect([...offers.querySelectorAll("li")].map((li) => li.textContent)).toEqual([
+      "Asking me anything in the chat box below",
+      "Send a DM (bugs, feature requests, feedback, kudos) to @DROdio, the founder of Yoke Send DM",
+      "Create a support ticket Create ticket",
+      "Copy Yoke logs to clipboard (great for troubleshooting with Claude Code or Codex) Copy Logs",
+    ]);
+    expect(offers.querySelector('[data-offer="dm"] .person-mention')!.textContent).toBe("@DROdio");
+    for (const b of offers.querySelectorAll<HTMLButtonElement>("button.help-offer")) b.click();
+    expect(opened).toEqual([
+      ["dm", "p", "Hey @DROdio, I wanted to share this with you..."],
+      ["ticket", "p", "I need support for..."],
+      ["logs", "p", ""],
+    ]);
+    // Nothing went to the main chat: no message sent, nothing new recorded.
+    expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
+    expect(recorded()).toHaveLength(2);
+    help.provideHelpOffer("ticket", null);
+    expect([...m.draw().querySelectorAll(".help-offers button")].map((b) => b.textContent)).toEqual(["Send DM", "Copy Logs"]);
+  });
+
+  it("only Help's greeting carries the offers, not its other lines", async () => {
+    const m = await load();
+    m.chat.threads.set("p", [
+      { type: "bot", id: "h1", at: 1, alias: "help", role: "me", from: "me", text: "@help" },
+      { type: "bot", id: "h1", at: 2, alias: "help", role: "bot", from: "Help", text: "Filed. Your ticket is at https://yoke.is/support/t/#abc." },
+    ] as never);
+    expect(m.draw().querySelector(".help-offers")).toBeNull();
   });
 
   it("Help brings the chat into view from the board or a form", async () => {
@@ -133,19 +212,85 @@ describe("@help in chat", () => {
     expect(card.querySelector<HTMLInputElement>("input[name=include]")!.checked).toBe(true);
   });
 
-  it("File sends what the preview showed, then Help gives the ticket link and the card goes", async () => {
+  it("File sends what the preview showed, then the card gives way to the ticket's link", async () => {
     const m = await withTicket();
-    const card = m.el().querySelector(".help-card")!;
-    card.querySelector<HTMLInputElement>("input[name=email]")!.value = "pat@example.com";
-    [...card.querySelectorAll("button")].find((b) => b.textContent === "File")!.click();
-    await vi.waitFor(() => expect(recorded()).toHaveLength(1));
-    const sent = (call.mock.calls.find(([c]) => c === "report_send")![1] as { report: unknown }).report;
-    expect(sent).toEqual({ email: "pat@example.com", subject: "Kitchen unreachable after update", message: "After updating to 0.1.3 the project shows offline.\nRestarting didn't help.", diagnostics: preview.diagnostics });
-    expect(recorded()[0]).toMatchObject({ from: "Help", text: expect.stringContaining("https://yoke.is/support/t/#abc") });
+    const after = await fileIt(m);
+    const sent = call.mock.calls.find(([c]) => c === "report_send")![1];
+    expect(sent).toEqual({
+      report: { email: "pat@example.com", subject: "Kitchen unreachable after update", message: "After updating to 0.1.3 the project shows offline.\nRestarting didn't help.", diagnostics: preview.diagnostics },
+      help: "m1",
+    });
+    expect(recorded()[0]).toMatchObject({ from: "Help", text: expect.stringMatching(/^Filed\./) });
     expect(store.get("yoke.report.email")).toBe("pat@example.com");
-    const after = m.el();
     expect(after.querySelector(".help-card")).toBeNull();
-    expect([...after.querySelectorAll(".msg")].at(-1)!.querySelector("a")!.getAttribute("data-href")).toBe("https://yoke.is/support/t/#abc");
+    expect(after.querySelector(".help-ticket a")!.getAttribute("data-href")).toBe(LINK);
+  });
+
+  it("what filing adds to the chat holds no ticket link, and the person who filed still has it after a restart", async () => {
+    await fileIt(await withTicket());
+    const thread = recorded();
+    expect(JSON.stringify(thread)).not.toContain("support/t/");
+    vi.resetModules();
+    const m = await load();
+    m.chat.threads.set("p", [...asked, ...thread] as never);
+    m.draw();
+    await vi.waitFor(() => expect(m.draw().querySelector(".help-ticket a")?.getAttribute("data-href")).toBe(LINK));
+    // Another person in the project sees that it was filed, and no link.
+    app.state.joined = { room: "p", member: "sam", name: "Sam", access: "viewer", admitted: true, outbox: [] };
+    const theirs = m.draw();
+    expect(theirs.textContent).toContain("Filed.");
+    expect(theirs.querySelector(".help-ticket")).toBeNull();
+  });
+
+  it("says so when the link couldn't be saved, or the saved ones can't be read", async () => {
+    keeps = false;
+    const after = await fileIt(await withTicket());
+    expect(after.querySelector(".help-ticket a")!.getAttribute("data-href")).toBe(LINK);
+    expect(after.querySelector(".help-ticket")!.textContent).toContain("couldn't save this link");
+    const thread = recorded();
+    for (const [broken, says] of [[false, "doesn't have this ticket's link"], [true, "couldn't read"]] as const) {
+      vi.resetModules();
+      unreadable = broken;
+      const m = await load();
+      m.chat.threads.set("p", [...asked, ...thread] as never);
+      m.draw();
+      await vi.waitFor(() => expect(m.draw().querySelector(".help-ticket")?.textContent).toContain(says));
+    }
+  });
+
+  it("a link that couldn't be saved stays when another ticket is filed", async () => {
+    keeps = false;
+    const m = await withTicket();
+    await fileIt(m);
+    m.chat.threads.set("p", [...m.chat.threads.get("p")!, ...asked.map((e) => ({ ...e, id: "m2", at: e.at + 10 }))] as never);
+    m.draw();
+    await vi.waitFor(() => expect(m.draw().querySelector(".help-card pre")!.textContent).toBe(preview.diagnostics));
+    const card = m.draw().querySelector(".help-card")!;
+    [...card.querySelectorAll("button")].find((b) => b.textContent === "File")!.click();
+    await vi.waitFor(() => expect(recorded()).toHaveLength(2));
+    await vi.waitFor(() => expect(m.draw().querySelectorAll(".help-ticket a")).toHaveLength(2));
+  });
+
+  it("the link is found again though Help's line about it wasn't saved", async () => {
+    await fileIt(await withTicket());
+    vi.resetModules();
+    const m = await load();
+    m.chat.threads.set("p", [...asked]);
+    m.draw();
+    await vi.waitFor(() => expect(m.draw().querySelector(".help-ticket a")?.getAttribute("data-href")).toBe(LINK));
+    // It is filed: nothing offers to file it again.
+    expect(m.draw().querySelector(".help-card")).toBeNull();
+  });
+
+  it("a slow first read of the saved links doesn't hide one filed meanwhile", async () => {
+    let answer!: () => void;
+    slow = new Promise<void>((r) => (answer = r));
+    const m = await withTicket();
+    slow = null;
+    await fileIt(m);
+    answer();
+    await new Promise((r) => setTimeout(r));
+    expect(m.draw().querySelector(".help-ticket a")!.getAttribute("data-href")).toBe(LINK);
   });
 
   it("unticking diagnostics previews and sends none", async () => {

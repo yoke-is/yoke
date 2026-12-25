@@ -12,7 +12,7 @@ afterEach(async () => {
 const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 it("renders agent references in sent and reply prose and rechecks the current project's roster on redraw", async () => {
  const { chat } = await import("../chat");
- const { chatView } = await import("./chatView");
+ const { chatView } = await import("./threadTestHelpers");
  app.state.projects = [project];
  app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "cx-g", role: "cook", backend: "codex", state: "idle", active: null }] });
  app.state.status.set("other", { kitchen_id: "other", agents: [{ name: "AP", role: "cook", backend: "claude", state: "idle", active: null }] });
@@ -22,7 +22,7 @@ it("renders agent references in sent and reply prose and rechecks the current pr
  const reply = view.querySelector<HTMLButtonElement>('[data-msg="ask-agents#0"] li .agent-pill');
  expect(sent?.textContent).toBe("cx-g"); expect(reply?.textContent).toBe("cx-g");
  expect(view.querySelectorAll(".agent-pill")).toHaveLength(2);
- reply!.click(); expect(openLive).toHaveBeenCalledWith(project, "cx-g");
+ reply!.click(); expect(openLive).not.toHaveBeenCalled(); expect((await import("./agentPanel")).agentPanelFor("p")).toEqual({ project: "p", cook: "cx-g" });
  app.state.status.set("p", { kitchen_id: "k", agents: [] });
  expect(chatView(project).querySelector(".agent-pill")).toBeNull();
  app.state.status.delete("p");
@@ -33,7 +33,7 @@ it("renders agent references in sent and reply prose and rechecks the current pr
 
 it("refreshes pill status colors from the same task and live state as the agents panel", async () => {
  const { chat } = await import("../chat");
- const { chatView } = await import("./chatView");
+ const { chatView } = await import("./threadTestHelpers");
  const { markColor } = await import("./agentColor");
  const agent = { name: "cx-g", role: "cook" as const, backend: "codex", state: "busy" as const, active: null };
  app.state.projects = [project];
@@ -44,7 +44,7 @@ it("refreshes pill status colors from the same task and live state as the agents
   const live = app.state.status.get("p").agents[0];
   expect(pill.title).toBe(markColor(project as never, live).why);
   expect(pill.title).not.toBe("");
-  expect(pill.getAttribute("aria-label")).toBe(`Live view of cx-g: ${pill.title}`);
+  expect(pill.getAttribute("aria-label")).toBe(`Details for cx-g: ${pill.title}`);
   return pill.className;
  };
  expect(markColor(project as never, agent).color).toBe("green");

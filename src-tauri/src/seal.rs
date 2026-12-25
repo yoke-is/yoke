@@ -42,11 +42,11 @@ impl std::fmt::Display for SealError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             SealError::Open => {
-                "this message can't be opened with the room key (wrong key, or changed on the way)"
+                "this message can't be opened with the project's key (wrong key, or changed on the way)"
             }
             SealError::Version => UPDATE_REQUIRED,
-            SealError::Malformed => "this message isn't a sealed room message",
-            SealError::Epoch(_) => "this message was sealed with another of the room's keys",
+            SealError::Malformed => "this message isn't a sealed project message",
+            SealError::Epoch(_) => "this message was sealed with another of the project's keys",
         })
     }
 }

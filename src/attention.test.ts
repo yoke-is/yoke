@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { call, showNotice, state, toast } = vi.hoisted(() => ({ call: vi.fn(async () => {}), showNotice: vi.fn(), state: { mode: { kind: "view" }, view: "chat", projects: [] as { id: string; name: string }[], selected: null as string | null, role: "host" }, toast: vi.fn() }));
 vi.mock("./app", () => ({ call, select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), showNotice, state }));
 vi.mock("./components/toast", () => ({ toast }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 const { Attention, QUIET_MS, bannerAboutTask, firstLine, itemsIn, tellAboutTask } = await import("./attention");
-import { HOST, ROOM_MARKER, type Author, type ChatEvent } from "./thread";
+import { authoredMentions, HOST, ROOM_MARKER, turns, type Author, type ChatEvent } from "./thread";
 
 const sam: Author = { id: "m-sam", name: "Sam", role: "guest" };
 const sent = (id: string, author: Author = HOST): ChatEvent => ({ type: "sent", id, at: 1, text: `ask ${id}`, to: "Y", label: "AD", author });
@@ -19,6 +19,25 @@ describe("itemsIn", () => {
     const events = [sent("a"), reply("a", "note", false, "a.1.md"), reply("a", "Done."), sent("b", sam), reply("b", "Hi Sam."), sent("c"), reply("c", `${ROOM_MARKER}\nnot for me`)];
     expect(itemsIn(events, HOST).map((i) => i.key)).toEqual(["sent|b", "reply|a|a.md"]);
     expect(itemsIn(events, sam).map((i) => i.key)).toEqual(["sent|a", "sent|c", "reply|b|b.md"]);
+  });
+  it("folds a thread with nothing quiet in it once, for the chat too, and leaves quiet posts out", () => {
+    let folds = 0;
+    const ask = Object.defineProperty(sent("a"), "to", { enumerable: true, get: () => (folds++, "Y") });
+    const events = [ask, reply("a", "Done.")];
+    expect(itemsIn(events, HOST).map((i) => i.key)).toEqual(["reply|a|a.md"]);
+    turns(events);
+    expect(folds).toBe(1);
+    expect(itemsIn([...events, posted("q", "<!-- yoke:quiet -->\nRoutine?")], HOST).map((i) => i.key)).toEqual(["reply|a|a.md"]);
+  });
+  it("looks for a mention only in a message with an @, and not in its code", () => {
+    const split = vi.spyOn(String.prototype, "split");
+    try {
+      expect(authoredMentions("No one is named here.\n\nNor `here`.")).toEqual([]);
+      expect(split).not.toHaveBeenCalled();
+    } finally {
+      split.mockRestore();
+    }
+    expect(authoredMentions("Ask @Mark, not `@Ada`.")).toEqual(["mark"]);
   });
   // presence.rs reads the same cases, so Away texts exactly the posts this Mac announces.
   it.each(JSON.parse(readFileSync(new URL("../test-fixtures/unasked-posts.json", import.meta.url), "utf8")) as { name: string; text: string; notifies: boolean }[])(
@@ -53,7 +72,7 @@ it("a task's news is in sight on whatever page is open while Yoke is in front, a
   vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => main });
   const news = { title: "Done: task-ab1 Ship it · Proj", body: "You're on its Informed list." };
   const said = ["Done: task-ab1 Ship it · Proj: You're on its Informed list."];
-  const toasted = [...said, { lines: true }];
+  const toasted = [...said, { lines: true, plain: true }];
   const tell = () => {
     for (const f of [call, showNotice, toast]) f.mockClear();
     tellAboutTask("p", news.title, news.body);
@@ -122,7 +141,7 @@ it("news told only by banner while Yoke was in the background is said in the win
   listeners.get("w:focus")!();
   // One under another, never one run-on paragraph.
   const both = "Done: task-ab1 Ship it · Proj\nBlocked: task-cd2 Test it · Proj: You're on its Informed list.\n2 tasks changed · Proj:\nBlocked: task-ef3 Fix it\nDone: task-gh4 Tag it";
-  expect([showNotice.mock.calls, toast.mock.calls]).toEqual([[[both]], [[both, { lines: true }]]]);
+  expect([showNotice.mock.calls, toast.mock.calls]).toEqual([[[both]], [[both, { lines: true, plain: true }]]]);
   // Said once.
   listeners.get("visibilitychange")!();
   expect(showNotice).toHaveBeenCalledTimes(1);
@@ -141,7 +160,7 @@ it("a mention in a project not on screen is a notice in the window while Yoke is
   noteThread("q", [], HOST);
   for (const f of [call, toast]) f.mockClear();
   noteThread("q", [said("a", "@Mark can you check the copy?")], HOST);
-  expect(toast.mock.calls).toEqual([["Sam mentioned you in Site: @Mark can you check the copy?"]]);
+  expect(toast.mock.calls).toEqual([["Sam mentioned you in Site: @Mark can you check the copy?", { plain: true }]]);
   expect(call.mock.calls.filter((c: unknown[]) => c[0] === "notify")).toEqual([]);
   // In the project's chat it is in sight already: no notice.
   state.selected = "q";
@@ -151,6 +170,187 @@ it("a mention in a project not on screen is a notice in the window while Yoke is
   state.projects = [];
   state.selected = null;
   vi.unstubAllGlobals();
+});
+
+describe("a mention in a channel that isn't on screen", () => {
+  const said = (id: string, text: string): ChatEvent => ({ ...sent(id, sam), text } as ChatEvent);
+  const placed: Record<string, string> = {};
+  const channels = {
+    of: (_: string, id: string) => placed[id],
+    shown: vi.fn((): string | null => "general"),
+    listed: vi.fn((): ((id: string) => boolean) | null => null),
+    name: (_: string, c: string) => ({ general: "General", design: "Design review" })[c] ?? c,
+    refresh: vi.fn(async () => {}),
+  };
+  let front = true;
+  let thread = 0;
+  const banners = () => call.mock.calls.filter((c: unknown[]) => c[0] === "notify").map((c: unknown[]) => c[1]);
+  const badge = () => (call.mock.calls.filter((c: unknown[]) => c[0] === "set_badge").at(-1) as unknown[] | undefined)?.[1];
+  /** Opens a new project's chat, as the host or an invited person, with nothing said yet. */
+  const open = async (role: "host" | "guest") => {
+    const attention = await import("./attention");
+    attention.mentionHandlesFrom(() => ["Mark"]);
+    attention.channelsFrom(channels);
+    const id = `c${++thread}`;
+    Object.assign(state, { role, projects: [{ id, name: "Site" }], selected: role === "host" ? id : null, joined: { room: id }, view: "chat" });
+    state.mode.kind = "view";
+    const viewer: Author = role === "host" ? HOST : { id: "m-mark", name: "Mark", role: "guest" };
+    attention.noteThread(id, [], viewer);
+    attention.noteSeen([id]);
+    for (const f of [call, toast, channels.refresh]) f.mockClear();
+    return { id, note: (events: ChatEvent[]) => attention.noteThread(id, events, viewer), see: () => attention.noteSeen([id]) };
+  };
+  beforeEach(() => {
+    front = true;
+    for (const k of Object.keys(placed)) delete placed[k];
+    channels.shown.mockReturnValue("general");
+    channels.listed.mockReturnValue(null);
+    channels.refresh.mockImplementation(async () => {});
+    vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => ({ inert: false }) });
+  });
+  afterEach(() => {
+    Object.assign(state, { role: undefined, projects: [], selected: null, joined: undefined });
+    vi.unstubAllGlobals();
+  });
+
+  it.each(["host", "guest"] as const)("is a notice in the window naming the channel, while the %s has another one open", async (role) => {
+    const { note, see } = await open(role);
+    placed.a = "design";
+    note([said("a", "@Mark can you check the copy?")]);
+    expect(toast.mock.calls).toEqual([["Sam mentioned you in #Design review: @Mark can you check the copy?", { plain: true }]]);
+    expect(banners()).toEqual([]);
+    // It stays on the badge until its channel is opened.
+    see();
+    expect(badge()).toEqual({ count: 1 });
+    channels.shown.mockReturnValue("design");
+    see();
+    expect(badge()).toEqual({ count: null });
+  });
+
+  it("waits while the list of threads is shown, but for one in the thread open beside it", async () => {
+    const { note, see } = await open("host");
+    Object.assign(placed, { a: "general", b: "general" });
+    channels.listed.mockReturnValue((id) => id === "b");
+    note([said("a", "@Mark one"), said("b", "@Mark two")]);
+    expect(toast.mock.calls).toEqual([["Sam mentioned you in #General: @Mark one", { plain: true }]]);
+    see();
+    expect(badge()).toEqual({ count: 1 });
+    channels.listed.mockReturnValue(null);
+    see();
+    expect(badge()).toEqual({ count: null });
+  });
+
+  it.each(["host", "guest"] as const)("is a banner while Yoke isn't in front, for the %s", async (role) => {
+    const { id, note, see } = await open(role);
+    placed.a = "design";
+    front = false;
+    note([said("a", "@Mark can you check the copy?")]);
+    expect(banners()).toEqual([{ thread: id, title: "Sam mentioned you · Site", body: "@Mark can you check the copy?", message: "a" }]);
+    expect(toast).not.toHaveBeenCalled();
+    // Back in front on General, it is still waiting in Design review.
+    front = true;
+    see();
+    expect(badge()).toEqual({ count: 1 });
+  });
+
+  it("has its channel read when told from elsewhere, so opening it finds it", async () => {
+    const { note } = await open("host");
+    front = false;
+    note([said("a", "@Mark one")]);
+    expect(banners()).toHaveLength(1);
+    expect(channels.refresh).toHaveBeenCalledTimes(1);
+    placed.b = "design";
+    note([said("a", "@Mark one"), said("b", "@Mark two"), said("c", "hello")]);
+    expect(banners()).toHaveLength(2);
+    expect(channels.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("isn't told in the channel on screen, or in a chat that shows the whole thread", async () => {
+    const { note } = await open("host");
+    placed.a = "design";
+    channels.shown.mockReturnValue("design");
+    note([said("a", "@Mark here")]);
+    channels.shown.mockReturnValue(null);
+    placed.b = "elsewhere";
+    note([said("a", "@Mark here"), said("b", "@Mark there")]);
+    expect(toast).not.toHaveBeenCalled();
+    expect(badge()).toBeUndefined();
+  });
+
+  it("reads the channels again for a message with none recorded, and tells it once", async () => {
+    const { note } = await open("host");
+    let read = () => {};
+    channels.refresh.mockImplementation(() => new Promise<void>((done) => { read = done; }));
+    const events = [said("a", "@Mark can you check the copy?")];
+    note(events);
+    note([...events, said("b", "hello")]);
+    expect(channels.refresh).toHaveBeenCalledTimes(1);
+    expect(toast).not.toHaveBeenCalled();
+    placed.a = "design";
+    read();
+    await vi.waitFor(() => expect(toast.mock.calls).toEqual([["Sam mentioned you in #Design review: @Mark can you check the copy?", { plain: true }]]));
+    note([...events, said("b", "hello")]);
+    expect(toast).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads them once more for a mention that came during a read, which may not have it", async () => {
+    const { note } = await open("host");
+    const reads: (() => void)[] = [];
+    channels.refresh.mockImplementation(() => new Promise<void>((done) => { reads.push(done); }));
+    note([said("a", "@Mark one")]);
+    note([said("a", "@Mark one"), said("b", "@Mark two")]);
+    reads[0]();
+    await vi.waitFor(() => expect(reads).toHaveLength(2));
+    expect(toast).not.toHaveBeenCalled();
+    placed.b = "design";
+    reads[1]();
+    await vi.waitFor(() => expect(toast.mock.calls).toEqual([["Sam mentioned you in #Design review: @Mark two", { plain: true }]]));
+    await new Promise((done) => setTimeout(done));
+    expect(reads).toHaveLength(2);
+  });
+
+  it("keeps one from while away on the badge until its channel is known, whichever the banner names", async () => {
+    const { note, see } = await open("host");
+    let read = () => {};
+    channels.refresh.mockImplementation(() => new Promise<void>((done) => { read = done; }));
+    front = false;
+    placed.b = "general";
+    note([said("a", "@Mark one"), said("b", "@Mark two")]);
+    expect(banners()).toHaveLength(1);
+    expect(channels.refresh).toHaveBeenCalledTimes(1);
+    front = true;
+    see();
+    expect(badge()).toEqual({ count: 1 });
+    // Known to be in General, on screen, it is read.
+    read();
+    await vi.waitFor(() => expect(badge()).toEqual({ count: null }));
+  });
+
+  it("leaves the badge when General opens, though it came before an invited person's channels did", async () => {
+    const { note, see } = await open("guest");
+    channels.shown.mockReturnValue(null);
+    front = false;
+    note([said("a", "@Mark one")]);
+    await new Promise((done) => setTimeout(done));
+    expect(badge()).toEqual({ count: 1 });
+    channels.shown.mockReturnValue("general");
+    front = true;
+    see();
+    expect(badge()).toEqual({ count: null });
+  });
+
+  it("is in General when the channels still record none, or can't be read", async () => {
+    const { note } = await open("host");
+    note([said("a", "@Mark one")]);
+    await vi.waitFor(() => expect(channels.refresh).toHaveBeenCalledTimes(1));
+    channels.refresh.mockImplementation(async () => { throw new Error("offline"); });
+    note([said("a", "@Mark one"), said("b", "@Mark two")]);
+    await new Promise((done) => setTimeout(done));
+    expect(toast).not.toHaveBeenCalled();
+    channels.shown.mockReturnValue("design");
+    note([said("a", "@Mark one"), said("b", "@Mark two"), posted("p", "@Mark three")]);
+    expect(toast.mock.calls).toEqual([["Concierge mentioned you in #General: @Mark three", { plain: true }]]);
+  });
 });
 
 describe("Attention", () => {

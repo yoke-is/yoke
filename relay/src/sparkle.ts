@@ -1,4 +1,5 @@
 import { verifyToken } from "./clerk";
+import { creditAccount } from "./creditAccount";
 import type { Env } from "./index";
 import { jsonWithin } from "./body";
 
@@ -6,6 +7,8 @@ export interface SparkleEnv {
   /** Worker secret; never sent to a device or kept in a room. */
   SPARKLE_PARTNER_KEY?: string;
   SPARKLE_API_URL?: string;
+  /** "dry-run" logs which of Yoke's moments an organization needs and writes none. */
+  SPARKLE_MOMENTS?: string;
 }
 
 const json = (data: unknown, status: number) => new Response(JSON.stringify(data), {
@@ -19,17 +22,21 @@ export async function memory(request: Request, env: Env, path: string): Promise<
   if (!person) return json({ error: "unauthorized" }, 401);
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `memory:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
 
-  const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
+  const account = await creditAccount(env, person).catch(() => null);
+  if (!account) return json({ error: "memory_unavailable" }, 502);
   if ((path === "/authorize" || path === "/settle") && request.method === "POST") {
     const readBody = await jsonWithin<{ operation?: unknown; seconds?: unknown }>(request);
     if (readBody instanceof Response) return readBody;
     const body = readBody.body;
     if (typeof body?.operation !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(body.operation)) return json({ error: "invalid_operation" }, 400);
     if (path === "/authorize" && (typeof body.seconds !== "number" || !Number.isSafeInteger(body.seconds) || body.seconds < 1 || body.seconds > 2000)) return json({ error: "invalid_allowance" }, 400);
+    const started = Date.now();
     try {
       const result = path === "/authorize"
         ? await account.authorizeMemory(person.user, body.operation, body.seconds as number)
         : await account.settleMemory(body.operation);
+      // Before the app reads, so a first read already finds memories. The app waits 25 s in all.
+      if ("raw_key" in result) await account.setUpMoments(person.user, started + 12_000).catch(() => {});
       return json(result, "error" in result ? 409 : 200);
     } catch { return json({ error: "memory_unavailable" }, 502); }
   }
