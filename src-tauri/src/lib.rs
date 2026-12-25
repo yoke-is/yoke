@@ -3024,8 +3024,9 @@ async fn kitchen_status(
 }
 
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
-/// starting its agents again (`restarting`), or that it couldn't (`restart_failed`, with
-/// kitchen's words as the message, which the window puts in details).
+/// starting its agents again (`restarting`), or that it couldn't (`restart_failed`), or that they
+/// aren't running (`not_running`), both with kitchen's words as the message, which the
+/// window keeps out of its own.
 fn revive_error(down: kitchen_revive::Down) -> UiError {
     match down {
         kitchen_revive::Down::Error(e) => e.into(),
@@ -3035,6 +3036,10 @@ fn revive_error(down: kitchen_revive::Down) -> UiError {
         },
         kitchen_revive::Down::Failed(problem) => UiError {
             kind: "restart_failed".into(),
+            message: problem,
+        },
+        kitchen_revive::Down::NotRunning(problem) => UiError {
+            kind: "not_running".into(),
             message: problem,
         },
     }
@@ -10096,9 +10101,6 @@ pub fn run() {
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
         presence::PresenceLoop::new(project_chat::EVERY, move || {
             let running = || !s.is_stopped();
-            if !running() {
-                return;
-            }
             let changed = |project: &str| {
                 if let Some(app) = window.get() {
                     use tauri::Emitter;
