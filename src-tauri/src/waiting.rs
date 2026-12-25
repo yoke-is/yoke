@@ -51,7 +51,9 @@ pub struct Entry {
     #[serde(default)]
     pub resent: bool,
     /// A copy of a message that is a queued ticket of its own, here only while that waits: it is
-    /// never sent again from here, and its ticket is followed as any message's is.
+    /// never sent again from here, and its ticket is followed as any message's is. Also one that
+    /// was to join `ticket` and whose file may have landed though its write failed: `ticket` isn't
+    /// its own, and it is kept only so its file goes once that starts, if not before.
     #[serde(default)]
     pub first: bool,
     /// Its copy in the folder, while its own ticket waits.
@@ -261,7 +263,7 @@ pub fn ahead_in_script() -> String {
 /// What to do with a kept message, now that its ticket's state is known.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Next {
-    /// It was answered or cancelled, is a first message whose own ticket started, or may have gone
+    /// It was answered or cancelled, is a first message whose ticket started, or may have gone
     /// again and the ticket it joined is over: forget it and delete its file.
     Done,
     /// Its ticket is still queued or running: leave it.
