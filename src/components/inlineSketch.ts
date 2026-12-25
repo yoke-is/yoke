@@ -49,6 +49,11 @@ export interface SketchIO {
 /** The longer side of a history thumbnail, in pixels. */
 const THUMB = 240;
 const UNTITLED = "Untitled sketch";
+/** A sketch's name for the line about a removed one, cut so that a long one doesn't take the drawing's room. */
+const shortName = (name: string) => {
+  const letters = [...name];
+  return letters.length > 40 ? `${letters.slice(0, 39).join("").trimEnd()}…` : name || UNTITLED;
+};
 
 /** What a kept sketch is called where it is listed: its name, else its note. */
 const titleOf = (item: RemovedSketch) => item.name || item.note || UNTITLED;
@@ -171,7 +176,15 @@ class Sketch {
       this.expand(false);
       this.expander.focus();
     });
+    this.resized.observe(this.host);
     void this.start();
+  }
+
+  private readonly resized = new ResizeObserver(() => this.placeToast());
+  /** Tell inlineSketch.css how far the drawing's bottom edge is from the window's, for the toast: what
+   *  is under it (the note, a footer that may wrap, kept sketches, a removed one) varies. */
+  private placeToast() {
+    if (this.expanded) document.body.style.setProperty("--sketch-floor", `${Math.round(innerHeight - this.host.getBoundingClientRect().bottom)}px`);
   }
 
   /** Saving a draft takes a name: an unnamed sketch with strokes or a note asks for one in its title
@@ -220,6 +233,7 @@ class Sketch {
     this.expander.setAttribute("title", label);
     // WebKit doesn't focus a clicked button, so the message box may still have the focus.
     if (on) this.takeFocus();
+    this.placeToast();
   }
 
   private async start() {
@@ -390,7 +404,7 @@ class Sketch {
   /** Say why the last change failed, if it did, and which sketch was removed last, with its Undo. */
   private showRemoved() {
     const last = this.gone[0];
-    const said = [this.failure, last && `Removed ${titleOf(last)}. You can undo this for a day.`].filter(Boolean).join(" ");
+    const said = [this.failure, last && `Removed ${shortName(titleOf(last))}. You can undo this for a day.`].filter(Boolean).join(" ");
     this.removed.replaceChildren(said, ...(last ? [" ", button("Undo", () => void this.restore(last.id), "link sketch-history-undo")] : []));
     this.removed.hidden = !said;
   }
@@ -410,7 +424,7 @@ class Sketch {
       await history.remove(item.id);
       this.items = this.items.filter(kept => kept.id !== item.id);
       this.gone = [item, ...this.gone];
-    }, `Couldn't remove ${titleOf(item)}`, () => {
+    }, `Couldn't remove ${shortName(titleOf(item))}`, () => {
       const rows = this.rows();
       return (rows[Math.min(at, rows.length - 1)] ?? this.removed).querySelector<HTMLElement>(".sketch-history-remove, .sketch-history-undo");
     });
@@ -555,6 +569,7 @@ class Sketch {
 
   destroy() {
     this.disposed = true;
+    this.resized.disconnect();
     document.removeEventListener("focusin", this.keepFocus);
     clearTimeout(this.timer);
     this.editor?.destroy();

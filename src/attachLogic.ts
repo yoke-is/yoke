@@ -1,4 +1,5 @@
 // What attachments add to a message, apart from the DOM.
+import { trimSpace } from "./whiteSpace";
 
 export interface Attachment {
   /** Where the project's agents can read it. */
@@ -46,6 +47,11 @@ export interface SentFile {
 }
 
 const PICTURE = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.\d+(?:\.\d+\.\d+)?)\)$/;
+/** The picture a line of a message holds in full, as a data URL; null for any other line. */
+export function embeddedPicture(line: string): { alt: string; src: string } | null {
+  const m = PICTURE.exec(trimSpace(line));
+  return m?.[2].startsWith("data:") ? { alt: m[1], src: m[2] } : null;
+}
 const PICTURED = /\.(png|jpe?g|gif|heic|webp|tiff?|bmp|pdf)$/i;
 /** The name another Mac's copy of an attachment is saved under (capture.rs `attach`). */
 const REMOTE_COPY = /^yoke-attach-[0-9A-HJKMNP-TV-Z]{26}-/;
@@ -85,7 +91,7 @@ export function sentAttachments(text: string): { body: string; files: SentFile[]
   let end = lines.length;
   const pictures: { alt: string; src: string }[] = [];
   while (end > 0) {
-    const line = lines[end - 1].trim();
+    const line = trimSpace(lines[end - 1]);
     const m = PICTURE.exec(line);
     if (!line) end--;
     else if (m) {
