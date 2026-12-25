@@ -253,7 +253,7 @@ export class VoiceController {
   private pttSendPending = false;
   /** The hold in progress, or released and waiting for its last words: what it heard, and when
    *  it began and ended. Null whenever no hold is live. */
-  private hold: { heard: string; downAt: number; upAt: number | null } | null = null;
+  private hold: { heard: string; downAt: number; upAt: number | null; waits?: boolean } | null = null;
   /** The words of each segment held as not the owner's voice, oldest first. */
   private heldTexts: { text: string; unchecked?: Unchecked; places: string[] }[] = [];
   /** A send is in flight. Another one asked for meanwhile runs when it settles (if it
@@ -563,6 +563,8 @@ export class VoiceController {
     this.wait();
   }
   private wait(): void {
+    // A push to talk under way was begun before this, so letting go of it doesn't send either.
+    if (this.hold) this.hold.waits = true;
     this.saidBefore = new Set(this.lastSaid ? [...this.said, this.lastSaid] : this.said);
     this.resumeAfterPlayback = false;
     this.command = null;
@@ -573,8 +575,9 @@ export class VoiceController {
   }
 
   /** A voice note has the mic: what is in the box, and what was said before it but is still being
-   *  transcribed, waits for Send, since the note's words are to join it. A Send already pressed
-   *  still goes, without them. */
+   *  transcribed, waits for Send, since the note's words are to join it. A Send pressed
+   *  before it still goes, unless it is still queued when they come (`waitForSend`): it was
+   *  pressed on a draft without them. */
   noteTakesMic(): void {
     this.wait();
   }
@@ -1037,7 +1040,8 @@ export class VoiceController {
     // Words a failed send handed back may already have arrived (an unreadable reply isn't a
     // refusal), and ⌘ is every shortcut's modifier: a hold that adds nothing leaves them for Send.
     // So does one begun before the draft was to wait.
-    if (this.s.pauseWontSend && (!heard.trim() || this.saidBefore)) {
+    if (hold?.waits) this.s.pauseWontSend = true;
+    if (this.s.pauseWontSend && (!heard.trim() || hold?.waits)) {
       this.log("ptt-skipped-handed-back");
       return;
     }

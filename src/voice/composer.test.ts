@@ -1199,6 +1199,35 @@ describe("a voice note beside a box in use", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it.each(["on its words", "before anything is said"])("isn't sent by a push to talk that goes on past its words, which came %s", async (when) => {
+    const { vc, sent, say, emit, insert, quiet, box } = await beside("ptt");
+    const hold = async (...said: string[]) => {
+      vc.controller.pttDown();
+      await flush();
+      say(...said);
+      vi.setSystemTime(Date.now() + 1000);
+    };
+    const letGo = async () => {
+      vc.controller.pttUp();
+      emit({ type: "final", text: "" });
+      await quiet();
+    };
+    const first = when === "on its words" ? ["on", "off", "Then tell Ana it is ready.", "end"] : [];
+    await hold(...first);
+    insert(NOTE);
+    say("on", "off", "And thank her for it.", "end");
+    await letGo();
+    expect(sent).toEqual([]);
+    const draft = box();
+    // One that says nothing leaves it too; one begun with the note's words there sends them.
+    await hold();
+    await letGo();
+    expect(sent).toEqual([]);
+    await hold("on", "off", "Copy Sam on it as well.", "end");
+    await letGo();
+    expect(sent).toEqual([`${draft} Copy Sam on it as well.`]);
+  });
+
   it("isn't sent by a Send that was waiting for the message before it, which goes if the words aren't there yet", async () => {
     for (const came of [true, false]) {
       const went: (() => void)[] = [];
