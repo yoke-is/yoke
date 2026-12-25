@@ -233,6 +233,83 @@ describe("terminal drawer", () => {
     ]);
   });
 
+  describe("resizing", () => {
+    const on = (el: Element | Window, type: string, y: number) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientY: y }));
+    const height = () => document.querySelector<HTMLElement>(".term-drawer")!.style.height;
+    const grip = () => document.querySelector<HTMLElement>(".term-grip")!;
+    const press = (key: string) => grip().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    beforeEach(async () => {
+      vi.stubGlobal("innerHeight", 900);
+      td.toggleTerminal(here as never);
+      await flush();
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("follows a drag of the bar or its top edge, within the window, until the press ends", () => {
+      expect(height()).toBe("280px");
+      for (const [part, end] of [[".term-spacer", "pointerup"], [".term-grip", "pointercancel"], [".term-head", "blur"]]) {
+        const before = parseInt(height());
+        on(document.querySelector(part)!, "pointerdown", 600);
+        expect(document.body.classList.contains("resizing-rows"), part).toBe(true);
+        on(window, "pointermove", 550);
+        expect(height(), part).toBe(`${before + 50}px`);
+        // A redraw mid-drag keeps it.
+        app.render();
+        expect(height(), part).toBe(`${before + 50}px`);
+        window.dispatchEvent(new Event(end));
+        expect(document.body.classList.contains("resizing-rows"), part).toBe(false);
+        on(window, "pointermove", 100);
+        expect(height(), end).toBe(`${before + 50}px`);
+      }
+      on(grip(), "pointerdown", 600);
+      on(window, "pointermove", -5000);
+      expect(height()).toBe("640px");
+      on(window, "pointermove", 5000);
+      expect(height()).toBe("120px");
+      on(window, "pointerup", 5000);
+    });
+
+    it("keeps the height picked while the chat holds it lower, until a drag or key changes what shows", () => {
+      const drawer = document.querySelector<HTMLElement>(".term-drawer")!;
+      // A long draft leaves the drawer at most 200px.
+      let room = 200;
+      drawer.getBoundingClientRect = () => ({ height: Math.min(room, parseInt(drawer.style.height)) }) as DOMRect;
+      press("ArrowUp");
+      expect(height()).toBe("280px");
+      for (const y of [600, 500]) {
+        on(grip(), "pointerdown", 600);
+        on(window, "pointermove", y);
+        on(window, "pointerup", y);
+        expect(height(), `moved to ${y}`).toBe("280px");
+      }
+      app.render();
+      expect(height()).toBe("280px");
+      press("ArrowDown");
+      expect(height()).toBe("176px");
+      room = 900;
+      app.render();
+      expect(height()).toBe("176px");
+    });
+
+    it("leaves a press on the bar's buttons to them", () => {
+      for (const b of document.querySelectorAll(".term-head button")) {
+        on(b, "pointerdown", 600);
+        on(window, "pointermove", 500);
+        expect(height(), b.className).toBe("280px");
+        on(window, "pointerup", 500);
+      }
+    });
+
+    it("moves with the arrow keys, and says its height", () => {
+      expect(["aria-valuenow", "aria-valuemin", "aria-valuemax"].map((a) => grip().getAttribute(a))).toEqual(["280", "120", "640"]);
+      press("ArrowUp");
+      expect([height(), grip().getAttribute("aria-valuenow")]).toEqual(["304px", "304"]);
+      press("ArrowDown");
+      press("ArrowDown");
+      expect([height(), grip().getAttribute("aria-valuenow")]).toEqual(["256px", "256"]);
+    });
+  });
+
   it("opens another tab with +, and closing tabs ends their shells and then the drawer", async () => {
     td.toggleTerminal(here as never);
     await flush();

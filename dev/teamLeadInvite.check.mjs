@@ -25,7 +25,7 @@ try {
   const dialog = page.locator('[role="dialog"][aria-label^="Share the "]');
   const cards = dialog.locator('.share-role');
   await cards.nth(3).waitFor();
-  assert.deepEqual(await dialog.locator('.share-role-name').allInnerTexts(), ['Owner', 'Team lead', 'Collaborator', 'Viewer']);
+  assert.deepEqual(await dialog.locator('.share-role-name').allInnerTexts(), ['Admin', 'Team lead', 'Collaborator', 'Viewer']);
   const lead = cards.filter({ hasText: 'Team lead' });
   assert.equal(await lead.locator('.share-role-can').innerText(), 'Can add, like a Collaborator for now');
   // Two by two, nothing wider than the dialog, at the window's default and its narrowest.
@@ -68,7 +68,7 @@ try {
   await lead.getByRole('button', { name: 'Close Team lead link details' }).click();
 
   const pick = dialog.locator('select.room-role');
-  assert.deepEqual(await pick.locator('option').allInnerTexts(), ['Owner', 'Team lead', 'Collaborator', 'Viewer']);
+  assert.deepEqual(await pick.locator('option').allInnerTexts(), ['Admin', 'Team lead', 'Collaborator', 'Viewer']);
   await pick.selectOption('lead');
   await dialog.locator('input.room-email').fill('lee@example.com');
   await dialog.getByRole('button', { name: 'Email invite' }).click();

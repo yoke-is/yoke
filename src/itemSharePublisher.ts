@@ -8,6 +8,7 @@ import { openSecretShare, type SecretShareLink } from "./components/secretShare"
 import { shareMentionTable, type ShareMention } from "./itemShareMentionsLogic";
 import { peopleMentions } from "./people";
 import { roleIn } from "./role";
+import { threadLinked } from "./threadLogic";
 import { signedIn, signedInPerson, signInAgain } from "./signin";
 
 type SelectedItem = {
@@ -67,7 +68,7 @@ function copyWhenMade(): { give: (url: string | null) => void; copied: Promise<b
 
 export const itemSharePublisher = {
   canShare,
-  open({ project, kind, id, title, text, author, people = [] }: SelectedItem, opener: HTMLButtonElement): Promise<boolean> {
+  open({ project, kind, id, title, text, author, people = [] }: SelectedItem, opener: HTMLButtonElement, again = false): Promise<boolean> {
     if (!canShare(project) || !opener.isConnected) return Promise.resolve(false);
     const opening = ++latestOpen;
     const selectionIsCurrent = () => latestOpen === opening && canShare(project);
@@ -75,7 +76,8 @@ export const itemSharePublisher = {
     const item = { id: project, target: { kind, id } };
     // Signing in first takes too long for the click to still count, so that path opens without copying
     // or making a link.
-    const clip = signedInPerson() ? copyWhenMade() : null;
+    // Made again from the notice, the new link isn't copied: the press wasn't on this item.
+    const clip = signedInPerson() && !again ? copyWhenMade() : null;
 
     // The click's own attempt may sign in again once; the attempt after that comes too late for the
     // click's clipboard write, which has ended by then.
@@ -115,7 +117,7 @@ export const itemSharePublisher = {
           const { who, names } = mentionTable(project);
           return { title, text, who, people: [...new Set([...names, ...people])], ...(kind === "message" ? { author: author ?? "" } : {}) };
         };
-        openSecretShare({ title, ...copies, ...audit, link: link ?? undefined, membersApart }, {
+        openSecretShare({ title, ...copies, ...audit, ...(kind === "message" && threadLinked(id) !== null ? { thread: true } : {}), link: link ?? undefined, membersApart }, {
           addressLink: (visibility, hide, signal) =>
             change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide, address: true }),
           createLink: (visibility, hide, signal) =>
@@ -126,7 +128,7 @@ export const itemSharePublisher = {
           revokeLink: (_link, signal) => change<void>("item_share_revoke", signal),
         // Only the click's own attempt, while its clipboard write is live, makes a link. After a sign-in
         // the person may have moved on, so the dialog waits for them to press Create link.
-        }, fromClick && clip ? { create: true, made: clip.give, copied: clip.copied } : {});
+        }, again ? { again } : fromClick && clip ? { create: true, made: clip.give, copied: clip.copied } : {});
         return true;
       } catch (e) {
         if (!sameAccount() || !openingIsCurrent()) return false;

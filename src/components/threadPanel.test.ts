@@ -75,6 +75,72 @@ describe("the thread panel", () => {
     expect([...document.querySelectorAll<HTMLElement>(".thread [data-msg]")].map((m) => m.dataset.msg)).toEqual(["a", "z"]);
   });
 
+  describe("its secret link", () => {
+    const link = () => document.querySelector<HTMLButtonElement>(".thread-panel .side-panel-head [aria-label='Secret link']");
+    const quoting = (id: string) => ({ context: encodeReply({ id, source: `message|${id}`, from: "Owner", text: "x" }) });
+    async function shared(own: unknown[] = events, may = true) {
+      const { registerSecretItemPublisher } = await import("./secretLinkButton");
+      const open = vi.fn();
+      registerSecretItemPublisher({ canShare: () => may, open });
+      const t = await start();
+      t.chat.threads.set("p", own as never);
+      await t.to("a");
+      return { ...t, open };
+    }
+
+    it("shares every message in the thread, in order, and nothing else", async () => {
+      const { open, draw } = await shared();
+      const button = link()!;
+      draw();
+      expect(link(), "kept across redraws").toBe(button);
+      button.click();
+      const { text, ...target } = open.mock.calls[0][0] as { text: string };
+      expect(target).toEqual({ project: "p", kind: "message", id: "thread-a", title: expect.stringMatching(/^Thread started by Owner, .*\d:\d\d/), author: "Owner" });
+      const when = "[^*\\n]*\\d:\\d\\d[^\\n]*";
+      const said = [`Which logo\\?`, `\\*\\*AD\\*\\* · ${when}\n\nThis one\\.\n\n\\[Image: Logo\\]`, `\\*\\*Owner\\*\\* · ${when}\n\nNice`, `\\*\\*AD\\*\\* · ${when}\n\nThanks\\.`];
+      expect(text).toMatch(new RegExp(`^${said.join("\n\n---\n\n")}$`));
+    });
+
+    it("keeps the first message first, and what one leaves open away from the next", async () => {
+      const { open } = await shared([
+        sent("a", 50, "The question"), ...["Run:\n- this\n    ```\n    npm test", "```\nls\n``` x", "Done <!-- yoke:note", "The end"].map((text, i) => ({ ...answer("a", 2 + i, text), file: `a-${i}.md` })),
+      ]);
+      link()!.click();
+      const { text } = open.mock.calls[0][0] as { text: string };
+      expect(text).toMatch(/^The question\n\n---\n/);
+      expect(text).toContain("npm test\n```\n\n---");
+      expect(text, "closed already, as the page reads it").toContain("ls\n``` x\n\n---");
+      expect(text).toMatch(/Done\n\n---\n\n[^\n]*\n\nThe end$/);
+    });
+
+    it("leaves out what only the host may see, and what answers it", async () => {
+      const { open } = await shared([
+        ...events,
+        sent("i", 6, "<!-- yoke:imessage quoted Private: this names or quotes the host's iMessage. -->\nPrivate words", quoting("a")), answer("i", 7, "Private answer"),
+        sent("j", 8, "On the private one", quoting("i")), answer("j", 9, "More of it"),
+        sent("k", 10, "For everyone", quoting("a")),
+      ]);
+      link()!.click();
+      const { text } = open.mock.calls[0][0] as { text: string };
+      expect(text).toContain("For everyone");
+      expect(text).not.toMatch(/rivate|More of it/);
+      for (const id of ["i", "i#0", "j", "j#0"]) expect(document.querySelector(`.thread-panel [data-msg="${id}"] .message-secret-link`), id).toBeNull();
+      expect(document.querySelector('.thread-panel [data-msg="k"] .message-secret-link')).not.toBeNull();
+    });
+
+    it("isn't there for whoever can't share the project's messages", async () => {
+      await shared(events, false);
+      expect(document.querySelector(".thread-panel")).not.toBeNull();
+      expect(link()).toBeNull();
+    });
+
+    it("isn't there for a thread that hangs from a private message", async () => {
+      await shared([sent("a", 1, '<!-- yoke:imessage {"sent":"2026-12-22T10:00:00Z"} -->\nPrivate'), ...events.slice(1)]);
+      expect(document.querySelector(".thread-panel")).not.toBeNull();
+      expect(link()).toBeNull();
+    });
+  });
+
   it("keeps the messages it shows when a new one comes, so a picture isn't loaded again", async () => {
     const { chat, draw, to } = await start();
     await to("a");
@@ -331,6 +397,53 @@ describe("the thread panel", () => {
     expect(document.querySelector(".attach-note")!.textContent).toContain("isn't a readable PNG");
   });
 
+  it("shows your own picture on the closed thread's line, and names each agent rather than what runs it", async () => {
+    const signin = await import("../signin");
+    const me = vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "u1", name: "Ana Lee" } as never);
+    let photo: string | null = "data:me";
+    call.mockImplementation(async (cmd) => (cmd === "auth_photo" ? photo : null));
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous", state: "idle", backend: "claude" }, { name: "researcher-1", role: "eng", state: "idle", backend: "codex" }, { name: "w-2", role: "eng", state: "idle", backend: "claude" }] });
+    const faces = () => [...document.querySelectorAll<HTMLElement>(".thread .thread-bar[data-thread='a'] .thread-faces > *")];
+    const you = () => faces().find((f) => f.classList.contains("member-avatar"))!;
+    const context = encodeReply({ id: "b", source: "message|b", from: "You", text: "Nice" });
+    const more = [sent("r", 6, "And the font?", { cook: "researcher-1", label: "researcher-1", context }), answer("r", 7, "Inter."),
+      // Renamed in Yoke; one that answered in another's place; and one no longer on the roster.
+      sent("s", 8, "And the color?", { cook: "w-2", label: "Scout", context }), answer("s", 9, "Green."),
+      sent("t", 10, "Sure?", { cook: "w-2", label: "Scout", context }), { ...answer("t", 11, "Yes."), from: "gone-3" }];
+    const open = async () => {
+      const { chat, draw } = await start();
+      chat.threads.set("p", [...events, ...more] as never);
+      draw();
+    };
+    try {
+      await open();
+      await vi.waitFor(() => expect(you().querySelector("img")?.getAttribute("src")).toBe("data:me"));
+      expect(you().title).toBe("Ana Lee");
+      // As their messages are headed: the Concierge by its name in the project, another agent by its own.
+      const said = (attr: string) => faces().filter((f) => f.classList.contains("thread-agent"))
+        .map((f) => [f, ...f.querySelectorAll("*")].map((e) => e.getAttribute(attr)).filter(Boolean));
+      expect(said("title")).toEqual([["AD"], ["researcher-1"], ["Scout"]]);
+      expect(said("aria-label")).toEqual([["AD"], ["researcher-1"], ["Scout"]]);
+      const gone = faces().at(-1)!;
+      expect([gone.className, gone.title, gone.getAttribute("aria-label")]).toEqual(["member-avatar", "gone-3", "gone-3"]);
+
+      // Without a picture, the letters.
+      vi.resetModules();
+      document.body.replaceChildren();
+      vi.spyOn(await import("../signin"), "signedInPerson").mockReturnValue({ user_id: "u1", name: "Ana Lee" } as never);
+      photo = null;
+      call.mockClear();
+      await open();
+      await vi.waitFor(() => expect(call.mock.calls.some(([cmd]) => cmd === "auth_photo")).toBe(true));
+      await flush();
+      expect(you().querySelector("img")).toBeNull();
+      expect(you().textContent).toBe("AL");
+    } finally {
+      me.mockRestore();
+      app.state.status.clear();
+    }
+  });
+
   it("says on the closed thread's line that a reply is going, or got no answer", async () => {
     const { chat, to } = await start();
     const bar = () => document.querySelector<HTMLElement>(".thread .thread-bar[data-thread='a']")!.textContent;
@@ -359,6 +472,36 @@ describe("the thread panel", () => {
       expect(document.querySelector(".thread-panel .msg.pending")!.textContent).toContain("Hi");
     } finally {
       Object.assign(app.state, { role: "host", joined: undefined });
+    }
+  });
+
+  it("stays on its newest message as the message box takes room, unless the reader is further up or scrolling", async () => {
+    const watched = new Map<Element, () => void>();
+    const real = globalThis.ResizeObserver;
+    vi.stubGlobal("ResizeObserver", class { constructor(private cb: () => void) {} observe(el: Element) { watched.set(el, this.cb); } disconnect() {} });
+    try {
+      const { to } = await start();
+      await to("a");
+      const list = document.querySelector<HTMLElement>(".thread-list")!;
+      let view = 500;
+      Object.defineProperty(list, "scrollHeight", { get: () => 2000 });
+      Object.defineProperty(list, "clientHeight", { get: () => view });
+      const sized = (height: number) => { view = height; watched.get(list)!(); };
+      list.scrollTop = 1500;
+      sized(500);
+      sized(479);
+      expect(list.scrollTop).toBe(1521);
+      // Their scroll has begun, and hasn't moved the list yet.
+      list.dispatchEvent(new Event("wheel"));
+      sized(458);
+      expect(list.scrollTop).toBe(1521);
+      // Nothing more comes of it: the list follows after all.
+      await vi.waitFor(() => expect(list.scrollTop).toBe(1542), 2000);
+      list.scrollTop = 900;
+      sized(437);
+      expect(list.scrollTop).toBe(900);
+    } finally {
+      vi.stubGlobal("ResizeObserver", real);
     }
   });
 });
