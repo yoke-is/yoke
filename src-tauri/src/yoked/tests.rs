@@ -3617,18 +3617,46 @@ fn events_still_on_their_way_when_a_project_is_unfollowed_are_kept_when_it_is_fo
 }
 
 #[test]
-fn an_event_of_a_project_the_node_never_attached_or_the_server_ended_isnt_kept() {
+fn an_event_of_a_project_the_node_never_attached_isnt_kept() {
     let mut t = TwoFollowed::new();
-    let (a, never) = (t.a.clone(), "c".repeat(32));
+    let never = "c".repeat(32);
     t.event(&never, 3);
+    t.read_so_far();
+    assert_eq!(t.kept(&never), [0; 0]);
+    t.end();
+}
+
+#[test]
+fn no_event_is_missed_when_the_server_ended_a_project_just_as_it_was_followed_again() {
+    let mut t = TwoFollowed::new();
+    let (a, b) = (t.a.clone(), t.b.clone());
+    t.follow(&[&b]);
+    assert_eq!(answered(&mut t.ws), json!({"type": "detach", "project": a}));
+    t.follow(&[&a, &b]);
+    assert_eq!(
+        answered(&mut t.ws),
+        json!({"type": "attach", "project": a, "since": 9})
+    );
+    // Sent before the server read either, so the node takes it as the answer to its new attach.
     post(
         &mut t.ws,
         json!({"type": "detached", "project": a, "reason": "not_member"}),
     );
+    // The new attach's own events: the person is a member again.
     t.event(&a, 10);
     t.read_so_far();
-    assert_eq!(t.kept(&never), [0; 0]);
-    assert_eq!(t.kept(&a), [9]);
+    assert!(!t.n.shared.lock().follow.projects.contains_key(&a));
+
+    t.follow(&[&a, &b]);
+    let attach = answered(&mut t.ws);
+    assert_eq!(attach["type"], "attach", "{attach}");
+    // One already on its way, then every one after the number the node asked from.
+    t.event(&a, 11);
+    for seq in attach["since"].as_u64().unwrap() + 1..=12 {
+        t.event(&a, seq);
+    }
+    t.read_so_far();
+    assert_eq!(t.kept(&a), [9, 10, 11, 12]);
     t.end();
 }
 
