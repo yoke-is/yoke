@@ -766,6 +766,9 @@ describe("the format buttons", () => {
       ["1) milk\n2) ", "1) milk"],
       ["* milk\n* ", "* milk"],
       ["> - milk\n> - ", "> - milk"],
+      ["Here is the plan\n- ", "Here is the plan"],
+      ["1. milk\n- ", "1. milk"],
+      ["- ", "-"],
       ["Which year?\n2024. ", "Which year?\n2024."],
       ["1. How many?\n12. ", "1. How many?\n12."],
       ["- milk\n- eggs", "- milk\n- eggs"],
@@ -860,8 +863,9 @@ describe("the format buttons", () => {
       const draft = box.value;
       vc.controller.sendNow();
       await flush();
-      // A list turned on with no words yet is only its marker.
-      const got = (sent.at(-1) ?? "").replace(/^ *(-|\d+\.)$/m, "");
+      // A list turned on with no words yet is only its marker: a number's stays, and a bullet's when
+      // it is the whole message.
+      const got = (sent.at(-1) ?? "").replace(/(^|\n) *\d+\.$|^\s*-$/, "");
       const words = parseMarkdown(got).map((b) => JSON.stringify(b)).join();
       if (/[*_~]/.test(words) || got.replace(/^ *(- |\d+\. )|[*_~\s]/gm, "") !== said) shown.push(`${did.join("|")}: ${draft} => ${got}`);
     }

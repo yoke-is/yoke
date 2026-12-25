@@ -266,13 +266,16 @@ export function unpaired(ends: Ends, was: string, now: string, caret: number): F
   return { edit, ends: left.map((at) => at - gone.reduce((n, g) => n + (g.end <= at ? g.end - g.start : 0), 0)) };
 }
 
-/** The draft to send: `tidied`, and without the empty item a new line at the end of a list begins,
- *  whose marker would show as words once the space after it is trimmed. */
+/** The draft to send: `tidied`, and without an empty item on its last line, whose marker would show as
+ *  words once the space after it is trimmed. A number alone can be words ("2024. "), so it goes only
+ *  where it carries on the list above. */
 export function toSend(text: string, ends: Ends): string {
   const now = tidied(text, ends);
   const last = now.lastIndexOf("\n");
   const next = last < 0 ? "" : nextMarker(now.slice(now.lastIndexOf("\n", last - 1) + 1, last));
-  return next && now.slice(last + 1) === next ? now.slice(0, last) : now;
+  const line = now.slice(last + 1);
+  const bullet = last >= 0 && /^[-*+]\s+$/.test(line.slice(LEAD.exec(line)![0].length));
+  return bullet || (next && line === next) ? now.slice(0, last) : now;
 }
 
 /** What the item after the one on `line` begins with, or "" when `line` is no item. */
