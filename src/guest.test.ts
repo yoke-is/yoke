@@ -1433,6 +1433,64 @@ describe("a guest the host shut out leaves on their own", () => {
     expect(toasts()).toEqual([]);
   });
 
+  const arcanist = { id: "s", name: "Arcanist", path: "", remote: null };
+  const outOfTwo = () => [
+    view({ removed: true, revoked: true, host: { name: "DROdio" } }),
+    view({ room: "s", removed: true, deleted: true, host: { name: "Ada" } }),
+  ];
+  const BOTH = ["DROdio removed you from Hooli.\nAda stopped sharing Arcanist."];
+
+  it("out of two projects at start, a guest's own window tells of both once it has started over", async () => {
+    app.state.projects = [hooli, arcanist];
+    app.state.joined = outOfTwo();
+    watchGuest();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    await flush();
+    expect(toasts(), "nothing shown in the window that reloads").toEqual([]);
+    app.state.joined = [];
+    tellShutOut();
+    expect(toasts()).toEqual(BOTH);
+    document.querySelector(".toast")!.remove();
+    tellShutOut();
+    expect(toasts()).toEqual([]);
+  });
+
+  it("out of two projects at start, a Mac that also hosts tells of both together", async () => {
+    app.state.role = "host";
+    app.state.projects = [hooli, arcanist, { id: "own", name: "Mine" }];
+    app.state.joined = outOfTwo();
+    watchGuest();
+    await vi.waitFor(() => expect(app.state.joined).toEqual([]));
+    await vi.waitFor(() => expect(toasts()).toEqual(BOTH));
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("tells of the project it left when the other one's leave fails", async () => {
+    app.state.role = "host";
+    app.state.projects = [hooli, arcanist, { id: "own", name: "Mine" }];
+    app.state.joined = outOfTwo();
+    app.call.mockImplementation(async (cmd: string, a?: { id: string }) => {
+      if (cmd === "guest_leave" && a?.id === "s") throw { kind: "failed", message: "No." };
+      return null;
+    });
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toEqual(["DROdio removed you from Hooli."]));
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("holds a kept note while another project is still to be left, since that may reload the window", async () => {
+    stored.set("yoke.guest.shutOutNote", JSON.stringify([{ room: "r", note: "DROdio removed you from Hooli." }]));
+    app.state.projects = [arcanist];
+    app.state.joined = outOfTwo().slice(1);
+    tellShutOut();
+    expect(toasts()).toEqual([]);
+    watchGuest();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    app.state.joined = [];
+    tellShutOut();
+    expect(toasts()).toEqual(BOTH);
+  });
+
   it("stays when the project no longer lets their account in: signing in to the right one fixes that", async () => {
     app.state.role = "host";
     app.state.joined = [view({ removed: true, left_org: true })];
@@ -1518,7 +1576,7 @@ describe("a guest the host shut out leaves on their own", () => {
   });
 
   it("at the next start, doesn't tell of a leave that never went through", () => {
-    stored.set("yoke.guest.shutOutNote", JSON.stringify({ room: "r", note: "DROdio removed you from Hooli." }));
+    stored.set("yoke.guest.shutOutNote", JSON.stringify([{ room: "r", note: "DROdio removed you from Hooli." }]));
     app.state.joined = [view({ removed: true, revoked: true })];
     tellShutOut();
     expect(toasts()).toEqual([]);

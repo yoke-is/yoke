@@ -960,6 +960,7 @@ const cutOff = params.has("cutoff");
 // reloads starts fresh. (?removed alone stays on screen, as a removal the relay didn't confirm.)
 const removedBy = params.get("revoked");
 const LEFT_REMOVED = "mock.leftRemoved";
+const leftRooms = new Set<unknown>();
 /** What the app answers a cut-off guest's send, steer or canvas ask (`GuestRoom::ended` in guest.rs). */
 const CUT_OFF = { kind: "failed", message: "This project no longer lets your Yoke account in." };
 // ?access=viewer (or owner): the guest's role in the room; Collaborator otherwise.
@@ -1967,7 +1968,8 @@ mockIPC(async (cmd, args) => {
     }
     case "guest_leave":
       joined = joined.filter((id) => id !== a.id);
-      if (removedBy !== null) sessionStorage.setItem(LEFT_REMOVED, "1");
+      leftRooms.add(a.id);
+      if (removedBy !== null && roomsIn().every((id) => leftRooms.has(id))) sessionStorage.setItem(LEFT_REMOVED, "1");
       return null;
     // `?invite=1`: Yoke was opened with an invite link, which the window takes once.
     case "take_join_link": {
