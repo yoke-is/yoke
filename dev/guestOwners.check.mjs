@@ -18,14 +18,15 @@ try {
   await p.locator("main.directory section.dir-person[aria-label=Sam] .dir-roles").waitFor();
   const seen = await cards.evaluateAll((s) => s.map((x) => [x.getAttribute("aria-label"), x.querySelector(".dir-agent-count")?.textContent, x.querySelector(".dir-roles, p.muted")?.textContent, !!x.querySelector(".dir-inbox")]));
   for (const row of seen) console.log(row.join(" | "));
-  assert.equal(seen[0][1], "2 agents", "the host's sign-in and Mac account are one person");
+  assert.equal(seen[0][1], "2 agents", "the host's sign-in and Mac account are one person, and no one who only has the host's name");
   const others = seen.slice(1);
   const has = (name, said, inbox) => assert.ok(others.some((r) => r[0] === name && r[1] === "1 agent" && r[2].includes(said) && r[3] === inbox), `${name}: ${said}`);
   has("Sam", "Admin in", true);
   has("Ana", "Collaborator in", true);
   has("Ana", "Signed in to Yoke on the project owner's Mac", false);
   has("DROdio", "Not a member of this project", false);
-  assert.equal(seen.length, 5);
+  has("DROdio", "Signed in to Yoke on the project owner's Mac", false);
+  assert.equal(seen.length, 6);
   assert.ok(!(await p.locator("main.directory").innerText()).includes("account on"), "no signed-in owner reads as a Mac account");
   await p.screenshot({ path: `${out}/guest-owners-people.png`, animations: "disabled" });
 } finally {

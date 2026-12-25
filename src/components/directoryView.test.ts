@@ -336,18 +336,22 @@ it("never calls a signed-in owner a Mac's account to an invited Admin, and gives
   }
 });
 
-it("shows an invited Owner the host's own agents under the host: the room sends an owner's name, never their account", async () => {
+it("shows an invited Owner the host's own agents under the host by the host's word, and one with only the host's name apart", async () => {
   const { directoryView, leaveDirectory } = await import("./directoryView");
   leaveDirectory();
   const kept = app.state.status.get("q");
   try {
     app.state.selected = "q";
     // As `shared_agents` in src-tauri/src/room.rs sends it.
-    app.state.status.set("q", { agents: [{ name: "fern", role: "eng", state: "idle", owner: { name: "DROdio", this_mac: false } }] });
+    app.state.status.set("q", { agents: [
+      { name: "fern", role: "eng", state: "idle", owner: { name: "DROdio", this_mac: false, whose: "host" } },
+      { name: "moss", role: "eng", state: "idle", owner: { name: "DROdio", this_mac: false, whose: "host" } },
+      { name: "twin", role: "eng", state: "idle", owner: { name: "DROdio", this_mac: false } },
+    ] });
     for (const host_id of [null, "host-id"]) {
       app.state.joined = { room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id };
       await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Sam"]')).not.toBeNull());
-      expect([...directoryView().querySelectorAll('section[aria-label="DROdio"] .dir-agent-count')].map((n) => n.textContent)).toEqual(["1 agent"]);
+      expect([...directoryView().querySelectorAll('section[aria-label="DROdio"] .dir-agent-count')].map((n) => n.textContent)).toEqual(["2 agents", "1 agent"]);
     }
   } finally {
     app.state.status.set("q", kept);

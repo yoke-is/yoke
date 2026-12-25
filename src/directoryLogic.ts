@@ -121,8 +121,8 @@ function status(a: DirAgent): string {
  *
  * With `joined`, the viewer is an invited person and `projects` is the one project they joined:
  * the host still comes first, not as "you", and the viewer is the member `joined.member`. Whose
- * each agent is comes from the host's app (`whose`), and from the shown name only where it doesn't
- * say; a name never joins an agent to a member.
+ * each agent is comes from the host's app (`whose`); where it doesn't say, the owner is an entry of
+ * their own. A shown name never makes an agent the host's or a member's.
  */
 export function directory(host: string, viewer: Viewer | null, projects: readonly DirProject[], joined?: Joined): Person[] {
   const people: Person[] = [];
@@ -189,10 +189,10 @@ export function directory(host: string, viewer: Viewer | null, projects: readonl
       // An owner without one is this Mac's account, whose agents are the person's at this Mac.
       // An invited person goes by `whose`: the host's app takes the account id out before it sends
       // the agents (`shared_agents` in src-tauri/src/room.rs). Where it doesn't say, there is only the
-      // name, and a Mac account stays its own entry: a guest can't tell whose it is.
+      // name, which the host's namesake has too, so its owner stays an entry of their own.
       const whose = joined ? o?.whose ?? null : null;
       const mine = whose ? whose === "host" : joined
-        ? id ? (joined.hostId ? id === joined.hostId : !!owner && folded(owner) === folded(me.name)) : !owner || (!o?.this_mac && folded(owner) === folded(me.name))
+        ? id ? id === joined.hostId : !owner
         : id ? isViewer(o!, viewer) : !owner || !!o?.this_mac;
       // Each Mac's account is its own: the same name on two Macs is two accounts.
       const member = whose === "you" ? joined!.member : whose ? tagged.get(whose) : id;

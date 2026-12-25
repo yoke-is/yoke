@@ -2183,7 +2183,7 @@ mockIPC(async (cmd, args) => {
         const by = (name: string, role: string, owner: string, whose: string | undefined, this_mac = false) => ({ name, role, state: "idle", active: null, backend: "claude", owner: { name: owner, this_mac, whose } });
         return { ...status, agents: [
           by("sous", "sous", "DROdio", "host"), by("app", "eng", "dro-mac", "host", true), by("hazel", "eng", "Sam", "you"),
-          by("moss", "eng", "Ana", "tag-user_ana"), by("twin", "eng", "DROdio", "other"), by("untold", "eng", "Ana", undefined),
+          by("moss", "eng", "Ana", "tag-user_ana"), by("twin", "eng", "DROdio", "other"), by("untold", "eng", "Ana", undefined), by("unplaced", "eng", "DROdio", undefined),
         ] };
       }
       return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
