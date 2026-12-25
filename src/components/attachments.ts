@@ -2,7 +2,7 @@
 // the message box, images as thumbnails), and the notes above the box about attaching. Each
 // project keeps its own, like its draft.
 import { open } from "@tauri-apps/plugin-dialog";
-import { heldIn, placeOf } from "../threadOpen";
+import { heldIn, placeOf, spotOf } from "../threadOpen";
 import { Paperclip, SquareDashed, X } from "lucide";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/adapter";
 import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type RemovedSketch, type SketchDraft, type SketchHistoryItem } from "./inlineSketch";
@@ -16,7 +16,7 @@ import { button, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
-import { UNPLACED, currentChannel, trackUnplaced, wroteIn } from "./channelsPanel";
+import { UNPLACED, channelsWritten, currentChannel, trackUnplaced, wroteIn } from "./channelsPanel";
 import { keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
@@ -300,13 +300,26 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
 
 /** Where each of project `id`'s boxes, one per channel and thread, keeps what is attached. */
 const boxesOf = (id: string) => [...files.keys()].filter((key) => key.split("\0")[0] === id);
+/** Whether a message on its way carries `f`, which comes back with it if it isn't sent. */
+let onItsWay = (_: DraftAttachment) => false;
+export const trackSending = (carried: typeof onItsWay) => void (onItsWay = carried);
 /** Whether `f` is the picture or the drawing of sketch `sketch`. */
 const isSketch = (f: DraftAttachment, sketch: string) => !!f.path?.includes(`Sketch-${sketch}.`);
+
+/** The channel whose box, or whose thread's, attached sketch `sketch` waits in: the chat can be in
+ *  another by now. */
+function channelOfSketch(p: Project, sketch: string): string | undefined {
+  const box = boxesOf(p.id).find((key) => attached(key).some((f) => isSketch(f, sketch)));
+  if (box === undefined) return undefined;
+  const spot = box === p.id ? spotOf(p.id) : box.slice(p.id.length + 1);
+  return spot.startsWith("#") ? spot.slice(1) : channelsWritten(box)[0];
+}
 
 /** Open the attached sketch `sketch` in the editor again, with its drawing and its note (`name`).
  *  Attaching the new version takes the place of the old one when that is still in the composer. */
 export async function editSketch(p: Project, sketch: string, name: string) {
-  const { channel, thread } = here(p);
+  const { thread } = here(p);
+  const channel = channelOfSketch(p, sketch) ?? currentChannel(p.id);
   try {
     const scene = await call<string>("sketch_scene", { id: p.id, sketch });
     await draw(p, scene, channel, { sketch, note: name === UNNAMED ? "" : name, thread });
@@ -406,7 +419,8 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         const kept = attached(id).filter((f) => !old(f));
         files.set(id, at < 0 ? adding(adding(kept, image), editable) : [...kept.slice(0, at), image, editable, ...kept.slice(at)]);
         // The box on screen can be another channel's than the one the old version is in.
-        for (const box of boxesOf(p.id)) if (box !== id && attached(box).some(old)) files.set(box, attached(box).filter((f) => !old(f)));
+        const left = (f: DraftAttachment) => old(f) && !onItsWay(f);
+        for (const box of boxesOf(p.id)) if (box !== id && attached(box).some(left)) files.set(box, attached(box).filter((f) => !left(f)));
         attachedAgain(id, [image]);
         notes.delete(id);
         render();

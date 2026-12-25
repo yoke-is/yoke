@@ -76,6 +76,17 @@ vi.stubGlobal("setTimeout", (...a: Parameters<typeof setTimeout>) => {
   if (a[1] === 300) timers.push(id as never);
   return id;
 });
+/** What each window opened so far saves as it quits. One that has quit saves nothing more. */
+const quits: EventListener[] = [];
+const listen = window.addEventListener.bind(window);
+vi.stubGlobal("addEventListener", (...a: Parameters<typeof listen>) => {
+  if (a[0] === "pagehide") quits.push(a[1] as EventListener);
+  listen(...a);
+});
+const closeWindows = () => {
+  timers.splice(0).forEach((id) => clearInterval(id));
+  quits.splice(0).forEach((f) => window.removeEventListener("pagehide", f));
+};
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
 const flush = async () => {
   for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
@@ -128,7 +139,7 @@ const draw = () => document.body.replaceChildren(composer.composer(p as never));
 
 beforeEach(async () => {
   vi.resetModules();
-  timers.splice(0).forEach((id) => clearInterval(id));
+  closeWindows();
   sends = [];
   keptSketch = null;
   pastSketches = [];
@@ -1293,7 +1304,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
   const unknown = "Yoke doesn’t know which channel this sketch was drawn in. Choose where your message goes:";
   /** This window's modules, as a fresh launch loads them: nothing in memory but what the backend kept. */
   const launch = async (unseen = false) => {
-    timers.splice(0).forEach((id) => clearInterval(id));
+    closeWindows();
     vi.resetModules();
     composer = await import("./composer");
     panel = await import("./channelsPanel");
@@ -1474,7 +1485,11 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     }
   });
 
-  it.each([["whose channel nobody knows", undefined], ["of its own", "c1"]])("a new version of a sketch %s leaves no old one in a box that waits for its message to go", async (_, channel) => {
+  it.each([
+    ["whose channel nobody knows, edited while a message goes", undefined, false],
+    ["of secret's, edited while a message goes", "c1", false],
+    ["of secret's, edited from a picture left open until the message had gone", "c1", true],
+  ])("a new version of a sketch %s, leaves no old one there and asks where it goes", async (_, channel, late) => {
     const saved = ["01JF0000000000000000000001", "01JF0000000000000000000002"].map((id) => `/tmp/Sketch-${id}.png`);
     const usual = call.getMockImplementation()!;
     let saves = 0;
@@ -1495,17 +1510,95 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
       await go("general");
       expect(pictures()).toEqual([saved[0]]);
       document.querySelector<HTMLButtonElement>(".attach-strip .attach-open")!.click();
+      const edit = document.querySelector<HTMLButtonElement>(".viewer-edit")!;
+      const gone = async () => {
+        take(null);
+        await settled();
+      };
+      if (late) await gone();
+      edit.click();
+      await flush();
+      document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
+      await vi.waitFor(() => expect(saves).toBe(2));
+      await flush();
+      if (!late) await gone();
+      expect(pictures()).toEqual([saved[1]]);
+      expect(asks()).toBe(channel ? "You wrote this message for secret. Choose where it goes:" : unknown);
+      expect(went()).toHaveLength(1);
+      await enter();
+      expect(went()).toHaveLength(1);
+      await go("c1");
+      expect(pictures()).toEqual([]);
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
+  it("a message that isn't sent comes back with its sketch, though a new version was made of it elsewhere meanwhile", async () => {
+    const saved = ["01JF0000000000000000000001", "01JF0000000000000000000002"].map((id) => `/tmp/Sketch-${id}.png`);
+    const usual = call.getMockImplementation()!;
+    let saves = 0;
+    call.mockImplementation(async (cmd, a) => (cmd === "drawing_save" ? saved[saves++] : cmd === "sketch_scene" ? scene : usual(cmd, a)));
+    try {
+      keptSketch = { scene, note: "Logo", channel: "c1" };
+      await launch();
+      const { messageFor } = await import("./attachments");
+      const pictures = () => messageFor("p", "").sent.map((f) => f.path).filter((path) => path?.endsWith(".png"));
+      await go("c1");
+      await canvas();
+      await attach();
+      type("the logo");
+      let fail!: (e: unknown) => void;
+      answer = () => new Promise((_, no) => (fail = no));
+      await enter();
+      await go("general");
+      document.querySelector<HTMLButtonElement>(".attach-strip .attach-open")!.click();
       document.querySelector<HTMLButtonElement>(".viewer-edit")!.click();
       await flush();
       document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
       await vi.waitFor(() => expect(saves).toBe(2));
       await flush();
-      take(null);
+      fail({ kind: "send", message: "no" });
       await settled();
       expect(pictures()).toEqual([saved[1]]);
-      if (!channel) expect(asks()).toBe(unknown);
       await go("c1");
-      expect(pictures()).toEqual([]);
+      expect(box().value).toBe("the logo");
+      expect(pictures()).toEqual([saved[0]]);
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
+  it.each([["whose channel nobody knows", undefined], ["of secret's", "c1"]])("a new version of a sketch %s, taken from a thread and edited in another channel by then, asks where it goes", async (_, channel) => {
+    const saved = ["01JF0000000000000000000001", "01JF0000000000000000000002"].map((id) => `/tmp/Sketch-${id}.png`);
+    const usual = call.getMockImplementation()!;
+    let saves = 0;
+    call.mockImplementation(async (cmd, a) => (cmd === "drawing_save" ? saved[saves++] : cmd === "sketch_scene" ? scene : usual(cmd, a)));
+    try {
+      keptSketch = { scene, note: "Logo", ...(channel ? { channel } : {}) };
+      await launch();
+      await go("c1");
+      const inThread = () => document.body.replaceChildren(composer.composer(p as never, "t1"));
+      app.render.mockImplementation(inThread);
+      app.render();
+      await settled();
+      await canvas();
+      await attach();
+      document.querySelector<HTMLButtonElement>(".attach-strip .attach-open")!.click();
+      const edit = document.querySelector<HTMLButtonElement>(".viewer-edit")!;
+      app.render.mockImplementation(draw);
+      await go("general");
+      expect(document.querySelector(".attach-strip")).toBeNull();
+      edit.click();
+      await flush();
+      await attach();
+      expect(asks()).toBe(channel ? "You wrote this message for secret. Choose where it goes:" : unknown);
+      await enter();
+      expect(went()).toEqual([]);
+      app.render.mockImplementation(inThread);
+      await go("c1");
+      await settled();
+      expect(document.querySelector(".attach-strip")).toBeNull();
     } finally {
       call.mockImplementation(usual);
     }
@@ -1772,7 +1865,7 @@ describe("unsent words, after Yoke quits and opens again", () => {
   /** Quits, unless `quit` is false (it crashed), and loads this window's modules as a fresh launch does. */
   const relaunch = async (quit = true) => {
     if (quit) window.dispatchEvent(new Event("pagehide"));
-    timers.splice(0).forEach((id) => clearInterval(id));
+    closeWindows();
     vi.resetModules();
     composer = await import("./composer");
     panel = await import("./channelsPanel");
@@ -1928,7 +2021,7 @@ describe("unsent words, after Yoke quits and opens again", () => {
       await flush();
     };
     store.set("yoke.box-drafts.p", '{"#c8":{"files":["old.png","shot.png"]},"#c9":{"files":["shot.png"]},"#general":{"files":["plan.pdf"]}}');
-    timers.splice(0).forEach((id) => clearInterval(id));
+    closeWindows();
     await relaunch(false);
     draw();
     for (const name of ["old.png", "shot.png", "plan.pdf"]) expect(note()).toContain(name);

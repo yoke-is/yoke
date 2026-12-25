@@ -19,7 +19,7 @@ import type { Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { DRAFT_REPLACED } from "../voice/draftReplaced";
-import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, lostIn, lostNote, messageFor, noteLost, sentWith, sketchPlace, swapAttachments } from "./attachments";
+import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, lostIn, lostNote, messageFor, noteLost, sentWith, sketchPlace, swapAttachments, trackSending } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
@@ -462,6 +462,7 @@ function toChannel(p: Project): string {
 
 /** The one on its way from each project. */
 const going = new Map<string, Going>();
+trackSending((f) => [...going.values()].some((g) => g.sent.includes(f)));
 
 /** Whether project `id`'s next message carries something besides its words; what a message on its
  *  way carries isn't the next one's. */
