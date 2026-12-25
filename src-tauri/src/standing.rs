@@ -17,8 +17,9 @@ use crate::quote::sh_quote;
 
 /// How both lines around the standing part start, before its key.
 const LINE: &str = "[Yoke standing instructions ";
-const BEGIN: &str = " begin. They also hold for each later message that names this key.]\n";
-const END: &str = " end]\n";
+// A comma, since a key can end in letters that read as a word (`bd`).
+const BEGIN: &str = ", begin. They also hold for each later message that names this key.]\n";
+const END: &str = ", end]\n";
 /// The folder of the standing texts, under the agent's home folder.
 const DIR: &str = ".yoke/standing";
 /// What each line of a look's answer starts with, so a login shell's own words are never read as one.
@@ -95,8 +96,8 @@ pub fn dress(body: &str, look: &Look) -> String {
     let key = format!("{}-{conversation}", p.hash);
     let standing = if look.has.contains(&key) {
         format!(
-            "- The standing instructions with the key {key} hold for this message. They came in
-  full earlier in this conversation. If you can't read them there word for word, from
+            "- The standing instructions with the key {key}, which came
+  in full earlier in this conversation, hold for this message. If you can't read them there word for word, from
   the line that begins them to the line that ends them (a summary doesn't count), read
   all of ~/{DIR}/{}.md before you do anything else.
 ",
@@ -114,7 +115,7 @@ pub fn dress(body: &str, look: &Look) -> String {
 /// ahead of it passes it few lines: quotes inside a logged string are escaped, so a tool's output
 /// that shows a compaction isn't one of them.
 const PICK: &str = r#"def words: if type == "string" then . elif type == "array" then map(.text? // "") | join("\n") else "" end;
-def has: . as $t | ([match("\\[Yoke standing instructions (" + $hash + "-[0-9a-f]{16}) begin"; "g").captures[0].string] | unique[]) as $k
+def has: . as $t | ([match("\\[Yoke standing instructions (" + $hash + "-[0-9a-f]{16}), begin"; "g").captures[0].string] | unique[]) as $k
   | select($t | contains($line + $k + $begin + $text + $line + $k + $end)) | "has " + $k;
 (try fromjson catch "unread") | if . == "unread" then .
 elif type != "object" then empty
@@ -335,7 +336,7 @@ pub(crate) mod tests {
     }
 
     fn parts_of_sent(body: &str) -> bool {
-        body.contains(" begin. They also hold for each later message")
+        body.contains(", begin. They also hold for each later message")
     }
 
     const EACH: [(&str, bool); 4] = [
