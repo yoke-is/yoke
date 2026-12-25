@@ -15,7 +15,7 @@
 # of builds since replaced (scripts/cargo-prune.py).
 #
 # `test` runs without the person's global git config, so the repos the tests make don't run their hooks;
-# set GIT_CONFIG_GLOBAL to give it one.
+# set GIT_CONFIG_GLOBAL to give it one. `fmt` compiles nothing, so it runs at once, with no slot.
 #
 # Settings:
 #   YOKE_CARGO_SLOTS     cargo builds at once machine-wide (default 2)
@@ -61,6 +61,9 @@ if [ -z "${YOKE_CARGO:-}" ] && ! command -v cargo >/dev/null 2>&1; then
     exit 127
   fi
 fi
+
+case "${1:-}" in +*) sub="${2:-}" ;; *) sub="${1:-}" ;; esac
+if [ "$sub" = fmt ]; then exec "$cargo" "$@"; fi
 
 # Refuses (exit 28) a cargo SUB that builds while the disk is under the floor. It runs before the
 # slot wait and again once the slot is held: a build can wait up to YOKE_SLOT_TIMEOUT for a slot,

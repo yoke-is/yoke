@@ -10,7 +10,7 @@ const tag = process.env.SHOT_TAG ?? 'after';
 const browser = await chromium.launch({ headless: true });
 try {
   const errors = [];
-  for (const [flag, said] of [['hostaway', "Saved. It goes to the owner when they're back."], ['norelay', 'Saved on this Mac.']]) {
+  for (const [flag, said] of [['hostaway', "Saved. It goes to DROdio when they're back."], ['norelay', 'Saved on this Mac.']]) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&${flag}&update=none`);
