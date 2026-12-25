@@ -59,6 +59,41 @@ try {
   await panel.locator('.support-dm-line .dm-text', { hasText: 'The Inbox could show the team here too.' }).waitFor();
   assert.equal(await box.inputValue(), '');
   await panel.screenshot({ path: `${out}/support-dm-3-sent${tag}.png` });
+
+  // A member picked after @: their conversation takes the founder's place, and the @ leaves the draft.
+  const composer = page.locator('.composer-wrap .vc-text');
+  const value = () => composer.evaluate((el) => el.value ?? el.textContent);
+  await composer.click();
+  await composer.pressSequentially('Ask @ada');
+  const member = page.locator('.mentions .mention-row').filter({ hasText: 'Ada Park' }).first();
+  await member.waitFor();
+  assert.match(await member.innerText(), /Yoke support/);
+  await page.screenshot({ path: `${out}/support-dm-4-menu${tag}.png` });
+  await member.click();
+  await page.getByRole('complementary', { name: 'Conversation with Ada Park' }).waitFor();
+  assert.equal(await panel.locator('.side-panel-head h3').innerText(), 'Ada Park');
+  assert.match(await panel.locator('.support-dm-who').first().innerText(), /Ada Park is on the Yoke team\./);
+  // Typed on without a click, the words go to Ada, never into the project's draft.
+  await page.keyboard.type('Hi Ada');
+  assert.equal(await box.inputValue(), 'Hi Ada');
+  assert.equal((await value()).trim(), 'Ask');
+  // Picked again with Enter while her conversation is open: the caret goes back to her box, after what is there.
+  await composer.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' @ada');
+  await member.waitFor();
+  await page.keyboard.press('Enter');
+  await member.waitFor({ state: 'hidden' });
+  await page.keyboard.type(', hello');
+  assert.equal(await box.inputValue(), 'Hi Ada, hello');
+  assert.equal((await value()).trim(), 'Ask');
+  assert.equal(await page.locator('aside.ticket-panel').count(), 0, 'no ticket starts');
+  await page.screenshot({ path: `${out}/support-dm-5-from-mention${tag}.png` });
+  await box.fill('Hi Ada, a question about the Board.');
+  await panel.locator('button.support-dm-send').click();
+  await panel.locator('.support-dm-line .dm-text', { hasText: 'a question about the Board' }).waitFor();
+  assert.equal(await panel.locator('.support-dm-line').count(), 1, "nothing of the founder's conversation is in it");
+  assert.equal(await page.evaluate(async () => (await import('/src/supportTicket.ts')).openTicket()), null);
   assert.deepEqual(errors, []);
   console.log('ok', { out });
 } finally {
