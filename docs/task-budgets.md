@@ -25,8 +25,6 @@ The money limit is a file on the Mac the agent runs on:
 mkdir -p ~/.yoke/budgets && echo 60 > ~/.yoke/budgets/ID.usd
 ```
 
-The defaults come from 40 recent agent sessions, where half cost under about $5.50 and the dearest $23.
-
 ## Limits
 
 The agent runs the budget itself, as its ticket says, so a budget holds only for an agent that follows its ticket: Yoke doesn't end one that ignores it. The money is read when the agent runs the script, so one long try can go past it before the next check, and each Mac counts only what was spent there. An agent that lets a task go without giving up and claims it again goes on with the same budget. The prices are written in the script (`src-tauri/src/task_budget.sh`) and need a change there when a model or its price does.
