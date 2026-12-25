@@ -230,21 +230,19 @@ it("gives no inbox to a name that is no one here, and says only that their agent
 });
 
 it("counts an Admin's own agent on the host's page too, once it has joined", async () => {
-  const { directoryView } = await import("./directoryView");
+  const { directoryView, leaveDirectory } = await import("./directoryView");
   const own = (name: string, waiting?: boolean) => ({ member: "ana", owner: "Ana Lee", name, runtime: "claude", waiting });
   const real = app.call.getMockImplementation()!;
   app.call.mockImplementation(async (cmd, args) => {
     const got = await real(cmd, args);
     return cmd === "room_view" && args?.id === "p" ? { ...(got as object), owner_agents: [own("scout"), own("probe", true)] } as never : got;
   });
-  // With sharing up, the window reads the project's room by itself.
-  const st = app.state as typeof app.state & { relayUp?: boolean };
-  st.relayUp = true;
+  leaveDirectory();
   try {
     const count = () => directoryView().querySelectorAll("section.dir-person")[1]?.querySelector(".dir-agent-count")?.textContent;
     await vi.waitFor(() => expect(count()).toBe("2 agents"));
   } finally {
-    delete st.relayUp;
+    leaveDirectory();
     app.call.mockImplementation(real);
   }
 });
