@@ -264,14 +264,15 @@ pub(super) enum Holding {
     /// The agent holding it has it now: queued, being delivered, or delivered or completed (taken
     /// up, answered or not).
     Has,
+    /// As `Unknown`, because this read of the swarm failed: what an earlier one said may still hold.
+    Unread,
     /// The swarm says its delivery failed, and its agent is there and neither blocked nor paused.
     Failed,
     /// The swarm says a pause cut off its turn, and its agent is there and neither blocked nor
     /// paused now. The agent had it, and may have done some of it; the swarm won't hand it out again.
     CutOff,
-    /// The swarm can't be read now.
-    Unread,
-    /// Anything else: interrupted, held, gone, its agent paused or left, or the swarm doesn't say. It may have arrived, or its agent may be held, so nothing goes on its own.
+    /// Anything else: interrupted, held, gone, its agent paused or left, or the swarm can't be read
+    /// or doesn't say. It may have arrived, or its agent may be held, so nothing goes on its own.
     Unknown,
 }
 

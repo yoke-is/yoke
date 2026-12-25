@@ -80,8 +80,8 @@ pub(super) struct Held {
 }
 
 impl Held {
-    /// The swarm, or its agent's screen, couldn't be read at `now`. An agent seen at work on the message lately still counts
-    /// as that; otherwise Yoke can't go on by itself.
+    /// The swarm, or its agent's screen, couldn't be read at `now`. An agent seen at work on the
+    /// message lately still counts as that; otherwise Yoke can't go on by itself.
     fn unread(&mut self, now: u64) {
         self.working &= now.saturating_sub(self.worked) < LOOK_MS;
         (self.stuck, self.prompt, self.looked) = (!self.working, false, now);
