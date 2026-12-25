@@ -34,6 +34,12 @@ export async function jsonWithin<T>(request: Request, limit = MAX_JSON_BYTES): P
   }
 }
 
+/** Whether a socket's first frame is longer than a sign-in, also a few short fields, may be. A string's
+ *  UTF-16 length never exceeds its UTF-8 size, so one too long by it is too large. */
+export function pastSignIn(message: string | ArrayBuffer): boolean {
+  return (typeof message === "string" ? message.length : message.byteLength) > MAX_JSON_BYTES;
+}
+
 /** A request's body when it is exactly `size` bytes long, else null. Never reads more than that. */
 export async function bytesExactly(request: Request, size: number): Promise<Uint8Array | null> {
   const reader = request.body?.getReader();
