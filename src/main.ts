@@ -1,7 +1,6 @@
 import { markNarrowChat } from "./chatNarrow";
 import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
-import { allocationOverlay } from "./components/allocation";
 import { notePlace } from "./nav";
 import { ownerAskBar } from "./components/ownerAsk";
 import { limitBar, setLimitAccountsFromSettings, setLimitMovePaused, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
@@ -352,7 +351,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // Add agents opened from its Mac setup among them.
   const dialog = dialogOverlay(state.mode.kind === "settings");
   const afterDialog = [
-    allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
+    inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
     reportModal(), copyLogsModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   // What a redraw keeps stays mounted: detaching a native select closes its menu even if focus is

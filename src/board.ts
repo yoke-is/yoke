@@ -146,6 +146,8 @@ export interface ChatLinks {
    *  which of them a Mac took. */
   server?: () => { write: boolean; people: string[]; leases?: Record<string, TaskLease> } | undefined;
   pageAccess?: () => Pick<PageAccess, "publications" | "deploy">;
+  /** An epic's Deploy section, where the person may deploy this project; none otherwise. */
+  epicDeploy?: (epic: string) => HTMLElement | null;
   media?: (id: string, sources: string[]) => TaskMedia[];
   mentions: (id: string) => BeadMention[];
   show: (key: string) => void;
@@ -2800,6 +2802,7 @@ class Board {
           pill.title = `${child.title}\n${pill.title}`;
           return pill;
         }) : null,
+        isEpic(known) && !this.room && !this.server ? this.links.epicDeploy?.(known.id) ?? null : null,
         this.server ? null : this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : fromList ? null : this.canvasesSection(b.id, data.comments),
         // The host's own card only: a guest's snapshot and the project server carry no epic comments.
         this.server || this.room ? null : this.inheritedSection(known.parent ? byId.get(known.parent) : undefined, byId),

@@ -136,15 +136,17 @@ export const SCENES = {
     alt: 'Thumbs up, thumbs down and Annotate on an image in chat',
     query: 'media',
     steps: [
-      { text: 'Give an image a thumbs up or down.', at: "[data-release-frame] .image-tool[aria-label='Thumbs up']" },
-      { text: 'Choose Annotate to draw on it and send it back.', at: "[data-release-frame] .image-tool[aria-label='Annotate']" },
+      { text: 'Give an image a thumbs up or down.', at: "main.chat .message-media .image-tool[aria-label='Thumbs up']" },
+      { text: 'Choose Annotate to draw on it and send it back.', at: "main.chat .message-media .image-tool[aria-label='Annotate']" },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
-      const media = page.locator('main.chat .message-media:has(.image-feedback)').last();
+      // A class, not frame(): the redraw after the image has loaded replaces the message.
+      const selector = 'main.chat .message-media:has(.image-feedback):not(:has(.message-image.loading))';
+      const media = page.locator(selector).first();
       await bring(media);
       await media.hover();
-      return { selector: await frame(media) };
+      return { selector };
     },
   },
   reply: {
@@ -176,19 +178,6 @@ export const SCENES = {
       const tasks = page.locator(".inbox section[aria-label='Tasks that need you']");
       await tasks.locator('.inbox-item').first().waitFor();
       return { selector: ".inbox section[aria-label='Tasks that need you']", pad: 40 };
-    },
-  },
-  'swarm-share': {
-    alt: 'Each project’s share of the agents, and the split between them',
-    steps: [
-      { text: 'Drag a divider to give a project a bigger share of the agents.', at: '.alloc-divider' },
-      { text: 'Click a share to type it.', at: '.alloc-pct' },
-    ],
-    run: async ({ page }) => {
-      // The shares sit on the projects in the sidebar's dropdown.
-      await page.locator('nav.side .project-switch').click();
-      await page.locator('.alloc-badge').first().click();
-      return { selector: '.alloc' };
     },
   },
   'memory-kinds': {
