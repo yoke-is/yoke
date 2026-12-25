@@ -5,7 +5,7 @@ import { onReaderScroll, READER_MS, whenStill } from "../scrollStill";
 import { h, mount } from "../dom";
 import type { Project } from "../logic";
 import { repliesLabel } from "../threadLogic";
-import { closeThreadListAlone, dropThread, markThreadRead, openThread, setThreadLeft } from "../threadOpen";
+import { closeThreadListAlone, dropThread, markThreadRead, openThread, setThreadLeft, threadElsewhere } from "../threadOpen";
 import { channelName, currentChannel } from "./channelsPanel";
 import { ThreadIcon } from "./icons";
 import { type Anchor, holdAnchor, SHOWN_MS, threadMessages, threadSecretLink, topVisible, watchMentions } from "./chatView";
@@ -82,7 +82,9 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   const open = openThread(p.id);
   const messages = open && threadMessages(p, open.root);
   if (!open || !messages) {
-    drawn = null;
+    // Another project's thread stays open while this chat is shown.
+    if (threadElsewhere(p.id)) notePlace();
+    else drawn = null;
     return null;
   }
   const key = `${p.id}|${open.root}`;
@@ -145,6 +147,11 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
 export function leaveThread() {
   setThreadLeft(true);
   if (state.mode.kind === "view") closeThreadListAlone();
+  notePlace();
+}
+
+/** Notes where the reader is in the thread, before a draw takes it off the page. */
+function notePlace() {
   if (!drawn?.list.isConnected || drawn.left) return;
   const { list } = drawn;
   drawn.left = { atEnd: nearEnd(list), top: list.scrollTop, anchor: topVisible(list) };

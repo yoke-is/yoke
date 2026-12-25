@@ -3,6 +3,8 @@
 let open: { project: string; root: string; /** The reply to bring into view. */ show?: string } | null = null;
 
 export const openThread = (project: string) => (open?.project === project ? open : null);
+/** The open thread is another project's: its chat is off the page while `project`'s is shown. */
+export const threadElsewhere = (project: string) => !!open && open.project !== project;
 export function setThread(project: string, root: string, show?: string) {
   open = { project, root, show };
 }

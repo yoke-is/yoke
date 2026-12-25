@@ -200,16 +200,29 @@ async function run(engine) {
     assert.ok(listAt.top > 500 && listAt.rows > 55, `${engine.name()}: far down the list (${JSON.stringify(listAt)})`);
     const other = await page.evaluate(async (id) => (await import('/src/app.ts')).state.projects.find((p) => p.id !== id).id, HERE);
     const show = (id) => page.evaluate(async (id) => (await import('/src/app.ts')).select(id), id);
-    for (const [how, trip] of [
+    const trips = [
       ['the Board', async () => { await view('board'); await settle(); }],
       ["another project's chat", async () => { await show(other); await settle(); await show(HERE); }],
       ["the Board, then another project's chat", async () => { await view('board'); await show(other); await view('chat'); await settle(); await show(HERE); }],
-    ]) {
+    ];
+    for (const [how, trip] of trips) {
       await trip();
       await view('chat');
       await settle();
       const listNow = await rows();
       if (listNow.rows !== listAt.rows || Math.abs(listNow.top - listAt.top) > 1) bad.push(`the list left at ${JSON.stringify(listAt)} for ${how} came back at ${JSON.stringify(listNow)}`);
+    }
+    // So does the thread itself, opened over that list.
+    await reopen();
+    for (const up of [600, 0]) for (const [how, trip] of trips) {
+      await page.evaluate(([list, up]) => { const t = document.querySelector(list); t.scrollTop = t.scrollHeight - t.clientHeight - up; }, [LIST, up]);
+      await settle();
+      const was = await page.evaluate(place, LIST);
+      assert.ok(Math.abs(was.left - up) <= 1 && was.msg, `${engine.name()}: the thread is ${up}px up (${JSON.stringify(was)})`);
+      await trip();
+      await view('chat');
+      await settle();
+      judge(`a thread left ${up ? `${up}px up` : 'at its end'} for ${how}`, was, await page.evaluate(place, LIST));
     }
     // With no thread open, going back to the chat shows its channel.
     await page.setViewportSize(WIDE);
