@@ -159,7 +159,6 @@
 .owner-agent-who .name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .owner-agent-who .kind { flex: none; color: var(--muted); }
 .owner-agent-who .kind svg { width: 14px; height: 14px; }
-.owner-agent-who .owner-agent-remove { margin-inline-start: auto; padding: 2px 10px; font-size: 12px; }
 .owner-agent .note { font-size: 12px; color: var(--muted); }
 .owner-agent-who .owner-offer-actions { margin-inline-start: auto; display: flex; gap: 6px; }
 .owner-offer-actions .btn { padding: 2px 10px; font-size: 12px; }
