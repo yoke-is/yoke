@@ -67,6 +67,14 @@ impl Names {
         self.lead(handle) || (self.agents.contains(&mention_key(handle)) && !self.is_host(handle))
     }
 
+    /// Whether `name`, in the list "For …:" gives, is an agent's, or every agent's.
+    fn listed(&self, name: &str) -> bool {
+        name.strip_prefix('@').map_or_else(
+            || self.lead(name),
+            |handle| self.agent(handle) || mention_key(handle) == "all-agents",
+        )
+    }
+
     fn is_host(&self, name: &str) -> bool {
         self.host.contains(&mention_key(name))
     }
@@ -75,9 +83,10 @@ impl Names {
     fn reaches_host(&self, handle: &str) -> bool {
         let handle = handle.trim_matches('_');
         let key = mention_key(handle);
-        // A handle ends where its letters change script: "@DROdioさん" is DROdio.
+        // A handle ends where its letters change script: "@DROdioさん" is DROdio. Which script
+        // isn't read, so a longer name in the host's own non-Latin script counts as theirs too.
         let ends = |rest: &str| {
-            !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || "_-.".contains(c))
         };
         (self.host.iter()).any(|h| key.strip_prefix(h.as_str()).is_some_and(ends))
             || (matches!(key.as_str(), "all" | "all-people") && !self.agent(handle))
@@ -116,13 +125,13 @@ impl Names {
             let to_agent = by_handle.captures(said).is_some_and(|m| self.agent(&m[1]))
                 || by_name
                     .captures(said)
-                    .is_some_and(|m| and.split(&m[1]).all(|name| self.lead(&bare(name))));
+                    .is_some_and(|m| and.split(&m[1]).all(|name| self.listed(&bare(name))));
             // Everyone it opens by naming: "For Dragon, AP and DROdio: …".
             let named = said.split([':', '—', '–', '\n']).next().unwrap_or_default();
             to_agent
                 && !and
                     .split(named)
-                    .flat_map(|name| handles(&bare(name)))
+                    .filter_map(|name| handles(&bare(name)).into_iter().next())
                     .any(|name| self.reaches_host(&name))
         })
     }

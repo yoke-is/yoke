@@ -35,17 +35,16 @@ export function speaksToAgent(text: string, names: AgentNames): boolean {
   const isViewer = (name: string) => viewer.has(mentionKey(name));
   const lead = (name: string) => leads.has(mentionKey(name)) && !isViewer(name);
   const agent = (handle: string) => lead(handle) || (agents.has(mentionKey(handle)) && !isViewer(handle));
+  /** Whether `name`, in the list "For …:" gives, is an agent's, or every agent's. */
+  const listed = (name: string) => (name.startsWith("@") ? agent(name.slice(1)) || mentionKey(name.slice(1)) === "all-agents" : lead(name));
   // The parser wants a space before the @, and takes a "_" after the handle as part of it.
   if (mentionsAny(words.replace(/[^\p{L}\p{M}\p{N}\s@](?=@)|_(?![\p{L}\p{N}_])/gu, " "), names.viewer)) return false;
   // "**For Dragon:**" is written as a signature is, so the start is tried as it stands too.
   return [words.replace(/^[\s*_]+/, ""), words.replace(BEFORE, "")].some((said) => {
     const handle = BY_HANDLE.exec(said)?.[1];
     const name = BY_NAME.exec(said)?.[1];
-    if (!(handle && agent(handle)) && !name?.split(AND).every((n) => lead(bare(n)))) return false;
+    if (!(handle && agent(handle)) && !name?.split(AND).every((n) => listed(bare(n)))) return false;
     // Everyone it opens by naming: "For Dragon, AP and DROdio: …".
-    return !said.split(/[:—–\n]/)[0].split(AND).some((n) => {
-      const called = bare(n).split(/\s+/);
-      return isViewer(called.join("-")) || isViewer(called[0]);
-    });
+    return !said.split(/[:—–\n]/)[0].split(AND).some((n) => isViewer(bare(n).split(/[^\p{L}\p{M}\p{N}_]+/u).filter(Boolean).join("-")));
   });
 }

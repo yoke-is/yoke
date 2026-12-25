@@ -4,6 +4,11 @@
   "leads": ["Dragon", "AP", "Concierge"],
   "agents": ["dune", "researcher-1", "ana", "pool-house-imac"],
   "cases": [
+    {"name": "a later clause that starts with all", "text": "@dune please rebase #12, all tests should pass after. OK?", "notifies": false},
+    {"name": "a later clause about the person", "text": "@dune please rebase #12, Ana wants it today. OK?", "notifies": false},
+    {"name": "for an agent and every agent", "text": "For Dragon and @all-agents: should we hold?", "notifies": false},
+    {"name": "for an agent and the person by first name", "text": "For Dragon, Ana: should I ship it?", "notifies": true},
+    {"name": "a dotted handle that starts as the person's does", "text": "For Dragon: held. @ana.smith, should I drop it?", "notifies": false},
     {"name": "for an agent and the person by whole name", "text": "For Dragon, Ana Lee: should I ship it?", "notifies": true},
     {"name": "@agent and the person by whole name", "text": "@Dragon, Ana Lee: should I ship it?", "notifies": true},
     {"name": "for the person by whole name", "text": "For Ana Lee: should I ship it?", "notifies": true},
