@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { joined: null } }));
+const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { joined: [] } }));
 vi.mock("../app", () => app);
 const role = vi.hoisted(() => ({ is: "host" }));
 vi.mock("../role", () => ({ roleIn: () => role.is }));

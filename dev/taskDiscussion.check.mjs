@@ -52,8 +52,9 @@ try {
   await page.locator('.view-toggle button[aria-label^="Build"]').click();
   await page.locator('.epic-card[data-epic="yoke-7k2"]').click();
   await drawer.locator(".card-discussion.epic-discussion").waitFor();
-  await drawer.locator(".card-discussion").scrollIntoViewIfNeeded();
-  await drawer.screenshot({ path: `${out}/epic-discussion${tag}.png` });
+  // The epic's panel may be redrawn while scrollIntoViewIfNeeded or its own screenshot waits for it to hold still.
+  await drawer.locator(".card-discussion").evaluate((el) => el.scrollIntoView({ block: "nearest" }));
+  await page.screenshot({ path: `${out}/epic-discussion${tag}.png`, clip: await drawer.boundingBox() });
   assert.deepEqual(errors, []);
   console.log(`Screenshots in ${out}`);
 } finally {
