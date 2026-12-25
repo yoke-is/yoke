@@ -352,6 +352,8 @@ export function statusWriter(id: string) {
 /** Read a project's status again. `draw` is false for a caller that redraws right after. */
 export async function refreshProject(id: string, draw = true) {
   if (!isGuestIn(id) && (state.swarmFailures.has(id) || swarmPreparing(id))) return;
+  // One the web app can only name has nothing to read here.
+  if (state.projects.find((p) => p.id === id)?.on_mac) return;
   const seq = (refreshSeq.get(id) ?? 0) + 1;
   refreshSeq.set(id, seq);
   const began = Date.now();

@@ -34,7 +34,7 @@ export function toolbar(): HTMLElement {
   const availability = () => availabilityControl(owner);
   const crumbs = pageCrumbs();
   if (crumbs) return crumbBar(crumbs, availability());
-  if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"), h("span", { class: "spacer" }), availabilityControl());
+  if (!p || p.on_mac) return h("header", { class: "app-bar" }, h("h1", {}, p?.name ?? "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
   const guest = guestHere();
   const room = joinedIn(p.id);
@@ -137,7 +137,7 @@ function pageCrumbs(): Crumb[] | null {
       return mode.inbox ? [...crumbs, { label: "Inbox", go: () => setMode(mode), says: `Show ${person}'s inbox` }] : crumbs;
     }
   }
-  if (!p) return null;
+  if (!p || p.on_mac) return null;
   if (state.view === "library") return of(p, "Library", () => setView("library"));
   if (state.view === "memory" && featuresIn(p.id).memory) return of(p, "Memory", () => setView("memory"));
   return null;

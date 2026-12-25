@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h } from "./dom";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), setView: vi.fn(), select: vi.fn(), loadProjects: vi.fn(async () => {}), state: { role: "guest", joined: [] as unknown[], selected: null as string | null, projects: [] as unknown[], status: new Map(), beads: new Map(), relayUp: true } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), setView: vi.fn(), select: vi.fn(), loadProjects: vi.fn(async () => {}), state: { role: "guest", mode: { kind: "view" }, joined: [] as unknown[], selected: null as string | null, projects: [] as unknown[], status: new Map(), beads: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 const platform = vi.hoisted(() => ({ browser: false }));
@@ -29,7 +29,7 @@ beforeEach(async () => {
   platform.browser = false;
   setup.roleAtSetup = "";
   for (const key of Object.keys(app.state)) delete (app.state as Record<string, unknown>)[key];
-  Object.assign(app.state, { role: "guest", joined: [], selected: null, projects: [], status: new Map(), beads: new Map(), relayUp: true });
+  Object.assign(app.state, { role: "guest", mode: { kind: "view" }, joined: [], selected: null, projects: [], status: new Map(), beads: new Map(), relayUp: true });
   for (const mock of [app.call, app.render, app.setMode, app.select]) mock.mockReset();
   ({ addOrJoin, browserMacBanner, guestAddProject, guestBanner, pendingTurns, welcome } = await import("./guest"));
   ({ resetClosedBanners } = await import("./components/bannerClose"));
@@ -69,6 +69,197 @@ describe("the web app's first screen", () => {
     const listed = welcome(() => {});
     expect(listed.querySelector(".web-no-projects")).toBeNull();
     expect(listed.textContent).toContain("Rocket");
+  });
+});
+
+describe("the web app's window once signed in", () => {
+  const onMac = { id: "mac", name: "Flower shop", on_mac: true, kitchen: { host: "Dana's Mac" }, subtitle: "later" };
+  const onServer = { id: "srv", name: "Garden", kitchen: { host: "" } };
+  beforeEach(() => { platform.browser = true; Object.assign(app.state, { role: "fresh" }); sessionStorage.clear(); });
+
+  it("lands on a project still on a Mac, with its one line and no start page", async () => {
+    const { landInBrowser, laterView, webStartShown } = await import("./guest");
+    app.state.projects = [onMac];
+    expect(webStartShown()).toBe(true);
+    landInBrowser();
+    expect(app.state.selected).toBe("mac");
+    expect(webStartShown()).toBe(false);
+    expect(laterView(onMac as never).textContent).toContain("This project is still on Dana's Mac. It opens fully here once it moves to Yoke's server.");
+  });
+
+  it("offers the list instead when one on the server could be opened, and the first step with none", async () => {
+    const { landInBrowser, webStartShown } = await import("./guest");
+    app.state.projects = [onMac, onServer];
+    landInBrowser();
+    expect(app.state.selected).toBeNull();
+    expect(webStartShown()).toBe(true);
+    app.state.projects = [];
+    landInBrowser();
+    expect(app.state.selected).toBeNull();
+    expect(webStartShown()).toBe(true);
+  });
+
+  it("shows Create and Join when the sidebar asks, also with a project open", async () => {
+    const { webStartShown } = await import("./guest");
+    Object.assign(app.state, { role: "guest", projects: [onServer], selected: "srv" });
+    expect(webStartShown()).toBe(false);
+    Object.assign(app.state, { mode: { kind: "add" } });
+    expect(webStartShown()).toBe(true);
+    const page = welcome(() => {});
+    expect([...page.querySelectorAll(".web-choice strong")].map((b) => b.textContent)).toEqual(["Create project", "Join project"]);
+    expect(page.textContent).not.toContain("Garden");
+  });
+
+  it.each(["fresh", "guest"])("goes back to the project from Add project's Join step, which starts over next time (%s)", async (role) => {
+    const { webStartShown } = await import("./guest");
+    Object.assign(app.state, { role, projects: [onMac], selected: "mac", mode: { kind: "add" } });
+    expect(webStartShown()).toBe(true);
+    [...welcome(() => {}).querySelectorAll<HTMLButtonElement>(".web-choice")].find((b) => b.textContent!.includes("Join project"))!.click();
+    expect(welcome(() => {}).querySelector("textarea[name=link]")).not.toBeNull();
+    app.state.mode = { kind: "view" };
+    expect(webStartShown()).toBe(false);
+    app.state.mode = { kind: "add" };
+    expect(webStartShown()).toBe(true);
+    expect(welcome(() => {}).querySelector("textarea[name=link]")).toBeNull();
+  });
+
+  it("keeps a Mac project picked while another was still opening", async () => {
+    const { openBrowserRoom, showLater } = await import("./guest");
+    app.state.projects = [onMac, onServer];
+    let opened!: (v: unknown) => void;
+    app.call.mockImplementation((cmd: string) => cmd === "guest_open" ? new Promise((r) => (opened = r)) : Promise.resolve(null));
+    const opening = openBrowserRoom("srv");
+    await vi.waitFor(() => expect(opened).toBeDefined());
+    showLater("mac");
+    opened(view({ room: "srv" }));
+    await opening;
+    expect(app.state.selected).toBe("mac");
+    expect(app.select).not.toHaveBeenCalled();
+  });
+
+  it("opens the Mac project on screen once it has moved to the server, and leaves one that hasn't", async () => {
+    const { loadInvitations } = await import("./guest");
+    Object.assign(app.state, { projects: [onMac], selected: "mac" });
+    let listed: object = onMac;
+    app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [], failed: false } : cmd === "list_projects" ? [listed] : cmd === "guest_open" ? view({ room: "mac" }) : null);
+    await loadInvitations();
+    expect(app.call.mock.calls.map((c) => c[0])).not.toContain("guest_open");
+    listed = { ...onMac, on_mac: undefined };
+    app.state.mode = { kind: "add" };
+    await loadInvitations();
+    expect(app.call.mock.calls.map((c) => c[0])).not.toContain("guest_open");
+    app.state.mode = { kind: "view" };
+    await loadInvitations();
+    await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("mac"));
+    expect(app.call).toHaveBeenCalledWith("guest_open", { room: "mac" });
+  });
+
+  it("opens a moved project with another one open, and tries again after an open that failed", async () => {
+    const { loadInvitations } = await import("./guest");
+    Object.assign(app.state, { role: "guest", joined: [view({ room: "srv" })], projects: [onServer, onMac], selected: "mac" });
+    app.loadProjects.mockImplementationOnce(async () => void (app.state.projects = [onServer, { ...onMac, on_mac: undefined }]));
+    let refuse = true;
+    const opens = () => app.call.mock.calls.filter((c) => c[0] === "guest_open").length;
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "guest_open" && refuse) throw { kind: "failed", message: "no answer" };
+      return cmd === "web_invites" ? { invites: [], failed: false } : cmd === "guest_open" ? view({ room: "mac" }) : null;
+    });
+    await loadInvitations();
+    await vi.waitFor(() => expect(opens()).toBe(1));
+    refuse = false;
+    await new Promise((r) => setTimeout(r));
+    await loadInvitations();
+    await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("mac"));
+    app.state.selected = "mac";
+    await loadInvitations();
+    expect(opens()).toBe(2);
+  });
+
+  it("keeps a Create left for sign-in while still signed out, also when the window comes back to the front", async () => {
+    const { loadInvitations } = await import("./guest");
+    sessionStorage.setItem("yoke.web.createAfterSignIn", String(Date.now()));
+    app.state.projects = [onMac];
+    app.state.selected = "mac";
+    app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [], failed: false } : cmd === "list_projects" ? [{ ...onMac, on_mac: undefined }] : null);
+    await loadInvitations();
+    expect(sessionStorage.getItem("yoke.web.createAfterSignIn")).not.toBeNull();
+  });
+
+  it("says the projects couldn't be loaded when only their own read fails", async () => {
+    const { loadInvitations, noneListed } = await import("./guest");
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_projects") throw { kind: "auth", message: "Your browser account changed. Try again." };
+      return cmd === "web_invites" ? { invites: [], failed: false } : null;
+    });
+    await loadInvitations();
+    expect(noneListed()).toBe("Couldn't load your projects");
+  });
+
+  it("goes on to naming a new project after sign-in, over the project the window opened on, once", async () => {
+    const { finishCreate } = await import("./guest");
+    app.call.mockImplementation(async (cmd: string) => cmd === "auth_person" ? { user_id: "u", name: "Sam Rivera", email: "", org: null, org_name: null } : null);
+    await (await import("./signin")).loadPerson();
+    Object.assign(app.state, { role: "guest", joined: view({ room: "srv" }), projects: [onServer], selected: "srv" });
+    finishCreate();
+    expect(app.setMode).not.toHaveBeenCalled();
+    sessionStorage.setItem("yoke.web.createAfterSignIn", String(Date.now()));
+    finishCreate();
+    expect(app.setMode.mock.calls).toEqual([[{ kind: "add" }]]);
+    app.state.mode = { kind: "add" };
+    expect(welcome(() => {}).querySelector("input[name=project-name]")).not.toBeNull();
+    expect(sessionStorage.getItem("yoke.web.createAfterSignIn")).toBeNull();
+    finishCreate();
+    expect(app.setMode).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists the projects when only the window's first read of them failed", async () => {
+    const { loadInvitations } = await import("./guest");
+    app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [], failed: false } : cmd === "list_projects" ? [onMac] : null);
+    app.render.mockClear();
+    await loadInvitations();
+    expect(app.state.projects).toEqual([onMac]);
+    expect(app.state.selected).toBe("mac");
+    expect(app.render).toHaveBeenCalled();
+  });
+
+  it("lists the projects, not an empty start, once a list that couldn't be read can be", async () => {
+    const { loadInvitations, noneListed, webStartShown } = await import("./guest");
+    let failed = true;
+    app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [], failed } : cmd === "list_projects" ? (failed ? [] : [onMac]) : null);
+    await loadInvitations();
+    expect(noneListed()).toBe("Couldn't load your projects");
+    failed = false;
+    await loadInvitations();
+    expect(app.state.projects).toEqual([onMac]);
+    expect(app.state.selected).toBe("mac");
+    expect(webStartShown()).toBe(false);
+    expect(noneListed()).toBe("No projects yet");
+  });
+
+  it("opens Add project on its two choices after an emailed invite is taken from the Join step", async () => {
+    const { invitations, loadInvitations } = await import("./guest");
+    const invite = { project: "srv", name: "Garden", role: "viewer", host: "Hana" };
+    app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [invite], failed: false } : cmd === "web_accept_invite" ? view({ room: "srv" }) : cmd === "auth_person" ? { user_id: "u", name: "Sam Rivera", email: "", org: null, org_name: null } : null);
+    await (await import("./signin")).loadPerson();
+    await loadInvitations();
+    const start = vi.fn();
+    [...welcome(start).querySelectorAll<HTMLButtonElement>(".web-choice")].find((b) => b.textContent!.includes("Join project"))!.click();
+    expect(welcome(start).querySelector("textarea[name=link]")).not.toBeNull();
+    const row = document.createElement("div");
+    row.append(...[invitations(start)].flat().filter((x): x is HTMLElement => !!x));
+    [...row.querySelectorAll("button")].find((b) => b.textContent === "Join")!.click();
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    expect([...welcome(start).querySelectorAll(".web-choice strong")].map((b) => b.textContent)).toEqual(["Create project", "Join project"]);
+  });
+
+  it("starts the window when the first project opens, and only then", async () => {
+    const { openBrowserRoom, setBrowserStart, watchGuest } = await import("./guest");
+    const start = vi.fn(() => watchGuest());
+    setBrowserStart(start);
+    app.call.mockImplementation(async (cmd: string) => cmd === "guest_open" ? view({ room: "srv" }) : null);
+    await openBrowserRoom("srv");
+    await openBrowserRoom("srv");
+    expect(start).toHaveBeenCalledTimes(1);
   });
 });
 
