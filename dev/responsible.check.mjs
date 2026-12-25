@@ -1,7 +1,7 @@
 // Headless check: a task nobody is Responsible for stays in Backlog. Dragging it to In progress
 // is refused with the reason, and Start now stays greyed until a Responsible is picked; then it
-// moves the task to In progress. Each RACI row's ?, the RACI heading's and Needs you's open their
-// explanation in place.
+// moves the task to In progress. The ARCI rows have no ?, and Needs you's opens its explanation in
+// place.
 //   python3 scripts/check-ui.py -- node dev/responsible.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -45,15 +45,8 @@ try {
   await page.locator('.drawer .start-why', { hasText: 'Pick who is Responsible to start it.' }).waitFor();
   await page.locator('.drawer .arci-rows').screenshot({ path: `${out}/start-greyed.png` });
 
-  // Each ? explains its term in place; none opens a chat.
-  for (const term of ['RACI', 'Accountable', 'Responsible', 'Consulted', 'Informed']) {
-    const help = page.locator(`.drawer button.term-help[aria-label="What is ${term}?"]`);
-    if (!(await help.count())) { assert.notEqual(term, 'Responsible', 'the Responsible row has a ?'); continue; }
-    await help.click();
-    const id = await help.getAttribute('aria-controls');
-    assert.equal(await page.locator(`#${id}`).isVisible(), true, `${term} explanation shows`);
-  }
-  await page.locator('.drawer .arci-rows').screenshot({ path: `${out}/raci-help-open.png` });
+  assert.equal(await page.locator('.drawer .arci-rows > h3').textContent(), 'ARCI');
+  assert.equal(await page.locator('.drawer .arci-rows .term-help').count(), 0, 'no ? on the ARCI rows');
 
   // Pick a Responsible: Start now turns on, and moves the task to In progress.
   await page.locator('.drawer .assignee-pick').click();

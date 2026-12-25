@@ -8,7 +8,7 @@ import { SquareTerminal, X } from "lucide";
 import { iconButton } from "./icons";
 import { agents, refreshBrief } from "../agents";
 import { enterFailed, typedOutcome, type Typed, agentName, heldTone, clockSeconds, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
-import { atTip } from "../agentPrompts";
+import { atTip, leadAgents } from "../agentPrompts";
 import { levelName } from "../agentAutonomyLogic";
 import { controlContext, withContext } from "../context";
 import { blobToBase64 } from "../base64";
@@ -19,6 +19,7 @@ import type { AgentState, Project, UiError } from "../logic";
 import { macOverChat } from "./macOverChat";
 import { isGuestIn } from "../role";
 import { openAutonomy } from "./dialogs";
+import { openSettingsSection } from "../settingsLink";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { resumeBox } from "./pausedThread";
@@ -88,6 +89,8 @@ export function openLive(p: Project, cook: string) {
   const header = h("div", { class: "live-line" });
   const title = h("span", { class: "live-name" });
   const autonomy = button("", () => {
+    // The Concierge's level is the host's own, set in Settings.
+    if (autonomy.dataset.settings) return openSettingsSection("Autonomy");
     // A dialog shows only for the selected project, and another Mac's agent may be over this one's chat.
     if (state.selected !== p.id) select(p.id);
     openAutonomy(p.id, cook, who);
@@ -187,7 +190,7 @@ function paint() {
   refreshAsks?.();
   const a = agentOf(live);
   const kind = kindOf(a?.backend);
-  live.title.className = `live-name ${a ? `${heldTone(a, atTip(live.project, a.name))} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
+  live.title.className = `live-name ${a ? `${heldTone(a, atTip(live.project, a.name) || leadAgents(live.project).includes(a.name))} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
   const shown = agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id]);
   const opened = live.project;
   const box = resumeBox(state.projects.find((x) => x.id === opened.id) ?? opened);
@@ -196,13 +199,17 @@ function paint() {
   const guest = isGuestIn(live.project.id);
   const owned = liveOwnerLine(a?.owner, live.project.kitchen.host, guest);
   live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `Agent name: ${live.cook}` }, shown), owned && a?.owner ? h("span", { class: "live-owner", title: ownerTitle(a.owner, guest) }, ` · ${owned}`) : "");
-  // The Concierge has no level of its own to set, and a guest isn't told an agent's. Until this
-  // view's own status read is in, the level on hand may be from before its last change.
-  const level = live.fresh && a && a.role !== "sous" && !guest ? a.autonomy : undefined;
+  // A guest isn't told an agent's level. Until this view's own status read is in, the level on
+  // hand may be from before its last change. The Concierge has no level of its own to set: it
+  // shows the host's, which Settings changes.
+  const concierge = a?.role === "sous";
+  const level = live.fresh && a && !guest ? a.autonomy : undefined;
   live.autonomy.hidden = !level;
+  if (concierge) live.autonomy.dataset.settings = "1";
+  else delete live.autonomy.dataset.settings;
   if (level) {
     live.autonomy.textContent = `Autonomy: ${levelName(level.level)}`;
-    live.autonomy.title = level.inherited ? `From Settings. Give ${shown} a level of its own` : `Set for ${shown}. Change its level`;
+    live.autonomy.title = concierge ? `${shown} goes by your level in Settings. Change it there` : level.inherited ? `From Settings. Give ${shown} a level of its own` : `Set for ${shown}. Change its level`;
   }
   const brief = agents.briefs.get(live.project.id);
   const busy = (live.lastState ?? a?.state) === "busy";

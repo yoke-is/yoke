@@ -12,9 +12,9 @@ import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
-import { webBuild } from './webBuild.mjs';
+import { collectErrors, noNetwork, webBuild } from './webBuild.mjs';
 
-const dist = webBuild(), relayDir = resolve(process.env.YOKE_RELAY_DIR ?? 'relay');
+const dist = webBuild(), proxy = await noNetwork(), relayDir = resolve(process.env.YOKE_RELAY_DIR ?? 'relay');
 const out = process.argv[2] ?? 'evidence/web/project';
 const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is';
@@ -75,7 +75,7 @@ async function project(host, role) {
 }
 
 async function browserFor(type, viewport, who) {
-  const browser = await type.launch();
+  const browser = await type.launch({ proxy });
   const context = await browser.newContext({ viewport });
   const problems = [];
   const cors = { 'access-control-allow-origin': app, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
@@ -115,7 +115,7 @@ async function browserFor(type, viewport, who) {
     return route.abort();
   });
   const page = await context.newPage();
-  page.on('pageerror', e => problems.push(e.message));
+  collectErrors(page, problems);
   return { browser, page, problems };
 }
 
@@ -152,7 +152,7 @@ async function check(name, type, viewport, host, visitor) {
     assert.equal(await page.getByText('Hello from a browser').count(), 0);
     await fits(); await shot('3-channel');
 
-    await page.getByRole('button', { name: 'Board', exact: true }).first().click();
+    await page.locator('.view-toggle button[aria-label^="Build"]').click();
     await page.getByText('Order the seeds').first().waitFor();
     await api(host, 'POST', `${p.at}/tasks`, { title: 'Water the lawn' });
     await page.getByText('Water the lawn').first().waitFor();
@@ -169,7 +169,7 @@ async function check(name, type, viewport, host, visitor) {
     await until('where the task stands', async () => (await made()).status === 'in_progress');
     // Writing about the task posts in the project chat, naming the task.
     await page.getByRole('textbox', { name: 'Message about this task' }).fill('White, two coats.');
-    await page.locator('.drawer .discussion-box').getByRole('button', { name: 'Send', exact: true }).click();
+    await page.locator('.drawer .task-compose .vc-send').click();
     const said = await until('the message about the task', async () => (await api(host, 'GET', `${p.at}/channels/general/messages`)).messages.find(m => m.data.text?.endsWith('White, two coats.')));
     assert.match(said.data.text, /^re: task-\S+ White, two coats\.$/);
     assert.equal(said.by, 'user_visitor');
