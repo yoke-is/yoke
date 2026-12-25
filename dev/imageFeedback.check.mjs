@@ -66,8 +66,9 @@ try {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   const replies = await openReplies(page, 'Option A');
   const b = replies.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first();
-  // It came in a progress update, which folds into one line once the answer is in.
-  await replies.locator('.chat-fold', { has: page.locator('img[alt="Option B"]') }).locator('.chat-fold-line').click();
+  // It came in a progress update, which stays in view once the answer is in, since it holds an option.
+  await b.waitFor();
+  assert.equal(await replies.locator('.chat-fold', { has: page.locator('img[alt="Option B"]') }).count(), 0, 'an option never folds away');
   await b.scrollIntoViewIfNeeded();
   const bBar = b.locator('[role="toolbar"]');
   console.log('option B toolbar:', (await bBar.ariaSnapshot()).replace(/\n\s*/g, ' | '));
