@@ -511,11 +511,14 @@ export class VoiceController {
   }
   releaseAutomaticReply(): void {
     this.preparingReply = false;
-    if (!this.s.outputPlaying && this.resumeAfterPlayback) {
-      this.resumeAfterPlayback = false;
-      if (this.s.mode === "speak" && this.s.draft.trim()) this.timer = noteSpeechEnd(this.timer, this.o.now());
-    }
+    if (!this.s.outputPlaying) this.countAfterPlayback();
     void this.syncMic();
+  }
+  /** The countdown a reply's audio interrupted starts over, unless the draft waits for Send by now. */
+  private countAfterPlayback(): void {
+    if (!this.resumeAfterPlayback) return;
+    this.resumeAfterPlayback = false;
+    if (this.s.mode === "speak" && this.s.draft.trim() && !this.s.pauseWontSend) this.timer = noteSpeechEnd(this.timer, this.o.now());
   }
 
   private suppressPlayback = false;
@@ -533,10 +536,7 @@ export class VoiceController {
       this.s.interim = "";
       this.s.speaking = false;
       this.s.levels = [];
-    } else if (this.resumeAfterPlayback) {
-      this.resumeAfterPlayback = false;
-      if (this.s.mode === "speak" && this.s.draft.trim()) this.timer = noteSpeechEnd(this.timer, this.o.now());
-    }
+    } else this.countAfterPlayback();
     void this.syncMic();
     this.updateCountdown();
     this.changed();
@@ -556,8 +556,15 @@ export class VoiceController {
     this.changed();
   }
 
-  /** What is in the box now waits for Send: a pause, or a noise, doesn't send it. */
+  /** What is in the box now waits for Send, until something said from here on joins it: no pause,
+   *  noise or reply ending sends it, nor what was asked or said before and is still on its way. */
   waitForSend(): void {
+    this.sendQueued = false;
+    this.wait();
+  }
+  private wait(): void {
+    this.saidBefore = new Set(this.lastSaid ? [...this.said, this.lastSaid] : this.said);
+    this.resumeAfterPlayback = false;
     this.command = null;
     this.s.pauseWontSend = true;
     this.timer = noteSpeechResumed(this.timer);
@@ -566,13 +573,14 @@ export class VoiceController {
   }
 
   /** A voice note has the mic: what is in the box, and what was said before it but is still being
-   *  transcribed, waits for Send, since the note's words are to join it. */
+   *  transcribed, waits for Send, since the note's words are to join it. A Send already pressed
+   *  still goes, without them. */
   noteTakesMic(): void {
-    this.forNote = true;
-    this.waitForSend();
+    this.wait();
   }
-  /** Until something new is said once the note is over. */
-  private forNote = false;
+  /** While the draft waits for Send (`waitForSend`): the utterances begun before it did, whose words
+   *  can come after and don't end the wait. */
+  private saidBefore: Set<string[]> | null = null;
 
   /** "It was me": the latest held words go into the draft, where they wait for Send; a
    *  countdown already running for the draft stops. */
@@ -775,11 +783,12 @@ export class VoiceController {
         this.s.speaking = e.speaking;
         this.log(e.speaking ? "speaking-on" : "speaking-off");
         if (e.speaking) {
-          if (!this.s.background) this.forNote = false;
           if (this.newSession) this.said = [];
           this.newSession = false;
           this.lastSaid = this.here();
           this.said.push(this.lastSaid);
+          // The mic is still closing: not said to this box.
+          if (this.s.background) this.saidBefore?.add(this.lastSaid);
           this.timer = noteSpeechResumed(this.timer);
           // Hold, don't cancel: only words (a partial) undo the command, not a cough.
           if (this.command) this.command.at = null;
@@ -807,7 +816,9 @@ export class VoiceController {
         this.command = null;
         this.s.draft = joinTranscript(this.s.draft, e.text);
         if (this.hold) this.hold.heard = joinTranscript(this.hold.heard, e.text);
-        this.s.pauseWontSend = this.forNote;
+        const utterance = this.said[0] ?? this.lastSaid;
+        if (utterance && !this.saidBefore?.has(utterance)) this.saidBefore = null;
+        this.s.pauseWontSend = this.saidBefore !== null;
         this.timer = noteTranscript(this.timer, this.s.draft, now);
         this.o.onDraftReplaced?.(this.s.draft);
         break;
@@ -817,7 +828,11 @@ export class VoiceController {
         this.s.interim = "";
         // One cut at 8 s goes on from where the person is now.
         if (this.said.length > 1 || !this.s.speaking) this.said.shift();
-        else this.said = [(this.lastSaid = this.here())];
+        else {
+          const before = this.said[0] && this.saidBefore?.has(this.said[0]);
+          this.said = [(this.lastSaid = this.here())];
+          if (before) this.saidBefore?.add(this.lastSaid);
+        }
         // Silero closes a segment at 8 s even mid-sentence; that is not the user going quiet.
         if (this.s.speaking) {
           this.log("arm-skipped-speaking");
@@ -830,7 +845,7 @@ export class VoiceController {
         }
         // Only words spoken in this utterance can carry the command, never typed ones.
         const command =
-          this.s.mode === "speak" && !this.forNote && this.utteranceFrom !== null ? takeSendCommand(this.s.draft, this.utteranceFrom) : null;
+          this.s.mode === "speak" && !this.saidBefore && this.utteranceFrom !== null ? takeSendCommand(this.s.draft, this.utteranceFrom) : null;
         this.utteranceFrom = null;
         if (command !== null) {
           this.log("send-command");
@@ -1021,7 +1036,8 @@ export class VoiceController {
     }
     // Words a failed send handed back may already have arrived (an unreadable reply isn't a
     // refusal), and ⌘ is every shortcut's modifier: a hold that adds nothing leaves them for Send.
-    if (!heard.trim() && this.s.pauseWontSend) {
+    // So does one begun before the draft was to wait.
+    if (this.s.pauseWontSend && (!heard.trim() || this.saidBefore)) {
       this.log("ptt-skipped-handed-back");
       return;
     }
