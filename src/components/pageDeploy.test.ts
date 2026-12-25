@@ -146,6 +146,22 @@ it.each([
   button("Close").click(); await done;
 });
 
+it.each([
+  ["a removed project", { kind: "store", message: "settings: no project 01KABC" }, "The preview wasn't deployed. Try again."],
+  ["an unreadable file", { kind: "store", message: "/Users/ana/Library/projects.json: Permission denied" }, "The preview wasn't deployed. Try again."],
+  ["a refusal written for a person", { kind: "invalid", message: "This project was removed from Yoke, so nothing was deployed." }, "This project was removed from Yoke, so nothing was deployed."],
+  ["Stop", { kind: "stopped", message: "Everything is stopped. Resume to deploy a preview." }, "Everything is stopped. Resume to deploy a preview."],
+])("says in plain words why a deploy failed: %s", async (_, error, shown) => {
+  app.call.mockImplementation(async cmd => { if (cmd === "site_deploy_state") return site; throw error; });
+  const done = deployPage(project, page);
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  button("Deploy and share").click();
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  expect(document.querySelector(".page-deploy-dialog [role=status]")!.textContent).toBe(shown);
+  expect(app.call.mock.calls.some(c => c[0] === "page_preview_share")).toBe(false);
+  button("Close").click(); await done;
+});
+
 it("does not share a refused deployment or a late upload after Stop and Resume", async () => {
   app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? site : { ok: false, reason: "Build the site first." });
   const refused = deployPage(project, page);
