@@ -49,8 +49,17 @@ mod mac {
         out
     }
 
-    fn render(synth: &AvSynth, voice: Option<&str>) -> Vec<SynthEvent> {
-        wait_done(&start(synth, voice, 1.0))
+    /// macOS now and then reads an utterance whole and reports none of its words, so one with no
+    /// words is read again. Wrong or missing words among some are kept as they came.
+    fn render(synth: &AvSynth, voice: Option<&str>, volume: f32) -> Vec<SynthEvent> {
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            got = wait_done(&start(synth, voice, volume));
+            if words(&got) != [SynthEvent::Done] {
+                break;
+            }
+        }
+        got
     }
 
     fn words(events: &[SynthEvent]) -> Vec<SynthEvent> {
@@ -59,6 +68,21 @@ mod mac {
             .filter(|e| !matches!(e, SynthEvent::Level { .. }))
             .cloned()
             .collect()
+    }
+
+    fn levels(events: &[SynthEvent]) -> usize {
+        (events.iter())
+            .filter(|e| matches!(e, SynthEvent::Level { .. }))
+            .count()
+    }
+
+    /// Whether `events` is a whole reading, given one that nothing stopped. A stop that lands on
+    /// it leaves one level of about a hundred, so half tells them apart. The audio decides:
+    /// macOS can report no words for a whole reading (see [`render`]).
+    fn whole(events: &[SynthEvent], unstopped: &[SynthEvent]) -> bool {
+        let words = words(events);
+        levels(events) * 2 > levels(unstopped)
+            && (words == expected() || words == [SynthEvent::Done])
     }
 
     fn expected() -> Vec<SynthEvent> {
@@ -85,27 +109,17 @@ mod mac {
         let synth = AvSynth::new();
         let mut ok = true;
 
-        let got = render(&synth, None);
-        ok &= check("one_word_event_per_word", words(&got) == expected(), &got);
+        let unstopped = render(&synth, None, 1.0);
+        let got = &unstopped;
+        ok &= check("one_word_event_per_word", words(got) == expected(), got);
         ok &= check(
             "native_pcm_levels_are_measured",
             got.iter()
                 .any(|e| matches!(e, SynthEvent::Level { level } if *level > 0.0 && *level <= 1.0)),
-            &got,
+            got,
         );
 
-        let muted: Seen = Arc::default();
-        let m = muted.clone();
-        synth.render_silently(
-            Utterance {
-                text: TEXT.into(),
-                voice: None,
-                av_rate: 0.66,
-                volume: 0.0,
-            },
-            Arc::new(move |e| m.lock().unwrap().push(e)),
-        );
-        let muted = wait_done(&muted);
+        let muted = render(&synth, None, 0.0);
         ok &= check(
             "muted_render_retains_pre_gain_pcm_levels",
             muted
@@ -120,7 +134,7 @@ mod mac {
             &muted,
         );
 
-        let got = render(&synth, Some("is.yoke.no-such-voice"));
+        let got = render(&synth, Some("is.yoke.no-such-voice"), 1.0);
         ok &= check(
             "missing_voice_falls_back_to_default",
             words(&got) == expected(),
@@ -142,11 +156,28 @@ mod mac {
         ok &= check(
             "stop_then_speak_keeps_the_new_utterance",
             tries.iter().all(|(first, second)| {
-                words(second) == expected() && !first.contains(&SynthEvent::Done)
+                whole(second, &unstopped) && !first.contains(&SynthEvent::Done)
             }),
             tries.iter().find(|(first, second)| {
-                words(second) != expected() || first.contains(&SynthEvent::Done)
+                !whole(second, &unstopped) || first.contains(&SynthEvent::Done)
             }),
+        );
+
+        let read = |levels: usize, words: usize| {
+            let mut events = vec![SynthEvent::Level { level: 0.1 }; levels];
+            events.extend(expected().into_iter().take(words));
+            events.push(SynthEvent::Done);
+            events
+        };
+        let reading = read(110, 9);
+        ok &= check(
+            "a_reading_without_words_is_whole_and_a_cut_one_is_not",
+            whole(&reading, &reading)
+                && whole(&read(110, 0), &reading)
+                && !whole(&read(110, 2), &reading)
+                && !whole(&read(1, 0), &reading)
+                && !whole(&read(1, 2), &reading),
+            "whole() misjudged a reading",
         );
 
         // Opt-in hardware verification always uses zero output gain. It never changes system
