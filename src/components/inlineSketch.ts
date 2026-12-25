@@ -52,7 +52,7 @@ const UNTITLED = "Untitled sketch";
 /** A sketch's name for the line about a removed one, cut so that a long one doesn't take the drawing's room. */
 const shortName = (name: string) => {
   const letters = [...name];
-  return letters.length > 40 ? `${letters.slice(0, 39).join("").trimEnd()}…` : name || UNTITLED;
+  return letters.length > 40 ? `${letters.slice(0, 39).join("").trimEnd()}…` : name;
 };
 
 /** What a kept sketch is called where it is listed: its name, else its note. */
