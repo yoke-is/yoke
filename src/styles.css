@@ -1318,6 +1318,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .agent-prompt .question { margin: 0 0 10px; }
 .agent-prompt :is(.doing, .why, .recommends, details) { margin: 0 0 8px; }
 .agent-prompt summary { font-size: 12.5px; color: var(--muted); cursor: pointer; }
+.agent-ask .question { white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-prompt .options { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .agent-prompt .cut-off { margin: 0; font-size: 12.5px; color: var(--muted); }
 .agent-prompt .options .btn { text-align: left; font-weight: 500; }
