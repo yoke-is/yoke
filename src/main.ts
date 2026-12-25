@@ -26,7 +26,7 @@ import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { leaveLibrary, libraryView } from "./components/libraryView";
-import { chatView, dropScrollers, keepingPlace, threadsView, tickClocks } from "./components/chatView";
+import { chatView, dropScrollers, keepingPlace, leaveThreadsList, threadsView, tickClocks } from "./components/chatView";
 import { watchChannels } from "./components/channelsPanel";
 import { threadsListed } from "./threadOpen";
 import { chatHidden } from "./components/readAloudSwitch";
@@ -257,6 +257,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     // Off the page it reads as 0 wide, as the chat does.
     markNarrowChat(list, (change) => { if (list.isConnected) change(); });
   } else markNarrowChat(main = chatView(p), (change) => keepingPlace(p.id, change));
+  leaveThreadsList(main);
   if (!stays) withBuildBar(main, p);
   // Chat has the guest's notice above its thread. Once the guest is shut out, every other view shows it too, for its Leave.
   if (!stays && p && guestShutOut(p.id) && state.mode.kind === "view" && !main.classList.contains("chat")) {

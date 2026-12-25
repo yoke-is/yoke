@@ -606,9 +606,9 @@ export function threadsView(p: Project): HTMLElement {
   return main;
 }
 
-/** Notes where the list of threads is scrolled to, before another view takes it off the page. */
-export function leaveThreadsList() {
-  if (list?.main.isConnected) list.top ??= list.el.scrollTop;
+/** Notes where the list of threads is scrolled to, before `next` takes its place on the page. */
+export function leaveThreadsList(next: HTMLElement) {
+  if (list?.main.isConnected && list.main !== next) list.top ??= list.el.scrollTop;
 }
 
 const threadWaits = (t: MyThread, answerIds: ReadonlySet<string>) => t.turns.some((x) => answersInThread(x) && answerIds.has(x.id));

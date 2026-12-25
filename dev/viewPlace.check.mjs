@@ -198,12 +198,19 @@ async function run(engine) {
     await settle();
     const listAt = await rows();
     assert.ok(listAt.top > 500 && listAt.rows > 55, `${engine.name()}: far down the list (${JSON.stringify(listAt)})`);
-    await view('board');
-    await settle();
-    await view('chat');
-    await settle();
-    const listNow = await rows();
-    if (listNow.rows !== listAt.rows || Math.abs(listNow.top - listAt.top) > 1) bad.push(`the list left at ${JSON.stringify(listAt)} came back at ${JSON.stringify(listNow)}`);
+    const other = await page.evaluate(async (id) => (await import('/src/app.ts')).state.projects.find((p) => p.id !== id).id, HERE);
+    const show = (id) => page.evaluate(async (id) => (await import('/src/app.ts')).select(id), id);
+    for (const [how, trip] of [
+      ['the Board', async () => { await view('board'); await settle(); }],
+      ["another project's chat", async () => { await show(other); await settle(); await show(HERE); }],
+      ["the Board, then another project's chat", async () => { await view('board'); await show(other); await view('chat'); await settle(); await show(HERE); }],
+    ]) {
+      await trip();
+      await view('chat');
+      await settle();
+      const listNow = await rows();
+      if (listNow.rows !== listAt.rows || Math.abs(listNow.top - listAt.top) > 1) bad.push(`the list left at ${JSON.stringify(listAt)} for ${how} came back at ${JSON.stringify(listNow)}`);
+    }
     // With no thread open, going back to the chat shows its channel.
     await page.setViewportSize(WIDE);
     await page.locator('.thread-panel .side-panel-close').click();
