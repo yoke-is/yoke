@@ -226,6 +226,21 @@ it('stores the named agent with a browser message queued for reconnect', async (
   } finally { bridge.dispose(); }
 });
 
+it("queues a message to an Owner's own agent for that agent, and none in the project's place", async () => {
+  const store = await BrowserStore.open(new IDBFactory());
+  const sub = 'A', room = 'r';
+  await store.signIn({ sub, name: sub, signedIn: true });
+  await store.write(sub, { room, relay: 'https://yoke.is', key: 'key', name: 'A', member: 'm', admitted: true, access: 'collaborator' });
+  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+  try {
+    await bridge.invoke('guest_open', { room });
+    await bridge.invoke('owner_agent_ask', { id: room, member: 'm-dana', agent: 'finch', text: '@finch check the page' });
+    const [kept] = (await store.rooms(sub))[0].outbox!;
+    expect(kept).toMatchObject({ text: '@finch check the page', agent: { member: 'm-dana', name: 'finch' } });
+    expect(kept.cook).toBeUndefined();
+  } finally { bridge.dispose(); }
+});
+
 it('reads inactive rooms from storage and distinguishes unavailable activity from an empty snapshot', async () => {
   const store = await BrowserStore.open(new IDBFactory());
   const sub = 'A', relay = 'https://yoke.is';
