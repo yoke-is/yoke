@@ -21,7 +21,7 @@ describe("risk pills", () => {
     expect(el.querySelector(".drawer .label-chip")?.textContent ?? "").not.toContain("risk:");
     expect(el.querySelector(".drawer .risk-pill")?.getAttribute("title")).toContain("rated open tasks");
   });
-  const line = { asks_at: "high", low: "Copy.", medium: "Behavior.", high: "Auth, billing, user data.", very_high: "Irreversible." };
+  const line = { asks_at: "high", asks_to_deploy: true, low: "Copy.", medium: "Behavior.", high: "Auth, billing, user data.", very_high: "Irreversible." };
   const board = (tasks: object[], risks: () => unknown, guest = false) => {
     const call = vi.fn(async (cmd: string, args?: { bead?: string }) => {
       if (cmd === "beads_list") return tasks;
@@ -60,7 +60,7 @@ describe("risk pills", () => {
     const levels = () => el.querySelector<HTMLElement>(".drawer .risk-levels")!;
     if (levels().hidden) el.querySelector<HTMLElement>(".drawer .task-labels .term-help")!.click();
     expect(levels().hidden).toBe(false);
-    expect(levels().textContent).toContain(`Agents go ahead with work rated below High, and ${asks} from High up.`);
+    expect(levels().textContent).toContain(`Agents go ahead with work rated below High, and ${asks} from High up. They always ask before a deployment, whatever its risk, and before anything that can't be undone.`);
     expect([...levels().querySelectorAll("span")].map((s) => s.textContent)).toEqual([
       "Low · Safe to try Copy.", "Medium · Safe to try Behavior.", "High · Asks first Auth, billing, user data.", "Very high · Asks first Irreversible.",
     ]);

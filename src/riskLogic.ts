@@ -9,12 +9,12 @@ export const RISK_LEVELS = [
 export type RiskLevel = typeof RISK_LEVELS[number];
 
 /** Where a project's agents ask first, and what each level means (`Line` in src-tauri/src/risk.rs). */
-export interface RiskLine { asks_at: RiskLevel["code"]; low: string; medium: string; high: string; very_high: string }
+export interface RiskLine { asks_at: RiskLevel["code"]; asks_to_deploy: boolean; low: string; medium: string; high: string; very_high: string }
 
 /** `sent` as a line; null for anything else, such as from a host whose Yoke doesn't send one. */
 export function readRiskLine(sent: unknown): RiskLine | null {
   const line = sent as RiskLine | null;
-  if (!line || typeof line !== "object" || !RISK_LEVELS.some((l) => l.code === line.asks_at)) return null;
+  if (!line || typeof line !== "object" || !RISK_LEVELS.some((l) => l.code === line.asks_at) || typeof line.asks_to_deploy !== "boolean") return null;
   return [line.low, line.medium, line.high, line.very_high].every((text) => typeof text === "string") ? line : null;
 }
 
@@ -31,7 +31,7 @@ export function riskLineText(line: RiskLine, whom: string): string {
   const name = RISK_LEVELS.find((l) => l.code === line.asks_at)!.name;
   const asks = line.asks_at === "low" ? `Agents ask ${whom} before starting work at any level.`
     : `Agents go ahead with work rated below ${name}, and ask ${whom} first from ${name} up.`;
-  return `${asks} They always ask before anything that can't be undone.`;
+  return `${asks} They always ask before ${line.asks_to_deploy ? "a deployment, whatever its risk, and before " : ""}anything that can't be undone.`;
 }
 
 /** Epics derive their risk from open descendant tasks; their own labels may be stale. */

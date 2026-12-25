@@ -74,7 +74,7 @@ try {
     await levels.waitFor();
     const said = await levels.innerText();
     console.log(said);
-    assert.match(said, new RegExp(`below Medium, and ${asks} first from Medium up`));
+    assert.match(said, new RegExp(`below Medium, and ${asks} first from Medium up. They always ask before a deployment, whatever its risk`));
     for (const line of [/Low · Safe to try Docs/, /Medium · Asks first Changes/, /High · Asks first Auth/, /Very high · Asks first Irreversible/]) assert.match(said, line);
     assert(await levels.evaluate((el) => el.scrollWidth <= el.clientWidth), 'the meanings fit the panel');
     await panel.screenshot({ path: `${out}/${shot}-${tag}.png` });

@@ -466,7 +466,7 @@ function riskLevels(): RiskSettings {
     low: "Docs, copy, tests, internal tools, UI that's easy to undo; no data, auth or billing.",
     medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.",
     high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.",
-    very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.",
+    very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as the owner with third parties.",
   };
 }
 
@@ -2637,9 +2637,9 @@ mockIPC(async (cmd, args) => {
     // As risk.rs works it out: agents ask at the lower of the two thresholds.
     case "risk_line": {
       const saved = riskLevels();
-      const { merge, act } = autonomyState(saved);
+      const { merge, act, deploy } = autonomyState(saved);
       const order = ["low", "medium", "high", "very-high"];
-      return { asks_at: order.indexOf(merge) < order.indexOf(act) ? merge : act, low: saved.low, medium: saved.medium, high: saved.high, very_high: saved.very_high };
+      return { asks_at: order.indexOf(merge) < order.indexOf(act) ? merge : act, asks_to_deploy: !deploy, low: saved.low, medium: saved.medium, high: saved.high, very_high: saved.very_high };
     }
     // A guest's room: who is Accountable, as the host sends it with the tasks.
     case "room_accountable":

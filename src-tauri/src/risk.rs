@@ -107,6 +107,8 @@ pub struct Definitions {
 pub struct Line {
     /// Agents ask first at this level and above, and go ahead below it.
     pub asks_at: Level,
+    /// Automatic deploys are off, so agents ask before every deployment, whatever its risk.
+    pub asks_to_deploy: bool,
     pub low: String,
     pub medium: String,
     pub high: String,
@@ -130,7 +132,7 @@ impl Default for Definitions {
             low: "Docs, copy, tests, internal tools, UI that's easy to undo; no data, auth or billing.".into(),
             medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.".into(),
             high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.".into(),
-            very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.".into(),
+            very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as the owner with third parties.".into(),
         }
     }
 }
@@ -160,6 +162,7 @@ impl Definitions {
         };
         Line {
             asks_at: self.asks_at(),
+            asks_to_deploy: !self.deploys_automatically(),
             low: short(&self.low),
             medium: short(&self.medium),
             high: short(&self.high),
@@ -416,6 +419,14 @@ mod tests {
         assert_eq!(long.line().low, format!("{}…", "é".repeat(LINE_CHARS)));
         assert_eq!(long.line().medium, long.medium);
         assert_eq!(serde_json::json!(long.line())["asks_at"], "medium");
+        for on in [true, false] {
+            let d = Definitions {
+                automatic_deploys: Some(on),
+                ..Definitions::default()
+            };
+            assert_eq!(d.line().asks_to_deploy, !on);
+            assert_eq!(d.default_instructions().contains("a deployment"), !on);
+        }
     }
     #[test]
     fn act_first_names_the_lower_threshold_and_deploys_when_they_still_ask() {
@@ -670,7 +681,7 @@ mod tests {
         );
         assert_eq!(d.medium, "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.");
         assert_eq!(d.high, "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.");
-        assert_eq!(d.very_high, "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.");
+        assert_eq!(d.very_high, "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as the owner with third parties.");
     }
 
     #[test]
