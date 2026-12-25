@@ -152,8 +152,24 @@ pub struct Agent {
     pub boot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
+    /// The model and effort it was started with, for a message that wakes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Its conversation, as its runtime names it, which a message that wakes it goes on with.
+    /// One started before this was kept, or that never began its first turn, has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The ids its earlier runs had, oldest first: a message starts it again under a new id
+    /// ([`Agents::wake`]), in place of the run before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub was: Vec<String>,
     pub at: u64,
 }
+
+/// How many of an agent's earlier ids are kept, after its first.
+pub const WAS_KEPT: usize = 100;
 
 impl Agent {
     /// Whether it is starting or may still run, in `procs` (a [`tree::listed`]). `running`
@@ -176,13 +192,13 @@ impl Agent {
 }
 
 /// Whether none of `agents` may run, by this Mac's processes as `listed` reads them. With one
-/// saved as running, or whose spawn wasn't confirmed, a listing that fails, or is empty, which a
-/// real one can't be (it would hold the reader), can't tell nothing of it runs, so it may. Nor
-/// can one that leaves out a process that runs, for an agent whose spawn wasn't confirmed.
+/// saved as running, or whose spawn wasn't confirmed, a listing that fails can't tell nothing of it
+/// runs, so it may. Nor can one that leaves out a process that runs, for an agent whose spawn
+/// wasn't confirmed.
 pub fn none_may_run(agents: &[Agent], listed: impl FnOnce() -> Option<Vec<tree::Proc>>) -> bool {
     let read = |a: &Agent| matches!(a.life, Life::Running | Life::Unconfirmed);
     let procs = if agents.iter().any(read) {
-        let Some(mut procs) = listed().filter(|p| !p.is_empty()) else {
+        let Some(mut procs) = listed() else {
             return false;
         };
         let unsure = agents.iter().any(|a| a.life == Life::Unconfirmed);
@@ -236,6 +252,33 @@ fn claude() -> String {
     "claude".into()
 }
 
+/// What `agent.message` asks for: the agent's next turn.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Wake {
+    /// The agent, by its id now or any earlier run's.
+    pub agent: String,
+    pub text: String,
+    /// The level its person has it at now: it wakes at this one, not the one it last ran at.
+    pub autonomy: Option<Autonomy>,
+}
+
+impl Wake {
+    /// The start that wakes `a`: `a` as it was started, with the message as what it does next.
+    pub fn start(self, a: &Agent) -> Start {
+        Start {
+            name: a.name.clone(),
+            project: a.project.clone(),
+            folder: a.folder.clone(),
+            runtime: a.runtime.clone(),
+            prompt: self.text,
+            model: a.model.clone(),
+            effort: a.effort.clone(),
+            role: a.role,
+            autonomy: self.autonomy,
+        }
+    }
+}
+
 impl Start {
     pub fn check(&self) -> Result<(), String> {
         // Each of these goes on the runtime's command line: none may start like a flag.
@@ -276,15 +319,16 @@ impl Start {
         Ok(())
     }
 
-    /// What the runtime's adapter is asked to start, as agent `id`.
-    pub fn want<'a>(&'a self, id: &'a str) -> adapters::Want<'a> {
+    /// What the runtime's adapter is asked to start, as agent `id`, going on with the
+    /// conversation `resume` when there is one.
+    pub fn want<'a>(&'a self, id: &'a str, resume: Option<&'a str>) -> adapters::Want<'a> {
         adapters::Want {
             id,
             name: &self.name,
             folder: Path::new(&self.folder),
             model: self.model.as_deref(),
             effort: self.effort.as_deref(),
-            resume: None,
+            resume,
             access: access(self.autonomy),
             tools: tools_for(self.role),
         }
@@ -339,9 +383,8 @@ impl Agents {
             Err(e) => return Err(e),
         };
         // Without a listing nothing seems to run, so a running agent keeps its saved life:
-        // marking it exited here would be saved for good. An empty one is no listing: a real one
-        // holds the node.
-        let procs = listed().filter(|p| !p.is_empty());
+        // marking it exited here would be saved for good.
+        let procs = listed();
         for a in by_id.values_mut() {
             if a.life == Life::Starting {
                 a.life = Life::Unconfirmed;
@@ -370,6 +413,13 @@ impl Agents {
         self.by_id.get(id)
     }
 
+    /// The id agent `id` has now: its own, or its latest run's when `id` is an earlier run's.
+    pub fn now(&self, id: &str) -> Option<&str> {
+        let own = self.by_id.get(id);
+        own.or_else(|| self.by_id.values().find(|a| a.was.iter().any(|w| w == id)))
+            .map(|a| a.id.as_str())
+    }
+
     /// Every agent as it is saved, without looking at what runs.
     pub fn saved(&self) -> impl Iterator<Item = &Agent> {
         self.by_id.values()
@@ -390,9 +440,8 @@ impl Agents {
         let any = self.by_id.values().any(|a| {
             a.life == Life::Running || (unsure && a.life == Life::Unconfirmed && a.tag.is_some())
         });
-        // An empty listing failed too: a real one holds the node.
         let procs = if any {
-            (self.listed)().filter(|p| !p.is_empty())
+            (self.listed)()
         } else {
             Some(Vec::new())
         };
@@ -433,8 +482,7 @@ impl Agents {
     }
 
     /// Whether no agent here may run, as [`none_may_run`] tells it from this node's listing. It
-    /// reads the agents as saved: [`Agents::list`] would already show one `exited` by an empty
-    /// listing.
+    /// reads the agents as saved, not by [`Agents::list`], which takes a listing of its own.
     pub fn idle(&self) -> bool {
         let saved: Vec<Agent> = self.saved().cloned().collect();
         none_may_run(&saved, self.listed)
@@ -451,7 +499,7 @@ impl Agents {
         if a.life == Life::Starting {
             return true;
         }
-        let Some(mut procs) = (self.listed)().filter(|p| !p.is_empty()) else {
+        let Some(mut procs) = (self.listed)() else {
             return true;
         };
         let all_read = tree::fill_in(&mut procs, tree::info);
@@ -479,23 +527,19 @@ impl Agents {
     /// Every agent starting or running: what the start budget counts. A saved `running` one that
     /// the node isn't waiting on (it ran from before a restart, or outlived a failed Stop) is left
     /// out only once a listing shows nothing of it runs and its own pid has ended; when the
-    /// listing fails, or is empty, which a real one can't be (it would hold the node), it still
-    /// counts. An unconfirmed one, which may have been spawned before the node stopped, counts by
-    /// the tag its processes carry, and while a process that runs can't be read, since that one may
-    /// be its own; one saved with no tag never does, as its bare id may be another node's agent.
-    /// The caller holds the node's lock, so an agent started meanwhile is already `starting`. Known
-    /// limit: a pid taken by another process whose start can't be read keeps the agent's place.
+    /// listing fails, it still counts. An unconfirmed one, which may have been spawned before the
+    /// node stopped, counts by the tag its processes carry, and while a process that runs can't be
+    /// read, since that one may be its own; one saved with no tag never does, as its bare id may be
+    /// another node's agent. The caller holds the node's lock, so an agent started meanwhile is
+    /// already `starting`. Known limit: a pid taken by another process whose start can't be read
+    /// keeps the agent's place.
     pub fn live(&self) -> Vec<&Agent> {
         let unsure = |a: &Agent| a.life == Life::Unconfirmed && a.tag.is_some();
         let any = self
             .by_id
             .values()
             .any(|a| a.life == Life::Running || unsure(a));
-        let mut procs = if any {
-            (self.listed)().filter(|p| !p.is_empty())
-        } else {
-            None
-        };
+        let mut procs = if any { (self.listed)() } else { None };
         let all_read = !self.by_id.values().any(unsure)
             || (procs.as_mut()).is_some_and(|p| tree::fill_in(p, tree::info));
         self.by_id
@@ -524,10 +568,9 @@ impl Agents {
     /// [`Agents::working`] by the processes in `listed`, and by an agent's own pid when they leave
     /// it out; each `running` one when they can't be listed, since that says nothing of any agent.
     pub(super) fn working_in(&self, listed: Option<Vec<tree::Proc>>) -> Vec<Agent> {
-        let procs = listed.filter(|p| !p.is_empty());
         let leads = |a: &&Agent| {
             a.life == Life::Running
-                && (procs.as_ref()).is_none_or(|procs| a.leads(procs) || a.leader_may_run())
+                && (listed.as_ref()).is_none_or(|procs| a.leads(procs) || a.leader_may_run())
         };
         self.by_id.values().filter(leads).cloned().collect()
     }
@@ -536,7 +579,7 @@ impl Agents {
     /// runs of it can be ended.
     pub fn restore(&mut self, known: Vec<Agent>) -> io::Result<()> {
         // Without a listing nothing seems to run, so each keeps the life it had.
-        let procs = (self.listed)().filter(|p| !p.is_empty());
+        let procs = (self.listed)();
         for mut a in known {
             if self.by_id.get(&a.id).is_none_or(|a| a.pid.is_none()) {
                 if (procs.as_ref()).is_some_and(|procs| !a.runs(procs) && !a.leader_may_run()) {
@@ -556,6 +599,21 @@ impl Agents {
     /// is started with, which this returns. Output an earlier agent left under this id goes: it
     /// may be of another project, and would be taken for this agent's.
     pub fn begin(&mut self, id: &str, s: &Start) -> io::Result<String> {
+        self.put(id, s, None)
+    }
+
+    /// [`Agents::begin`] for an agent that ended, `from`, started again as `id` to go on with its
+    /// conversation: it takes `from`'s place, so the agent is listed once. The files of a run that
+    /// a message started go with it; its first run's stay.
+    pub fn wake(&mut self, id: &str, s: &Start, from: &Agent) -> io::Result<String> {
+        let tag = self.put(id, s, Some(from))?;
+        if !from.was.is_empty() {
+            let _ = fs::remove_dir_all(self.dir.join(&from.id));
+        }
+        Ok(tag)
+    }
+
+    fn put(&mut self, id: &str, s: &Start, from: Option<&Agent>) -> io::Result<String> {
         match fs::remove_file(self.output(id)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -564,6 +622,15 @@ impl Agents {
         getrandom::getrandom(&mut b).map_err(io::Error::other)?;
         let token: String = b.iter().map(|x| format!("{x:02x}")).collect();
         let tag = format!("{id}.{token}");
+        let mut was = Vec::new();
+        if let Some(from) = from {
+            was.extend(from.was.iter().cloned());
+            was.push(from.id.clone());
+            if was.len() > WAS_KEPT + 1 {
+                was.drain(1..was.len() - WAS_KEPT);
+            }
+        }
+        let before = from.and_then(|from| self.by_id.remove(&from.id));
         self.by_id.insert(
             id.into(),
             Agent {
@@ -580,10 +647,21 @@ impl Agents {
                 started: None,
                 boot: None,
                 code: None,
+                model: s.model.clone(),
+                effort: s.effort.clone(),
+                session: from.and_then(|from| from.session.clone()),
+                was,
                 at: now_secs(),
             },
         );
-        self.save()?;
+        if let Err(e) = self.save() {
+            // Nothing is started then, so the run before keeps its place.
+            if let Some(before) = before {
+                self.by_id.remove(id);
+                self.by_id.insert(before.id.clone(), before);
+            }
+            return Err(e);
+        }
         Ok(tag)
     }
 
@@ -597,6 +675,15 @@ impl Agents {
             a.started = Some(leader.start);
             a.boot = tree::boot_id().map(str::to_owned);
             a.at = now_secs();
+        }
+        self.save()
+    }
+
+    /// Keep the name agent `id`'s runtime gives its conversation.
+    pub fn set_session(&mut self, id: &str, session: &str) -> io::Result<()> {
+        match self.by_id.get_mut(id) {
+            Some(a) if a.session.as_deref() != Some(session) => a.session = Some(session.into()),
+            _ => return Ok(()),
         }
         self.save()
     }
@@ -1219,9 +1306,8 @@ pub(super) fn stop_reading(
         return Ok((Outcome::AlreadyFinished, true));
     };
     // With no listing every check below reads "nothing runs", which would answer
-    // already_finished while the agent still runs. A real listing holds the node itself, so an
-    // empty one failed too.
-    let mut procs = listed().filter(|p| !p.is_empty()).ok_or(UNLISTED)?;
+    // already_finished while the agent still runs.
+    let mut procs = listed().ok_or(UNLISTED)?;
     // A listing skips a process it couldn't read just then, so the agent's own is read again. With
     // no start saved, nothing would tell it from another program given the same pid since. One read
     // with no session is exiting, and hasn't ended yet.
@@ -1301,7 +1387,7 @@ fn stop_unconfirmed(
     };
     // With no listing nothing would seem to carry the tag, and the agent would be recorded as
     // stopped while it runs.
-    let mut procs = listed().filter(|p| !p.is_empty()).ok_or(UNLISTED)?;
+    let mut procs = listed().ok_or(UNLISTED)?;
     // One end takes every process carrying the tag; another pass catches one that started
     // between the snapshot and the freeze. One that outlives its end isn't tried again.
     let mut tried = std::collections::BTreeSet::new();
@@ -1323,7 +1409,7 @@ fn stop_unconfirmed(
         }
         all_ended &= tree::end(root, Some(tag), grace);
         // Something was ended, so a listing that fails now can't say nothing of it is left.
-        match listed().filter(|p| !p.is_empty()) {
+        match listed() {
             Some(next) => procs = next,
             None => return Ok((Outcome::Cancelled, false)),
         }

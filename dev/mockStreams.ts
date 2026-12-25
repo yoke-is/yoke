@@ -10,6 +10,9 @@ export function endStreamsByServer(project: string, reachedEnd: boolean): void {
   ended.set(project, { project, reached_end: reachedEnd });
 }
 const randomHex = () => crypto.randomUUID().replaceAll("-", "");
+let elsewhere = false;
+/** From now on each stream is on a server this Yoke doesn't use, so a stop only forgets it. */
+export function putStreamsElsewhere(): void { elsewhere = true; }
 /** With `hang`, the relay never confirms a stop, as when it can't be reached; with `lost`, the answer
  *  to each stream's first change of who can watch never arrives. */
 export function streamMock(command: string, raw: unknown, hang = false, lost = false): StreamView | StreamView[] | StreamEnded | null {
@@ -36,7 +39,7 @@ export function streamMock(command: string, raw: unknown, hang = false, lost = f
       const id = randomHex();
       const s: StreamView = {
         id, project: args.id, url: `https://app.yoke.is/live/${randomHex()}/${id}#t=${randomHex()}${randomHex()}`,
-        visibility, visibility_unconfirmed: false, hide: visibility === "anyone", state: "live", ends_at: Date.now() + 7 * 24 * 3600_000, viewers: 0,
+        visibility, visibility_unconfirmed: false, hide: visibility === "anyone", state: "live", ends_at: Date.now() + 7 * 24 * 3600_000, viewers: 0, other_server: elsewhere,
       };
       streams.set(args.id, [...list, s]);
       ended.delete(args.id);

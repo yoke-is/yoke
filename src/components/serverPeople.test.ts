@@ -2,7 +2,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
 const call = vi.fn();
-const state = { joined: { member: "u1" } };
+const state = { joined: [{ room: "r", member: "u1" }] };
 vi.mock("../app", () => ({ call: (...a: unknown[]) => call(...a), render: () => {}, state }));
 const { serverPeople } = await import("./serverPeople");
 
@@ -41,7 +41,7 @@ it("offers Team lead, invites at it, and names a Team lead's invite", async () =
   const room = `r${n++}`;
   draw(room); await settle();
   const pick = draw(room).querySelector<HTMLSelectElement>("select.server-invite-role")!;
-  expect([...pick.options].map((o) => o.textContent)).toEqual(["Owner", "Team lead", "Collaborator", "Viewer"]);
+  expect([...pick.options].map((o) => o.textContent)).toEqual(["Admin", "Team lead", "Collaborator", "Viewer"]);
   pick.value = "lead"; pick.dispatchEvent(new Event("change"));
   const email = draw(room).querySelector<HTMLInputElement>("input")!;
   email.value = "lee@example.com"; email.dispatchEvent(new Event("input"));
@@ -69,9 +69,9 @@ it("gives anyone else the list alone, and the next account none of the last one'
   draw(room); await settle();
   const other = draw(room, false);
   expect(other.querySelector("form, button")).toBeNull();
-  state.joined = { member: "u9" };
+  state.joined = [{ room, member: "u9" }];
   expect(draw(room).textContent).not.toContain("gus@example.com");
-  state.joined = { member: "u1" };
+  state.joined = [{ room, member: "u1" }];
 });
 
 it("keeps the invite box focused, with what was typed, when the panel is drawn again", async () => {
