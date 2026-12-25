@@ -423,6 +423,7 @@ pub fn view(dir: &Path, project: &str) -> Result<View> {
 }
 
 /// What of each of a project's channels was written in private.
+#[derive(Default)]
 pub struct Written(BTreeMap<String, Private>);
 
 /// One time a channel was private.
