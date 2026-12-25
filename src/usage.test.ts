@@ -363,6 +363,10 @@ describe("Settings", () => {
       openUsage();
       openUsage();
       expect(document.querySelectorAll("dialog.usage-dialog")).toHaveLength(1);
+      const first = document.activeElement;
+      await flush();
+      expect(document.activeElement).not.toBe(first);
+      expect(document.activeElement).toBe(document.querySelector('dialog.usage-dialog input[name="anonymous_usage"]'));
       document.querySelector<HTMLInputElement>('dialog.usage-dialog input[name="anonymous_usage"]')!.click();
       await flush();
       expect(sent("usage_set")).toEqual([{ on: false }]);

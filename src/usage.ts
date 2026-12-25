@@ -214,6 +214,7 @@ export function usageSection(): HTMLElement | null {
   };
   const draw = () => {
     const v = view!;
+    const at = section.contains(document.activeElement) ? document.activeElement : null;
     const box = h("input", { type: "checkbox", name: "anonymous_usage" });
     box.checked = v.on;
     box.addEventListener("change", () => {
@@ -234,6 +235,8 @@ export function usageSection(): HTMLElement | null {
       ...(said ? [h("p", { class: "notice", role: "status" }, said)] : []),
       ...(failed === null ? [] : [h("div", { class: "row" }, button("Try again", () => choose(failed!), "btn"))]),
     );
+    // What had the keyboard was replaced: its new copy gets it, or the switch where there is none.
+    if (at) ([...section.querySelectorAll("button")].find((b) => at.matches("button") && b.textContent === at.textContent) ?? box).focus();
   };
   draw();
   redraw = (now) => {
