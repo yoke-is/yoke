@@ -57,7 +57,14 @@ try {
   assert.deepEqual(shown, [reply, headers], 'Each preview shows exactly what its Copy writes');
   for (const [label, text] of onWebKit ? [] : [['Copy text block', reply], ['Copy headers', headers]]) {
     await dialog.getByRole('button', { name: label, exact: true }).click();
-    await page.waitForFunction(async (text) => (await navigator.clipboard.readText()) === text, text);
+    // Only a promise reads the clipboard, and waitForFunction takes a promise as true, so ask again here.
+    await page.evaluate(async (text) => {
+      const end = Date.now() + 10_000;
+      while ((await navigator.clipboard.readText()) !== text) {
+        if (Date.now() > end) throw new Error('The clipboard never held what Copy writes');
+        await new Promise((again) => setTimeout(again, 50));
+      }
+    }, text);
   }
   await page.mouse.move(0, 0);
   await page.waitForTimeout(300);

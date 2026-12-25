@@ -22,7 +22,9 @@ try {
   await page.locator('.add-form .error').filter({hasText: "This link can't let your Yoke account in."}).waitFor();
   await page.screenshot({path: `${out}/1-not-member.png`});
   await join('');
-  await page.waitForFunction(async () => (await import('/src/app.ts')).state.role === 'guest');
+  // Kept on window: waitForFunction takes an async predicate's promise as true, and never waits.
+  await page.evaluate(async () => { window.__app = (await import('/src/app.ts')).state; });
+  await page.waitForFunction(() => window.__app.role === 'guest');
   await page.locator('main.welcome').waitFor({state: 'detached'});
   assert.equal(await page.evaluate(async () => (await import('/src/app.ts')).state.projects.length), 1, 'a joined guest lists only the room');
   await page.screenshot({path: `${out}/2-joined.png`});

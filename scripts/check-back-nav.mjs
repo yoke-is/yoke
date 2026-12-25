@@ -26,14 +26,16 @@ try {
   await page.locator('.composer-wrap .vc-text').blur();
   await page.keyboard.press('Meta+ArrowLeft');
   const where = () => page.evaluate(async () => { const a = await import('/src/app.ts'); const b = await import('/src/board.ts'); return { view: a.state.view, task: b.boardTask(a.state.selected) }; });
-  await page.waitForFunction(async () => (await import('/src/board.ts')).boardTask((await import('/src/app.ts')).state.selected) === 'yoke-7k2.7', null, {timeout: 15000});
+  // Kept on window: waitForFunction takes an async predicate's promise as true, and never waits.
+  await page.evaluate(async () => { window.__app = (await import('/src/app.ts')).state; window.__boardTask = (await import('/src/board.ts')).boardTask; });
+  await page.waitForFunction(() => window.__boardTask(window.__app.selected) === 'yoke-7k2.7', null, {timeout: 15000});
   await page.locator('.board .drawer .card-discussion').waitFor();
   const back = await where();
   assert.deepEqual(back, {view: 'board', task: 'yoke-7k2.7'}, 'back on the Board with the same card open');
   await page.screenshot({path:`${out}/3-back-to-board-card.png`});
   // Once more: the Board as it was before the card opened.
   await page.keyboard.press('Meta+ArrowLeft');
-  await page.waitForFunction(async () => (await import('/src/board.ts')).boardTask((await import('/src/app.ts')).state.selected) === null, null, {timeout: 15000});
+  await page.waitForFunction(() => window.__boardTask(window.__app.selected) === null, null, {timeout: 15000});
   const before = await where();
   assert.deepEqual(before, {view: 'board', task: null});
   await page.screenshot({path:`${out}/4-back-to-board.png`});

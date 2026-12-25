@@ -38,7 +38,7 @@ try {
   assert.match(await row.innerText(), /2 new/);
   await page.screenshot({ path: join(output, `dm-inbox${tag}.png`) });
 
-  // Opening it shows the conversation beside the chat, which reads it: the Inbox empties.
+  // Opening it shows the conversation beside the chat, which reads it: the Inbox counts none unread.
   await row.click();
   const panel = page.locator('aside.dm-panel');
   await panel.waitFor();
@@ -46,10 +46,9 @@ try {
   assert.equal(await panel.locator('.dm-line').count(), 2);
   assert.ok(await panel.locator('.dm-notice').isVisible(), 'warns before the first send');
   assert.match(await panel.locator('.dm-notice').innerText(), /can't be recalled/);
-  await page.waitForFunction(async () => {
-    const { inboxBadge } = await import('/src/components/inboxView.ts');
-    return inboxBadge() === 0;
-  }, null, { timeout: 15_000 });
+  // Kept on window: waitForFunction takes an async predicate's promise as true, and never waits.
+  await page.evaluate(async () => { window.__dms = (await import('/src/dm.ts')).dmLists; });
+  await page.waitForFunction(() => [...window.__dms.values()].flatMap((list) => list.conversations).every((c) => c.unread === 0), null, { timeout: 15_000 });
 
   // A sent message is Delivered once the other Mac has it, and the warning goes.
   await panel.locator('textarea').fill('Looking now.');
