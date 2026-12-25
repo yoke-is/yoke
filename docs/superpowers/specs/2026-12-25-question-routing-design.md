@@ -151,7 +151,8 @@ An answer is an ordinary message with one more field, `"answers": {"id": "01MB2Q
 | No `route` line | The Owner's Yoke is older. The question shows as today. No Not mine, and no `answers` on a reply, since an older Yoke refuses a message with a field it doesn't know |
 | `returns_at` missing | The Owner's Yoke has slice 2 and not slice 3: no clock and no Not mine |
 | `returns_at` null | The clock isn't running: it is with the Owner, waits for approval, has ended, or everything is stopped |
-| `approval` or `ended` null | Nothing waits for approval; the question is still open |
+| `approval` null | No answer is waiting for approval. The question may be open or settled |
+| `ended` null | The question is still open, whether or not an answer is waiting for approval |
 
 An older Yoke that joined the project skips a `route` line and shows the question as waiting on its reader, as today. **Known limit:** the relay keeps lines for a day, so someone away longer can come back to an old state. Not mine is then refused, and the current state goes out again.
 
