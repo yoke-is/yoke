@@ -500,9 +500,10 @@ describe("@ a cook", () => {
     expect(text.value).toBe("Builder, fix the flaky test");
     expect(to.hidden ? null : to.textContent).toBe("Goes to Builder");
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
-    await vi.waitFor(() => expect(call.mock.calls.filter(([c]) => c === "chat_send").at(-1)?.[1]).toEqual(expect.objectContaining({ cook: "codex-1" })));
+    // Before the send has ended, which redraws the box.
     expect(text.value).toBe("");
     expect(to.hidden).toBe(true);
+    await vi.waitFor(() => expect(call.mock.calls.filter(([c]) => c === "chat_send").at(-1)?.[1]).toEqual(expect.objectContaining({ cook: "codex-1" })));
   });
 
   it("lets the line go once the agent's question is too old to catch the draft", async () => {
@@ -526,7 +527,7 @@ describe("@ a cook", () => {
       // No typing and no redraw: the line still follows the send's choice.
       vi.advanceTimersByTime(ANSWER_WINDOW_MS + 60_000);
       expect(to.hidden).toBe(true);
-      // The voice composer empties the box after a send without an input event: the line still goes.
+      // Words that change with nothing said of it: the line still catches up.
       text.value = "Builder, fix it";
       text.dispatchEvent(new Event("input"));
       expect(to.hidden).toBe(false);
