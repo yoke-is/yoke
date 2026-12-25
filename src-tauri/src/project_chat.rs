@@ -85,7 +85,7 @@ pub struct Place {
     /// what was deleted is the id it went to the server under.
     #[serde(default)]
     pub deleted: BTreeSet<String>,
-    /// The host's messages, by thread id, that are on the server of a room the project has left:
+    /// The host's messages, by thread id, that may be on the server of a room the project has left:
     /// deleting one here can't reach it, and the host is told so. One to several agents is its first
     /// send.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -510,8 +510,8 @@ const EDIT: Words = Words {
     left: EDIT_LEFT_BEHIND,
 };
 
-/// Which of `project`'s messages stay on the server of the room `left` was kept for: those that got
-/// there and aren't done with, and those already left behind before.
+/// Which of `project`'s messages may stay on the server of the room `left` was kept for: those that
+/// may have got there and aren't done with, and those already left behind before.
 fn still_there(project: &str, events: &[Event], left: Place) -> BTreeSet<String> {
     let outgoing = Outgoing::of(project, events, left.start, &left.went_as, &left.secret);
     let mut stay = left.left_behind.clone();
@@ -541,7 +541,7 @@ fn went_under<'a>(sends: &[(usize, &'a str)], place: &Place) -> Vec<&'a str> {
         .collect()
 }
 
-/// Tell the host of each message deleted here that is on the server of a room the project has left.
+/// Tell the host of each message deleted here that may be on the server of a room the project left.
 fn tell_of_left_behind(
     dir: &Path,
     threads: &Threads,
@@ -728,9 +728,9 @@ const NOT_YET_DELETED: &str = "Deleted on this Mac. Yoke couldn't delete the mes
                                project server yet, so the project's members may still see it \
                                there. Yoke deletes it there as soon as it can.";
 const NOW_DELETED: &str = "The message you deleted is now gone from the project server too.";
-const LEFT_BEHIND: &str = "Deleted on this Mac only. The project has left the room this message was \
-                           in, so Yoke can't delete it there. If that room was deleted, the message \
-                           went with it.";
+const LEFT_BEHIND: &str = "The message you deleted may still be in a room the project has left, \
+                           where Yoke can't delete it. If that room was deleted, the message went \
+                           with it.";
 const EDIT_LEFT_BEHIND: &str =
     "A message was deleted on the project server, but a reviewer's edit \
                                 of it may still be in the room the project has left, where Yoke \

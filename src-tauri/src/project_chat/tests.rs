@@ -3072,3 +3072,88 @@ fn an_edit_held_back_with_its_question_is_never_said_to_be_on_the_server() {
     assert!(notices(&threads).is_empty(), "{:?}", notices(&threads));
     assert_eq!(*log.deletes.borrow(), [ASKED]);
 }
+
+#[test]
+fn an_edit_whose_post_got_no_answer_goes_once_its_delete_is_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let server = Losing::new(Some("01EDIT"), false);
+    let (said, edits) = said_and_edited();
+    threads.add_from_server(PROJECT, &said).unwrap();
+    threads.add_from_server(PROJECT, &edits[1..]).unwrap();
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap_err();
+    let there = || held(&server.log).contains(&json!("the key\n\nReply check for msg-01POST."));
+    assert!(there(), "it landed, though its answer was lost");
+    delete(&threads, "01POST");
+    let pass = || {
+        waited(dir.path());
+        drop(sync(dir.path(), &threads, PROJECT, &server, &always));
+    };
+    *server.log.refuse_delete.borrow_mut() = Some("too_many");
+    for _ in 0..3 {
+        pass();
+    }
+    assert_eq!(notices(&threads), [EDIT_NOT_YET_DELETED]);
+    *server.log.refuse_delete.borrow_mut() = None;
+    for _ in 0..2 {
+        pass();
+    }
+    assert!(!there());
+    assert_eq!(notices(&threads), [EDIT_NOT_YET_DELETED, EDIT_NOW_DELETED]);
+}
+
+#[test]
+fn an_edit_the_server_refused_needs_no_delete_there() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    let (said, edits) = said_and_edited();
+    threads.add_from_server(PROJECT, &said).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    *log.refuse.borrow_mut() = Some("body_too_large");
+    threads.add_from_server(PROJECT, &edits).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    *log.refuse.borrow_mut() = None;
+    let before = notices(&threads);
+    originals_deleted(&log);
+    for _ in 0..2 {
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+        tell_of_deletes(dir.path(), &threads, PROJECT).unwrap();
+    }
+    assert_eq!(notices(&threads), before);
+    assert!(log.deletes.borrow().is_empty());
+}
+
+#[test]
+fn a_message_that_may_never_have_got_to_a_room_left_is_only_said_to_maybe_be_there() {
+    for deleted_first in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let threads = Threads::new(dir.path());
+        in_room(dir.path(), "room-a");
+        moved(dir.path());
+        let old = Log::new();
+        old.down.set(true);
+        let sends = to_several(&["01SEND1", "01SEND2"]);
+        threads.add_from_server(PROJECT, &sends).unwrap();
+        sync(dir.path(), &threads, PROJECT, &old, &always).unwrap_err();
+        assert!(held(&old).is_empty());
+        let gone = || ["01SEND1", "01SEND2"].map(|id| delete(&threads, id));
+        if deleted_first {
+            gone();
+        }
+        in_room(dir.path(), "room-b");
+        let new = Log::new();
+        sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
+        if !deleted_first {
+            gone();
+        }
+        for _ in 0..2 {
+            sync(dir.path(), &threads, PROJECT, &new, &always).unwrap();
+        }
+        let said = notices(&threads);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("may still be in a room"), "{said:?}");
+    }
+}
