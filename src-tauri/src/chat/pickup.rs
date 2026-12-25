@@ -548,14 +548,19 @@ impl Threads {
             crate::report::record(&format!("waiting message {}: {what}", e.id));
         };
         for (e, (answered, shown)) in kept.iter().zip(answered) {
-            // Its project was removed from Yoke, or its Mac didn't answer this poll.
-            let Ok(project) = bridge.store().get_project(&e.project) else {
-                let _ = waiting::forget(dir, e);
-                continue;
+            let project = match bridge.store().get_project(&e.project) {
+                Ok(project) => project,
+                // Its project was removed from Yoke.
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    let _ = waiting::forget(dir, e);
+                    continue;
+                }
+                Err(_) => continue,
             };
             let Ok(k) = bridge.kitchen_of(&project) else {
                 continue;
             };
+            // Its Mac didn't answer this poll.
             if unanswered.contains(&e.project) {
                 continue;
             }
@@ -731,7 +736,8 @@ impl Threads {
                 let at = asked.map_or(e.at, |m| m.at);
                 !index.answered.contains(&e.id) && now.saturating_sub(at) < POLL_FOR_MS
             })
-            .unwrap_or(true)
+            // Its thread can't be read, so only its age says whether it is over.
+            .unwrap_or_else(|_| now.saturating_sub(e.at) < POLL_FOR_MS)
         };
         (kept.iter()).any(|e| waits(e) && in_swarm_of(bridge, project, &e.project))
     }
@@ -797,6 +803,7 @@ impl Threads {
                 author,
                 ..
             } if *id == m.id => {
+                let text = imessage_words(text);
                 let peer = AgentPeer {
                     name: "you".into(),
                     project: thread.into(),
@@ -815,7 +822,7 @@ impl Threads {
                 id, from, to, text, ..
             } if *id == m.id => {
                 let whose = format!("{}'s request", from.name);
-                Some((&to.name, whose, text, from.clone()))
+                Some((&to.name, whose, text.as_str(), from.clone()))
             }
             _ => None,
         });
@@ -1175,6 +1182,43 @@ pub(crate) mod tests {
         let calls = s.rig.calls();
         let notice = calls.last().unwrap().last().unwrap();
         assert!(notice.contains("to your cook eng-moved"), "{notice}");
+    }
+
+    fn from_imessage(words: &str) -> String {
+        let from = FromImessage {
+            chat: "c1".into(),
+            message: "i1".into(),
+            sent: None,
+        };
+        imessage_text(&from, words)
+    }
+
+    #[test]
+    fn a_note_that_an_imessage_waits_quotes_its_words_without_the_mark_and_stays_with_the_host() {
+        let s = Swarm::on(LOCAL);
+        s.add(Event::Sent {
+            id: "m1".into(),
+            at: s.sent,
+            text: from_imessage("Book the clinic"),
+            to: s.project.id.clone(),
+            label: "AP".into(),
+            cook: None,
+            context: None,
+            author: Author::default(),
+            ticket: Some("t1".into()),
+            group_id: None,
+            unwatched: false,
+        });
+        s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+        s.looks(0, 330);
+        let events = s.threads.load(&s.project.id).unwrap();
+        let note = events.last().unwrap();
+        assert!(
+            matches!(note, Event::AgentChat { text, .. } if text.contains("“Book the clinic”")),
+            "{note:?}"
+        );
+        assert!(host_only(note, &private_ids(&events)));
+        assert!(!host_only(note, &Default::default()));
     }
 
     #[test]
@@ -2218,6 +2262,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_imessage_or_a_reminder_of_one_never_waits_in_the_agents_folder() {
+        let reminder = format!("It began: “Book the clinic”\n\n{IMESSAGE_PRIVATE}");
+        let quoting = format!("It began: “Go ahead”\n\n{IMESSAGE_QUOTES_PRIVATE}");
+        for text in [from_imessage("Book the clinic"), reminder, quoting] {
+            let s = Swarm::on("box");
+            s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+            let author = s.rig.bridge.host_author();
+            let send = |text: &str, id: &str| {
+                s.rig
+                    .bridge
+                    .send_ticket_with_id(&s.project, "sous", text, None, &author, id)
+                    .unwrap()
+            };
+            send("first", "m1");
+            send(&text, "m2");
+            assert_eq!(tickets_sent(&s).len(), 2);
+            assert!(!waiting_file(&s).exists());
+            let kept = || {
+                let dir = s.rig.bridge.store().dir();
+                let entries = crate::waiting::in_thread(dir, &s.project.id).into_iter();
+                entries.map(|e| e.id).collect::<Vec<_>>()
+            };
+            assert_eq!(kept(), ["m1"]);
+            // Nor does a copy go there while its own ticket is queued.
+            s.message("m1", "t1");
+            s.message("m2", "t1");
+            settle(&s, now_ms());
+            assert!(waiting_file_of(&s, "m1").exists());
+            assert!(!waiting_file(&s).exists());
+            assert_eq!(kept(), ["m1"]);
+        }
+    }
+
+    #[test]
     fn an_answered_joined_message_is_forgotten_and_its_file_deleted() {
         let s = Swarm::on("box");
         two_sent(&s);
@@ -2236,6 +2314,22 @@ pub(crate) mod tests {
         assert!(!waiting_file(&s).exists());
         assert!(!kept(&s).contains(&"m2".to_string()));
         assert_eq!(tickets_sent(&s).len(), 1);
+    }
+
+    #[test]
+    fn a_joined_message_outlasts_a_project_list_that_cant_be_read_but_not_its_project() {
+        let s = Swarm::on("box");
+        two_sent(&s);
+        s.message("m2", "t1");
+        let list = s.rig.bridge.store().dir().join("projects.json");
+        let saved = fs::read(&list).unwrap();
+        fs::write(&list, "not json").unwrap();
+        settle(&s, now_ms());
+        assert!(kept(&s).contains(&"m2".to_string()));
+        fs::write(&list, saved).unwrap();
+        s.rig.bridge.store().save_projects(&[]).unwrap();
+        settle(&s, now_ms());
+        assert!(kept(&s).is_empty());
     }
 
     #[test]
