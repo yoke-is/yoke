@@ -47,7 +47,7 @@ describe("the Mac's golden outputs", () => {
 
   it("has the samples the Rust test writes", () => {
     expect(golden.people).toEqual(people);
-    expect(cases.length).toBe(995);
+    expect(cases.length).toBe(1002);
   });
 
   it("matches every output", () => {
@@ -74,6 +74,12 @@ describe("redact", () => {
 
   it("hides a key split by a zero-width space whole, with the invisible character", () => {
     expect(redact("token ghp_ABCDEF\u200BGHIJKLMNOPQRSTUVWX done", "floor", { names: [], agents: [] })).toBe("token \uE000s32\uE001 done");
+  });
+
+  it("hides a key split by a control character at every level", () => {
+    for (const level of ["floor", "full"] as const) {
+      expect(redact("token ghp_ABCDEF\u0001GHIJKLMNOPQRSTUVWX done", level, { names: [], agents: [] }), level).toBe("token \uE000s32\uE001 done");
+    }
   });
 
   it("hides a PEM block cut before its END line to the end of the field", () => {

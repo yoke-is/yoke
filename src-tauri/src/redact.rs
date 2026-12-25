@@ -6,8 +6,9 @@
 //! Detection is regular expressions and small checks, no model. It errs toward
 //! hiding: a harmless word blurred costs a reader a word, a leaked key can't be
 //! taken back. Detectors run on a copy without Unicode format characters, so a
-//! key split by a zero-width space is still one word; each span is mapped back
-//! to the original and covers every character between its ends.
+//! key split by a zero-width space is still one word, and on another without
+//! control characters either; each span is mapped back to the original and
+//! covers every character between its ends.
 
 use crate::secrets;
 use regex::{Captures, Regex, RegexBuilder};
@@ -143,25 +144,12 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
     if level == Level::None {
         return Vec::new();
     }
-    let (norm, map) = normalize(text);
-    let mut hits: Vec<(Range<usize>, Kind)> = Vec::new();
-    for r in secrets::spans(&norm, true) {
-        hits.push((r, Kind::Secret));
+    let mut hits = found(text, is_format, level, people);
+    // A control character can be inside a key or next to one, so the text is read both ways.
+    if text.contains(is_control) {
+        let unseen = |c| is_format(c) || is_control(c);
+        hits.extend(found(text, unseen, level, people));
     }
-    env(&norm, &mut hits);
-    for (r, kind, floor) in urls(&norm) {
-        if floor || level == Level::Full {
-            hits.push((r, kind));
-        }
-    }
-    if level == Level::Full {
-        full_only(&norm, people, &mut hits);
-    }
-    let mut hits: Vec<(Range<usize>, Kind)> = hits
-        .into_iter()
-        .filter(|(r, _)| !r.is_empty())
-        .map(|(r, kind)| (map[r.start]..map[r.end - 1] + 1, kind))
-        .collect();
     hits.extend(tag_runs(text).into_iter().map(|r| (r, Kind::Withheld)));
     hits.sort_by_key(|(r, kind)| (r.start, *kind));
     let mut merged: Vec<(Range<usize>, Kind)> = Vec::new();
@@ -175,6 +163,34 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
         }
     }
     merged
+}
+
+/// What the detectors for `level` find in `text` read without the characters
+/// `dropped` names, as byte ranges of `text`.
+fn found(
+    text: &str,
+    dropped: impl Fn(char) -> bool,
+    level: Level,
+    people: &People,
+) -> Vec<(Range<usize>, Kind)> {
+    let (norm, map) = normalize(text, dropped);
+    let mut hits: Vec<(Range<usize>, Kind)> = Vec::new();
+    for r in secrets::spans(&norm, true) {
+        hits.push((r, Kind::Secret));
+    }
+    env(&norm, &mut hits);
+    for (r, kind, floor) in urls(&norm) {
+        if floor || level == Level::Full {
+            hits.push((r, kind));
+        }
+    }
+    if level == Level::Full {
+        full_only(&norm, people, &mut hits);
+    }
+    hits.into_iter()
+        .filter(|(r, _)| !r.is_empty())
+        .map(|(r, kind)| (map[r.start]..map[r.end - 1] + 1, kind))
+        .collect()
 }
 
 /// Runs of more than 7 Unicode tag characters. A flag such as England's uses
@@ -210,13 +226,18 @@ fn is_format(c: char) -> bool {
         | OPEN | CLOSE)
 }
 
-/// `text` without format characters, and for each of its bytes the offset of
-/// the same byte in `text`.
-fn normalize(text: &str) -> (String, Vec<usize>) {
+/// A control character other than a tab or a line break.
+fn is_control(c: char) -> bool {
+    c.is_control() && !matches!(c, '\t' | '\n' | '\r')
+}
+
+/// `text` without the characters `dropped` names, and for each byte left the
+/// offset of the same byte in `text`.
+fn normalize(text: &str, dropped: impl Fn(char) -> bool) -> (String, Vec<usize>) {
     let mut norm = String::with_capacity(text.len());
     let mut map = Vec::with_capacity(text.len());
     for (at, c) in text.char_indices() {
-        if !is_format(c) {
+        if !dropped(c) {
             norm.push(c);
             map.extend(at..at + c.len_utf8());
         }
@@ -988,6 +1009,7 @@ mod tests {
         "Meet at \u{664}\u{662} Main Street today",
         "watch https://app.yoke.is/live/r1/s1#t=abc and https://yoke.is/live",
         "not addresses: 999.1.2.3, 300.0.0.1 and http://256.1.1.1/x",
+        "split key ghp_ABCDEF\u{1}GHIJKLMNOPQRSTUVWX and API_TO\u{7f}KEN=abc123",
     ];
 
     /// Each sample the server's redactor (this module built to WebAssembly,
@@ -1118,6 +1140,54 @@ mod tests {
             redact(text, Level::Floor, &People::default()),
             "token \u{E000}s32\u{E001} done"
         );
+    }
+
+    #[test]
+    fn a_key_with_a_control_character_inside_is_hidden_at_every_level() {
+        for c in [
+            '\0', '\u{1}', '\u{b}', '\u{c}', '\u{1b}', '\u{7f}', '\u{85}', '\u{9f}',
+        ] {
+            for level in [Level::Floor, Level::Full] {
+                let hide = |text: &str| redact(text, level, &People::default());
+                assert_eq!(
+                    hide(&format!("token ghp_ABCDEF{c}GHIJKLMNOPQRSTUVWX done")),
+                    "token \u{E000}s32\u{E001} done",
+                    "{c:?} {level:?}"
+                );
+                assert_eq!(
+                    hide(&format!("set API_TO{c}KEN=abc123")),
+                    format!("set API_TO{c}KEN=\u{E000}v8\u{E001}"),
+                    "{c:?} {level:?}"
+                );
+                assert_eq!(
+                    hide(&format!("join https://yoke.is/jo{c}in/r1")),
+                    "join \u{E000}k24\u{E001}",
+                    "{c:?} {level:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_after_a_control_character_is_still_hidden() {
+        for level in [Level::Floor, Level::Full] {
+            assert_eq!(
+                redact(
+                    "so\u{1}ghp_ABCDEFGHIJKLMNOPQRSTUVWX",
+                    level,
+                    &People::default()
+                ),
+                "so\u{1}\u{E000}s28\u{E001}",
+                "{level:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_control_character_in_plain_words_hides_nothing() {
+        for said in ["Ship\u{1}it on Friday", "\u{1b}[32mok\u{1b}[0m 12 passed"] {
+            assert_eq!(redact(said, Level::Full, &people()), said);
+        }
     }
 
     #[test]
