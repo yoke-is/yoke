@@ -356,7 +356,7 @@ fn the_next_agent_starts_from_the_branch_and_its_work_goes_on_top() {
 }
 
 #[test]
-fn work_on_top_of_the_earlier_work_goes_and_work_that_ignores_it_never_replaces_it() {
+fn work_on_the_earlier_work_goes_on_top_of_it_and_so_does_work_that_ignores_it() {
     let mut r = project(private, SOON);
     let mut a = r.worker("a1");
     let mut s = r.server(LEASE, json!([]));
@@ -368,14 +368,18 @@ fn work_on_top_of_the_earlier_work_goes_and_work_that_ignores_it_never_replaces_
         takes(&mut s, &mut b, "t-1", 2)["earlier_work"]["commit"],
         one
     );
-    // This Mac pushed the branch, but another agent's work isn't its to replace.
-    commit(&b.folder, "over");
-    s.sees_why(&mut r, "never overwritten");
-    assert_eq!(r.on_remote("t-1"), one);
+    let over = commit(&b.folder, "over");
+    s.sees_joined(&r, "t-1", &one, &over);
+    let tip = r.on_remote("t-1");
     git(&b.folder, &["checkout", "-q", "--detach", &one]);
     let two = commit(&b.folder, "two");
-    s.sees(&r, "t-1", &two);
+    s.sees_joined(&r, "t-1", &tip, &two);
+    let two = r.on_remote("t-1");
     // One whose checkout has it all is told so, with nothing to fetch.
+    git(
+        &d.folder,
+        &["fetch", "-q", &r.at("remote.git").to_string_lossy(), &two],
+    );
     git(&d.folder, &["checkout", "-q", "--detach", &two]);
     let said = takes(&mut s, &mut d, "t-1", 3);
     assert_eq!(said["earlier_work"]["commit"], json!(two));
@@ -1187,7 +1191,7 @@ fn a_push_that_landed_unheard_doesnt_stop_the_ones_after_it() {
     assert_eq!(r.on_remote("t-1"), tip);
     // Back at the one that did land, nothing is unsaved.
     s.sees_why(&mut r, "didn't go through");
-    git(&a.folder, &["checkout", "-q", "--detach", &again]);
+    git(&a.folder, &["reset", "-q", "--hard", &again]);
     comes_to_nothing_unsaved(&mut s, &mut r);
     fs::remove_file(&hook).unwrap();
     git(&a.folder, &["commit", "-q", "--amend", "-m", "and again"]);
@@ -1246,4 +1250,150 @@ fn a_hold_that_ends_shows_only_work_that_isnt_on_the_branch() {
     s.serve_until("the hold to end", &|| !r.n.shared.lock().work.holds(&id));
     r.n.shared.lock().backup.release(&id);
     s.sees_why(&mut r, "hold on the task ended");
+}
+
+#[test]
+fn a_project_folder_that_became_another_repository_sends_nothing() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    // Another repository in its place, with the same remote and the agent's checkout moved to it.
+    let (own, other) = (r.at("project"), r.at("other"));
+    git(r.home.path(), &["clone", "-q", "project", "other"]);
+    let remote = git(&own, &["config", "remote.origin.url"]);
+    git(&other, &["remote", "set-url", "origin", &remote]);
+    let private = commit(&other, "private");
+    fs::rename(own.join(".git"), r.at("own.git")).unwrap();
+    std::os::unix::fs::symlink(other.join(".git"), own.join(".git")).unwrap();
+    fs::remove_file(a.folder.join(".git")).unwrap();
+    let theirs = format!("gitdir: {}\n", other.join(".git").display());
+    fs::write(a.folder.join(".git"), theirs).unwrap();
+    s.sees_why(&mut r, "belongs to another git repository");
+    looks(&mut s);
+    assert_ne!(r.on_remote("t-1"), private);
+    assert_eq!(r.on_remote("t-1"), "");
+}
+
+#[test]
+fn checking_out_the_persons_branch_pushes_none_of_it() {
+    let mut r = project(private, SOON);
+    git(
+        &r.at("project"),
+        &["checkout", "-q", "-b", "my-private-idea"],
+    );
+    commit(&r.at("project"), "private-notes");
+    git(&r.at("project"), &["checkout", "-q", "main"]);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    git(
+        &a.folder,
+        &["checkout", "-q", "--detach", "my-private-idea"],
+    );
+    looks(&mut s);
+    // Nor when it is only fast-forwarded to.
+    git(&a.folder, &["checkout", "-q", "--detach", "main"]);
+    git(&a.folder, &["merge", "-q", "my-private-idea"]);
+    looks(&mut s);
+    assert_eq!(r.on_remote("t-1"), "");
+    assert_eq!(r.shown()["not_saved"], json!([]));
+}
+
+#[test]
+fn a_commit_left_by_a_checkout_goes_or_is_shown() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    fs::write(a.folder.join("one"), "one").unwrap();
+    let sh = "git checkout -q -b feature && git add one && git -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false commit -q -m one && git checkout -q --detach main";
+    assert!(Command::new("sh")
+        .args(["-c", sh])
+        .current_dir(&a.folder)
+        .status()
+        .unwrap()
+        .success());
+    looks(&mut s);
+    finishes(&mut s, &mut a, "t-1");
+    looks(&mut s);
+    let one = git(&r.at("project"), &["rev-parse", "feature"]);
+    assert_eq!(r.on_remote("t-1"), one);
+}
+
+#[test]
+fn a_failed_commit_is_tried_again_after_the_agent_moves_off_it() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    fs::rename(r.at("remote.git"), r.at("away")).unwrap();
+    let one = commit(&a.folder, "one");
+    s.sees_why(&mut r, "didn't go through");
+    git(&a.folder, &["checkout", "-q", "--detach", "main"]);
+    fs::rename(r.at("away"), r.at("remote.git")).unwrap();
+    s.sees(&r, "t-1", &one);
+}
+
+#[test]
+fn the_next_agent_rebasing_the_earlier_work_is_saved_on_top() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let one = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &one);
+    commit(&r.at("project"), "newer");
+    let mut b = r.worker("b1");
+    assert_eq!(
+        takes(&mut s, &mut b, "t-1", 2)["earlier_work"]["commit"],
+        json!(one)
+    );
+    git(&b.folder, &["checkout", "-q", "--detach", &one]);
+    git(&b.folder, &["rebase", "-q", "main"]);
+    let two = commit(&b.folder, "two");
+    looks(&mut s);
+    let on = git(&r.at("remote.git"), &["log", "--format=%H", "yoke/t-1"]);
+    assert!(
+        on.contains(&two),
+        "everything the second agent does stays unsaved"
+    );
+}
+
+#[test]
+fn a_row_goes_once_its_commit_is_on_the_branch() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    fs::rename(r.at("remote.git"), r.at("away")).unwrap();
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "didn't go through");
+    finishes(&mut s, &mut a, "t-1");
+    s.sees_why(&mut r, "The agent finished before");
+    fs::rename(r.at("away"), r.at("remote.git")).unwrap();
+    takes(&mut s, &mut a, "t-1", 2);
+    let two = commit(&a.folder, "two");
+    s.sees(&r, "t-1", &two);
+    looks(&mut s);
+    assert_eq!(r.shown()["not_saved"], json!([]));
+}
+
+#[test]
+fn commits_on_two_branches_between_looks_both_go() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let id = {
+        let mut n = r.n.shared.lock();
+        let id = n.work.holding("a1", "t-1").unwrap();
+        n.backup.hold(&id);
+        id
+    };
+    let one = commit(&a.folder, "one");
+    git(&a.folder, &["checkout", "-q", "--detach", "main"]);
+    let two = commit(&a.folder, "two");
+    r.n.shared.lock().backup.release(&id);
+    s.sees_joined(&r, "t-1", &one, &two);
 }

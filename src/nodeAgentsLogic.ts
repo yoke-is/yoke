@@ -75,17 +75,17 @@ export interface NodeBackup {
 export function backupChoice(b: NodeBackup): { text: string; remote: string; actions: { label: string; allow: boolean }[] } | null {
   if (b.ask) {
     return {
-      text: `Save agents' commits to ${b.ask} as they work? Check the address: anyone may be able to read it, or an agent may have set it. Any commits of yours that they build on go too. Recommended if it is this project's own and its code is public anyway: another agent can then go on from where one stopped.`,
+      text: `Save what is committed in agents' folders to ${b.ask} as they work? Check the address: anyone may be able to read it, or an agent may have set it. Any commits of yours it is built on go too. Recommended if it is this project's own and its code is public anyway: another agent can then go on from where one stopped.`,
       remote: b.ask,
       actions: [{ label: "Save them there", allow: true }, { label: "Don't save", allow: false }],
     };
   }
   if (b.refused) {
-    return { text: `Agents' commits aren't saved to ${b.refused}, as you chose.`, remote: b.refused, actions: [{ label: "Save them there", allow: true }] };
+    return { text: `What is committed in agents' folders isn't saved to ${b.refused}, as you chose.`, remote: b.refused, actions: [{ label: "Save them there", allow: true }] };
   }
   if (b.public) {
     return {
-      text: `Agents' commits are saved to ${b.public}, with any of yours they build on, where anyone may be able to read them.`,
+      text: `What is committed in agents' folders is saved to ${b.public}, with any commits of yours it is built on, where anyone may be able to read it.`,
       remote: b.public,
       actions: [{ label: "Stop saving", allow: false }],
     };

@@ -45,6 +45,8 @@ pub struct Work<'a> {
     pub task: &'a str,
     /// The agent's checkout.
     pub folder: &'a Path,
+    /// The commit made there.
+    pub commit: &'a str,
     /// The project's git directory on this Mac.
     pub git_dir: &'a Path,
     /// The project's remote, an https or ssh address.
@@ -77,7 +79,7 @@ pub enum Pushed {
     Behind,
     /// This Mac no longer holds the task.
     Lost,
-    /// The checkout is in the middle of a rebase or a bisect, so its commit isn't the agent's work yet.
+    /// The checkout is in the middle of a rebase, so its commit isn't the agent's work yet.
     Midway,
     /// The project's repository lacks part of its history, so it can't be pushed anywhere.
     Partial,
@@ -168,6 +170,79 @@ fn partial(git_dir: &Path) -> bool {
         || fs::read_dir(git_dir.join("objects/pack")).is_ok_and(|all| all.flatten().any(promised))
 }
 
+/// The most of a checkout's log that is read.
+const LOG_MAX: u64 = 32 << 20;
+
+/// Each step in the log of where the checkout with git directory `dir` has been: the commit it went
+/// to, and how.
+fn steps(dir: &Path) -> Option<Vec<(String, String)>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    // An agent can put anything there, such as a pipe that never ends.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join("logs/HEAD"))
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut log = Vec::new();
+    file.take(LOG_MAX).read_to_end(&mut log).ok()?;
+    let log = String::from_utf8_lossy(&log);
+    let step = |l: &str| {
+        let (at, how) = l.split_once('\t').unwrap_or((l, ""));
+        let to = at.split(' ').nth(1)?;
+        let id = matches!(to.len(), 40 | 64) && to.bytes().all(|b| b.is_ascii_hexdigit());
+        id.then(|| (to.to_string(), how.to_string()))
+    };
+    Some(log.lines().filter_map(step).collect())
+}
+
+/// Whether a step that git describes as `how` made the commit it went to.
+fn makes(how: &str) -> bool {
+    let (what, rest) = how.split_once(": ").unwrap_or((how, ""));
+    let went = ["checkout", "reset", "clone", "branch", "Branch"];
+    let word = what.split(' ').next().unwrap_or_default();
+    let ends = ["(start)", "(finish)", "(abort)"];
+    !(went.contains(&word)
+        || ends.iter().any(|e| what.ends_with(e))
+        || matches!(word, "merge" | "pull") && rest == "Fast-forward")
+}
+
+/// The commits `steps` made that nothing since replaced or dropped, oldest first.
+fn made(steps: &[(String, String)]) -> Vec<String> {
+    let mut all: Vec<&str> = Vec::new();
+    let mut left: Vec<&str> = Vec::new();
+    let mut at: Option<&str> = None;
+    for (to, how) in steps {
+        if makes(how) {
+            all.push(to);
+            at = Some(to);
+        } else if at != Some(to) {
+            if how.starts_with("checkout") {
+                left.extend(at);
+            }
+            at = all.contains(&to.as_str()).then_some(to);
+        }
+    }
+    left.extend(at);
+    left.into_iter().map(str::to_string).collect()
+}
+
+/// Remove what fetches that were ended left in `repo` more than an hour ago.
+fn sweep(repo: &Path) {
+    let old = |e: &fs::DirEntry| {
+        let age = e.metadata().and_then(|m| m.modified());
+        e.file_name().to_string_lossy().starts_with("tmp_pack_")
+            && age.is_ok_and(|t| t.elapsed().is_ok_and(|a| a > Duration::from_secs(3600)))
+    };
+    let all = fs::read_dir(repo.join("objects/pack"));
+    for e in all.into_iter().flatten().flatten().filter(old) {
+        let _ = fs::remove_file(e.path());
+    }
+}
+
 /// Held while a project's repository is made, so two agents' first pushes don't make it at once.
 static MAKING: Mutex<()> = Mutex::new(());
 
@@ -230,7 +305,7 @@ impl Wip {
             "GIT_ASKPASS=/usr/bin/false",
             "SSH_ASKPASS_REQUIRE=never",
             "GCM_INTERACTIVE=never",
-            "GIT_SSH_COMMAND=ssh -oBatchMode=yes",
+            "GIT_SSH_COMMAND=ssh -oBatchMode=yes -oStrictHostKeyChecking=yes -oConnectTimeout=10 -oServerAliveInterval=5",
             "LC_ALL=C",
             // An object missing from a checkout isn't fetched: the agent's own settings would say
             // from where, and with what command. Older gits know only the second of these.
@@ -354,11 +429,29 @@ impl Wip {
             && says(&["rev-parse", "-q", "--verify", "HEAD"]) == Some(1)
     }
 
-    /// Whether `folder`'s checkout is in the middle of a rebase or a bisect.
-    fn midway(&self, folder: &Path) -> Result<bool, String> {
+    /// Whether `folder`'s checkout is in the middle of a rebase.
+    pub fn midway(&self, folder: &Path) -> Result<bool, String> {
         let dir = self.checkout(folder)?;
-        let steps = ["rebase-merge", "rebase-apply", "BISECT_LOG"];
+        let steps = ["rebase-merge", "rebase-apply"];
         Ok(steps.iter().any(|s| dir.join(s).exists()))
+    }
+
+    /// How far `folder`'s checkout has got in its own log of where it has been.
+    pub fn mark(&self, folder: &Path) -> Option<usize> {
+        let dir = self.checkout(folder).ok()?;
+        Some(steps(&dir)?.len())
+    }
+
+    /// The commits made in `folder`'s checkout since `mark` that the agent hasn't itself replaced or
+    /// dropped: each one it left for another place, then the one it is at. One it only went to
+    /// isn't there. Without a log to go by, it is what is checked out.
+    pub fn committed(&self, folder: &Path, mark: Option<usize>) -> Result<Vec<String>, String> {
+        let dir = self.checkout(folder)?;
+        let all = steps(&dir).unwrap_or_default();
+        match mark.filter(|m| (1..=all.len()).contains(m)) {
+            Some(mark) => Ok(made(&all[mark..])),
+            None => Ok(vec![self.head(folder)?]),
+        }
     }
 
     /// Whether `last` already has `commit`, in the repository at `dir`; none when git can't tell.
@@ -470,6 +563,7 @@ impl Wip {
         if borrows(git_dir) {
             return Err(borrowed.into());
         }
+        sweep(repo);
         let from = git_dir.to_string_lossy();
         let node = fs::canonicalize(repo).map_err(|e| e.to_string())?;
         let held = [
@@ -499,7 +593,8 @@ impl Wip {
                     &from,
                     commit,
                 ],
-                LOCAL,
+                // The first one brings the whole history.
+                NETWORK,
             )?,
             "reading the commit from the project's repository",
         )?;
@@ -592,12 +687,11 @@ impl Wip {
         if !self.takes(work.remote) {
             return Err("the project's remote isn't an https or ssh address".into());
         }
-        let before = self.midway(work.folder)?;
-        let commit = self.head(work.folder)?;
+        let commit = work.commit.to_string();
         if work.last == Some(&commit) {
             return Ok(Pushed::Nothing);
         }
-        if before || self.midway(work.folder)? {
+        if self.midway(work.folder)? {
             return Ok(Pushed::Midway);
         }
         let repo = self.repo(work.project);
@@ -765,10 +859,12 @@ mod tests {
         }
         fn push_as(&self, seen: Visibility, holds: bool) -> Result<Pushed, String> {
             let last = self.last.borrow().clone();
+            let commit = self.wip.head(&self.at("agent"))?;
             let work = Work {
                 project: "p",
                 task: "t-1",
                 folder: &self.at("agent"),
+                commit: &commit,
                 git_dir: &self.at("project/.git"),
                 remote: &self.remote,
                 last: last.as_deref(),
@@ -983,6 +1079,7 @@ mod tests {
             project: "p",
             task: "t-1",
             folder: &r.at("agent"),
+            commit: &r.wip.head(&r.at("agent")).unwrap(),
             git_dir: &r.at("project/.git"),
             remote: &r.remote,
             last: None,
@@ -1078,6 +1175,7 @@ mod tests {
             project: "p",
             task: "t-1",
             folder: &r.at("agent"),
+            commit: &r.wip.head(&r.at("agent")).unwrap(),
             git_dir: &dot,
             remote: &r.remote,
             last: None,
@@ -1152,5 +1250,41 @@ mod tests {
         assert!(wip.git(d.path(), &[], &["push"], LOCAL).is_err());
         std::thread::sleep(Duration::from_millis(2000));
         assert!(!ran.exists(), "the helper went on");
+    }
+
+    #[test]
+    fn only_commits_made_since_and_still_wanted_are_found() {
+        let r = Rig::new();
+        let agent = r.at("agent");
+        let first = git(&agent, &["rev-parse", "HEAD"]);
+        git(&agent, &["branch", "theirs"]);
+        let before = commit(&agent, "before");
+        let mark = r.wip.mark(&agent);
+        let made = || r.wip.committed(&agent, mark).unwrap();
+        assert_eq!(made(), [""; 0]);
+        git(&agent, &["checkout", "-q", "-b", "side"]);
+        assert_eq!(made(), [""; 0]);
+        commit(&agent, "one");
+        git(&agent, &["commit", "-q", "--amend", "-m", "one again"]);
+        let one = git(&agent, &["rev-parse", "HEAD"]);
+        assert_eq!(made(), std::slice::from_ref(&one));
+        // Left for another place, it still counts; the place doesn't.
+        git(&agent, &["checkout", "-q", "theirs"]);
+        assert_eq!(made(), std::slice::from_ref(&one));
+        let two = commit(&agent, "two");
+        assert_eq!(made(), [one.clone(), two.clone()]);
+        // One it dropped doesn't.
+        commit(&agent, "three");
+        git(&agent, &["reset", "-q", "--hard", &two]);
+        assert_eq!(made(), [one.clone(), two.clone()]);
+        git(&agent, &["merge", "-q", "--no-edit", "side"]);
+        let both = git(&agent, &["rev-parse", "HEAD"]);
+        assert_eq!(made(), [one.clone(), both]);
+        git(&agent, &["checkout", "-q", "--detach", &first]);
+        git(&agent, &["merge", "-q", &before]);
+        assert_eq!(made().len(), 2);
+        // With no log to go by, what is checked out.
+        fs::remove_file(r.at("project/.git/worktrees/agent/logs/HEAD")).unwrap();
+        assert_eq!(made(), [before]);
     }
 }
