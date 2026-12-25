@@ -17,6 +17,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Mutex, MutexGuard};
@@ -545,17 +546,19 @@ impl Usage {
             let sent: Vec<String> = s.waiting.iter().map(|w| w.uuid.clone()).collect();
             (key, sent, json!({ "batch": events }))
         };
-        // Nothing goes that the person couldn't read afterwards.
-        let record = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join(SENT));
-        let Ok(mut record) = record else { return None };
+        // Written before it goes, so nothing leaves that the person couldn't read afterwards, even
+        // if Yoke quits on the way.
+        let Ok((mut record, before)) = self.record(now, &body["batch"]) else {
+            return None;
+        };
         let mut request = body.clone();
         request["api_key"] = json!(key);
         let result = send(&request);
-        if result != Sent::Unreachable {
-            log(&mut record, now, &body["batch"], &result);
+        if result == Sent::Unreachable {
+            let _ = record.set_len(before);
+        } else {
+            let taken = json!({"at": utc(now.at), "taken": result == Sent::Taken});
+            let _ = writeln!(record, "{taken}");
         }
         if result == Sent::Taken {
             let mut s = self.saved();
@@ -587,20 +590,25 @@ impl Usage {
         })
     }
 
+    /// The record with `events` added on disk, and how long it was before. How the send ended is a
+    /// line of its own after it.
+    fn record(&self, now: &Now, events: &Value) -> std::io::Result<(std::fs::File, u64)> {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(SENT))?;
+        let before = file.metadata()?.len();
+        let line = json!({"at": utc(now.at), "events": events});
+        if let Err(e) = writeln!(file, "{line}").and_then(|()| file.sync_data()) {
+            let _ = file.set_len(before);
+            return Err(e);
+        }
+        Ok((file, before))
+    }
+
     pub fn sent_file(&self) -> PathBuf {
         self.dir.join(SENT)
     }
-}
-
-/// Keep what left this Mac, or may have, for the person to read.
-fn log(record: &mut std::fs::File, now: &Now, events: &Value, result: &Sent) {
-    use std::io::Write;
-    let line = json!({
-        "at": utc(now.at),
-        "taken": *result == Sent::Taken,
-        "events": events,
-    });
-    let _ = writeln!(record, "{line}");
 }
 
 const UNSAVED: &str = "That couldn't be saved. Try again.";

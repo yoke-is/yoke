@@ -179,8 +179,15 @@ describe("Settings", () => {
   it("shows the choice made in the note while it is open", async () => {
     await startUsage();
     const section = usageSection()!;
+    document.body.replaceChildren(section);
+    refuse = "That couldn't be saved. Try again.";
+    section.querySelector<HTMLInputElement>('input[name="anonymous_usage"]')!.click();
+    await flush();
+    expect(section.textContent).toContain("That couldn't be saved.");
+    refuse = null;
     press(usageNote(false)!, "Share");
     await flush();
+    expect(section.textContent).not.toContain("That couldn't be saved.");
     expect(section.querySelector<HTMLInputElement>('input[name="anonymous_usage"]')!.checked).toBe(true);
   });
 

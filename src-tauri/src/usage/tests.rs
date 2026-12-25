@@ -273,12 +273,12 @@ fn what_could_not_go_is_tried_again_for_a_week_and_only_what_left_is_logged() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.len(), 4);
     assert_eq!(
-        (&lines[0]["taken"], &lines[1]["taken"]),
+        (&lines[1]["taken"], &lines[3]["taken"]),
         (&json!(false), &json!(true))
     );
-    assert_eq!(lines[1]["events"][0]["event"], "mac_installed");
+    assert_eq!(lines[2]["events"][0]["event"], "mac_installed");
     assert!(u.view().sent);
     u.count(Feature::Chat, &day, false);
     assert_eq!(send(&u, &now(T + 9 * 86_400, "2027-03-10")), None);
@@ -441,5 +441,12 @@ fn nothing_goes_that_cannot_be_recorded() {
     std::fs::create_dir(dir.path().join(SENT)).unwrap();
     assert_eq!(send(&u, &day), None);
     std::fs::remove_dir(dir.path().join(SENT)).unwrap();
+    u.send_once(&day, &|| false, &|body| {
+        let kept = std::fs::read_to_string(dir.path().join(SENT)).unwrap();
+        let kept: Value = serde_json::from_str(&kept).unwrap();
+        assert_eq!(kept["events"], body["batch"], "on disk before it goes");
+        Sent::Unreachable
+    });
+    assert!(!u.view().sent, "what never left is not kept as sent");
     assert_eq!(send(&u, &day).unwrap(), ["mac_installed", "mac_launched"]);
 }
