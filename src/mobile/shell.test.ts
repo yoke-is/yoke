@@ -21,6 +21,7 @@ function state(over: Partial<ShellState> = {}): ShellState {
 function actions(): ShellActions {
   return {
     go: vi.fn(),
+    open: vi.fn(),
     scan: vi.fn(),
     cancelScan: vi.fn(),
     unpair: vi.fn(),
@@ -237,6 +238,13 @@ describe("what the Mac said", () => {
     expect(rows(shellView(state({ tab: "waiting", link, control, account: { kind: "signed_in", person: { sub: "owner", name: "Sam", email: "sam@example.test" } } }), actions()))).toEqual([
       "Do you want to run this?yoke",
     ]);
+  });
+
+  it("opens a project's chat on a tap", () => {
+    const act = actions();
+    const el = shellView(state({ tab: "projects", link: { kind: "connected", mac: "imac" }, control }), act);
+    el.querySelectorAll<HTMLButtonElement>(".rows button")[1].click();
+    expect(act.open).toHaveBeenCalledWith("p2");
   });
 
   it("keeps the last word under a header that says the Mac isn't answering", () => {

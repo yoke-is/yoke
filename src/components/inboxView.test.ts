@@ -19,6 +19,7 @@ const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer
 vi.mock("../chat", () => ({
   chat,
   savedThread: (id: string) => chat.threads.get(id),
+  readJoined: vi.fn(async () => {}),
   threadTurns: () => [],
   writableAgents: () => new Set<string>(),
   notedBeads: () => [],
@@ -750,8 +751,8 @@ it("lists a joined project for its own tasks and questions too, which have no ot
   const why = () => [...inboxView().querySelectorAll("section[aria-label='Projects that need you'] .inbox-text")].map((t) => t.textContent);
   wholeLights.set("p", { color: "red", why: "1 question waits on your answer" });
   expect(why()).toEqual([]);
-  const app = (await import("../app")) as unknown as { state: { joined?: { room: string } } };
-  app.state.joined = { room: "p" };
+  const app = (await import("../app")) as unknown as { state: { joined?: { room: string }[] } };
+  app.state.joined = [{ room: "p" }];
   try {
     expect(why()).toEqual(["1 question waits on your answer"]);
   } finally {
@@ -790,6 +791,19 @@ it("a message from someone you invited waits under Requests to your agents, coun
   await vi.waitFor(() => expect(inboxView().querySelector(".inbox-request [role=alert]")?.textContent).toBe("admit them first"));
 });
 
+it("a request with a picture shows it between its words, never its data, and keeps the keyboard's place on it", async () => {
+  const { inboxView } = await import("./inboxView");
+  const picture = "data:image/png;base64,iVBORw0KGgo=";
+  room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: `The totals overlap\n\n![Totals.png](${picture})\n\nCan you fix it?` }, who: "Sam", admitted: true }];
+  const words = () => inboxView().querySelector<HTMLElement>(".inbox-request-text")!;
+  const drawn = words();
+  expect([...drawn.querySelectorAll("img")].map((i) => i.getAttribute("src"))).toEqual([picture]);
+  expect(drawn.textContent).toBe("The totals overlapTotals.pngCan you fix it?");
+  const key = drawn.querySelector<HTMLElement>(".message-image")!.dataset.focusKey;
+  expect(key).toBeTruthy();
+  expect(words().querySelector<HTMLElement>(".message-image")!.dataset.focusKey).toBe(key);
+});
+
 it("an Owner's new agent waits under Requests to your agents as the agent to add, for Approve or Deny", async () => {
   const { inboxView } = await import("./inboxView");
   const mark = { project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "a1", text: "Add a Codex agent called eng2", hire: { name: "eng2", backend: "codex" } }, who: "Mark", admitted: true };
@@ -826,7 +840,7 @@ it("counts and lists a message to this person's own agent in a project they join
   const mine = app.state.projects;
   state.projects = [...mine, { id: "r", name: "Garden", chief: "", kitchen: { host: "x" } }];
   const ask = { id: "a1", agent: "finch", text: "@finch check the page", name: "Kim", at: Date.now(), waiting: true };
-  state.joined = { room: "r", agent_asks: [ask, { ...ask, id: "a2", waiting: false }] };
+  state.joined = [{ room: "s", agent_asks: [] }, { room: "r", agent_asks: [ask, { ...ask, id: "a2", waiting: false }] }];
   try {
     expect([inboxBadge(), inboxUnreadCount()]).toEqual([before[0] + 1, before[1] + 1]);
     const section = inboxView().querySelector("section[aria-label='Requests to your agents']")!;
@@ -1111,7 +1125,7 @@ it.each(["approve", "deny"])("publishes joined-project agent requests on the pho
   const mine = app.state.projects;
   const ask = { id: "a1", agent: "finch", text: "@finch check the page", name: "Kim", at: 100, waiting: true };
   state.projects = [...mine, { id: "r", name: "Garden", chief: "", kitchen: { host: "x" } }];
-  state.joined = { room: "r", agent_asks: [ask, { ...ask, id: "a2", waiting: false }] };
+  state.joined = [{ room: "r", agent_asks: [ask, { ...ask, id: "a2", waiting: false }] }];
   try {
     const entries = phoneInboxEntries().filter((e) => e.project === "Garden" && e.section === "Requests to your agents");
     expect(entries).toHaveLength(1);
@@ -1123,7 +1137,7 @@ it.each(["approve", "deny"])("publishes joined-project agent requests on the pho
     await expect(entry.actions.find((a) => a.id === action)!.run("")).rejects.toThrow("Everything is stopped");
     await entry.actions.find((a) => a.id === action)!.run("");
     expect(app.call).toHaveBeenCalledWith("guest_answer_agent_ask", { id: "r", ask: "a1", yes: action === "approve" });
-    state.joined = { room: "r", agent_asks: [{ ...ask, waiting: false }] };
+    state.joined = [{ room: "r", agent_asks: [{ ...ask, waiting: false }] }];
     expect(phoneInboxEntries().some((e) => e.id === entry.id)).toBe(false);
     app.call.mockClear();
     await expect(entry.actions[0].run("")).rejects.toThrow("no longer waiting");

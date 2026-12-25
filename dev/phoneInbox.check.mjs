@@ -145,6 +145,24 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.getByRole('button', { name: 'Release the new plan? Garden plan' }).tap();
     await page.getByRole('heading', { name: 'Release the new plan?' }).waitFor();
     assert.ok(await page.locator('.inbox-body').textContent().then((s) => s.includes('Context 70:')));
+    const box = page.getByRole('textbox', { name: 'Comment', exact: true });
+    await box.fill('Keep this draft across Projects');
+    await page.evaluate(async () => {
+      window.core.mirror.projects = [{ id: 'garden', name: 'Garden plan', agents: [] }];
+      await window.core.pulse();
+    });
+    await page.getByRole('button', { name: 'Projects', exact: true }).tap();
+    await page.getByRole('button', { name: 'Garden plan' }).tap();
+    await page.getByRole('textbox', { name: 'Message', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Projects', exact: true }).tap();
+    await page.getByRole('button', { name: 'Inbox', exact: true }).tap();
+    assert.equal(await box.inputValue(), 'Keep this draft across Projects', 'Projects chat and Inbox keep their own editors');
+    assert.deepEqual(errors, []);
+    if (process.env.YOKE_PHONE_NAV_ONLY) {
+      console.log(`${name}: Projects chat round trip preserves the Inbox draft`);
+      continue;
+    }
+    await box.fill('');
 
     const scrolling = await page.evaluate(async () => {
       const el = document.querySelector('.phone-page');
@@ -161,7 +179,6 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     });
     assert.ok(Math.abs(scrolling.after - scrolling.before - 600) < 3, `${name}: a moving reader's scroll finishes during Inbox updates`);
     assert.ok(scrolling.samples.some((v) => v > scrolling.before && v < scrolling.after));
-    const box = page.getByRole('textbox', { name: 'Comment', exact: true });
     await box.fill('Keep my dra');
     const renewalBase = await page.evaluate(() => window.core.renewals);
     await page.evaluate(() => window.core.keepTick());

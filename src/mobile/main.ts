@@ -15,7 +15,8 @@ import {
   scan,
 } from "@tauri-apps/plugin-barcode-scanner";
 import { afterFailure, failure, type Account } from "./accountLogic";
-import { shellView, type ShellState } from "./shell";
+import { createChat } from "./chat";
+import { shellView, stopBar, stopButtons, type ShellState } from "./shell";
 import { scanAndPair, type PairedView } from "./pairingLogic";
 import { followLink } from "./linkLogic";
 import { createPushRegistration } from "./pushLogic";
@@ -58,13 +59,30 @@ function render() {
   state.inboxPending = [...inboxStates.values()];
   document.documentElement.classList.toggle("scanning", state.scanning);
   const root = document.getElementById("app")!;
-  const next = shellView(state, { go, scan: startScan, cancelScan, unpair, signIn, signOut, stop,
+  const project = state.control?.projects?.find((p) => p.id === openProject);
+  // Gone from the Mac, or the phone no longer reaches it as its owner: back to the list, which says why.
+  if (!project || !canStop(state.link)) openProject = null;
+  if (project && openProject && !state.scanning) {
+    chat.update({
+      project,
+      events: state.control?.threads[project.id] ?? [],
+      link: state.link,
+      stop: { button: stopButtons(state, { stop }, "ask"), bar: stopBar(state, { stop }) },
+    });
+    // Put on the page once: taking it off and back would close the keyboard.
+    if (root.firstElementChild !== chat.el) {
+      root.replaceChildren(chat.el);
+      chat.shown();
+    }
+    return;
+  }
+  const next = shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop,
     openItem, closeItem, draft: (text) => {
       state.inbox!.draft = text;
       if (state.inbox!.selected) inboxDrafts.set(state.inbox!.selected.id, text);
     }, inboxAction, withdrawInbox });
   const current = root.querySelector(".phone");
-  if (!current || !next.classList.contains("phone")) return root.replaceChildren(next);
+  if (!current?.querySelector(".tabs") || !next.classList.contains("phone")) return root.replaceChildren(next);
   // Keep the scrolling element mounted while its content or the header updates.
   // An unchanged page keeps its fields too, so a room update cannot dismiss the keyboard.
   keepingFocus(() => {
@@ -194,6 +212,23 @@ async function withdrawInbox() {
   render();
 }
 
+/** The project whose chat is open. */
+let openProject: string | null = null;
+const chat = createChat({
+  send: (project, text) => invoke<string>("send_message", { project, text }),
+  withdraw: (id) => invoke<boolean>("withdraw_command", { id }),
+  read: (id) => invoke<CommandState | null>("command_state", { id }),
+  back: () => {
+    openProject = null;
+    render();
+  },
+});
+
+function open(project: string) {
+  openProject = project;
+  render();
+}
+
 function go(tab: Tab) {
   if (tab !== "waiting") stopRenewingView();
   state.tab = tab;
@@ -252,6 +287,7 @@ async function unpair() {
     state.stop = { kind: "idle" };
     state.inbox = newInbox();
     inboxDrafts.clear(); inboxStates.clear(); inboxViews.clear(); renewing = false;
+    chat.forget();
   } catch (e) {
     state.pairError = typeof e === "string" ? e : "The pairing couldn't be forgotten. Try again.";
   } finally {
@@ -336,6 +372,7 @@ function moveStop(next: Stop) {
 listen<{ id: string; state: CommandState }>("control-command", (e) => {
   takeInboxReceipt(e.payload.id, e.payload.state);
   moveStop(afterState(state.stop, e.payload.id, e.payload.state));
+  chat.command(e.payload.id, e.payload.state);
   render();
 }).catch(() => {});
 
@@ -362,6 +399,7 @@ followLink({
     refreshStop();
     refreshInbox();
     if (!connected && l.kind === "connected") reopenVisibleInbox();
+    chat.refresh();
   },
 }).catch(() => {});
 // What the Mac has said: the core keeps all of it, so a late page misses nothing.
@@ -381,6 +419,17 @@ document.addEventListener("visibilitychange", () => {
   invoke("link_wake").catch(() => {});
   refreshStop();
   refreshInbox();
+  chat.refresh();
+});
+// The keyboard covers the page: the chat takes the height left above it, so its text box stays in sight.
+const seen = window.visualViewport;
+seen?.addEventListener("resize", () => {
+  const covered = window.innerHeight - seen.height > 100;
+  document.documentElement.classList.toggle("keyboard", covered);
+  if (covered) document.documentElement.style.setProperty("--seen", `${seen.height}px`);
+  else document.documentElement.style.removeProperty("--seen");
+  // iOS scrolls the page to the text box itself, which would push the header off the top.
+  window.scrollTo(0, 0);
 });
 const launchTurn = accountTurn;
 invoke<Account>("account_state").then(
