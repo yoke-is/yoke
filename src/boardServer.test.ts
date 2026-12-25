@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { boardView, openBead, stopBoard } from "./board";
+import { boardView, openBead, POLL_MS, stopBoard } from "./board";
 import { room, beads } from "./boardTestFixtures";
 import type { TaskLease } from "./serverProjectLogic";
 afterEach(() => stopBoard());
@@ -56,7 +56,7 @@ async function takenBoard(lease: object, answer: (cmd: string) => unknown = () =
   await openBead(beads[0].id);
   await vi.waitFor(() => expect(el.querySelector(".drawer .task-lease")).not.toBeNull());
   const button = () => el.querySelector<HTMLButtonElement>(".drawer .task-lease button");
-  return { el, call, button, card: () => el.querySelector(".card .card-lease")?.textContent, set: (over: object | null) => { now = over ? { ...now!, ...over } : undefined; draw(); } };
+  return { el, call, button, card: () => el.querySelector(".card .card-lease")?.textContent, set: (over: object | null) => { now = over ? { ...now!, ...over } : undefined; draw(); }, later: (over: object) => { now = { ...now!, ...over }; } };
 }
 const asked = (call: ReturnType<typeof vi.fn>) => call.mock.calls.filter(([cmd]) => String(cmd).startsWith("server_"));
 
@@ -67,11 +67,12 @@ it("stops a Mac's work and allows it again, on the card and in the task, as each
   f.button()!.focus();
   f.button()!.click(); f.button()!.click();
   expect(asked(f.call)).toEqual([["server_stop_task", { id: room.id, bead: beads[0].id }]]);
-  const reads = f.call.mock.calls.filter(([cmd]) => cmd === "bead_show").length;
+  const reads = f.call.mock.calls.filter(([cmd]) => cmd === "bead_show").length, lists = f.call.mock.calls.filter(([cmd]) => cmd === "beads_list").length;
   const mark = () => f.el.querySelector<HTMLElement>(".card .task-id-pill .dot")!.style.background;
   const running = mark();
   f.set({ state: "stopping", stop: false });
-  // Who has it is read again at once, not at the next poll.
+  // Who has it is read again at once, not at the next poll, on the open task and the cards.
+  expect(f.call.mock.calls.filter(([cmd]) => cmd === "beads_list").length).toBe(lists + 1);
   expect(f.call.mock.calls.filter(([cmd]) => cmd === "bead_show").length).toBe(reads + 1);
   expect(f.card()).toBe("Not stopped yet");
   expect(mark()).not.toBe(running);
@@ -105,4 +106,25 @@ it("shows how a Stop stands to someone who may not press anything", async () => 
   expect(f.button()).toBeNull();
   expect(f.el.querySelector(".drawer .task-lease")!.textContent).toBe("Stop unconfirmed: nobody can say whether web's work on this ended.No agent can take it until Hana or Vera allows it again.");
   f.el.remove();
+});
+
+it("shows a change in a Mac's work at the next poll when nothing else redrew the Board", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const f = await takenBoard({});
+    f.later({ state: "stopping", stop: false });
+    expect(f.card()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(POLL_MS + 100);
+    expect(f.card()).toBe("Not stopped yet");
+    f.el.remove();
+  } finally { vi.useRealTimers(); }
+});
+
+it("says on an epic's card that its Stop hasn't been answered", async () => {
+  const epic = { ...beads[0], id: "demo-epic", issue_type: "epic", status: "in_progress" };
+  const lease: TaskLease = { agent: "web", owner: "Vera", mine: false, state: "stopping", outcome: null, stop: false, allow: false, allowers: ["Vera"] };
+  const el = boardView(room, (async () => [epic]) as never, true, async () => true, undefined, { mentions: () => [], show: () => {}, server: () => ({ write: true, people: [], leases: { "demo-epic": lease } }) } as never);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector(".epic-card .card-lease")?.textContent).toBe("Not stopped yet"));
+  el.remove();
 });

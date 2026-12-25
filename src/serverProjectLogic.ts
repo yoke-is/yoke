@@ -44,11 +44,11 @@ export const invitationWords = (i: Invitation) => {
 /** Why joining through a domain was refused, naming the domain, as the server's code can't. */
 export const notAtDomain = (domain: string) => `This project is for people at ${domain}. Log in with your ${domain} email.`;
 
-/** An agent and whose Mac it is on. `mine`: this person's own. */
-export interface Holder { agent: string; owner: string; mine: boolean }
+/** An agent and whose Mac it is on. `mine`: this person's own. `otherMac`: not the one its owner's agent has the task on now. */
+export interface Holder { agent: string; owner: string; mine: boolean; otherMac?: true }
 export type StopOutcome = "cancelled" | "already_finished" | "not_found" | "unconfirmed";
-/** A task a Mac took from the project server, as this person sees it. `board`: its Mac stopped answering,
- *  so another may take it. `stopping`: someone pressed Stop and its Mac hasn't answered. `done`: it
+/** A task a Mac took from the project server, as this person sees it. `board`: its Mac no longer holds it,
+ *  though its agent may still run there. `stopping`: someone pressed Stop and its Mac hasn't answered. `done`: it
  *  finished before a Stop reached it. */
 export interface TaskLease extends Holder {
   state: "leased" | "board" | "stopping" | "stopped" | "done";
@@ -61,9 +61,8 @@ export interface TaskLease extends Holder {
   allowers: string[];
 }
 
-const macOf = (h: Holder) => (h.mine ? "your Mac" : `${h.owner}'s Mac`);
+const macOf = (h: Holder) => `${h.mine ? "your" : `${h.owner}'s`} ${h.otherMac ? "other " : ""}Mac`;
 const onMac = (h: Holder) => `${h.agent} on ${macOf(h)}`;
-const capital = (s: string) => s[0].toUpperCase() + s.slice(1);
 
 /** Who took the task over, from whom and when; null when nobody did. */
 export const takeoverLine = (l: TaskLease, now: number): string | null =>
@@ -82,13 +81,14 @@ export function stopLine(l: TaskLease): string | null {
   }
 }
 
-/** Everything the open task says about the Mac that took it. `closed`: someone closed the task since. */
-export function leaseLines(l: TaskLease, closed: boolean, now: number): string[] {
-  const over = takeoverLine(l, now), stop = stopLine(l);
-  if (closed && (l.state === "board" || l.state === "stopped")) return [];
+/** Everything the open task says about the Mac that took it. `status`: the task's own. */
+export function leaseLines(l: TaskLease, status: string, now: number): string[] {
+  const over = takeoverLine(l, now), stop = stopLine(l), closed = status === "closed";
+  // Nobody takes a closed task, and one opened again after it was finished is new work.
+  if (l.state === "stopped" ? closed : l.state === "done" && !closed) return [];
   switch (l.state) {
     // Work put back by a person has an outcome, and no Mac is on it.
-    case "board": return l.outcome ? [] : [`${capital(macOf(l))} stopped answering, so any Mac here may take this over. ${l.agent} may still be working there.`];
+    case "board": return l.outcome ? [] : [`${onMac(l)} no longer holds this task, though it may still be working there.${status === "open" ? " Another agent may take it over." : ""}`];
     case "leased": return [over ?? `${onMac(l)} has this task.`];
     case "stopped": return [over, stop, l.allow ? "No agent can take it until you allow it again." : `No agent can take it until ${l.allowers.join(" or ")} allows it again.`].filter((x) => x !== null);
     default: return [over, stop].filter((x) => x !== null);
@@ -96,9 +96,9 @@ export function leaseLines(l: TaskLease, closed: boolean, now: number): string[]
 }
 
 /** What the task's card on the Board says: how its Stop stands, else who took it over. */
-export function leaseMark(l: TaskLease, closed: boolean, now: number): string | null {
+export function leaseMark(l: TaskLease, status: string, now: number): string | null {
   if (l.state === "stopping") return "Not stopped yet";
-  if (closed || l.state === "board" || l.state === "done") return null;
+  if (status === "closed" || l.state === "board" || l.state === "done") return null;
   if (l.state === "stopped") return l.outcome === "unconfirmed" ? "Stop unconfirmed" : "Stopped";
   return takeoverLine(l, now);
 }

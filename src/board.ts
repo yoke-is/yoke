@@ -2374,6 +2374,7 @@ class Board {
       // Its line counts held tasks; a hold on the epic itself is said as a task card says it.
       columnOf(b, byId) === "blocked" ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
+      this.leaseMark(b),
       epicBoard(s.strip, (id) => void this.open(id)),
       h("div", { class: "epic-foot" },
         h("p", { class: "line" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
@@ -2828,20 +2829,20 @@ class Board {
 
   private leasesKey(): string {
     const leases = this.server?.leases ?? {};
-    const closed = new Set((this.beads ?? []).filter((b) => b.status === "closed").map((b) => b.id));
-    return JSON.stringify(Object.entries(leases).map(([id, l]) => [id, leaseLines(l, closed.has(id), Date.now()), l.state, l.stop, l.allow]));
+    const status = new Map((this.beads ?? []).map((b) => [b.id, b.status]));
+    return JSON.stringify(Object.entries(leases).map(([id, l]) => [id, leaseLines(l, status.get(id) ?? "open", Date.now()), l.state, l.stop, l.allow]));
   }
 
   private leaseMark(b: Bead): HTMLElement | null {
     const l = this.server?.leases?.[b.id];
-    const mark = l && leaseMark(l, b.status === "closed", Date.now());
+    const mark = l && leaseMark(l, b.status, Date.now());
     return mark ? h("p", { class: "card-lease", "data-state": l.state }, mark) : null;
   }
 
   /** Who took the open task on which Mac, how a Stop of it stands, and Stop or Allow again for whoever may. */
   private leaseSection(b: Bead): HTMLElement | null {
     const l = this.server?.leases?.[b.id];
-    const lines = l ? leaseLines(l, b.status === "closed", Date.now()) : [];
+    const lines = l ? leaseLines(l, b.status, Date.now()) : [];
     if (!l || !lines.length) return null;
     const act = l.stop ? "stop" : l.allow ? "allow" : null;
     const press = act && h("button", { type: "button", class: "btn", "aria-label": `${act === "stop" ? "Stop" : "Allow again"}: ${b.title || this.label(b)}` }, act === "stop" ? "Stop" : "Allow again");
@@ -2934,7 +2935,7 @@ class Board {
     let mark = beadMark(b, this.beads ?? [], byId);
     // Its status stays In progress until someone allows it again, but nothing is to run on it: no green.
     const stop = this.server?.leases?.[b.id];
-    if (stop && b.status !== "closed" && (stop.state === "stopping" || stop.state === "stopped")) mark = { ...mark, color: STATUS_COLOR.blocked, words: leaseMark(stop, false, Date.now())! };
+    if (stop && b.status !== "closed" && (stop.state === "stopping" || stop.state === "stopped")) mark = { ...mark, color: STATUS_COLOR.blocked, words: leaseMark(stop, b.status, Date.now())! };
     const pill = taskIdPill({ id: b.id, column: columnOf(b, byId), mark, priority: b.priority, size: size?.code }, open ?? (() => void this.open(b.id)), { stopPropagation: true, ...pillOptions });
     if (size) pill.querySelector<HTMLElement>(".pill-size")!.title = `Size ${size.code}: ${size.meaning}`;
     return pill;

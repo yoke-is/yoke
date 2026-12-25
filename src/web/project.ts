@@ -115,6 +115,8 @@ export class ServerProject {
   private leases = new Map<string, Lease>();
   /** The newest event the leases read here take in. */
   private leasesAt = 0;
+  /** Tasks a Mac finished while this tab watched, which that list leaves out. `late`: before a Stop reached it. */
+  private finished = new Map<string, { user: string; agent: string; late: boolean }>();
   private sending: Sending[] = [];
   private seq = 0;
   private socket: WebSocket | null = null; private connected = false; private stopped = false;
@@ -136,10 +138,10 @@ export class ServerProject {
   /** Everything as it is now. Events from the lowest number read here come after, and applying one twice changes nothing. */
   private read(): Promise<void> {
     return (this.reading ??= (async () => {
-      const [c, t, m, r] = await Promise.all([
+      const [c, t, m, r, leasesFrom] = await Promise.all([
         this.call('GET', '/channels'), this.call('GET', '/tasks'), this.call('GET', '/members'), this.call('GET', '/requests'), this.readLeases(),
       ]);
-      const from = Math.min(c.seq, t.seq, m.seq, r.seq);
+      const from = Math.min(c.seq, t.seq, m.seq, r.seq, leasesFrom);
       this.tasks = new Map(t.tasks.map((task: Task) => [task.id, task]));
       for (const q of r.requests) this.requests[q.id] = { state: q.state, reason: q.reason };
       this.host = m.host;
@@ -148,21 +150,19 @@ export class ServerProject {
       this.seq = from; this.loaded = true;
     })().finally(() => { this.reading = undefined; }));
   }
-  /** Which tasks Macs have now. */
-  private async readLeases() {
-    const { leases = [], seq = 0 } = await this.call<{ leases?: Lease[]; seq?: number }>('GET', '/leases').catch((e: unknown) => {
-      // A relay from before leases has none to list.
-      if (e instanceof ApiError && e.code === 'not_found') return {} as { leases?: Lease[]; seq?: number };
+  /** Which tasks Macs have now. Answers the number of the newest event that takes in. */
+  private async readLeases(): Promise<number> {
+    const read = await this.call<{ leases: Lease[]; seq: number }>('GET', '/leases').catch((e: unknown) => {
+      if (e instanceof ApiError && e.code === 'not_found') return null;
       throw e;
     });
+    // A relay from before leases has none to list, and no events about them.
+    if (!read) return Infinity;
+    const { leases, seq } = read;
     // A slower answer from before one already taken in.
-    if (this.stopped || this.removed || seq < this.leasesAt) return;
-    const now = new Map(leases.map(l => [l.task, l]));
-    // A task being stopped leaves the list only by finishing first, which whoever pressed Stop is told.
-    for (const [id, had] of this.leases) {
-      if (!now.has(id) && (had.state === 'stopping' || had.state === 'done')) now.set(id, { ...had, state: 'done', outcome: 'already_finished' });
-    }
-    this.leases = now; this.leasesAt = seq;
+    if (this.stopped || this.removed || seq < this.leasesAt) return seq;
+    this.leases = new Map(leases.map(l => [l.task, l])); this.leasesAt = seq;
+    return seq;
   }
   private takePeople(members: Person[]) {
     const named = members.map(p => ({ ...p, name: p.name || (p.id === this.sub && this.me.name) || 'Someone with no name' }));
@@ -234,7 +234,7 @@ export class ServerProject {
   }
   /** Out of the project: nothing of it stays in this tab. */
   private forget() {
-    this.tasks.clear(); this.said.clear(); this.people.clear(); this.channels = []; this.sending = []; this.requests = {}; this.leases.clear();
+    this.tasks.clear(); this.said.clear(); this.people.clear(); this.channels = []; this.sending = []; this.requests = {}; this.leases.clear(); this.finished.clear();
   }
 
   private async take(m: Json) {
@@ -273,9 +273,14 @@ export class ServerProject {
       case 'member':
         if (e.data.name) this.names.set(e.ref, e.data.name);
         this.takePeople((await this.call('GET', '/members')).members);
+        // Someone who leaves takes their Macs with them, which can change a lease without an event of its own.
+        if (e.seq > this.leasesAt) await this.readLeases();
         return;
       case 'project': this.listed = { ...this.listed, name: e.data.name }; return;
       case 'lease.taken': case 'lease.takeover': case 'lease.ended': case 'lease.done': case 'stop': case 'stop.lifted':
+        if (e.kind === 'lease.done') this.finished.set(e.ref, { user: e.by, agent: e.data.agent, late: false });
+        else if (e.kind === 'stop') { const done = this.finished.get(e.ref); if (done && e.data.outcome === 'already_finished') done.late = true; }
+        else this.finished.delete(e.ref);
         // The list says who may stop each, which an event doesn't. One read takes in every event up to its number.
         if (e.seq > this.leasesAt) await this.readLeases();
         return;
@@ -395,16 +400,18 @@ export class ServerProject {
     const writes = (id: string) => { const p = this.people.get(id); return !!p?.admitted && p.role !== 'viewer'; };
     const holder = (l: { user: string; agent: string }): Holder => ({ agent: l.agent, owner: this.name(l.user), mine: l.user === this.sub });
     const me = this.listed.admitted && this.listed.role !== 'viewer';
-    return Object.fromEntries([...this.leases.values()].map((l): [string, TaskLease] => {
+    const late = [...this.finished].filter(([id, f]) => f.late && !this.leases.has(id)).map(([id, f]): [string, TaskLease] =>
+      [id, { ...holder(f), state: 'done', outcome: 'already_finished', stop: false, allow: false, allowers: [] }]);
+    return Object.fromEntries([...late, ...[...this.leases.values()].map((l): [string, TaskLease] => {
       const theirs = [...new Set([l.requester, l.user])], able = theirs.filter(writes);
       const allowers = able.length ? able : [this.host];
       return [l.task, {
-        ...holder(l), state: l.state, outcome: l.outcome, ...(l.takeover && { takeover: { at: l.takeover.at, from: holder(l.takeover.from) } }),
+        ...holder(l), state: l.state, outcome: l.outcome, ...(l.takeover && { takeover: { at: l.takeover.at, from: { ...holder(l.takeover.from), ...(l.takeover.from.user === l.user && { otherMac: true }) } } }),
         stop: me && theirs.includes(this.sub) && (l.state === 'leased' || (l.state === 'board' && !l.outcome)),
         allow: me && l.state === 'stopped' && allowers.includes(this.sub),
         allowers: allowers.map(id => this.name(id)),
       }];
-    }));
+    })]);
   }
   async invites() { return (await this.call('GET', '/invites')).invites; }
   async remove(member: string) { await this.call('DELETE', `/members/${member}`); await this.readPeople(); }
