@@ -856,9 +856,7 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
             (t.sent_to, t.tip) = (Some(repo.remote.clone()), Some(tip));
             t.unheard = None;
             // What is left is looked at now, but one that itself didn't go waits, and is why.
-            let own = [FAILED, BEHIND, PARTIAL];
-            let waits = t.why.as_deref().is_some_and(|w| own.contains(&w));
-            let clear = more.is_empty() || !waits;
+            let clear = more.is_empty() || t.why.as_deref() != Some(FAILED);
             if clear {
                 t.why = None;
             }

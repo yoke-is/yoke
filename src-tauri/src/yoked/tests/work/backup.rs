@@ -1915,3 +1915,33 @@ fn a_finish_whose_last_look_a_stop_ended_shows_what_didnt_go() {
         assert_eq!(r.on_remote("t-1"), "");
     }
 }
+
+#[test]
+fn a_commit_another_macs_work_held_up_goes_once_that_is_off_the_branch() {
+    let mut r = project(private, NEVER_AGAIN);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    // Another Mac's work gets there after this agent was told there is none.
+    let theirs = r.at("theirs").to_string_lossy().into_owned();
+    let remote = r.at("remote.git");
+    git(&r.at("project"), &["clone", "-q", ".", &theirs]);
+    let other = commit(&r.at("theirs"), "other");
+    let to = format!("{other}:refs/heads/yoke/t-1");
+    git(
+        &r.at("theirs"),
+        &["push", "-q", &remote.to_string_lossy(), &to],
+    );
+    let one = commit(&a.folder, "one");
+    s.sees_why(&mut r, "holds work this agent wasn't told of");
+    assert_eq!(r.on_remote("t-1"), other);
+    git(&remote, &["update-ref", "-d", "refs/heads/yoke/t-1"]);
+    git(&a.folder, &["checkout", "-q", "--detach", "main"]);
+    let two = commit(&a.folder, "two");
+    s.serve_until("both on the remote", &|| {
+        let all = git(&remote, &["log", "--all", "--format=%H"]);
+        all.contains(&one) && all.contains(&two)
+    });
+    looks(&mut s);
+    assert_eq!(r.shown()["not_saved"], json!([]));
+}
