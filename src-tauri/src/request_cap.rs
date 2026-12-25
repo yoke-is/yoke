@@ -151,6 +151,29 @@ impl Counts {
             .and_then(|c| c.get(group(role)));
         (total.copied().unwrap_or(0), own.copied().unwrap_or(0))
     }
+
+    /// Save under `key`, a project or a message's mark, the requests `cook` took from everyone
+    /// and, when `role` has a limit of its own, from people with it.
+    fn put(&mut self, key: &str, cook: &str, role: RoomRole, total: u32, own: Option<u32>) {
+        let taken = self.taken.entry(key.into()).or_default();
+        taken.insert(cook.into(), total);
+        if let Some(own) = own {
+            let by_role = self.by_role.entry(key.into()).or_default();
+            let by_role = by_role.entry(cook.into()).or_default();
+            by_role.insert(group(role).into(), own);
+        }
+    }
+
+    /// One request fewer for `cook` in `project`, and from the people in `group` when it is one.
+    fn drop_one(&mut self, project: &str, cook: &str, group: Option<&str>) {
+        let total = (self.taken.get_mut(project)).and_then(|p| p.get_mut(cook));
+        let own = (self.by_role.get_mut(project))
+            .and_then(|p| p.get_mut(cook))
+            .and_then(|c| c.get_mut(group?));
+        for n in [total, own].into_iter().flatten() {
+            *n = n.saturating_sub(1);
+        }
+    }
 }
 
 /// `project`'s limit as saved, or none when the host never set one.
@@ -254,6 +277,38 @@ pub enum Take {
 /// local day, `YYYY-MM-DD`), unless it already took a limit on them. An error: nothing was
 /// counted, and the request doesn't go.
 pub fn take(dir: &Path, project: &str, cook: &str, role: RoomRole, day: &str) -> io::Result<Take> {
+    take_marked(dir, project, cook, role, day, None)
+}
+
+/// `take` for message `id`, counted once however often it is asked for the same agent and day: a
+/// message whose count was written just before the app stopped, and before the message says so,
+/// isn't counted again.
+pub fn take_for(
+    dir: &Path,
+    project: &str,
+    cook: &str,
+    role: RoomRole,
+    day: &str,
+    id: &str,
+) -> io::Result<Take> {
+    take_marked(dir, project, cook, role, day, Some(marker(project, id)))
+}
+
+/// The key, beside the projects' own in `Counts`, that message `id`'s counts are marked under. A
+/// project id is letters and digits, so no project has it, and a Yoke that doesn't know it leaves
+/// it alone.
+fn marker(project: &str, id: &str) -> String {
+    format!("{project}#{id}")
+}
+
+fn take_marked(
+    dir: &Path,
+    project: &str,
+    cook: &str,
+    role: RoomRole,
+    day: &str,
+    mark: Option<String>,
+) -> io::Result<Take> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let limit = limit(dir, project)?;
     if !limit.counts(role) {
@@ -267,16 +322,18 @@ pub fn take(dir: &Path, project: &str, cook: &str, role: RoomRole, day: &str) ->
             ..Counts::default()
         };
     }
+    let marked = |m: &String| counts.taken.get(m).is_some_and(|a| a.contains_key(cook));
+    if mark.as_ref().is_some_and(marked) {
+        return Ok(Take::Go);
+    }
     let (total, own) = counts.taken(project, cook, role);
     if let Some(full) = limit.reached(role, total, own) {
         return Ok(full);
     }
-    let taken = counts.taken.entry(project.into()).or_default();
-    taken.insert(cook.into(), total + 1);
-    if limit.of(role).is_some() {
-        let by_role = counts.by_role.entry(project.into()).or_default();
-        let by_role = by_role.entry(cook.into()).or_default();
-        by_role.insert(group(role).into(), own + 1);
+    let own = limit.of(role).map(|_| own + 1);
+    counts.put(project, cook, role, total + 1, own);
+    if let Some(mark) = mark {
+        counts.put(&mark, cook, role, 1, own.map(|_| 1));
     }
     write_json(&path, &counts)?;
     Ok(Take::Go)
@@ -296,13 +353,36 @@ pub fn give_back(
     let Some(mut counts) = read_json::<Counts>(&path)?.filter(|c| c.day == day) else {
         return Ok(());
     };
-    let total = (counts.taken.get_mut(project)).and_then(|p| p.get_mut(cook));
-    let own = (counts.by_role.get_mut(project))
-        .and_then(|p| p.get_mut(cook))
-        .and_then(|c| c.get_mut(group(role)));
-    for n in [total, own].into_iter().flatten() {
-        *n = n.saturating_sub(1);
+    counts.drop_one(project, cook, Some(group(role)));
+    write_json(&path, &counts)
+}
+
+/// Take back what `take_for` counted for message `id`: once, however often it is asked, and from
+/// the role's limit it was counted against, whatever role its sender has by now.
+pub fn give_back_for(dir: &Path, project: &str, cook: &str, day: &str, id: &str) -> io::Result<()> {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let path = dir.join(COUNTS);
+    let Some(mut counts) = read_json::<Counts>(&path)?.filter(|c| c.day == day) else {
+        return Ok(());
+    };
+    let mark = marker(project, id);
+    let Some(agents) = counts.taken.get_mut(&mark) else {
+        return Ok(());
+    };
+    if agents.remove(cook).is_none() {
+        return Ok(());
     }
+    if agents.is_empty() {
+        counts.taken.remove(&mark);
+    }
+    let mut own = None;
+    if let Some(agents) = counts.by_role.get_mut(&mark) {
+        own = agents.remove(cook).and_then(|g| g.into_keys().next());
+        if agents.is_empty() {
+            counts.by_role.remove(&mark);
+        }
+    }
+    counts.drop_one(project, cook, own.as_deref());
     write_json(&path, &counts)
 }
 
@@ -418,6 +498,84 @@ mod tests {
             !full(d.path(), "p", "eng1", Collaborator, day),
             "the file now holds the next day"
         );
+    }
+
+    #[test]
+    fn a_message_is_counted_and_given_back_once_however_often_it_is_asked() {
+        let d = tempfile::tempdir().unwrap();
+        let (dir, day) = (d.path(), "2026-12-20");
+        set(dir, "p", on(2), "Dana", 0).unwrap();
+        for _ in 0..3 {
+            assert_eq!(
+                take_for(dir, "p", "eng1", Collaborator, day, "01A").unwrap(),
+                Take::Go
+            );
+        }
+        // One place is left, and one after the message's is given back, asked twice.
+        give_back_for(dir, "p", "eng1", day, "01A").unwrap();
+        give_back_for(dir, "p", "eng1", day, "01A").unwrap();
+        assert_eq!(take(dir, "p", "eng1", Collaborator, day).unwrap(), Take::Go);
+        assert_eq!(
+            take_for(dir, "p", "eng1", Collaborator, day, "01B").unwrap(),
+            Take::Go
+        );
+        let full = Take::Full {
+            limit: 2,
+            from: "other people",
+        };
+        assert_eq!(
+            take_for(dir, "p", "eng1", Collaborator, day, "01A").unwrap(),
+            full
+        );
+        assert_eq!(take(dir, "p", "eng1", Collaborator, day).unwrap(), full);
+        // Counted already, so it goes even with the day full.
+        assert_eq!(
+            take_for(dir, "p", "eng1", Collaborator, day, "01B").unwrap(),
+            Take::Go
+        );
+        // Yesterday's isn't taken from today's.
+        let next = "2026-12-21";
+        assert_eq!(
+            take(dir, "p", "eng1", Collaborator, next).unwrap(),
+            Take::Go
+        );
+        give_back_for(dir, "p", "eng1", day, "01B").unwrap();
+        assert_eq!(
+            take(dir, "p", "eng1", Collaborator, next).unwrap(),
+            Take::Go
+        );
+        assert_eq!(take(dir, "p", "eng1", Collaborator, next).unwrap(), full);
+    }
+
+    #[test]
+    fn a_message_is_given_back_to_the_limit_of_the_role_it_was_counted_for() {
+        let d = tempfile::tempdir().unwrap();
+        let (dir, day) = (d.path(), "2026-12-20");
+        let limits = Limit {
+            admins: Some(1),
+            collaborators: Some(1),
+            ..Limit::default()
+        };
+        set(dir, "p", limits, "Dana", 0).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                take_for(dir, "p", "eng1", Collaborator, day, "01A").unwrap(),
+                Take::Go
+            );
+        }
+        assert_eq!(take(dir, "p", "eng1", Owner, day).unwrap(), Take::Go);
+        // Its sender is an Admin by now: it is still counted once, and as a Collaborator's.
+        assert_eq!(
+            take_for(dir, "p", "eng1", Owner, day, "01A").unwrap(),
+            Take::Go
+        );
+        assert!(full(dir, "p", "eng1", Collaborator, day));
+        give_back_for(dir, "p", "eng1", day, "01A").unwrap();
+        give_back_for(dir, "p", "eng1", day, "01A").unwrap();
+        assert!(!full(dir, "p", "eng1", Collaborator, day));
+        assert!(full(dir, "p", "eng1", Owner, day));
+        assert_eq!(take(dir, "p", "eng1", Collaborator, day).unwrap(), Take::Go);
+        assert!(full(dir, "p", "eng1", Collaborator, day));
     }
 
     #[test]

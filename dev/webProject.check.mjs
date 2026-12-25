@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
-import { noNetwork, webBuild } from './webBuild.mjs';
+import { collectErrors, noNetwork, webBuild } from './webBuild.mjs';
 
 const dist = webBuild(), proxy = await noNetwork(), relayDir = resolve(process.env.YOKE_RELAY_DIR ?? 'relay');
 const out = process.argv[2] ?? 'evidence/web/project';
@@ -115,7 +115,7 @@ async function browserFor(type, viewport, who) {
     return route.abort();
   });
   const page = await context.newPage();
-  page.on('pageerror', e => problems.push(e.message));
+  collectErrors(page, problems);
   return { browser, page, problems };
 }
 

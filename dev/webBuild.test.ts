@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 // @ts-expect-error: a plain script, with no types
-import { noNetwork } from "./webBuild.mjs";
+import { collectErrors, noNetwork } from "./webBuild.mjs";
 
 const checks = readdirSync("dev").filter((file) => file.endsWith(".check.mjs") && readFileSync(join("dev", file), "utf8").includes("webBuild()"));
 
@@ -38,6 +38,26 @@ describe("noNetwork", () => {
       socket.on("data", (part) => (said += part)).on("end", () => done(said)).on("error", fail);
     });
     expect([answer.split("\r\n")[0], hosts, bypass]).toEqual(["HTTP/1.1 502 Refused", ["app.yoke.is:443"], "127.0.0.1,localhost"]);
+  });
+});
+
+describe("collectErrors", () => {
+  // Each message and stack as Playwright reports WebKit's console line.
+  const message = "/yoke.is/api/projects due to access control checks.";
+  const collected = (stack: string, said = message) => {
+    const errors: string[] = [];
+    collectErrors({ on: (event: string, hear: (error: object) => void) => { if (event === "pageerror") hear({ message: said, stack }); } }, errors);
+    return errors;
+  };
+
+  it("leaves out a request WebKit wouldn't start because the page is leaving", () => {
+    expect(collected("Fetch API cannot load https://yoke.is/api/projects due to access control checks.\n    at unknown (https://app.yoke.is/assets/main.js:1:51)")).toEqual([]);
+  });
+
+  it("keeps an answer CORS refuses, and any other error", () => {
+    expect(collected("")).toEqual(["/yoke.is/api/projects due to access control checks."]);
+    expect(collected("TypeError: x is not a function\n    at a (https://app.yoke.is/assets/main.js:1:51)", "x is not a function")).toEqual(["x is not a function"]);
+    expect(collected("Fetch API cannot load https://yoke.is/api/projects.\n    at unknown (:1:14)", "/yoke.is/api/projects.")).toEqual(["/yoke.is/api/projects."]);
   });
 });
 
