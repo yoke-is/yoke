@@ -269,8 +269,8 @@ it("shows an invited Owner the agents of the owner's Mac account as that Mac's, 
     app.state.status.set("q", { agents: [{ name: "kit", role: "eng", state: "idle", owner: { name: "mac-user", this_mac: true } }] });
     await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Sam"]')).not.toBeNull());
     const card = directoryView().querySelector('section[aria-label="mac-user"]')!;
-    expect(card.querySelector("h2")!.textContent).toBe("Mmac-user (account on the project owner's Mac)");
-    expect(card.textContent).toContain("Agents added on the project owner's Mac before anyone signed in to Yoke on it.");
+    expect(card.querySelector("h2")!.textContent).toBe("Mmac-user (account on DROdio's Mac)");
+    expect(card.textContent).toContain("Agents added on DROdio's Mac before anyone signed in to Yoke on it.");
     expect(card.querySelector(".dir-inbox")).toBeNull();
     // No one makes it Accountable, and nothing in the chat is its own.
     shippingSection.mockClear();

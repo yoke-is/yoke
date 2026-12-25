@@ -115,7 +115,7 @@ function personHeading(p: Person, project: string | null): HTMLElement {
     name = button(p.name, () => openPerson(project, p.key), "dir-person-name");
     name.setAttribute("title", `About ${p.name}`);
   }
-  return h("h2", {}, memberAvatar(initials(p.name), p.name, p.you ? ownPhoto() : photoAt(p.photo), null), name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${p.mac})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null);
+  return h("h2", {}, memberAvatar(initials(p.name), p.name, p.you ? ownPhoto() : photoAt(p.photo), null), name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${callOwner(p.mac)})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null);
 }
 
 /** What People says of a person: their roles, then their agents and what each is on. */
@@ -123,7 +123,7 @@ function personFacts(p: Person): HTMLElement[] {
   return [
     p.roles.length
       ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, roleName(r.role)), ` in ${r.projectName}: `, r.can)))
-      : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : "Not a member of this project; their agents are in it."),
+      : h("p", { class: "muted" }, p.mac ? `Agents added on ${callOwner(p.mac)} before anyone signed in to Yoke on it.` : "Not a member of this project; their agents are in it."),
     p.agents.length
       ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents` }, ...p.agents.map(agentLine))
       : h("p", { class: "muted" }, "No agents."),

@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "../logic";
 import { jobsForm } from "./jobsDialog";
 
-const { call, isGuestIn, admittedOwner, state } = vi.hoisted(() => ({
+const { call, isGuestIn, admittedOwner, owner, state } = vi.hoisted(() => ({
+  owner: { name: null as string | null },
   call: vi.fn(),
   isGuestIn: vi.fn<(id: string) => boolean>(),
   admittedOwner: vi.fn<(id: string) => object | null>(),
@@ -14,7 +15,10 @@ const { call, isGuestIn, admittedOwner, state } = vi.hoisted(() => ({
   },
 }));
 vi.mock("../app", () => ({ call, state, showNotice: vi.fn() }));
-vi.mock("../role", () => ({ isGuestIn, admittedOwner }));
+vi.mock("../role", async () => {
+  const { ownerWords } = await import("../ownerWords");
+  return { isGuestIn, admittedOwner, callOwner: (text: string, id: string) => ownerWords(text, id === "p" ? owner.name : null) };
+});
 vi.mock("../platform", () => ({ browserGuest: false }));
 
 const project = { id: "p", name: "Yoke", folder: "/work", kitchen: { host: "local", name: "yoke" } } as Project;
@@ -43,13 +47,26 @@ describe("the Jobs dialog", () => {
     admittedOwner.mockReturnValue(null);
     const el = jobsForm(project);
     await settle();
-    expect(el.textContent).toContain("Only the project's owner and Admins can change these.");
+    expect(el.textContent).toContain("Only the project owner and Admins can change these.");
     expect(el.textContent).toContain("Marketing, rules version 1");
     expect(el.textContent).toContain("Lead: vale · Workers: reed, fern");
     expect(el.textContent).toContain("Only the Copywriter writes marketing copy. (stops work: tasks labelled copy, only copywriter)");
     expect(el.querySelector("[data-job=engineering]")?.textContent).toContain("Not turned on.");
     expect(el.querySelectorAll("input, textarea, select")).toHaveLength(0);
     expect([...el.querySelectorAll("button")].map((b) => b.textContent)).toEqual([]);
+  });
+
+  it("calls the owner by name to those who can only read, once it is known", async () => {
+    isGuestIn.mockReturnValue(true);
+    admittedOwner.mockReturnValue(null);
+    owner.name = "DROdio";
+    try {
+      const el = jobsForm(project);
+      await settle();
+      expect(el.querySelector(".help")!.textContent).toBe("Only DROdio and Admins can change these.");
+    } finally {
+      owner.name = null;
+    }
   });
 
   it("lets an admitted Owner edit and saves against the job's change count", async () => {

@@ -18,7 +18,7 @@ import { personFacts, type PersonFacts } from "../personLogic";
 import { isPersonMention } from "../peopleMentionLogic";
 import { addedBy, asksFor, sentBy } from "../personPanelLogic";
 import { memberAvatar, photoAt } from "../photos";
-import { featuresIn, isGuestIn } from "../role";
+import { callOwner, featuresIn, isGuestIn } from "../role";
 import { roomMembers } from "../room";
 import { authorName, type Author, type ChatEvent } from "../thread";
 import { beadChip } from "./beadChip";
@@ -97,7 +97,7 @@ function only(p: Project, who: Author, you: boolean, name: string): HTMLElement 
   const count = rows.reduce((n, el) => n + el.querySelectorAll(":scope > li, .agent-prompt:not(.closed)").length, 0);
   const empty = you
     ? "Nothing only you can do right now."
-    : who.role === "host" ? `Only ${name}'s own Yoke lists what only they can do.` : `Nothing only ${name} can do. Yoke keeps that list for the project's owner.`;
+    : who.role === "host" ? `Only ${name}'s own Yoke lists what only they can do.` : `Nothing only ${name} can do. ${callOwner("Yoke keeps that list for the project owner.", p.id)}`;
   return section("only", you ? "Only you can do" : `Only ${name} can do`, count, rows, empty);
 }
 

@@ -3,7 +3,7 @@
 import { call, showNotice, state } from "../app";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { admittedOwner, isGuestIn } from "../role";
+import { admittedOwner, callOwner, isGuestIn } from "../role";
 import { browserGuest } from "../platform";
 import { JOB_KEYS, JOB_NAMES, canEditJobs, choices, emptyJob, emptyRule, readJobs, ruleLine, splitNames, type Job, type JobKey, type JobsView, type Rule } from "../jobsLogic";
 
@@ -184,7 +184,7 @@ export function jobsForm(p: Project): HTMLElement {
   const draw = () => {
     const lead = edits
       ? "Pick an agent to lead each job, the agents who work in it, and the rules they work by. Only you and the project's Admins can change them."
-      : "Only the project's owner and Admins can change these.";
+      : callOwner("Only the project owner and Admins can change these.", p.id);
     root.replaceChildren(h("p", { class: "help" }, lead), ...JOB_KEYS.map((k) => (edits ? editor(k) : reader(k))));
   };
 
