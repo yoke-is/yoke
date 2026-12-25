@@ -67,7 +67,7 @@ async function setVisibility(pr: Product, s: Shelf, access: "public" | "permissi
   if (failed) { s.error = failed; render(); }
 }
 
-/** Private: only the project's members from now on, with the panel open to let others in. */
+/** Make the product private, keeping existing invites; open its access panel. */
 function goPrivate(pr: Product, s: Shelf) {
   const key = productKey(pr);
   if (s.open !== key) {
