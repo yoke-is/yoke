@@ -10,7 +10,7 @@ import type { Bead } from "../boardLogic";
 import { showsMessage } from "../context";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { isGuestIn } from "../role";
+import { callOwner, isGuestIn } from "../role";
 import { chatKey, creditLine, headline, kindLabel, kindsIn, memoryItems, passes, passesKind, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentFeedback, type SavedMemory } from "../memoryLogic";
 import { mapGraph, neighborhood, visit, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { memoryMap, disposeMemoryMap } from "./memoryMap";
@@ -569,7 +569,7 @@ export function memoryView(p: Project): HTMLElement {
   }
   const history = h("section", { class: "mem-history", "aria-label": "Memory history" },
     h("header", { class: "mem-history-head" }, h("h2", {}, "Timeline"), scope, button("Newest", () => { const list = document.querySelector(".mem-timeline"); if (list) list.scrollTop = 0; })),
-    guest ? h("div", { class: "mem-saved-notes" }, h("p", { class: "mem-empty mem-host-note" }, "What the owner's Memory has found in this chat. Saved memories, and dismissing a find, stay on the owner's Mac.")) : savedNotes(p, got, saved, historyItems.length > 0),
+    guest ? h("div", { class: "mem-saved-notes" }, h("p", { class: "mem-empty mem-host-note" }, callOwner("What the owner's Memory has found in this chat. Saved memories, and dismissing a find, stay on the owner's Mac.", p.id))) : savedNotes(p, got, saved, historyItems.length > 0),
     historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus, guest) : h("p", { class: "mem-note" }, emptyNote(m, guest)));
   const map = memoryMap(graph, nav, (id) => explore(p.id, id), () => closePanel(p.id, nav), (node) => destination(p, node),
     (node) => node.item?.origin === "saved" && node.item.key === editing ? editor(p, node.item) : null,
@@ -583,7 +583,7 @@ export function memoryView(p: Project): HTMLElement {
 /** What the empty timeline says: what is happening, or what would fill it. */
 function emptyNote(m: MemoryState | "loading", guest: boolean): string {
   if (m === "loading") return "Reading the chat…";
-  if (guest && m.state === "ready" && kindFilter === null && filter === "all") return "The owner's Memory hasn't found anything in this chat yet.";
+  if (guest && m.state === "ready" && kindFilter === null && filter === "all") return callOwner("The owner's Memory hasn't found anything in this chat yet.");
   if (m.state === "ready" && kindFilter !== null) return `No ${kindLabel(kindFilter).toLowerCase()} moments${filter === "people" ? " from people" : filter === "agents" ? " from agents unasked" : ""} yet.`;
   if (m.state === "ready" && filter !== "all") return filter === "people" ? "No decisions, memories or actions from people yet." : "No decisions, memories or actions from agents unasked yet.";
   if (m.state === "ready") return "Nothing decided, remembered or assigned yet. As people decide things, ask for work or ask to remember something in the chat, Sparkle finds it and it shows here.";

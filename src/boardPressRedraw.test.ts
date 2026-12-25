@@ -20,7 +20,7 @@ async function openCard() {
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
   await openBead("demo-1");
-  await vi.waitFor(() => expect(el.querySelector(".drawer dl")).not.toBeNull());
+  await vi.waitFor(() => expect(el.querySelector(".drawer .arci")).not.toBeNull());
   const shows = () => call.mock.calls.filter(([cmd]) => cmd === "bead_show").length;
   return { el, shows, retitle: (title: string) => { bead = { ...bead, title } } };
 }
