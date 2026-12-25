@@ -183,8 +183,12 @@ it("removes a channel nothing was said in, for an Owner, and tells those who cou
   expect(await remove(p.host, used)).toEqual({ error: "channel_used" });
   // An Owner outside a private channel isn't told it exists.
   expect(await remove(olive, secret)).toEqual({ error: "no_channel" });
-  expect(await remove(p.host, open)).toEqual({ id: open, seq: expect.any(Number) });
-  expect(await remove(p.host, secret)).toEqual({ id: secret, seq: expect.any(Number) });
+  // Each answer says what the channel was, for an Undo.
+  const change = async (id: string, body: Msg) => (await p.api(p.host, "PATCH", `/channels/${id}`, body)).body;
+  expect(await change(open, { agents: ["moss"] })).toEqual({ id: open, seq: expect.any(Number), was: { id: open, name: "Open", agents: null, people: null } });
+  expect(await change(secret, { name: "Hush" })).toEqual({ id: secret, seq: expect.any(Number), was: { id: secret, name: "Secret", agents: null, people: [ada.user] } });
+  expect(await remove(p.host, open)).toEqual({ id: open, seq: expect.any(Number), was: { id: open, name: "Open", agents: ["moss"], people: null } });
+  expect(await remove(p.host, secret)).toEqual({ id: secret, seq: expect.any(Number), was: { id: secret, name: "Hush", agents: null, people: [ada.user] } });
   expect((await p.api(p.host, "GET", "/channels")).body.channels.map((c: Msg) => c.name)).toEqual(["General", "Used"]);
   const left = async (who: Someone) => (await p.api(who, "GET", "/events")).body.events.filter((e: Msg) => e.kind === "channel_left").map((e: Msg) => e.ref);
   expect([await left(p.host), await left(ada), await left(bo)]).toEqual([[open, secret], [open, secret], [open]]);

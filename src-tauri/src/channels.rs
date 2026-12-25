@@ -50,6 +50,42 @@ const MAX_PEOPLE: usize = 200;
 /// Held across each read, change and write of a project's file, so two changes can't lose one.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Each channel being removed on its project's server: the app's folder, the project and its id here.
+static REMOVING: std::sync::Mutex<Vec<(PathBuf, String, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Channel `id` of `project` is being removed on its server, until this is dropped. `take` leaves
+/// it as it is meanwhile: the server's answer to the removal has who was in it last, for when it
+/// has to go back. When that answer is lost nothing has them any more: on the Mac of the project's
+/// creator, a later pass puts a channel with messages here back as this Mac last read it.
+pub(crate) struct Removing(PathBuf, String, String);
+
+impl Removing {
+    pub(crate) fn new(dir: &Path, project: &str, id: &str) -> Self {
+        let one = (dir.to_path_buf(), project.to_string(), id.to_string());
+        let mut all = REMOVING.lock().unwrap_or_else(|e| e.into_inner());
+        all.push(one.clone());
+        Removing(one.0, one.1, one.2)
+    }
+
+    fn has(dir: &Path, project: &str, id: &str) -> bool {
+        let all = REMOVING.lock().unwrap_or_else(|e| e.into_inner());
+        all.iter()
+            .any(|(d, p, i)| d == dir && p == project && i == id)
+    }
+}
+
+impl Drop for Removing {
+    fn drop(&mut self) {
+        let mut all = REMOVING.lock().unwrap_or_else(|e| e.into_inner());
+        // Only this one: the same channel's removal can be asked for twice at once.
+        let this = (all.iter()).position(|(d, p, i)| (d, p, i) == (&self.0, &self.1, &self.2));
+        if let Some(at) = this {
+            all.swap_remove(at);
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Channel {
     pub id: String,
@@ -141,6 +177,15 @@ pub(crate) struct Listed {
     pub name: String,
     pub agents: Option<Vec<String>>,
     pub people: Option<Vec<String>>,
+}
+
+/// A channel as it was when a change to it on the project's server began.
+pub struct Was {
+    /// As this Mac had it.
+    pub here: Channel,
+    /// As the server had it, which another Owner may have changed since this Mac read it. None from
+    /// a server that doesn't say, or whose answer was lost.
+    pub there: Option<Channel>,
 }
 
 /// What the window draws: General first, then the added channels in the order they were added,
@@ -609,8 +654,8 @@ pub(crate) enum Took {
     /// All of it, and a channel that is gone there still has messages here: it has to be added
     /// there again.
     Lost,
-    /// Nothing: the channels here changed since the server was asked, or one it lists may be one
-    /// whose adding isn't recorded here yet.
+    /// Nothing: the channels here changed since the server was asked, one it lists may be one
+    /// whose adding isn't recorded here yet, or one with messages here is being removed there.
     Stale,
 }
 
@@ -675,6 +720,9 @@ pub(crate) fn take(
         .map(|(here, _)| here.clone())
         .partition(|here| saved.placed.values().any(|c| c == here));
     let lost = if lists_all { used } else { Vec::new() };
+    if lost.iter().any(|id| Removing::has(dir, project, id)) {
+        return Ok(Took::Stale);
+    }
     saved.channels.retain(|c| !gone.contains(&c.id));
     (saved.on_server).retain(|here, _| !gone.contains(here) && !lost.contains(here));
     if !gone.is_empty() {
@@ -696,34 +744,44 @@ pub(crate) fn take(
 
 /// Undo of `add`: remove channel `id` from `project`, as `by`, if nothing was sent in it.
 pub fn remove(dir: &Path, project: &str, id: &str, by: &str) -> Result<View> {
-    remove_from(dir, project, id, by, None, None)
+    Ok(remove_from(dir, project, id, by, None, None)?.0)
 }
 
 /// `remove`, with the channel as it `was` when the removal began: once the project's server has
-/// removed it, as `there`, the pass may take it out before it is removed here.
+/// removed it, as `there`, the pass may take it out before it is removed here. The channels after
+/// it, and the one removed, which an Undo adds again.
 pub fn remove_from(
     dir: &Path,
     project: &str,
     id: &str,
     by: &str,
-    was: Option<Channel>,
+    was: Option<Was>,
     there: Option<&str>,
-) -> Result<View> {
+) -> Result<(View, Channel)> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
     changes_here(&saved, id, was.as_ref())?;
     let Some(at) = saved.channels.iter().position(|c| c.id == id) else {
-        let Some(channel) = was else {
+        let Some(was) = was else {
             return Err(BridgeError::Invalid("That channel is already gone.".into()));
         };
+        let channel = was.there.unwrap_or(was.here);
         log_removed(dir, project, &channel, by);
-        return Ok(view_of(dir, project, saved));
+        return Ok((view_of(dir, project, saved), channel));
     };
     if saved.placed.values().any(|c| c == id) {
-        // A message was sent in it while its server removed it: it is added there again, unless
-        // the pass has done so already.
+        // A message was sent in it while its server removed it: it is added there again. The pass
+        // has left that to this (`Removing`).
         if there.is_some() && saved.on_server.get(id).map(String::as_str) == there {
             saved.on_server.remove(id);
+            // As the server had it: someone taken out there isn't let back in.
+            // Who joined it is known only here, so that stays.
+            if let Some(there) = was.and_then(|w| w.there) {
+                let channel = &mut saved.channels[at];
+                channel.name = there.name;
+                channel.agents = there.agents;
+                channel.make_for(there.people);
+            }
             save(dir, project, &saved)?;
             log_add_again(dir, project, &saved.channels[at]);
         }
@@ -738,13 +796,14 @@ pub fn remove_from(
     // There may be room for the others now.
     saved.refused.clear();
     save(dir, project, &saved)?;
+    let channel = was.and_then(|w| w.there).unwrap_or(channel);
     log_removed(dir, project, &channel, by);
-    Ok(view_of(dir, project, saved))
+    Ok((view_of(dir, project, saved), channel))
 }
 
 /// Refuses a change to channel `id` made here alone, when the pass has put it on the project's
 /// server, or asked to, since the change began.
-fn changes_here(saved: &Saved, id: &str, was: Option<&Channel>) -> Result<()> {
+fn changes_here(saved: &Saved, id: &str, was: Option<&Was>) -> Result<()> {
     if was.is_none() && (saved.on_server.contains_key(id) || saved.asked.contains_key(id)) {
         return Err(BridgeError::Refused(
             "The channel was just put on the project server, so nothing was changed. Try again."
@@ -829,7 +888,7 @@ pub fn set_people_from(
     id: &str,
     people: Option<Vec<String>>,
     by: &str,
-    was: Option<Channel>,
+    was: Option<Was>,
     there: Option<&str>,
 ) -> Result<(View, Option<Vec<String>>)> {
     if id == GENERAL {
@@ -846,14 +905,15 @@ pub fn set_people_from(
     };
     still_there(&saved, id, there)?;
     let channel = &mut saved.channels[at];
-    let before = was.map_or_else(|| channel.people.clone(), |c| c.people);
+    let had = channel.people.clone();
     // Read back already, as this change or as a newer one, it is left as it was read.
-    if channel.people == before {
+    if (was.as_ref()).is_none_or(|w| channel.people == w.here.people) {
         channel.make_for(people.clone());
     }
     let mut channel = channel.clone();
     save(dir, project, &saved)?;
     channel.people = people;
+    let before = was.map_or(had, |w| w.there.unwrap_or(w.here).people);
     let stays = before.is_none() && channel.people.is_some() && saved.on_server.contains_key(id);
     logged(
         dir,
@@ -899,7 +959,7 @@ pub fn set_agents_from(
     id: &str,
     agents: Option<Vec<String>>,
     by: &str,
-    was: Option<Channel>,
+    was: Option<Was>,
     there: Option<&str>,
 ) -> Result<(View, Option<Vec<String>>)> {
     if id == GENERAL {
@@ -914,14 +974,15 @@ pub fn set_agents_from(
     };
     still_there(&saved, id, there)?;
     let channel = &mut saved.channels[at];
-    let before = was.map_or_else(|| channel.agents.clone(), |c| c.agents);
+    let had = channel.agents.clone();
     // Read back already, as this change or as a newer one, it is left as it was read.
-    if channel.agents == before {
+    if (was.as_ref()).is_none_or(|w| channel.agents == w.here.agents) {
         channel.agents.clone_from(&agents);
     }
     let mut channel = channel.clone();
     save(dir, project, &saved)?;
     channel.agents = agents;
+    let before = was.map_or(had, |w| w.there.unwrap_or(w.here).agents);
     logged(
         dir,
         &Logged {

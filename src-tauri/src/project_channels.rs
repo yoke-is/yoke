@@ -6,10 +6,11 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::bridge::{BridgeError, Result};
-use crate::channels::{self, Channel, Listed, Took, View};
+use crate::channels::{self, Channel, Listed, Took, View, Was};
 use crate::project_tasks::{Refusal, Server};
 use crate::store::Project;
 
@@ -335,6 +336,21 @@ pub fn add(
     Ok((channel, view))
 }
 
+/// Channel `here` as it was before a change to it that the server `said` it made, which answers with
+/// the channel as it was there. It keeps its id here, and who joined it, which the server doesn't know.
+fn was_there(here: Option<Channel>, said: Option<Value>) -> Option<Was> {
+    let here = here?;
+    let there = said
+        .and_then(|said| Channel::deserialize(said.get("was")?).ok())
+        .map(|c| Channel {
+            id: here.id.clone(),
+            at: here.at,
+            joined: here.joined.clone(),
+            ..c
+        });
+    Some(Was { here, there })
+}
+
 /// `channels::set_people`, on `server` first when the project moved to it.
 pub fn set_people(
     dir: &Path,
@@ -347,13 +363,14 @@ pub fn set_people(
     let (mut was, mut there) = (None, None);
     if let Some(server) = server.filter(|_| id != channels::GENERAL) {
         let its = id_there(dir, project, server, id)?;
-        was = as_it_is(dir, project, id)?;
+        let here = as_it_is(dir, project, id)?;
         let path = format!("/channels/{its}");
         there = Some(its);
         let change = ("PATCH", path.as_str(), json!({ "people": people }));
-        ask_change(dir, project, server, change, &|all| {
+        let said = ask_change(dir, project, server, change, &|all| {
             (all.iter().find(|c| c.id == id)).is_some_and(|c| same(&c.people, &people))
         })?;
+        was = was_there(here, said);
     }
     channels::set_people_from(dir, project, id, people, by, was, there.as_deref())
 }
@@ -371,28 +388,31 @@ pub fn set_agents(
     let (mut was, mut there) = (None, None);
     if let Some(server) = server.filter(|_| id != channels::GENERAL) {
         let its = id_there(dir, project, server, id)?;
-        was = as_it_is(dir, project, id)?;
+        let here = as_it_is(dir, project, id)?;
         let path = format!("/channels/{its}");
         there = Some(its);
         let change = ("PATCH", path.as_str(), json!({ "agents": agents }));
-        ask_change(dir, project, server, change, &|all| {
+        let said = ask_change(dir, project, server, change, &|all| {
             (all.iter().find(|c| c.id == id)).is_some_and(|c| same(&c.agents, &agents))
         })?;
+        was = was_there(here, said);
     }
     channels::set_agents_from(dir, project, id, agents, by, was, there.as_deref())
 }
 
-/// `channels::remove`, on `server` first when the project moved to it.
+/// `channels::remove`, on `server` first when the project moved to it, and the channel removed.
 pub fn remove(
     dir: &Path,
     project: &str,
     server: Option<&dyn Server>,
     id: &str,
     by: &str,
-) -> Result<View> {
+) -> Result<(View, Channel)> {
     // One the server never took is only here.
     let shared = !channels::is_refused(dir, project, id)?;
     let (mut was, mut there) = (None, None);
+    // Kept until the channel is removed here too.
+    let _removing;
     if let Some(server) = server.filter(|_| shared) {
         // One sent here may not be on the server yet.
         if channels::view(dir, project)?
@@ -403,12 +423,14 @@ pub fn remove(
             return Err(refused("channel_used", String::new()));
         }
         let its = id_there(dir, project, server, id)?;
-        was = as_it_is(dir, project, id)?;
+        let here = as_it_is(dir, project, id)?;
         let path = format!("/channels/{its}");
         let change = ("DELETE", path.as_str(), json!({}));
-        ask_change(dir, project, server, change, &|all| {
+        _removing = channels::Removing::new(dir, project, id);
+        let said = ask_change(dir, project, server, change, &|all| {
             !all.iter().any(|c| c.id == id)
         })?;
+        was = was_there(here, said);
         there = Some(its);
     }
     channels::remove_from(dir, project, id, by, was, there.as_deref())
