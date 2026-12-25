@@ -414,6 +414,95 @@ describe("the thread panel", () => {
     expect(chips()).toEqual(["logo.png"]);
   });
 
+  it("opens an attached sketch again in the message box it was in, wherever the person is by then", async () => {
+    const { to } = await start();
+    const { attachPngFiles, editSketch, messageFor, useCanvasAdapter } = await import("./attachments");
+    (await import("../stopSignal")).observeStop(false);
+    const scene = JSON.stringify({ type: "excalidraw", elements: [{ id: "stroke" }], files: {} });
+    useCanvasAdapter(async () => ({ mount: () => ({ destroy: vi.fn(), toScene: () => scene, toPng: async () => new Blob(["picture"]) }), preview: async () => new Blob(["picture"]) }) as never);
+    const [first, second] = ["01JF0000000000000000000001", "01JF0000000000000000000002"];
+    const saves = [first, second];
+    let opened: (scene: string) => void = () => {};
+    call.mockImplementation(async (cmd, a) => {
+      if (cmd === "drawing_save") return `/store/sketches/Sketch-${saves.shift()}.png`;
+      if (cmd === "sketch_scene") return new Promise((done) => (opened = done));
+      if (cmd === "chat_attach") return { path: a!.path, name: String(a!.path).split("/").pop() };
+      return null;
+    });
+    await to("a");
+    await attachPngFiles(p as never, [new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], "logo.png")]);
+    const editing = editSketch(p as never, first, "Sketch feedback");
+    await to(null);
+    opened(scene);
+    await editing;
+    await flush();
+    expect(document.querySelector(".inline-sketch")).toBeNull();
+    await to("a");
+    document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
+    await flush();
+    expect(messageFor("p", "").sent.map((f) => f.path)).toEqual([`/store/sketches/Sketch-${second}.png`, `/store/sketches/Sketch-${second}.excalidraw`]);
+  });
+
+  it("brings the sketch under way to the message box it is asked for in", async () => {
+    const { to } = await start();
+    const { draw, useCanvasAdapter } = await import("./attachments");
+    const scene = JSON.stringify({ type: "excalidraw", elements: [{ id: "stroke" }], files: {} });
+    let change: (value: { text: string; empty: boolean }) => void = () => {};
+    useCanvasAdapter(async () => ({ mount: (_h: unknown, _s: unknown, on: typeof change) => ((change = on), { destroy: vi.fn(), toScene: () => scene, toPng: async () => new Blob(["picture"]) }), preview: async () => new Blob(["picture"]) }) as never);
+    await draw(p as never);
+    await flush();
+    change({ text: scene, empty: false });
+    await to("a");
+    expect(document.querySelector(".inline-sketch")).toBeNull();
+    await draw(p as never);
+    app.render();
+    await flush();
+    expect(document.querySelector(".inline-sketch")).not.toBeNull();
+    await to(null);
+    expect(document.querySelector(".inline-sketch")).toBeNull();
+  });
+
+  it("leaves a sketch started elsewhere while an attached one was opening where it is", async () => {
+    const { to } = await start();
+    const { draw, editSketch, useCanvasAdapter } = await import("./attachments");
+    const scene = (id: string) => JSON.stringify({ type: "excalidraw", elements: [{ id }], files: {} });
+    let change: (value: { text: string; empty: boolean }) => void = () => {};
+    useCanvasAdapter(async () => ({ mount: (_h: unknown, _s: unknown, on: typeof change) => ((change = on), { destroy: vi.fn(), toScene: () => scene("new"), toPng: async () => new Blob(["picture"]) }), preview: async () => new Blob(["picture"]) }) as never);
+    let opened: (scene: string) => void = () => {};
+    call.mockImplementation(async (cmd) => (cmd === "sketch_scene" ? new Promise((done) => (opened = done)) : null));
+    await to("a");
+    const editing = editSketch(p as never, "01JF0000000000000000000001", "Sketch feedback");
+    await to(null);
+    await draw(p as never);
+    await flush();
+    change({ text: scene("new"), empty: false });
+    opened(scene("old"));
+    await editing;
+    app.render();
+    await flush();
+    expect(document.querySelector(".inline-sketch")).not.toBeNull();
+    expect(document.querySelector(".attach-note")).toBeNull();
+    await to("a");
+    expect(document.querySelector(".inline-sketch")).toBeNull();
+    expect(document.querySelector(".attach-note")!.textContent).toBe("Attach the sketch you started first, or clear it and its note, then edit this one.");
+  });
+
+  it("keeps in its thread why an attached sketch can't be opened", async () => {
+    const { to } = await start();
+    const { editSketch } = await import("./attachments");
+    let fail: (why: unknown) => void = () => {};
+    call.mockImplementation(async (cmd) => (cmd === "sketch_scene" ? new Promise((_, no) => (fail = no)) : null));
+    await to("a");
+    const editing = editSketch(p as never, "01JF0000000000000000000001", "Sketch feedback");
+    await to(null);
+    fail({ kind: "invalid", message: "its drawing isn't on this Mac." });
+    await editing;
+    await flush();
+    expect(document.querySelector(".attach-note")).toBeNull();
+    await to("a");
+    expect(document.querySelector(".attach-note")!.textContent).toContain("Couldn't open that sketch: its drawing isn't on this Mac.");
+  });
+
   it("keeps an attachment's error in its thread while the channel is drawn", async () => {
     const { draw, to } = await start();
     const { attachPngFiles } = await import("./attachments");
@@ -426,6 +515,53 @@ describe("the thread panel", () => {
     draw();
     await to("a");
     expect(document.querySelector(".attach-note")!.textContent).toContain("isn't a readable PNG");
+  });
+
+  it("shows your own picture on the closed thread's line, and names each agent rather than what runs it", async () => {
+    const signin = await import("../signin");
+    const me = vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "u1", name: "Ana Lee" } as never);
+    let photo: string | null = "data:me";
+    call.mockImplementation(async (cmd) => (cmd === "auth_photo" ? photo : null));
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous", state: "idle", backend: "claude" }, { name: "researcher-1", role: "eng", state: "idle", backend: "codex" }, { name: "w-2", role: "eng", state: "idle", backend: "claude" }] });
+    const faces = () => [...document.querySelectorAll<HTMLElement>(".thread .thread-bar[data-thread='a'] .thread-faces > *")];
+    const you = () => faces().find((f) => f.classList.contains("member-avatar"))!;
+    const context = encodeReply({ id: "b", source: "message|b", from: "You", text: "Nice" });
+    const more = [sent("r", 6, "And the font?", { cook: "researcher-1", label: "researcher-1", context }), answer("r", 7, "Inter."),
+      // Renamed in Yoke; one that answered in another's place; and one no longer on the roster.
+      sent("s", 8, "And the color?", { cook: "w-2", label: "Scout", context }), answer("s", 9, "Green."),
+      sent("t", 10, "Sure?", { cook: "w-2", label: "Scout", context }), { ...answer("t", 11, "Yes."), from: "gone-3" }];
+    const open = async () => {
+      const { chat, draw } = await start();
+      chat.threads.set("p", [...events, ...more] as never);
+      draw();
+    };
+    try {
+      await open();
+      await vi.waitFor(() => expect(you().querySelector("img")?.getAttribute("src")).toBe("data:me"));
+      expect(you().title).toBe("Ana Lee");
+      // As their messages are headed: the Concierge by its name in the project, another agent by its own.
+      const said = (attr: string) => faces().filter((f) => f.classList.contains("thread-agent"))
+        .map((f) => [f, ...f.querySelectorAll("*")].map((e) => e.getAttribute(attr)).filter(Boolean));
+      expect(said("title")).toEqual([["AD"], ["researcher-1"], ["Scout"]]);
+      expect(said("aria-label")).toEqual([["AD"], ["researcher-1"], ["Scout"]]);
+      const gone = faces().at(-1)!;
+      expect([gone.className, gone.title, gone.getAttribute("aria-label")]).toEqual(["member-avatar", "gone-3", "gone-3"]);
+
+      // Without a picture, the letters.
+      vi.resetModules();
+      document.body.replaceChildren();
+      vi.spyOn(await import("../signin"), "signedInPerson").mockReturnValue({ user_id: "u1", name: "Ana Lee" } as never);
+      photo = null;
+      call.mockClear();
+      await open();
+      await vi.waitFor(() => expect(call.mock.calls.some(([cmd]) => cmd === "auth_photo")).toBe(true));
+      await flush();
+      expect(you().querySelector("img")).toBeNull();
+      expect(you().textContent).toBe("AL");
+    } finally {
+      me.mockRestore();
+      app.state.status.clear();
+    }
   });
 
   it("says on the closed thread's line that a reply is going, or got no answer", async () => {
