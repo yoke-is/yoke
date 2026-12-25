@@ -7,7 +7,7 @@ import { call, render, state, statusWriter, swarmPreparing } from "./app";
 import { statusLight, type Light, type LightFacts } from "./agentLogic";
 import { chat, loadBeadIds, writableAgents } from "./chat";
 import { waitingOnYou } from "./thread";
-import { readPrompts, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
+import { leadAgents, readPrompts, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
 import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
 import { lastSeenRemote, remoteProblem } from "./remoteStatus";
 import { askingToJoin, waitingToJoin } from "./room";
@@ -25,6 +25,7 @@ const SLOW_LIMIT = 3;
 const timeouts = new Map<string, number>();
 
 export function lightOf(p: Project): Light | null {
+  if (p.on_mac) return null;
   return lightFrom(p, waitingNames(p), {
     blockedTasks: chat.blocked.get(p.id) ?? 0,
     blockedForYou: [...(chat.beadNeedsYou.get(p.id) ?? [])].filter((id) => chat.beadColumns.get(p.id)?.get(id) === "blocked" && chat.beadMarks.get(p.id)?.get(id)?.epic === false).length,
@@ -46,6 +47,7 @@ function lightFrom(p: Project, prompted: string[], work: Pick<LightFacts, "block
     waiting: [...prompted, ...waitingToJoin(p).map((m) => m.name), ...askingToJoin(p)],
     waitingAgents: waitingAgents(p),
     tipAgents: tipAgents(p),
+    leadAgents: leadAgents(p),
     kitchen: p.kitchen.name,
     sharedWith: sharers(p),
   };
@@ -80,7 +82,7 @@ export function shownStatus(p: Project): string {
 async function readAll() {
   await Promise.allSettled(
     state.projects
-      .filter((p) => !reading.has(p.id))
+      .filter((p) => !p.on_mac && !reading.has(p.id))
       .map(async (p) => {
         reading.add(p.id);
         const before = shownStatus(p);
@@ -110,7 +112,7 @@ const beadsAsked = new Set<string>();
  *  prepared would be refused, so it is left for the draw that follows once the swarm is ready. */
 function readBeads(onlyNew: boolean) {
   for (const p of state.projects) {
-    if ((state.role === "guest" && isRemoteAgent(p)) || (onlyNew && beadsAsked.has(p.id)) || swarmPreparing(p.id)) continue;
+    if (p.on_mac || (state.role === "guest" && isRemoteAgent(p)) || (onlyNew && beadsAsked.has(p.id)) || swarmPreparing(p.id)) continue;
     beadsAsked.add(p.id);
     void loadBeadIds(p.id);
   }
@@ -118,7 +120,7 @@ function readBeads(onlyNew: boolean) {
 
 /** Read now when a project has no reading yet (first load, a new project). */
 export function ensureLights() {
-  if (state.projects.some((p) => !state.status.has(p.id) && !reading.has(p.id))) void readAll();
+  if (state.projects.some((p) => !p.on_mac && !state.status.has(p.id) && !reading.has(p.id))) void readAll();
   readBeads(true);
 }
 

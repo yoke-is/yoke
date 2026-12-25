@@ -25,6 +25,10 @@ it("says a joined project's agents aren't running, not that its Mac needs checki
   expect([...panel.querySelectorAll(".note")].map((n) => n.textContent)).toContain("This project's agents aren't running right now.");
   expect(panel.querySelector(".remote-problem")).toBeNull();
   expect(panel.textContent).not.toMatch(/unavailable|No agents in swarm|Check /);
+  // Folded away, its button says so too, and marks nothing: only the owner can start them.
+  const folded = (await import("./agentsPanel")).agentsPanelOpener(p as never);
+  expect(folded.getAttribute("aria-label")).toBe("Open the agents panel: this project's agents aren't running");
+  expect(folded.querySelector(".agents-unread-mark")).toBeNull();
   // Owners' own agents run on their Macs, so they stay listed.
   app.state.status.set("r1", { ...CLOSED, owner_agents: [{ member: "m2", owner: "Mary", name: "fern", runtime: "codex" }] });
   expect(agentsPanel(p as never).querySelector(".owner-agents-group")?.textContent).toContain("fern");
@@ -36,6 +40,9 @@ it("says where the chat of someone who joined begins, above its messages, and on
   const line = () => chatView(p as never).querySelector<HTMLElement>(".history-start");
   const words = "Chat here starts at most a day before this device first connected. Anything earlier stays with the owner.";
   expect(line()?.textContent).toBe(words);
+  app.state.joined = { ...joined(), host: { name: "Mary Poe" } } as never;
+  expect(line()?.textContent).toMatch(/ Anything earlier stays with Mary Poe\.$/);
+  app.state.joined = joined();
   chat.threads.set("r1", [{ type: "sent", id: "01M9MAJBPEPKKS6V7RJBGMYF46", at: 1, text: "Hello", to: "r1", label: "Concierge" }]);
   const view = chatView(p as never);
   expect(view.querySelector(".history-start")!.compareDocumentPosition(view.querySelector(".msg")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

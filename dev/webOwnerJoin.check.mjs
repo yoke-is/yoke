@@ -43,7 +43,7 @@ const check = async (name, engine) => {
     await page.screenshot({ path: join(out, `${name}${tag}.png`) });
     assert.match(await panel.innerText(), /This project's agents aren't running right now\./);
     assert.doesNotMatch(await panel.innerText(), /unavailable|Not seen yet|Check /);
-    await page.getByText("Chat here starts at most a day before this device first connected. Anything earlier stays with the owner.", { exact: true }).waitFor({ timeout: 2000 });
+    await page.getByText("Chat here starts at most a day before this device first connected. Anything earlier stays with Ana.", { exact: true }).waitFor({ timeout: 2000 });
     console.log(`${name}: OK`);
   } finally {
     await browser.close();
