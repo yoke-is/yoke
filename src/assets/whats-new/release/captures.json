@@ -1,26 +1,38 @@
 {
-  "version": "0.1.34",
-  "source": "f46d4e1b0237a8c152b7295712976e9ddb55441b",
+  "version": "0.1.37",
+  "source": "626cf875eb57c0898da419d09dbd5c7df7ed1c90",
   "images": [
     {
-      "id": "reply",
-      "file": "reply.png",
-      "alt": "A message and its reply in a thread, open beside the chat",
+      "id": "several-shared-projects",
+      "file": "several-shared-projects.png",
+      "alt": "The project list with two projects shared by other people, the second just joined",
       "steps": [
         {
-          "text": "The message opens here with its replies.",
-          "x": 75,
-          "y": 25.1
+          "text": "Each project you joined is in your list, with who shared it.",
+          "x": 9.6,
+          "y": 56.7
         },
         {
-          "text": "Write here to answer in the thread.",
-          "x": 75,
-          "y": 89.3
+          "text": "Leave one here. The others stay.",
+          "x": 40.1,
+          "y": 43
+        }
+      ]
+    },
+    {
+      "id": "yoke-team-mention",
+      "file": "yoke-team-mention.png",
+      "alt": "The @ list with a person marked Yoke support, beside a conversation with that person",
+      "steps": [
+        {
+          "text": "Type @ and a name. People on the Yoke team are marked Yoke support.",
+          "x": 26.3,
+          "y": 78.1
         },
         {
-          "text": "Close it, or press Escape, to go back to the channel.",
-          "x": 97.8,
-          "y": 11.9
+          "text": "Pick one and write here. It goes to that person, not into the project’s chat.",
+          "x": 82.5,
+          "y": 86.9
         }
       ]
     }

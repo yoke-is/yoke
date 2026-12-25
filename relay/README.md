@@ -159,6 +159,33 @@ with a test that sums `cursor.rowsRead` over a fresh object built on a full stor
 `relay/test/relay.test.ts` does in "wakes a room with a full backlog reading only a few rows",
 as well as over the handler's own path.
 
+### Staging and production share one Cloudflare account
+
+`yoke-relay-staging` and `yoke-relay` run in one account, so whatever Cloudflare counts per
+account, staging can use up for production. On 2026-12-16 a staging bug read 5.4 million rows in a
+day, past the Free plan's 5 million a day, and Cloudflare refused both relays' storage until
+midnight UTC. Three rules keep that from happening again:
+
+- **Keep the account on Workers Paid.** It has no daily cap: it includes 25 billion rows read and
+  50 million written a month, then bills for more
+  ([pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)). An account that
+  falls back to Free, after a failed payment say, gets the daily caps back.
+- **Never turn on a spending limit there** (Billing, Spend Management). It covers Workers or Durable
+  Objects across the whole account and can't be set for one Worker, so staging reaching it would
+  stop production too
+  ([spending limits](https://developers.cloudflare.com/billing/manage/spend-management/)). Use a
+  [budget alert](https://developers.cloudflare.com/billing/manage/budget-alerts/), which emails and
+  stops nothing.
+- **Keep staging cheap in its own code and settings.** The row-read tests above keep each tested
+  operation small, and `SPEECH_MONTHLY_CHARS` in `wrangler.toml` caps speech for a month. Nothing
+  caps staging's total reads. A budget alert shows a runaway loop only once it costs money, and a
+  repeat of that bug would stay inside what the plan includes, so after a change to storage compare
+  the rows read by each of `yoke-relay-staging`'s Durable Object namespaces, in Cloudflare's metrics,
+  with the days before.
+
+Workers Paid has no daily cap for staging to use up, so staging doesn't have an account of its own.
+Think again if production needs a spending limit, or if staging's use starts to cost real money.
+
 ## Identity (Clerk)
 
 Room routes use a Clerk OAuth access token, except for the public pages and shared-item reads described below. OAuth calls send it as
@@ -221,11 +248,11 @@ reads no body; the error itself goes only to the Worker's log.
 | `PATCH /api/rooms/<room>/invites/<id>` `{lasts}` | host | 200 `{id, expires}`: the secret link now works for `lasts` from now, as above (`null` until revoked, `expires` `null`), whether it was still working or had run out. 400 `bad_lasts`; 404 `no_invite`; 409 `not_reusable` for a single-use invite. Reusable links are never cleaned up, so one that ran out can be renewed |
 | `DELETE /api/rooms/<room>/invites/<id>` | host | 204; a revoked link lets no one else in, and the members it let in stay until the host removes them |
 | `POST /api/rooms/<room>/invite-email` `{to, link, project?}` | host | 200 `{sent: true}` once Resend accepted one plain-text email to `to` from `INVITE_FROM` (default `Yoke <invites@yoke.is>`), reply-to the host's email, naming the host, `project` and the invite's role. `link` must be a join link to this room on yoke.is, relay-staging.yoke.is or this relay whose fragment is a single-use invite's exactly as the app writes it (`i=`, `relay=` for a room on a different server, `w=`, `b=`, and `c=` after a `b=`, in that order; older links can end with `r=` and `n=`; `test-fixtures/emailed-links.json`); anything else is 400 `bad_link`, above all the room key (`k=`), which neither the relay nor Resend may hold. Its `i=` must be a live single-use invite of the room; else 403 `invite_used_or_unknown`. 400 `bad_email`; 409 `control_room`; 429 `rate_limited` past 10 an hour or 30 a day for the room, or 50 a day for the host. 503 `email_unavailable` while the Worker has no `RESEND_API_KEY`, 502 `email_failed` when Resend refuses or is unreachable: the app then opens the host's mail app. The relay stores neither the address nor the link, only each send's time; Resend keeps the emails it sends for 30 days |
-| `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email, role, admitted}`; 403 used, revoked or unknown, 410 expired, 409 for the host. Any `name` or `role` sent is ignored: the member takes the invite's role, also when they were already a member. A member the host removed stays removed until the host admits them again: a reusable link refuses them (403 `removed`), and a single-use invite adds them waiting for Admit, never admitted, marked `returning` |
-| `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, photo, admitted, created, online, role, returning}]}`; `photo` is `null` for someone without one; `returning` is true for someone the host removed who redeemed an invite since and waits for Admit |
+| `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email, role, admitted}`; 403 used, revoked or unknown, 410 expired, 409 for the host. Any `name` or `role` sent is ignored: the member takes the invite's role, also when they were already a member. A member the host removed stays removed until the host admits them again: a reusable link refuses them (403 `removed`), and a single-use invite adds them waiting for Admit, never admitted, marked `returning`. With `asks_name: true`, 409 `name_needed` for someone new with no name ([below](#joining-without-a-name)) |
+| `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, photo, admitted, created, online, role, returning}]}`; `photo` is `null` for someone without one; `returning` is true for someone the host removed who redeemed an invite since and waits for Admit. Someone with no name also has [`joined`](#joining-without-a-name) |
 | `POST /api/rooms/<room>/members/<user>/admit` | host | 204. The only way a removal ends |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
-| `POST /api/rooms/<room>/leave` | the signed-in invited person | 204. A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member, or anyone else, changes nothing. Clerk isn't asked |
+| `POST /api/rooms/<room>/leave` | the signed-in invited person | 204. A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member of a project on the server is taken out too, as by [its own `/leave`](#project-server), and the host gets the same frame. An admitted member of a project still on its host's Mac, or anyone else, changes nothing. Clerk isn't asked |
 | `POST /api/rooms/<room>/profile-changed` | a member, signed in | 204 once Clerk has been asked for the caller's name and photo again, whatever the cache holds; the host gets a `member` frame if either changed, before anything the caller sends after this answers. 401 without a sign-in, 403 `not_member` for someone not in the room, 503 `identity_unavailable` when Clerk can't answer. Rate-limited per address |
 | `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The phone registers at every launch, and the relay keeps the 10 most recently registered |
 | `GET /api/rooms/<room>/devices` | host, control room only | `{devices: [{id, name, env, created}]}`; push tokens are never returned |
@@ -279,7 +306,7 @@ hands the item's tab a Clerk session token over a `BroadcastChannel` named
 `yoke-item-share:<random id>`, with the account's name. A token lasts about a minute, so while
 that tab stays open it answers each `ask` with a fresh one, and the page asks before posting a reply
 with a token that has under 30 s left, keeping the fresh one only for the same account
-(`freshSession` in `relay/src/shared-item-client.js`). Once that tab closes and the
+(`freshSession` in `relay/src/shared-link-session.js`). Once that tab closes and the
 token runs out, the reader signs in again. The page sends the token as a bearer only on this
 section's routes that take a browser session: the member read (GET), Request to join and the reply post.
 Every other route in this section still needs the desktop app's OAuth token. The link's key never
@@ -300,7 +327,7 @@ no item. The host answers by inviting them, so a share link never works as an in
 
 | Route | Who | Result |
 |---|---|---|
-| `POST /api/rooms/<room>/shares/<id>/join` | anyone signed in (in a team room, a member of the team); in a project room also the shared item page's browser session, sent to this relay's sign-in origin and pinned to it, as on its reads | 201 `{status: "requested"}`; 200 the same when they asked before, keeping that request's status and age. 404 when the item isn't live, 409 `is_host` or `already_member`, 429 `requests_full` when 50 requests are open, or `rate_limited` per client address |
+| `POST /api/rooms/<room>/shares/<id>/join` | anyone signed in (in a team room, a member of the team); in a project room also the shared item page's browser session, sent to this relay's sign-in origin and pinned to it, as on its reads | 201 `{status: "requested"}`; 200 the same when they asked before, keeping that request's status and age. 404 when the item isn't live, 409 `is_host` or `already_member`, 409 `name_needed` when the body has `asks_name: true` and they have [no name](#joining-without-a-name), 429 `requests_full` when 50 requests are open, or `rate_limited` per client address |
 | `GET /api/rooms/<room>/shares/<id>/join` | the same | Clerk isn't asked in a project room. `{status}`: `none`, `requested` (a dismissed request reads the same), `waiting` (a member waiting for Admit) or `member` |
 | `PUT /api/rooms/<room>/shares/<id>/full` `{sealed, half}` | host | 204. Only for a link anyone can open whose snapshot is at level `full` (Hide sensitive data on). `sealed` is the item as members see it, sealed under a key made from the link's key and `half` (32 random bytes, base64url, the link's own and never changed: a different one is 409 `half_used`), and bound to the link and its current snapshot. A new snapshot (`PUT`), a visibility change or a revoke drops it. 400 `bad_share`, 401, 403 `not_member` or `host_only`, 404 for any other link |
 | `GET /api/rooms/<room>/shares/<id>/full` | the host or an admitted member, checked on each read; a same-origin browser session will do | 200 `{sealed, half}`, `no-store`; 401, 403 `not_member`, 404 when there is none. An older relay answers 404, and the page then shows the snapshot |
@@ -339,6 +366,51 @@ The token proves the guest's ask for the room key (below). A reusable link carri
 uses the role stored for the invite secret. The shared link includes `relay=` only
 when the room is on a different server. The join page hands either link to the
 Mac app as `yoke://join/<room>#…`, with display hints for older apps.
+
+### Video links
+
+A screen video opens at `/s/v/<room>/<id>#k=<key>`. No released app makes one yet. The id and key are
+made as a shared item's are, and the key stays in the fragment: the relay and its bucket hold only
+ciphertext. The host's Mac seals the video in chunks of 1 MiB (1,048,576 bytes; the last holds the rest).
+Each chunk, and the description, is a fresh random 12-byte nonce, then the AES-256-GCM ciphertext and
+its tag, so 28 bytes longer than what it holds. The additional data, in ASCII, says what it is:
+
+- the description: `yoke video v1 about`, over the JSON
+  `{"title": "How the board works", "project": "Yoke", "bytes": 41943040}`, sent as unpadded base64url
+- chunk `n` of `count`, from 0: `yoke video v1 <n> of <count>`, sent as raw bytes
+
+The page works out `count` from the sealed `bytes`, so a relay that dropped, swapped or repeated a chunk
+serves a video that doesn't open. It loads every chunk, four at once, before it plays, since the Mac's
+MP4 isn't fragmented and `MediaSource` takes only one that is. A video can't be redacted: whoever may
+open the link sees whatever was on screen.
+
+All of these are under `/api/rooms/<room>/videos/<id>` on a project room, and every answer is `no-store`.
+
+| Method | Who | Result |
+|---|---|---|
+| POST `{visibility, sealed, bytes}` | Host | 201, ready for its chunks. `visibility` is `anyone` or `members`, `sealed` the description, `bytes` the video's own size. 400 `bad_video`, 403 `video_quota` (below), 409 `share_id_used`, 413 `video_too_large` over 250 MiB, 429 `rate_limited` per client address, 429 `video_day_limit` (below) |
+| PUT `/chunks/<n>` | Host | 204. 429 `video_day_limit`. 400 `bad_chunk` when it isn't exactly its size. A chunk already here is kept, not written again, so one whose answer was lost can be resent. The last one missing makes the link live |
+| GET `/upload` | Host | `{missing: [<n>, …]}`, to go on after a dropped connection; empty once live |
+| GET | Anyone for `anyone`; the host and currently admitted members for `members`, a same-origin browser session included, as for a shared item | `{sealed, bytes}` once live. 401, 403 `not_member`, 404 until then or once it ended |
+| GET `/chunks/<n>` | The same, checked again on every chunk | The sealed chunk. 429 `video_day_limit` |
+| PATCH `{visibility}` | Host | 204 |
+| DELETE | Host | 204. Nothing reads the link from then on, and its id can't be used again |
+
+One person's links hold at most 5 GiB and 500 videos over all their rooms, counted in their directory by
+the size each was made with. A link ends 90 days after it was last opened (noted at most once a day), and an upload
+a day after its last chunk. An ended link's chunks are deleted at once; when the bucket won't, the room's
+alarm tries again every minute, and the quota counts them until they are gone. Deleting the room or its
+host's account ends every link in it, and isn't done until their chunks are deleted.
+
+In a UTC day, one person's links over all their rooms may ask the bucket to keep 10,000 times (each link
+made and each chunk sent), to read 25,000 chunks (about 24 GiB) for the host and admitted members, and
+25,000 for everyone else. Past one of these, the relay answers 429 `video_day_limit` to that kind of request
+without asking the bucket, until the next day. They are counted apart, so one running out
+doesn't stop the others. A delete is never refused.
+
+The chunks are in an R2 bucket bound as `VIDEOS`, under `videos/<room object id>/<id>/<n>`. While none
+is bound every route but DELETE answers 503 `videos_unavailable`. `npm run test:shared-item -- sharedVideo`
+plays one in Chromium against a local relay and bucket.
 
 ## Control rooms
 
@@ -475,7 +547,8 @@ second `hello` and the backlog, and the host gets the frame again. Someone the h
 removed who redeems a single-use invite gets a frame with `"returning":true` and never
 `"admitted":true`, as does any later frame about them until the host admits them, so a
 host can tell them from a frame sent before the removal. When a guest still
-waiting for Admit leaves (`POST /leave`), the host gets
+waiting for Admit leaves (`POST /leave`), or anyone let in leaves a project on the
+server, the host gets
 `{"v":1,"seq":9,"from":"relay","type":"member","body":"","member":"user_2abcDEF","left":true}`,
 with no `name`, so a host from before this frame ignores it. A client can't send a `member` frame (`bad_type`), and `"relay"`
 is never a member id.
@@ -541,12 +614,12 @@ deleted room (404 `no_room`).
 | `POST /tasks` | 201 `{id, seq}`. Takes `title` and any of `description`, `status`, `issue_type`, `priority`, `assignee`, `labels`, `parent`, `dependencies` (each `{depends_on_id, type}`; `parent` alone says which epic it is in), `close_reason`, `defer_until`, `due_at`, `design`, `notes`, `acceptance_criteria`, `external_ref`, `metadata`. Times are UTC to the second, `2027-01-05T09:00:00Z` |
 | `PATCH /tasks/<id>` | `{id, seq}`. The same fields. With `if_seq`, 409 `changed` unless that is the task's newest change, so two agents can't both claim it |
 | `POST /tasks/<id>/comments` | 201. Takes `text` |
-| `GET /leases` | `{leases, seq}`: each task a Mac took and hasn't finished ([below](#leases-takeover-and-stop)), `{task, state, user, node, agent, requester, expires, outcome}` |
+| `GET /leases` | `{leases, seq}`: each task a Mac took and hasn't finished ([below](#leases-takeover-and-stop)), `{task, state, user, node, agent, requester, expires, outcome}`, and `takeover` `{at, from: {user, node, agent}}` when its holder took it over |
 | `POST /tasks/<id>/stop` | `{task, outcome}`. Stops the work on it; `outcome` is null until its Mac says how it ended. 403 `not_yours` unless the caller put the task here or owns the agent on it |
 | `POST /tasks/<id>/allow` | `{task}`. Puts stopped work back on the board, for those who may stop it, or the project's creator once neither of them can. 409 `not_stopped` |
 | `GET /memories` | `{memories, seq}`: what agents are to remember about the project, each `{key, seq, text}` |
 | `POST /memories` | `{key, seq}`. Saves `text` (under 64 KiB, as bd takes) under `key` (at most 200 characters), in place of what it had: what `bd remember --key` does in a project not moved. A null `text` forgets it; 404 `no_memory` |
-| `GET /members` | `{host, members, seq}`: everyone let in, the creator first, each `{id, name, photo, role, admitted, online}`. An Owner also gets `email`, and who is waiting for Admit |
+| `GET /members` | `{host, members, seq}`: everyone let in, the creator first, each `{id, name, photo, role, admitted, online}`. An Owner also gets `email`, and who is waiting for Admit; the creator alone, how someone with no name [`joined`](#joining-without-a-name) |
 | `PATCH /name` | An Owner only. Takes `name`, what the project is called in everyone's list. A `project` event |
 | `GET /invites`, `POST /invites`, `DELETE /invites/<id>` | The creator only. Invites to an email address ([below](#your-projects-and-invites-to-an-address)), each `{id, email, role, created}`. `POST` takes `email` and `role`, answers 201 with `emailed`, whether the relay also emailed them, and replaces an earlier invite to that address |
 | `POST /join` | The caller takes the invite to an address of theirs. 201 `{member, name, email, role, admitted}`; 403 `not_invited` |
@@ -602,6 +675,9 @@ or take it, primary or not. It counts when it was verified by a code, a link or 
 gives the caller's own verified addresses that don't count as `uncounted`, left out when there are none and the same
 whether or not an invite waits; a secret link still lets them in. Taking it ends every invite to any address of theirs, and so does leaving or being removed. They are let in at once, with no Admit, unless the creator removed them
 before: then they wait for Admit, as with a single-use link. It stands for 30 days or until withdrawn.
+Joining another way, by a secret link or a domain, ends the invites to their addresses too, once they are let in: at
+once, or by the creator's Admit. While they wait for Admit the invite can still let them in, and an invite to someone
+already in still changes their role.
 Addresses are compared in lower case and must be plain ASCII (400 `bad_email`), so no lookalike letter passes for another.
 The room keeps the address until then. The email names the project, who invited them and the web app's address, and
 carries no secret. It counts toward the limits on emailed invite links; past them, or with no Resend key, the
@@ -628,6 +704,20 @@ multi-tenant sign-in lets a tenant claim any address) doesn't count. Only sign-i
 a domain. Clerk's reserved test addresses never count. Otherwise 403 `not_at_domain`, also for a banned
 or locked user; 403 `not_invited` for a domain the project isn't open to. Someone the creator removed waits for Admit. A
 member already in keeps their role and how they joined, and gets 200 with `already: true`.
+
+<a id="joining-without-a-name"></a>
+**Joining without a name.** A person's name is their first and last name in Clerk, or else their username. It counts when
+there is something in it to see and it holds no email address (`personName` in `src/text.ts`). An app that can ask for one
+sends `asks_name: true` when it redeems an invite, joins by email invite or domain, or asks to join from a shared item.
+Someone with no name who isn't in the project yet then gets 409 `name_needed`, before the invite is used or anything is
+recorded, and the same request works once they have a name. An app that doesn't send it lets them in as before. Nobody
+already in is refused for having no name, and Clerk not answering is 503 `identity_unavailable`, never "no name". The
+hosted sign-in page also asks for a missing name when the person continues; if Clerk won't save it, sign-in goes on.
+
+Until a member has a name, the project's creator alone is told how they came in: `joined` on `GET /members` and on `member`
+frames is `{by?, domain?, at}`, where `by` is `link` (single use), `reusable`, `address` (an invite to an address, which is
+never named) or `domain`, and is left out for someone who came in before the room kept it. It is how they first
+came in, whatever invites they open later.
 
 A member let in by a domain is checked again at each membership refresh (every 5 minutes, when they next ask): once Clerk
 no longer has a verified mailbox of theirs there, they are taken out, and the creator's app gets a `member` frame with
@@ -671,7 +761,7 @@ A task a Mac's agent works on is leased to that Mac (`relay/src/leases.ts`). The
 connection ([Nodes](#nodes)) and renews it with each ping. No released app does yet.
 
 - **Taking** an `open` task makes it `in_progress` with the agent as its assignee; finishing closes it.
-- **Takeover:** a lease not renewed for `LEASE_MINUTES` (default 10) ends (`lease.ended`), and the task is `open` again
+- **Takeover:** a lease not renewed for `LEASE_MINUTES` (default 10, at least 3) ends (`lease.ended`), and the task is `open` again
   for any member's agent, unless someone has since changed its status or assignee. Another Mac taking it is
   `lease.takeover`, whose `data` says who has it and `from` whom. It gets the task and its lease, never what the first agent could open.
 - **Fencing:** each take has a higher `fence`. What a Mac sends under an old one is 409 `stale_lease`.
@@ -722,7 +812,7 @@ a client's address: `front.mjs` takes the requests (WebSockets included) on `YOK
 certificate, and passes them on with `CF-Connecting-IP` and `X-Forwarded-Proto` set to what it saw, replacing any a
 client sent. With `YOKE_TRUST_PROXY=1` it keeps the proxy's instead, so that proxy must overwrite both, never pass a
 client's through. Either way an IPv6 client goes on as its /64 (`2001:db8:aa:1::`), which one client usually
-holds whole, so the limits per address count it once (`clientKey`, which the hosted relay uses too). `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
+holds whole, so the limits per address count it once (`clientKey`, which the hosted relay uses too). `ROOMS_RL`, `SPEECH_RL` and `LINK_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
 same limits, counted in memory. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd
 takes any `Host` a caller sends, so with it set `front.mjs` answers any other `Host` with 421.
 The launcher embeds a `.wasm` module as `wasm` and the bundle's other extra modules as `text`. The redactor isn't in
@@ -848,6 +938,29 @@ closes it when the token expires.
   a limit.
 - Mail not acked within 7 days is deleted, and the sending Mac gets
   `{"type":"expired","seq","id","to"}` in its own mailbox, acked like mail.
+
+### Link a device's transfer (not used yet)
+
+Once a person has confirmed the code their two Macs show, the old Mac answers the new Mac's asks through a
+transfer in the person's `Directory`, beside the pairing mailbox (`/api/link`): one ask at a time, its signed
+answer, and the answer's chunks. The relay checks no signature. It files each record by the numbers sent beside it,
+and the Macs trust only what the other one signed. One per person; it goes 30 minutes after its Open. Not yet
+routed on yoke.is. `<id>` is 16 bytes in base64url, `record` and `data` are base64url, and each write counts
+against `LINK_RL` (600 a minute per person).
+
+| Route | Result |
+|---|---|
+| `GET /api/link/transfer/<id>?after=&place=` | `{open, expires, ask, answer, chunk, ended}`, each null when not held: the ask and its answer only when numbered above `after`, the chunk at `place`, and `ended` `{new, old}` once the id has ended, with each Mac's End |
+| `POST …/open` `{record}` | Opens it. Another transfer of the person's is deleted and its id kept as ended |
+| `POST …/ask` `{n, record}` | `n` above the last ask's. Deletes that one's answer and chunks |
+| `POST …/answer` `{n, chunks, record}` | For the current ask, once; `chunks` is 0 to 32 |
+| `POST …/chunk` `{n, place, data}` | At most 65,536 characters, in a request of at most 70 KB. Each place once, after the answer |
+| `POST …/end` `{side, record}` | `side` is `new` or `old`. Deletes the transfer. Taken for any id, which is kept as ended for 30 minutes |
+
+A write answers 200, and so does the same one sent again. Otherwise nothing changed: 410 `ended`, 404 `gone` (no
+transfer with that id), 409 `stale` (not the current ask), `conflict` (another record is there) or `too_many` (20 ids
+are kept as ended: no new Open, and no End for another id, until the oldest goes), 400 `bad_place` or `bad_record`,
+413 over a size, 429 `rate_limited`.
 
 ### Browser guests
 
@@ -1116,8 +1229,8 @@ relay keeps no copy, apart from what a room knows of its members (above).
 
 | Route | Result |
 |---|---|
-| `GET /api/account` | 200 `{name, photo}`: `name` is empty when the person never set one, `photo` is `null` without one |
-| `PATCH /api/account` `{name}` | 200 `{name, photo}`. 1 to 40 characters, with something to see in each word and no invisible characters but joiners and variation selectors, in a body of at most 1 KB (400 `bad_name`). The first word is Clerk's first name and the rest its last name. The answer is the name Clerk then holds, which is another one if its settings drop part of it |
+| `GET /api/account` | 200 `{name, photo}`: `name` is empty when the person never set one, `photo` is `null` without one. `needs_name: true` when others see no name for them (below), so the app should ask |
+| `PATCH /api/account` `{name}` | 200 `{name, photo}`. 1 to 40 characters, with something to see in each word, no invisible characters but joiners and variation selectors and no email address in it, in a body of at most 1 KB (400 `bad_name`). The first word is Clerk's first name and the rest its last name. The answer is the name Clerk then holds, which is another one if its settings drop part of it |
 | `PUT /api/account/photo` | 200 `{name, photo}`. The body is the JPEG itself, at most 1 MB: 415 `bad_photo`, 413 `photo_too_large` |
 | `DELETE /api/account/photo` | 200 `{name, photo: null}` |
 
@@ -1175,13 +1288,15 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    to them, and their sockets), drops their own request to join, tells the room they left (a
    `member` frame with `left: true` and their id, as a leave sends) and deletes the name from their
    member events in the [project log](#project-server). What they wrote stays, under their user id.
+   A room they left before, which keeps their device chain until then, is reached too: their directory
+   remembers it when their project list drops it.
    A room never takes out its own creator this way. Each room leaves the list once done; if one
    fails the answer is 502 `joined_projects_failed`, nothing else goes, and a retry goes on from
    that room. Known limits: a room someone joined before rooms listed themselves (2026-12-19), and
    hasn't connected to since, isn't listed, so it keeps them; and deletion reaches only the relay
    the app deletes through, so rooms on another relay (`relay-staging.yoke.is`) keep them.
-4. Next, the person's directory is marked deleted, and the item links shared from every
-   room it lists are revoked. A room it doesn't list (made before quotas, or one whose
+4. Next, the person's directory is marked deleted, and the item and video links shared from every
+   room it lists are revoked, the videos' chunks deleted with them. A room it doesn't list (made before quotas, or one whose
    deletion stopped after freeing its slot) checks the mark before it serves or takes a
    shared item, a reply to one or a request to join from one, and closes its items the first time it finds it. From then on no room of
    theirs takes a new item, as a token can outlive the account.
@@ -1189,6 +1304,10 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    channels, messages and requests, which everyone let in loses. Such a room checks the mark on every project route
    too, erases its log the first time it finds it, and from then on answers 404 `not_found`, so no log is made there
    again. What the person wrote in projects others created stays in those projects' logs, under their user id.
+   The room's key rows, epoch announcements, device chains and pending device revocations are erased too,
+   for everyone in it. `/keys`, `/epochs` and `/chain` answer 404 `not_found` and accept no new rows,
+   including a write already waiting for its identity check or body. An older closed room clears any
+   leftover key data when it next checks the deletion mark.
    If that fails the answer is 502 `item_shares_revoke_failed` and Clerk is not
    touched; a retry finishes the rest.
 5. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
