@@ -23,7 +23,7 @@ function fixture(over: Partial<Listed> = {}) {
     fetch: (async (url: string, init: RequestInit) => {
       if (url.endsWith('/api/projects')) return Response.json(net.mine);
       const path = url.slice(`${RELAY}/api/projects/${listed.project}`.length);
-      if (init.method === 'GET') { reads.push(path); return answers[path] ? Response.json(answers[path]) : Response.json({ error: 'not_found' }, { status: 404 }); }
+      if (init.method === 'GET') { reads.push(path); const answer = await answers[path]; return answer ? Response.json(answer) : Response.json({ error: 'not_found' }, { status: 404 }); }
       writes.push({ path, body: JSON.parse(String(init.body)) });
       if (net.down) throw new Error('offline');
       return net.refuse ? Response.json({ error: net.refuse.error }, { status: net.refuse.status }) : Response.json(net.reply, { status: 201 });
@@ -331,4 +331,21 @@ it('opens a project on a relay that has no leases, and says why a Stop was refus
   expect(f.p.view().server!.leases).toEqual({});
   f.net.refuse = { status: 403, error: 'not_yours' };
   await expect(f.p.lease('t1', 'stop')).rejects.toMatchObject({ message: 'Only the person who added this task, or whose agent has it, can do that.' });
+});
+
+it('keeps the newer list when an older read answers after it', async () => {
+  const f = fixture(); await f.start();
+  let answer!: (list: object) => void;
+  f.answers['/leases'] = new Promise<object>(done => { answer = done; });
+  f.net.reply = { task: 't1', outcome: null };
+  const before = f.reads.length;
+  // The read after this Stop answers last, from before the Mac did.
+  const stop = f.p.lease('t1', 'stop');
+  await vi.waitFor(() => expect(f.reads.slice(before)).toEqual(['/leases']));
+  f.answers['/leases'] = { leases: [lease({ state: 'stopped', outcome: 'cancelled' })], seq: 7 };
+  f.say(leaseEvent(7, 'stop'));
+  await vi.waitFor(() => expect(f.p.view().server!.leases!.t1.state).toBe('stopped'));
+  answer({ leases: [lease({ state: 'stopping' })], seq: 6 });
+  await stop;
+  expect(f.p.view().server!.leases!.t1.state).toBe('stopped');
 });
