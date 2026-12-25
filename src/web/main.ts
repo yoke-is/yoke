@@ -4,7 +4,10 @@ import { createWebClient, takeSignInInvite, takeSignInLink } from "./client";
 import { keepSharedItem, takeKeptSharedItem, takeStartupLinks } from "./sharedItemLink";
 import { installBridge } from "./tauri";
 import { showCount } from "./attention";
+import { startTheme } from "../theme";
 import "./shell.css";
+
+startTheme();
 
 const callbackPath = "/oauth/callback";
 const callback = location.pathname === callbackPath ? new URL(location.href) : null;

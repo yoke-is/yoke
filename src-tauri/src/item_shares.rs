@@ -23,6 +23,8 @@ const SEND_AGAIN_MS: u64 = 60_000;
 const BAD_ROOM: &str = "This project's sharing isn't available.";
 const NO_LINK: &str = "This item has no working share link. Create a new one to share it.";
 /// A message link sealed at one level can't be sealed at another: its text isn't kept here.
+const REPLACED_NOT_REVOKED: &str =
+    "The new link works, but the old one couldn't be revoked yet. Try again to revoke it.";
 pub const NEW_LINK: &str = "This message's link has to be made again to change that.";
 const LOCAL_READ: &str = "Yoke couldn't read the shared-item links saved on this Mac.";
 const LOCAL_WRITE: &str = "Yoke couldn't save the shared-item links on this Mac.";
@@ -158,6 +160,10 @@ pub struct LinkView {
     /// A link for anyone sealed before Hide sensitive data, which still shows the original text.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     made_before: bool,
+    /// A message's link for anyone with Hide sensitive data on, sealed before Hide hid task and
+    /// epic ids and PR numbers: its page still shows them until the link is made again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    ids_shown: bool,
     /// The address is given out, and the relay doesn't have the item yet.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sending: bool,
@@ -168,6 +174,9 @@ pub struct LinkView {
 pub struct MadeBefore {
     pub project: String,
     pub target: Target,
+    /// Hidden but for task and epic ids and PR numbers (`LinkView::ids_shown`), not unhidden.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ids_shown: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -223,6 +232,17 @@ struct Saved {
     /// existed reads false: what the relay holds of it was never redacted.
     #[serde(default)]
     redacted: bool,
+    /// Sealed by a Yoke whose Hide sensitive data hides task and epic ids and PR numbers. A link
+    /// saved before that reads false; a task's or epic's turns true at its next reseal.
+    #[serde(default)]
+    ids_hidden: bool,
+    /// The link made to take this one's place, kept with its key and exact POST until the relay
+    /// has it. This one stays live meanwhile, so a failed publish leaves it working.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next: Option<Box<Saved>>,
+    /// The id of the link this one took the place of, until the relay confirms it revoked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replaces: Option<String>,
     /// The relay's half of this link's full-copy key: made once for the link, never changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     half: Option<String>,
@@ -311,6 +331,7 @@ impl Saved {
             hide: self.hide,
             pending: None,
             made_before: self.made_before(),
+            ids_shown: self.ids_shown(),
             sending,
         })
     }
@@ -322,6 +343,7 @@ impl Saved {
             hide: self.hide,
             pending: Some(pending),
             made_before: self.made_before(),
+            ids_shown: self.ids_shown(),
             sending: false,
         }
     }
@@ -333,6 +355,23 @@ impl Saved {
     fn made_before(&self) -> bool {
         !self.redacted
             && self.visibility == Visibility::Anyone
+            && !matches!(self.publication, Publication::Pending { .. })
+    }
+
+    /// A message's link for anyone with Hide sensitive data on, sealed before Hide hid ids. A
+    /// message's link is never sealed again here, so it shows them until it is made again.
+    fn ids_shown(&self) -> bool {
+        // The link this one replaced may still show them until the relay confirms it revoked.
+        if self.replaces.is_some() {
+            return true;
+        }
+        self.target.kind == Kind::Message
+            && self.redacted
+            && !self.ids_hidden
+            // Every Yoke that made a full copy for members already hid ids.
+            && self.half.is_none()
+            && self.visibility == Visibility::Anyone
+            && self.hide
             && !matches!(self.publication, Publication::Pending { .. })
     }
 
@@ -695,62 +734,193 @@ impl Shares {
         hide: bool,
         room: &Room,
     ) -> Result<usize, String> {
-        let redaction = redaction(
-            visibility,
-            hide,
-            &snapshot.host,
-            &snapshot.who,
-            &snapshot.names,
-        );
-        let (plain, _) = snapshot_bytes(target, snapshot, &snapshot.who, &redaction)?;
-        let key = random::<32>()?;
-        let sealed = seal(&key, &plain)?;
-        let id = random::<16>()?
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let share = sealed_link(project, target, snapshot, visibility, hide, room)?;
         shares.retain(|share| !share.matches(project, target, room));
         let at = shares.len();
-        shares.push(Saved {
-            project: project.into(),
-            target: target.clone(),
-            room: room.room.clone(),
-            relay: room.relay.trim_end_matches('/').into(),
-            id,
-            key: B64.encode(key),
-            visibility,
-            pending_visibility: None,
-            hide,
-            host: snapshot.host.clone(),
-            names: snapshot.names.clone(),
-            digest: fingerprint(&plain),
-            refresh_pending: false,
-            publication: Publication::Pending {
-                sealed,
-                preview: card_preview(target, snapshot).cloned(),
-                given: None,
-            },
-            who: snapshot.who.clone(),
-            redacted: true,
-            half: None,
-            full_pending: false,
-            full: None,
-        });
-        if visibility == Visibility::Anyone && hide {
-            let share = &mut shares[at];
-            share.half = Some(B64.encode(random::<32>()?));
-            let Publication::Pending { sealed, .. } = &share.publication else {
-                unreachable!("just made")
-            };
-            share.full = share
-                .seal_full(target, snapshot, &snapshot.who, sealed)
-                .ok();
-        }
+        shares.push(share);
         // Keep the only copy of the link key and the exact POST before contacting the relay.
         self.save(shares)?;
         Ok(at)
     }
 
+    /// Make the link to `target` again from `snapshot`, for `visibility` and `hide`: the new link
+    /// is published first and the old one revoked after, so the old one works until the new one
+    /// does, and stays when publishing fails.
+    #[allow(clippy::too_many_arguments)]
+    pub fn replace(
+        &self,
+        project: &str,
+        target: &Target,
+        snapshot: &Snapshot,
+        visibility: Visibility,
+        hide: bool,
+        room: &Room,
+        api: &Api,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<LinkView, String> {
+        let operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        check_room(project, room, api)?;
+        if !may_send() {
+            return Err(ITEM_SHARE_STOPPED.into());
+        }
+        let mut shares = self.load()?;
+        let Some(at) = live_at(&shares, project, target, room) else {
+            drop(operation);
+            return self.create(
+                project, target, snapshot, visibility, hide, room, api, may_send,
+            );
+        };
+        self.finish_replacing(&mut shares, at, api)?;
+        if let Some(earlier) = &shares[at].next {
+            // An earlier attempt's POST may have landed: its id is revoked before another is made.
+            api.revoke_item_share(&earlier.id)?;
+            shares[at].next = None;
+            self.save(&shares)?;
+        }
+        let next = sealed_link(project, target, snapshot, visibility, hide, room)?;
+        shares[at].next = Some(Box::new(next));
+        // Keep the new link's key and exact POST before contacting the relay.
+        self.save(&shares)?;
+        let next = shares[at].next.as_deref().ok_or(NO_LINK)?;
+        let Publication::Pending {
+            sealed, preview, ..
+        } = &next.publication
+        else {
+            return Err(NO_LINK.into());
+        };
+        if let ItemShareCreated::IdUsed = api.create_item_share(
+            &next.id,
+            next.visibility,
+            sealed,
+            next.redaction().level(),
+            preview.as_ref(),
+            may_send,
+        )? {
+            if api.read_item_share(&next.id, may_send)?.as_deref() != Some(sealed.as_str()) {
+                shares[at].next = None;
+                self.save(&shares)?;
+                return Err(NO_LINK.into());
+            }
+        }
+        let mut next = *shares[at].next.take().ok_or(NO_LINK)?;
+        next.publication = Publication::Live;
+        next.replaces = Some(shares[at].id.clone());
+        shares[at] = next;
+        // The old id is kept on the new link, so its revoke is finished later if this one fails.
+        self.save(&shares)?;
+        self.log(&shares[at], "item_create", "revoke the link");
+        // One the relay doesn't take stays saved, and the refresh loop sends it again.
+        post_full(&mut shares[at], api, may_send);
+        self.save(&shares)?;
+        self.finish_replacing(&mut shares, at, api)
+            .map_err(|_| REPLACED_NOT_REVOKED.to_string())?;
+        shares[at].view().ok_or_else(|| NO_LINK.into())
+    }
+
+    /// Finish revoking the link that the one to `target` replaced, when the relay hadn't
+    /// confirmed it yet.
+    pub fn finish_replaced(
+        &self,
+        project: &str,
+        target: &Target,
+        room: &Room,
+        api: &Api,
+    ) -> Result<(), String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        check_room(project, room, api)?;
+        let mut shares = self.load()?;
+        match live_at(&shares, project, target, room) {
+            Some(at) => self.finish_replacing(&mut shares, at, api),
+            None => Ok(()),
+        }
+    }
+
+    fn finish_replacing(&self, shares: &mut [Saved], at: usize, api: &Api) -> Result<(), String> {
+        let Some(old) = shares[at].replaces.clone() else {
+            return Ok(());
+        };
+        api.revoke_item_share(&old)?;
+        shares[at].replaces = None;
+        self.save(shares)?;
+        let project = &shares[at].project;
+        crate::rooms::log_link(
+            &self.dir,
+            project,
+            "item_revoke",
+            &old,
+            None,
+            "create a new link",
+            None,
+        );
+        Ok(())
+    }
+}
+
+/// A new link to `target`, sealed from `snapshot` at the level `visibility` and `hide` ask for,
+/// waiting to be published.
+fn sealed_link(
+    project: &str,
+    target: &Target,
+    snapshot: &Snapshot,
+    visibility: Visibility,
+    hide: bool,
+    room: &Room,
+) -> Result<Saved, String> {
+    let redaction = redaction(
+        visibility,
+        hide,
+        &snapshot.host,
+        &snapshot.who,
+        &snapshot.names,
+    );
+    let (plain, _) = snapshot_bytes(target, snapshot, &snapshot.who, &redaction)?;
+    let key = random::<32>()?;
+    let sealed = seal(&key, &plain)?;
+    let id = random::<16>()?
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let mut share = Saved {
+        project: project.into(),
+        target: target.clone(),
+        room: room.room.clone(),
+        relay: room.relay.trim_end_matches('/').into(),
+        id,
+        key: B64.encode(key),
+        visibility,
+        pending_visibility: None,
+        hide,
+        host: snapshot.host.clone(),
+        names: snapshot.names.clone(),
+        digest: fingerprint(&plain),
+        refresh_pending: false,
+        publication: Publication::Pending {
+            sealed,
+            preview: card_preview(target, snapshot).cloned(),
+            given: None,
+        },
+        who: snapshot.who.clone(),
+        redacted: true,
+        ids_hidden: true,
+        next: None,
+        replaces: None,
+        half: None,
+        full_pending: false,
+        full: None,
+    };
+    if visibility == Visibility::Anyone && hide {
+        share.half = Some(B64.encode(random::<32>()?));
+        let Publication::Pending { sealed, .. } = &share.publication else {
+            unreachable!("just made")
+        };
+        share.full = share
+            .seal_full(target, snapshot, &snapshot.who, sealed)
+            .ok();
+    }
+    Ok(share)
+}
+
+impl Shares {
     /// Whether changing the link to `target` to `visibility` and `hide` takes a new link: a
     /// message's text isn't kept here, so its link is made again from the message to be sealed
     /// at another level for anyone with the link.
@@ -765,7 +935,10 @@ impl Shares {
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         let shares = self.load()?;
         let at = live_at(&shares, project, target, room).ok_or(NO_LINK)?;
-        Ok(target.kind == Kind::Message && resealed_for_anyone(&shares[at], visibility, hide))
+        let share = &shares[at];
+        // One sealed before ids were hidden is made again even for the audience it has now.
+        let ids = share.ids_shown() && visibility == Visibility::Anyone && hide;
+        Ok(target.kind == Kind::Message && (ids || resealed_for_anyone(share, visibility, hide)))
     }
 
     /// Change who can open the link and whether it hides sensitive data. A change that hides more
@@ -843,6 +1016,7 @@ impl Shares {
             shares[at].digest = fingerprint(&plain);
             shares[at].refresh_pending = false;
             shares[at].redacted = true;
+            shares[at].ids_hidden = true;
             Ok(Some((snapshot, sealed)))
         };
         let sent = if new > old {
@@ -943,7 +1117,15 @@ impl Shares {
         self.finish_revoke(&mut shares, at, api)
     }
 
+    /// Revoke the link at `at` on the relay and forget it, with a replacement not yet confirmed
+    /// and the link it replaced, so neither stays open once its record is gone.
     fn finish_revoke(&self, shares: &mut Vec<Saved>, at: usize, api: &Api) -> Result<(), String> {
+        if let Some(next) = &shares[at].next {
+            api.revoke_item_share(&next.id)?;
+            shares[at].next = None;
+            self.save(shares)?;
+        }
+        self.finish_replacing(shares, at, api)?;
         api.revoke_item_share(&shares[at].id)?;
         let revoked = shares.remove(at);
         self.save(shares)?;
@@ -1002,7 +1184,13 @@ impl Shares {
             }
             // Never send the sign-in to a relay this app no longer uses.
             let revoked = if crate::relay::trusted(&share.relay, base) {
-                Api::at(&share.relay, &share.room, token.clone()).forget_item_share(&share.id)
+                let api = Api::at(&share.relay, &share.room, token.clone());
+                // A replacement not yet confirmed, and the link one replaced, go with it.
+                let next = share.next.as_ref().map(|next| next.id.as_str());
+                next.into_iter()
+                    .chain(share.replaces.as_deref())
+                    .chain([share.id.as_str()])
+                    .try_for_each(|id| api.forget_item_share(id))
             } else {
                 Err(format!(
                     "a link of {} is on a server Yoke no longer uses",
@@ -1076,6 +1264,7 @@ impl Shares {
         shares[at].digest = digest;
         shares[at].refresh_pending = false;
         shares[at].redacted = true;
+        shares[at].ids_hidden = true;
         self.send_full(
             &mut shares,
             at,
@@ -1090,15 +1279,17 @@ impl Shares {
         Ok(true)
     }
 
-    /// The links for anyone made before Hide sensitive data that still show their original text.
-    /// None is revoked here: the host chooses.
+    /// The links for anyone made before Hide sensitive data that still show their original text,
+    /// and the message links hidden before Hide hid ids. None is revoked or made again here: the
+    /// host chooses.
     pub fn made_before(&self) -> Result<Vec<MadeBefore>, String> {
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         Ok(self
             .load()?
             .into_iter()
-            .filter(Saved::made_before)
+            .filter(|share| share.made_before() || share.ids_shown())
             .map(|share| MadeBefore {
+                ids_shown: share.ids_shown(),
                 project: share.project,
                 target: share.target,
             })
@@ -1408,6 +1599,9 @@ pub(crate) fn live_link(dir: &std::path::Path, room: &str, share: &str, target: 
         publication: Publication::Live,
         who: Vec::new(),
         redacted: false,
+        ids_hidden: false,
+        next: None,
+        replaces: None,
         half: None,
         full_pending: false,
         full: None,
@@ -3344,6 +3538,7 @@ mod tests {
             hide: false,
             pending: None,
             made_before: false,
+            ids_shown: false,
             sending: false,
         };
         let page = decrypt(&link, put["sealed"].as_str().unwrap());
@@ -3506,6 +3701,376 @@ mod tests {
                 .unwrap()
                 .made_before
         );
+    }
+
+    /// Links for anyone sealed with Hide sensitive data on by a Mac from before Hide hid ids.
+    fn hidden_before_ids(dir: &std::path::Path, room: &Room, targets: &[Target]) {
+        let older: Vec<_> = targets
+            .iter()
+            .map(|t| (t.clone(), Visibility::Anyone))
+            .collect();
+        older_links(dir, room, &older);
+        let mut saved: Vec<serde_json::Value> =
+            serde_json::from_slice(&fs::read(dir.join(FILE)).unwrap()).unwrap();
+        for share in &mut saved {
+            share.as_object_mut().unwrap().remove("ids_hidden");
+            share["hide"] = true.into();
+            share["redacted"] = true.into();
+        }
+        fs::write(dir.join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_message_link_hidden_before_ids_were_is_listed_and_made_again_for_the_same_audience() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(2, |at, _| match at {
+            0 => reply("201 Created", ""),
+            _ => reply("204 No Content", ""),
+        });
+        let (message, snapshot) = item(Kind::Message, CONTENT);
+        let task = item(Kind::Task, CONTENT).0;
+        hidden_before_ids(dir.path(), &room, &[message.clone(), task.clone()]);
+        let store = Shares::new(dir.path().into());
+        // A task's link is sealed again by the refresh loop, so only the message's is listed.
+        let listed: Vec<_> = store
+            .made_before()
+            .unwrap()
+            .into_iter()
+            .map(|l| (l.target, l.ids_shown))
+            .collect();
+        assert!(listed == [(message.clone(), true)]);
+        let view = store.get(PROJECT, &message, &room).unwrap().unwrap();
+        assert!(view.ids_shown && !view.made_before && view.hide);
+        assert!(!store.get(PROJECT, &task, &room).unwrap().unwrap().ids_shown);
+        assert!(store
+            .needs_new_link(PROJECT, &message, Visibility::Anyone, true, &room)
+            .unwrap());
+        // Narrowed to members, its page shows the ids only to the people they are theirs.
+        assert!(!store
+            .needs_new_link(PROJECT, &message, Visibility::Members, true, &room)
+            .unwrap());
+        assert!(!store
+            .needs_new_link(PROJECT, &task, Visibility::Anyone, true, &room)
+            .unwrap());
+        // Listing and reading send nothing.
+        assert!(requests.recv_timeout(Duration::from_millis(200)).is_err());
+
+        // Made again: the new link sealed with ids hidden is published, then the old one revoked.
+        let link = store
+            .replace(
+                PROJECT,
+                &message,
+                &snapshot,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let post = incoming(&requests);
+        assert!(post.starts_with("POST "), "{post}");
+        assert_eq!(body(&post)["level"], "full");
+        let delete = incoming(&requests);
+        assert!(
+            delete.starts_with(&format!(
+                "DELETE /api/rooms/{}/shares/{:032} ",
+                room.room, 0
+            )),
+            "{delete}"
+        );
+        assert!(!link.ids_shown);
+        assert!(store.made_before().unwrap().is_empty());
+        assert!(!store
+            .needs_new_link(PROJECT, &message, Visibility::Anyone, true, &room)
+            .unwrap());
+    }
+
+    #[test]
+    fn a_message_link_with_a_full_copy_for_members_never_says_it_shows_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, _, _) = serve(0, |_, _| String::new());
+        let message = item(Kind::Message, CONTENT).0;
+        hidden_before_ids(dir.path(), &room, std::slice::from_ref(&message));
+        let store = Shares::new(dir.path().into());
+        assert_eq!(store.made_before().unwrap().len(), 1);
+        // Made by a Yoke that hid ids and sent a full copy, before links were marked for it.
+        let mut saved: Vec<serde_json::Value> =
+            serde_json::from_slice(&fs::read(dir.path().join(FILE)).unwrap()).unwrap();
+        saved[0]["half"] = B64.encode([7; 32]).into();
+        fs::write(dir.path().join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(store.made_before().unwrap().is_empty());
+        let view = store.get(PROJECT, &message, &room).unwrap().unwrap();
+        assert!(!view.ids_shown);
+        assert!(!store
+            .needs_new_link(PROJECT, &message, Visibility::Anyone, true, &room)
+            .unwrap());
+    }
+
+    #[test]
+    fn a_link_made_again_sends_members_its_full_copy_and_keeps_one_the_relay_didnt_take() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve_every(
+            4,
+            |at, _| match at {
+                0 => reply("201 Created", ""),
+                1 => reply("503 Service Unavailable", "{}"),
+                _ => reply("204 No Content", ""),
+            },
+            true,
+        );
+        let (message, snapshot) = item(Kind::Message, CONTENT);
+        hidden_before_ids(dir.path(), &room, std::slice::from_ref(&message));
+        let store = Shares::new(dir.path().into());
+        let link = store
+            .replace(
+                PROJECT,
+                &message,
+                &snapshot,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let post = incoming(&requests);
+        assert!(post.starts_with("POST "), "{post}");
+        let full = incoming(&requests);
+        assert!(
+            full.starts_with("PUT ") && full.contains("/full "),
+            "{full}"
+        );
+        // The old link is revoked all the same, and the copy goes again as it was sealed.
+        assert!(incoming(&requests).starts_with("DELETE "));
+        assert!(store.unsent().unwrap() == [(PROJECT.to_string(), message.clone())]);
+        store
+            .send_again(PROJECT, &message, &room, &api, &|| true)
+            .unwrap();
+        assert_eq!(body(&incoming(&requests)), body(&full), "the same bytes");
+        assert!(store.unsent().unwrap().is_empty());
+        let id = store.load().unwrap()[0].id.clone();
+        let hidden = body(&post);
+        let opened = open_full(&link, &id, &body(&full), hidden["sealed"].as_str().unwrap());
+        assert_eq!(opened.unwrap()["text"], CONTENT);
+    }
+
+    #[test]
+    fn a_link_made_again_that_fails_to_publish_leaves_the_old_one_working() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(4, |at, _| match at {
+            0 => reply("500 Internal Server Error", "{}"),
+            1 | 3 => reply("204 No Content", ""),
+            _ => reply("201 Created", ""),
+        });
+        let (message, snapshot) = item(Kind::Message, CONTENT);
+        hidden_before_ids(dir.path(), &room, std::slice::from_ref(&message));
+        let store = Shares::new(dir.path().into());
+        let old = store.get(PROJECT, &message, &room).unwrap().unwrap();
+        let replace = || {
+            store.replace(
+                PROJECT,
+                &message,
+                &snapshot,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+        };
+        assert!(replace().is_err());
+        let failed = incoming(&requests);
+        assert!(failed.starts_with("POST "), "{failed}");
+        // Nothing was revoked: the old link is still the one shown, and still listed.
+        assert!(requests.recv_timeout(Duration::from_millis(200)).is_err());
+        let still = store.get(PROJECT, &message, &room).unwrap().unwrap();
+        assert_eq!(still.url, old.url);
+        assert!(still.ids_shown);
+        assert_eq!(store.made_before().unwrap().len(), 1);
+
+        // Tried again: the earlier attempt's id is revoked in case it landed, then the new link
+        // is published, and only then the old one revoked.
+        let link = replace().unwrap();
+        let failed_path = failed.split_whitespace().nth(1).unwrap();
+        let earlier = incoming(&requests);
+        assert!(
+            earlier.starts_with(&format!("DELETE {failed_path} ")),
+            "{earlier}"
+        );
+        let post = incoming(&requests);
+        assert!(post.starts_with("POST "), "{post}");
+        let delete = incoming(&requests);
+        assert!(
+            delete.starts_with(&format!(
+                "DELETE /api/rooms/{}/shares/{:032} ",
+                room.room, 0
+            )),
+            "{delete}"
+        );
+        assert_ne!(link.url, old.url);
+        assert!(!link.ids_shown);
+        assert!(store.made_before().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_old_link_the_relay_did_not_revoke_is_revoked_later_and_listed_until_then() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(3, |at, _| match at {
+            0 => reply("201 Created", ""),
+            1 => reply("500 Internal Server Error", "{}"),
+            _ => reply("204 No Content", ""),
+        });
+        let (message, snapshot) = item(Kind::Message, CONTENT);
+        hidden_before_ids(dir.path(), &room, std::slice::from_ref(&message));
+        let store = Shares::new(dir.path().into());
+        let Err(error) = store.replace(
+            PROJECT,
+            &message,
+            &snapshot,
+            Visibility::Anyone,
+            true,
+            &room,
+            &api,
+            &|| true,
+        ) else {
+            panic!("the old link's revoke failed, so the replace says so");
+        };
+        assert_eq!(
+            error,
+            "The new link works, but the old one couldn't be revoked yet. Try again to revoke it."
+        );
+        assert!(incoming(&requests).starts_with("POST "));
+        assert!(incoming(&requests).starts_with("DELETE "));
+        // The new link is the one shown; the old one may still show ids, so it stays listed.
+        assert!(
+            store
+                .get(PROJECT, &message, &room)
+                .unwrap()
+                .unwrap()
+                .ids_shown
+        );
+        assert_eq!(store.made_before().unwrap().len(), 1);
+        store
+            .finish_replaced(PROJECT, &message, &room, &api)
+            .unwrap();
+        let delete = incoming(&requests);
+        assert!(
+            delete.starts_with(&format!(
+                "DELETE /api/rooms/{}/shares/{:032} ",
+                room.room, 0
+            )),
+            "{delete}"
+        );
+        assert!(
+            !store
+                .get(PROJECT, &message, &room)
+                .unwrap()
+                .unwrap()
+                .ids_shown
+        );
+        assert!(store.made_before().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_new_link_after_an_interrupted_revoke_revokes_the_link_the_old_one_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(6, |at, _| match at {
+            0 | 5 => reply("201 Created", ""),
+            1 | 2 => reply("500 Internal Server Error", "{}"),
+            _ => reply("204 No Content", ""),
+        });
+        let (message, snapshot) = item(Kind::Message, CONTENT);
+        hidden_before_ids(dir.path(), &room, std::slice::from_ref(&message));
+        let store = Shares::new(dir.path().into());
+        // Made again, but the relay doesn't confirm the first link revoked.
+        assert!(store
+            .replace(
+                PROJECT,
+                &message,
+                &snapshot,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .is_err());
+        let replacement = incoming(&requests);
+        assert!(replacement.starts_with("POST "), "{replacement}");
+        let replacement = replacement.split_whitespace().nth(1).unwrap().to_owned();
+        assert!(incoming(&requests).starts_with("DELETE "));
+        // Revoke is interrupted at that first link's DELETE.
+        assert!(store.revoke(PROJECT, &message, &room, &api).is_err());
+        let first = format!("DELETE /api/rooms/{}/shares/{:032} ", room.room, 0);
+        assert!(incoming(&requests).starts_with(&first));
+
+        // A new link finishes that revoke: the first link, then its replacement, then the new one.
+        let link = store
+            .create(
+                PROJECT,
+                &message,
+                &snapshot,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let delete = incoming(&requests);
+        assert!(delete.starts_with(&first), "{delete}");
+        let delete = incoming(&requests);
+        assert!(
+            delete.starts_with(&format!("DELETE {replacement} ")),
+            "{delete}"
+        );
+        assert!(incoming(&requests).starts_with("POST "));
+        assert!(!link.ids_shown);
+        assert!(store.made_before().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_message_link_made_now_or_without_hide_never_says_it_shows_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(1, |_, _| reply("201 Created", ""));
+        let (target, snapshot) = item(Kind::Message, CONTENT);
+        let unhidden = Target {
+            kind: Kind::Message,
+            id: "01UNHIDDEN000000000000000A".into(),
+        };
+        // Sealed at the floor by a Mac from before ids were hidden: ids were never meant hidden.
+        hidden_before_ids(dir.path(), &room, std::slice::from_ref(&unhidden));
+        let mut saved: Vec<serde_json::Value> =
+            serde_json::from_slice(&fs::read(dir.path().join(FILE)).unwrap()).unwrap();
+        saved[0]["hide"] = false.into();
+        fs::write(dir.path().join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
+        let store = Shares::new(dir.path().into());
+        let link = store
+            .create(
+                PROJECT,
+                &target,
+                &snapshot,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let _ = incoming(&requests);
+        assert!(!link.ids_shown);
+        assert!(
+            !store
+                .get(PROJECT, &unhidden, &room)
+                .unwrap()
+                .unwrap()
+                .ids_shown
+        );
+        assert!(store.made_before().unwrap().is_empty());
+        assert!(!store
+            .needs_new_link(PROJECT, &target, Visibility::Anyone, true, &room)
+            .unwrap());
     }
 
     #[test]

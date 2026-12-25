@@ -365,7 +365,7 @@ fn record_as(
 /// is noted and doesn't fail it.
 pub(crate) fn host_changed_task(app_dir: &Path, project: &str, task: &str, at: u64) {
     let host = Actor {
-        name: host_name(app_dir).unwrap_or_else(|| "The host".into()),
+        name: host_name(app_dir).unwrap_or_else(|| "The Owner".into()),
         kind: "person".into(),
         id: None,
     };

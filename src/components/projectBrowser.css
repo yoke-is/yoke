@@ -1,5 +1,5 @@
-.project-browser { margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; width: min(480px, calc(100vw - 32px)); color: var(--ink); background: var(--white); box-shadow: 0 20px 80px #15140f30; }
-.project-browser::backdrop { background: #15140f45; }
+.project-browser { margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; width: min(480px, calc(100vw - 32px)); color: var(--ink); background: var(--white); box-shadow: 0 20px 80px rgb(var(--shade) / 0.19); }
+.project-browser::backdrop { background: rgb(var(--shade) / 0.27); }
 .project-browser .card { position: relative; box-sizing: border-box; display: flex; flex-direction: column; max-height: calc(100vh - 80px); padding: 20px 16px 16px; }
 .project-browser h2 { margin: 0 28px 10px 6px; font: 600 17px/1.3 var(--display); }
 .project-browser .find { position: relative; flex: none; margin: 0 6px 10px; }
