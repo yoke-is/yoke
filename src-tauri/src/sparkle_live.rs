@@ -54,6 +54,7 @@ pub struct Live {
     base: String,
     agent: ureq::Agent,
     stream_agent: ureq::Agent,
+    kinds: Vec<String>,
 }
 
 impl Live {
@@ -63,6 +64,7 @@ impl Live {
 
     fn at(base: &str, key: String) -> Live {
         Live {
+            kinds: MOMENT_TYPES.iter().map(|s| (*s).into()).collect(),
             key,
             base: base.trim_end_matches('/').to_string(),
             agent: ureq::AgentBuilder::new()
@@ -76,6 +78,15 @@ impl Live {
                 .redirects(0)
                 .build(),
         }
+    }
+
+    pub fn with_kinds(mut self, kinds: Vec<String>) -> Self {
+        self.kinds = kinds;
+        self
+    }
+
+    pub fn kinds(&self) -> &[String] {
+        &self.kinds
     }
 
     fn post(&self, path: &str, body: serde_json::Value) -> Result<ureq::Response, String> {
@@ -92,7 +103,7 @@ impl Live {
     /// Open a live conversation for `title`, looking for the moment types Yoke shows.
     /// Not safe to repeat after a timeout: Sparkle may have opened one, and a second is another.
     pub fn open(&self, title: &str) -> Result<Opened, String> {
-        let body = serde_json::json!({ "title": title, "moment_types": MOMENT_TYPES, "metadata": { "source": "yoke" } });
+        let body = serde_json::json!({ "title": title, "moment_types": self.kinds, "metadata": { "source": "yoke" } });
         let v: serde_json::Value = self
             .post("/conversations", body)?
             .into_json()
@@ -424,6 +435,30 @@ mod tests {
             .follow("cnv_1", after, seen, LONG, |e| got.push(e))
             .unwrap();
         (got, stopped)
+    }
+
+    #[test]
+    fn opening_sends_the_verified_live_catalog_kinds_instead_of_the_default_list() {
+        let (live, log) = fake(|_| {
+            (
+                201,
+                JSON,
+                r#"{"conversation":{"id":"cnv_9","started_at":"2026-12-13T06:00:00Z"}}"#.into(),
+            )
+        });
+        live.with_kinds(vec![
+            "decision".into(),
+            "memory".into(),
+            "coding_rule".into(),
+        ])
+        .open("Yoke")
+        .unwrap();
+        let log = log.lock().unwrap();
+        let body: serde_json::Value = serde_json::from_str(&log[0].body).unwrap();
+        assert_eq!(
+            body["moment_types"],
+            serde_json::json!(["decision", "memory", "coding_rule"])
+        );
     }
 
     #[test]

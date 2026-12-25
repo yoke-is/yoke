@@ -18,12 +18,21 @@ export interface Moment {
   message?: string | null;
 }
 
+export interface MomentSetup {
+  message: string | null;
+  missing: string[];
+  automatic: boolean | null;
+  can_undo: boolean;
+  changes: string[];
+  preview: { name: string; change: string }[];
+}
+
 /** What the core reports for a project's Memory view. */
 export type MemoryState =
   | { state: "off" }
   | { state: "no_key" }
   | { state: "error"; message: string }
-  | { state: "ready"; moments: Moment[]; missing?: string[]; reading?: boolean };
+  | { state: "ready"; moments: Moment[]; missing?: string[]; reading?: boolean; setup?: MomentSetup | null };
 
 export type Category = "decision" | "memory" | "action";
 /** Who stands behind an item: a person, an agent acting unasked, or nobody on record. */

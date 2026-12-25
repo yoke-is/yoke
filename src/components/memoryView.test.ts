@@ -562,3 +562,54 @@ it("keeps the focused thought while the history author filter changes", async ()
   pane = draw();
   expect(pane.querySelector('[data-id="filter-person"]')?.classList.contains("on")).toBe(true);
 });
+
+it("discards an earlier person's late Memory response after the identity changes", async () => {
+  const { memoryIdentityChanged } = await import("../memoryIdentity");
+  let release!: (value: unknown) => void;
+  memory = new Promise((resolve) => { release = resolve; });
+  resetMemory(); memoryView(p);
+  memoryIdentityChanged();
+  memory = { state: "error", message: "Bob's current result" };
+  memoryView(p); await flush();
+  release({ state: "error", message: "Alice's private result" }); await flush();
+  const text = memoryView(p).textContent;
+  expect(text).toContain("Bob's current result");
+  expect(text).not.toContain("Alice's private result");
+});
+
+
+it("rehydrates setup history and sends preview and Undo without replacing the timeline", async () => {
+  const setup = { message: null, missing: [], automatic: true, can_undo: true, changes: ["memory: set up by Pat"], preview: [] };
+  memory = { state: "ready", moments: [moment("kept", "memory", "Keep this thought", "person:Pat", 1000, "Pat")], setup };
+  const el = await drawn();
+  const details = el.querySelector<HTMLDetailsElement>(".mem-setup")!;
+  details.open = true;
+  expect(details.textContent).toContain("memory: set up by Pat");
+  const button = (label: string) => [...details.querySelectorAll("button")].find((b) => b.textContent === label)!;
+  memory = { state: "ready", moments: [], setup: { ...setup, preview: [{name: "coding_rule", change: "create"}] } };
+  button("Preview setup").click(); await flush();
+  expect(calls).toContainEqual(["memory_read", {id: "p1", catalogAction: "preview"}]);
+  expect(details.textContent).toContain("coding_rule: create");
+  expect(el.querySelector('[data-id="kept"]')).not.toBeNull();
+  memory = { state: "ready", moments: [], setup: { ...setup, automatic: false, can_undo: false, changes: ["memory: undone by Pat"] } };
+  button("Undo setup").click(); await flush();
+  expect(calls).toContainEqual(["memory_read", {id: "p1", catalogAction: "undo"}]);
+  expect(details.textContent).toContain("Automatic moment setup is paused after Undo.");
+  expect(details.textContent).toContain("Resume automatic setup");
+  const redrawn = memoryView(p);
+  expect(redrawn.querySelector<HTMLDetailsElement>(".mem-setup")!.open).toBe(true);
+  expect(redrawn.querySelector(".mem-setup")!.textContent).toContain("memory: undone by Pat");
+});
+
+
+it("names all unavailable catalog moments and keeps cached results when setup is unverified", async () => {
+  const names = Array.from({length: 101}, (_, i) => `catalog_${i}`);
+  memory = {state: "ready", moments: [moment("cached", "memory", "Earlier result", "person:Pat", 1000, "Pat")], missing: names,
+    setup: {message: "Moment setup couldn't be verified. Showing saved results; no new chat was sent.", missing: [], automatic: null, can_undo: false, changes: [], preview: []}};
+  const el = await drawn();
+  const notice = el.querySelector(".mem-notice")!;
+  for (const name of names) expect(notice.textContent).toContain(`"${name}"`);
+  expect(notice.textContent).toContain("no new chat was sent");
+  expect(el.querySelector('[data-id="cached"]')).not.toBeNull();
+  expect(el.textContent).not.toContain("paused after Undo");
+});

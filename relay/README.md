@@ -238,3 +238,17 @@ measurement are separate work; this ledger does not enable or bill Memory yet.
 The `CREDITS` binding and `v2-credits` SQLite Durable Object migration are declared
 for staging and production. Apply only through the normal reviewed deployment;
 there is no HTTP admin route or client-visible service credential.
+### Account deletion
+
+`DELETE /api/account` requires the person's verified Clerk bearer token and both
+server-side credentials. It purges that subject's Sparkle member first, then
+calls Clerk's user deletion endpoint for the same subject. If Sparkle refuses the
+purge, Clerk is left intact for retry. Provisioning checks Clerk user existence
+before minting, because a JWT can remain unexpired after account deletion.
+No account or partner secrets are returned, logged, or accepted from a client.
+
+The public `/api/health` response advertises `memory_provisioning: false` when the
+partner key or Clerk backend secret is absent. The desktop treats a missing field
+from older deployments as disabled too. New unenrolled accounts keep the manual
+key flow without minting or surfacing provisioning errors. The capability result
+is cached per relay for the app launch, including false or failed probes.

@@ -20,6 +20,7 @@ beforeEach(async () => {
     .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = new URL(String(input));
+    if (url.origin === "https://api.clerk.test") return Response.json({ id: "user_owner" });
     expect(url.origin).toBe("https://sparkle.test");
     seen.push({ path: url.pathname, method: init?.method ?? "GET", headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : null });
     if (upstreamStatus !== 200) return new Response(`${partner} ${raw}`, { status: upstreamStatus });
@@ -38,6 +39,24 @@ function call(path: string, method: string, body?: unknown, auth = bearer) {
 }
 
 describe("Sparkle provisioning through the relay", () => {
+  it("advertises provisioning only when the required server-side keys are configured", async () => {
+    const health = () => worker.fetch(new Request("https://relay.test/api/health"), settings).then((r) => r.json() as Promise<{ memory_provisioning: boolean }>);
+    expect((await health()).memory_provisioning).toBe(true);
+    settings.SPARKLE_PARTNER_KEY = undefined;
+    expect((await health()).memory_provisioning).toBe(false);
+    settings.SPARKLE_PARTNER_KEY = partner;
+    settings.CLERK_SECRET_KEY = undefined;
+    expect((await health()).memory_provisioning).toBe(false);
+    expect(seen).toHaveLength(0);
+  });
+
+  it("refuses to recreate Memory for a deleted Clerk user whose JWT has not expired", async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 404 }));
+    expect((await call("/keys", "POST", { device: "device_a" })).status).toBe(401);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveLength(0);
+  });
+
   it("provisions only the authenticated member, caps minutes, and returns only the device key without caching", async () => {
     const response = await call("/keys", "POST", { device: "device_a", user: "user_victim", monthly_minutes: null, revoke_others: true });
     expect(response.status).toBe(201);
@@ -104,7 +123,7 @@ describe("Sparkle provisioning through the relay", () => {
       () => new Response("not JSON"),
       () => { throw new Error(`${partner} ${raw}`); },
     ]) {
-      vi.mocked(fetch).mockImplementation(async (_input, init) => init?.method === "PUT" ? Response.json({}) : answer());
+      vi.mocked(fetch).mockImplementation(async (_input, init) => init?.method !== "POST" ? Response.json({}) : answer());
       const response = await call("/keys", "POST", { device: "device_a" });
       expect(response.status).toBe(502);
       expect(await response.text()).toBe('{"error":"memory_unavailable"}');

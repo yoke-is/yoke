@@ -27,6 +27,7 @@ pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
 pub mod links;
+pub mod memory_account;
 pub mod onepassword;
 pub mod owners;
 pub mod preamble;
@@ -42,6 +43,7 @@ pub mod seal;
 mod secrets;
 pub mod setup;
 pub mod sparkle;
+pub mod sparkle_catalog;
 pub mod sparkle_live;
 pub mod stop;
 pub mod store;
@@ -162,6 +164,7 @@ const HOST_ONLY: &[&str] = &[
     "set_sparkle_key",
     "ai_status",
     "set_ai_enabled",
+    "memory_setup",
     // 1Password is the host's own account and vaults.
     "op_status",
     "op_vaults",
@@ -193,6 +196,8 @@ const GUEST_SAFE: &[&str] = &[
     "auth_available",
     "auth_sign_in",
     "auth_sign_out",
+    "auth_remove_device",
+    "auth_delete_account",
     "auth_cancel_sign_in",
     "auth_manage_team",
     "app_mode",
@@ -470,10 +475,36 @@ async fn on_auth<T: Send + 'static>(
         .map_err(UiError::from)
 }
 
+#[derive(Serialize)]
+struct SignedInPerson {
+    #[serde(flatten)]
+    person: auth::Person,
+    memory_managed: bool,
+}
+
 /// Who is signed in to Clerk; a missing or unreadable session is signed out.
 #[tauri::command]
-async fn auth_person() -> Option<auth::Person> {
-    on_auth(auth::person).await.ok().flatten()
+async fn auth_person(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Option<SignedInPerson>> {
+    let b = Arc::clone(b.inner());
+    let s = Arc::clone(s.inner());
+    on_auth(move || {
+        // Local cleanup must remain possible after the remote identity has been deleted.
+        let _ =
+            memory_account::cleanup_requested_deletions(b.store().dir(), &memory_account::Keychain);
+        let p = auth::person()?;
+        let managed = p.is_some() && memory_managed(&b).unwrap_or(false);
+        if managed && !s.is_stopped() {
+            let _ = with_memory(&b, |a| a.ensure());
+        }
+        Ok(p.map(|person| SignedInPerson {
+            person,
+            memory_managed: managed,
+        }))
+    })
+    .await
 }
 
 /// Whether signing in can work in this build (false when Clerk isn't set up).
@@ -484,8 +515,22 @@ async fn auth_available() -> bool {
 
 /// Sign in through the system browser; returns once the person is back, or fails.
 #[tauri::command]
-async fn auth_sign_in() -> R<auth::Person> {
-    on_auth(auth::sign_in).await
+async fn auth_sign_in(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>) -> R<SignedInPerson> {
+    let b = Arc::clone(b.inner());
+    let s = Arc::clone(s.inner());
+    on_auth(move || {
+        let p = auth::sign_in()?;
+        // A provisioning outage must not turn a successful Clerk sign-in into a failure.
+        let managed = memory_managed(&b).unwrap_or(false);
+        if managed && !s.is_stopped() {
+            let _ = with_memory(&b, |a| a.ensure());
+        }
+        Ok(SignedInPerson {
+            person: p,
+            memory_managed: managed,
+        })
+    })
+    .await
 }
 
 /// Stop waiting for the browser: a pending `auth_sign_in` fails as cancelled.
@@ -497,6 +542,106 @@ fn auth_cancel_sign_in() {
 #[tauri::command]
 async fn auth_sign_out() -> R<()> {
     on_auth(auth::sign_out).await
+}
+
+fn with_memory<T>(
+    b: &KitchenBridge,
+    f: impl FnOnce(&memory_account::Account<'_>) -> Result<T, String>,
+) -> Result<T, auth::AuthError> {
+    auth::with_session(|p, token| {
+        let relay = memory_account::Http::new(relay::base(), token.into());
+        let account = memory_account::Account::new(
+            b.store().dir(),
+            &p.user_id,
+            &memory_account::Keychain,
+            &relay,
+        )?;
+        f(&account)
+    })
+}
+
+/// Local settings and cancellation checks do not need the provisioning token.
+/// Callers use only local Account methods; provisioning belongs in with_memory.
+fn with_memory_local<T>(
+    b: &KitchenBridge,
+    f: impl FnOnce(&memory_account::Account<'_>) -> Result<T, String>,
+) -> Result<T, auth::AuthError> {
+    auth::with_local_person(|p| {
+        let relay = memory_account::Http::new(relay::base(), String::new());
+        let account = memory_account::Account::new(
+            b.store().dir(),
+            &p.user_id,
+            &memory_account::Keychain,
+            &relay,
+        )?;
+        f(&account)
+    })
+}
+
+fn memory_person() -> Result<Option<auth::Person>, auth::AuthError> {
+    // Resolve a saved session on first use rather than showing manual-key state
+    // before its identity is known. A known profile does not refresh its token.
+    match auth::person() {
+        Err(auth::AuthError::NotConfigured(_)) | Err(auth::AuthError::SignedOut) => Ok(None),
+        other => other,
+    }
+}
+
+fn memory_managed(b: &KitchenBridge) -> Result<bool, auth::AuthError> {
+    let Some(p) = memory_person()? else {
+        return Ok(false);
+    };
+    // Capability discovery is public and does not need a token refresh.
+    let relay = memory_account::Http::new(relay::base(), String::new());
+    memory_account::Account::new(
+        b.store().dir(),
+        &p.user_id,
+        &memory_account::Keychain,
+        &relay,
+    )
+    .and_then(|a| a.managed())
+    .map_err(auth::AuthError::Failed)
+}
+
+#[tauri::command]
+async fn memory_setup(b: State<'_, Bridge>) -> R<()> {
+    blocking(&b, |b| Ok(with_memory(b, |a| a.ensure())?)).await
+}
+
+#[tauri::command]
+async fn auth_remove_device(b: State<'_, Bridge>, expected_user: String) -> R<()> {
+    let b = Arc::clone(b.inner());
+    on_auth(move || {
+        auth::end_session(&expected_user, |p, token| {
+            let relay = memory_account::Http::new(relay::base(), token.into());
+            memory_account::Account::new(
+                b.store().dir(),
+                &p.user_id,
+                &memory_account::Keychain,
+                &relay,
+            )?
+            .remove_device()
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn auth_delete_account(b: State<'_, Bridge>, expected_user: String) -> R<()> {
+    let b = Arc::clone(b.inner());
+    on_auth(move || {
+        auth::end_session(&expected_user, |p, token| {
+            let relay = memory_account::Http::new(relay::base(), token.into());
+            memory_account::Account::new(
+                b.store().dir(),
+                &p.user_id,
+                &memory_account::Keychain,
+                &relay,
+            )?
+            .delete_account()
+        })
+    })
+    .await
 }
 
 /// Open the organization's page in Clerk's Account Portal, where the team is managed.
@@ -1186,12 +1331,40 @@ struct SettingsView {
 struct SparkleView {
     projects: Vec<String>,
     has_key: bool,
+    managed: bool,
 }
 
 #[tauri::command]
 async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     blocking(&b, |b| {
         let c = b.config();
+        let managed = memory_managed(b)?;
+        let sparkle = if managed {
+            with_memory_local(b, |a| {
+                let projects = b
+                    .store()
+                    .load_projects()
+                    .map_err(|_| "Couldn't list projects.")?
+                    .unwrap_or_default();
+                let mut enabled = Vec::new();
+                for p in projects {
+                    if a.enabled(&p.id)? {
+                        enabled.push(p.id);
+                    }
+                }
+                Ok(SparkleView {
+                    projects: enabled,
+                    has_key: a.key()?.is_some(),
+                    managed: true,
+                })
+            })?
+        } else {
+            SparkleView {
+                projects: c.sparkle_projects.clone(),
+                has_key: sparkle::has_key(),
+                managed: false,
+            }
+        };
         let (table, moved) = replacements::load_or_move_aside(b.store().dir())?;
         let (risk_levels, risk_levels_error) = risk::for_settings(b.store().dir());
         Ok(SettingsView {
@@ -1204,10 +1377,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             replacements: table,
             replacements_moved: moved.map(|p| p.display().to_string()),
             instructions: instructions::default_text(b.store())?,
-            sparkle: SparkleView {
-                projects: c.sparkle_projects,
-                has_key: sparkle::has_key(),
-            },
+            sparkle,
         })
     })
     .await
@@ -1258,11 +1428,31 @@ async fn set_ai_enabled(b: State<'_, Bridge>, on: bool) -> R<bool> {
 #[tauri::command]
 async fn set_sparkle(b: State<'_, Bridge>, id: String, on: bool) -> R<Vec<String>> {
     blocking(&b, move |b| {
-        let projects = b.set_sparkle(&id, on)?;
-        if !on {
-            sparkle::forget(b.store().dir(), &id);
+        b.store().get_project(&id)?;
+        if memory_managed(b)? {
+            Ok(with_memory(b, |a| {
+                a.set_enabled(&id, on)?;
+                let projects = b
+                    .store()
+                    .load_projects()
+                    .map_err(|_| "Couldn't list projects.")?
+                    .unwrap_or_default();
+                projects
+                    .into_iter()
+                    .filter_map(|p| match a.enabled(&p.id) {
+                        Ok(true) => Some(Ok(p.id)),
+                        Ok(false) => None,
+                        Err(e) => Some(Err(e)),
+                    })
+                    .collect()
+            })?)
+        } else {
+            let projects = b.set_sparkle(&id, on)?;
+            if !on {
+                sparkle::forget(b.store().dir(), &id);
+            }
+            Ok(projects)
         }
-        Ok(projects)
     })
     .await
 }
@@ -1567,12 +1757,21 @@ async fn env_delete_replaced(b: State<'_, Bridge>, id: String, path: String) -> 
 }
 
 #[tauri::command]
-async fn set_sparkle_key(key: String) -> R<()> {
+async fn set_sparkle_key(b: State<'_, Bridge>, key: String) -> R<()> {
+    let b = Arc::clone(b.inner());
     // one-shot: saves one key in the Keychain
-    let r = tauri::async_runtime::spawn_blocking(move || sparkle::set_key(&key))
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|r| r);
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        if memory_managed(&b).map_err(|e| e.to_string())? {
+            return Err(
+                "Signed-in Memory keys are managed by Yoke. Sign out before using your own key."
+                    .into(),
+            );
+        }
+        sparkle::set_key(&key)
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
     from_room(r)
 }
 
@@ -1610,53 +1809,127 @@ async fn memory_save(
     .await
 }
 
+fn memory_setup_error(
+    error: sparkle_catalog::Failure,
+    action: Option<sparkle_catalog::Action>,
+    root: &std::path::Path,
+    id: &str,
+    allowed: &impl Fn() -> bool,
+) -> sparkle::MemoryState {
+    if action.is_some() || error.credentials_rejected() || !allowed() {
+        return sparkle::MemoryState::Error {
+            message: error.message,
+        };
+    }
+    let moments = sparkle::cached(root, id);
+    if !allowed() {
+        return sparkle::MemoryState::Error {
+            message: "Memory is no longer active for this account.".into(),
+        };
+    }
+    sparkle::MemoryState::Ready {
+        moments, missing: vec![], reading: false,
+        setup: Some(sparkle_catalog::Setup { message: Some(format!("Moment setup couldn't be verified. Showing saved results; no new chat was sent. {}", error.message)), missing: vec![], automatic: None, can_undo: false, changes: vec![], preview: vec![] }),
+    }
+}
+
 /// The Memory view's moments for project `id`: nothing is sent unless the project is opted in.
 #[tauri::command]
 async fn memory_read(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
     id: String,
+    s: State<'_, Arc<stop::Stop>>,
+    catalog_action: Option<sparkle_catalog::Action>,
 ) -> R<sparkle::MemoryState> {
     let t = Arc::clone(t.inner());
+    let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        if !b.config().sparkle_projects.contains(&id) {
-            return Ok(sparkle::MemoryState::Off);
-        }
-        let key = match sparkle::key() {
-            Ok(Some(k)) => k,
-            Ok(None) => return Ok(sparkle::MemoryState::NoKey),
-            Err(message) => return Ok(sparkle::MemoryState::Error { message }),
+        let managed = memory_managed(b)?;
+        let (root, key, user) = if managed {
+            match with_memory(b, |a| {
+                a.ensure()?;
+                Ok((
+                    a.root.clone(),
+                    a.user.to_string(),
+                    if a.enabled(&id)? {
+                        a.key()?.map(|k| k.raw_key)
+                    } else {
+                        None
+                    },
+                ))
+            }) {
+                Ok((_, _, None)) => return Ok(sparkle::MemoryState::Off),
+                Ok((root, user, Some(key))) => (root, key, Some(user)),
+                Err(e) => {
+                    return Ok(sparkle::MemoryState::Error {
+                        message: e.to_string(),
+                    })
+                }
+            }
+        } else {
+            if !b.config().sparkle_projects.contains(&id) {
+                return Ok(sparkle::MemoryState::Off);
+            }
+            let key = match sparkle::key() {
+                Ok(Some(k)) => k,
+                Ok(None) => return Ok(sparkle::MemoryState::NoKey),
+                Err(message) => return Ok(sparkle::MemoryState::Error { message }),
+            };
+            (b.store().dir().to_path_buf(), key, None)
         };
         let p = b.store().get_project(&id)?;
         let events = t.load(&id)?;
         let host = b.host_author().name;
-        let http = sparkle::Http::new(key);
+        let allowed = || {
+            !stop.is_stopped()
+                && if let Some(user) = &user {
+                    with_memory_local(b, |a| Ok(a.user == user && a.enabled(&id)?)).unwrap_or(false)
+                } else {
+                    matches!(memory_managed(b), Ok(false))
+                        && b.config().sparkle_projects.contains(&id)
+                }
+        };
+        let (setup, kinds) =
+            match sparkle_catalog::prepare(key.clone(), &root, &host, catalog_action, &allowed) {
+                Ok(result) => result,
+                Err(error) => {
+                    return Ok(memory_setup_error(
+                        error,
+                        catalog_action,
+                        &root,
+                        &id,
+                        &allowed,
+                    ))
+                }
+            };
+        if catalog_action.is_some() {
+            return Ok(sparkle::MemoryState::Ready {
+                moments: vec![],
+                missing: setup.missing.clone(),
+                reading: false,
+                setup: Some(setup),
+            });
+        }
+        let http = sparkle::Http::new(key).with_kinds(kinds);
         Ok(
             match sparkle::read(
                 &http,
-                b.store().dir(),
+                &root,
                 &id,
                 &p.name,
                 &events,
                 &host,
                 sparkle::WAIT,
-                &|| b.config().sparkle_projects.contains(&id),
+                &allowed,
             ) {
                 Ok(sparkle::Read { moments, reading }) => {
-                    // A read that found no memories may be one that can't: Sparkle has no built-in
-                    // memory kind. Asked only while none are found; a check that fails, or a list
-                    // it can't read whole, says nothing rather than guess.
-                    let missing = if moments.iter().any(|m| m.kind == "memory") {
-                        Vec::new()
-                    } else {
-                        http.custom_moments()
-                            .map(|d| sparkle::missing_kinds(&d))
-                            .unwrap_or_default()
-                    };
+                    let missing = setup.missing.clone();
                     sparkle::MemoryState::Ready {
                         moments,
                         missing,
                         reading,
+                        setup: Some(setup),
                     }
                 }
                 Err(message) => sparkle::MemoryState::Error { message },
@@ -2640,6 +2913,9 @@ pub fn run() {
             auth_available,
             auth_sign_in,
             auth_sign_out,
+            auth_remove_device,
+            auth_delete_account,
+            memory_setup,
             auth_cancel_sign_in,
             auth_manage_team,
             attention::set_badge,
@@ -2813,6 +3089,54 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn setup_failure_preserves_cached_memory_but_rejected_credentials_and_actions_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let thought = serde_json::json!({"id":"cached","kind":"memory","title":null,"text":"Earlier result","speaker":{"key":"person:Pat","name":"Pat"},"at":1000,"turn_ids":[]});
+        crate::store::write_json(
+            &dir.path().join("memory/p1.json"),
+            &serde_json::json!({"turn_ids":[],"moments":[thought]}),
+        )
+        .unwrap();
+        let failure = || crate::sparkle_catalog::Failure {
+            message: "History is locked".into(),
+            status: None,
+        };
+        match super::memory_setup_error(failure(), None, dir.path(), "p1", &|| true) {
+            crate::sparkle::MemoryState::Ready {
+                moments,
+                setup: Some(setup),
+                ..
+            } => {
+                assert_eq!(moments.len(), 1);
+                assert_eq!(moments[0].id, "cached");
+                assert_eq!(setup.automatic, None);
+                assert!(setup.message.unwrap().contains("no new chat was sent"));
+            }
+            _ => panic!("cached timeline must remain available"),
+        }
+        for (action, status, allowed) in [
+            (None, Some(401), true),
+            (None, Some(403), true),
+            (Some(crate::sparkle_catalog::Action::Preview), None, true),
+            (None, None, false),
+        ] {
+            assert!(matches!(
+                super::memory_setup_error(
+                    crate::sparkle_catalog::Failure {
+                        status,
+                        ..failure()
+                    },
+                    action,
+                    dir.path(),
+                    "p1",
+                    &|| allowed
+                ),
+                crate::sparkle::MemoryState::Error { .. }
+            ));
+        }
+    }
+
     use super::{guest_may, team_url, UiError, GUEST_SAFE, HOST_ONLY};
 
     #[test]

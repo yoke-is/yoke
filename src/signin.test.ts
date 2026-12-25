@@ -15,12 +15,13 @@ const { loadPerson, personChip, resetSignIn, signInOverlay } = await import("./s
 const { roomFacts } = await import("./room");
 const { welcome } = await import("./guest");
 
-const ANA: { user_id: string; name: string; email: string; org: string | null; org_name: string | null } = {
+const ANA: { user_id: string; name: string; email: string; org: string | null; org_name: string | null; memory_managed?: boolean } = {
   user_id: "user_1",
   name: "Ana Lee",
   email: "ana@example.com",
   org: "org_9",
   org_name: "Hooli hackathon",
+  memory_managed: true,
 };
 const project = { id: "p1", name: "Site", folder: "/x", kitchen: { host: "local", name: "site" } };
 const calls = () => app.call.mock.calls.map((c) => c[0]);
@@ -270,3 +271,61 @@ async function signInFrom(as = ANA, id = "p5") {
   click(roomFacts({ ...project, id }), "Invite someone to this project");
   await signInFromStep("Sign in to create a room");
 }
+
+describe("account and device removal", () => {
+  async function signedInMenu() {
+    app.call.mockImplementation(async (cmd: string) => cmd === "auth_person" ? ANA : true);
+    await loadPerson();
+    personChip()!.querySelector<HTMLButtonElement>(".person-chip")!.click();
+    return personChip()!;
+  }
+  it("requires explicit confirmation before deleting the account and explains the permanent purge", async () => {
+    click(await signedInMenu(), "Delete account");
+    const dialog = signInOverlay()!;
+    expect(dialog.textContent).toContain("cannot be undone");
+    expect(dialog.textContent).toContain("Sparkle revokes all your device keys");
+    expect(calls()).not.toContain("auth_delete_account");
+    click(dialog, "Cancel");
+    expect(signInOverlay()).toBeNull();
+    personChip()!.querySelector<HTMLButtonElement>(".person-chip")!.click();
+    click(personChip()!, "Delete account");
+    click(signInOverlay()!, "Delete account permanently");
+    await settle();
+    expect(calls()).toContain("auth_delete_account");
+    expect(app.call).toHaveBeenCalledWith("auth_delete_account", { expectedUser: ANA.user_id });
+    expect(personChip()).toBeNull();
+  });
+  it("keeps the person signed in and shows a failed revocation for retry", async () => {
+    click(await signedInMenu(), "Remove this device");
+    app.call.mockRejectedValueOnce({ kind: "auth", message: "Memory service is unavailable." });
+    click(signInOverlay()!, "Remove device");
+    await settle();
+    expect(personChip()).not.toBeNull();
+    expect(signInOverlay()!.textContent).toContain("Memory service is unavailable.");
+    click(signInOverlay()!, "Remove device");
+    await settle();
+    expect(personChip()).toBeNull();
+    expect(signInOverlay()).toBeNull();
+  });
+});
+
+it("keeps the real session visible when sign-out fails before forgetting it", async () => {
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "auth_person") return ANA;
+    if (cmd === "auth_sign_out") throw { kind: "auth", message: "Keychain is unavailable." };
+    return true;
+  });
+  await loadPerson(); personChip()!.querySelector<HTMLButtonElement>(".person-chip")!.click();
+  click(personChip()!, "Sign out"); await settle();
+  expect(personChip()).not.toBeNull();
+  expect(personChip()!.textContent).toContain("Keychain is unavailable.");
+});
+
+it("keeps the pre-provisioning person menu when the partner service is unavailable", async () => {
+  app.call.mockImplementation(async (cmd: string) => cmd === "auth_person" ? { ...ANA, memory_managed: false } : true);
+  await loadPerson(); personChip()!.querySelector<HTMLButtonElement>(".person-chip")!.click();
+  const menu = personChip()!;
+  expect(menu.textContent).toContain("Sign out");
+  expect(menu.textContent).not.toContain("Remove this device");
+  expect(menu.textContent).not.toContain("Delete account");
+});

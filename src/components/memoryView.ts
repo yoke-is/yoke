@@ -2,12 +2,13 @@
 // remembered and agreed to do as Sparkle found it in the chat. Recorded connections
 // surround one thought above its chronological history.
 import "../memory.css";
+import { memoryIdentity } from "../memoryIdentity";
 import { Bot, Gavel, SquareCheckBig, User } from "lucide";
 import { call, render, setMode, setView } from "../app";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { chatKey, creditLine, memoryItems, passes, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
+import { chatKey, creditLine, memoryItems, passes, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentSetup, type SavedMemory } from "../memoryLogic";
 import { mapGraph, neighborhood, visit, goBack, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { memoryMap, disposeMemoryMap } from "./memoryMap";
 import { memoryLinks } from "../memoryLinksLogic";
@@ -40,6 +41,10 @@ interface Loaded {
   failed?: Map<string, string>;
 }
 const loaded = new Map<string, Loaded>();
+const setupOpen = new Map<string, boolean>();
+const setupShown = new Map<string, MomentSetup>();
+const setupBusy = new Set<string>();
+let identity = memoryIdentity();
 let filter: Filter = "all";
 /** The saved memory open for editing, and the one a chat pill asked to show. */
 let editing: string | null = null;
@@ -86,7 +91,9 @@ export function leaveMemory() {
 }
 
 async function load(p: Project, redraw = true) {
+  const mine = memoryIdentity();
   const was = loaded.get(p.id);
+  setupShown.delete(p.id);
   loaded.set(p.id, { memory: "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading", failed: was?.failed });
   if (redraw) render();
   const [memory, beads, saved] = await Promise.allSettled([
@@ -94,6 +101,7 @@ async function load(p: Project, redraw = true) {
     call<Bead[]>("beads_list", { id: p.id }),
     call<SavedMemory[]>("memories_list", { id: p.id }),
   ]);
+  if (mine !== memoryIdentity()) return;
   loaded.set(p.id, {
     failed: loaded.get(p.id)?.failed,
     memory: memory.status === "fulfilled" ? memory.value : { state: "error", message: (memory.reason as UiError).message },
@@ -216,6 +224,7 @@ function destination(p: Project, node: Thought): HTMLElement {
 const toSettings = () => button("Open Settings", () => setMode({ kind: "settings" }), "primary");
 
 export function memoryView(p: Project): HTMLElement {
+  if (identity !== memoryIdentity()) { resetMemory(); identity = memoryIdentity(); }
   if (shown !== p.id) {
     // Another project, picked while this view was open: what was open here doesn't carry over.
     if (shown !== null) {
@@ -273,14 +282,63 @@ function emptyNote(m: MemoryState | "loading"): string {
   return "Nothing decided, remembered or assigned yet.";
 }
 
+/** Setup uses the current account's own key. Keep preview separate from the timeline. */
+function setupControls(p: Project, setup?: MomentSetup | null): HTMLElement {
+  const result = h("div", {});
+  const box = h("details", { class: "mem-setup" }, h("summary", {}, "Moment setup and history"), result);
+  box.open = setupOpen.get(p.id) ?? false;
+  box.ontoggle = () => { if (box.isConnected) setupOpen.set(p.id, box.open); };
+  const run = async (action: "preview" | "undo" | "resume") => {
+    if (setupBusy.has(p.id)) return;
+    setupBusy.add(p.id);
+    setupOpen.set(p.id, true);
+    const account = memoryIdentity();
+    const buttons = box.querySelectorAll<HTMLButtonElement>("button");
+    buttons.forEach((b) => b.disabled = true);
+    try {
+      const got = await call<MemoryState>("memory_read", { id: p.id, catalogAction: action });
+      if (account !== memoryIdentity()) return;
+      if (got.state === "error") throw { message: got.message };
+      if (got.state !== "ready" || !got.setup) throw { message: "Moment setup is unavailable for this project." };
+      setupShown.set(p.id, got.setup);
+      const current = loaded.get(p.id)?.memory;
+      if (current && current !== "loading" && current.state === "ready") {
+        current.setup = got.setup;
+        current.missing = got.setup.missing;
+      }
+      show(got.setup);
+      if (action !== "preview") render();
+    } catch (error) {
+      if (account === memoryIdentity()) result.append(h("p", {}, (error as UiError).message));
+    } finally {
+      if (account === memoryIdentity()) setupBusy.delete(p.id);
+      buttons.forEach((b) => b.disabled = false);
+    }
+  };
+  const show = (state?: MomentSetup | null) => {
+    result.replaceChildren(
+      h("p", {}, "Yoke creates missing catalog moments and updates changed definitions. Your other moments and disabled choices are kept. History and Undo cover changes made on this device. Undo restores earlier versions and disables newly created moments; it never deletes them."),
+      button("Preview setup", () => void run("preview")),
+      ...(state?.can_undo ? [button("Undo setup", () => void run("undo"))] : []),
+      ...(state?.automatic === false ? [h("p", {}, "Automatic moment setup is paused after Undo. Resume keeps disabled moments disabled."), button("Resume automatic setup", () => void run("resume"))] : []),
+      ...(state?.message ? [h("p", {}, state.message)] : []),
+      ...(state?.changes.map((line) => h("p", {}, line)) ?? []),
+      ...(state?.preview.map((change) => h("p", {}, `${change.name}: ${change.change}`)) ?? []),
+    );
+  };
+  show(setupShown.get(p.id) ?? setup);
+  if (setupBusy.has(p.id)) box.querySelectorAll("button").forEach((b) => b.disabled = true);
+  return box;
+}
+
 /** Why Sparkle's items are missing, in one line; nothing when they're there or on their way. */
 function sparkleNote(p: Project, m: MemoryState | "loading"): HTMLElement | null {
   if (m === "loading") return null;
   if (m.state === "ready") {
-    const words = [missingNote(m.missing), m.reading ? "Sparkle is still reading the newest lines. Open Memory again in a minute for what it finds in them." : null].filter((w) => w !== null);
-    return words.length ? h("div", { class: "mem-notice" }, ...words.map((w) => h("span", {}, w))) : null;
+    const words = [missingNote(m.missing), m.setup?.message, m.reading ? "Sparkle is still reading the newest lines. Open Memory again in a minute for what it finds in them." : null].filter((w) => w !== null);
+    return h("div", {}, words.length ? h("div", { class: "mem-notice" }, ...words.map((w) => h("span", {}, w))) : null, setupControls(p, m.setup));
   }
-  if (m.state === "error") return h("div", { class: "mem-notice" }, h("span", {}, m.message), button("Try again", () => void load(p), ""));
+  if (m.state === "error") return h("div", { class: "mem-notice" }, h("span", {}, m.message), button("Try again", () => void load(p), ""), setupControls(p));
   const words =
     m.state === "off"
       ? "Sparkle is off for this project, so only saved memories show. Turn it on in Settings, under Memory, to find the decisions, memories and actions in the chat."
@@ -470,6 +528,9 @@ function timeline(p: Project, items: Item[], selected: string | null): HTMLEleme
 
 /** For tests. */
 export function resetMemory() {
+  setupOpen.clear();
+  setupShown.clear();
+  setupBusy.clear();
   drafts.clear();
   disposeMemoryMap();
   navigation.clear();

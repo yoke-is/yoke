@@ -207,6 +207,7 @@ pub enum MemoryState {
         missing: Vec<String>,
         /// Lines were just sent and Sparkle may find more in them than it has so far.
         reading: bool,
+        setup: Option<crate::sparkle_catalog::Setup>,
     },
 }
 
@@ -223,6 +224,8 @@ struct Cache {
     /// The conversation new lines go to, while Sparkle keeps it open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     open: Option<Open>,
+    #[serde(default)]
+    kinds: Option<Vec<String>>,
 }
 
 /// A live conversation of the project's chat.
@@ -429,6 +432,9 @@ pub fn place(raw: Vec<RawMoment>, origins: &HashMap<String, Origin>) -> Vec<Mome
 
 /// Sparkle's API, as the Memory view uses it.
 pub trait Api {
+    fn kinds(&self) -> Option<Vec<String>> {
+        None
+    }
     /// Open a live conversation for `title`; its id.
     fn open(&self, title: &str) -> Result<String, String>;
     /// Add `turns` to conversation `id`.
@@ -477,6 +483,15 @@ fn merge(kept: &mut Vec<Moment>, got: Vec<RawMoment>, origins: &HashMap<String, 
     }
 }
 
+/// Previously read moments, without a network call or mutation.
+pub fn cached(dir: &Path, project: &str) -> Vec<Moment> {
+    read_json::<Cache>(&dir.join("memory").join(format!("{project}.json")))
+        .ok()
+        .flatten()
+        .map(|cache| cache.moments)
+        .unwrap_or_default()
+}
+
 /// The project's moments. Lines Sparkle hasn't been sent go to the project's open conversation
 /// (a new one when there is none, or Sparkle has ended it), each line once; then the
 /// conversation's stream is followed for what Sparkle found, for `wait` after sending and
@@ -493,7 +508,28 @@ pub fn read(
     wait: Duration,
     still_on: StillOn,
 ) -> Result<Read, String> {
+    let got = read_current(api, dir, project, title, events, host, wait, still_on)?;
+    if !still_on() {
+        return Err("Memory is no longer active for this account.".into());
+    }
+    Ok(got)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_current(
+    api: &dyn Api,
+    dir: &Path,
+    project: &str,
+    title: &str,
+    events: &[Event],
+    host: &str,
+    wait: Duration,
+    still_on: StillOn,
+) -> Result<Read, String> {
     let _one = Reading::take(project);
+    if !still_on() {
+        return Err("Memory is no longer active for this account.".into());
+    }
     let (turns, origins) = turns(events, host);
     let path = dir.join("memory").join(format!("{project}.json"));
     let mut cache = read_json::<Cache>(&path).ok().flatten().unwrap_or_default();
@@ -541,7 +577,7 @@ pub fn read(
     let now = crate::chat::now_ms();
     if let Some(old) = cache
         .open
-        .take_if(|o| now.saturating_sub(o.added_at) > IDLE_MS)
+        .take_if(|o| now.saturating_sub(o.added_at) > IDLE_MS || cache.kinds != api.kinds())
     {
         // What Sparkle found since the last read is collected before the conversation goes. If
         // that fails, it goes anyway: those moments are not read again.
@@ -549,6 +585,10 @@ pub fn read(
             changed |= !got.moments.is_empty();
             merge(&mut cache.moments, got.moments, &origins);
         }
+    }
+    if cache.kinds != api.kinds() {
+        cache.kinds = api.kinds();
+        changed = true;
     }
     if new.is_empty() && cache.open.is_none() {
         if changed {
@@ -712,6 +752,11 @@ impl Http {
         }
     }
 
+    pub fn with_kinds(mut self, kinds: Vec<String>) -> Self {
+        self.live = self.live.with_kinds(kinds);
+        self
+    }
+
     fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<serde_json::Value, String> {
         let mut req = self
             .agent
@@ -777,6 +822,9 @@ fn screened(turns: &[Turn]) -> Vec<Turn> {
 }
 
 impl Api for Http {
+    fn kinds(&self) -> Option<Vec<String>> {
+        Some(self.live.kinds().to_vec())
+    }
     fn open(&self, title: &str) -> Result<String, String> {
         Ok(self.live.open(&crate::secrets::redact(title))?.id)
     }
@@ -1068,6 +1116,25 @@ mod tests {
         assert_eq!(n, MOMENT_PAGES);
     }
 
+    #[test]
+    fn cached_read_refuses_a_changed_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = read(
+            &fake(),
+            dir.path(),
+            "p",
+            "Project",
+            &[],
+            "Host",
+            Duration::ZERO,
+            &|| false,
+        );
+        assert!(
+            result.is_err(),
+            "a cached read must not return after its identity changed"
+        );
+    }
+
     fn fake() -> Fake {
         Fake {
             opened: RefCell::new(0),
@@ -1142,6 +1209,67 @@ mod tests {
     }
     fn kept(dir: &Path) -> serde_json::Value {
         serde_json::from_str(&std::fs::read_to_string(dir.join("memory/p1.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn changed_live_catalog_opens_a_new_conversation_without_resending_old_lines() {
+        struct Configured {
+            inner: Fake,
+            kinds: RefCell<Vec<String>>,
+        }
+        impl Api for Configured {
+            fn kinds(&self) -> Option<Vec<String>> {
+                Some(self.kinds.borrow().clone())
+            }
+            fn open(&self, title: &str) -> Result<String, String> {
+                self.inner.open(title)
+            }
+            fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String> {
+                self.inner.add(id, turns)
+            }
+            fn follow(
+                &self,
+                id: &str,
+                after: Option<&str>,
+                wait: Duration,
+            ) -> Result<Followed, String> {
+                self.inner.follow(id, after, wait)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let api = Configured {
+            inner: fake(),
+            kinds: RefCell::new(vec!["memory".into()]),
+        };
+        let mut events = vec![sent("m1", 1000, "Remember this", Author::default(), None)];
+        let read = |events: &[Event]| {
+            super::read(
+                &api,
+                dir.path(),
+                "p1",
+                "Search",
+                events,
+                "Marcus Webb",
+                WAIT,
+                ON,
+            )
+            .unwrap()
+        };
+        read(&events);
+        api.kinds.borrow_mut().push("coding_rule".into());
+        events.push(sent("m2", 2000, "Always test", Author::default(), None));
+        read(&events);
+        assert_eq!(*api.inner.opened.borrow(), 2);
+        let added = api.inner.added.borrow();
+        assert_eq!(added.len(), 2);
+        assert_eq!(
+            added[1].1.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["sent-m2"]
+        );
+        assert_eq!(
+            kept(dir.path())["kinds"],
+            serde_json::json!(["memory", "coding_rule"])
+        );
     }
 
     #[test]

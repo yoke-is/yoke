@@ -307,6 +307,18 @@ impl Auth {
         Ok(self.person.clone())
     }
 
+    fn local_person(&self) -> Option<Person> {
+        self.person.clone()
+    }
+
+    fn with_local_person<T>(
+        &self,
+        f: impl FnOnce(&Person) -> Result<T, String>,
+    ) -> Result<T, AuthError> {
+        let person = self.local_person().ok_or(AuthError::SignedOut)?;
+        f(&person).map_err(AuthError::Failed)
+    }
+
     /// Revoke the refresh token at Clerk, then forget it here even if Clerk can't be reached.
     pub fn sign_out(&mut self) -> Result<(), AuthError> {
         let revoked = match self.vault.get().map_err(AuthError::Failed)? {
@@ -324,6 +336,22 @@ impl Auth {
         };
         self.forget()?;
         revoked
+    }
+
+    fn end_session(
+        &mut self,
+        expected: &str,
+        f: impl FnOnce(&Person, &str) -> Result<(), String>,
+    ) -> Result<(), AuthError> {
+        let person = self.person()?.ok_or(AuthError::SignedOut)?;
+        if person.user_id != expected {
+            return Err(AuthError::Failed(
+                "The signed-in account changed. Close this confirmation and try again.".into(),
+            ));
+        }
+        let token = self.access_token()?;
+        f(&person, &token).map_err(AuthError::Failed)?;
+        self.forget()
     }
 
     fn forget(&mut self) -> Result<(), AuthError> {
@@ -661,6 +689,29 @@ fn browser_grant(
     grant
 }
 
+/// Keep the identity and token together while an account operation runs.
+pub fn with_session<T>(f: impl FnOnce(&Person, &str) -> Result<T, String>) -> Result<T, AuthError> {
+    with(|a| {
+        let person = a.person()?.ok_or(AuthError::SignedOut)?;
+        let token = a.access_token()?;
+        f(&person, &token).map_err(AuthError::Failed)
+    })
+}
+
+/// Inspect local account state without loading a profile or refreshing its token.
+/// The auth lock keeps the identity stable until the callback completes.
+pub fn with_local_person<T>(f: impl FnOnce(&Person) -> Result<T, String>) -> Result<T, AuthError> {
+    with(|a| a.with_local_person(f))
+}
+
+/// Run a destructive account operation before forgetting the session, under one lock.
+pub fn end_session(
+    expected: &str,
+    f: impl FnOnce(&Person, &str) -> Result<(), String>,
+) -> Result<(), AuthError> {
+    with(|a| a.end_session(expected, f))
+}
+
 pub fn access_token() -> Result<String, AuthError> {
     with(|a| a.access_token())
 }
@@ -987,6 +1038,111 @@ mod tests {
     }
 
     #[test]
+    fn local_memory_reads_work_with_an_expired_token_and_offline_refresh() {
+        use crate::memory_account::{Account, Credential, Http, Vault as MemoryVault};
+        struct SavedKey;
+        impl MemoryVault for SavedKey {
+            fn get(&self, user: &str) -> Result<Option<Credential>, String> {
+                assert_eq!(user, "user_1");
+                Ok(Some(Credential {
+                    raw_key: "spk_test_local_fake".into(),
+                    key_id: "key_local_fake".into(),
+                }))
+            }
+            fn set(&self, _: &str, _: &Credential) -> Result<(), String> {
+                panic!("local reads must not write credentials")
+            }
+            fn clear(&self, _: &str) -> Result<(), String> {
+                panic!("local reads must not clear credentials")
+            }
+        }
+        let offline = Arc::new(AtomicBool::new(false));
+        let fail = offline.clone();
+        let token = format!("h.{}.s", B64.encode(br#"{"sub":"user_1"}"#));
+        let (cfg, seen) = fake_clerk(move |path, _| {
+            if fail.load(Ordering::SeqCst) {
+                return (503, "{}".into());
+            }
+            match path {
+                "/oauth/token" => (
+                    200,
+                    format!(r#"{{"access_token":"{token}","expires_in":3600}}"#),
+                ),
+                "/oauth/userinfo" => (200, r#"{"sub":"user_1","name":"Pat"}"#.into()),
+                _ => (404, "{}".into()),
+            }
+        });
+        let vault = Mem::default();
+        vault.set("fake-refresh").unwrap();
+        let relay = Http::new(cfg.issuer.clone(), String::new());
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        assert_eq!(auth.person().unwrap().unwrap().user_id, "user_1");
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            2,
+            "token and initial profile lookup"
+        );
+        auth.access.as_mut().unwrap().renew_at = SystemTime::UNIX_EPOCH;
+        offline.store(true, Ordering::SeqCst);
+        seen.lock().unwrap().clear();
+        // Account discovery can still resolve a saved session on first use; a known
+        // profile remains local even when its access token needs renewal.
+        assert_eq!(auth.person().unwrap().unwrap().user_id, "user_1");
+        assert!(seen.lock().unwrap().is_empty());
+        let dir = tempfile::tempdir().unwrap();
+        let account = Account::new(dir.path(), "user_1", &SavedKey, &relay).unwrap();
+        account.ensure().unwrap();
+        account.set_enabled("off", false).unwrap();
+        let cache = account.root.join("memory").join("on.json");
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        std::fs::write(&cache, "retained local cache").unwrap();
+
+        auth.with_local_person(|person| {
+            let local = Account::new(dir.path(), &person.user_id, &SavedKey, &relay)?;
+            assert!(local.enabled("on")?);
+            assert!(!local.enabled("off")?);
+            assert_eq!(local.key()?.unwrap().key_id, "key_local_fake");
+            assert_eq!(
+                std::fs::read_to_string(&cache).unwrap(),
+                "retained local cache"
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "local reads contacted the service"
+        );
+        assert!(
+            auth.access_token().is_err(),
+            "the fake must refuse token refresh"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        seen.lock().unwrap().clear();
+        auth.forget().unwrap();
+        assert_eq!(auth.local_person(), None);
+        assert_eq!(
+            auth.with_local_person(|_| panic!("signed-out local callback ran")),
+            Err::<(), _>(AuthError::SignedOut)
+        );
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn local_identity_does_not_load_an_unresolved_profile() {
+        let (cfg, seen) = fake_clerk(|_, _| (503, "{}".into()));
+        let vault = Mem::default();
+        vault.set("fake-refresh").unwrap();
+        let auth = Auth::new(cfg, Box::new(vault));
+        assert_eq!(auth.local_person(), None);
+        assert_eq!(
+            auth.with_local_person(|_| panic!("unresolved identity was used")),
+            Err::<(), _>(AuthError::SignedOut)
+        );
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn invalid_grant_signs_out() {
         let (cfg, _) = fake_clerk(|_, _| (400, r#"{"error":"invalid_grant"}"#.into()));
         let vault = Mem::default();
@@ -995,6 +1151,30 @@ mod tests {
         assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
         assert_eq!(vault.get().unwrap(), None);
         assert_eq!(auth.person(), Ok(None));
+    }
+
+    #[test]
+    fn destructive_confirmation_cannot_follow_a_different_account() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        assert!(auth
+            .end_session("user_other", |_, _| panic!(
+                "must not act on the new account"
+            ))
+            .is_err());
+        assert!(vault.get().unwrap().is_some());
+        assert!(auth
+            .end_session("user_1", |_, _| Err("offline".into()))
+            .is_err());
+        assert!(vault.get().unwrap().is_some());
+        auth.end_session("user_1", |p, _| {
+            assert_eq!(p.user_id, "user_1");
+            Ok(())
+        })
+        .unwrap();
+        assert!(vault.get().unwrap().is_none());
     }
 
     #[test]
