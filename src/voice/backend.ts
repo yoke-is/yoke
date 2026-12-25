@@ -3,7 +3,6 @@
 // supply their own.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { called } from "../called";
 
 export type MicAuth = "not-determined" | "denied" | "restricted" | "authorized";
 
@@ -136,9 +135,7 @@ export function tauriVoiceBackend(): VoiceBackend {
   };
   const call = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
     try {
-      const result = await invoke<T>(cmd, args);
-      called(cmd, result);
-      return result;
+      return await invoke<T>(cmd, args);
     } catch (e) {
       throw toVoiceError(e);
     }
