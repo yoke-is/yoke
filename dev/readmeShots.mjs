@@ -108,7 +108,7 @@ try {
     }, { answers, projects, thread, id: PROJECT });
     await page.goto(`${url.href}?signedin=1&silent=1&update=none&relay=up`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    await page.evaluate(async (v) => (await import('/src/app.ts')).setView(v), view);
+    await page.evaluate(async (v) => { localStorage.setItem('yoke.ship', 'deploys'); (await import('/src/app.ts')).setView(v); }, view);
     return page;
   };
   const save = async (page, name, words, height = 800) => {

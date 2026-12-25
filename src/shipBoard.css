@@ -1,0 +1,52 @@
+/* Ship: its bar (Board | Deploys), and the Board of pull requests over their tasks. */
+.ship-bar { box-sizing: border-box; flex-wrap: wrap; min-height: var(--sub-bar-h); row-gap: 4px; padding-left: var(--channel-inset); }
+.ship-bar .ship-fold-all { text-decoration: underline; text-underline-offset: 2px; }
+.ship-bar .ship-about { flex: 1 1 0; min-width: 160px; margin: 0; text-align: right; color: var(--muted); overflow-wrap: anywhere; }
+.ship-bar .ship-refresh { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+.ship-bar .ship-refresh:disabled { text-decoration: none; }
+/* Deploys keeps its own padding; the bar spans it and stays at the top as the page scrolls. */
+.deploy-view:has(> .ship-bar) { padding-top: 0; }
+.deploy-view > .ship-bar { position: sticky; top: 0; z-index: 2; margin: 0 -32px 28px; }
+
+.ship-board { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; font-size: 13px; }
+.ship-board ul { list-style: none; margin: 0; padding: 0; }
+.ship-board p { margin: 0; }
+/* Columns stay readable; the board scrolls sideways when they no longer fit, as Build's does. */
+.ship-columns { display: grid; grid-template-columns: repeat(3, minmax(200px, 1fr)); flex: 1; min-height: 0; overflow-x: auto; padding: 14px 16px; }
+.ship-column { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0 12px; border-left: 1px solid var(--rule); }
+.ship-column:first-child { border-left: 0; }
+.ship-column h3 { margin: 6px 0 4px; font: 600 13px/1.3 var(--text); }
+.ship-column h3 span { margin-left: 4px; font-weight: 400; }
+/* Room for one line in every column, so their first rows line up. */
+.ship-lines { min-height: 16px; margin-bottom: 10px; font-size: 12px; line-height: 16px; color: var(--muted); }
+/* A word longer than its column wraps: overflow-y alone would let the column scroll sideways to it. */
+.ship-cards { display: flex; flex-direction: column; gap: 14px; flex: 1; min-height: 0; overflow-y: auto; overflow-wrap: anywhere; }
+.ship-cards > li { flex: none; min-width: 0; }
+.ship-pr-head { display: flex; align-items: flex-start; gap: 6px; }
+.ship-fold { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 24px; color: var(--muted); cursor: pointer; }
+.ship-board .pr-pill { flex: none; max-width: 60%; min-height: 24px; padding: 2px 7px; border: 1px solid var(--rule-strong); border-radius: 5px; background: var(--white); color: var(--ink); font: 600 12.5px/1.2 var(--text); }
+/* The column says the state. */
+.ship-board .pr-pill .pr-state { display: none; }
+.ship-pr-title { min-width: 0; padding-top: 3px; line-height: 18px; color: var(--muted); }
+.ship-draft { margin-left: 6px; padding: 1px 5px; border: 1px solid var(--rule); border-radius: var(--radius-chip); font-size: 11px; }
+.ship-pr-count { margin-left: 6px; font-size: 12px; }
+.ship-board .ship-pr-note { margin: 4px 0 0 24px; font-size: 12px; line-height: 16px; color: var(--muted); }
+/* The line that ties a pull request to its tasks. */
+.ship-board .ship-tasks { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 0 8px; padding: 0 1px 1px 15px; border-left: 1px solid var(--rule); }
+.ship-task { position: relative; padding: 9px 10px; border-radius: 7px; background: var(--white); box-shadow: 0 0 0 1px var(--rule); cursor: pointer; }
+.ship-task::before { content: ""; position: absolute; left: -15px; top: 20px; width: 14px; border-top: 1px solid var(--rule); }
+.ship-task:hover { box-shadow: 0 0 0 1px var(--rule-strong); }
+.ship-task-title { display: block; width: 100%; margin: 6px 0 0; text-align: left; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; cursor: pointer; }
+.ship-board .ship-task-status { margin-top: 4px; font-size: 12px; color: var(--muted); }
+.ship-more { padding-left: 24px; }
+.ship-more button { text-decoration: underline; text-underline-offset: 2px; }
+.ship-message { margin: 48px auto; padding: 0 16px; max-width: 480px; text-align: center; color: var(--muted); overflow-wrap: anywhere; }
+.ship-message > :not(:first-child) { margin-top: 12px; }
+.ship-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 16px; border-bottom: 1px solid var(--rule); background: var(--side); }
+/* Phone width (a browser only): the columns stack and the board scrolls down. */
+@media (max-width: 720px) {
+  .ship-columns { display: block; overflow: hidden auto; padding: 12px 6px; }
+  .ship-column { padding: 0 8px 16px; border-left: 0; }
+  .ship-column + .ship-column { padding-top: 10px; border-top: 1px solid var(--rule); }
+  .ship-cards { overflow: visible; }
+}

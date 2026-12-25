@@ -66,7 +66,8 @@ export function rereadPrPills(root: ParentNode): void {
   for (const pill of root.querySelectorAll('.pr-pill:not([data-state="merged"])')) reads.get(pill)?.();
 }
 
-export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | null, invoke: Invoke = invokeApp): HTMLElement {
+/** `known`: the state the caller has just read, with its repository, so none is asked for here. */
+export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | null, invoke: Invoke = invokeApp, known?: { repo: string; state: "open" | "merged" }): HTMLElement {
   let repo = ref.repo;
   let url = ref.url ?? (repo?.includes("/") ? `https://github.com/${repo}/pull/${ref.number}` : null);
   const status = h("span", { class: "pr-state" }, " · …");
@@ -90,6 +91,11 @@ export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | nu
     else delete pill.dataset.state;
     status.textContent = ` · ${state ?? "state unavailable"}`;
   };
+  if (known) {
+    mark(known.state);
+    pill.title = `${known.repo}#${ref.number} · ${known.state} · Open on GitHub`;
+    return pill;
+  }
   const refresh = async (retries: number) => {
     if (!url) {
       const destination = await read(project, repo, ref.number, invoke, true);

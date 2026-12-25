@@ -21,7 +21,7 @@ import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
 import { agentsPanel, agentsPanelOpener } from "./components/agentsPanel";
 import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogPanel";
-import { deployView } from "./components/deployView";
+import { shipView } from "./components/shipView";
 import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
@@ -239,7 +239,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
       // The way back to installing tools and opening a first kitchen.
       state.loaded && !browserGuest ? button("Set up this Mac", () => void startSetup(), "link") : null,
     );
-  else if (state.view === "deploy" && !guest) main = deployView(p);
+  else if (state.view === "deploy" && !guest) main = shipView(p);
   else if (state.view === "shipped" && !guest) main = shippedView(p);
   else if (admittedOwner(p.id) && (state.view === "deploy" || state.view === "shipped")) {
     const deploy = state.view === "deploy";

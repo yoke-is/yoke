@@ -11,6 +11,7 @@ const REGULAR = 'rgb(255, 255, 255) on rgb(21, 20, 15)';
 const CALL_OUT = 'rgb(21, 20, 15) on rgb(255, 178, 0)';
 const RED = 'rgb(255, 255, 255) on rgb(138, 28, 18)';
 const view = (name) => (page) => page.evaluate(async (v) => (await import('/src/app.ts')).setView(v), name);
+const deploys = (page) => page.evaluate(async () => { localStorage.setItem('yoke.ship', 'deploys'); (await import('/src/app.ts')).setView('deploy'); });
 
 const PAGES = [
   ['settings', '', openSettings, { 'section.autonomy button:text-is("Save autonomy")': REGULAR }],
@@ -19,8 +20,8 @@ const PAGES = [
     await page.locator('.board-view .card:has-text("Ask for microphone access") > button.t').click();
     await page.locator('.drawer .blocked-button').click();
   }, { '.unblock-actions .approve': CALL_OUT }],
-  ['deploy', '', view('deploy'), { '.deploy-refresh': REGULAR, '.deploy-site': CALL_OUT }],
-  ['deploy-stop', '?site=live&ci=pr', view('deploy'), { '.deploy-take-down': RED, '.ci-close': RED }],
+  ['deploy', '', deploys, { '.deploy-refresh': REGULAR, '.deploy-site': CALL_OUT }],
+  ['deploy-stop', '?site=live&ci=pr', deploys, { '.deploy-take-down': RED, '.ci-close': RED }],
   ['waiting', '?members=1&relay=up', async () => {}, { '.agent-prompt[aria-label$="waiting to join"] .options .btn:not(.primary)': RED }],
   ['node-agent', '', async (page) => {
     await page.locator('.panel-add-agent').click();

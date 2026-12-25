@@ -348,6 +348,8 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
 
 /** The list each project's facts were last taken from. */
 const noted = new Map<string, Bead[]>();
+/** Whether the project's tasks are read: `notedBeads` is empty both before that and with no tasks. */
+export const beadsNoted = (projectId: string): boolean => noted.has(projectId);
 /** That list: empty until one is read. */
 export const notedBeads = (projectId: string): readonly Bead[] => noted.get(projectId) ?? [];
 /** Project id → the number of the newest task-list read `noteBeads` took (see beadsRead). */

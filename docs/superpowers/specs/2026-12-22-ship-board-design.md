@@ -15,7 +15,7 @@ The sketch has three columns, PR headings in each, and the Board's own task card
 
 ## 2. The screen
 
-Ship (the `deploy` view today, renamed by the header work) gets a switch: **Board** and **Deploys**. Deploys is today's page, unchanged: preview deploys, access, history, the deployment note, Knightwatch, CI and shipping stats. A project with a GitHub repository opens on Board. One without shows Deploys alone, with no switch.
+Ship (the `deploy` view today, renamed by the header work) gets a switch: **Board** and **Deploys**. Deploys is today's page, unchanged: preview deploys, access, history, the deployment note, Knightwatch, CI and shipping stats. Ship opens on Board, and then on whichever of the two was picked last; the switch always shows. The row under the header names the repository the board follows: "acme/notes · Read from GitHub 1 minute ago". When the project's folder holds other GitHub repositories it adds "Not shown: acme/site", naming each one, so the board never looks complete when it isn't.
 
 Three columns by default, named as DROdio did. A project can add one stage between the last two (§5).
 
@@ -35,6 +35,8 @@ Three columns by default, named as DROdio did. A project can add one stage betwe
 - Order: newest change first. A column draws 50 PRs and then Show more, with the count of all it holds in its heading. Nothing here waits on the person, so this hides no action.
 - At phone width the columns stack, as the Board's do.
 - **Before the first answer:** "Reading pull requests…". If that read fails: "Couldn't read pull requests from GitHub", with Try again. A repository with no pull requests says "No pull requests yet". Deploys is one press away in each case.
+- **No repository to follow (`no_repo`):** one message replaces the columns. With repositories in `other_repos`: "This folder has several repositories and Yoke can't tell which to show", then their names. With none: "No GitHub repository in this project's folder". Letting the host pick one is not in this version.
+- **One merged pull request Yoke can't check:** when what shipped is known but `delivered` is in its `unknown`, it stays under Merged and its own row says why.
 
 Read-only: no dragging, because a card's column is a fact read from GitHub.
 
@@ -101,7 +103,7 @@ Yoke finds the stages; the host turns one on. None is added by itself, because t
 
 A PR shows once, in the furthest column that it is known to have reached. One stage at most, so there is no order to get wrong. It costs one more comparison, checked as in §4. If it can't be read, its column says so and its PRs stay under Merged. The Merged column's second line says "Not on web-staging" only when that is known for every PR in it. The stage is removed from its own heading. Making its environment the one that counts as production removes the stage in the same change, and the same Undo brings both back. Adding and removing go in the same file and log as the host's choice, with Undo.
 
-A project with no GitHub repository has no Ship board in this version. Its tasks have no pull request to follow, so any column would be a guess.
+A project with no GitHub repository has no columns in this version, and its Board says so (§2). Its tasks have no pull request to follow, so any column would be a guess.
 
 ## 6. Reading GitHub
 

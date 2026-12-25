@@ -205,6 +205,11 @@
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
 //   sharedlist=down|once  Settings' Shared projects can't be read at all, or only the first time
+//   shipboard=STATE     Ship's Board: with no flag, four pull requests on the sample's tasks; other also
+//                       names a repository it doesn't show, several and none find no repository to
+//                       show, failed can't read GitHub, ask can't tell what is in production, cut
+//                       can't check one merged pull request, many has 300 open ones, long has
+//                       words longer than a column, empty has no pull request
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
 //   signedin            starts signed in, as Ana Lee. host_name and the host's own posts, comments and
@@ -273,6 +278,7 @@ import { AGENT_SESSIONS_KEY, MOCK_TICKETS, mockAgentAliases, registerMockAgent, 
 import { terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
+import { mockShipBoard } from "./mockShipBoard";
 import { IDS_SHOWN_MESSAGE, itemShareMock, madeBeforeMock } from "./mockItemShare";
 import { streamMock } from "./mockStreams";
 import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
@@ -4081,6 +4087,16 @@ mockIPC(async (cmd, args) => {
       return [2, 12, 39].find((_, i) => Date.now() - Date.parse(String(a.since)) < [10, 40, 100][i] * 86_400_000) ?? null;
     case "deploy_note_read":
       return mockDeployNote;
+    case "ship_board": {
+      // `window.__shipFails` makes a later read fail; `window.__shipHold`, a promise, holds one open.
+      const w = window as unknown as { __shipFails?: boolean; __shipHold?: Promise<void>; __shipReads?: number };
+      w.__shipReads = (w.__shipReads ?? 0) + 1;
+      await w.__shipHold;
+      if (mockStop.stopped) throw { kind: "failed", message: "Everything is stopped, so pull requests weren't read." };
+      const how = params.get("shipboard");
+      if (w.__shipFails ?? how === "failed") throw { kind: "failed", message: "Couldn't read pull requests from GitHub." };
+      return mockShipBoard(how);
+    }
     case "deploy_inspect":
       if (params.get("shipping") === "error") throw { kind: "failed", message: "mock offline" };
       return {

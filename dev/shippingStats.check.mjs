@@ -51,6 +51,7 @@ try {
       const project = state.projects.find((p) => p.id === state.selected);
       if (project) project.name = "Yoke";
     }
+    localStorage.setItem("yoke.ship", "deploys");
     setView("deploy");
   }, real);
   const section = page.getByRole("region", { name: "Shipped by person" });
