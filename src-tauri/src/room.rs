@@ -7295,9 +7295,8 @@ impl Sous for AppSous<'_> {
         let tasks = task_beads(&st.agents, &words, beads);
         drop(words);
         let signed_in = crate::auth::person().ok().flatten();
-        let mine = (signed_in.as_ref())
-            .map(|me| crate::owners::accounts_of(self.bridge.store(), me))
-            .unwrap_or_default();
+        let mine =
+            (signed_in.as_ref()).map(|me| crate::owners::accounts_of(self.bridge.store(), me));
         let host = shared_host(signed_in, &self.bridge.host_author().name);
         let jobs = self.jobs();
         let read = self.read.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -7310,7 +7309,7 @@ impl Sous for AppSous<'_> {
             .map_err(|e| eprintln!("yoke: room job status: {e}"))
             .ok()
         });
-        let mut v = shared_agents(st, &p.chief, &tasks, &host, &mine);
+        let mut v = shared_agents(st, &p.chief, &tasks, &host, mine.as_ref());
         if let (Some(jobs), Some(o)) = (jobs, v.as_object_mut()) {
             o.insert("jobs".into(), serde_json::json!(jobs));
             o.insert("job_status".into(), serde_json::json!(status));
@@ -7519,14 +7518,15 @@ const ACCOUNTS: &str = "owner_accounts";
 /// Being away longer than the backlog (500 frames or 24 h) still loses what scrolled out.
 /// `chief` is what the host calls the project's Concierge ("" for the default name).
 /// `tasks`: the bead each agent's ticket names, shown to guests as `task`.
-/// `host`: whose messages the host's are, to guests. `mine`: the host's accounts.
+/// `host`: whose messages the host's are, to guests. `mine`: the host's accounts;
+/// `None` when they are signed out or can't be read now, so whose each agent is isn't said.
 /// It also holds `ACCOUNTS`, for the room alone: `HostRoom::whose` turns it into what guests see.
 fn shared_agents(
     mut st: crate::bridge::KitchenStatus,
     chief: &str,
     tasks: &BTreeMap<String, String>,
     host: &SharedHost,
-    mine: &BTreeSet<String>,
+    mine: Option<&BTreeSet<String>>,
 ) -> serde_json::Value {
     let mut accounts = BTreeMap::new();
     st.agents.iter_mut().for_each(|a| {
@@ -7543,7 +7543,11 @@ fn shared_agents(
                 };
             }
             if let Some(id) = owner.user_id.take() {
-                let whose = if mine.contains(&id) { HOST.into() } else { id };
+                let whose = if mine.is_some_and(|m| m.contains(&id)) {
+                    HOST.into()
+                } else {
+                    id
+                };
                 accounts.insert(a.name.clone(), whose);
             }
         }
@@ -7560,7 +7564,9 @@ fn shared_agents(
     if let Some(o) = v.as_object_mut() {
         o.insert("chief".into(), chief.trim().into());
         o.insert("host".into(), serde_json::json!(host));
-        o.insert(ACCOUNTS.into(), serde_json::json!(accounts));
+        if mine.is_some() {
+            o.insert(ACCOUNTS.into(), serde_json::json!(accounts));
+        }
     }
     v
 }
@@ -10004,7 +10010,7 @@ pub(crate) mod tests {
             kitchen_id: "k".into(),
             agents: vec![],
         };
-        let sent = |chief| shared_agents(st(), chief, &BTreeMap::new(), &drodio(), &mine());
+        let sent = |chief| shared_agents(st(), chief, &BTreeMap::new(), &drodio(), Some(&mine()));
         assert_eq!(sent(" AD ")["chief"], "AD");
         assert_eq!(sent("")["chief"], "");
     }
@@ -10064,7 +10070,7 @@ pub(crate) mod tests {
             kitchen_id: "k".into(),
             agents: vec![],
         };
-        let sent = shared_agents(st, "", &BTreeMap::new(), &host, &mine());
+        let sent = shared_agents(st, "", &BTreeMap::new(), &host, Some(&mine()));
         let shown = serde_json::json!({"name": "DROdio", "photo": host.photo});
         assert_eq!(sent["host"], shown);
     }
@@ -10083,7 +10089,7 @@ pub(crate) mod tests {
                 ..Default::default()
             }],
         };
-        let v = shared_agents(st, "", &BTreeMap::new(), &drodio(), &mine());
+        let v = shared_agents(st, "", &BTreeMap::new(), &drodio(), Some(&mine()));
         assert_eq!(v["agents"][0]["owner"]["name"], "DROdio");
         assert_eq!(v["agents"][0]["owner"]["this_mac"], false);
         assert!(v["agents"][0]["owner"].get("user_id").is_none());
@@ -10110,7 +10116,11 @@ pub(crate) mod tests {
                 owned("Ada", "user_3"),
             ],
         };
-        let v = shared_agents(st, "", &BTreeMap::new(), &drodio(), &mine());
+        // A profile that can't be read now: nothing is said, rather than that they are no one's.
+        let unread = shared_agents(st.clone(), "", &BTreeMap::new(), &drodio(), None);
+        assert_eq!(unread.get(ACCOUNTS), None);
+        assert!(!unread.to_string().contains("user_2\""), "{unread}");
+        let v = shared_agents(st, "", &BTreeMap::new(), &drodio(), Some(&mine()));
         let names: Vec<&str> = v["agents"]
             .as_array()
             .unwrap()
@@ -10175,7 +10185,7 @@ pub(crate) mod tests {
             vec![(&"app".to_string(), &"yoke-7k2.4".to_string())],
             "only a bead id the board knows"
         );
-        let v = shared_agents(st, "", &tasks, &drodio(), &mine());
+        let v = shared_agents(st, "", &tasks, &drodio(), Some(&mine()));
         assert_eq!(v["agents"][0]["task"], "yoke-7k2.4");
         for i in 1..4 {
             assert!(v["agents"][i].get("task").is_none());
@@ -10320,13 +10330,13 @@ pub(crate) mod tests {
         assert!(h
             .snapshot(
                 "agents",
-                &shared_agents(busy(10), "", &BTreeMap::new(), &drodio(), &mine())
+                &shared_agents(busy(10), "", &BTreeMap::new(), &drodio(), Some(&mine()))
             )
             .is_some());
         assert!(
             h.snapshot(
                 "agents",
-                &shared_agents(busy(70), "", &BTreeMap::new(), &drodio(), &mine())
+                &shared_agents(busy(70), "", &BTreeMap::new(), &drodio(), Some(&mine()))
             )
             .is_none(),
             "only the clock moved"
