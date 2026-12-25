@@ -1,11 +1,11 @@
 // The toolbar on an image in a chat message: thumbs up, thumbs down and Annotate. Each one
 // answers with a reply quoting that image, so the thread keeps it and the agent gets it.
-import { ThumbsDown, ThumbsUp } from "lucide";
+import { Check, ThumbsDown, ThumbsUp } from "lucide";
 import { render } from "../app";
 import { chat, sendMessage } from "../chat";
 import { imageData, imageRef } from "../chatImages";
 import { focusKeyed, h } from "../dom";
-import { annotationScene, imageReactions, imageReference, REACTION_TEXT, type Reaction } from "../imageFeedbackLogic";
+import { annotationScene, choiceText, chosenImage, imageReactions, imageReference, REACTION_TEXT, type Reaction } from "../imageFeedbackLogic";
 import type { Project } from "../logic";
 import { encodeReply } from "../replyLogic";
 import { sourceAt } from "../replySources";
@@ -28,7 +28,7 @@ function folded(events: ChatEvent[]): Turn[] {
   return all;
 }
 
-/** The reaction buttons drawn for each image whose reaction is being sent, by image. A redraw
+/** The reaction and Choose buttons drawn for each image whose reply is being sent, by image. A redraw
  *  meanwhile makes new ones, which wait for the same send. They are marked rather than disabled:
  *  a disabled button drops the keyboard's focus. */
 const sending = new Map<string, HTMLButtonElement[]>();
@@ -41,30 +41,47 @@ export function imageTools(p: Project, key: string, panel = false): ImageTools {
     const message = sourceAt(events, key);
     if (!message) return null;
     const ref = imageReference(message, index, alt);
-    const counts = imageReactions(folded(events), ref.source, index, viewerIn(p.id));
+    const all = folded(events);
+    const counts = imageReactions(all, ref.source, index, viewerIn(p.id));
+    const latest = ref.option ? chosenImage(all, ref.id, viewerIn(p.id)) : null;
+    const chosen = latest?.source === ref.source && latest.image === index;
     const image = `${p.id}:${ref.source}:${index}`;
-    const react = (reaction: Reaction) => async () => {
-      if (sending.has(image) || counts.mine === reaction) return;
+    /** Send `text` as a reply quoting this image; `what` names it in the error a failed send shows. */
+    const reply = async (text: string, what: string) => {
+      if (sending.has(image)) return;
       sending.set(image, [...buttons]);
       buttons.forEach((b) => b.setAttribute("aria-disabled", "true"));
       let sent = false;
       try {
-        sent = (await sendMessage(p, REACTION_TEXT[reaction], encodeReply(ref), false, REACTION_TEXT[reaction], [], true)) === true;
+        sent = (await sendMessage(p, text, encodeReply(ref), false, text, [], true)) === true;
       } catch (e) {
-        console.error("reaction failed", e);
+        console.error(`${what} failed`, e);
       } finally {
-        if (!sent && !chat.sendError.has(p.id)) chat.sendError.set(p.id, "Couldn't send your reaction. Try again.");
+        if (!sent && !chat.sendError.has(p.id)) chat.sendError.set(p.id, `Couldn't send your ${what}. Try again.`);
         sending.get(image)?.forEach((b) => b.removeAttribute("aria-disabled"));
         sending.delete(image);
         render();
       }
     };
+    const react = (reaction: Reaction) => () => {
+      if (counts.mine !== reaction) void reply(REACTION_TEXT[reaction], "reaction");
+    };
     const buttons = (["up", "down"] as Reaction[]).map((r) => {
-      const b = iconButton(r === "up" ? ThumbsUp : ThumbsDown, r === "up" ? "Thumbs up" : "Thumbs down", () => void react(r)(), "image-tool");
+      const b = iconButton(r === "up" ? ThumbsUp : ThumbsDown, r === "up" ? "Thumbs up" : "Thumbs down", react(r), "image-tool");
       b.setAttribute("aria-pressed", String(counts.mine === r));
       if (sending.has(image)) b.setAttribute("aria-disabled", "true");
       return focusKeyed(b, `image-${r}:${panel ? "thread" : "chat"}:${image}`);
     });
+    // An image captioned as an option can be chosen: the reply names its letter and quotes this image.
+    const option = ref.option;
+    if (option) {
+      const choose = iconButton(Check, `Choose option ${option}`, () => {
+        if (!chosen) void reply(choiceText(option), "choice");
+      }, "image-choose");
+      choose.setAttribute("aria-pressed", String(chosen));
+      if (sending.has(image)) choose.setAttribute("aria-disabled", "true");
+      buttons.unshift(focusKeyed(choose, `image-choose:${panel ? "thread" : "chat"}:${image}`));
+    }
     sending.get(image)?.push(...buttons);
     // Attaching a drawing is the host's: a guest's window attaches nothing.
     const annotate = roleIn(p.id) === "host"

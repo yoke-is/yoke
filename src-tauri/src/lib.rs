@@ -19,6 +19,7 @@ pub mod audit;
 pub mod auth;
 pub mod autonomy_policy;
 mod autoscale;
+mod awake;
 pub mod bd_mirror;
 pub mod beads;
 mod block_starts;
@@ -95,6 +96,7 @@ pub mod nearby;
 pub mod node_local;
 pub mod node_server;
 pub mod onepassword;
+mod outbox_loop;
 pub mod owners;
 pub mod page_preview;
 pub mod page_publish;
@@ -909,11 +911,11 @@ async fn ensure_project_swarms(
     .await
 }
 
-/// What this copy of Yoke is, and the room it joined, if any.
+/// What this copy of Yoke is, and the rooms it joined.
 #[derive(Serialize)]
 struct AppMode {
     mode: guest::Mode,
-    room: Option<guest::GuestView>,
+    rooms: Vec<guest::GuestView>,
 }
 
 /// ⌃⌥⌘. from anywhere, and Stop Everything in the app menu. Both only stop: pressing either
@@ -1504,7 +1506,7 @@ async fn person_photo(photo: String) -> Option<String> {
 fn app_mode(g: GuestState<'_>) -> AppMode {
     AppMode {
         mode: g.mode(),
-        room: g.view(),
+        rooms: g.views(),
     }
 }
 
@@ -1643,15 +1645,15 @@ fn keep_opened_links(app: &tauri::AppHandle, urls: &[tauri::Url]) {
 }
 
 #[tauri::command]
-fn guest_view(g: GuestState<'_>) -> Option<guest::GuestView> {
-    g.view()
+fn guest_view(g: GuestState<'_>, id: String) -> Option<guest::GuestView> {
+    g.view(&id)
 }
 
-/// Leave the room: this Mac forgets its key and token.
+/// Leave the room `id`: this Mac forgets its key and token.
 #[tauri::command]
-async fn guest_leave(b: State<'_, Bridge>, g: GuestState<'_>) -> R<()> {
+async fn guest_leave(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<()> {
     let g = Arc::clone(g.inner());
-    blocking(&b, move |_| from_room(g.leave())).await
+    blocking(&b, move |_| from_room(g.leave(&id))).await
 }
 
 /// Canvas parts from the host since the last call, and whether to sync again.
@@ -4082,6 +4084,68 @@ fn placing<T>(app: &tauri::AppHandle, b: &KitchenBridge, id: &str, run: impl FnO
     done
 }
 
+/// What may go out of project `id`'s outbox now.
+fn outbox_gate(app: &tauri::AppHandle, stop: Arc<stop::Stop>, id: &str) -> outbox_loop::Gate {
+    use tauri::Manager as _;
+    // No controller means automatic reviews never started, so none can be in flight.
+    let reviews = app
+        .try_state::<Arc<unblocker::Controller>>()
+        .map(|r| Arc::clone(r.inner()));
+    let id = id.to_string();
+    outbox_loop::Gate::new(
+        move || stop.is_stopped(),
+        move || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id)),
+    )
+}
+
+/// Reads the outboxes the window leaves unread, and keeps macOS from napping Yoke meanwhile. Both
+/// end with Stop, and neither runs on a Mac that hosts no project.
+fn outbox_loop(app: &tauri::AppHandle, stop: &Arc<stop::Stop>) -> Arc<presence::PresenceLoop> {
+    use tauri::Manager as _;
+    let awake = Arc::new(awake::Awake::default());
+    let (held, now) = (Arc::clone(&awake), Arc::downgrade(stop));
+    stop.subscribe(move |stopped| {
+        if stopped {
+            held.set(|| now.upgrade().is_some_and(|s| !s.is_stopped()));
+        }
+    });
+    let (app, stop) = (app.clone(), Arc::clone(stop));
+    let logged = std::sync::Mutex::new(String::new());
+    presence::PresenceLoop::new(outbox_loop::EVERY, move || {
+        let b = Arc::clone(app.state::<Bridge>().inner());
+        let t = Arc::clone(app.state::<Arc<Threads>>().inner());
+        let g = Arc::clone(app.state::<Arc<guest::Guest>>().inner());
+        let hosting = std::cell::Cell::new(false);
+        let hosts = |id: &str| {
+            let hosts = g.hosts(id);
+            hosting.set(hosting.get() || hosts);
+            hosts
+        };
+        let read = |id: String| {
+            let (app, stop) = (app.clone(), Arc::clone(&stop));
+            let (b, t) = (Arc::clone(&b), Arc::clone(&t));
+            // one-shot: one read of one project's outbox
+            std::thread::spawn(move || {
+                let gate = outbox_gate(&app, stop, &id);
+                // What failed is in Yoke's log: `read_outbox` prints each new error there.
+                placing(&app, &b, &id, || {
+                    t.read_outbox(&b, &id, gate.held(), &|| gate.open())
+                });
+            });
+        };
+        let error = match outbox_loop::tick(&b, &t, outbox_loop::LATE, &hosts, &read) {
+            Ok(()) => String::new(),
+            Err(e) => e.to_string(),
+        };
+        awake.set(|| hosting.get() && !stop.is_stopped());
+        let mut logged = logged.lock().unwrap_or_else(|e| e.into_inner());
+        if !error.is_empty() && *logged != error {
+            applog::write(&format!("Reading the outboxes: {error}"));
+        }
+        *logged = error;
+    })
+}
+
 /// Collect replies to the thread's open messages; returns what was recorded after cursor
 /// `since` (the `cursor` a poll returned), or the whole thread without one.
 #[tauri::command]
@@ -4122,11 +4186,7 @@ async fn chat_outbox(
     }
     let t = Arc::clone(t.inner());
     let stop = Arc::clone(s.inner());
-    use tauri::Manager as _;
-    // No controller means automatic reviews never started, so none can be in flight.
-    let reviews = app
-        .try_state::<Arc<unblocker::Controller>>()
-        .map(|r| Arc::clone(r.inner()));
+    let gate = outbox_gate(&app, Arc::clone(&stop), &id);
     let (reader, bridge, halt, project) = (
         Arc::clone(&t),
         Arc::clone(b.inner()),
@@ -4141,11 +4201,8 @@ async fn chat_outbox(
     });
     let (sweep_bridge, sweep_stop) = (Arc::clone(b.inner()), Arc::clone(&stop));
     let result = blocking(&b, move |b| {
-        let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
-        // Checked again right before each send: a review can start or be superseded mid-poll.
-        let deliver = || !stop.is_stopped() && may();
         let mut polled = placing(&app, b, &id, || {
-            t.outbox_holding(b, &id, !may(), &deliver, since)
+            t.outbox_holding(b, &id, gate.held(), &|| gate.open(), since)
         })?
         .refer_images(&id);
         polled.errors.extend(t.activity_error(&id));
@@ -5866,12 +5923,15 @@ fn shown(items: Vec<library::Item>, host: bool) -> Vec<library::Shown> {
 }
 
 /// Keep a file, pasted text, link or recording in the project's Library, under the host's name.
+/// `message` names the chat row its words came from, if they did.
 #[tauri::command]
 async fn library_add(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
+    t: State<'_, Arc<Threads>>,
     id: String,
     item: library::NewItem,
+    message: Option<String>,
 ) -> R<library::Shown> {
     // A guest's goes to the host's app, which adds it under the guest's name if their role may.
     if g.mode_in(&id) != guest::Mode::Host {
@@ -5887,10 +5947,13 @@ async fn library_add(
         })
         .await;
     }
+    let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         let by = b.host_author().name;
         let p = b.store().get_project(&id)?;
-        Ok(library::Library::add_for(b.store(), &p.id, item, &by, chat::now_ms())?.shown(true))
+        let message = message.as_deref();
+        let now = chat::now_ms();
+        Ok(library::Library::add_here(b.store(), &t, &p.id, message, item, &by, now)?.shown(true))
     })
     .await
 }
@@ -7109,18 +7172,19 @@ async fn on_rooms<T: Send + 'static>(
         })
 }
 
-/// This Mac's copy of project `id`'s direct messages, and the signed-in person's member id there
-/// once the relay has named it: the host's own room, or the project this Mac joined.
-fn dm_store(
+/// Run `f` on this Mac's copy of project `id`'s direct messages and the signed-in person's member
+/// id there once the relay has named it: the host's own room, or a project this Mac joined.
+fn with_dms<T>(
     g: &guest::Guest,
     r: &rooms::Rooms,
     id: &str,
-) -> Result<(dm::Store, Option<String>), String> {
+    f: impl FnOnce(&dm::Store, Option<&str>) -> T,
+) -> Result<T, String> {
     if g.hosts(id) {
-        r.dms(id)
-            .ok_or_else(|| "This project isn't shared with anyone.".into())
+        let (store, me) = r.dms(id).ok_or("This project isn't shared with anyone.")?;
+        Ok(f(&store, me.as_deref()))
     } else {
-        g.dms(id).map(|(s, me)| (s, Some(me)))
+        g.with_dms(id, |store, me| f(store, Some(me)))
     }
 }
 
@@ -7162,19 +7226,15 @@ struct DmThread {
 #[tauri::command]
 async fn dm_conversations(g: GuestState<'_>, r: RoomsState<'_>, id: String) -> R<DmList> {
     on_dms(g, r, move |g, r| {
-        let (store, me) = dm_store(g, r, &id)?;
-        Ok(match me {
-            Some(me) => store
-                .conversations(&me)
-                .map(|conversations| DmList {
-                    me: Some(me),
-                    conversations,
-                })
-                .map_err(|e| e.to_string()),
-            None => Ok(DmList {
-                me: None,
-                conversations: Vec::new(),
-            }),
+        with_dms(g, r, &id, |store, me| {
+            let conversations = match me {
+                Some(me) => store.conversations(me).map_err(|e| e.to_string())?,
+                None => Vec::new(),
+            };
+            Ok(DmList {
+                me: me.map(str::to_string),
+                conversations,
+            })
         })
     })
     .await?
@@ -7193,12 +7253,16 @@ async fn dm_conversation(
     with: String,
 ) -> R<DmThread> {
     on_dms(g, r, move |g, r| {
-        let (store, me) = dm_store(g, r, &id)?;
-        let messages = match &me {
-            Some(me) => store.conversation(me, &with).map_err(|e| e.to_string())?,
-            None => Vec::new(),
-        };
-        Ok(DmThread { me, messages })
+        with_dms(g, r, &id, |store, me| {
+            let messages = match me {
+                Some(me) => store.conversation(me, &with).map_err(|e| e.to_string())?,
+                None => Vec::new(),
+            };
+            Ok(DmThread {
+                me: me.map(str::to_string),
+                messages,
+            })
+        })?
     })
     .await
 }
@@ -7208,8 +7272,7 @@ async fn dm_conversation(
 #[tauri::command]
 async fn dm_read(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: String, at: u64) -> R<()> {
     on_dms(g, r, move |g, r| {
-        let (store, _) = dm_store(g, r, &id)?;
-        store.mark_read(&with, at).map_err(|e| e.to_string())
+        with_dms(g, r, &id, |store, _| store.mark_read(&with, at))?.map_err(|e| e.to_string())
     })
     .await
 }
@@ -7259,8 +7322,7 @@ async fn dm_resend(
 #[tauri::command]
 async fn dm_forget(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: String) -> R<()> {
     on_dms(g, r, move |g, r| {
-        let (store, _) = dm_store(g, r, &id)?;
-        match store.forget(&with, chat::now_ms()) {
+        match with_dms(g, r, &id, |store, _| store.forget(&with, chat::now_ms()))? {
             Ok(true) => Ok(()),
             Ok(false) => Err(dm::NOTHING_TO_DELETE.into()),
             Err(e) => Err(e.to_string()),
@@ -7274,9 +7336,7 @@ async fn dm_forget(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: Strin
 #[tauri::command]
 async fn dm_unforget(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: String) -> R<bool> {
     on_dms(g, r, move |g, r| {
-        let (store, _) = dm_store(g, r, &id)?;
-        store
-            .unforget(&with, chat::now_ms())
+        with_dms(g, r, &id, |store, _| store.unforget(&with, chat::now_ms()))?
             .map_err(|e| e.to_string())
     })
     .await
@@ -7670,7 +7730,11 @@ async fn room_domain_remove(
 type StreamsState<'a> = State<'a, Arc<streams::Streams>>;
 
 /// The relay routes of the room stream `id` of `project` was made in.
-fn stream_api(streams: &streams::Streams, project: &str, id: &str) -> Result<relay::Api, String> {
+fn stream_api(
+    streams: &streams::Streams,
+    project: &str,
+    id: &str,
+) -> Result<streams::IfTrusted<relay::Api>, String> {
     let (relay, room) = streams
         .place(project, id)?
         .ok_or("That live stream has ended.")?;
@@ -7679,8 +7743,24 @@ fn stream_api(streams: &streams::Streams, project: &str, id: &str) -> Result<rel
 
 /// The relay routes of room `room` on `relay`. It reads nothing of `streams.json`, so it may be
 /// called while the streams are locked.
-fn stream_api_at(relay: &str, room: &str) -> Result<relay::Api, String> {
-    Ok(relay::Api::at(relay, room, relay::clerk_token()))
+fn stream_api_at(relay: &str, room: &str) -> Result<streams::IfTrusted<relay::Api>, String> {
+    Ok(stream_api_with(
+        relay,
+        room,
+        &relay::base(),
+        relay::clerk_token(),
+    ))
+}
+
+/// `stream_api_at`, for an app that uses the relay `base` and signs in with `token`: no routes on
+/// a relay it doesn't trust, so the sign-in never goes to one a file names.
+fn stream_api_with(
+    relay: &str,
+    room: &str,
+    base: &str,
+    token: relay::Token,
+) -> streams::IfTrusted<relay::Api> {
+    streams::IfTrusted(relay::trusted(relay, base).then(|| relay::Api::at(relay, room, token)))
 }
 
 /// Ends the live streams `marked` picks (a project's, or a room's): they are marked in one save,
@@ -10398,6 +10478,9 @@ pub fn run() {
             stop.govern(Arc::clone(&project_chat_loop) as Arc<dyn stop::Halt>);
             drop(chat_window.set(app.handle().clone()));
             project_chat_loop.start();
+            let outbox_loop = outbox_loop(app.handle(), &stop);
+            stop.govern(Arc::clone(&outbox_loop) as Arc<dyn stop::Halt>);
+            outbox_loop.start();
             // A split saved while stopped, or just before the last quit, is told on Resume or now.
             let split = Arc::clone(app.state::<Bridge>().inner());
             stop.govern(
@@ -10470,7 +10553,7 @@ pub fn run() {
             let a = app.clone();
             let c = app.clone();
             joined.start(
-                Arc::new(move || drop(a.emit("guest-changed", ""))),
+                Arc::new(move |id| drop(a.emit("guest-changed", id))),
                 Arc::new(move || drop(c.emit("guest-canvas", ""))),
             );
             // Whatever the mode: a guest who leaves, or a first launch, may host in
@@ -10988,6 +11071,113 @@ mod tests {
                 .collect();
         assert_eq!(waits, vec![30, 60, 120, 240, 480, 600, 600]);
         assert_eq!(super::next_stream_retry(600, true), 30);
+    }
+
+    #[test]
+    fn a_live_stream_on_an_untrusted_relay_is_forgotten_without_asking_it() {
+        use crate::streams::{StreamApi, StreamState, Streams};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let relay = format!("http://{}", l.local_addr().unwrap());
+        let d = tempfile::tempdir().unwrap();
+        // Well-formed ids, so nothing but the trust check keeps a request back.
+        let (a, b) = ("a".repeat(32), "b".repeat(32));
+        let saved: Vec<_> = [&a, &b]
+            .iter()
+            .map(|id| {
+                serde_json::json!({
+                    "id": id, "project": "p", "relay": relay, "room": "r", "token": "00",
+                    "visibility": "anyone", "hide": true, "stopping": false, "confirmed": true,
+                    "paused": false,
+                })
+            })
+            .collect();
+        std::fs::write(
+            d.path().join(crate::streams::FILE),
+            serde_json::to_string(&saved).unwrap(),
+        )
+        .unwrap();
+        let streams = Streams::new(d.path().to_path_buf());
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let token: crate::relay::Token = {
+            let asked = std::sync::Arc::clone(&asked);
+            std::sync::Arc::new(move || {
+                asked.fetch_add(1, Ordering::SeqCst);
+                Ok("tok".into())
+            })
+        };
+        let api_at = |relay: &str, room: &str| {
+            Ok(super::stream_api_with(
+                relay,
+                room,
+                "https://yoke.is",
+                token.clone(),
+            ))
+        };
+        let quiet = |when: &str| {
+            assert_eq!(
+                l.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock,
+                "nothing reached the relay: {when}"
+            );
+            assert_eq!(asked.load(Ordering::SeqCst), 0, "no sign-in read: {when}");
+        };
+        let states = || -> Vec<(String, StreamState)> {
+            let views = streams.list("p").unwrap();
+            views.into_iter().map(|v| (v.id, v.state)).collect()
+        };
+
+        // The global Stop can't pause them, so they still read as live and nothing is owed.
+        let owed = streams.retry_once(&|| true, api_at);
+        quiet("everything stopped");
+        assert!(!owed);
+        assert_eq!(
+            states(),
+            [
+                (a.clone(), StreamState::Live),
+                (b.clone(), StreamState::Live)
+            ]
+        );
+
+        assert!(streams.list("p").unwrap().iter().all(|v| v.other_server));
+
+        // Who can watch can't be changed, and nothing is left saying a change is unconfirmed.
+        let file = || std::fs::read_to_string(d.path().join(crate::streams::FILE)).unwrap();
+        let before = file();
+        let api = api_at(&relay, "r").unwrap();
+        let members = crate::item_shares::Visibility::Members;
+        assert_eq!(
+            streams.set_visibility("p", &a, members, &api, &|| false),
+            Err("This live stream is on a server Yoke doesn't use. Stop it to forget it on this Mac.".into())
+        );
+        quiet("who can watch");
+        assert_eq!(file(), before);
+
+        // Stop forgets the one it is for.
+        assert_eq!(streams.stop("p", &a, &api).unwrap(), None);
+        quiet("stop");
+        assert_eq!(states(), [(b.clone(), StreamState::Live)]);
+
+        // One marked to be ended is forgotten by the retry, which then has nothing left to do.
+        streams.end_project("p").unwrap();
+        let owed = streams.retry_once(&|| false, api_at);
+        quiet("retry");
+        assert!(!owed);
+        assert_eq!(states(), []);
+
+        let log = std::fs::read_to_string(d.path().join(crate::rooms::LINK_LOG)).unwrap();
+        let actions: Vec<_> = log
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["action"].clone())
+            .collect();
+        assert_eq!(actions, ["stream_forget", "stream_forget"]);
+
+        // The app's own lookup makes the same check.
+        assert!(!super::stream_api_at(&relay, "r").unwrap().may_ask());
+        assert!(super::stream_api_at("https://yoke.is", "r")
+            .unwrap()
+            .may_ask());
     }
 
     use super::{guest_may, UiError, GUEST_SAFE, HOST_ONLY};

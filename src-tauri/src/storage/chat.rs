@@ -2,6 +2,7 @@
 //! beyond the last acknowledged offset. A crash after upload but before the
 //! checkpoint must neither duplicate a record nor overwrite a different one.
 use super::*;
+use crate::help_tickets::cleaned;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::io::{Read, Seek, SeekFrom};
 
@@ -34,9 +35,10 @@ pub(super) fn check_folder(dir: &Path, c: &Credentials) -> Result<()> {
     Ok(())
 }
 
-// A retry may include new events. Only advance across the prefix already saved.
+// A retry may include new events. Only advance across the prefix already saved, which may still
+// hold a ticket link that `batch` doesn't.
 fn acknowledged(batch: &[u8], saved: &[u8]) -> Result<u64> {
-    if !saved.ends_with(b"\n") || !batch.starts_with(saved) {
+    if !saved.ends_with(b"\n") || !batch.starts_with(&cleaned(saved)) {
         return Err(refused(CONFLICT));
     }
     Ok(saved.len() as u64)
@@ -63,15 +65,8 @@ fn put(
                     &[&id, &pos, &batch],
                 )
                 .map_err(pg::failure)?;
-            if inserted == 0 {
-                let row = db
-                    .query_one(
-                        "SELECT events FROM yoke.chat WHERE project_id=$1 AND byte_offset=$2",
-                        &[&id, &pos],
-                    )
-                    .map_err(pg::failure)?;
-                let saved: Vec<u8> = row.try_get(0).map_err(pg::failure)?;
-                return acknowledged(batch, &saved);
+            if inserted == 1 {
+                return Ok(batch.len() as u64);
             }
         }
         Chat::WebDav => {
@@ -86,27 +81,212 @@ fn put(
                 Err(ureq::Error::Status(412, _)) => {}
                 _ => return Err(refused(DAV)),
             }
-            // A generic 200 could be a sign-in page. Check the stored bytes.
-            let reply = success(dav(dir, c, "GET", &file)?.call(), DAV)?;
-            if reply.status() != 200 {
-                return Err(refused(DAV));
-            }
-            let mut saved = Vec::new();
-            reply
-                .into_reader()
-                .take(batch.len() as u64 + 1)
-                .read_to_end(&mut saved)?;
-            return acknowledged(batch, &saved);
+            // A generic 200 could be a sign-in page: the stored bytes say.
         }
     }
-    Ok(batch.len() as u64)
+    let (events, version) = saved(dir, c, provider, id, offset, batch.len() as u64)?
+        .ok_or_else(|| refused(CONFLICT))?;
+    let n = acknowledged(batch, &events)?;
+    let clean = cleaned(&events);
+    if clean != events {
+        replace(dir, c, provider, id, offset, (&events, &version), &clean)?;
+    }
+    Ok(n)
 }
 
+/// How much of an archive has been looked through for the ticket links an earlier Yoke copied there:
+/// up to `at`, of the `to` bytes there before Yoke took them out of what it copies.
+#[derive(Serialize, Deserialize)]
+struct Looked {
+    at: u64,
+    to: u64,
+}
+
+/// The most batches one poll looks through.
+const LOOKS: usize = 10;
+
+/// The saved batch at `offset`, at most `most` bytes long, and its version for `replace`. None when
+/// the archive has none there.
+fn saved(
+    dir: &Path,
+    c: &Credentials,
+    provider: Chat,
+    id: &str,
+    offset: u64,
+    most: u64,
+) -> Result<Option<(Vec<u8>, String)>> {
+    if provider == Chat::Postgres {
+        let pos = i64::try_from(offset).map_err(|_| refused(CONFLICT))?;
+        let row = pg::connect(dir, c)?
+            .query_opt(
+                "SELECT events FROM yoke.chat WHERE project_id=$1 AND byte_offset=$2",
+                &[&id, &pos],
+            )
+            .map_err(pg::failure)?;
+        let events = row.map(|r| r.try_get(0)).transpose().map_err(pg::failure)?;
+        return Ok(events.map(|e| (e, String::new())));
+    }
+    let file = format!("{id}-{offset:020}.jsonl");
+    let reply = match dav(dir, c, "GET", &file)?.call() {
+        Err(ureq::Error::Status(404, _)) => return Ok(None),
+        reply => success(reply, DAV)?,
+    };
+    if reply.status() != 200 {
+        return Err(refused(DAV));
+    }
+    // A weak tag never matches in If-Match.
+    let version = reply.header("ETag").filter(|t| t.starts_with('"'));
+    let version = version.unwrap_or("*").to_string();
+    let mut events = Vec::new();
+    reply
+        .into_reader()
+        .take(most + 1)
+        .read_to_end(&mut events)?;
+    Ok(Some((events, version)))
+}
+
+/// Put `new` in place of `old`, the batch `saved` read at `offset`, unless it has changed since.
+fn replace(
+    dir: &Path,
+    c: &Credentials,
+    provider: Chat,
+    id: &str,
+    offset: u64,
+    (old, version): (&[u8], &str),
+    new: &[u8],
+) -> Result<()> {
+    if provider == Chat::Postgres {
+        let pos = i64::try_from(offset).map_err(|_| refused(CONFLICT))?;
+        let changed = pg::connect(dir, c)?
+            .execute(
+                "UPDATE yoke.chat SET events=$3
+                 WHERE project_id=$1 AND byte_offset=$2 AND events=$4",
+                &[&id, &pos, &new, &old],
+            )
+            .map_err(pg::failure)?;
+        return if changed == 1 {
+            Ok(())
+        } else {
+            Err(refused(CONFLICT))
+        };
+    }
+    let file = format!("{id}-{offset:020}.jsonl");
+    let put = dav(dir, c, "PUT", &file)?
+        .set("If-Match", version)
+        .set("Content-Type", "application/x-ndjson")
+        .send_bytes(new);
+    success(put, DAV)?;
+    // A generic 200 could be a sign-in page. Check the stored bytes.
+    let now = saved(dir, c, provider, id, offset, new.len() as u64)?;
+    if now.is_none_or(|(events, _)| events != new) {
+        return Err(refused(DAV));
+    }
+    Ok(())
+}
+
+/// Take the ticket links out of the batches archived before Yoke kept them out, a few each poll.
+fn clean_archived(
+    store: &Store,
+    id: &str,
+    provider: Chat,
+    log: &Path,
+    file: &Path,
+    mut looked: Looked,
+    stopped: &dyn Fn() -> bool,
+) -> Result<()> {
+    if looked.at >= looked.to {
+        return Ok(());
+    }
+    let dir = store.dir();
+    let c = credentials(dir, id)?;
+    let log = std::fs::read(log)?;
+    let left = usize::try_from(looked.at)
+        .ok()
+        .zip(usize::try_from(looked.to).ok());
+    let left = left.and_then(|(at, to)| log.get(at..to));
+    let left = left.ok_or_else(|| refused(CONFLICT))?;
+    let events = thread_events(&log);
+    let lines = shareable_lines(left, &crate::chat::private_ids(&events));
+    let mut lines = lines.as_slice();
+    for _ in 0..LOOKS {
+        if looked.at >= looked.to || stopped() || store.storage(id)?.chat != provider {
+            break;
+        }
+        let left = looked.to - looked.at;
+        let Some((events, version)) = saved(dir, &c, provider, id, looked.at, left)? else {
+            // Nothing is saved for a batch of only host-only lines. The next batch can start after
+            // any of them.
+            if let [(line, false), rest @ ..] = lines {
+                looked.at += line.len() as u64;
+                lines = rest;
+                crate::store::write_json(file, &looked)?;
+                continue;
+            }
+            // Only a batch's lines say where the next one starts.
+            crate::applog::write(&format!(
+                "{id}'s chat archive has no batch at {}, so ticket links after it weren't looked for",
+                looked.at
+            ));
+            looked.at = looked.to;
+            crate::store::write_json(file, &looked)?;
+            break;
+        };
+        let clean = cleaned(&events);
+        // An earlier Yoke saved the host-only lines too. A sign-in page or another project's batch
+        // matches neither way.
+        let n = saved_lines(lines, &clean, true)
+            .or_else(|| saved_lines(lines, &clean, false))
+            .ok_or_else(|| refused(CONFLICT))?;
+        if clean != events {
+            if stopped() {
+                break;
+            }
+            replace(
+                dir,
+                &c,
+                provider,
+                id,
+                looked.at,
+                (&events, &version),
+                &clean,
+            )?;
+            crate::applog::write(&format!(
+                "Took ticket links out of {id}'s chat archive at {}",
+                looked.at
+            ));
+        }
+        let (batch, rest) = lines.split_at(n);
+        looked.at += batch.iter().map(|(line, _)| line.len() as u64).sum::<u64>();
+        lines = rest;
+        crate::store::write_json(file, &looked)?;
+    }
+    Ok(())
+}
+
+/// Copy what the log holds past the checkpoint, then look for ticket links in what an earlier Yoke
+/// copied.
 pub(crate) fn archive(store: &Store, id: &str, stopped: &dyn Fn() -> bool) -> Result<()> {
     let provider = store.storage(id)?.chat;
     if provider == Chat::Jsonl || stopped() {
         return Ok(());
     }
+    let dir = store.dir().join("chat-archive");
+    let file = dir.join(format!("{id}.ticket-links.json"));
+    let looked = match crate::store::read_json(&file)? {
+        Some(looked) => looked,
+        None => {
+            let to = crate::store::read_json(&dir.join(format!("{id}.json")))?.unwrap_or_default();
+            let looked = Looked { at: 0, to };
+            crate::store::write_json(&file, &looked)?;
+            looked
+        }
+    };
+    copy(store, id, provider, stopped)?;
+    let log = store.dir().join("threads").join(format!("{id}.jsonl"));
+    clean_archived(store, id, provider, &log, &file, looked, stopped)
+}
+
+fn copy(store: &Store, id: &str, provider: Chat, stopped: &dyn Fn() -> bool) -> Result<()> {
     let dir = store.dir();
     let checkpoint = dir.join("chat-archive").join(format!("{id}.json"));
     let offset = crate::store::read_json::<u64>(&checkpoint)?.unwrap_or_default();
@@ -144,10 +324,7 @@ pub(crate) fn archive(store: &Store, id: &str, stopped: &dyn Fn() -> bool) -> Re
     let events: Vec<crate::chat::Event> =
         if (batch.split(|b| *b == b'\n')).any(|l| serde_json::from_slice(l).is_ok_and(about)) {
             let thread = std::fs::read(dir.join("threads").join(format!("{id}.jsonl")))?;
-            String::from_utf8_lossy(&thread)
-                .lines()
-                .filter_map(|l| serde_json::from_str(l).ok())
-                .collect()
+            thread_events(&thread)
         } else {
             Vec::new()
         };
@@ -164,9 +341,16 @@ pub(crate) fn archive(store: &Store, id: &str, stopped: &dyn Fn() -> bool) -> Re
     if stopped() || store.storage(id)?.chat != provider {
         return Ok(());
     }
-    let n = put(dir, &c, provider, id, offset, &shared)?;
+    let n = put(dir, &c, provider, id, offset, &cleaned(&shared))?;
     crate::store::write_json(&checkpoint, &(offset + local_bytes(&lines, n)))?;
     Ok(())
+}
+
+fn thread_events(thread: &[u8]) -> Vec<crate::chat::Event> {
+    String::from_utf8_lossy(thread)
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
 }
 
 /// Each whole line of `batch`, and whether it may leave this Mac: not when it is host-only. One
@@ -203,6 +387,21 @@ fn local_bytes(lines: &[(&[u8], bool)], shared: u64) -> u64 {
         local += len;
     }
     local
+}
+
+/// How many of `lines` the cleaned batch `clean` was saved from, up to the last one it holds: every
+/// line when `whole`, else only the kept ones. None when it wasn't saved from them.
+fn saved_lines(lines: &[(&[u8], bool)], clean: &[u8], whole: bool) -> Option<usize> {
+    let mut left = clean;
+    for (n, (line, keep)) in lines.iter().enumerate() {
+        if whole || *keep {
+            left = left.strip_prefix(cleaned(line).as_slice())?;
+            if left.is_empty() {
+                return Some(n + 1);
+            }
+        }
+    }
+    None
 }
 
 #[test]
