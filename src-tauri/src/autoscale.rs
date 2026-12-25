@@ -36,6 +36,27 @@ pub(crate) fn is_kept(dir: &Path, project: &str, agent: &str) -> std::io::Result
     let state: State = store::read_json(&dir.join(FILE))?.unwrap_or_default();
     Ok(state.kept.contains(&format!("{project}:{agent}")))
 }
+
+/// [`is_kept`], and true while the list can't be read, which is logged once each time that starts:
+/// auto-retire asks at every look at an idle agent.
+pub(crate) fn may_be_kept(dir: &Path, project: &str, agent: &str) -> bool {
+    static UNREAD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    let mut unread = UNREAD.lock().unwrap_or_else(|e| e.into_inner());
+    match is_kept(dir, project, agent) {
+        Ok(kept) => {
+            unread.remove(dir);
+            kept
+        }
+        Err(e) => {
+            if unread.insert(dir.into()) {
+                crate::report::record(&format!(
+                    "The Keep list can't be read, so auto-retire keeps every agent: {e}"
+                ));
+            }
+            true
+        }
+    }
+}
 type ReadinessCache = BTreeMap<String, (Instant, bool)>;
 static READINESS: LazyLock<Mutex<ReadinessCache>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
 fn cached_readiness(key: String, check: impl FnOnce() -> bool) -> bool {
