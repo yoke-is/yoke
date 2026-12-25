@@ -64,6 +64,10 @@ only when all of this holds:
   checkout or mounted disk inside the build folder;
 - for `node_modules`, neither it nor the checkout changed in the last two days.
 
+A tracker that a swarm on that Mac is set to claim its tasks from, on the second line of
+`~/.yoke/claims/SWARM`, counts like one beside the project, wherever it is. If that file or that tracker
+can't be read, nothing goes.
+
 Anything that can't be checked is kept. A run first looks and removes nothing, then takes one worktree
 at a time, checking all of it again right before each removal and once more after setting the folder
 aside; if anything in it changed meanwhile, it goes back. One run takes at most 20
@@ -77,7 +81,8 @@ folders. Source files, branches and the worktrees themselves stay.
   files elsewhere.
 - An agent that starts in a worktree in the instant after the last check can find its build output
   gone; the next build makes it again.
-- A task whose tracker isn't in the project's folder or beside it isn't recognised.
+- A task whose tracker isn't in the project's folder or beside it, and that no swarm on the Mac is set to
+  claim from, isn't recognised.
   Neither is one written another way than Yoke or bd writes it, such as `app_a1`.
 - A link deeper in another worktree than the places above, deeper in its own build folders or in its `.git`
   included, or in one that was moved by hand and that git no longer lists, isn't seen. If it leads to a build folder that goes, building that one again fixes it. Nor
