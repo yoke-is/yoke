@@ -67,7 +67,8 @@ export class Calls {
   /** The project was deleted, and its storage with it: keeps only which rooms the call server still
    *  has to delete, and nothing once there are none. */
   forget() {
-    const { state: { closing }, tries, retry_at } = this.now;
+    const { state: { call, closing: before }, tries, retry_at } = this.now;
+    const closing = call ? [...before, { id: fresh("d_"), room: call.room }] : before;
     if (closing.length) {
       this.saved = { ...NOTHING, state: { call: null, closing }, tries, retry_at, over: true };
       this.kv.put(KEY, this.saved);
@@ -109,6 +110,11 @@ export class Calls {
   /** What a member may do has changed, or they are out (`null`). */
   role(member: string, can: Can | null) {
     this.act({ is: "role", member, can });
+  }
+
+  /** Everyone with a pass to the call, whether or not they are connected to the relay. */
+  holders(): string[] {
+    return Object.keys(this.now.state.call?.passes ?? {});
   }
 
   /** Ends the call for everyone, with the project or its creator's account. */

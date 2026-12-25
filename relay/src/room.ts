@@ -1453,16 +1453,20 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.meta("kind") !== "project" || !CallServer.from(this.env)) return error("calls_off", 404);
     const actor = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
     if (!actor) return error("unauthorized", 401);
-    const access = () => (!this.meta("shares_closed") && this.shareMember(actor) ? this.access(actor.user) : undefined);
-    if (!access()) return error("not_member", 403);
+    // The project may be deleted during any wait below, its tables with it.
+    const member = () => !!this.meta("owner") && !this.deleting && !this.meta("shares_closed") && this.shareMember(actor);
+    // An emptied role is Clerk's word that they are gone, though their membership here stays.
+    const access = () =>
+      member() && this.sql.exec("SELECT 1 FROM people WHERE id = ? AND role != ''", actor.user).toArray().length ? this.access(actor.user) : undefined;
+    const read = await jsonWithin<unknown>(request);
+    if (read instanceof Response) return read;
+    if (!member()) return error("not_member", 403);
     try {
       if (!await this.person(actor.user, actor.issuer)) return error("not_member", 403);
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
     }
-    const read = await jsonWithin<unknown>(request);
-    if (read instanceof Response) return read;
     const ask = readCallAsk(read.body);
     if (!ask) return error("bad_request", 400);
     const { status, body } = await this.calls.ask(actor.user, ask, access);
@@ -2470,7 +2474,7 @@ export class Room extends DurableObject<RoomEnv> {
       ws.serializeAttachment(att);
       this.hello(ws, att);
       this.replay(ws, att);
-      if (hearsCalls(att)) this.calls.greet((text) => post(ws, text));
+      this.greetCalls(ws, att);
     }
     this.noteRole(member, had);
     return new Response(null, { status: 204 });
@@ -2545,6 +2549,10 @@ export class Room extends DurableObject<RoomEnv> {
       // A socket that kept its issuer wins over one that didn't (undefined: not kept).
       } else if (att.exp && !recheck.get(att.member)) recheck.set(att.member, att.issuer);
     }
+    // Someone in the call may have no connection here, and would otherwise never be asked about again.
+    for (const user of this.calls.holders()) {
+      if (!recheck.has(user)) recheck.set(user, this.sql.exec<{ issuer: string }>("SELECT issuer FROM people WHERE id = ?", user).toArray()[0]?.issuer || undefined);
+    }
     // Beside the rest: neither a slow directory nor a slow call server holds the other up.
     const calls = this.calls.alarm().catch((e) => console.error(`calls: the alarm failed: ${e instanceof Error ? e.name : "error"}`));
     // After the sockets, so a slow directory never holds them up; before anything below can throw,
@@ -2572,6 +2580,11 @@ export class Room extends DurableObject<RoomEnv> {
     return this.ctx
       .getWebSockets()
       .filter((ws) => ws.readyState === WebSocket.OPEN && (ws.deserializeAttachment() as Attachment).member === member);
+  }
+
+  /** Tells someone let in what the project's call is, where there can be one. */
+  private greetCalls(ws: WebSocket, att: Attachment) {
+    if (this.meta("kind") === "project" && !this.meta("shares_closed") && hearsCalls(att)) this.calls.greet((text) => post(ws, text));
   }
 
   private hello(ws: WebSocket, att: Attachment) {
@@ -2661,7 +2674,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (att.role === "host" && !this.meta("host_seen")) this.setMeta("host_seen", "1");
       this.hello(ws, att);
       this.replay(ws, att);
-      if (hearsCalls(att)) this.calls.greet((text) => post(ws, text));
+      this.greetCalls(ws, att);
       await this.schedule();
       if (!owner) await this.listFor(token.user);
       return;

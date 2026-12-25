@@ -359,6 +359,44 @@ describe("replacing the call", () => {
     expect(await server.enter(pass)).toBeUndefined();
   });
 
+  it("someone Clerk no longer knows is out of it, with no connection to the relay at all", async () => {
+    const p = await calling();
+    const bo = await p.member("bo");
+    await p.enter(p.host);
+    await p.enter(bo);
+    const { room } = (await calls(p)).call!;
+    gone.add(bo.user);
+    await later(p, 6 * 60_000);
+    // By now the call server has renewed their pass, so only a room that is gone keeps them out.
+    const { call: next } = await p.live(2);
+    expect([...server.rooms.keys()]).toEqual([next!.room]);
+    expect(next!.room).not.toBe(room);
+    gone.delete(bo.user);
+  });
+
+  it("someone found gone while the relay reads their request gets no pass", async () => {
+    const p = await calling();
+    const bo = await p.member("bo");
+    const { id } = await p.enter(p.host);
+    await p.enter(bo);
+    let write!: WritableStreamDefaultWriter<Uint8Array>;
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    write = writable.getWriter();
+    const answer = SELF.fetch(`${BASE}/api/rooms/${p.room}/call`, { method: "POST", headers: { authorization: `Bearer ${bo.token}` }, body: readable });
+    const text = new TextEncoder().encode(JSON.stringify({ op: "join", id }));
+    void write.write(text.slice(0, 5));
+    await new Promise((r) => setTimeout(r, 100));
+    gone.add(bo.user);
+    await runInDurableObject(p.stub, (_, s) => void s.storage.sql.exec("UPDATE people SET checked = 0 WHERE id = ?", bo.user));
+    expect((await p.ask(bo, { op: "join", id })).status).toBe(403);
+    await p.live(2);
+    void write.write(text.slice(5));
+    void write.close();
+    expect((await answer).status).toBe(403);
+    expect((await calls(p)).call).toMatchObject({ gen: 2, passes: {} });
+    gone.delete(bo.user);
+  });
+
   it("also when they had hung up, and not for hanging up, a promotion or someone never in it", async () => {
     const p = await calling();
     const [ada, bo, cy, vic] = [await p.member("ada"), await p.member("bo"), await p.member("cy"), await p.member("vic", "viewer")];
@@ -597,7 +635,11 @@ describe("when calls are off", () => {
     const { body: { room } } = await call(host, "POST", "/api/rooms", { org: "org_t", kind: "control" });
     const stub = env.ROOMS.get(env.ROOMS.idFromName(room)) as DurableObjectStub<Room>;
     await set({ stub } as Project, SET);
+    const phone = await socket(room, host, undefined, false);
+    await phone.until((m) => m.type === "hello");
     expect(await call(host, "POST", `/api/rooms/${room}/call`, { op: "start" })).toMatchObject({ status: 404, body: { error: "calls_off" } });
+    expect(frames(phone)).toEqual([]);
+    expect(await runInDurableObject(stub, (_, s) => s.storage.kv.get("calls"))).toBeUndefined();
   });
 });
 
@@ -615,6 +657,30 @@ it("deleting the project ends its call, and its room on the call server goes how
   await later(p, 5 * 60_000);
   expect(server.rooms.size).toBe(0);
   expect(await runInDurableObject(p.stub, (_, s) => [...s.storage.kv.list()])).toEqual([]);
+});
+
+it("a call can't start while the project is being deleted, nor outlive it", async () => {
+  const p = await calling();
+  const ada = await p.member("ada");
+  // On from before, so that a start needs no check.
+  let release = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  await runInDurableObject(p.stub, (room) => {
+    const vars = (room as unknown as { env: Record<string, unknown> }).env;
+    const real = vars.DIRECTORY as DurableObjectNamespace;
+    vars.DIRECTORY = { idFromName: (n: string) => real.idFromName(n), get: (id: DurableObjectId) => new Proxy(real.get(id), {
+      get: (to, k) => (k === "releaseRoom" ? async (r: string) => { await held; return (to as unknown as { releaseRoom(r: string): unknown }).releaseRoom(r); } : (...a: unknown[]) => (to as unknown as Record<string, (...a: unknown[]) => unknown>)[k as string](...a)),
+    }) };
+    undo.push(() => { vars.DIRECTORY = real; });
+  });
+  const pass = await p.enter(ada);
+  const deleting = call(p.host, "DELETE", `/api/rooms/${p.room}?erase=project`);
+  await p.until((s) => !s.call);
+  expect((await p.ask(ada, { op: "start" })).status).toBe(403);
+  release();
+  expect((await deleting).status).toBe(204);
+  await vi.waitFor(() => expect(server.rooms.size).toBe(0));
+  expect(await server.enter(pass)).toBeUndefined();
 });
 
 it("the creator deleting their account ends it, and no one starts another", async () => {
