@@ -99,7 +99,7 @@ fn message(event: Event) -> Option<Value> {
 /// The thread without the messages the host deleted, nor their answers, as the app's window shows
 /// it (`turns` in `src/thread.ts`). A message to several agents goes only once every send of it is
 /// deleted. A delete read from a moved project's server is recorded here the same way.
-fn undeleted(events: Vec<Event>) -> Vec<Event> {
+pub(crate) fn undeleted(events: Vec<Event>) -> Vec<Event> {
     let deleted: HashSet<String> = (events.iter())
         .filter_map(|e| match e {
             Event::Cancelled {

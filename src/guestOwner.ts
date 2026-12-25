@@ -2,6 +2,7 @@
 // secret links. Each one asks the host's app, which checks the role and does it with the host's
 // own sign-in.
 
+import { callOwner } from "./role";
 import { Link } from "lucide";
 import { call, render, state } from "./app";
 import { writeClipboard } from "./components/copyButton";
@@ -93,7 +94,7 @@ const invite = (at: At) =>
     const role = s.role;
     // The invite works once, so a refused copy shows it rather than losing it.
     await copy(call<string>("guest_invite", { id: at.room, name: at.name, role }), (url) => `Couldn't copy the invite link. Select it here instead: ${url}`);
-    s.note = `Invite link copied. They join as ${label(role)}. Works once, within 7 days; you or the project owner admit whoever opens it.`;
+    s.note = `Invite link copied. They join as ${label(role)}. Works once, within 7 days; you or ${callOwner("the project owner", at.room)} admit whoever opens it.`;
   });
 
 const members = (key: string, at: At, act: "list" | "admit" | "remove", member?: string) =>
@@ -111,7 +112,7 @@ export function ownerPeople(at: At, me: string, readOnly = false): HTMLElement {
   const photo = (address: string | null | undefined) => readOnly ? null : photoAt(address);
   const show = button(people ? "Check again" : "See who's here", () => void members(key, at, "list"), "link");
   show.disabled = busy;
-  const controls = h("div", {}, show, busy ? " · Asking the project owner's Yoke…" : null);
+  const controls = h("div", {}, show, busy ? callOwner(" · Asking the project owner's Yoke…", at.room) : null);
   if (!readOnly) {
     const pick = h("select", { class: "room-role", "aria-label": "Invite as" }, ...ROLES.map((r) => h("option", { value: r.role }, r.label))) as HTMLSelectElement;
     pick.value = st.role;
@@ -170,7 +171,7 @@ const createLink = (at: At, r: RoomRole) =>
     const url = call<LinkView[]>("guest_link", { id: at.room, name: at.name, role: r, lasts: newLasts.get(at.room) ?? null }).then((links) => {
       s.links = links;
       const l = linkFor(links, r);
-      if (!l) throw new Error("The project owner's Yoke didn't make the link; try again.");
+      if (!l) throw new Error(callOwner("The project owner's Yoke didn't make the link; try again.", at.room));
       return l.url;
     });
     await copy(url);
@@ -209,7 +210,7 @@ export function ownerLinks(at: At): HTMLElement {
   return h(
     "div",
     { class: "room" },
-    h("div", {}, show, busy ? " · Asking the project owner's Yoke…" : null),
+    h("div", {}, show, busy ? callOwner(" · Asking the project owner's Yoke…", at.room) : null),
     links ? h("label", { class: "share-lasts-row" }, "New links last ", lasts) : null,
     ...(links ? ROLE_CARDS.map(row) : []),
     linkNote ? h("div", { class: "room-note" }, linkNote) : null,

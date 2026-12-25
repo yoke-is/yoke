@@ -12,7 +12,7 @@ import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
 import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome, invitations, loadInvitations } from "./guest";
 import { waitingRoom } from "./components/waitingRoom";
-import { admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
+import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
 import { browserGuest } from "./platform";
 import { startTheme } from "./theme";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
@@ -244,10 +244,10 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   else if (state.view === "shipped" && !guest) main = shippedView(p);
   else if (state.view === "deploy" && featuresIn(p.id).deploy) {
     main = h("main", { class: "deploy-view", "aria-label": "Ship" }, h("h2", {}, "Ship"),
-      h("p", { class: "note" }, "Deploy settings for this project are on the owner’s Mac."), mergeQueueSection(p.id));
+      h("p", { class: "note" }, callOwner("Deploy settings for this project are on the owner’s Mac.", p.id)), mergeQueueSection(p.id));
   }
   else if (state.view === "shipped" && admittedOwner(p.id)) {
-    main = h("main", { class: "form-view" }, h("h2", {}, "Use"), h("p", { class: "note" }, "Shipped products for this project are listed on the owner’s Mac."));
+    main = h("main", { class: "form-view" }, h("h2", {}, "Use"), h("p", { class: "note" }, callOwner("Shipped products for this project are listed on the owner’s Mac.", p.id)));
   }
   else if (waiting && state.view === "board") main = h("main", { class: "board waiting-room" }, waiting);
   else if (waiting) main = h("main", { class: "form-view waiting-room" }, waiting);
