@@ -363,7 +363,6 @@ describe("toolbar", () => {
 
   it.each([
     ["settings", "board", "Settings", ""],
-    ["inbox", "chat", "Inbox", ""],
     ["people", "chat", "People", "Yoke › "],
     ["add", "chat", "Add project", ""],
     ["view", "library", "Library", "Yoke › "],
@@ -390,6 +389,31 @@ describe("toolbar", () => {
       } else expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
       if (mode === "people") expect(app.setView).toHaveBeenCalledWith("chat");
     } finally { stop.state = null; app.state.view = "chat"; }
+  });
+
+  it("names the person's own Inbox, not Yoke, and pressing it shows the whole Inbox again", async () => {
+    const { rereadPerson, resetSignIn } = await import("../signin");
+    const { searchInbox } = await import("./inboxView");
+    const nav = async () => (await import("./toolbar")).toolbar().querySelector('nav[aria-label="Breadcrumb"]')!;
+    app.state.mode = { kind: "inbox" };
+    try {
+      resetSignIn();
+      expect((await nav()).textContent).toBe("Your Inbox");
+      app.call.mockResolvedValueOnce({ user_id: "u1", name: "DROdio", email: "d@example.com", org: null, org_name: null } as never);
+      await rereadPerson();
+      const crumb = await nav();
+      expect(crumb.textContent).toBe("DROdio's Inbox");
+      const buttons = [...crumb.querySelectorAll("button")];
+      expect(buttons.map((b) => [b.textContent, b.getAttribute("aria-current")])).toEqual([["DROdio's Inbox", "page"]]);
+      expect(crumb.querySelector('[role="heading"][aria-level="1"]')?.textContent).toBe("DROdio's Inbox");
+      searchInbox("signing");
+      const { inboxView } = await import("./inboxView");
+      expect(inboxView().querySelector<HTMLInputElement>(".inbox-search")!.value).toBe("signing");
+      app.setMode.mockClear();
+      buttons[0].click();
+      expect(app.setMode.mock.calls).toEqual([[{ kind: "inbox" }]]);
+      expect(inboxView().querySelector<HTMLInputElement>(".inbox-search")!.value).toBe("");
+    } finally { resetSignIn(); app.state.mode = { kind: "view" }; }
   });
 
   it("names the person on their page after People, which goes back to everyone", async () => {

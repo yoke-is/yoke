@@ -1,12 +1,10 @@
 import { h, type Child } from "../dom";
 
-/** "Needs you" waits on an answer now, so it starts open; "Only you can do" is a longer checklist
- *  the person works through when they choose, so it starts closed. */
+/** Both start open: each row waits on the person. */
 export const NEEDS_YOU_TITLE = "Needs you";
 export const ONLY_YOU_TITLE = "Only you can do";
 /** A task's Needs you ? explains the section. */
 export const NEEDS_YOU_HELP = "This task waits on something only you can do. Below are what blocks it, the fix the agent proposes and what you can do. It stays in Blocked until then.";
-const STARTS_OPEN: Record<string, boolean> = { [NEEDS_YOU_TITLE]: true, [ONLY_YOU_TITLE]: false };
 const STORE_KEY = "yoke.needs.open";
 
 /** Where the person opened or closed each section, by place and title. Views redraw on every poll,
@@ -15,7 +13,7 @@ function readChosen(): Map<string, boolean> {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(STORE_KEY) ?? "{}");
     if (saved && typeof saved === "object") return new Map(Object.entries(saved).filter((e): e is [string, boolean] => typeof e[1] === "boolean"));
-  } catch { /* an unreadable entry starts every section at its default */ }
+  } catch { /* an unreadable entry starts every section open */ }
   return new Map();
 }
 let chosen: Map<string, boolean> | null = null;
@@ -48,7 +46,7 @@ export function needsDisclosure(place: string, title: string, attrs: Record<stri
   const toggle = h("button", { type: "button", class: "needs-toggle", "data-focus-key": `needs-toggle ${key}` }, ...parts);
   heading.replaceChildren(toggle);
   const section = h("section", { "aria-label": title, ...attrs, class: `${attrs.class ?? ""} needs-disclosure`.trim(), "data-needs-key": key }, heading, ...content);
-  show(section, choices().get(key) ?? STARTS_OPEN[title] ?? true);
+  show(section, choices().get(key) ?? true);
   toggle.addEventListener("click", () => {
     const open = section.classList.contains("collapsed");
     if (section.classList.contains("search-opened")) {
