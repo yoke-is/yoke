@@ -1,7 +1,7 @@
 // Back and Forward through where the person has been: the project, its view, the channel, thread and
 // task they had open there, and how far they had scrolled.
 import { render, select, setMode, setView, state } from "./app";
-import { boardLabel, boardTask, closeBoardTask, filterBoardLabel, landOn, openBead } from "./board";
+import { boardLabel, boardTask, closeBoardTask, filterBoardLabel, forgetLeftBoard, landOn, openBead } from "./board";
 import { channelGone, currentChannel, moveTo } from "./components/channelsPanel";
 import { chatTask, clearChatTask, openChatTask } from "./components/chatTaskPanel";
 import { readAt, readingPlace, type ReadingPlace } from "./components/chatView";
@@ -107,6 +107,8 @@ function restore(place: Place, chat: ReadingPlace | null) {
   const project = place.project!;
   const sameProject = state.selected === project && state.mode.kind === "view";
   const onBoard = sameProject && state.view === "board";
+  // The place says which card and label its Board had, which may not be those it was last left with.
+  if (place.view === "board") forgetLeftBoard(project);
   if (!sameProject) select(project);
   if (place.view === "board") {
     // A board already on screen opens or closes the card now; a new one opens it when it lists its tasks.

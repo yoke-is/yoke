@@ -18,6 +18,7 @@ vi.mock("./board", () => ({
   boardTask: () => board.task,
   boardLabel: () => board.label,
   filterBoardLabel: (label: string | null) => { board.label = label; },
+  forgetLeftBoard: vi.fn(),
   closeBoardTask: vi.fn(() => { board.task = null; }),
   landOn: vi.fn(() => () => { board.dropped++; }),
   openBead: vi.fn((id: string) => { board.task = id; }),
@@ -41,7 +42,7 @@ vi.mock("./components/chatView", () => ({
 }));
 import { closeThreadList, dropThread, listThreads, openThread, setThread, threadsListed } from "./threadOpen";
 import { canGoBack, canGoForward, goBack, goForward, notePlace } from "./nav";
-import { landOn, openBead } from "./board";
+import { forgetLeftBoard, landOn, openBead } from "./board";
 import { openChatTask } from "./components/chatTaskPanel";
 import { readAt } from "./components/chatView";
 
@@ -92,6 +93,16 @@ it("goes back to the Board with the label it was narrowed to", () => {
   expect(board.label).toBe("voice");
   expect(goBack()).toBe(true);
   expect(board.label).toBeNull();
+});
+
+it("goes back to another project's Board as it was then, not as it was last left", () => {
+  go(() => { app.state.mode = { kind: "view" }; app.state.selected = "a"; app.state.view = "board"; board.task = null; board.label = null; chatPanel.task = null; });
+  go(() => { app.state.selected = "b"; });
+  vi.mocked(forgetLeftBoard).mockClear();
+  app.select.mockClear();
+  expect(goBack()).toBe(true);
+  expect(forgetLeftBoard).toHaveBeenCalledWith("a");
+  expect(vi.mocked(forgetLeftBoard).mock.invocationCallOrder[0]).toBeLessThan(app.select.mock.invocationCallOrder[0]);
 });
 
 it("goes back across projects and reopens a task beside Chat", () => {

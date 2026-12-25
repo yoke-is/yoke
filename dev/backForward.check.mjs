@@ -266,6 +266,16 @@ async function run(engine) {
     await boardIs({ ...whole, task: labelled }, 'Back to the card the label was picked in');
     await back.click();
     await boardIs(whole, 'Back to the whole Board');
+    // The Board comes back as it was last left, but not when going back to an earlier place on it.
+    await app('setView', 'chat');
+    await settle();
+    await page.evaluate(async () => (await import('/src/board.ts')).filterBoardLabel('voice'));
+    await app('setView', 'board');
+    await boardIs(voice, 'The Board at the label asked for');
+    await back.click();
+    await settle();
+    await back.click();
+    await boardIs(whole, 'Back past Chat to the whole Board, not the label it was left with');
 
     await page.evaluate(() => {
       const tauri = window.__TAURI_INTERNALS__;

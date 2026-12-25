@@ -950,6 +950,8 @@ pub struct Threads {
     cancelling: Mutex<HashSet<String>>,
     /// Each thread's last outbox error, so a kitchen that stays down is logged once.
     outbox_errors: Mutex<HashMap<String, String>>,
+    /// When each project's outbox was last read, or first asked about (see `outbox_late`).
+    outbox_reads: Mutex<HashMap<String, std::time::Instant>>,
     /// Each thread's outgoing agent requests, read up to a byte of its append-only file.
     requests: Mutex<HashMap<String, agent_control::RequestIndex>>,
     /// Each thread's messages still waiting for an answer, read the same way.
@@ -1005,6 +1007,7 @@ impl Threads {
             polling: Mutex::new(HashSet::new()),
             cancelling: Mutex::new(HashSet::new()),
             outbox_errors: Mutex::new(HashMap::new()),
+            outbox_reads: Mutex::new(HashMap::new()),
             requests: Mutex::new(HashMap::new()),
             open: Mutex::new(HashMap::new()),
             looks: Mutex::new(HashMap::new()),
@@ -2446,24 +2449,60 @@ impl Threads {
         deliver: &dyn Fn() -> bool,
         since: Option<u64>,
     ) -> Result<Polled> {
+        let errors = self.read_outbox(bridge, thread, held, deliver);
+        self.snapshot(thread, since, errors)
+    }
+
+    /// Whether `thread`'s outbox isn't being read and was last read at least `after` ago. One
+    /// never read counts from the first time this is asked.
+    pub fn outbox_late(&self, thread: &str, after: std::time::Duration) -> bool {
+        let key = format!("outbox/{thread}");
+        let polling = self.polling.lock().unwrap_or_else(|e| e.into_inner());
+        if polling.contains(&key) {
+            return false;
+        }
+        drop(polling);
+        let mut reads = self.outbox_reads.lock().unwrap_or_else(|e| e.into_inner());
+        let last = reads
+            .entry(thread.to_string())
+            .or_insert_with(std::time::Instant::now);
+        last.elapsed() >= after
+    }
+
+    /// Post what the project's outbox holds, as `outbox_holding` does, without reading the thread
+    /// back; returns what failed. Does nothing while another read of the same outbox runs.
+    pub fn read_outbox(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        held: bool,
+        deliver: &dyn Fn() -> bool,
+    ) -> Vec<(String, String)> {
         // Outbox reads claim files on the source Mac. Serialize through dispatch
         // and acknowledgment as well, so overlapping polls cannot ticket twice.
         let key = format!("outbox/{thread}");
         let mut polling = self.polling.lock().unwrap_or_else(|e| e.into_inner());
         if !polling.insert(key.clone()) {
-            return self.snapshot(thread, since, Vec::new());
+            return Vec::new();
         }
         drop(polling);
-        struct Done<'a>(&'a Mutex<HashSet<String>>, String);
+        struct Done<'a>(&'a Threads, String, &'a str);
         impl Drop for Done<'_> {
             fn drop(&mut self) {
+                // Timed before it is released, so a read that just ended is never late.
                 self.0
+                    .outbox_reads
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(self.2.to_string(), std::time::Instant::now());
+                self.0
+                    .polling
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&self.1);
             }
         }
-        let _done = Done(&self.polling, key);
+        let _done = Done(self, key, thread);
         let mut errors = Vec::new();
         if let Ok(project) = bridge.store().get_project(thread) {
             let read = self.poll_outbox(bridge, thread, &project, held, deliver);
@@ -2493,7 +2532,7 @@ impl Threads {
                 );
             }
         }
-        self.snapshot(thread, since, errors)
+        errors
     }
 
     /// Record the thread's outbox outcome; whether it's a new error worth logging.
@@ -2529,7 +2568,7 @@ impl Threads {
             if let Some((alias, body)) = plow_request(&post.text) {
                 if !deliver() {
                     if held {
-                        let id = format!("plow-outbox-{}-held", post.file);
+                        let id = format!("{}{}-held", crate::audit::PLOW_HANDOFF, post.file);
                         let key = format!("{thread}/{id}");
                         let mut noted = self.held_notes.lock().unwrap_or_else(|e| e.into_inner());
                         if noted.contains(&key) {
@@ -2563,7 +2602,7 @@ impl Threads {
                     held_back = true;
                     continue;
                 };
-                let id = format!("plow-outbox-{}", post.file);
+                let id = format!("{}{}", crate::audit::PLOW_HANDOFF, post.file);
                 let event = |id: &str, role: &str, text: String| Event::Bot {
                     id: id.to_string(),
                     at: now_ms(),
