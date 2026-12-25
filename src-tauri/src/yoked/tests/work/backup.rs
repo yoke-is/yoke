@@ -26,6 +26,21 @@ fn commit(dir: &Path, file: &str) -> String {
     git(dir, &["rev-parse", "HEAD"])
 }
 
+/// A commit made in `dir` a while ago: git's times are in seconds, and one made just now can have the
+/// time of an agent's next step.
+fn commit_before(dir: &Path, file: &str) {
+    fs::write(dir.join(file), file).unwrap();
+    git(dir, &["add", file]);
+    let ident = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
+    let done = Command::new("git")
+        .args(ident)
+        .args(["-c", "commit.gpgsign=false", "commit", "-q", "-m", file])
+        .env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
+        .current_dir(dir)
+        .status();
+    assert!(done.unwrap().success());
+}
+
 const SOON: Every = Every {
     look: Duration::from_millis(100),
     again: Duration::from_millis(400),
@@ -539,11 +554,16 @@ fn a_remote_an_agent_set_before_its_first_take_is_asked_about() {
 #[test]
 fn a_project_whose_agents_were_there_before_the_node_read_its_remote_is_asked_about() {
     let mut r = project(private, SOON);
-    let mut a = r.worker("a1");
     let remote = r.at("remote.git").to_string_lossy().into_owned();
     let moved = r.at("moved").to_string_lossy().into_owned();
     git(&r.at("project"), &["clone", "-q", ".", &moved]);
     git(&r.at("moved"), &["remote", "set-url", "origin", &remote]);
+    let folder = r.at("a1").to_string_lossy().into_owned();
+    git(
+        &r.at("moved"),
+        &["worktree", "add", "-q", "--detach", &folder, "main"],
+    );
+    let mut a = r.agent("a1");
     let told = json!({"projects": [r.room], "folders": {&r.room: moved}});
     assert_eq!(body(&r.c.ask("f3", "node.follow", told))["ok"], true);
     let mut s = r.server(LEASE, json!([]));
@@ -889,7 +909,7 @@ fn a_rebase_that_isnt_done_yet_never_replaces_the_saved_work() {
     commit(&a.folder, "one");
     let two = commit(&a.folder, "two");
     s.sees(&r, "t-1", &two);
-    commit(&r.at("project"), "newer");
+    commit_before(&r.at("project"), "newer");
     let stop = ["rebase", "-q", "--exec", "false", "main"];
     let out = Command::new("git")
         .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
@@ -1010,6 +1030,7 @@ fn a_no_to_one_remote_keeps_the_yes_to_another() {
     s.sees_why(&mut r, "haven't said yet");
     assert_eq!(r.may_go("w1", true)["ok"], true);
     s.sees(&r, "t-1", &c);
+    wait_for("the push to be noted", &|| r.log_count("work.saved") == 1);
     let first = r.at("remote.git").to_string_lossy().into_owned();
     fs::create_dir(r.at("other.git")).unwrap();
     git(&r.at("other.git"), &["init", "-q", "--bare"]);
@@ -1063,7 +1084,7 @@ fn work_saved_before_the_remote_changed_isnt_said_to_be_lost_when_the_new_one_fa
 #[test]
 fn a_project_without_its_whole_history_says_its_work_cant_be_saved() {
     let mut r = project(private, SOON);
-    commit(&r.at("project"), "second");
+    commit_before(&r.at("project"), "second");
     let mut a = r.worker("a1");
     // As in a clone made with --depth 1.
     let tip = git(&r.at("project"), &["rev-parse", "main"]);
@@ -1118,8 +1139,8 @@ fn a_newer_commit_that_never_went_is_shown_after_an_earlier_one_did() {
 #[test]
 fn a_bisect_with_nothing_committed_saves_and_says_nothing() {
     let mut r = project(private, SOON);
-    commit(&r.at("project"), "second");
-    commit(&r.at("project"), "third");
+    commit_before(&r.at("project"), "second");
+    commit_before(&r.at("project"), "third");
     let mut a = r.worker("a1");
     let mut s = r.server(LEASE, json!([]));
     takes(&mut s, &mut a, "t-1", 1);
@@ -1282,7 +1303,7 @@ fn checking_out_the_persons_branch_pushes_none_of_it() {
         &r.at("project"),
         &["checkout", "-q", "-b", "my-private-idea"],
     );
-    commit(&r.at("project"), "private-notes");
+    commit_before(&r.at("project"), "private-notes");
     git(&r.at("project"), &["checkout", "-q", "main"]);
     let mut a = r.worker("a1");
     let mut s = r.server(LEASE, json!([]));
@@ -1343,7 +1364,7 @@ fn the_next_agent_rebasing_the_earlier_work_is_saved_on_top() {
     takes(&mut s, &mut a, "t-1", 1);
     let one = commit(&a.folder, "one");
     s.sees(&r, "t-1", &one);
-    commit(&r.at("project"), "newer");
+    commit_before(&r.at("project"), "newer");
     let mut b = r.worker("b1");
     assert_eq!(
         takes(&mut s, &mut b, "t-1", 2)["earlier_work"]["commit"],
@@ -1507,7 +1528,7 @@ fn a_task_finished_in_the_middle_of_a_rebase_is_shown_and_a_branch_begun_there_g
     takes(&mut s, &mut a, "t-1", 1);
     let one = commit(&a.folder, "one");
     s.sees(&r, "t-1", &one);
-    commit(&r.at("project"), "newer");
+    commit_before(&r.at("project"), "newer");
     rebase_stops(&a.folder);
     s.sees_why(&mut r, "in the middle of");
     // Left for a branch of its own, with the rebase never ended.
@@ -1524,7 +1545,7 @@ fn a_task_finished_in_the_middle_of_a_rebase_is_shown_and_a_branch_begun_there_g
     takes(&mut s, &mut b, "t-2", 2);
     let one = commit(&b.folder, "three");
     s.sees(&r, "t-2", &one);
-    commit(&r.at("project"), "newest");
+    commit_before(&r.at("project"), "newest");
     rebase_stops(&b.folder);
     s.sees_why(&mut r, "in the middle of");
     finishes(&mut s, &mut b, "t-2");
@@ -1640,4 +1661,163 @@ fn a_finish_out_of_time_keeps_a_reason_that_stands() {
     looks(&mut s);
     let why = r.why();
     assert!(why.contains("Another agent works"), "{why}");
+}
+
+/// What an agent runs in its folder, whatever comes of it.
+fn sh(dir: &Path, script: &str) {
+    let out = Command::new("bash")
+        .args(["-c", script])
+        .envs([
+            ("GIT_AUTHOR_NAME", "T"),
+            ("GIT_AUTHOR_EMAIL", "t@example.com"),
+        ])
+        .envs([("GIT_COMMITTER_NAME", "T")])
+        .envs([("GIT_COMMITTER_EMAIL", "t@example.com")])
+        .envs([("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_EDITOR", "true")])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    println!("{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// The person's own branch, from before any task, which no remote has.
+fn persons_branch(r: &Rig) -> String {
+    let p = r.at("project");
+    let old = "export GIT_COMMITTER_DATE=2001-01-01T00:00:00Z; git checkout -q -b idea; for f in p1 p2; do echo $f > $f; git add $f; git commit -q -m $f; done; git checkout -q main";
+    sh(&p, old);
+    git(&p, &["rev-parse", "idea"])
+}
+
+#[test]
+fn a_command_that_ends_at_the_persons_own_commit_sends_none_of_it() {
+    for run in [
+        "git rebase -x true main",
+        "git checkout -q idea; GIT_SEQUENCE_EDITOR='sed -i.bak s/^pick/edit/' git rebase -i main; git rebase --continue; git rebase --continue",
+        "git checkout -q idea; git format-patch -1 --stdout --root main > ../p; git am ../p; git am --abort",
+        "git checkout -q main; git cherry-pick --ff main..idea",
+        "git update-ref HEAD main; git update-ref HEAD idea",
+    ] {
+        let mut r = project(private, SOON);
+        let idea = persons_branch(&r);
+        let mut a = r.worker("a1");
+        let mut s = r.server(LEASE, json!([]));
+        takes(&mut s, &mut a, "t-1", 1);
+        sh(&a.folder, "git checkout -q --detach idea");
+        sh(&a.folder, run);
+        assert_eq!(git(&a.folder, &["rev-parse", "HEAD"]), idea, "{run}");
+        looks(&mut s);
+        assert_eq!(r.on_remote("t-1"), "", "{run}");
+        assert_eq!(r.shown()["not_saved"], json!([]), "{run}");
+    }
+}
+
+#[test]
+fn a_repository_that_keeps_no_log_sends_new_commits_and_no_old_ones() {
+    for set in [
+        "git config core.logAllRefUpdates false",
+        "git refs migrate --ref-format=reftable || git config core.logAllRefUpdates false",
+    ] {
+        let mut r = project(private, SOON);
+        persons_branch(&r);
+        sh(&r.at("project"), set);
+        let mut a = r.worker("a1");
+        let mut s = r.server(LEASE, json!([]));
+        takes(&mut s, &mut a, "t-1", 1);
+        sh(&a.folder, "git checkout -q --detach idea");
+        looks(&mut s);
+        assert_eq!(r.on_remote("t-1"), "", "{set}");
+        git(&a.folder, &["checkout", "-q", "--detach", "main"]);
+        let one = commit(&a.folder, "one");
+        s.sees(&r, "t-1", &one);
+    }
+}
+
+#[test]
+fn a_commit_a_branch_still_has_goes_whatever_the_checkout_did_since() {
+    for run in [
+        "git checkout -q -b part-one && echo 1 > one && git add one && git commit -q -m one && git checkout -q -b part-two && git reset -q --hard main && echo 2 > two && git add two && git commit -q -m two",
+        "git checkout -q -b part-one && echo 1 > one && git add one && git commit -q -m one && git checkout -q --orphan docs && git commit -q -m docs",
+        "git checkout -q -b clash main && echo x > one && git add one && git commit -q -m x && git checkout -q -b part-one main && echo 1 > one && git add one && git commit -q -m one; git rebase clash; git rebase --quit; git checkout -q -f --detach clash",
+        "git checkout -q -b feature && echo f > f && git add f && git commit -q -m f && git checkout -q -b part-one main && echo 1 > one && git add one && git commit -q -m one && echo y > y && git add y && git commit -q -m y && git branch -q -f part-one && git rebase -q main feature",
+    ] {
+        let mut r = project(private, SOON);
+        let mut a = r.worker("a1");
+        let mut s = r.server(LEASE, json!([]));
+        takes(&mut s, &mut a, "t-1", 1);
+        sh(&a.folder, run);
+        let one = git(&a.folder, &["rev-parse", "part-one"]);
+        let remote = r.at("remote.git");
+        s.serve_until("the branch's commit on the remote", &|| {
+            git(&remote, &["log", "--all", "--format=%H"]).contains(&one)
+        });
+        looks(&mut s);
+        assert_eq!(r.shown()["not_saved"], json!([]), "{run}");
+    }
+}
+
+#[test]
+fn a_row_stays_while_a_branch_has_what_wasnt_saved() {
+    let mut r = project(public, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    git(&a.folder, &["checkout", "-q", "-b", "part-one"]);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    sh(
+        &a.folder,
+        "git checkout -q -b part-two && git reset -q --hard main",
+    );
+    looks(&mut s);
+    assert!(r.why().contains("haven't said yet"), "{}", r.why());
+}
+
+#[test]
+fn an_older_commit_saved_late_leaves_the_newer_files_on_the_branch() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    let hook = r.at("remote.git").join("hooks/pre-receive");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let refuse = |what: &str| {
+        use std::os::unix::fs::PermissionsExt;
+        let sh = format!("#!/bin/sh\nwhile read a new ref; do git log -m --format= --name-only $new | grep -qE '{what}' && exit 1; done; exit 0\n");
+        let next = hook.with_extension("next");
+        fs::write(&next, sh).unwrap();
+        fs::set_permissions(&next, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(&next, &hook).unwrap();
+    };
+    refuse("^one$|^three$");
+    takes(&mut s, &mut a, "t-1", 1);
+    let one = commit(&a.folder, "one");
+    s.sees_why(&mut r, "didn't go through");
+    git(&a.folder, &["checkout", "-q", "--detach", "main"]);
+    let two = commit(&a.folder, "two");
+    s.sees(&r, "t-1", &two);
+    commit(&a.folder, "three");
+    looks(&mut s);
+    refuse("^three$");
+    let remote = r.at("remote.git");
+    s.serve_until("the older one on the remote", &|| {
+        git(&remote, &["log", "--all", "--format=%H"]).contains(&one)
+    });
+    looks(&mut s);
+    let files = git(&remote, &["ls-tree", "--name-only", "yoke/t-1"]);
+    assert_eq!(files, "first\ntwo");
+}
+
+#[test]
+fn a_folder_in_another_repository_is_said_to_be() {
+    let mut r = project(private, SOON);
+    let inner = r.at("a1");
+    fs::create_dir(&inner).unwrap();
+    git(&inner, &["init", "-q"]);
+    commit(&inner, "own-first");
+    let mut a = r.agent("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "in another git repository than the project's");
+    looks(&mut s);
+    assert_eq!(r.on_remote("t-1"), "");
 }

@@ -76,6 +76,8 @@ const FINISHED: &str =
 const UNREAD: &str = "The agent's folder couldn't be read, so its last commit may not be saved.";
 const MIDWAY: &str =
     "The agent's folder is in the middle of a rebase. Its commits are saved once that is done.";
+const OUTSIDE: &str =
+    "The agent's folder is in another git repository than the project's, so its commits can't be saved.";
 const PARTIAL: &str =
     "The project's folder doesn't hold its whole history (a shallow or partial clone), so commits made there can't be saved.";
 
@@ -152,12 +154,22 @@ impl Take {
 
     /// What was committed on the task that isn't on its branch.
     fn pending(&self, wip: &Wip) -> Result<Pending, String> {
-        let mut made = wip.committed(Path::new(&self.folder), self.mark.as_deref())?;
-        let newest = made.commits.last().cloned();
+        let folder = Path::new(&self.folder);
+        let mut made = wip.committed(folder, self.mark.as_deref(), self.at)?;
         made.commits.retain(|c| !self.older(wip, c));
         made.midway = made.midway.filter(|c| !self.older(wip, c));
-        let late = made.commits.last() != newest.as_ref();
-        Ok(Pending { made, late })
+        Ok(Pending(made))
+    }
+
+    /// Whether one made after `commit`, of `all` that were, is on the branch already.
+    fn late(&self, wip: &Wip, all: &[String], commit: &str) -> bool {
+        let repo = wip.repo(&self.project);
+        let on = |c: &String| {
+            let tip = self.tip.as_ref();
+            tip.is_some_and(|tip| c == tip || wip.within(&repo, c, tip) == Some(true))
+        };
+        let after = all.iter().rev().take_while(|c| *c != commit);
+        after.into_iter().any(on)
     }
 
     /// Every commit made on the task that isn't on its branch, read with no deadline.
@@ -167,15 +179,11 @@ impl Take {
     }
 }
 
-struct Pending {
-    made: wip::Made,
-    /// The newest commit is on the branch already, and only older ones aren't.
-    late: bool,
-}
+struct Pending(wip::Made);
 
 impl Pending {
     fn all(&self) -> Vec<String> {
-        let made = &self.made;
+        let made = &self.0;
         made.commits.iter().chain(&made.midway).cloned().collect()
     }
 }
@@ -680,8 +688,11 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
         return false;
     };
     unsaved(pending.all());
-    let late_one = pending.late;
-    let wip::Made { commits, midway } = pending.made;
+    let wip::Made {
+        commits,
+        midway,
+        all,
+    } = pending.0;
     let rest = midway.map(|_| MIDWAY);
     let saved = commits.is_empty();
     if saved && !take.moved {
@@ -727,13 +738,17 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
                     Some(STOPPED)
                 } else {
                     let held = s.work.holds(id);
-                    (!held).then_some(ENDED)
+                    (!held).then(|| ended(&s, id))
                 }
             };
             say((!saved).then(|| ended.unwrap_or(why)));
             return false;
         }
     };
+    if !saved && wip.project(folder).is_ok_and(|(d, _)| d != repo.git_dir) {
+        say(Some(OUTSIDE));
+        return false;
+    }
     let there = take.sent_to.as_deref() == Some(&*repo.remote);
     if saved && there {
         say(rest);
@@ -770,7 +785,7 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
         task: &take.task,
         folder,
         commit: &head,
-        late: late_one,
+        late: !saved && take.late(&wip, &all, &head),
         git_dir: &repo.git_dir,
         remote: &repo.remote,
         last: match &take.sent {
@@ -785,7 +800,7 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
     let holds = |commit: &str, tip: &str, landed: bool| {
         // Its agent may have replaced it since it was read, or built on it.
         let under = |c: &String| *c == head || wip.within(folder, &head, c) == Some(true);
-        if !saved && !(take.pending(&wip)).is_ok_and(|p| p.made.commits.iter().any(under)) {
+        if !saved && !(take.pending(&wip)).is_ok_and(|p| p.0.commits.iter().any(under)) {
             unwanted.set(true);
             return false;
         }
@@ -835,7 +850,8 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
             t.sent = Some(commit.clone());
             (t.sent_to, t.tip) = (Some(repo.remote.clone()), Some(tip));
             t.unheard = None;
-            if more.is_empty() {
+            // What is left is looked at now; that one didn't go before still holds.
+            if more.is_empty() || t.why.as_deref() != Some(FAILED) {
                 t.why = None;
             }
             t.unsaved = more;
@@ -872,13 +888,13 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
         Err(Ok(Pushed::Behind)) => Some(BEHIND),
         Err(Ok(Pushed::Lost)) if unwanted.get() && s.work.holds(id) => return true,
         Err(Ok(Pushed::Lost)) if s.backup.refused(&take.project, &repo.remote) => Some(REFUSED),
-        Err(Ok(Pushed::Lost)) => Some(ENDED),
+        Err(Ok(Pushed::Lost)) => Some(ended(&s, id)),
         Err(Ok(Pushed::Commit(_) | Pushed::Joined { .. })) => unreachable!(),
         Err(Err(e)) => {
             log(&take.task, &e);
             // The remote may refuse this one alone.
             next_may = s.work.holds(id);
-            Some(if next_may { FAILED } else { ENDED })
+            Some(if next_may { FAILED } else { ended(&s, id) })
         }
     };
     if let Some(said) = s.backup.because(id, why, saved) {
@@ -906,8 +922,12 @@ pub(super) fn last(shared: &Arc<Shared>, by: &Agent, task: &str) {
     let until = Instant::now() + shared.lock().backup.call;
     loop {
         let mut s = shared.lock();
-        if s.stopped() || !s.work.holds(&id) {
+        if !s.work.holds(&id) {
             return;
+        }
+        if s.stopped() {
+            drop(s);
+            return ran_out(shared, &id);
         }
         if s.backup.busy.insert(id.clone()) {
             break;
@@ -924,19 +944,33 @@ pub(super) fn last(shared: &Arc<Shared>, by: &Agent, task: &str) {
     while look(shared, &id, now, Some(until)) {}
 }
 
+/// Why nothing more of take `id` goes, once this Mac has the task no longer.
+fn ended(s: &super::server::Server, id: &str) -> &'static str {
+    if s.work.finished(id) {
+        FINISHED
+    } else {
+        ENDED
+    }
+}
+
 /// Why what is unsaved isn't saved, once there is no time to try it: `why` where that stands,
 /// whatever is tried.
 fn out_of_time<'a>(
     unsaved: &Result<Vec<String>, String>,
     why: Option<&'a str>,
     refused: bool,
+    stopped: bool,
 ) -> Option<&'a str> {
     let read = match unsaved {
         Ok(all) if all.is_empty() => return None,
         all => all.is_ok(),
     };
     let over = |w: &str| PASSING.contains(&w) || w == REFUSED || w == UNREAD && read;
-    let else_ = if refused { REFUSED } else { FAILED };
+    let else_ = match (refused, stopped) {
+        (true, _) => REFUSED,
+        (_, true) => STOPPED,
+        _ => FAILED,
+    };
     Some(why.filter(|w| !over(w)).unwrap_or(else_))
 }
 
@@ -949,10 +983,11 @@ fn ran_out(shared: &Arc<Shared>, id: &str) {
         };
         let all = take.unsaved_now(shared);
         let mut s = shared.lock();
-        // What is said once the hold or everything ended stands.
-        if s.stopped() || !s.work.holds(id) {
+        // What is said once the hold ended stands.
+        if !s.work.holds(id) {
             return;
         }
+        let stopped = s.stopped();
         let goes = s.backup.saved.goes.get(&take.project).cloned();
         let refused = goes.is_some_and(|r| s.backup.refused(&take.project, &r));
         let Some(t) = s.backup.saved.takes.get_mut(id) else {
@@ -962,7 +997,7 @@ fn ran_out(shared: &Arc<Shared>, id: &str) {
         if t.sent != take.sent || t.why != take.why {
             continue;
         }
-        let why = out_of_time(&all, take.why.as_deref(), refused);
+        let why = out_of_time(&all, take.why.as_deref(), refused, stopped);
         t.unsaved = all.unwrap_or_default();
         if let Some(said) = s.backup.because(id, why, false) {
             let _ = s.record(said);
@@ -1011,7 +1046,7 @@ fn settle(shared: &Arc<Shared>, working: &[Working]) {
             t.unsaved = all.unwrap_or_default();
         }
         if left || gave_up {
-            let why = if finished { FINISHED } else { ENDED };
+            let why = ended(&s, &id);
             if let Some(said) = s.backup.because(&id, Some(why), false) {
                 let _ = s.record(said);
             }
@@ -1175,7 +1210,11 @@ mod tests {
     fn a_reason_that_stands_is_kept_when_time_runs_out() {
         let some = Ok(vec!["c".to_string()]);
         let unread = Err("no".to_string());
-        assert_eq!(out_of_time(&Ok(Vec::new()), Some(SHARED), true), None);
+        assert_eq!(
+            out_of_time(&Ok(Vec::new()), Some(SHARED), true, false),
+            None
+        );
+        assert_eq!(out_of_time(&some, None, false, true), Some(STOPPED));
         for (all, why, refused, said) in [
             (&some, None, false, FAILED),
             (&some, Some(ASKED), false, FAILED),
@@ -1190,7 +1229,7 @@ mod tests {
             (&unread, Some(UNREAD), false, UNREAD),
             (&unread, None, false, FAILED),
         ] {
-            assert_eq!(out_of_time(all, why, refused), Some(said), "{why:?}");
+            assert_eq!(out_of_time(all, why, refused, false), Some(said), "{why:?}");
         }
     }
 

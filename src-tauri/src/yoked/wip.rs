@@ -10,7 +10,7 @@
 
 use super::contract::valid_id;
 use crate::exec::{self, Output, Spec};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -173,12 +173,27 @@ fn partial(git_dir: &Path) -> bool {
 /// The most of a checkout's log that is read.
 const LOG_MAX: u64 = 32 << 20;
 
+/// The most commits of a checkout's log that are looked at.
+const STEPS_MAX: usize = 5000;
+
 /// A step in a checkout's log of where it has been.
 struct Step {
-    /// Its commits, time and `how`, which tell it from the others.
+    /// All of it but who, which tells it from the others.
     key: String,
+    from: String,
     to: String,
-    how: String,
+    /// When, in seconds.
+    at: u64,
+    /// Whether it left for another place, by `git checkout` or `git switch`.
+    left: bool,
+    /// Whether git says it only went somewhere, which its time tells too, unless the commit there
+    /// was made in that same second.
+    went: bool,
+}
+
+/// Whether `id` is a commit's.
+fn an_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// The log of the checkout with git directory `dir`.
@@ -198,104 +213,47 @@ fn steps(dir: &Path) -> Option<Vec<Step>> {
     file.take(LOG_MAX).read_to_end(&mut log).ok()?;
     let log = String::from_utf8_lossy(&log);
     let step = |l: &str| {
-        let (at, how) = l.split_once('\t').unwrap_or((l, ""));
-        let mut words = at.split(' ');
+        let (line, how) = l.split_once('\t').unwrap_or((l, ""));
+        let mut words = line.split(' ');
         let (from, to) = (words.next()?, words.next()?);
-        let id = matches!(to.len(), 40 | 64) && to.bytes().all(|b| b.is_ascii_hexdigit());
-        let when = at.rsplit(' ').nth(1)?;
-        id.then(|| Step {
-            key: format!("{from} {to} {when} {how}"),
+        let at = line.rsplit(' ').nth(1)?;
+        (an_id(from) && an_id(to)).then_some(Step {
+            key: format!("{from} {to} {at} {how}"),
+            from: from.into(),
             to: to.into(),
-            how: how.into(),
+            at: at.parse().ok()?,
+            left: how.starts_with("checkout: "),
+            went: ["checkout: ", "reset: "].iter().any(|w| how.starts_with(w))
+                || how.contains(" (start): ")
+                || how.ends_with("ast-forward"),
         })
     };
     Some(log.lines().filter_map(step).collect())
 }
 
-/// How a step got where it went.
-#[derive(Clone, Copy, PartialEq)]
-enum Way {
-    /// It made the commit.
-    Made,
-    /// It left for another place, or for one that has all of this one.
-    Left,
-    /// A rebase began there.
-    Rebasing,
-    /// Whatever was here was dropped.
-    Dropped,
+/// A commit's own time, and what it is on top of.
+struct About {
+    at: u64,
+    parents: Vec<String>,
 }
 
-impl Way {
-    /// `how` in git's words.
-    fn of(how: &str) -> Way {
-        let (what, rest) = how.split_once(": ").unwrap_or((how, ""));
-        let word = what.split(' ').next().unwrap_or_default();
-        let forward = matches!(word, "merge" | "pull") && rest == "Fast-forward";
-        if word == "checkout" || forward {
-            Way::Left
-        } else if what.ends_with("(start)") {
-            Way::Rebasing
-        } else if ["reset", "clone", "branch", "Branch"].contains(&word)
-            || what.ends_with("(finish)")
-            || what.ends_with("(abort)")
-        {
-            Way::Dropped
-        } else {
-            Way::Made
-        }
-    }
+/// Where a checkout is.
+#[derive(PartialEq)]
+struct Place {
+    step: Option<String>,
+    head: Option<String>,
+    rebase: Option<String>,
 }
 
 /// What was committed in a checkout.
 #[derive(Debug, Default, PartialEq)]
 pub struct Made {
-    /// Each commit that nothing since replaced or dropped, oldest first.
+    /// Each commit its agent still wants, oldest first, without those under another of them.
     pub commits: Vec<String>,
-    /// What a rebase that is under way has made so far, which may still change. The commit it began
-    /// at is in `commits` until it is done.
+    /// What a rebase that is under way has made so far, which may still change.
     pub midway: Option<String>,
-}
-
-/// What `steps` committed; `midway` while a rebase is under way.
-fn made(steps: &[Step], midway: bool) -> Made {
-    let mut all: Vec<&str> = Vec::new();
-    let mut left: Vec<&str> = Vec::new();
-    let mut at: Option<&str> = None;
-    let mut before: Option<Option<&str>> = None;
-    // Any before the last one is over.
-    let rebase = steps.iter().rposition(|s| Way::of(&s.how) == Way::Rebasing);
-    for (i, Step { to, how, .. }) in steps.iter().enumerate() {
-        let way = Way::of(how);
-        if way == Way::Made {
-            all.push(to);
-            at = Some(to);
-            continue;
-        }
-        match way {
-            Way::Rebasing if midway && Some(i) == rebase => before = Some(at),
-            // Left for another place, a rebase never gets to replace what it began at.
-            Way::Left => left.extend(before.take().flatten()),
-            _ => {}
-        }
-        if at == Some(to) {
-            continue;
-        }
-        if way == Way::Left {
-            left.extend(at);
-        }
-        // Back at one it made, which it may yet replace.
-        left.retain(|c| c != to);
-        at = all.contains(&to.as_str()).then_some(to);
-    }
-    let mut so_far = None;
-    if let Some(before) = before {
-        so_far = std::mem::replace(&mut at, before);
-    }
-    left.extend(at);
-    Made {
-        commits: left.into_iter().map(str::to_string).collect(),
-        midway: so_far.map(str::to_string),
-    }
+    /// Every commit made there, wanted or not, oldest first.
+    pub all: Vec<String>,
 }
 
 /// Remove what fetches that were ended left in `repo` more than an hour ago.
@@ -504,32 +462,138 @@ impl Wip {
         Some(all.last().map_or(String::new(), |s| s.key.clone()))
     }
 
-    /// The commits made in `folder`'s checkout since `mark` that the agent hasn't itself replaced or
-    /// dropped: each one it left for another place, then the one it is at. One it only went to
-    /// isn't there. Without a log to go by, it is what is checked out.
-    pub fn committed(&self, folder: &Path, mark: Option<&str>) -> Result<Made, String> {
+    /// What was committed in `folder`'s checkout since `mark`, or since the time `at` where its log
+    /// doesn't tell.
+    ///
+    /// Git gives a commit and the step to it in the log one time, so a commit was made there when
+    /// the two are the same: one that was only gone to has an earlier time. It is still wanted while
+    /// `HEAD` or a branch has it, or when it was left for another place, not replaced or dropped.
+    pub fn committed(&self, folder: &Path, mark: Option<&str>, at: u64) -> Result<Made, String> {
         let dir = self.checkout(folder)?;
-        let midway = || {
-            let steps = ["rebase-merge", "rebase-apply/rebasing"];
-            steps.iter().any(|s| dir.join(s).exists())
-        };
-        // A rebase may begin or end while the log is read.
-        for _ in 0..5 {
-            let before = midway();
-            let all = steps(&dir).filter(|all| !all.is_empty());
-            let (Some(mark), Some(all)) = (mark, all) else {
-                return Ok(Made {
-                    commits: vec![self.head(folder)?],
-                    midway: None,
-                });
-            };
-            if midway() == before {
-                // Git clears out old steps in time, and then all that is left came after.
-                let since = all.iter().position(|s| s.key == mark).map_or(0, |i| i + 1);
-                return Ok(made(&all[since..], before));
+        let mut tries = 0;
+        loop {
+            let made = self.made_in(folder, &dir, mark, at)?;
+            tries += 1;
+            // Its agent goes on while this reads.
+            if made.1 == self.place(folder, &dir) || tries == 5 {
+                return Ok(made.0);
             }
         }
-        Err("a rebase kept starting and ending".into())
+    }
+
+    /// Where a checkout is: its last step, its commit, and the one a rebase under way began at.
+    fn place(&self, folder: &Path, dir: &Path) -> Place {
+        let rebase = ["rebase-merge", "rebase-apply"]
+            .iter()
+            .find_map(|d| fs::read_to_string(dir.join(d).join("orig-head")).ok());
+        Place {
+            step: steps(dir).and_then(|all| all.last().map(|s| s.key.clone())),
+            head: self.head(folder).ok(),
+            rebase: rebase.map(|id| id.trim().to_string()),
+        }
+    }
+
+    fn made_in(
+        &self,
+        folder: &Path,
+        dir: &Path,
+        mark: Option<&str>,
+        at: u64,
+    ) -> Result<(Made, Place), String> {
+        let place = self.place(folder, dir);
+        let log = steps(dir).filter(|all| !all.is_empty());
+        if mark.is_none() || log.is_none() {
+            // Whether it holds a commit at all.
+            self.head(folder)?;
+        }
+        let logged = log.is_some();
+        let log = log.unwrap_or_default();
+        let since = match mark.map(|m| log.iter().position(|s| s.key == m)) {
+            Some(Some(i)) => &log[i + 1..],
+            Some(None) if mark == Some("") => &log[..],
+            // Git clears out old steps in time.
+            _ => &log[log.iter().position(|s| s.at >= at).unwrap_or(log.len())..],
+        };
+        let since = &since[since.len().saturating_sub(STEPS_MAX)..];
+        let mut ids: Vec<&str> = since.iter().map(|s| &*s.to).collect();
+        ids.extend(place.head.as_deref());
+        ids.sort_unstable();
+        ids.dedup();
+        let about = self.about(folder, &ids)?;
+        let made = |s: &&Step| !s.went && about.get(&s.to).is_some_and(|c| c.at == s.at);
+        let mut all: Vec<String> = Vec::new();
+        for s in since.iter().filter(made) {
+            all.retain(|c| *c != s.to);
+            all.push(s.to.clone());
+        }
+        // What is checked out counts too where the log doesn't go back to the take, or isn't kept.
+        if let Some(head) = place.head.as_ref().filter(|h| !all.contains(h)) {
+            let new = if logged {
+                mark.is_none() && log.iter().any(|s| s.to == **head && made(&s))
+            } else {
+                about.get(head).is_some_and(|c| c.at >= at)
+            };
+            if new {
+                all.push(head.clone());
+            }
+        }
+        if all.is_empty() {
+            return Ok((Made::default(), place));
+        }
+        // While a rebase is under way, the commit it began at is wanted, and not yet its own.
+        let held = place
+            .rebase
+            .as_ref()
+            .filter(|r| an_id(r))
+            .or(place.head.as_ref());
+        let mut args = vec!["rev-list", "--ignore-missing"];
+        args.extend(all.iter().map(|c| &**c));
+        args.extend(["--not", "--branches"]);
+        args.extend(held.map(|h| &**h));
+        let gone = Self::ok(
+            self.git(folder, &[], &args, LOCAL)?,
+            "reading which commits are still there",
+        )?;
+        let gone: HashSet<&str> = gone.lines().collect();
+        let wanted = |c: &&String| {
+            let last = since.iter().rfind(|s| s.from == **c && s.to != **c);
+            !gone.contains(&***c) || last.is_some_and(|s| s.left)
+        };
+        let commits: Vec<String> = all.iter().filter(wanted).cloned().collect();
+        let under: HashSet<String> = (commits.iter())
+            .filter_map(|c| about.get(c))
+            .flat_map(|c| c.parents.iter().cloned())
+            .collect();
+        let midway = (place.head.clone())
+            .filter(|h| place.rebase.is_some() && all.contains(h) && gone.contains(&**h));
+        let made = Made {
+            commits: commits.into_iter().filter(|c| !under.contains(c)).collect(),
+            midway,
+            all,
+        };
+        Ok((made, place))
+    }
+
+    /// The time and parents of each of `ids` that `folder`'s repository has.
+    fn about(&self, folder: &Path, ids: &[&str]) -> Result<HashMap<String, About>, String> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut args = vec!["rev-list", "--no-walk", "--ignore-missing"];
+        args.extend(["--format=%H %ct %P"]);
+        args.extend(ids);
+        let said = Self::ok(
+            self.git(folder, &[], &args, LOCAL)?,
+            "reading the agent's commits",
+        )?;
+        let of = |l: &str| {
+            let mut words = l.split(' ');
+            let id = words.next().filter(|id| an_id(id))?;
+            let at = words.next()?.parse().ok()?;
+            let parents = words.map(str::to_string).collect();
+            Some((id.to_string(), About { at, parents }))
+        };
+        Ok(said.lines().filter_map(of).collect())
     }
 
     /// Whether `last` already has `commit`, in the repository at `dir`; none when git can't tell.
@@ -553,7 +617,7 @@ impl Wip {
             )?,
             "reading the agent's commit",
         )?;
-        if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !an_id(&commit) {
             return Err("the agent's folder gave no commit".into());
         }
         Ok(commit)
@@ -898,6 +962,21 @@ mod tests {
     }
 
     /// A project with its remote, and the agent's worktree of it.
+    /// A commit made in `dir` a while ago: git's times are in seconds, and one made just now can have the
+    /// time of an agent's next step.
+    fn commit_before(dir: &Path, file: &str) {
+        fs::write(dir.join(file), file).unwrap();
+        git(dir, &["add", file]);
+        let ident = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
+        let done = Command::new("git")
+            .args(ident)
+            .args(["-c", "commit.gpgsign=false", "commit", "-q", "-m", file])
+            .env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
+            .current_dir(dir)
+            .status();
+        assert!(done.unwrap().success());
+    }
+
     struct Rig {
         d: tempfile::TempDir,
         wip: Wip,
@@ -1343,18 +1422,33 @@ mod tests {
     }
 
     #[test]
+    fn a_commit_made_elsewhere_in_the_same_second_isnt_taken_for_the_agents() {
+        for to in ["checkout --detach", "reset --hard", "merge", "rebase"] {
+            let r = Rig::new();
+            let agent = r.at("agent");
+            let mark = r.wip.mark(&agent);
+            // The second may turn in between, and then this shows less.
+            commit(&r.at("project"), "theirs");
+            let run: Vec<&str> = to.split(' ').chain(["-q", "main"]).collect();
+            git(&agent, &run);
+            let made = r.wip.committed(&agent, mark.as_deref(), 0).unwrap();
+            assert_eq!(made.all, [""; 0], "{to}");
+        }
+    }
+
+    #[test]
     fn what_a_finished_rebase_replaced_stays_replaced_while_another_is_under_way() {
         let r = Rig::new();
         let agent = r.at("agent");
         git(&agent, &["checkout", "-q", "-b", "work"]);
         let mark = r.wip.mark(&agent);
-        let old = commit(&agent, "one");
-        commit(&r.at("project"), "newer");
+        commit(&agent, "one");
+        commit_before(&r.at("project"), "newer");
         git(&agent, &["rebase", "-q", "main"]);
         let new = git(&agent, &["rev-parse", "HEAD"]);
         git(&agent, &["checkout", "-q", "-b", "next", "main"]);
         let two = commit(&agent, "two");
-        commit(&r.at("project"), "newest");
+        commit_before(&r.at("project"), "newest");
         let out = Command::new("git")
             .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
             .args(["rebase", "-q", "--exec", "false", "main"])
@@ -1362,8 +1456,7 @@ mod tests {
             .output()
             .unwrap();
         assert!(!out.status.success(), "it stops after its first commit");
-        let made = r.wip.committed(&agent, mark.as_deref()).unwrap();
-        assert!(!made.commits.contains(&old), "{made:?}");
+        let made = r.wip.committed(&agent, mark.as_deref(), 0).unwrap();
         assert_eq!(made.commits, [new, two]);
         assert!(made.midway.is_some());
     }
@@ -1377,7 +1470,7 @@ mod tests {
         let before = commit(&agent, "before");
         let mark = r.wip.mark(&agent);
         let made = || {
-            let made = r.wip.committed(&agent, mark.as_deref()).unwrap();
+            let made = r.wip.committed(&agent, mark.as_deref(), 0).unwrap();
             assert_eq!(made.midway, None);
             made.commits
         };
@@ -1402,34 +1495,35 @@ mod tests {
         git(&agent, &["commit", "-q", "--amend", "-m", "one at last"]);
         let one = git(&agent, &["rev-parse", "HEAD"]);
         assert_eq!(made(), [two.clone(), one.clone()]);
+        // On no branch, one left by a checkout still counts, until it is replaced.
+        git(&agent, &["checkout", "-q", "--detach"]);
+        let loose = commit(&agent, "loose");
         git(&agent, &["checkout", "-q", "theirs"]);
-        assert_eq!(made(), [one.clone(), two.clone()]);
-        // One that is under what it moved forward to is still wanted.
-        let on = r.at("on");
-        let to = on.to_string_lossy();
-        git(
-            &agent,
-            &["worktree", "add", "-q", "--detach", &to, "theirs"],
-        );
-        let further = commit(&on, "further");
-        git(&agent, &["merge", "-q", "--ff-only", &further]);
-        assert_eq!(made(), [one.clone(), two.clone()]);
-        git(&agent, &["reset", "-q", "--hard", &two]);
+        assert_eq!(made(), [two.clone(), loose.clone()]);
+        git(&agent, &["checkout", "-q", &loose]);
+        git(&agent, &["reset", "-q", "--hard", &one]);
+        git(&agent, &["checkout", "-q", "theirs"]);
+        assert_eq!(made(), [two.clone(), one]);
         git(&agent, &["merge", "-q", "--no-edit", "side"]);
         let both = git(&agent, &["rev-parse", "HEAD"]);
-        assert_eq!(made(), [one.clone(), both.clone()]);
+        assert_eq!(made(), std::slice::from_ref(&both));
+        // Its time is in seconds.
+        std::thread::sleep(Duration::from_millis(1100));
         git(&agent, &["checkout", "-q", "--detach", &first]);
         git(&agent, &["merge", "-q", &before]);
+        assert_eq!(made(), std::slice::from_ref(&both));
         // Git cleared out its oldest steps.
         let log = r.at("project/.git/worktrees/agent/logs/HEAD");
         let all = fs::read_to_string(&log).unwrap();
         let later: Vec<&str> = all.lines().skip(4).collect();
         fs::write(&log, later.join("\n") + "\n").unwrap();
-        assert!(made().contains(&both), "{:?}", made());
-        // With no log to go by, or an emptied one, what is checked out.
+        assert_eq!(made(), [both]);
+        // With no log to go by, or an emptied one, what is checked out, if it is new.
         fs::write(&log, "").unwrap();
         assert_eq!(made(), std::slice::from_ref(&before));
         fs::remove_file(&log).unwrap();
         assert_eq!(made(), [before]);
+        let old = r.wip.committed(&agent, mark.as_deref(), u64::MAX).unwrap();
+        assert_eq!(old.commits, [""; 0]);
     }
 }
