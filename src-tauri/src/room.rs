@@ -4769,9 +4769,12 @@ impl HostRoom {
     /// Whether the relay's member list, read now, has `id` let in as `role`. The frame saying they
     /// joined may be older than their leaving, with what they sent right behind it. Someone let in
     /// here already isn't asked about, and a list that can't be read leaves them waiting for Admit.
+    /// Someone the room doesn't have (`joined` leaves out anyone the host removed) isn't let in.
     fn still_in(&mut self, id: &str, role: RoomRole, members: &dyn Members) -> bool {
-        if self.member(id).is_some_and(|m| m.admitted) {
-            return true;
+        match self.member(id) {
+            None => return false,
+            Some(m) if m.admitted => return true,
+            Some(_) => {}
         }
         let list = match members.list() {
             Ok(list) => list,
@@ -4782,7 +4785,7 @@ impl HostRoom {
         };
         let listed = (list.iter()).any(|m| m.id == id && m.admitted && m.role == role);
         self.merge(list);
-        listed && self.member(id).is_some()
+        listed
     }
 
     /// The host's reusable link for `role`, made on the relay (kept until revoked) if there is
@@ -12378,6 +12381,33 @@ pub(crate) mod tests {
             ..Default::default()
         });
         FakeMembers(list)
+    }
+
+    #[test]
+    fn a_join_doesnt_let_in_someone_the_host_removed_though_the_relay_still_lists_them() {
+        for by in ["reusable", "address", "domain"] {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = host_room(d.path());
+            h.room.links.push(SecretLink {
+                id: "l1".into(),
+                role: RoomRole::Viewer,
+                secret: "s".into(),
+                created: 0,
+                expires: None,
+                lasts: None,
+                by: None,
+                by_role: None,
+            });
+            // The relay never said it recorded their removal, and lists them let in.
+            h.room.revoked = vec!["m8".into()];
+            h.on_frame(joined(1, "m8", "l1", by), &sous, &with_ada());
+            assert!(!h.let_in("m8"), "{by}");
+            assert_eq!(h.room.revoked, ["m8"], "{by}");
+            // The member list read on connecting has them wait for the host's Admit.
+            h.merge(with_ada().0);
+            assert!(h.member("m8").is_some_and(|m| !m.admitted), "{by}");
+        }
     }
 
     #[test]
