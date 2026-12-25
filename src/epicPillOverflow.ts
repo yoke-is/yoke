@@ -6,10 +6,16 @@ export function watchEpicPillOverflow(root: HTMLElement): () => void {
   };
   queueMicrotask(update);
   if (!columns.length || typeof ResizeObserver === "undefined") return () => {};
-  const observer = new ResizeObserver(update);
+  // On the next frame, not in the observer: in WebKit measuring there can correct a size just
+  // reported, which it raises as a "ResizeObserver loop" error.
+  let frame = 0;
+  const observer = new ResizeObserver(() => { frame ||= requestAnimationFrame(() => { frame = 0; update(); }); });
   for (const column of columns) {
     observer.observe(column);
     for (const pill of column.querySelectorAll(".bead-pill")) observer.observe(pill);
   }
-  return () => observer.disconnect();
+  return () => {
+    observer.disconnect();
+    cancelAnimationFrame(frame);
+  };
 }

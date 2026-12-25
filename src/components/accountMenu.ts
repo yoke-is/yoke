@@ -1,17 +1,17 @@
 // The sidebar's bottom row: who is signed in (or Sign up or log in), and a menu above it with
-// Settings, Help, Sign out and Yoke's version and updates.
+// Settings, Sign out and Yoke's version and updates.
 import { ChevronDown, ChevronRight, CloudOff, LogIn } from "lucide";
 import { call, render, setMode, state } from "../app";
 import { button, h } from "../dom";
 import { avatar } from "../photos";
 import { openProfile, ownPhoto } from "../profile";
 import { clearWelcome, openAccount, askSignOut, recheckSignIn, shownName, signedInPerson, signInUnchecked, startSignIn, welcomeLine, type Person } from "../signin";
-import { openHelp } from "./helpCard";
 import { icon, iconButton } from "./icons";
 import { updateMenuItems, updateReady } from "./versionLabel";
-import { menuFocusKey } from "./menuFocus";
+import { menuFocusKey, menuKey } from "./menuFocus";
 import { closeOnPressOutside } from "./pressOutside";
 import { browserGuest } from "../platform";
+import { themeChoices } from "../theme";
 import { askForNotifications, mayAskForNotifications } from "../web/attention";
 
 let open = false;
@@ -61,7 +61,7 @@ export function escapeAccountMenu(): boolean {
   return true;
 }
 
-/** For tests: a closed menu and no listener. */
+/** Close the menu without a redraw: while one is under way, or between tests. */
 export function resetAccountMenu() {
   open = accountShown = false;
   outside?.abort();
@@ -102,15 +102,15 @@ function menu(p: Person | null): HTMLElement {
     p ? item("Edit profile", then(openProfile)) : null,
     // Settings (bots, tool paths) are the host's (D9).
     state.role === "guest" ? null : item("Settings", then(() => setMode({ kind: "settings" }))),
+    state.role === "guest" ? h("div", { class: "menu-theme" }, h("span", {}, "Theme"), themeChoices()) : null,
     // The browser's banners need the person's yes, which the browser asks only from a click.
     browserGuest && mayAskForNotifications() ? item("Turn on notifications", then(() => void askForNotifications().then(render))) : null,
-    item("Help", then(openHelp)),
     p ? item("Sign out", then(() => void (browserGuest ? call("auth_sign_out") : askSignOut(p.user_id)))) : null,
     updates.length ? h("hr", { role: "separator" }) : null,
     ...updates,
   );
   el.addEventListener("keydown", arrows);
-  return el;
+  return menuKey(el);
 }
 
 /** The account row and, while open, its menu. */
@@ -120,6 +120,10 @@ export function accountMenu(): HTMLElement {
   // afresh. Reading it is also how the app learns the address it shares with people invited.
   const photo = ownPhoto();
   const caret = icon(ChevronDown, 16);
+  // The web app has no version or updates, so signed out there can be nothing to choose from:
+  // then there is no caret, and a menu open until now closes.
+  const empty = !p && browserGuest && state.role === "guest" && !mayAskForNotifications();
+  if (empty) resetAccountMenu();
   let row: HTMLElement;
   if (p) {
     const b = button([avatar(shownName(p), photo), h("span", { class: "name" }, shownName(p)), caret], () => {
@@ -130,9 +134,9 @@ export function accountMenu(): HTMLElement {
     b.setAttribute("aria-expanded", String(open));
     row = b;
   } else {
-    const more = iconButton(ChevronDown, "Settings and updates", () => setOpen(!open), "account-more");
-    more.setAttribute("aria-haspopup", "menu");
-    more.setAttribute("aria-expanded", String(open));
+    const more = empty ? null : iconButton(ChevronDown, browserGuest ? "More" : "Settings and updates", () => setOpen(!open), "account-more");
+    more?.setAttribute("aria-haspopup", "menu");
+    more?.setAttribute("aria-expanded", String(open));
     // The saved sign-in couldn't be checked: it may well still work, so this doesn't offer a new one.
     const main = signInUnchecked()
       ? withTitle(button([icon(CloudOff), h("span", { class: "label" }, "Couldn't reach sign-in")], () => { close(); void recheckSignIn(); }, "btn sign-in-unchecked"), "Try again")

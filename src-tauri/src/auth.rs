@@ -69,13 +69,40 @@ pub enum AuthError {
 impl std::fmt::Display for AuthError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AuthError::NotConfigured(why) => write!(f, "Yoke sign-in isn't set up: {why}"),
+            AuthError::NotConfigured(why) => write!(f, "{NOT_SET_UP}: {why}"),
             AuthError::SignedOut => f.write_str(SIGNED_OUT),
             AuthError::Refused(why) => write!(f, "sign-in refused: {why}"),
             AuthError::Cancelled => write!(f, "sign-in cancelled"),
             AuthError::Failed(why) => write!(f, "sign-in failed: {why}"),
             AuthError::Account(why) => f.write_str(why),
         }
+    }
+}
+
+const NOT_SET_UP: &str = "Yoke sign-in isn't set up";
+
+/// Why there is no access token, as far as what the person can do about it differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoToken {
+    SignedOut,
+    /// This build has no sign-in settings.
+    NotSetUp,
+    /// The sign-in couldn't be read from the Keychain or saved there.
+    Keychain,
+    /// Clerk couldn't be reached, or gave no usable answer.
+    Unchecked,
+}
+
+/// Which `NoToken` an `access_token` error's words say.
+pub fn no_token(error: &str) -> NoToken {
+    if error == SIGNED_OUT {
+        NoToken::SignedOut
+    } else if error.starts_with(NOT_SET_UP) {
+        NoToken::NotSetUp
+    } else if error.contains("Keychain") {
+        NoToken::Keychain
+    } else {
+        NoToken::Unchecked
     }
 }
 
@@ -162,14 +189,20 @@ pub struct Keychain {
     pub service: String,
 }
 
+const NOT_TEXT: &str = "the Keychain item isn't text";
+
+fn keychain_failed(what: &str, code: impl std::fmt::Display) -> String {
+    format!("Keychain {what} failed ({code})")
+}
+
 impl Vault for Keychain {
     fn get(&self) -> Result<Option<String>, String> {
         match crate::keychain::get(&self.service, "refresh") {
             Ok(Some(bytes)) => String::from_utf8(bytes)
                 .map(Some)
-                .map_err(|_| "the Keychain item isn't text".into()),
+                .map_err(|_| NOT_TEXT.into()),
             Ok(None) => Ok(None),
-            Err(code) => Err(format!("Keychain read failed ({code})")),
+            Err(code) => Err(keychain_failed("read", code)),
         }
     }
     fn set(&self, token: &str) -> Result<(), String> {
@@ -177,11 +210,11 @@ impl Vault for Keychain {
             return self.clear();
         }
         crate::keychain::set(&self.service, "refresh", token.as_bytes())
-            .map_err(|code| format!("Keychain write failed ({code})"))
+            .map_err(|code| keychain_failed("write", code))
     }
     fn clear(&self) -> Result<(), String> {
         crate::keychain::delete(&self.service, "refresh")
-            .map_err(|code| format!("Keychain delete failed ({code})"))
+            .map_err(|code| keychain_failed("delete", code))
     }
 }
 
@@ -191,6 +224,9 @@ pub struct Person {
     pub user_id: String,
     pub name: String,
     pub email: String,
+    /// Clerk says this account proved it holds `email`.
+    #[serde(skip)]
+    pub email_verified: bool,
     /// Where their photo is: `None` without one, or until `read_profile` has asked.
     pub photo: Option<String>,
     /// The `org_…` id of the org picked at consent: what rooms are created under.
@@ -355,6 +391,7 @@ impl Auth {
                 given_name: Option<String>,
                 family_name: Option<String>,
                 email: Option<String>,
+                email_verified: Option<bool>,
             }
             let url = format!("{}/oauth/userinfo", self.cfg.issuer);
             let info: Info = self
@@ -381,6 +418,7 @@ impl Auth {
                 user_id: info.sub,
                 name,
                 email: info.email.unwrap_or_default(),
+                email_verified: info.email_verified == Some(true),
                 photo: None,
                 org,
                 org_name,
@@ -1106,6 +1144,11 @@ pub fn sign_out() -> Result<(), AuthError> {
     with(|a| a.sign_out())
 }
 
+/// The signed-in person as this launch last read them, never asking Clerk: `None` until it has.
+pub fn known_person() -> Option<Person> {
+    with(|a| Ok(a.person.clone())).ok().flatten()
+}
+
 /// Who is signed in, without a network call; see `Auth::local_user`. A build without
 /// sign-in is signed out, and an unreadable Keychain is unresolved rather than a guess.
 pub fn local_user() -> LocalUser {
@@ -1203,6 +1246,7 @@ pub(crate) mod tests {
             user_id: sub_claim(token).unwrap(),
             name: name.into(),
             email: String::new(),
+            email_verified: false,
             photo: None,
             org: org_claim(token),
             org_name: None,
@@ -1290,7 +1334,7 @@ pub(crate) mod tests {
             match path {
             "/oauth/token" if body.contains("grant_type=authorization_code") => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-1"}}"#)),
             "/oauth/token" => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-2"}}"#)),
-            "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@example.com"}"#.into()),
+            "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@example.com","email_verified":true}"#.into()),
             _ => (200, "{}".into()),
         }
         }
@@ -1637,6 +1681,7 @@ pub(crate) mod tests {
                 user_id: "user_1".into(),
                 name: "Jane Doe".into(),
                 email: "jane@example.com".into(),
+                email_verified: true,
                 photo: None,
                 org: Some("org_9".into()),
                 org_name: None,
@@ -1860,6 +1905,46 @@ pub(crate) mod tests {
         assert!(body.contains("token=rt-2"));
         drop(calls);
         assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+    }
+
+    #[test]
+    fn a_missing_token_says_whether_the_keychain_or_the_connection_failed() {
+        #[derive(Clone)]
+        struct Broken(Result<Option<String>, String>, Result<(), String>);
+        impl Vault for Broken {
+            fn get(&self) -> Result<Option<String>, String> {
+                self.0.clone()
+            }
+            fn set(&self, _: &str) -> Result<(), String> {
+                self.1.clone()
+            }
+            fn clear(&self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let saved = || Ok(Some("rt-1".to_string()));
+        let kind = |cfg: Config, vault: Broken| {
+            let e = Auth::new(cfg, Box::new(vault)).access_token().unwrap_err();
+            no_token(&e.to_string())
+        };
+        for vault in [
+            Broken(Err(keychain_failed("read", -128)), Ok(())),
+            Broken(Err(NOT_TEXT.into()), Ok(())),
+            Broken(saved(), Err(keychain_failed("write", -25308))),
+        ] {
+            assert_eq!(kind(clerk_ok().0, vault), NoToken::Keychain);
+        }
+        let nowhere = Config {
+            issuer: "http://127.0.0.1:9".into(),
+            client_id: "c".into(),
+        };
+        assert_eq!(kind(nowhere, Broken(saved(), Ok(()))), NoToken::Unchecked);
+        assert_eq!(
+            kind(clerk_ok().0, Broken(Ok(None), Ok(()))),
+            NoToken::SignedOut
+        );
+        let unset = AuthError::NotConfigured("no issuer".into());
+        assert_eq!(no_token(&unset.to_string()), NoToken::NotSetUp);
     }
 
     #[test]
