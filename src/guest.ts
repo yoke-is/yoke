@@ -373,7 +373,8 @@ export function resumeBrowserJoin(root: HTMLElement, invite: string, joined: () 
 function joinForm(joined: (room: string) => void): HTMLElement {
   const link = linkField();
   const join = focusKeyed(h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join"), "join-project");
-  join.disabled = busy;
+  // Not disabled, which would drop its focus to the page; the submit handler ignores a press meanwhile.
+  if (busy) join.setAttribute("aria-disabled", "true");
   const form = h(
     "form",
     { class: "add-form" },
