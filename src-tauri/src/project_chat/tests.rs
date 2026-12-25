@@ -1653,6 +1653,94 @@ fn a_place_kept_for_another_room_starts_over() {
     assert!(old.posted.borrow().is_empty());
 }
 
+const OPENED: &str = "Yoke couldn't put a message on the project server, so no one there sees it: \
+     Its channel was private when it was written, and is open to everyone now.";
+
+#[test]
+fn what_was_written_in_private_isnt_posted_once_its_channel_is_open_to_everyone() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    let only = Some(vec!["user_web".to_string()]);
+    let (channel, _) = channels::add(dir.path(), PROJECT, "Design", None, only, "Hana").unwrap();
+    // Said while the end of a move wasn't known, so the chat starts before it.
+    start(dir.path(), &threads, PROJECT, Some(0)).unwrap();
+    let say = |id: &str, text: &str| {
+        channels::place(dir.path(), PROJECT, id, &channel.id).unwrap();
+        let said = [host_message(id, text, None)];
+        threads.add_from_server(PROJECT, &said).unwrap();
+    };
+    say(ASKED, "private words");
+    channels::set_people(dir.path(), PROJECT, &channel.id, None, "Hana").unwrap();
+    threads
+        .add_from_server(PROJECT, &[reply(ASKED, "r1.md", "answer to them")])
+        .unwrap();
+    say("01HOSTMESSAGE0000000000002", "open words");
+
+    let log = Log::new();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(posted_texts(&log), [json!("open words")]);
+    assert_eq!(notices(&threads), [OPENED]);
+}
+
+#[test]
+fn a_private_channel_goes_to_the_server_private_with_what_was_written_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let only = Some(vec!["user_web".to_string()]);
+    let (channel, _) = channels::add(dir.path(), PROJECT, "Design", None, only, "Hana").unwrap();
+    channels::place(dir.path(), PROJECT, ASKED, &channel.id).unwrap();
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "private words", None)])
+        .unwrap();
+    let log = Log::new();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(posted_texts(&log), [json!("private words")]);
+    assert_eq!(log.channels.borrow()[0]["people"], json!(["user_web"]));
+    assert!(notices(&threads).is_empty());
+}
+
+/// [`Log`], where the host opens a channel to everyone as another is being added.
+struct Opens<'a> {
+    log: Log,
+    open: &'a dyn Fn(),
+    done: Cell<bool>,
+}
+
+impl Server for Opens<'_> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        if (method, path) == ("POST", "/channels") && !self.done.replace(true) {
+            (self.open)();
+        }
+        self.log.ask(method, path, body)
+    }
+}
+
+#[test]
+fn a_channel_opened_while_the_channels_are_added_there_keeps_its_private_words_here() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    channels::add(dir.path(), PROJECT, "Launch", None, None, "Hana").unwrap();
+    let only = Some(vec!["user_web".to_string()]);
+    let (channel, _) = channels::add(dir.path(), PROJECT, "Design", None, only, "Hana").unwrap();
+    channels::place(dir.path(), PROJECT, ASKED, &channel.id).unwrap();
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "private words", None)])
+        .unwrap();
+    let server = Opens {
+        log: Log::new(),
+        open: &|| {
+            channels::set_people(dir.path(), PROJECT, &channel.id, None, "Hana").unwrap();
+        },
+        done: Cell::new(false),
+    };
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    assert_eq!(server.log.channels.borrow()[1]["people"], json!(null));
+    assert_eq!(posted_texts(&server.log), [] as [Value; 0]);
+    assert_eq!(notices(&threads), [OPENED]);
+}
+
 /// A project server that holds both the tasks and the chat, with a chat pass while each batch of an
 /// import is under way, as the app's loop makes one: bd is read-only by then.
 struct Moving<'a> {

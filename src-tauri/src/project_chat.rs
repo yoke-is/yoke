@@ -512,7 +512,6 @@ fn post_each(
     let secret = place.secret.clone();
     let outgoing = Outgoing::of(project, &events, place.start, &secret);
     let from = place.posted.min(events.len());
-    let view = channels::view(dir, project).map_err(|e| e.to_string())?;
     let mut on_server: Option<BTreeMap<String, String>> = None;
     let mut host: Option<String> = None;
     // The channels from before the move go first, whether or not anything was said in them.
@@ -522,6 +521,10 @@ fn post_each(
             there => Some(there?),
         };
     }
+    // Read once they are there, where a private channel can't be opened to everyone any more: one
+    // opened while they were being added is seen as open.
+    let view = channels::view(dir, project).map_err(|e| e.to_string())?;
+    let written = channels::written(dir, project).map_err(|e| e.to_string())?;
     for (i, e) in events.iter().enumerate().skip(from) {
         if !running() {
             return Ok(());
@@ -530,6 +533,12 @@ fn post_each(
             // An answer to a message set aside stays here with it.
             let re = body["re"].as_str().unwrap_or_default();
             if !re.is_empty() && place.not_posted.iter().any(|(set, _)| set == re) {
+                place.posted = i + 1;
+                continue;
+            }
+            // Written for a private channel's people, and everyone reads that channel now.
+            if channels::private_at(&view, &written, i, e).is_some_and(|c| c.people.is_none()) {
+                set_aside(threads, project, place, id, refused("opened"))?;
                 place.posted = i + 1;
                 continue;
             }
@@ -595,6 +604,9 @@ fn refused(code: &str) -> String {
     match code {
         "viewer" => "Viewers can't write in this project.".into(),
         "no_channel" => "Its channel isn't on the project server.".into(),
+        "opened" => {
+            "Its channel was private when it was written, and is open to everyone now.".into()
+        }
         "id_used" => "Someone else's message has its id.".into(),
         "agent_not_in_channel" => "The agent it's for isn't in that channel any more.".into(),
         _ => format!("The project server refused it ({code})."),
