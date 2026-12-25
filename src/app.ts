@@ -243,12 +243,13 @@ export function setMode(mode: Mode) {
   render();
 }
 
-export function setView(view: View) {
+/** `threads`: go to the chat's list of threads, which is asked for already. */
+export function setView(view: View, threads = false) {
   // Leaving Chat or Board saves it too: a launch restored onto one never went through here.
   const build = [view, state.view].find((v) => v === "chat" || v === "board");
   if (build) localStorage.setItem("yoke.build", build);
   // Asking for the chat shows its channel; a thread opened from the list keeps the list behind it.
-  if (view === "chat" && !(state.selected && openThread(state.selected))) closeThreadList();
+  if (view === "chat" && !threads && !(state.selected && openThread(state.selected))) closeThreadList();
   state.view = view;
   localStorage.setItem("yoke.view", view);
   render();

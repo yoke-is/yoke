@@ -21,6 +21,8 @@ const ask = (id, n, text, more = {}) => ({ type: 'sent', id, at: now + n * 10_00
 const events = [
   ...Array.from({ length: 60 }, (_, i) => ask(`g${i}`, i, `Message ${i}. ${long}`)),
   ...Array.from({ length: 20 }, (_, i) => ask(`r${i}`, 100 + i, i === 8 ? `This is ${TASK}. ${long}` : `Answer ${i}. ${long}`, { context: quote('g20') })),
+  // More threads, so the list of them scrolls.
+  ...Array.from({ length: 12 }, (_, i) => ask(`t${i}`, 80 + i, `Reply ${i}.`, { context: quote(`g${25 + i}`) })),
 ];
 
 /** What is on screen: what is open, and where each scrolled part of it is. */
@@ -37,6 +39,8 @@ const look = (page) => page.evaluate(() => {
     chat: at('.thread'),
     thread: at('.thread-panel .thread-list'),
     task: document.querySelector('.task-panel-content')?.dataset.scrollScope.split(':').at(-1) ?? null,
+    // The list of threads, in place of the channel.
+    threads: ((el) => el && Math.round(el.scrollTop))(document.querySelector('.threads-list')),
     panel: ((el) => el && [...el.querySelectorAll('.task-meta, .task-chat')].map((box) => Math.round(box.scrollTop)))(document.querySelector('.task-panel-content')),
     main: document.querySelector('main')?.className.split(' ')[0] ?? null,
   };
@@ -189,6 +193,39 @@ async function run(engine) {
     await back.click();
     await same(channel, 'Back from Settings to the channel');
 
+    const app = (f, ...args) => page.evaluate(async ([f, args]) => (await import('/src/app.ts'))[f](...args), [f, args]);
+    // The Threads list, reached from another channel, and a thread opened from it.
+    await launch.click();
+    await settle();
+    const other = await look(page);
+    await page.locator('.threads-row').click();
+    await page.locator('.threads-list .threads-item').first().waitFor();
+    await page.evaluate(() => { document.querySelector('.threads-list').scrollTop = 60; });
+    await settle();
+    const list = await look(page);
+    assert.equal(list.threads, 60, 'the list is long enough to scroll');
+    // Pressed as it is: Playwright's own click may scroll the list first.
+    await page.locator('.threads-list .threads-item[data-thread="g20"]').evaluate((b) => b.click());
+    await page.locator('.thread-panel [data-msg="r19"]').waitFor();
+    await settle();
+    const listed = await look(page);
+    assert.ok(listed.threads !== null && listed.thread, JSON.stringify(listed));
+    await shot('8-thread-from-list');
+    await back.click();
+    await same(list, 'Back from a listed thread to the Threads list');
+    await back.click();
+    await same(other, 'Back from the Threads list to the channel before it');
+    await forward.click();
+    await same(list, 'Forward to the Threads list');
+    await app('setView', 'library');
+    await settle();
+    await back.click();
+    await same(list, 'Back from the Library to the Threads list');
+    await back.click();
+    await same(other, 'Back to that channel again');
+    await back.click();
+    await same(channel, 'Back to the first channel');
+
     // Going to an answer in an old thread draws older messages; Back is at the end again.
     await up('.thread', 0);
     const end = await look(page);
@@ -200,7 +237,6 @@ async function run(engine) {
     await same(end, 'Back from an old thread to the end of the channel');
 
     // The Board's label, and its card while the list of tasks is slow to come.
-    const app = (f, ...args) => page.evaluate(async ([f, args]) => (await import('/src/app.ts'))[f](...args), [f, args]);
     const board = () => page.evaluate(async (id) => {
       const b = await import('/src/board.ts');
       return { main: document.querySelector('main')?.className.split(' ')[0], task: b.boardTask(id), label: document.querySelector('.board-filter .label-chip')?.textContent ?? null, cards: document.querySelectorAll('main .card').length };

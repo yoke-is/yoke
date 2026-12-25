@@ -13,6 +13,8 @@ export interface Place {
   channel?: string;
   /** In Chat, the first message of the thread open beside it. */
   thread?: string;
+  /** In Chat, the list of the person's threads is shown in place of the channel. */
+  threads?: true;
   /** The person whose page People shows (`personKey`). */
   person?: string;
   /** Their inbox, rather than their page. */
@@ -20,7 +22,7 @@ export interface Place {
 }
 
 /** A full-window screen is the same whatever view waits behind it. */
-const parts = (p: Place) => [p.project, p.mode, p.mode === "view" ? p.view : null, p.task, p.label, p.channel, p.thread, p.person, !!p.inbox];
+const parts = (p: Place) => [p.project, p.mode, p.mode === "view" ? p.view : null, p.task, p.label, p.channel, p.thread, !!p.threads, p.person, !!p.inbox];
 export const samePlace = (a: Place, b: Place) => between(a, b, b);
 /** Every part of `p` is as it is at `a` or at `b`. */
 function between(p: Place, a: Place, b: Place): boolean {

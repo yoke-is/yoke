@@ -5,7 +5,7 @@
 export interface Spot { top: number; left: number; /** At its end, in a thread or a card's chat, which go on growing. */ end?: true }
 export type Spots = Map<string, Spot>;
 
-const BOXES = ["main", ".board-main", ".lane-cards", ".task-meta", ".task-chat", ".thread-list", ".mem-saved", ".mem-timeline", ".mem-plex-viewport", ".shipped-list"];
+const BOXES = ["main", ".board-main", ".lane-cards", ".task-meta", ".task-chat", ".thread-list", ".threads-list", ".mem-saved", ".mem-timeline", ".mem-plex-viewport", ".shipped-list"];
 /** These open at their newest message. */
 const ENDS = [".thread-list", ".task-chat"];
 /** Told to a box put back above its end, so it doesn't follow what is new there. */

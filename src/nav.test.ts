@@ -7,7 +7,7 @@ const app = vi.hoisted(() => {
     render: vi.fn(),
     select: vi.fn((id: string) => { state.selected = id; state.mode = { kind: "view" }; }),
     setMode: vi.fn((m: { kind: string }) => { state.mode = m; }),
-    setView: vi.fn((v: string) => { state.view = v; }),
+    setView: vi.fn((v: string, _threads?: boolean) => { state.view = v; }),
   };
 });
 const board = vi.hoisted(() => ({ task: null as string | null, label: null as string | null, dropped: 0, notify: null as null | (() => void) }));
@@ -31,16 +31,17 @@ const chatAt = vi.hoisted(() => ({ channel: "general", gone: new Set<string>(), 
 vi.mock("./components/channelsPanel", () => ({
   currentChannel: () => chatAt.channel,
   channelGone: (_p: string, c: string) => chatAt.gone.has(c),
-  moveTo: (_p: string, c: string) => { chatAt.channel = c; },
+  moveTo: (_p: string, c: string) => { closeThreadList(); chatAt.channel = c; },
 }));
 vi.mock("./components/chatView", () => ({
   readingPlace: () => chatAt.at,
   readAt: vi.fn((_p: string, at: string) => { chatAt.at = at; }),
 }));
-import { dropThread, openThread, setThread } from "./threadOpen";
+import { closeThreadList, dropThread, listThreads, openThread, setThread, threadsListed } from "./threadOpen";
 import { canGoBack, canGoForward, goBack, goForward, notePlace } from "./nav";
 import { landOn, openBead } from "./board";
 import { openChatTask } from "./components/chatTaskPanel";
+import { readAt } from "./components/chatView";
 
 const go = (fn: () => void) => { fn(); notePlace(); };
 
@@ -202,4 +203,25 @@ it("goes back through a channel, its thread, a linked task and that task's epic,
   chatAt.gone.clear();
   expect(canGoForward()).toBe(true);
   expect(canGoBack()).toBe(true);
+});
+
+it("goes back from a thread opened in the Threads list to the list, then to the channel before it", () => {
+  go(() => { app.state.view = "chat"; closeThreadList(); dropThread(); chatAt.channel = "launch"; chatAt.at = "m3"; });
+  go(() => listThreads("a"));
+  go(() => { chatAt.channel = "general"; setThread("a", "g1"); });
+  vi.mocked(readAt).mockClear();
+  expect(goBack()).toBe(true);
+  expect([threadsListed("a"), openThread("a"), chatAt.channel]).toEqual([true, null, "launch"]);
+  // Kept for the channel, which isn't on screen.
+  expect(readAt).not.toHaveBeenCalled();
+  notePlace();
+  expect(goBack()).toBe(true);
+  expect([threadsListed("a"), chatAt.channel]).toEqual([false, "launch"]);
+  notePlace();
+  // From another view the list is asked to stay.
+  expect(goForward()).toBe(true);
+  go(() => { app.state.view = "library"; closeThreadList(); });
+  expect(goBack()).toBe(true);
+  expect(threadsListed("a")).toBe(true);
+  expect(app.setView).toHaveBeenLastCalledWith("chat", true);
 });

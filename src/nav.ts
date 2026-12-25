@@ -7,7 +7,7 @@ import { chatTask, clearChatTask, openChatTask } from "./components/chatTaskPane
 import { readAt, readingPlace, type ReadingPlace } from "./components/chatView";
 import { NavHistory, type Place } from "./navLogic";
 import { bringBack, nameThread, newPlace, spots, type Spots } from "./navScroll";
-import { dropThread, openThread, setThread } from "./threadOpen";
+import { dropThread, listThreads, openThread, setThread, threadsListed } from "./threadOpen";
 
 interface Kept { spots: Spots; chat: ReadingPlace | null }
 const history = new NavHistory<Kept>();
@@ -33,7 +33,7 @@ function here(): Place | null {
     return { project: p, mode, view: state.view, task, ...(label !== null && { label }) };
   }
   const thread = openThread(p)?.root;
-  return { project: p, mode, view: state.view, task, channel: currentChannel(p), ...(thread && { thread }) };
+  return { project: p, mode, view: state.view, task, channel: currentChannel(p), ...(thread && { thread }), ...(threadsListed(p) && { threads: true as const }) };
 }
 
 nameThread(() => (state.selected && openThread(state.selected)?.root) || "");
@@ -114,16 +114,18 @@ function restore(place: Place, chat: ReadingPlace | null) {
   }
   if (place.channel !== undefined) {
     moveTo(project, place.channel);
+    if (place.threads) listThreads(project);
     if (place.thread) setThread(project, place.thread);
     else dropThread();
-    if (chat) readAt(project, chat);
+    // The channel behind the list isn't drawn: its place would go to the next one that is.
+    if (chat && !place.threads) readAt(project, chat);
   }
   if (place.task) {
-    if (state.view !== place.view) setView(place.view);
+    if (state.view !== place.view) setView(place.view, place.threads);
     openChatTask(project, place.task, null);
     return;
   }
   if (chatTask(project)) clearChatTask();
-  if (state.view !== place.view) setView(place.view);
+  if (state.view !== place.view) setView(place.view, place.threads);
   else render();
 }
