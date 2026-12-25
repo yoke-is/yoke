@@ -30,7 +30,9 @@ only joins never runs or looks for kitchen, `bd` or other tools (the top of
 its own goes on hosting them. An admitted Admin can add their own agents, which run in those
 projects of theirs, to the joined project, where they show under that person's name. Only the ones
 they add are named there. They join without the Owner's approval, since they
-use nothing of the Owner's; one the Owner removed needs it to come back. A new agent on the Owner's Mac
+use nothing of the Owner's; one the Owner removed needs it to come back. A message to one from anyone there but
+a Viewer starts it on its Admin's Mac, on that Admin's login, once the Admin approves it or at once
+where their Autonomy says so (`lets_others_task` in `src-tauri/src/agent_autonomy.rs`). A new agent on the Owner's Mac
 still waits for the Owner (`OwnerAsk` in `src-tauri/src/room.rs`).
 
 ## D3. The server is the one writer
