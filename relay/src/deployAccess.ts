@@ -29,8 +29,8 @@ export async function previewAccess(request: Request, env: Env, name: string, gr
       const counting = asked.hostname !== "relay.internal" && asked.searchParams.get("visitors") === "1";
       const { status, ...target } = await meter.resolveAccess(token, counting).catch(e => {
         if (!counting) throw e;
-        // Counting must not keep anyone out. A failed write can reset the object after its code has
-        // finished, so only the caller can ask again, on a new stub.
+        // A write can also fail after the meter's code has finished, which resets the object: only
+        // the caller can ask again, on a new stub.
         console.error("preview check failed while counting:", e instanceof Error ? e.name : "error");
         return env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name)).resolveAccess(token);
       });

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 import { createHostingCheck } from "../src/hostingCheck";
 import { scriptName } from "../src/deploy";
-import { RENEW_RETRY_MS } from "../src/deployMeter";
+import { DeployMeter, RENEW_RETRY_MS } from "../src/deployMeter";
 import { pacificDay, pacificDayEnd, type VisitorDay } from "../src/visitorDay";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -97,13 +97,27 @@ describe("a hosted page's visitor secret", () => {
 
   it.each(["put", "setAlarm"] as const)("lets the visitor in uncounted, and keeps no secret, when storage's %s fails", async method => {
     await live(Date.now() + 20 * DAY);
-    await runInDurableObject(meter(), (_, state) => { vi.spyOn(state.storage, method).mockRejectedValue(new Error("down")); });
+    const running = await runInDurableObject(meter(), (object, state) => { vi.spyOn(state.storage, method).mockRejectedValue(new Error("down")); return { object }; });
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const answer = await check();
     expect(answer).toMatchObject({ ok: true });
     expect(answer).not.toHaveProperty("visitors");
-    expect(logged.mock.calls).toEqual([["preview check failed while counting:", "Error"]]);
+    expect(logged.mock.calls).toEqual([["visitor secret not made:", "Error"]]);
     expect((await kept()).secret).toBeUndefined();
+    expect(await runInDurableObject(meter(), object => object === running.object)).toBe(true);
+  });
+
+  it("asks again without counting when the whole counting check fails, and only then", async () => {
+    await live(Date.now() + 20 * DAY);
+    const asked = vi.spyOn(DeployMeter.prototype, "resolveAccess").mockRejectedValueOnce(new Error("reset"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const answer = await check();
+    expect(answer).toMatchObject({ ok: true });
+    expect(answer).not.toHaveProperty("visitors");
+    expect(asked).toHaveBeenCalledTimes(2);
+    expect(logged.mock.calls).toEqual([["preview check failed while counting:", "Error"]]);
+    asked.mockRejectedValueOnce(new Error("reset"));
+    expect(await check("")).toEqual({ error: "access_unavailable" });
   });
 
   it("goes when its day ends though a deploy replaced the alarm, before midnight or just after", async () => {
