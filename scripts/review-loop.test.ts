@@ -93,6 +93,13 @@ describe("what ends one", () => {
     expect(inLoop(first, again, review("b", "PASS", "", { by: "finch" }))).toBe(true);
     expect(inLoop(first, again, review("b", "PASS"))).toBe(false);
     expect(inLoop(first, again, review("c", "PASS with notes"))).toBe(true);
+    expect(inLoop(first, again, review("c", "PASS (stacked, don't queue)"))).toBe(true);
+  });
+
+  it("each reviewer's own PASS, when two failed the same head", () => {
+    const both = [first, again, review("b", "FAIL", "src/board.ts:5", { by: "finch" }), review("b", "PASS")];
+    expect(inLoop(...both)).toBe(true);
+    expect(inLoop(...both, review("b", "PASS", "", { by: "finch" }))).toBe(false);
   });
 });
 

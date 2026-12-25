@@ -9,7 +9,7 @@ the same of each push. It reads the verdicts REVIEW.md has reviewers post on the
   within NEAR lines of one an earlier FAIL cited. Findings are matched by place, since reviewers word the
   same one differently each time;
 - a FAIL on ROUNDS different heads, whatever the findings.
-A PASS starts the count again, and so does the lead's comment (see SETTLED).
+A PASS starts the count again (a stacked one clears nothing), and so does the lead's comment (see SETTLED).
 """
 import argparse
 import json
@@ -22,7 +22,7 @@ ROUNDS = 3
 # The repo is public: anyone can comment, but only these can write to it.
 WRITERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 # A PASS counts only as REVIEW.md words it. A FAIL also counts with a shorter repo name or in bold.
-VERDICT = re.compile(r"Review by (.+?) of (\S*)#(\d+) at ([0-9a-f]{40}): (?:\**(FAIL)\b.*|PASS(?: \(stacked, don't queue\))?)")
+VERDICT = re.compile(r"Review by (.+?) of (\S*)#(\d+) at ([0-9a-f]{40}): (?:\**(FAIL)\b.*|PASS)")
 SETTLED = re.compile(r"Review loop on (\S+)#(\d+) settled by \S.*")
 NUMBERS = r"\d+(?:[-–]L?\d+)?"
 PLACE = re.compile(rf"([\w./+-]*\w\.[A-Za-z]\w*):L?({NUMBERS}(?:, ?{NUMBERS})*)")
@@ -66,7 +66,8 @@ def loop(repo, number, comments):
         name, head = verdict[1].lower(), verdict[4]
         if not verdict[5]:
             # Another reviewer's FAIL at this head stands until they pass it themselves.
-            if not any(f[0] == head and f[1] != name for f in fails):
+            fails = [f for f in fails if f[:2] != (head, name)]
+            if not any(f[0] == head for f in fails):
                 fails, why = [], None
             continue
         cited = places(comment["body"])
