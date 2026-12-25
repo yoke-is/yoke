@@ -491,6 +491,7 @@ impl Port for Live<'_> {
     fn send(&self, project: &Project, agent: &str, id: &str, text: &str) -> Result<()> {
         self.bridge
             .send_review_to(project, agent, id, text, self.threads)
+            .map(|_| ())
     }
     fn answer(&self, project: &Project, id: &str) -> Result<Option<String>> {
         let replies = self.bridge.poll_replies(project, id)?;
