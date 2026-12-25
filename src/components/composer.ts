@@ -31,6 +31,7 @@ import { encodeReply, type ReplyReference } from "../replyLogic";
 import type { DraftAttachment } from "../attachLogic";
 import { sourceAnchor, sourceImage } from "../replySources";
 import { replyQuote } from "./replyQuote";
+import { isOwnerAgentMention, whoseAgent } from "../ownerAgentsLogic";
 import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
@@ -40,10 +41,11 @@ import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { libraryRef, withLibraryRef } from "../libraryRefLogic";
 import { kindWord, type LibraryItem } from "../libraryLogic";
-import { boxEmptied, channelName, channelsOf, channelsWritten, choose, currentChannel, isWritten, onLeaving, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
+import { boxEmptied, channelName, channelsOf, channelsWritten, choose, currentChannel, isWritten, limitedChannel, onLeaving, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
 import { channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
+import { emojiMenu } from "./emojiMenu";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
 import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
 import { pastedPill } from "./pastedPill";
@@ -165,6 +167,10 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
     const detail = c.label === c.handle ? (here ? "Agent here" : place) : `${c.label}, ${here ? "agent here" : place}`;
     return { kind: "agents", insert: `@${c.handle} `, name: `@${c.handle}`, detail };
   });
+  // A message to an Owner's own agent goes to it alone: an invited person's starts with its name.
+  const owned: Choice[] = !current || limitedChannel(current.id) || (guest && !leading) ? [] : knownMentions(current).filter(isOwnerAgentMention)
+    .filter((m) => mentionKey(m.handle).startsWith(mentionKey(query)))
+    .map((m) => ({ kind: "agents", insert: `@${m.handle} `, name: `@${m.handle}`, detail: guest && m.owned.member === state.joined?.member ? "Your agent" : whoseAgent(m.owned) }));
   // Anyone can mention the project's other people, anywhere in a message; it doesn't send to them.
   // A guest's message goes to one agent, so a guest is offered only the group of people.
   // Yoke's customer success group: a pick opens a conversation with them beside the chat and writes
@@ -172,7 +178,7 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
   const support: Choice[] = supportChoices(data.support, query).map((m) => ({ kind: "people", insert: null, name: m.name, detail: "Yoke support", data: m }));
   const people = current ? [...personChoices(current, query), ...groupChoices(current, query, !guest), ...support] : [];
   // Guests reach the room's own agents and tasks.
-  if (guest) return { people, agents: cooks, chats, epics, tasks, library };
+  if (guest) return { people, agents: [...cooks, ...owned], chats, epics, tasks, library };
   // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
   const remote = ownProjects().filter((x) => x.id !== current?.id && isRemoteAgent(x));
   const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
@@ -186,7 +192,7 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
     .map((c) => ({ kind: "projects", insert: `@${c.handle} `, name: state.projects.find((x) => x.id === c.project)?.name ?? `@${c.handle}`, detail: "" }));
   // Two projects of one name are told apart by the handle each inserts.
   for (const c of projects) if (projects.some((o) => o !== c && o.name === c.name)) c.detail = c.insert!.trim();
-  return { people, agents: [...kitchens, ...cooks, ...bots], chats, epics, tasks, library, memories, projects };
+  return { people, agents: [...kitchens, ...cooks, ...owned, ...bots], chats, epics, tasks, library, memories, projects };
 }
 
 /** @all, @all-people and @all-agents, as far as they reach someone from this composer. */
@@ -736,6 +742,17 @@ function draftFor(p: Project, id: string, edit: (draft: string) => string) {
   applyDraft(p, text, text.length);
 }
 
+/** Put `text`, a message that didn't go, back in the box of `p`'s channel to edit. Changes nothing and
+ *  says why when words are drafted there: joined to them, it could go to someone else. */
+export function editAgain(p: Project, text: string): string | null {
+  // Until a thread's reply has gone, the box stays with the thread's words.
+  if (placeOf(p.id) && going.has(p.id)) return "Your reply in the thread is still sending. Press Edit again once it has gone.";
+  const live = built && current?.id === p.id && !placeOf(p.id) ? built : null;
+  if ((live ? live.text.value : (drafts.get(heldAt(p.id, "")) ?? "")).trim()) return "Send or clear what's in the channel's message box first, then press Edit.";
+  draftFor(p, "", () => text);
+  return null;
+}
+
 /** Stage an editable correction; the person still chooses when to send it. */
 export function writeDecisionChange(p: Project, key: string, summary: string) {
   draftFor(p, key.split("#")[0], (before) => `${before}${before ? "\n\n" : ""}Change the decision in msg-${key}: ${summary}\nMy choice: `);
@@ -872,6 +889,7 @@ function build(): Built {
   // The project shown, not `current`: the drawer belongs to the chat on screen.
   const terminal = terminalIcon(() => shown);
   const attach = browserGuest ? [] : attachIcons(() => shown);
+  const emoji = emojiMenu(() => current?.id);
   // What's attached sits in the box above the words.
   const strip = h("div", { class: "attach-slot" });
   const ref = h("div", { class: "ref-slot" });
@@ -879,7 +897,7 @@ function build(): Built {
   /** Where each draft Undo can bring back was written. */
   const wroteAs = new Map<string, readonly string[]>();
   const vc = createVoiceComposer({
-    tools: browserGuest ? [] : [...attach, terminal],
+    tools: browserGuest ? [emoji.button] : [...attach, terminal, emoji.button],
     above: h("div", { class: "above-slot" }, ref, pasted, strip),
     // A drawing or screenshot alone is a message.
     canSendEmpty: () => !!current && (messageFor(current.id, "").sent.length > 0 || !!taskMentions.get(current.id)?.length || !!pastes.get(current.id)?.length),
@@ -1062,9 +1080,10 @@ function build(): Built {
         throw failed.error;
       }
       if (at !== handedOff) {
-        keep(toVoiceError(failed?.error, SEND_FAILED).message);
-        // Noted before the redraw, which would take the words for the channel on screen.
+        // First, so a box that can't take the words back doesn't leave this send on its way for good,
+        // and the redraw doesn't take them for the channel on screen.
         back();
+        keep(toVoiceError(failed?.error, SEND_FAILED).message);
         redraw();
         return;
       }
@@ -1080,12 +1099,13 @@ function build(): Built {
     },
   });
   chat.onRoomConversation = (id) => {
-    if (current?.id === id) vc.controller.noteRoomConversation();
+    if (current?.id === id) vc.noteRoomConversation();
   };
   const text = vc.el.querySelector<TextBox>(".vc-text")!;
   const box = vc.el.querySelector<HTMLElement>(".vc-box")!;
   const list = h("div", { class: "mentions", role: "listbox", "aria-label": "Mention", hidden: "" });
   box.prepend(list);
+  emoji.attach(text, box);
   let rows: MenuRow[] = [];
   let selected = 0;
   /** The groups opened past their first rows, for the mention at `openAt`. */
@@ -1283,6 +1303,7 @@ function build(): Built {
     "keydown",
     (e) => {
       if (e.target !== text || e.isComposing) return;
+      if (emoji.key(e)) return;
       // ⌥↩ steers: the composer's own Enter sends, and its send reads this.
       if (!browserGuest && e.key === "Enter" && !e.shiftKey) steerNext = e.altKey && !rows.length && !!text.value.trim();
       if (rows.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {

@@ -181,13 +181,16 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
     let dir = folder(root, project)?;
     let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
     let id = match id {
-        Some(id)
-            if (read_index(&dir)?.iter()).any(|e| e.id == id && e.kind == Kind::Attached)
-                || still_removed(&dir)?.iter().any(|r| r.entry.id == id) =>
-        {
-            None
+        Some(id) => {
+            let index = read_index(&dir)?;
+            let replaces = match index.iter().find(|e| e.id == id) {
+                Some(listed) => listed.kind == Kind::Draft,
+                // When the removed ones can't be read, this may be one of them.
+                None => read_removed(&dir).is_ok_and(|gone| gone.iter().all(|r| r.entry.id != id)),
+            };
+            replaces.then_some(id)
         }
-        id => id,
+        None => None,
     };
     let fresh = id.is_none();
     let id = id.unwrap_or_else(|| ulid::Ulid::new().to_string());
@@ -228,6 +231,23 @@ pub fn kept_in(root: &Path, project: &str) -> PathBuf {
     root.join("sketches")
         .join("history")
         .join(crate::canvas::scene_sha(project))
+}
+
+/// Whether `project`'s history lists a sketch or has a drawing in its folder, so forgetting the
+/// project would leave the only copy where nothing opens it. Makes no folder.
+pub fn held(root: &Path, project: &str) -> Result<bool> {
+    let dir = kept_in(root, project);
+    let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    let files = match fs::read_dir(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        files => files?,
+    };
+    for file in files {
+        if file?.path().extension().is_some_and(|e| e == "excalidraw") {
+            return Ok(true);
+        }
+    }
+    Ok(!read_index(&dir)?.is_empty())
 }
 
 /// Delete a forgotten project's sketch history. A project with none is fine.
@@ -657,6 +677,36 @@ mod tests {
     }
 
     #[test]
+    fn a_history_is_held_while_it_lists_a_sketch_or_has_a_drawing() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        assert!(!held(root, "p").unwrap());
+        assert!(!root.join("sketches").exists(), "asking makes no folder");
+        // Opening the editor lists the history, which makes its folder.
+        assert!(list(root, "p").unwrap().is_empty());
+        assert!(!held(root, "p").unwrap());
+
+        let entry = keep(root, "p", None, "Logo", Kind::Draft, &drawn("a"), PNG, 1).unwrap();
+        assert!(held(root, "p").unwrap());
+        assert!(!held(root, "other").unwrap());
+        // The index alone, or a drawing alone, may be all that is left of one.
+        let dir = folder(root, "p").unwrap();
+        let drawing = dir.join(format!("{}.excalidraw", entry.id));
+        let bytes = fs::read(&drawing).unwrap();
+        fs::remove_file(&drawing).unwrap();
+        assert!(held(root, "p").unwrap());
+        fs::write(&drawing, bytes).unwrap();
+        fs::write(dir.join("index.json"), "[]").unwrap();
+        assert!(held(root, "p").unwrap());
+        fs::remove_file(&drawing).unwrap();
+        assert!(!held(root, "p").unwrap());
+        // One that can't be looked into isn't taken for empty.
+        fs::remove_dir_all(&dir).unwrap();
+        fs::write(&dir, "").unwrap();
+        assert!(held(root, "p").is_err());
+    }
+
+    #[test]
     fn keeps_at_once_from_two_windows_each_land_in_the_index() {
         let root = tempfile::tempdir().unwrap();
         let threads: Vec<_> = (0..8)
@@ -950,6 +1000,26 @@ mod tests {
             40,
         );
         assert_eq!(same.unwrap().id, id);
+    }
+
+    #[test]
+    fn a_draft_is_kept_when_the_list_of_removed_ones_cant_be_read() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let gone = kept(root, "gone", 1);
+        let open = kept(root, "open", 2);
+        remove(root, "p", &gone, "Ada", 10).unwrap();
+        fs::write(folder(root, "p").unwrap().join("removed.json"), "{").unwrap();
+        let again = |id: &str, name: &str, now| {
+            let id = Some(id.to_string());
+            keep(root, "p", id, name, Kind::Draft, &drawn(name), PNG, now).unwrap()
+        };
+        // One the index lists isn't removed, so it is still itself.
+        assert_eq!(again(&open, "open 2", 20).id, open);
+        // Any other may be a removed one, whose files stay as they were.
+        assert_ne!(again(&gone, "later", 30).id, gone);
+        assert_eq!(listed(root), ["later", "open 2"]);
+        assert_eq!(scene(root, "p", &gone).unwrap(), drawn("gone"));
     }
 
     #[test]

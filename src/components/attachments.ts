@@ -52,7 +52,7 @@ export function messageFor(id: string, text: string): Outgoing {
 }
 
 /** A Viewer in a joined project only views it. */
-const viewing = (id: string) => isGuestIn(id) && state.joined?.access === "viewer";
+export const viewing = (id: string) => isGuestIn(id) && state.joined?.access === "viewer";
 
 export interface Outgoing {
   message: string;
@@ -256,6 +256,8 @@ async function capture(p: Project, to: Spot) {
   }
 }
 
+/** What a sketch without a note is called. */
+const UNNAMED = "Sketch feedback";
 /** A sketch's draft as this Mac keeps it, with the chat channel it was drawn in. */
 type KeptDraft = SketchDraft & { channel?: string };
 /** Where each project's open sketch was started. */
@@ -269,7 +271,7 @@ export function moveSketch(id: string, thread: string) {
   if (at) sketchedIn.set(id, { ...at, thread });
 }
 /** What a sketch is called, attached or kept in the Library. */
-const sketchName = (draft: SketchDraft) => draft.note.trim() || "Sketch feedback";
+const sketchName = (draft: SketchDraft) => draft.note.trim() || UNNAMED;
 
 let canvasAdapter: () => Promise<CanvasAdapter> = loadAdapter;
 /** Test hook: the canvas editor the Canvas dialog draws with. */
@@ -277,12 +279,29 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
   canvasAdapter = a;
 }
 
+/** Whether `f` is the picture or the drawing of sketch `sketch`. */
+const isSketch = (f: DraftAttachment, sketch: string) => !!f.path?.includes(`Sketch-${sketch}.`);
+
+/** Open the attached sketch `sketch` in the editor again, with its drawing and its note (`name`).
+ *  Attaching the new version takes the place of the old one when that is still in the composer. */
+export async function editSketch(p: Project, sketch: string, name: string) {
+  const { channel, thread } = here(p);
+  try {
+    const scene = await call<string>("sketch_scene", { id: p.id, sketch });
+    await draw(p, scene, channel, { sketch, note: name === UNNAMED ? "" : name, thread });
+  } catch (e) {
+    notes.set(heldAt(p.id, thread), { kind: "error", text: `Couldn't open that sketch: ${why(e)}` });
+    render();
+  }
+}
+
 /** Draw on a canvas; Done attaches the drawing to `p`'s next message, Cancel (or Escape) drops it after asking.
  *  `start` is a scene to draw over (a picture to annotate) in place of a blank canvas; a sketch
  *  already under way is kept and shown instead. True when the canvas is opening on `start` (the inline
- *  sketch reports a later failure to load in its own status line). */
-export async function draw(p: Project, start?: string, channel = currentChannel(p.id)): Promise<boolean> {
-  const to = { channel, thread: placeOf(p.id) };
+ *  sketch reports a later failure to load in its own status line). `from`: the attached sketch
+ *  `start` is the drawing of, its note, and the thread whose box it was opened in. */
+export async function draw(p: Project, start?: string, channel = currentChannel(p.id), from?: { sketch: string; note: string; thread: string }): Promise<boolean> {
+  const to = { channel, thread: from?.thread ?? placeOf(p.id) };
   if (viewing(p.id)) {
     notes.set(p.id, { kind: "error", text: "Viewers can't attach sketches." });
     render();
@@ -301,17 +320,21 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
     });
     // A sketch already under way stays the channel's it was started in.
     if (!sketchInProgress(p.id) || !sketchedIn.has(p.id)) sketchedIn.set(p.id, to);
-    // The one sketch comes to the box it was asked for in.
-    else moveSketch(p.id, to.thread);
+    // The one sketch comes to the box it was asked for in, while that is the one shown.
+    else if (placeOf(p.id) === to.thread) moveSketch(p.id, to.thread);
     let seed: SketchDraft | null = null;
     if (start !== undefined) {
       // A saved draft this window can't read is still someone's sketch: keep it.
       // Asked again after the read: the open sketch may have been drawn on meanwhile.
       const kept = sketchInProgress(p.id) || await load().then(draftInProgress).catch(() => true) || sketchInProgress(p.id);
       if (!kept) discardSketch(p.id);
-      if (kept) notes.set(p.id, { kind: "error", text: "Attach or clear the sketch you started first, then annotate the image." });
-      else seed = { scene: start, note: "" };
+      if (kept) notes.set(heldAt(p.id, to.thread), { kind: "error", text: `Attach the sketch you started first, or clear it and its note, then ${from ? "edit this one" : "annotate the image"}.` });
+      else seed = { scene: start, note: from?.note ?? "" };
+      // A new version of a sketch whose channel nobody knows is one too.
+      if (seed && from && attached(heldAt(p.id, to.thread)).some((f) => isSketch(f, from.sketch) && unplaced.has(first(f)))) drewIn(p.id, UNPLACED);
     }
+    /** The attached sketch the next Attach takes the place of: only the one this editor opened on. */
+    let replaces = seed ? from?.sketch : undefined;
     openInlineSketch(p.id, {
       load: () => (seed ? Promise.resolve(seed) : reopen()),
       seeded: !!seed,
@@ -329,7 +352,10 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         removed: () => call<RemovedSketch[]>("sketch_history_removed", { id: p.id }),
       },
       channel: () => sketchedIn.get(p.id)?.channel || undefined,
-      reopened: (item) => drewIn(p.id, item.channel ?? UNPLACED),
+      reopened: (item) => {
+        replaces = undefined;
+        drewIn(p.id, item.channel ?? UNPLACED);
+      },
       snapshot: (draft, png) => keepSketchSnapshot(p.id, sketchName(draft), png),
       adapter: () => canvasAdapter(),
       changed: render,
@@ -349,7 +375,10 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
         if (drawnIn.channel === UNPLACED) [image, editable].forEach((f) => unplaced.add(f));
         const id = holding(p, { ...drawnIn, thread: sketchPlace(p.id) });
-        files.set(id, adding(adding(attached(id), image), editable));
+        const old = (f: DraftAttachment) => !!replaces && isSketch(f, replaces);
+        const at = attached(id).findIndex(old);
+        const kept = attached(id).filter((f) => !old(f));
+        files.set(id, at < 0 ? adding(adding(kept, image), editable) : [...kept.slice(0, at), image, editable, ...kept.slice(at)]);
         notes.delete(id);
         render();
         if (image.sketch) keepAttachedSketch(p.id, image.sketch, image.name);
@@ -485,7 +514,8 @@ export function attachmentChips(p: Project): HTMLElement | null {
       files.set(p.id, attached(p.id).filter((x) => x !== f));
       render();
     }, "attach-x");
-    if (f.thumb) return attachmentTile({ project: p.id, name: f.name, picture: f.thumb, large: f.image, pdf: !!f.path && /\.pdf$/i.test(f.path), path: f.path, remove });
+    const sketch = f.path === undefined ? undefined : f.sketch;
+    if (f.thumb) return attachmentTile({ project: p.id, name: f.name, picture: f.thumb, large: f.image, pdf: !!f.path && /\.pdf$/i.test(f.path), path: f.path, remove, edit: sketch ? () => void editSketch(p, sketch, f.name) : undefined });
     return h("span", { class: "attach-chip", title: f.path ?? f.name }, h("span", { class: "attach-name" }, f.name), remove);
   });
   return h("div", { class: "attach-strip" }, ...chips);

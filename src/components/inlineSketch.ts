@@ -117,17 +117,7 @@ class Sketch {
   private readonly expander = iconButton(Maximize2, "Expand sketch to the whole window", () => this.expand(!this.expanded), "btn sketch-expand");
 
   constructor(readonly id: string, readonly io: SketchIO) {
-    const keep = button("Keep draft", () => {
-      if (this.discarding) return;
-      this.open = false;
-      this.expand(false);
-      if (this.editor) {
-        const draft = this.draft();
-        this.persist(true);
-        if (draftInProgress(draft)) void this.remember("draft", draft);
-      }
-      io.changed();
-    }, "btn");
+    const keep = button("Keep draft", () => this.keep(), "btn");
     const discard: HTMLButtonElement = iconButton(X, "Discard sketch", () => {
       if (this.busy) return;
       if (this.editor && this.empty && !this.note.value.trim()) { void this.discard(); return; }
@@ -153,6 +143,19 @@ class Sketch {
       this.expander.focus();
     });
     void this.start();
+  }
+
+  /** Close it with its drawing kept, to go on with later. */
+  keep() {
+    if (this.discarding) return;
+    this.open = false;
+    this.expand(false);
+    if (this.editor) {
+      const draft = this.draft();
+      this.persist(true);
+      if (draftInProgress(draft)) void this.remember("draft", draft);
+    }
+    this.io.changed();
   }
 
   /** Same section and editor either way, so the drawing, note and draft carry over. */
@@ -286,10 +289,14 @@ class Sketch {
       // A Remove under way may be about to say this drawing is the one removed.
       await this.keeping;
       // A draft read from disk whose entry was removed: what the entry held tells whether it changed.
-      const removed = this.kept ? undefined : this.gone.find(gone => gone.id === this.entry);
-      const held = removed && await history.scene(removed.id).catch(() => null);
-      if (this.disposed) return false;
-      if (removed && held && !this.kept) this.kept = { scene: held, note: removed.name };
+      // One opened from an attached sketch names no entry, so any removed one of its name may be it.
+      const name = this.note.value.trim();
+      const removed = this.kept ? [] : this.gone.filter(gone => this.entry ? gone.id === this.entry : gone.kind === "attached" && gone.name === name);
+      for (const { id, name: note } of removed) {
+        const scene = await history.scene(id).catch(() => null);
+        if (this.disposed) return false;
+        if (scene && !this.kept && unchanged(this.draft(), { scene, note })) this.kept = { scene, note };
+      }
       const current = this.draft();
       return !draftInProgress(current) || unchanged(current, this.kept) || await this.remember("draft", current);
     };
@@ -541,6 +548,8 @@ export function openInlineSketch(id: string, io: SketchIO) {
   sketch.open = true;
   io.changed();
 }
+/** Close `id`'s open sketch as its Keep draft button does. */
+export function keepInlineSketch(id: string) { const sketch = sketches.get(id); if (sketch?.open) sketch.keep(); }
 export function inlineSketch(id: string): HTMLElement | null { const sketch = sketches.get(id); return sketch?.open ? sketch.root : null; }
 export function hasSketchDrafts(): boolean { return [...sketches.values()].some(sketch => sketch.open || sketch.busy || !sketch.empty || !!sketch.note.value); }
 export function dropSketches(keep: Set<string>) { for (const [id, sketch] of sketches) if (!keep.has(id)) { sketch.destroy(); sketches.delete(id); } }
