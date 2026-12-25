@@ -271,6 +271,14 @@ describe("@help in chat", () => {
     await vi.waitFor(() => expect(m.draw().querySelectorAll(".help-ticket a")).toHaveLength(2));
   });
 
+  it("under a line whose link an update moved out of the chat, the person who filed still opens the ticket", async () => {
+    kept = { m1: [LINK] };
+    const m = await load();
+    m.chat.threads.set("p", [...asked, m.helpLine("m1", "Filed. Your ticket is at a private link. The Yoke team replies by email and on that page.")]);
+    await vi.waitFor(() => expect(m.draw().querySelector(".help-ticket a")?.getAttribute("data-href")).toBe(LINK));
+    expect(m.draw().querySelector(".help-card")).toBeNull();
+  });
+
   it("the link is found again though Help's line about it wasn't saved", async () => {
     await fileIt(await withTicket());
     vi.resetModules();

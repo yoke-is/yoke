@@ -1,9 +1,11 @@
 //! The links of the support tickets filed from Help's card in a chat. Whoever has one can read the
 //! ticket and answer as the person who filed it, so it is kept here, on this Mac alone, and never
 //! in the chat, which everyone in the project reads.
+use crate::chat::Event;
 use regex::Regex;
 use std::collections::BTreeMap;
-use std::io::{Error, ErrorKind, Result};
+use std::io::{BufRead, BufReader, Error, ErrorKind, Result};
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 
@@ -20,19 +22,23 @@ pub fn kept(dir: &Path) -> Result<BTreeMap<String, Vec<String>>> {
     }
 }
 
-/// Keep `link`, of a ticket filed under `message`.
+/// Keep `link`, of a ticket filed under `message`, once.
 pub fn keep(dir: &Path, message: &str, link: &str) -> Result<()> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = kept(dir)?;
-    all.entry(message.into()).or_default().push(link.into());
+    let links = all.entry(message.into()).or_default();
+    if links.iter().any(|l| l == link) {
+        return Ok(());
+    }
+    links.push(link.into());
     std::fs::create_dir_all(dir)?;
     crate::setup::write_private(&dir.join(FILE), &serde_json::to_value(all)?)
 }
 
 /// Take a ticket's link out of a line of Help's, putting words in its place: true when it held one.
 /// What people write themselves stays as they wrote it.
-pub fn clean(e: &mut crate::chat::Event) -> bool {
-    let crate::chat::Event::Bot {
+pub fn clean(e: &mut Event) -> bool {
+    let Event::Bot {
         alias, role, text, ..
     } = e
     else {
@@ -47,11 +53,80 @@ pub fn clean(e: &mut crate::chat::Event) -> bool {
     held
 }
 
+static LINK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"https://yoke\.is/support/t/?#[A-Za-z0-9_-]+").expect("valid"));
+
 fn without_links(text: &str) -> String {
-    static LINK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"https://yoke\.is/support/t/?#[A-Za-z0-9_-]+").expect("valid")
-    });
     LINK.replace_all(text, "a private link").into_owned()
+}
+
+/// Move the links an earlier version saved in Help's lines of this Mac's own threads into the file
+/// here, so their person can still open them and nothing made from a thread holds one. A thread
+/// that can't be read or changed is tried again at the next launch.
+pub fn clean_threads(dir: &Path) {
+    let threads = match std::fs::read_dir(dir.join("threads")) {
+        Ok(d) => d,
+        Err(e) if e.kind() == ErrorKind::NotFound => return,
+        Err(e) => return eprintln!("yoke: looking for ticket links in threads: {e}"),
+    };
+    for path in threads.flatten().map(|f| f.path()) {
+        if path.extension().is_none_or(|x| x != "jsonl") {
+            continue;
+        }
+        match clean_thread(dir, &path) {
+            Ok(0) => {}
+            Ok(n) => eprintln!("yoke: moved the ticket links of {n} chat lines to {FILE}"),
+            Err(e) => eprintln!("yoke: moving ticket links out of a thread: {e}"),
+        }
+    }
+}
+
+/// How many lines of the thread at `path` held a link. Each is written over in place and keeps its
+/// length: other files name a thread's lines by the byte they start at, and another process may be
+/// adding lines at its end.
+fn clean_thread(dir: &Path, path: &Path) -> Result<usize> {
+    let mut lines = BufReader::new(std::fs::File::open(path)?);
+    let (mut at, mut line, mut cleaned) = (0u64, Vec::new(), 0);
+    loop {
+        line.clear();
+        let len = lines.read_until(b'\n', &mut line)?;
+        // A line still being written is left for the next launch.
+        if line.last() != Some(&b'\n') {
+            return Ok(cleaned);
+        }
+        let start = at;
+        at += len as u64;
+        let Ok(text) = std::str::from_utf8(&line[..len - 1]) else {
+            continue;
+        };
+        if !text.contains("/support/t") {
+            continue;
+        }
+        let Ok(mut e) = serde_json::from_str::<Event>(text) else {
+            continue;
+        };
+        let links: Vec<String> = match &e {
+            Event::Bot { text, .. } => LINK.find_iter(text).map(|l| l.as_str().into()).collect(),
+            _ => continue,
+        };
+        if !clean(&mut e) {
+            continue;
+        }
+        if let Event::Bot { id, .. } = &e {
+            // Before the line loses them: this may be the only copy.
+            for link in &links {
+                keep(dir, id, link)?;
+            }
+        }
+        let new = format!("{:len$}", without_links(text), len = text.chars().count());
+        // Only spaces after the JSON make up the length, and a link is all one-byte characters.
+        if new.len() != text.len() {
+            return Err(Error::other("a cleaned line would move the ones after it"));
+        }
+        let f = std::fs::OpenOptions::new().write(true).open(path)?;
+        f.write_all_at(new.as_bytes(), start)?;
+        cleaned += 1;
+    }
 }
 
 #[cfg(test)]
@@ -78,6 +153,62 @@ mod tests {
         assert_eq!(all["m2"], ["https://yoke.is/support/t/#b2"]);
         let mode = std::fs::metadata(dir.join(FILE)).unwrap().permissions();
         assert_eq!(mode.mode() & 0o777, 0o600);
+    }
+
+    const OLD: &str = "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// A thread as it was saved while Help's line still held its ticket's link, with a person's
+    /// own words about it around that line.
+    fn old_thread(dir: &Path) -> (std::path::PathBuf, [String; 3]) {
+        let row = |role: &str, text: &str| {
+            format!(
+                r#"{{"type":"bot","id":"m1","at":1,"alias":"help","role":"{role}","from":"Help","text":"{text}"}}"#
+            )
+        };
+        let lines = [
+            row("me", &format!("É: is {OLD} mine?")),
+            row("bot", &format!("Filed. Your ticket is at {OLD}. The Yoke team replies by email and on that page. ✓")),
+            row("me", "Thanks"),
+        ];
+        std::fs::create_dir_all(dir.join("threads")).unwrap();
+        let path = dir.join("threads/p.jsonl");
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        (path, lines)
+    }
+
+    #[test]
+    fn a_link_saved_in_the_hosts_own_thread_moves_to_the_file_and_no_line_moves() {
+        let d = tempfile::tempdir().unwrap();
+        let (path, before) = old_thread(d.path());
+        clean_threads(d.path());
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let after: Vec<&str> = saved.lines().collect();
+        assert_eq!(after.len(), 3);
+        assert_eq!((after[0], after[2]), (&*before[0], &*before[2]));
+        assert_eq!(after[1].len(), before[1].len());
+        // What a shared thread is made from: the thread as the app reads it.
+        let read = crate::chat::Threads::new(d.path()).history("p").unwrap();
+        let Event::Bot { text, .. } = &read[1] else {
+            panic!("Help's line is still there")
+        };
+        assert_eq!(text, "Filed. Your ticket is at a private link. The Yoke team replies by email and on that page. ✓");
+        assert_eq!(kept(d.path()).unwrap()["m1"], [OLD]);
+        // The next launch finds nothing left to do.
+        clean_threads(d.path());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        assert_eq!(kept(d.path()).unwrap()["m1"], [OLD]);
+    }
+
+    #[test]
+    fn a_link_that_cant_be_kept_stays_in_the_thread() {
+        let d = tempfile::tempdir().unwrap();
+        let (path, before) = old_thread(d.path());
+        std::fs::write(d.path().join(FILE), "{ half").unwrap();
+        clean_threads(d.path());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            before.join("\n") + "\n"
+        );
     }
 
     #[test]
