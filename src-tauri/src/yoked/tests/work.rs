@@ -400,7 +400,7 @@ fn an_agent_whose_project_isnt_a_followed_room_gets_no_task() {
     r.follow_as("f2", "p1");
     let (mut a, mut b) = (r.agent_in("p1", "a1"), r.agent_in("p2", "b1"));
     let mut s = r.server(LEASE, json!([]));
-    let refused = json!("This project's tasks aren't on the project server.");
+    let refused = json!("Yoke can't find this project on the project server now, so this agent doesn't have the task.");
     b.ask("take_task", json!({"task": "t-1"}));
     assert_eq!(s.hears(&b)["error"], refused);
     // The app can't say for now which of its projects the room is.
@@ -414,6 +414,42 @@ fn an_agent_whose_project_isnt_a_followed_room_gets_no_task() {
     holds(&mut s, &mut a, "t-3");
     let takes = s.seen.iter().filter(|kind| *kind == "take").count();
     assert_eq!(takes, 1, "nothing was sent for those refused");
+}
+
+#[test]
+fn a_take_still_waiting_when_its_project_is_unfollowed_is_refused_and_never_sent() {
+    let mut r = rig();
+    r.follow_as("f2", "p1");
+    let (mut a, mut b) = (r.agent_in("p1", "a1"), r.agent_in("p1", "b1"));
+    let ws = sign_in_leasing(&r.l, &r.key, "nonce", LEASE);
+    let mut s = Srv {
+        ws,
+        renews: true,
+        seen: Vec::new(),
+    };
+    s.until("attach");
+    // Not live yet, so the take waits.
+    a.ask("take_task", json!({"task": "t-1"}));
+    let saved = r.n.dir.join(work::WORK_FILE);
+    let waits = || fs::read_to_string(&saved).is_ok_and(|w| w.contains("t-1"));
+    s.serve_until("the take to wait", &waits);
+    r.c.ask("f3", "node.follow", json!({"projects": []}));
+    let refused = json!("Yoke can't find this project on the project server now, so this agent doesn't have the task.");
+    assert_eq!(s.hears(&a)["error"], refused);
+    // The wait for the answer may have read it.
+    if !s.seen.iter().any(|kind| kind == "detach") {
+        s.until("detach");
+    }
+
+    // Followed again, it is still not sent, and another agent's take is.
+    r.follow_as("f4", "p1");
+    s.until("attach");
+    s.send(json!({"type": "live", "project": r.room, "seq": 0}));
+    b.ask("take_task", json!({"task": "t-2"}));
+    assert_eq!(s.give(1)["task"], "t-2");
+    assert_eq!(s.hears(&b)["ok"], true);
+    let takes = s.seen.iter().filter(|kind| *kind == "take").count();
+    assert_eq!(takes, 1, "{:?}", s.seen);
 }
 
 #[test]

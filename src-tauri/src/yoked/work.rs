@@ -229,6 +229,8 @@ struct Saved<H> {
 }
 
 const GONE: &str = "The task went back to the board: this Mac no longer has it.";
+const NO_ROOM: &str =
+    "Yoke can't find this project on the project server now, so this agent doesn't have the task.";
 const BEING_ENDED: &str = "This agent is being ended.";
 const AGENT_STOPPED: &str = "This agent was stopped, so it gets no task.";
 const WAS_STOPPED: &str =
@@ -838,6 +840,23 @@ impl Work {
         }
     }
 
+    /// Refuse each take whose agent hasn't heard it has the task, in a project the node no longer
+    /// `follows`, so none of them is sent.
+    pub(super) fn unfollowed(&mut self, follows: &dyn Fn(&str) -> bool) {
+        let mut any = false;
+        for h in self.held.values_mut() {
+            if !h.told && !h.over() && !follows(&h.project) {
+                h.refuse(NO_ROOM);
+                any = true;
+            }
+        }
+        if any {
+            if let Err(e) = self.save() {
+                eprintln!("yoked: couldn't save {WORK_FILE}: {e}");
+            }
+        }
+    }
+
     /// The agents to end now, each with its take, marked as being ended.
     pub(super) fn due_to_end(&mut self, runs: &dyn Fn(&str) -> bool) -> Vec<(String, String)> {
         let (now, at) = ((self.clock)(), Instant::now());
@@ -980,7 +999,7 @@ pub fn take(shared: &Shared, by: &super::Agent, task: &str) -> Result<(), String
             return Err(super::server::STOPPED.into());
         }
         let Some(room) = s.follow.room(&by.project).map(str::to_string) else {
-            return Err("This project's tasks aren't on the project server.".into());
+            return Err(NO_ROOM.into());
         };
         s.work.take(&room, &by.id, &by.name, task)?
     };
