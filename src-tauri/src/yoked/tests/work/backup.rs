@@ -1611,6 +1611,7 @@ fn a_finish_out_of_time_with_all_of_it_saved_says_nothing() {
         a.ask("finish_task", json!({"task": "t-1"}));
         let finish = s.until("finish");
         assert_eq!(r.shown()["not_saved"], json!([]), "busy: {busy}");
+        assert_eq!(r.log_count("work.not_saved"), 0, "busy: {busy}");
         s.answer(&finish, 200, json!({"task": "t-1"}));
         assert_eq!(s.hears(&a)["ok"], true);
     }

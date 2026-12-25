@@ -909,24 +909,8 @@ pub(super) fn last(shared: &Arc<Shared>, by: &Agent, task: &str) {
             break;
         }
         if Instant::now() >= until {
-            if let Some(said) = s.backup.because(&id, Some(FAILED), false) {
-                let _ = s.record(said);
-            }
-            // Read while its agent waits, before it can go on to another task.
-            let take = s.backup.saved.takes.get(&id).cloned();
             drop(s);
-            let Some(all) = take.map(|t| t.unsaved_now(shared)) else {
-                return;
-            };
-            let mut s = shared.lock();
-            if matches!(&all, Ok(all) if all.is_empty()) {
-                s.backup.because(&id, None, false);
-            }
-            if let Some(t) = s.backup.saved.takes.get_mut(&id) {
-                t.unsaved = all.unwrap_or_default();
-            }
-            s.backup.keep();
-            return;
+            return ran_out(shared, &id);
         }
         drop(s);
         std::thread::sleep(POLL);
@@ -934,6 +918,32 @@ pub(super) fn last(shared: &Arc<Shared>, by: &Agent, task: &str) {
     let _free = Free(shared.clone(), id.clone());
     let now = Some(Instant::now());
     while look(shared, &id, now, Some(until)) {}
+}
+
+/// Take `id` is finished with no last look at it: say so, unless all of it is saved. Read while its
+/// agent waits, before it can go on to another task.
+fn ran_out(shared: &Arc<Shared>, id: &str) {
+    loop {
+        let Some(take) = shared.lock().backup.saved.takes.get(id).cloned() else {
+            return;
+        };
+        let all = take.unsaved_now(shared);
+        let mut s = shared.lock();
+        let Some(t) = s.backup.saved.takes.get_mut(id) else {
+            return;
+        };
+        // A push landed meanwhile.
+        if t.sent != take.sent {
+            continue;
+        }
+        let nothing = matches!(&all, Ok(all) if all.is_empty());
+        t.unsaved = all.unwrap_or_default();
+        let why = (!nothing).then_some(FAILED);
+        if let Some(said) = s.backup.because(id, why, false) {
+            let _ = s.record(said);
+        }
+        return s.backup.keep();
+    }
 }
 
 /// A take being looked at, until this is dropped.
