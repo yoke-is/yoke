@@ -1214,6 +1214,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("setup_open", "add a project"),
     ("short_clip_record", "record a short video"),
     ("stream_create", "start a live stream"),
+    ("stream_set_live", "set a live stream live"),
     ("support_dm_block", "change who can message you"),
     ("support_dm_list", "read your messages with the Yoke team"),
     ("support_dm_send", "send a message to the Yoke team"),
