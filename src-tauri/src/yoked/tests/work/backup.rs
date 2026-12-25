@@ -1552,3 +1552,36 @@ fn a_row_is_only_of_what_its_agent_still_has_when_the_hold_ends() {
     looks(&mut s);
     assert_eq!(r.shown()["not_saved"], json!([]));
 }
+
+#[test]
+fn a_row_of_a_push_that_outlasted_the_finish_goes_once_its_commit_is_saved() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    let hook = r.at("remote.git/hooks/pre-receive");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\nsleep 30\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    takes(&mut s, &mut a, "t-1", 1);
+    {
+        // Only the finish looks.
+        let mut n = r.n.shared.lock();
+        n.backup.call = Duration::from_secs(3);
+        n.backup.telling("a1");
+    }
+    let one = commit(&a.folder, "one");
+    a.ask("finish_task", json!({"task": "t-1"}));
+    let finish = s.until("finish");
+    s.answer(&finish, 200, json!({"task": "t-1"}));
+    assert_eq!(s.hears(&a)["ok"], true);
+    s.sees_why(&mut r, "The agent finished before");
+    fs::remove_file(&hook).unwrap();
+    let mut b = r.worker("b1");
+    takes(&mut s, &mut b, "t-1", 2);
+    git(&b.folder, &["checkout", "-q", "--detach", &one]);
+    let two = commit(&b.folder, "two");
+    s.sees(&r, "t-1", &two);
+    looks(&mut s);
+    assert_eq!(r.shown()["not_saved"], json!([]));
+}

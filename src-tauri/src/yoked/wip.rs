@@ -262,7 +262,9 @@ fn made(steps: &[Step], midway: bool) -> Made {
     let mut left: Vec<&str> = Vec::new();
     let mut at: Option<&str> = None;
     let mut before: Option<Option<&str>> = None;
-    for Step { to, how, .. } in steps {
+    // Any before the last one is over.
+    let rebase = steps.iter().rposition(|s| Way::of(&s.how) == Way::Rebasing);
+    for (i, Step { to, how, .. }) in steps.iter().enumerate() {
         let way = Way::of(how);
         if way == Way::Made {
             all.push(to);
@@ -270,9 +272,9 @@ fn made(steps: &[Step], midway: bool) -> Made {
             continue;
         }
         match way {
-            Way::Rebasing => before = Some(at),
+            Way::Rebasing if midway && Some(i) == rebase => before = Some(at),
             // Left for another place, a rebase never gets to replace what it began at.
-            Way::Left if midway => left.extend(before.take().flatten()),
+            Way::Left => left.extend(before.take().flatten()),
             _ => {}
         }
         if at == Some(to) {
@@ -286,7 +288,7 @@ fn made(steps: &[Step], midway: bool) -> Made {
         at = all.contains(&to.as_str()).then_some(to);
     }
     let mut so_far = None;
-    if let Some(before) = before.filter(|_| midway) {
+    if let Some(before) = before {
         so_far = std::mem::replace(&mut at, before);
     }
     left.extend(at);
@@ -1326,6 +1328,32 @@ mod tests {
         assert!(wip.git(d.path(), &[], &["push"], LOCAL).is_err());
         std::thread::sleep(Duration::from_millis(2000));
         assert!(!ran.exists(), "the helper went on");
+    }
+
+    #[test]
+    fn what_a_finished_rebase_replaced_stays_replaced_while_another_is_under_way() {
+        let r = Rig::new();
+        let agent = r.at("agent");
+        git(&agent, &["checkout", "-q", "-b", "work"]);
+        let mark = r.wip.mark(&agent);
+        let old = commit(&agent, "one");
+        commit(&r.at("project"), "newer");
+        git(&agent, &["rebase", "-q", "main"]);
+        let new = git(&agent, &["rev-parse", "HEAD"]);
+        git(&agent, &["checkout", "-q", "-b", "next", "main"]);
+        let two = commit(&agent, "two");
+        commit(&r.at("project"), "newest");
+        let out = Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(["rebase", "-q", "--exec", "false", "main"])
+            .current_dir(&agent)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "it stops after its first commit");
+        let made = r.wip.committed(&agent, mark.as_deref()).unwrap();
+        assert!(!made.commits.contains(&old), "{made:?}");
+        assert_eq!(made.commits, [new, two]);
+        assert!(made.midway.is_some());
     }
 
     #[test]
