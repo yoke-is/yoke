@@ -210,6 +210,7 @@ async function checkMentionMenu(browser, name, dir, viewport) {
     await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=collaborator&relay=${relay}`);
     await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     await page.locator('main.chat').getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
+    assert.deepEqual(await page.locator('.discuss-views button').allTextContents(), ['Chat'], 'Discuss has no Sketch in a browser, which has nowhere to keep one');
     const text = page.locator('.vc-box .vc-text');
     await text.click();
     await text.pressSequentially('@');
