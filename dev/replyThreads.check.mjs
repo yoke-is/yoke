@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium, webkit } from 'playwright-core';
+import { inApp } from './threadFixture.mjs';
 
 assert.ok(process.env.YOKE_MOCK_URL, 'Run this through scripts/check-ui.py.');
 const out = process.argv[2];
@@ -39,7 +40,7 @@ async function run(engine) {
     await page.addInitScript(([id, events]) => localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events)), [ID, events]);
     await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&ownphoto&update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    await page.evaluate(async (id) => { const app = await import('/src/app.ts'); app.select(id); await app.setView('chat'); }, ID);
+    await inApp(page, '/src/app.ts', (app, id) => { app.select(id); void app.setView('chat'); }, ID);
     const channel = page.locator('.thread');
     const panel = page.locator('.thread-panel');
     const box = (at) => at.locator('.composer-wrap .vc-text');
@@ -102,8 +103,7 @@ async function run(engine) {
     await page.waitForFunction(() => document.activeElement?.closest('.thread-panel .vc-text'));
 
     // Secret link at the top of a thread shares all of it, in the usual dialog.
-    await page.evaluate(async (id) => {
-      const { openSharedItem } = await import('/src/sharedItemNavigation.ts');
+    await inApp(page, '/src/sharedItemNavigation.ts', ({ openSharedItem }, id) => {
       openSharedItem({ project: id, kind: 'message', id: 'thread-a' });
       const internals = window.__TAURI_INTERNALS__;
       const invoke = internals.invoke.bind(internals);
@@ -127,7 +127,7 @@ async function run(engine) {
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
 
     // A link to a reply opens its thread there.
-    await page.evaluate(async (id) => (await import('/src/components/chatView.ts')).showInChat(id, 'd#0'), ID);
+    await inApp(page, '/src/components/chatView.ts', (chat, id) => { chat.showInChat(id, 'd#0'); }, ID);
     await panel.locator('[data-msg="d#0"].shown').waitFor();
     assert.deepEqual(errors, []);
     console.log(`${name}: ok`);
