@@ -106,10 +106,11 @@ id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$
     )
 }
 
-/// The script that writes `pull-next.sh`, the two checks and `keep.sh` to `DIR`, each through a
+/// The script that writes `budget.sh`, `pull-next.sh`, the two checks and `keep.sh` to `DIR`, each through a
 /// temporary file, so a schedule running meanwhile reads the old file or the new one whole.
-/// `pull-next.sh` goes first, since the idle check names it, and has no prelude: it runs in the
-/// agent's own environment, with the `kitchen` on that agent's PATH. `keep.sh FOLDER LEAD
+/// `budget.sh` (`crate::task_budget`) goes first, since `pull-next.sh` calls it, then that one,
+/// since the idle check names it. Neither has a prelude: they run in the agent's own environment,
+/// with the `kitchen` on that agent's PATH. `keep.sh FOLDER LEAD
 /// [SWARM ID]` then keeps both schedules, each running `sh` on its file: the run stays a short
 /// line a re-run compares exactly, and a newer check reaches a schedule with the file. With
 /// `YOKE_KITCHEN` set, its path goes to `DIR/kitchen`, which every script calls `kitchen` through.
@@ -123,6 +124,7 @@ idle=\"sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"sh \\\"{DIR}/backl
     );
     let mut out = format!("d=\"{DIR}\"; mkdir -p \"$d\" || exit 1\n[ -z \"${{YOKE_KITCHEN-}}\" ] || {{ printf '%s' \"$YOKE_KITCHEN\" > \"$d/kitchen.tmp\" && mv -f \"$d/kitchen.tmp\" \"$d/kitchen\"; }} || exit 1\n");
     for (file, body) in [
+        ("budget.sh", crate::task_budget::script()),
         ("pull-next.sh", format!("{}\n", pull_next())),
         (
             "idle-check.sh",
@@ -279,6 +281,9 @@ kitchen() {{ if [ \"$1\" = status ]; then printf '%s' '{status}'; else printf '<
             out,
             [
                 vec!["ticket", "nova", "x-1: First (claimed from the work order)"],
+                vec!["This task has a budget of tries and money. Before each try, the first one too, run:"],
+                vec!["sh \"$HOME/.yoke/keep-busy/budget.sh\" x-1 \"WHAT THIS TRY DOES\""],
+                vec!["A new try is a new approach after one failed. In a long try, run it with --check about once an hour instead. When it says the budget is out, stop and follow what it prints."],
                 vec!["Claimed x-1"]
             ]
         );
