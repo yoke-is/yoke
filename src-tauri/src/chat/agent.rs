@@ -932,10 +932,10 @@ impl Threads {
         failed.map_or(Ok(()), Err)
     }
 
-    /// Tickets the agent that asked with `answer` to its request `(id, words)`. False (the swarm
-    /// isn't open) or an error means nothing was sent, so a later poll tries again; one that may
-    /// have arrived is only recorded, since the answer is in the log and there is nothing for the
-    /// person to do.
+    /// Tickets the agent that asked with `answer` to its request `(id, words)`, and says whether
+    /// the swarm can be given the next one now. After an error, or when the swarm isn't open,
+    /// nothing was sent and a later poll tries again. One that may have arrived is only recorded:
+    /// the answer is in the log, and there is nothing for the person to do.
     fn hand_answer(
         &self,
         bridge: &KitchenBridge,
@@ -962,9 +962,13 @@ impl Threads {
                 }
                 return Err(error);
             }
-            Err(error) => crate::report::record(&format!(
-                "an answer may not have reached the agent that asked: {error}"
-            )),
+            Err(error) => {
+                crate::report::record(&format!(
+                    "an answer may not have reached the agent that asked: {error}"
+                ));
+                // A swarm that didn't confirm this one could lose the others their only try.
+                return Ok(matches!(error, BridgeError::NotDelivered(_)));
+            }
         }
         Ok(true)
     }
@@ -2877,13 +2881,19 @@ mod tests {
             );
         }
 
-        rig.kitchen_cases("");
+        // No answer from the swarm: that ticket may have arrived, and the other waits.
+        rig.kitchen_cases("  ticket) echo boom >&2; exit 1 ;;");
         t.closed_swarms.lock().unwrap().clear();
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(tried(), 4);
+        assert!(t.dispatch_path(&got[0]).exists() && !t.dispatch_path(&got[1]).exists());
+
+        rig.kitchen_cases("");
         for _ in 0..2 {
             t.outbox(&rig.bridge, &source.id).unwrap();
             assert_eq!(tried(), 5);
         }
-        assert!(got.iter().all(|id| t.dispatch_confirmed(id)));
+        assert!(!t.dispatch_confirmed(&got[0]) && t.dispatch_confirmed(&got[1]));
     }
 
     #[test]
