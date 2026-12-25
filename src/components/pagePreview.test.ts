@@ -114,6 +114,30 @@ it("moves focus to the same button of the live page, and back to the card's when
  expect(layer()).toBeNull();expect(document.activeElement).toBe(action(root,"Expand"));
 });
 
+it("takes a held Enter as one press, on the card and on the live page",()=>{
+ const io={...access(),frame:vi.fn(()=>new Promise<string>(()=>{}))};const root=pagePreview(page,io);document.body.append(root);
+ // As a browser does: Enter clicks the button with focus, unless its keydown was refused.
+ const enter=(repeat:boolean)=>{const b=document.activeElement as HTMLElement;if(b.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",repeat,bubbles:true,cancelable:true})))b.click();};
+ const layer=()=>document.querySelector<HTMLElement>(".page-live-layer")!;
+ action(root,"Load live page").focus();enter(false);enter(true);
+ expect(io.frame).toHaveBeenCalledTimes(1);
+ // A second press is still one more request.
+ enter(false);expect(io.frame).toHaveBeenCalledTimes(2);
+ action(layer(),"Snapshot").click();
+ action(root,"Expand").focus();enter(false);action(layer(),"Close preview").focus();enter(false);
+ expect(layer()).toBeNull();expect(document.activeElement).toBe(action(root,"Expand"));
+ enter(true);expect(layer()).toBeNull();
+});
+
+it("gives focus to Load live page when an expanded page fails with focus inside it",async()=>{
+ const root=pagePreview(page,access());document.body.append(root);
+ action(root,"Expand").click();const layer=document.querySelector<HTMLElement>(".page-live-layer")!;
+ action(layer,"Load live page").click();await flush();
+ const frame=layer.querySelector("iframe")!;frame.focus();expect(document.activeElement).toBe(frame);
+ frame.dispatchEvent(new Event("error"));
+ expect(document.activeElement).toBe(action(layer,"Load live page"));
+});
+
 it("leaves focus where it is when the live page goes and focus is elsewhere",async()=>{
  const box=document.createElement("textarea");const root=pagePreview(page,access());document.body.append(root,box);
  action(root,"Load live page").focus();action(root,"Load live page").click();await flush();
