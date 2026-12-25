@@ -87,6 +87,29 @@ it("keeps a line of folded posts across a redraw, and one opened stays open as m
   document.body.replaceChildren();
 });
 
+it("keeps the rest of an opened line open when a post in it gets a thread", async () => {
+  // Each case has posts of its own, since an opened line is remembered.
+  for (const [c, how, threaded, rest] of [["x", "pressed", 1, [["x2#0", "x3#0"]]], ["y", "pressed", 2, [["y1#0"], ["y3#0"]]], ["z", "shown", 1, [["z2#0", "z3#0"]]]] as const) {
+    const news = [1, 2, 3, 4].map((n) => post(`${c}${n}`, 30 + n, `Version ${n} is out.`));
+    const { chat, draw } = await setup(news);
+    document.body.replaceChildren(draw());
+    expect(foldsIn(document.body).map((f) => [keysIn(f), f.open])).toEqual([[[`${c}1#0`, `${c}2#0`, `${c}3#0`], false]]);
+    if (how === "pressed") document.querySelector<HTMLElement>(".chat-fold summary")!.click();
+    else {
+      const { showInChat } = await import("./chatView");
+      showInChat("p", `${c}2#0`);
+      draw();
+    }
+    await vi.waitFor(() => expect(foldsIn(document.body)[0].open).toBe(true));
+    const reply = { ...asked(`${c}r`, 60, "Nice"), context: encodeReply({ id: `${c}${threaded}`, source: `posted|${c}${threaded}`, from: "AD", text: "Version is out." }) };
+    chat.threads.set("p", [...news, reply] as never);
+    draw();
+    await vi.waitFor(() => expect(document.querySelector(".thread-bar")).not.toBeNull());
+    expect(foldsIn(document.body).map((f) => [keysIn(f), f.open]), `${how}, post ${threaded}`).toEqual(rest.map((keys) => [keys, true]));
+    document.body.replaceChildren();
+  }
+});
+
 it("doesn't fold a post the reader has on screen", async () => {
   const { chat, draw } = await setup(NEWS);
   document.body.replaceChildren(draw());
