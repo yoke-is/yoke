@@ -97,12 +97,15 @@ impl Author {
 }
 
 /// Whether `e` stays on this Mac, sent neither to the room nor to a paired phone: agents'
-/// coordination, reactions, Yoke's notices to agents, and the host's iMessages. Readers built
-/// before these can't decode them either.
+/// coordination, reactions, what came of a send, Yoke's notices to agents, and the host's
+/// iMessages. Readers built before these can't decode them either.
 pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
     matches!(
         e,
-        Event::AgentChat { .. } | Event::Reaction { .. } | Event::AskedAgain { .. }
+        Event::AgentChat { .. }
+            | Event::Reaction { .. }
+            | Event::AskedAgain { .. }
+            | Event::Delivery { .. }
     ) || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
         || private_to_host(e)
 }
@@ -119,25 +122,28 @@ pub(crate) fn private_ids(events: &[Event]) -> std::collections::HashSet<&str> {
         .collect()
 }
 
-/// Whether `e` stays with the host: one of the host's iMessages, or an answer, cancel,
-/// interruption or asking again of one, a reaction to one, or Yoke's note about one (`ids`, from `private_ids` over the whole thread).
+/// The id of the message `e` is about, when it is an answer, cancel, interruption, asking again or
+/// delivery of one, a reaction to one, or Yoke's note about one. A new kind of event about a
+/// message belongs here, so that `host_only` covers it.
+pub(crate) fn about_message(e: &Event) -> Option<&str> {
+    match e {
+        Event::Reply { id, .. }
+        | Event::Cancelled { id, .. }
+        | Event::Interrupted { id, .. }
+        | Event::AskedAgain { id, .. }
+        | Event::Delivery { id, .. } => Some(id),
+        Event::AgentChat { reply_to, .. } => reply_to.as_deref(),
+        Event::Posted { file, .. } => unconfirmed_id(file),
+        // `message|id`, `reply|id|file` or `posted|id`.
+        Event::Reaction { target, .. } => target.split('|').nth(1),
+        _ => None,
+    }
+}
+
+/// Whether `e` stays with the host: one of the host's iMessages, or about one (`ids`, from
+/// `private_ids` over the whole thread).
 pub(crate) fn host_only(e: &Event, ids: &std::collections::HashSet<&str>) -> bool {
-    private_to_host(e)
-        || match e {
-            Event::Reply { id, .. }
-            | Event::Cancelled { id, .. }
-            | Event::Interrupted { id, .. }
-            | Event::AskedAgain { id, .. } => ids.contains(id.as_str()),
-            Event::AgentChat {
-                reply_to: Some(id), ..
-            } => ids.contains(id.as_str()),
-            Event::Posted { file, .. } => unconfirmed_id(file).is_some_and(|id| ids.contains(id)),
-            // `message|id`, `reply|id|file` or `posted|id`.
-            Event::Reaction { target, .. } => {
-                target.split('|').nth(1).is_some_and(|id| ids.contains(id))
-            }
-            _ => false,
-        }
+    private_to_host(e) || about_message(e).is_some_and(|id| ids.contains(id))
 }
 
 /// Whether the host's message `text` with `context` names one of their iMessages in `events`, or
@@ -450,6 +456,41 @@ pub enum Event {
         #[serde(default)]
         author: Author,
     },
+    /// What came of sending message `id`, saved before anything was sent: its `Sent` line then
+    /// has no ticket. The latest line for a message holds (`ticket_of`).
+    Delivery {
+        id: String,
+        at: u64,
+        /// Which handoff of the message this is about, from 1.
+        attempt: u32,
+        state: Delivered,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Delivered {
+    Queued,
+    /// It may have gone out.
+    Unconfirmed,
+    Refused,
+}
+
+/// Message `id`'s ticket: its latest delivery's, or for a message sent before those were recorded
+/// the one its `Sent` line has. Read a ticket through this, never from `Sent` alone.
+pub fn ticket_of<'a>(events: &'a [Event], id: &str) -> Option<&'a str> {
+    let latest = events.iter().rev().find_map(|e| match e {
+        Event::Delivery { id: i, ticket, .. } if i == id => Some(ticket.as_deref()),
+        _ => None,
+    });
+    latest.unwrap_or_else(|| {
+        events.iter().find_map(|e| match e {
+            Event::Sent { id: i, ticket, .. } if i == id => ticket.as_deref(),
+            _ => None,
+        })
+    })
 }
 
 impl Event {
@@ -465,7 +506,8 @@ impl Event {
             | Event::Interrupted { at, .. }
             | Event::Cancelled { at, .. }
             | Event::Reaction { at, .. }
-            | Event::AskedAgain { at, .. } => *at,
+            | Event::AskedAgain { at, .. }
+            | Event::Delivery { at, .. } => *at,
         }
     }
 }
@@ -603,7 +645,8 @@ fn texts(e: &Event) -> Vec<&String> {
         Event::Cancelled { .. }
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
-        | Event::AskedAgain { .. } => Vec::new(),
+        | Event::AskedAgain { .. }
+        | Event::Delivery { .. } => Vec::new(),
     }
 }
 
@@ -703,7 +746,8 @@ pub(crate) fn refer_images(e: &mut Event, thread: &str, at: u64) {
         Event::Cancelled { .. }
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
-        | Event::AskedAgain { .. } => Vec::new(),
+        | Event::AskedAgain { .. }
+        | Event::Delivery { .. } => Vec::new(),
     };
     for text in fields {
         let images = shown_images(text);
@@ -3113,6 +3157,8 @@ struct Asked {
     retries: u8,
     /// Its agent was interrupted since it was last asked for.
     interrupted: bool,
+    /// When that was; 0 while it never has been.
+    interrupted_at: u64,
 }
 
 /// Whether a message is a bare thumbs up or down quoting an image: feedback nobody waits on an
@@ -3184,6 +3230,7 @@ impl OpenIndex {
                     asked: *at,
                     retries: 0,
                     interrupted: false,
+                    interrupted_at: 0,
                 })
             }
             Event::AgentChat {
@@ -3205,6 +3252,7 @@ impl OpenIndex {
                 asked: *at,
                 retries: 0,
                 interrupted: false,
+                interrupted_at: 0,
             }),
             // Only an agent's replies come from a file; a line without one is Yoke's own.
             Event::AgentChat {
@@ -3238,7 +3286,11 @@ impl OpenIndex {
                         None => (m.at, m.retries) = (m.at.max(*at), 0),
                     }
                     m.asked = m.asked.max(*at);
-                    m.interrupted = false;
+                    // This line is written once the ask has gone: an interrupt made meanwhile
+                    // is already read, and came after it.
+                    if *at > m.interrupted_at {
+                        m.interrupted = false;
+                    }
                     if *resent {
                         m.ticket.clone_from(ticket);
                     }
@@ -3248,6 +3300,7 @@ impl OpenIndex {
                 for m in self.asked.iter_mut() {
                     if m.to == *to && m.agent() == cook && *at >= m.asked {
                         m.interrupted = true;
+                        m.interrupted_at = m.interrupted_at.max(*at);
                     }
                 }
             }
@@ -3508,7 +3561,7 @@ pub(crate) fn unconfirmed_file(id: &str) -> String {
 }
 
 /// The message a note in `file` is about, when it is one named by `unconfirmed_file`.
-pub(crate) fn unconfirmed_id(file: &str) -> Option<&str> {
+fn unconfirmed_id(file: &str) -> Option<&str> {
     file.strip_prefix("send-unconfirmed-")?.strip_suffix(".md")
 }
 
@@ -3598,6 +3651,73 @@ mod tests {
             is_final,
             text: "ok".into(),
         }
+    }
+
+    #[test]
+    fn a_message_s_ticket_is_its_latest_delivery_s_or_the_one_it_was_sent_with() {
+        let was_sent = |id: &str, t: Option<&str>| {
+            let mut e = sent(id, 1);
+            if let Event::Sent { ticket, .. } = &mut e {
+                *ticket = t.map(str::to_string);
+            }
+            e
+        };
+        let came = |id: &str, attempt, state, t: Option<&str>| Event::Delivery {
+            id: id.into(),
+            at: 2,
+            attempt,
+            state,
+            ticket: t.map(str::to_string),
+        };
+        let events = [
+            was_sent("old", Some("t0")),
+            was_sent("new", None),
+            was_sent("waits", None),
+            came("new", 1, Delivered::Queued, Some("t1")),
+            came("new", 2, Delivered::Queued, Some("t2")),
+        ];
+        assert_eq!(ticket_of(&events, "old"), Some("t0"));
+        assert_eq!(ticket_of(&events, "new"), Some("t2"));
+        assert_eq!(ticket_of(&events, "waits"), None);
+        assert_eq!(ticket_of(&events, "nobody's"), None);
+        // The latest holds, with no ticket too: the one before it is no longer the message's.
+        for state in [Delivered::Unconfirmed, Delivered::Refused] {
+            let later = [&events[..], &[came("new", 3, state, None)]].concat();
+            assert_eq!(ticket_of(&later, "new"), None, "{state:?}");
+        }
+        let resent = [
+            was_sent("old", Some("t0")),
+            came("old", 2, Delivered::Refused, None),
+        ];
+        assert_eq!(ticket_of(&resent, "old"), None);
+    }
+
+    #[test]
+    fn a_delivery_line_is_kept_here_and_skipped_by_a_yoke_that_doesn_t_know_it() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let e = Event::Delivery {
+            id: "a".into(),
+            at: 2,
+            attempt: 1,
+            state: Delivered::Queued,
+            ticket: Some("t1".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&e).unwrap(),
+            serde_json::json!({"type": "delivery", "id": "a", "at": 2, "attempt": 1, "state": "queued", "ticket": "t1"})
+        );
+        assert!(
+            stays_on_this_mac(&e),
+            "neither the room nor a phone gets it"
+        );
+        t.append("P", &[sent("a", 1), e.clone(), sent("b", 3)])
+            .unwrap();
+        assert_eq!(t.load("P").unwrap(), [sent("a", 1), e, sent("b", 3)]);
+        // As `load` in a Yoke before this meets it: a type it has no name for.
+        let text = std::fs::read_to_string(t.path("P")).unwrap();
+        std::fs::write(t.path("P"), text.replace(r#""delivery""#, r#""not_yet""#)).unwrap();
+        assert_eq!(t.load("P").unwrap(), [sent("a", 1), sent("b", 3)]);
     }
 
     /// `send_host_once` over a thread holding `events`, with the send that would go out counted.

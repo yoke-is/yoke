@@ -18,7 +18,7 @@ import { inboxView } from "./inboxView";
 import { personDetails } from "./personPanel";
 import { authorOf } from "../personPanelLogic";
 import { shippingSection } from "./shippingStats";
-import { featuresIn, isGuestIn } from "../role";
+import { callOwner, featuresIn, isGuestIn } from "../role";
 import type { Project, UiError } from "../logic";
 
 /** Each project's room members, read when the directory opens on it; a project without a room has none. */
@@ -197,7 +197,7 @@ function personPage(project: Project, p: Person, people: readonly Person[]): HTM
 function unread(project: string): HTMLElement | null {
   const why = failed.get(project);
   if (why === undefined) return null;
-  return h("p", { class: "note dir-failed" }, `Couldn't ask the project owner's Yoke who's here: ${why} `, button("Try again", () => {
+  return h("p", { class: "note dir-failed" }, `${callOwner("Couldn't ask the project owner's Yoke who's here", project)}: ${why} `, button("Try again", () => {
     failed.delete(project);
     leaveDirectory();
     render();

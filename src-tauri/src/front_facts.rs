@@ -367,8 +367,8 @@ struct Chat {
     open: HashSet<String>,
     /// Who each message kept here went to.
     to: HashMap<String, String>,
-    /// The ids of the host's iMessages, whose answers, and Yoke's notes about them,
-    /// stay with the host too (`crate::chat::host_only`): one can be read long after its message was.
+    /// The ids of the host's iMessages, whose answers and Yoke's notes about them stay with
+    /// the host too (`crate::chat::host_only`): one can be read long after its message was.
     private: HashSet<String>,
 }
 
@@ -388,12 +388,7 @@ impl Chat {
                 self.private.insert(id.clone());
             }
         }
-        let about = match e {
-            Event::Reply { id, .. } => Some(id.as_str()),
-            Event::Posted { file, .. } => crate::chat::unconfirmed_id(file),
-            _ => None,
-        };
-        if about.is_some_and(|id| self.private.contains(id)) {
+        if crate::chat::about_message(e).is_some_and(|id| self.private.contains(id)) {
             return;
         }
         let Some(key) = key_of(e) else { return };
