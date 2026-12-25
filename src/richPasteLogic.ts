@@ -59,7 +59,8 @@ const DEEPEST = 200;
 function parse(html: string, plain = ""): Tag {
   const root: Tag = { name: "BODY", attrs: new Map(), inside: [] };
   const open = [root];
-  const lower = html.toLowerCase();
+  // Only A to Z: another letter can grow in lower case (İ), and places here are places in `html`.
+  const lower = html.replace(/[A-Z]+/g, (s) => s.toLowerCase());
   const add = (words: string) => words && open[open.length - 1].inside.push(unescape(words));
   for (let at = 0; at < html.length; ) {
     const next = html.indexOf("<", at);

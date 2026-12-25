@@ -16,6 +16,7 @@ describe("htmlToMarkdown", () => {
     ["line breaks", "<div>a<br>b</div><div>c</div>", "a\nb\n\nc"],
     ["a list's code blocks as written, from a line's start", "<ol><li>Run:<pre>if x:\n  y\n\nz</pre>then</li><li><pre>a</pre></li><li>end</li></ol>", "1. Run:\n```\nif x:\n  y\n\nz\n```\n  then\n```\na\n```\n3. end"],
     ["line breaks that show, as in a chat's messages", '<p style="white-space: pre-wrap;"><strong>Owner:</strong> Sam\n<strong>Due:</strong> Friday</p>', "**Owner:** Sam\n**Due:** Friday"],
+    ["a letter that grows in lower case, ahead of a style sheet", "<p>İİ <b>Ada</b></p><style>p { color: red }</style><p>Sam</p>", "İİ **Ada**\n\nSam"],
     ["line breaks that don't", '<div style="white-space: pre-wrap"><p style="white-space: normal">a\n<b>b</b></p></div>', "a **b**"],
     ["a task list's ticks", '<ul><li><input type="checkbox" checked disabled> a</li><li><input type="checkbox"> b</li></ul>', "- [x] a\n- [ ] b"],
     ["bold across lines, on each", "<b>a<br>b</b>", "**a**\n**b**"],
