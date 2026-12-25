@@ -2203,17 +2203,6 @@ fn preview_owner(id: &str) -> R<&str> {
     Ok(site_deploy::project_of(id))
 }
 
-/// `err` from reading a project, as `message` when the project is no longer in Yoke.
-fn removed_project(err: std::io::Error, message: &str) -> UiError {
-    match err.kind() {
-        std::io::ErrorKind::NotFound => UiError {
-            kind: "invalid".into(),
-            message: message.into(),
-        },
-        _ => err.into(),
-    }
-}
-
 #[tauri::command]
 async fn site_deploy_state(
     b: State<'_, Bridge>,
@@ -2360,8 +2349,14 @@ fn deploy_preview(
     asked: site_deploy::Who,
     logged: impl FnOnce(&Project, &site_deploy::Entry),
 ) -> R<site_deploy::Entry> {
-    let removed = |err| {
-        removed_project(err, "This project was removed from Yoke before its preview was ready, so nothing was deployed.")
+    let removed = |err: std::io::Error| {
+        match err.kind() {
+        std::io::ErrorKind::NotFound => UiError {
+            kind: "invalid".into(),
+            message: "This project was removed from Yoke before its preview was ready, so nothing was deployed.".into(),
+        },
+        _ => err.into(),
+    }
     };
     let unread = |_: std::io::Error| {
         failed("Couldn't read this Mac's record of deploys, so nothing was deployed.".into())
@@ -2612,13 +2607,17 @@ fn roll_back_preview(
 ) -> R<site_deploy::Entry> {
     let refused = || stopped_refusal(stop.is_stopped(), "site_roll_back");
     let owner = preview_owner(id)?;
-    let read = || {
-        b.store().get_project(owner).map_err(|err| {
-            let said = "This project was removed from Yoke, so nothing was rolled back.";
-            removed_project(err, said)
-        })
+    let present = || match b.store().get_project(owner) {
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(UiError {
+            kind: "invalid".into(),
+            message: "This project was removed from Yoke, so nothing was rolled back.".into(),
+        }),
+        Err(_) => Err(failed(
+            "Couldn't read this Mac's projects, so nothing was rolled back. Try again.".into(),
+        )),
     };
-    read()?;
+    present()?;
     if let Some(err) = refused() {
         return Err(err);
     }
@@ -2631,8 +2630,8 @@ fn roll_back_preview(
     if let Some(err) = refused() {
         return Err(err);
     }
-    let project = read()?;
-    let refusal = || refused().or_else(|| read().err()).map(|err| err.message);
+    present()?;
+    let refusal = || refused().or_else(|| present().err()).map(|err| err.message);
     let outcome = match settled {
         Ok(()) => site_deploy::roll_back_at(relay, &account.token(), id, &refusal),
         Err(e) => site_deploy::not_settled(e),
@@ -12432,7 +12431,7 @@ mod tests {
     }
 
     #[test]
-    fn a_project_removed_while_its_roll_back_waits_or_renews_its_token_isnt_rolled_back() {
+    fn a_project_gone_or_unreadable_by_the_time_it_is_sent_isnt_rolled_back() {
         const REMOVED: &str = "This project was removed from Yoke, so nothing was rolled back.";
         let known: fn() -> Option<String> = || Some("user_a".into());
         let token = || Ok(crate::site_deploy::tests::token_for("user_a", 1));
@@ -12443,23 +12442,33 @@ mod tests {
         assert_eq!(answer.unwrap_err().message, REMOVED);
         assert_eq!(sent, 0);
 
-        let rig = crate::bridge::tests::Rig::new();
-        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
-        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
-        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
-        let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
-        let store = crate::store::Store::new(rig.bridge.store().dir().to_path_buf());
-        let id = project.id.clone();
-        let renewing = std::sync::Arc::new(move || {
-            store.remove_project(&id).unwrap();
-            token()
-        });
-        let account = crate::site_deploy::DeployAccount::asking(renewing, known);
-        let entry =
-            super::roll_back_preview(&rig.bridge, &stop, &base, &account, &project.id, |_| {})
-                .unwrap();
-        assert_eq!(entry.reason.as_deref(), Some(REMOVED));
-        assert_eq!(seen.lock().unwrap().len(), 0);
+        type Change = fn(&crate::store::Store, &str);
+        let cases: [(Change, &str); 2] = [
+            (|store, id| store.remove_project(id).unwrap(), REMOVED),
+            (
+                |store, _| std::fs::write(store.dir().join("projects.json"), "{").unwrap(),
+                "Couldn't read this Mac's projects, so nothing was rolled back. Try again.",
+            ),
+        ];
+        for (change, why) in cases {
+            let rig = crate::bridge::tests::Rig::new();
+            let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+            let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+            let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+            let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
+            let store = crate::store::Store::new(rig.bridge.store().dir().to_path_buf());
+            let id = project.id.clone();
+            let renewing = std::sync::Arc::new(move || {
+                change(&store, &id);
+                token()
+            });
+            let account = crate::site_deploy::DeployAccount::asking(renewing, known);
+            let entry =
+                super::roll_back_preview(&rig.bridge, &stop, &base, &account, &project.id, |_| {})
+                    .unwrap();
+            assert_eq!(entry.reason.as_deref(), Some(why));
+            assert_eq!(seen.lock().unwrap().len(), 0);
+        }
     }
 
     #[test]
