@@ -5504,7 +5504,7 @@ impl HostRoom {
         self.forget_snapshots();
         self.persist();
         // Whatever no longer needs the host's Approve goes now, as it would at the next tick.
-        let (mut frames, result) = self.release_ready(sous);
+        let (mut frames, result) = self.release_ready(sous, Some(member));
         // What is still held waits for the host's Approve. A request that can't be entered now is
         // entered with the host's answer, which isn't carried out without it.
         for mut h in std::mem::take(&mut self.room.held) {
@@ -5572,14 +5572,10 @@ impl HostRoom {
             full_note, limit, on_subscription, take, take_for, unread_note, Take,
         };
         let cook = cap_cook(h, sous);
-        let agent = if cook == "sous" {
-            "The Concierge".to_string()
-        } else {
-            cook.clone()
-        };
+        let agent = cap_agent(&cook);
         let unread = |e: std::io::Error| {
             eprintln!("yoke: counting requests from other people to {cook}: {e}");
-            unread_note(&agent)
+            unread_note(agent)
         };
         let role = self.role_of(&h.member);
         // No limit on them: nothing to count, so what runs the agent needn't be read.
@@ -5598,7 +5594,7 @@ impl HostRoom {
         };
         match taken.map_err(unread)? {
             Take::Go => Ok(Some(Spent { cook, role, day })),
-            Take::Full { limit, from } => Err(full_note(&agent, &sous.host_name(), limit, from)),
+            Take::Full { limit, from } => Err(full_note(agent, &sous.host_name(), limit, from)),
         }
     }
 
@@ -5629,6 +5625,21 @@ impl HostRoom {
             let (dir, project) = (&self.store_dir, &self.room.project);
             crate::request_cap::full(dir, project, &cook, role, &sous.today())
         }
+    }
+
+    /// Why `h` waits now, when it was held for its agent's day and still is for another reason
+    /// than it says: its sender's role or the limit changed since.
+    fn new_reason(&self, h: &Held, sous: &dyn Sous) -> Option<String> {
+        use crate::request_cap::{full_at, full_note, Take};
+        let said = h.capped.as_deref()?;
+        let cook = cap_cook(h, sous);
+        let role = self.role_of(&h.member);
+        let (dir, project) = (&self.store_dir, &self.room.project);
+        let Take::Full { limit, from } = full_at(dir, project, &cook, role, &sous.today())? else {
+            return None;
+        };
+        let why = full_note(cap_agent(&cook), &sous.host_name(), limit, from);
+        (why != said).then_some(why)
     }
 
     /// A member's name as the host knows it, or their id.
@@ -5861,7 +5872,7 @@ impl HostRoom {
     /// through, after they were held (or before this Mac's Yoke could tell). A Viewer's stay for
     /// the host to answer.
     pub fn release_passing(&mut self, sous: &dyn Sous) -> Vec<Frame> {
-        let (frames, result) = self.release_ready(sous);
+        let (frames, result) = self.release_ready(sous, None);
         if let Err(e) = result {
             eprintln!("yoke: sending held messages that no longer wait: {e}");
         }
@@ -5869,9 +5880,24 @@ impl HostRoom {
     }
 
     /// Send every held message of an admitted Owner or Collaborator that no longer waits for the
-    /// host's Approve (`passes`).
-    fn release_ready(&mut self, sous: &dyn Sous) -> (Vec<Frame>, Result<(), String>) {
+    /// host's Approve (`passes`). `admission` is the member the caller tells itself why each of
+    /// theirs still waits.
+    fn release_ready(
+        &mut self,
+        sous: &dyn Sous,
+        admission: Option<&str>,
+    ) -> (Vec<Frame>, Result<(), String>) {
         let mut frames = self.refuse_moved(sous);
+        let changed: Vec<(Held, String)> = (self.room.held.iter())
+            .filter_map(|h| Some((h.clone(), self.new_reason(h, sous)?)))
+            .collect();
+        for (h, why) in &changed {
+            self.set_capped(h, Some(why.clone()));
+            if admission != Some(h.member.as_str()) {
+                let error = Some(why.clone());
+                frames.push(self.ack(&h.id, &Ack::Held { error }));
+            }
+        }
         // Held for its agent's day, it now waits for the host's Approve instead (a new day, and
         // the agent no longer lets it through): its reason goes, and its sender hears so.
         let stale: Vec<Held> = (self.room.held.iter())
@@ -5882,9 +5908,11 @@ impl HostRoom {
             .collect();
         for h in &stale {
             self.set_capped(h, None);
-            frames.push(self.ack(&h.id, &Ack::Held { error: None }));
+            if admission != Some(h.member.as_str()) {
+                frames.push(self.ack(&h.id, &Ack::Held { error: None }));
+            }
         }
-        if !stale.is_empty() {
+        if !stale.is_empty() || !changed.is_empty() {
             self.persist();
         }
         // A new agent, or an Owner's own joining, goes only on the host's own Approve.
@@ -7545,6 +7573,14 @@ fn cap_cook(h: &Held, sous: &dyn Sous) -> String {
         (None, Some(c)) => c.clone(),
         (None, None) => sous.front_desk().unwrap_or_else(|| "sous".into()),
         (Some(_), _) => "sous".into(),
+    }
+}
+
+/// What the reason a request to `cook` waits calls that agent.
+fn cap_agent(cook: &str) -> &str {
+    match cook {
+        "sous" => "The Concierge",
+        _ => cook,
     }
 }
 
@@ -9694,6 +9730,59 @@ pub(crate) mod tests {
         h.room.members[0].role = RoomRole::Lead;
         let out = h.release_passing(&sous);
         assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]));
+    }
+
+    #[test]
+    fn a_held_request_names_the_limit_its_senders_new_role_is_at() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let by_role = crate::request_cap::Limit {
+            admins: Some(1),
+            collaborators: Some(1),
+            ..Default::default()
+        };
+        crate::request_cap::set(d.path(), "P", by_role, "Dan", 0).unwrap();
+        for (n, role) in [(1, RoomRole::Collaborator), (2, RoomRole::Owner)] {
+            h.room.members[0].role = role;
+            let told = ask_app(&mut h, n, &format!("c{n}"), &sous);
+            assert!(matches!(told[..], [Ack::Sent { .. }]), "{n}: {told:?}");
+        }
+        let told = ask_app(&mut h, 3, "c3", &sous);
+        assert!(
+            matches!(&told[..], [Ack::Held { error: Some(e) }] if e.contains("1 request from Admins")),
+            "{told:?}"
+        );
+        h.room.links.push(SecretLink {
+            id: "l1".into(),
+            role: RoomRole::Collaborator,
+            secret: "s".into(),
+            created: 0,
+            expires: None,
+            lasts: None,
+            by: None,
+            by_role: None,
+        });
+        // They open the host's Collaborator link.
+        let moved = r#"{"v":1,"seq":4,"from":"relay","type":"member","body":"","member":"m1","name":"Sam","role":"collaborator","invite":"l1","admitted":true,"by":"reusable"}"#;
+        let out = h.on_frame(relay_frame(moved), &sous, &sam());
+        let error = Some("app has taken 1 request from Collaborators today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".to_string());
+        assert_eq!(
+            acks(&h, &out),
+            [Ack::Held {
+                error: error.clone()
+            }]
+        );
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert_eq!(saved.room.held[0].capped, error);
+        assert!(h.release_passing(&sous).is_empty(), "told once");
+        // With no frame of theirs, the periodic check tells them.
+        h.room.members[0].role = RoomRole::Owner;
+        let out = h.release_passing(&sous);
+        assert!(
+            matches!(&acks(&h, &out)[..], [Ack::Held { error: Some(e) }] if e.contains("1 request from Admins"))
+        );
+        assert_eq!(sous.to_cook.borrow().len(), 2);
     }
 
     #[test]
