@@ -274,6 +274,16 @@ describe("the sidebar's Leave", () => {
     }
   });
 
+  it("names the owner after saying the agents stop", async () => {
+    const { guestLeaveButton } = await import("./guest");
+    app.state.role = "guest";
+    app.state.joined = view({ room: "r", admitted: true, host_online: true, host: { name: "Lena Ortiz" }, folder: "/Users/me/Projects/Rocket" });
+    const b = guestLeaveButton(rocket as never)!;
+    document.body.replaceChildren(b);
+    b.click();
+    expect(document.querySelector("dialog")!.textContent).toContain("Any agents you started for it on this Mac stop; your folder stays. To come back, you'd need a secret link Lena Ortiz hasn't revoked, or a new invite.");
+  });
+
   it("asks before a guest still in the project leaves", async () => {
     const { guestLeaveButton } = await import("./guest");
     app.state.joined = view({ admitted: true, host_online: true });
@@ -401,6 +411,10 @@ describe("guest banner", () => {
     expect(guestBanner()?.textContent).toContain("Owner offline");
     app.state.joined = view({ admitted: true, host_online: true });
     expect(guestBanner()).toBeNull();
+  });
+  it("says who is offline once it knows the owner's name", () => {
+    app.state.joined = view({ admitted: true, host_online: false, host: { name: "Lena Ortiz" } });
+    expect(guestBanner()?.textContent).toContain("Lena Ortiz is offline. Messages you send wait");
   });
   it("closes with its x until it says something else", () => {
     app.state.joined = view({ admitted: true, host_online: false });

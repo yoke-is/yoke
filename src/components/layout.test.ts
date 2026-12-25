@@ -1616,6 +1616,9 @@ describe("toolbar", () => {
     await vi.waitFor(() => expect(form.querySelector(".hire-status")?.textContent).toContain("Nothing starts until they approve it"));
     app.state.joined.hires = [{ id: "a1", name: "helper", state: "refused", error: "the owner declined it." }];
     await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("helper wasn't added: the owner declined it."), { timeout: 3000 });
+    // Once the owner's name is known, their answer names them too.
+    app.state.joined.host = { name: "Lena Ortiz" };
+    await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("helper wasn't added: Lena Ortiz declined it."), { timeout: 3000 });
     adding.querySelector<HTMLButtonElement>(".held-agent-dismiss")!.click();
     expect(call).toHaveBeenCalledWith("guest_dismiss", { id: p.id, msg: "a1" });
     app.state.joined.access = "collaborator";
