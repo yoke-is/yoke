@@ -58,7 +58,7 @@ struct Kept {
     project: String,
     agent: String,
     since: u64,
-    /// The SHA-256 of the key told only to the lead, in its ticket: an answer must carry the key.
+    /// A lead's answer must carry its ticket's key; only the hash is kept.
     key: String,
     /// Since when reads of its agent haven't shown it.
     #[serde(default)]
@@ -266,20 +266,20 @@ fn route(
             continue;
         }
         if lead.is_none() {
-            lead = Some(
-                b.status(project)?
-                    .sous()
-                    .filter(|s| {
-                        s.paused.is_none()
-                            && s.state != "paused"
-                            && s.blocked.is_none()
-                            && s.state != "blocked"
-                    })
-                    .map(|s| s.name.clone()),
-            );
+            lead = Some(b.status(project).map(|s| s.sous().cloned()));
         }
+        // A failed status read says nothing about an existing route.
+        let Some(Ok(lead)) = lead.as_ref() else {
+            continue;
+        };
+        let available = lead.as_ref().filter(|s| {
+            matches!(s.state.as_str(), "idle" | "busy")
+                && s.paused.is_none()
+                && s.blocked.is_none()
+                && s.name != ask.agent
+        });
         if ask.route == Some(Route::Lead) {
-            if lead == Some(None) && !stopped() {
+            if available.is_none() {
                 ask.route = edit(b, |kept| {
                     kept.get_mut(&ask.id).map(|k| {
                         if k.route == Route::Lead {
@@ -291,11 +291,21 @@ fn route(
             }
             continue;
         }
-        let Some(lead) = lead.iter().flatten().find(|l| **l != ask.agent) else {
+        let Some(lead) = lead
+            .as_ref()
+            .filter(|s| s.name != ask.agent)
+            .map(|s| s.name.as_str())
+        else {
             continue;
         };
-        ask.route = Some(Route::Lead);
-        if stopped() {
+        let to_lead = available.is_some();
+        let route = if to_lead {
+            Route::Lead
+        } else {
+            Route::Unanswered
+        };
+        ask.route = Some(route.clone());
+        if stopped() && to_lead {
             continue;
         }
         let mut bytes = [0u8; 8];
@@ -307,15 +317,16 @@ fn route(
             since: crate::chat::now_ms(),
             key: hash(&key),
             missed: None,
-            route: Route::Lead,
+            route,
         };
         // Kept before it goes, so neither a crash nor another read at the same time sends it twice.
-        let first = edit(b, |kept| {
+        let (first, route) = edit(b, |kept| {
             let first = !kept.contains_key(&ask.id);
-            kept.entry(ask.id.clone()).or_insert(entry);
-            first
+            let entry = kept.entry(ask.id.clone()).or_insert(entry);
+            (first, entry.route.clone())
         })?;
-        if !first {
+        ask.route = Some(route);
+        if !first || !to_lead {
             continue;
         }
         if let Err(e) = b.send_yoke_ask(project, lead, &ticket(project, lead, ask, &key)) {
@@ -634,6 +645,8 @@ mod tests {
 
     fn unavailable_leads() -> Vec<serde_json::Value> {
         vec![
+            serde_json::json!({"state": "exited"}),
+            serde_json::json!({"state": "gone"}),
             serde_json::json!({"state": "paused"}),
             serde_json::json!({"state": "busy", "paused": "rate_limit: wait"}),
             serde_json::json!({"state": "busy", "blocked": {"reason": "permission prompt"}}),
@@ -646,9 +659,9 @@ mod tests {
         for state in unavailable_leads() {
             let (rig, p) = rig(BOTH);
             lead_status(&rig, state.clone());
-            assert_eq!(look(&rig, &p)[0].route, None, "{state}");
+            assert_eq!(look(&rig, &p)[0].route, Some(Route::Unanswered), "{state}");
             assert!(calls(&rig, "ticket").is_empty(), "{state}");
-            assert!(routes(&rig).is_empty(), "{state}");
+            assert_eq!(routes(&rig).len(), 1, "{state}");
         }
     }
 
@@ -679,6 +692,73 @@ mod tests {
         assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead));
         assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead));
         assert_eq!(calls(&rig, "ticket").len(), 1);
+    }
+
+    #[test]
+    fn a_prompt_shown_to_the_person_stays_with_them_when_the_lead_recovers() {
+        for state in [
+            serde_json::json!({"state": "paused"}),
+            serde_json::json!({"state": "busy", "blocked": {"reason": "permission prompt"}}),
+        ] {
+            let (rig, p) = rig(BOTH);
+            lead_status(&rig, state);
+            assert_ne!(look(&rig, &p)[0].route, Some(Route::Lead));
+            lead_status(&rig, serde_json::json!({"state": "busy"}));
+            assert_ne!(look(&rig, &p)[0].route, Some(Route::Lead));
+            assert!(calls(&rig, "ticket").is_empty());
+        }
+    }
+
+    #[test]
+    fn handing_back_a_prompt_while_stopped_sends_and_presses_nothing() {
+        let (rig, p) = rig(BOTH);
+        assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead));
+        lead_status(&rig, serde_json::json!({"state": "paused"}));
+        let found = read(&rig.bridge, &p, &["willow".into()], &|| true).unwrap();
+        assert_eq!(found.prompts[0].route, Some(Route::Unanswered));
+        assert_eq!(calls(&rig, "ticket").len(), 1);
+        assert!(calls(&rig, "press").is_empty());
+        lead_status(&rig, serde_json::json!({"state": "busy"}));
+        assert_eq!(look(&rig, &p)[0].route, Some(Route::Unanswered));
+        assert_eq!(calls(&rig, "ticket").len(), 1);
+    }
+
+    #[test]
+    fn an_unreadable_lead_status_preserves_every_kept_route() {
+        let (rig, p) = rig(&format!(
+            r#"{BOTH},{{"name":"fern","role":"eng","state":"busy"}},{{"name":"ash","role":"eng","state":"busy"}}"#
+        ));
+        let willow = look(&rig, &p)[0].id.clone();
+        assert_eq!(
+            say(
+                &rig,
+                &p,
+                "sous",
+                &willow,
+                r#""escalate":{"doing":"Read notes.","why":"Needs your choice.","recommendation":"Say no."}"#
+            ),
+            None
+        );
+        let read = |agent: &str| {
+            read(&rig.bridge, &p, &[agent.into()], &|| false)
+                .unwrap()
+                .prompts
+        };
+        let fern = read("fern")
+            .into_iter()
+            .find(|a| a.agent == "fern")
+            .unwrap();
+        assert_eq!(say(&rig, &p, "sous", &fern.id, r#""answer":1"#), None);
+        let states = |asks: Vec<Ask>| {
+            asks.into_iter()
+                .map(|a| (a.agent, a.route))
+                .collect::<Vec<_>>()
+        };
+        let before = states(read("ash"));
+        assert_eq!(before.len(), 2, "the answered prompt stays hidden");
+        rig.kitchen_cases("status) echo unavailable >&2; exit 1 ;;");
+        assert_eq!(states(read("ash")), before);
+        assert_eq!(calls(&rig, "ticket").len(), 3);
     }
 
     #[test]
