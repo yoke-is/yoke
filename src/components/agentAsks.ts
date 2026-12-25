@@ -12,7 +12,7 @@ import type { AgentAsk } from "../ownerAgentsLogic";
 import { joinedIn } from "../role";
 
 /** Someone the project has no name for, as the host's held messages call them. */
-const who = (a: AgentAsk) => a.name.trim() || "Someone who joined";
+export const askedBy = (a: AgentAsk) => a.name.trim() || "Someone who joined";
 
 /** The messages that wait for this person in joined project `p`, oldest first. */
 export function waitingAgentAsks(p: Project): AgentAsk[] {
@@ -46,10 +46,10 @@ function buttons(p: Project, a: AgentAsk): { approve: HTMLButtonElement; deny: H
   const approve = button("Approve", () => void answer(p, a, true), "btn primary");
   approve.title = `Send it to ${a.agent} now. ${a.agent} runs on this Mac, on your login.`;
   const deny = button("Deny", () => void answer(p, a, false), "btn");
-  deny.title = `Don't send it; ${who(a)} is told you declined it`;
+  deny.title = `Don't send it; ${askedBy(a)} is told you declined it`;
   approve.disabled = deny.disabled = answering.has(key);
-  withContext(approve, controlContext(`Approve ${who(a)}'s message for ${a.agent}, your agent`, p));
-  withContext(deny, controlContext(`Deny ${who(a)}'s message for ${a.agent}, your agent`, p));
+  withContext(approve, controlContext(`Approve ${askedBy(a)}'s message for ${a.agent}, your agent`, p));
+  withContext(deny, controlContext(`Deny ${askedBy(a)}'s message for ${a.agent}, your agent`, p));
   return { approve, deny, why: errors.get(key) };
 }
 
@@ -61,8 +61,8 @@ export function agentAskCards(p: Project): HTMLElement[] {
     const { approve, deny, why } = buttons(p, a);
     return h(
       "section",
-      { class: "agent-prompt agent-ask", "aria-label": `${who(a)} wrote to ${a.agent}, your agent` },
-      h("h3", {}, `${who(a)} wrote to ${a.agent}, your agent`),
+      { class: "agent-prompt agent-ask", "aria-label": `${askedBy(a)} wrote to ${a.agent}, your agent` },
+      h("h3", {}, `${askedBy(a)} wrote to ${a.agent}, your agent`),
       h("p", { class: "question" }, a.text),
       h("p", { class: "source" }, `${a.agent} starts on it only once you approve · `, since(a)),
       h("div", { class: "options" }, approve, deny),
@@ -74,7 +74,7 @@ export function agentAskCards(p: Project): HTMLElement[] {
 /** What an Inbox row shows of one: the Inbox draws the row. */
 export function agentAskRow(p: Project, a: AgentAsk): { who: string; actions: HTMLElement[]; why: string | undefined } {
   const { approve, deny, why } = buttons(p, a);
-  return { who: `${who(a)} → @${a.agent}`, actions: [since(a), approve, deny], why };
+  return { who: `${askedBy(a)} → @${a.agent}`, actions: [since(a), approve, deny], why };
 }
 
 /** When this window opened: what was sent before then is on its card, and isn't news. */
@@ -87,6 +87,6 @@ export function tellOfAgentAsks(v: GuestView) {
     const key = `${v.room} ${a.id}`;
     if (!a.waiting || a.at < openedAt || toldOf.has(key)) continue;
     toldOf.add(key);
-    tellAboutRequest(v.room, `${who(a)} wrote to ${a.agent}, your agent`, true);
+    tellAboutRequest(v.room, `${askedBy(a)} wrote to ${a.agent}, your agent`, true);
   }
 }

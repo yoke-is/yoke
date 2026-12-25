@@ -535,7 +535,7 @@ describe("toolbar", () => {
     platform.browserGuest = true;
     try {
       for (const access of ["owner", "collaborator", "viewer"]) for (const admitted of [true, false]) {
-        app.state.joined = { room: p.id, member: "m", name: "Mary", access, admitted, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] } as never;
+        app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: access as "owner" | "collaborator" | "viewer", admitted, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
         expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent), `${access}, admitted ${admitted}`).toEqual(["Chat"]);
       }
     } finally { platform.browserGuest = false; }

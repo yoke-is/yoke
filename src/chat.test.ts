@@ -803,7 +803,7 @@ describe("a message to an Owner's own agent", () => {
     m.chat.sendError.clear();
     m.chat.threads.delete("op");
     const sent: unknown[] = [];
-    Object.assign(app.state, { role, joined: null, projects: [p], status: new Map([["op", { agents: [{ name: "sous", role: "sous" }, { name: "app", role: "eng" }] }]]) });
+    Object.assign(app.state, { role, joined: [], projects: [p], status: new Map([["op", { agents: [{ name: "sous", role: "sous" }, { name: "app", role: "eng" }] }]]) });
     app.call.mockReset();
     app.call.mockImplementation(async (cmd: string, a?: Record<string, unknown>) => {
       if (cmd === "owner_agent_ask") {

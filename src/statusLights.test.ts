@@ -115,6 +115,26 @@ describe("status lights", () => {
     expect(lightOf(p)).toEqual({ color: "red", why: "Lena Fischer is waiting on you" });
   });
 
+  it("turns red, by name, in a window with no Inbox while someone's message waits for the Approve of its agent's person", () => {
+    const [p, other] = [app.state.projects[0], { id: "first", kitchen: { host: "imac" } }] as never[];
+    const ask = { id: "a1", agent: "finch", text: "@finch check the page", name: "Kim Lee", at: 1, waiting: true };
+    const joined = (...agent_asks: unknown[]) => [{ room: "first", agent_asks: [] }, { room: "p", agent_asks }];
+    app.state.status.set("p", busy);
+    app.state.status.set("first", busy);
+    try {
+      Object.assign(app.state, { role: "guest", joined: joined(ask, { ...ask, id: "a2" }) });
+      expect([lightOf(p), lightOf(other)?.color]).toEqual([{ color: "red", why: "Kim Lee is waiting on you" }, "green"]);
+      // Approved, it is under way and asks nothing more.
+      Object.assign(app.state, { joined: joined({ ...ask, waiting: false }) });
+      expect(lightOf(p)?.color).toBe("green");
+      // A window that also hosts lists it in its Inbox.
+      Object.assign(app.state, { role: "host", joined: joined(ask) });
+      expect(lightOf(p)?.color).toBe("green");
+    } finally {
+      Object.assign(app.state, { role: undefined, joined: undefined });
+    }
+  });
+
   it("replaces stale remote agents when their swarm stops answering", async () => {
     vi.useFakeTimers();
     app.state.status.set("p", busy);

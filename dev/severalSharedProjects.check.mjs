@@ -69,6 +69,32 @@ try {
   await open('Shared project');
   await say('Still here after leaving the other');
   assert.deepEqual(errors, []);
+  await page.close();
+
+  // With no Inbox here, an Approve owed in the project that isn't on screen is said on that project's status.
+  const owed = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
+  owed.setDefaultTimeout(8000);
+  owed.on('pageerror', (e) => errors.push(e.message));
+  url.searchParams.delete('joined');
+  for (const [k, v] of [['mode', 'guest'], ['access', 'owner'], ['agentasks', '1']]) url.searchParams.set(k, v);
+  await owed.goto(url.href);
+  await owed.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await owed.locator('main').getByRole('button', { name: 'Join', exact: true }).click();
+  await owed.locator('.app-bar h1', { hasText: 'Arcanist' }).waitFor();
+  await owed.locator('.project-switch .need-mark').waitFor();
+  await owed.screenshot({ path: join(out, `${kind}-${tag}5-approve-owed-elsewhere.png`) });
+  await openProjectMenu(owed);
+  const first = owed.locator('nav.side .projects .proj').first();
+  const why = () => first.locator('.mono').getAttribute('aria-label');
+  // A blocked agent makes the mock's project red too, so it is the reason that tells.
+  assert.match(await why(), /^Status red: .*Kim Lee/);
+  await first.click();
+  const cards = owed.locator('.agent-ask');
+  await cards.first().getByRole('button', { name: 'Approve' }).click();
+  await owed.waitForFunction(() => document.querySelectorAll('.agent-ask').length === 1);
+  await openProjectMenu(owed);
+  assert.doesNotMatch(await why(), /Kim Lee/);
+  assert.deepEqual(errors, []);
   console.log(`${kind}: joined a second shared project, wrote in both, left one; shots in ${out}`);
 } finally {
   await browser.close();
