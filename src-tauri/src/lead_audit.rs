@@ -85,7 +85,11 @@ fn heard(dir: &Path, threads: &crate::chat::Threads, project: &str) -> Result<Ve
         }
     }
     let open = (events.into_iter().enumerate())
-        .filter(|(at, e)| crate::channels::private_at(&view, &written, *at, e).is_none())
+        // A delete holds wherever it was made; it carries no words.
+        .filter(|(at, e)| {
+            matches!(e, Event::Cancelled { .. })
+                || crate::channels::private_at(&view, &written, *at, e).is_none()
+        })
         .map(|(_, e)| e)
         .filter(|e| crate::channels::message_of(e).is_none_or(|id| !hidden.contains(id)))
         .collect();
@@ -678,6 +682,27 @@ mod tests {
         assert_eq!(read(d.path(), &events), ["public ask", "general ask"]);
         crate::channels::set_people(d.path(), "p", &private, None, "host").unwrap();
         assert_eq!(read(d.path(), &events), ["public ask", "general ask"]);
+    }
+
+    #[test]
+    fn a_message_deleted_while_its_channel_was_private_is_left_out() {
+        let d = tempfile::tempdir().unwrap();
+        let (channel, _) =
+            crate::channels::add(d.path(), "p", "Launch", None, None, "host").unwrap();
+        crate::channels::place(d.path(), "p", "m1", &channel.id).unwrap();
+        let people =
+            |p| crate::channels::set_people(d.path(), "p", &channel.id, p, "host").unwrap();
+        let mut events = vec![sent("m1", 100, "said in public")];
+        assert_eq!(read(d.path(), &events), ["said in public"]);
+        people(Some(vec!["ana".to_string()]));
+        events.push(Event::Cancelled {
+            id: "m1".into(),
+            at: 110,
+            deleted: true,
+        });
+        assert!(read(d.path(), &events).is_empty());
+        people(None);
+        assert!(read(d.path(), &events).is_empty());
     }
 
     #[test]
