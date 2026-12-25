@@ -1429,11 +1429,12 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.access(user)) this.logMember(user);
   }
 
-  /** Writes what `user` may do and their name to the log, which skips what it already says. */
+  /** Writes what `user` may do and their name to the log, which skips what it already says. The name of
+   *  someone who isn't let in is left out: everyone in the project reads the log. */
   private logMember(user: string) {
     const role = this.access(user);
     const person = this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", user).toArray()[0];
-    this.openLog()?.member(user, role ?? null, personName(person?.name ?? ""));
+    this.openLog()?.member(user, role ?? null, role && personName(person?.name ?? ""));
   }
 
   /** Everyone let in, the creator first. An Owner also sees who waits for Admit, and everyone's email;
@@ -1620,7 +1621,9 @@ export class Room extends DurableObject<RoomEnv> {
     const answer = this.log.once(author, id, () => {
       this.mayImport(author.user);
       if (this.deleting) throw new Refused("room_deleting", 409);
-      const done = this.log.finishImport(author, fields);
+      // Those let in before the log was made aren't in it yet, and a name they change is gone from here.
+      const members = this.sql.exec<{ id: string; role: string; name: string | null }>("SELECT m.id, m.role, p.name FROM members m LEFT JOIN people p USING (id) WHERE m.admitted = 1 ORDER BY m.created").toArray();
+      const done = this.log.finishImport(author, fields, members.map((m) => ({ ...m, name: personName(m.name ?? "") })));
       this.setMeta("tasks_on_server", "1");
       this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.type') = 'beads'");
       return done;
