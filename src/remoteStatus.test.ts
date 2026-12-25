@@ -94,4 +94,5 @@ it("leaves a kitchen Yoke is starting again, or couldn't, to the agents panel's 
   const { remoteProblem } = await import("./remoteStatus");
   expect(remoteProblem(p, { kind: "restarting", message: "This project's agents are starting again." })).toBeNull();
   expect(remoteProblem(p, { kind: "restart_failed", message: "command failed: kitchen open on imac: Claude is not logged in" })).toBeNull();
+  expect(remoteProblem(p, { kind: "not_running", message: "kitchen chef is not open; run kitchen open --resume" })).toBeNull();
 });

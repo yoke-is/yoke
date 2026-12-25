@@ -111,6 +111,25 @@ describe("the demo", () => {
     expect(text()).not.toContain("Demo.");
   });
 
+  it("opens over a chat the phone lost its Mac in, and pairing again shows the projects, not that chat", async () => {
+    await launch();
+    const link = core.on.get("link")!;
+    link({ payload: { kind: "connected", mac: "imac" } });
+    core.on.get("control")!({ payload: { version: 1, projects: [{ id: "p1", name: "Search", agents: ["Fern"] }], boards: {}, threads: {}, asks: [] } });
+    tap("Search");
+    expect(document.querySelector("h1")!.textContent).toBe("Search");
+    link({ payload: { kind: "unpaired" } });
+    tap("Try a demo");
+    core.invoke.mockClear();
+    tap("Bakery website");
+    expect(document.querySelector("h1")!.textContent).toBe("Bakery website");
+    expect(core.invoke.mock.calls).toEqual([]);
+    link({ payload: { kind: "connected", mac: "imac" } });
+    expect(document.querySelector("h1")!.textContent).toBe("Projects");
+    expect(text()).toContain("Search");
+    expect(text()).not.toContain("Demo.");
+  });
+
   it("gives way to a scan started just before it, which needs its Cancel in view", async () => {
     const camera = await import("@tauri-apps/plugin-barcode-scanner");
     let allow = (_: "granted") => {};
