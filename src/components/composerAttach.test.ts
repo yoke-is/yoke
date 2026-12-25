@@ -406,7 +406,7 @@ it("keeps a sketch already in progress instead of replacing it with a picture to
  try{
   await at.draw(p as never,JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}}));await flush();
   expect(initial).toEqual([saved]);
-  expect(at.attachmentNote(p as never)?.textContent).toContain("Attach or clear the sketch you started first");
+  expect(at.attachmentNote(p as never)?.textContent).toContain("Attach the sketch you started first, or clear it and its note");
  }finally{at.resetAttachments();}
 });
 
@@ -419,7 +419,7 @@ it("keeps a saved sketch it couldn't read rather than annotating over it",async(
  try{
   expect(await at.draw(p as never,JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}}))).toBe(false);await flush();
   expect(initial).toEqual([]);
-  expect(at.attachmentNote(p as never)?.textContent).toContain("Attach or clear the sketch you started first");
+  expect(at.attachmentNote(p as never)?.textContent).toContain("Attach the sketch you started first, or clear it and its note");
  }finally{at.resetAttachments();}
 });
 
@@ -489,6 +489,116 @@ it("sends a sketch's id with the message, also when Help takes a message with no
   expect(String(sent[0].text)).toMatch(/^@help Attached:/);
   expect(sent[0].sketches).toEqual([id]);
  }finally{at.resetAttachments();chat.threads.delete("p");}
+});
+
+it("opens an attached sketch again with its drawing and note, and attaches the new version in its place",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const scene=(id:string)=>JSON.stringify({type:"excalidraw",elements:[{id}],files:{}});const initial:(string|null)[]=[];
+ const ids=["01JF0000000000000000000001","01JF0000000000000000000002"];let saves=0;let drawn=scene("first");let change:(value:{text:string;empty:boolean})=>void=()=>{};
+ at.useCanvasAdapter(async()=>({mount:(_host,start,onChange)=>{initial.push(start);change=onChange;return{destroy:vi.fn(),toScene:()=>drawn,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
+  if(cmd==="drawing_save")return `/store/sketches/Sketch-${ids[saves++]}.png`;
+  if(cmd==="sketch_scene")return scene("first");
+  // Another Mac's copies: each file gets a name of its own, with the sketch's inside it.
+  if(cmd==="chat_attach"){const name=String(args?.path).split("/").pop()!;return{path:`/tmp/yoke-attach-01JF000000000000000000000${name.endsWith(".png")?"A":"B"}-${name}`,name,...(name.endsWith(".png")?{thumb:"data:image/png;base64,YQ==",image:"data:image/png;base64,YQ=="}:{})};}
+  return null;
+ });
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ const attach=async()=>{document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();};
+ const paths=()=>at.messageFor("p","").sent.map(f=>f.path!.split("-").slice(3).join("-"));
+ try{
+  await at.draw(p as never);await flush();change({text:drawn,empty:false});
+  document.querySelector<HTMLInputElement>('.inline-sketch input')!.value="Make it blue";await attach();
+  expect(paths()).toEqual([`Sketch-${ids[0]}.png`,`Sketch-${ids[0]}.excalidraw`]);
+  document.querySelector<HTMLButtonElement>(".attach-open")!.click();
+  document.querySelector<HTMLButtonElement>(".viewer-edit")!.click();await flush();
+  expect(call).toHaveBeenCalledWith("sketch_scene",{id:"p",sketch:ids[0]});
+  expect(document.querySelector(".image-scrim")).toBeNull();
+  expect(initial).toEqual([null,scene("first")]);
+  expect(document.querySelector<HTMLInputElement>('.inline-sketch input')!.value).toBe("Make it blue");
+  drawn=scene("second");change({text:drawn,empty:false});await attach();
+  expect(paths()).toEqual([`Sketch-${ids[1]}.png`,`Sketch-${ids[1]}.excalidraw`]);
+ }finally{at.resetAttachments();document.querySelector(".image-scrim")?.remove();}
+});
+
+it("keeps an edited sketch's place before a later screenshot",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});const ids=["01JF0000000000000000000001","01JF0000000000000000000002"];let saves=0;
+ at.useCanvasAdapter(async()=>({mount:()=>({destroy:vi.fn(),toScene:()=>scene,toPng:async()=>new Blob(["picture"])}),preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
+  if(cmd==="drawing_save")return `/store/sketches/Sketch-${ids[saves++]}.png`;
+  if(cmd==="sketch_scene")return scene;
+  if(cmd==="screenshot_take")return"/tmp/Shot-1.png";
+  if(cmd==="chat_attach")return{path:args?.path,name:String(args?.path).split("/").pop()};
+  return null;
+ });
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ const attach=async()=>{document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();};
+ const names=()=>at.messageFor("p","").sent.map(f=>f.path!.split("/").pop());
+ try{
+  await at.draw(p as never,scene);await flush();await attach();
+  await at.screenshot(p as never);await flush();
+  expect(names()).toEqual([`Sketch-${ids[0]}.png`,`Sketch-${ids[0]}.excalidraw`,"Shot-1.png"]);
+  await at.editSketch(p as never,ids[0],"Sketch feedback");await flush();await attach();
+  expect(names()).toEqual([`Sketch-${ids[1]}.png`,`Sketch-${ids[1]}.excalidraw`,"Shot-1.png"]);
+ }finally{at.resetAttachments();}
+});
+
+it("asks to attach the sketch under way, or clear it and its note, before editing another",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const blank=JSON.stringify({type:"excalidraw",elements:[],files:{}});
+ at.useCanvasAdapter(async()=>({mount:()=>({destroy:vi.fn(),toScene:()=>blank,toPng:async()=>new Blob(["picture"])}),preview:async()=>new Blob(["picture"])}));
+ // Cleared, but its note is still there.
+ call.mockImplementation(async(cmd:string)=>cmd==="sketch_draft"?{scene:blank,note:"half done"}:cmd==="sketch_scene"?blank:null);
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  await at.editSketch(p as never,"01JF0000000000000000000001","Sketch feedback");await flush();
+  expect(at.attachmentNote(p as never)?.textContent).toBe("Attach the sketch you started first, or clear it and its note, then edit this one.");
+ }finally{at.resetAttachments();}
+});
+
+it("attaches a different sketch beside the one Edit sketch was pressed on, not in its place",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const scene=(id:string)=>JSON.stringify({type:"excalidraw",elements:[{id}],files:{}});
+ const ids=["01JF0000000000000000000001","01JF0000000000000000000002","01JF0000000000000000000003"];let saves=0;let saved:unknown=null;
+ at.useCanvasAdapter(async()=>({mount:(_host,start)=>({destroy:vi.fn(),toScene:()=>start??scene("none"),toPng:async()=>new Blob(["picture"])}),preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
+  if(cmd==="drawing_save")return `/store/sketches/Sketch-${ids[saves++]}.png`;
+  if(cmd==="sketch_scene")return scene("first");
+  if(cmd==="sketch_draft")return args?.draft||args?.clear?null:saved;
+  if(cmd==="sketch_history")return[{id:"other",name:"Another one",kind:"draft",at:1,thumb:null}];
+  if(cmd==="sketch_history_scene")return scene("other");
+  if(cmd==="sketch_history_keep")return{id:"kept"};
+  if(cmd==="chat_attach")return{path:args?.path,name:String(args?.path).split("/").pop()};
+  return null;
+ });
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ const attach=async()=>{document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();};
+ const names=()=>at.messageFor("p","").sent.map(f=>f.path!.split("/").pop());
+ try{
+  await at.draw(p as never,scene("first"));await flush();await attach();
+  // Opened from the history while the attached one was being edited.
+  await at.editSketch(p as never,ids[0],"Sketch feedback");await flush();
+  document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();await flush();
+  expect(document.querySelector<HTMLInputElement>('.inline-sketch input')!.value).toBe("Another one");
+  await attach();
+  expect(names()).toEqual([`Sketch-${ids[0]}.png`,`Sketch-${ids[0]}.excalidraw`,`Sketch-${ids[1]}.png`,`Sketch-${ids[1]}.excalidraw`]);
+  // A draft saved earlier opens in place of the one to edit.
+  saved={scene:scene("draft"),note:"half done"};
+  await at.editSketch(p as never,ids[0],"Sketch feedback");await flush();
+  expect(document.querySelector<HTMLInputElement>('.inline-sketch input')!.value).toBe("half done");
+  await attach();
+  expect(names()).toEqual([`Sketch-${ids[0]}.png`,`Sketch-${ids[0]}.excalidraw`,`Sketch-${ids[1]}.png`,`Sketch-${ids[1]}.excalidraw`,`Sketch-${ids[2]}.png`,`Sketch-${ids[2]}.excalidraw`]);
+ }finally{at.resetAttachments();}
+});
+
+it("says why an attached sketch can't be opened",async()=>{
+ const at=await import("./attachments");
+ call.mockImplementation(async(cmd:string)=>{if(cmd==="sketch_scene")throw{kind:"invalid",message:"its drawing isn't on this Mac."};return null;});
+ try{
+  await at.editSketch(p as never,"01JF0000000000000000000001","Sketch feedback");
+  expect(at.attachmentNote(p as never)?.textContent).toBe("Couldn't open that sketch: its drawing isn't on this Mac.");
+ }finally{at.resetAttachments();}
 });
 
 it("a paste that began as the host's still settles when the window becomes a guest mid-attach",async()=>{
