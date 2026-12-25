@@ -529,6 +529,39 @@ impl Threads {
             .into_iter()
             .filter(|route| !sent(&events, &route.to))
             .collect();
+        // The ack drops an earlier `.why` of this name, so a copy that may not have arrived is
+        // told again. An answer, a "not delivered" line or a resend settles the copy it names.
+        let mut unconfirmed = false;
+        for event in &events {
+            let Event::AgentChat {
+                id,
+                from,
+                to,
+                text,
+                thread: Some(p),
+                reply_to: None,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            let settled = |e: &Event| matches!(e, Event::AgentChat { reply_to, resend_of, .. } if reply_to.as_ref() == Some(id) || resend_of.as_ref() == Some(id));
+            if p != &post_id || self.dispatch_confirmed(id) || events.iter().any(settled) {
+                continue;
+            }
+            unconfirmed = true;
+            tell_session(
+                bridge,
+                source,
+                &from.name,
+                (&post.file, Some(text)),
+                &unconfirmed_why(&to.name),
+                deliver,
+            );
+        }
+        if routes.is_empty() && unconfirmed {
+            return Ok(true);
+        }
         if routes.is_empty() {
             self.agent_note(
                 &source.id,
@@ -1924,6 +1957,54 @@ mod tests {
         assert!(t.load(&source.id).unwrap().iter().any(
             |e| matches!(e, Event::Posted { text, .. } if text.contains("thread post was recorded earlier"))
         ));
+    }
+
+    #[test]
+    fn a_thread_post_read_again_tells_its_sender_which_copies_may_not_have_arrived() {
+        use crate::agent_transport::{Message, Transport};
+        struct Mixed(std::cell::Cell<usize>);
+        impl Transport for Mixed {
+            fn send(&self, _: &Project, _: &str, m: &Message) -> Result<Option<String>> {
+                self.0.set(self.0.get() + 1);
+                match m.to.name.as_str() {
+                    "eng2" => Ok(None),
+                    "eng4" => Err(BridgeError::NotDelivered("refused".into())),
+                    _ => Err(BridgeError::Timeout("den-imac.local".into())),
+                }
+            }
+        }
+        let (rig, source) = five_engineers();
+        let t = Threads::new(rig.bridge.store().dir());
+        let transport = Mixed(Default::default());
+        let post = thread_outgoing("plan.md", "AD", "@eng1 @eng2 @eng3 @eng4 plan it");
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        fs::create_dir_all(outbox.join("claimed")).unwrap();
+        // The second time, the sender submits the same file again.
+        for _ in 0..2 {
+            fs::write(outbox.join("claimed/plan.md"), &post.text).unwrap();
+            assert!(t
+                .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &transport)
+                .unwrap());
+            rig.bridge
+                .ack_outbox(&source, std::slice::from_ref(&post.file))
+                .unwrap();
+            let why = fs::read_to_string(outbox.join("sent/plan.md.why")).unwrap();
+            let mut told: Vec<_> = why
+                .lines()
+                .filter(|line| line.starts_with("Yoke couldn't confirm"))
+                .collect();
+            told.sort_unstable();
+            assert_eq!(told, [
+                "Yoke couldn't confirm that your agent message reached eng1. It may have arrived, so it was not resent automatically: check with eng1 before submitting it again.",
+                "Yoke couldn't confirm that your agent message reached eng3. It may have arrived, so it was not resent automatically: check with eng3 before submitting it again.",
+            ]);
+        }
+        assert_eq!(transport.0.get(), 4, "no copy goes twice");
+        let events = t.load(&source.id).unwrap();
+        assert!(
+            !events.iter().any(|e| matches!(e, Event::Posted { .. })),
+            "people get no post: {events:?}"
+        );
     }
 
     #[test]
