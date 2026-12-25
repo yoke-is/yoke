@@ -242,13 +242,97 @@ it("says when the saved picks can't be read, deploys nowhere, and goes on once o
     return cmd === "epic_deploy_targets" ? { targets, chosen: { ...chosen }, unreadable } : real(cmd, a);
   });
   const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
-  await vi.waitFor(() => expect(section.textContent).toContain("Yoke can't read where this project's epics were set to deploy. Choosing here starts over: its other epics go back to Shop until you choose again for each."));
+  await vi.waitFor(() => expect(section.textContent).toContain("Yoke can't read where this project's epics were set to deploy. Choosing here starts over: its other epics go back to Shop until you choose again for each. The old file is kept on this Mac."));
+  // Where it deploys isn't known, so no preview is asked about.
+  expect(app.call.mock.calls.map(([cmd]) => cmd)).toEqual(["epic_deploy_targets"]);
   expect(deployButton(section)).toBeNull();
   expect(select(section).value).toBe("");
   pick(section, "p1");
   await ready(section);
   expect(deployButton(section).textContent).toBe("Deploy to Shop");
   expect(section.textContent).not.toContain("starts over");
+});
+
+it("goes on with a pick made over unreadable ones when the read after it fails", async () => {
+  const real = app.call.getMockImplementation()!;
+  let reads = 0;
+  app.call.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
+    if (cmd !== "epic_deploy_targets") return real(cmd, a);
+    if (reads++) throw new Error("offline");
+    return { targets, chosen: {}, unreadable: true };
+  });
+  const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await vi.waitFor(() => expect(section.textContent).toContain("starts over"));
+  pick(section, admin.preview);
+  await vi.waitFor(() => expect(deployButton(section)?.textContent).toBe("Deploy to Yoke analytics"));
+});
+
+it("keeps a pick whose product was taken down while it was being saved", async () => {
+  const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await ready(section);
+  let save!: () => void;
+  const held = new Promise<void>((resolve) => { save = resolve; });
+  const real = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
+    if (cmd === "epic_deploy_target_set") await held;
+    return real(cmd, a);
+  });
+  pick(section, admin.preview);
+  chosen = { "yoke-e1": admin };
+  targets = [shop];
+  noteAccess(admin.preview, null);
+  await vi.waitFor(() => expect(section.textContent).toContain("(taken down)"));
+  app.call.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
+    if (cmd === "epic_deploy_targets") throw new Error("offline");
+    return real(cmd, a);
+  });
+  save();
+  await vi.waitFor(() => expect(section.textContent).toContain("Couldn't read again where this epic can deploy."));
+  expect(select(section).selectedOptions[0].textContent).toBe("Yoke analytics (taken down)");
+  expect(deployButton(section).disabled).toBe(true);
+});
+
+it("reads the preview again on Resume, on screen or not", async () => {
+  const words = "Everything is stopped. Resume to check whether Yoke's server can host this project's Worker.";
+  const up = site;
+  observeStop(true);
+  site = { ...site, site: null, refused: words };
+  const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await vi.waitFor(() => expect(section.textContent).toContain(words));
+  site = up;
+  resumed();
+  expect(section.textContent).not.toContain("Everything is stopped");
+  await ready(section);
+  // Closed while it resumes.
+  site = { ...up, site: null, refused: words };
+  observeStop(true);
+  noteAccess("p1", null);
+  await vi.waitFor(() => expect(section.textContent).toContain(words));
+  section.remove();
+  site = up;
+  resumed();
+  const reopened = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  expect(reopened.textContent).not.toContain("Everything is stopped");
+  await ready(reopened);
+});
+
+it("keeps saying where it deployed when only this Mac's log missed it, until the relay says it is down", async () => {
+  const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await ready(section);
+  const real = app.call.getMockImplementation()!;
+  const says = (state: string, live: string | null) => { site = { ...site, live, pack: { ...pack, state } }; };
+  app.call.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
+    const answer = await real(cmd, a);
+    if (cmd === "site_deploy") says("live", null);
+    return answer;
+  });
+  deployButton(section).click();
+  await ready(section);
+  await new Promise((done) => setTimeout(done, 20));
+  expect(section.textContent).toContain("Deployed to Shop: https://ydp-p1.example.test");
+  says("down", "https://ydp-p1.example.test");
+  noteAccess("p1", null);
+  await vi.waitFor(() => expect(section.textContent).not.toContain("Deployed to Shop"));
 });
 
 it("picks the epic's own choice, else the project's preview", () => {

@@ -3,11 +3,12 @@
 //! choices are kept on this Mac in `epic-deploy/<project>.json`, epic id → the preview chosen,
 //! with its name then, so a product taken down later is still named rather than quietly dropped.
 //! Choices that can't be read are never taken for none: the next choice made in the project sets
-//! that file aside as `epic-deploy/<project>.unreadable` and starts new ones.
+//! that file aside as `epic-deploy/<project>.<hash>.unreadable` and starts new ones.
 
 use crate::site_deploy::{self, Listed};
 use crate::store::{read_json, write_json, Project, Store};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -28,10 +29,29 @@ fn file(dir: &Path, project: &str) -> PathBuf {
     dir.join("epic-deploy").join(format!("{project}.json"))
 }
 
-/// Where choices that couldn't be read are kept once new ones replace them.
-fn set_aside(dir: &Path, project: &str) -> PathBuf {
+/// Where choices that couldn't be read, `bytes`, are kept once new ones replace them. Named by
+/// what is in them, so a later file never replaces an earlier one.
+fn set_aside(dir: &Path, project: &str, bytes: &[u8]) -> PathBuf {
+    let hash = format!("{:x}", Sha256::digest(bytes));
     dir.join("epic-deploy")
-        .join(format!("{project}.unreadable"))
+        .join(format!("{project}.{}.unreadable", &hash[..12]))
+}
+
+/// Every file of `project`'s choices that was set aside.
+fn all_set_aside(dir: &Path, project: &str) -> io::Result<Vec<PathBuf>> {
+    let files = match std::fs::read_dir(dir.join("epic-deploy")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        other => other?,
+    };
+    let mut kept = Vec::new();
+    for f in files {
+        let f = f?;
+        let name = f.file_name().to_string_lossy().into_owned();
+        if name.starts_with(&format!("{project}.")) && name.ends_with(".unreadable") {
+            kept.push(f.path());
+        }
+    }
+    Ok(kept)
 }
 
 /// The previews `project` can deploy an epic to: its own first, then its named products that
@@ -112,7 +132,8 @@ pub fn choose(
     let mut all = match chosen(dir, project) {
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
             // A copy: until the new choices are written, the file that can't be read has to stay.
-            std::fs::copy(file(dir, project), set_aside(dir, project))
+            std::fs::read(file(dir, project))
+                .and_then(|bytes| std::fs::write(set_aside(dir, project, &bytes), bytes))
                 .map_err(|_| "Couldn't set aside the choices that can't be read.")?;
             BTreeMap::new()
         }
@@ -134,7 +155,7 @@ pub fn choose(
 /// Forget where a removed project's epics deployed. A project added again starts with none.
 pub fn forget_project(dir: &Path, project: &str) -> io::Result<()> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    for kept in [file(dir, project), set_aside(dir, project)] {
+    for kept in std::iter::once(file(dir, project)).chain(all_set_aside(dir, project)?) {
         match std::fs::remove_file(kept) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -285,7 +306,8 @@ mod tests {
             .unwrap();
         let dir = store.dir();
         std::fs::create_dir_all(dir.join("epic-deploy")).unwrap();
-        std::fs::write(file(dir, &p.id), "{\"yoke-e1\": ").unwrap();
+        let damaged = "{\"yoke-e1\": ";
+        std::fs::write(file(dir, &p.id), damaged).unwrap();
         let read = where_to(store, &p.id).unwrap();
         assert!(read.unreadable && read.chosen.is_empty());
         assert_eq!(read.targets.len(), 1);
@@ -297,7 +319,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let (folder, mode) = (dir.join("epic-deploy"), std::fs::Permissions::from_mode);
-            std::fs::write(set_aside(dir, &p.id), "").unwrap();
+            std::fs::write(set_aside(dir, &p.id, damaged.as_bytes()), "").unwrap();
             std::fs::set_permissions(&folder, mode(0o555)).unwrap();
             let refused = choose(dir, &p.id, "yoke-e1", None, &read.targets);
             std::fs::set_permissions(&folder, mode(0o755)).unwrap();
@@ -310,10 +332,22 @@ mod tests {
         // Choosing the usual target counts as a choice here too.
         choose(dir, &p.id, "yoke-e1", None, &read.targets).unwrap();
         assert!(!where_to(store, &p.id).unwrap().unreadable);
-        let aside = dir.join("epic-deploy").join(format!("{}.unreadable", p.id));
-        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{\"yoke-e1\": ");
+        // A second damaged file is kept beside the first.
+        std::fs::write(file(dir, &p.id), "[]").unwrap();
+        choose(dir, &p.id, "yoke-e1", None, &read.targets).unwrap();
+        let mut kept: Vec<_> = std::fs::read_dir(dir.join("epic-deploy"))
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .filter(|f| f.extension().is_some_and(|e| e == "unreadable"))
+            .map(|f| std::fs::read_to_string(f).unwrap())
+            .collect();
+        kept.sort();
+        assert_eq!(kept, ["[]", damaged]);
         forget_project(dir, &p.id).unwrap();
-        assert!(!aside.exists());
+        assert_eq!(
+            std::fs::read_dir(dir.join("epic-deploy")).unwrap().count(),
+            0
+        );
     }
 
     #[test]

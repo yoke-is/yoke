@@ -56,10 +56,11 @@ function siteStale(preview: string): boolean {
   const r = sitesRead.get(preview);
   if (stale(r)) return true;
   const v = r!.value;
-  const up = !v?.pack || v.pack.state === "live" || v.pack.state === "paused";
+  const up = !v?.pack || isUp(v.pack.state);
   return !r!.loading && connectionsRunning() && !!v?.live && v.access == null && up && Date.now() - (r!.done ?? r!.at) > UNREAD_AGAIN_MS;
 }
 
+const isUp = (state: string) => state === "live" || state === "paused";
 const projectOf = (preview: string) => preview.split(".", 1)[0];
 const epicsOf = (project: string) => [...drawn.keys()].filter((key) => key.startsWith(`${project}/`)).map((key) => key.slice(project.length + 1));
 const onScreen = (project: string) => epicsOf(project).some((epic) => drawn.get(`${project}/${epic}`)!.isConnected);
@@ -82,12 +83,14 @@ onPreviewChange((id) => {
   }
 });
 
-/** What was said while stopped isn't so once everything resumes. */
+/** What was said or read while stopped isn't so once everything resumes: the previews on screen
+ *  are read again now, the others when they are next drawn. */
 onResume(() => {
-  for (const [key, state] of [...doing]) {
-    if (state.until !== "resume") continue;
-    doing.delete(key);
+  for (const [preview, r] of sitesRead) sitesRead.set(preview, { ...r, at: 0, loading: false, request: Symbol(), changed: true });
+  for (const [key, state] of [...doing]) if (state.until === "resume") doing.delete(key);
+  for (const [key, section] of drawn) {
     const [project, epic] = splitKey(key);
+    if (section.isConnected) readChosen(project, epic);
     redrawEpic(project, epic);
   }
 });
@@ -127,7 +130,9 @@ async function loadSite(project: string, preview: string) {
   }
   if (sitesRead.get(preview)?.request !== read.request) return;
   sitesRead.set(preview, { ...read, value, loading: false, error, done: Date.now(), changed: false });
-  if (value && !error && (!value.live || value.pack?.state === "down")) dropDeployed(project, (down) => down === preview);
+  // The relay may have it up though this Mac couldn't log the deploy.
+  const up = value?.pack ? isUp(value.pack.state) || (value.pack.state === "none" && !!value.live) : !!value?.live;
+  if (value && !error && !up) dropDeployed(project, (down) => down === preview);
   for (const epic of epicsOf(project)) redrawEpic(project, epic);
 }
 
@@ -140,6 +145,8 @@ function readChosen(project: string, epic: string) {
 
 async function choose(project: string, epic: string, preview: string) {
   const key = `${project}/${epic}`;
+  // Taken before the save: a read that ends meanwhile may no longer list it.
+  const target = preview === project ? undefined : targetsRead.get(project)?.value?.targets.find((t) => t.preview === preview);
   doing.set(key, { busy: "choosing" });
   redrawEpic(project, epic);
   try {
@@ -149,7 +156,6 @@ async function choose(project: string, epic: string, preview: string) {
     const read = targetsRead.get(project);
     if (read?.value) {
       const { [epic]: _, ...others } = read.value.chosen;
-      const target = preview === project ? undefined : read.value.targets.find((t) => t.preview === preview);
       targetsRead.set(project, { ...read, value: { ...read.value, unreadable: false, chosen: target ? { ...others, [epic]: target } : others } });
     }
   } catch (e) {
@@ -231,7 +237,7 @@ function contents(project: string, epic: string): HTMLElement[] {
   select.addEventListener("change", () => void choose(project, epic, select.value));
   const row = h("label", { class: "epic-deploy-row" }, "Deploys to ", select);
   const about = (line: string) => h("p", { class: "epic-deploy-about" }, line);
-  if (r.value.unreadable) return [row, about(`Yoke can't read where this project's epics were set to deploy. Choosing here starts over: its other epics go back to ${r.value.targets[0].name} until you choose again for each.`)];
+  if (r.value.unreadable) return [row, about(`Yoke can't read where this project's epics were set to deploy. Choosing here starts over: its other epics go back to ${r.value.targets[0].name} until you choose again for each. The old file is kept on this Mac.`)];
   const again = r.error ? ["Couldn't read again where this epic can deploy. Open the epic again to retry."] : [];
   const site = sitesRead.get(at.target.preview);
   const v = site?.changed ? undefined : site?.value;
