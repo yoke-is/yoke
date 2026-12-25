@@ -117,6 +117,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         if (!p.view().removed) await p.write('POST', '/leave', {});
         if (server === p) server = null;
         p.stop(); mine = null;
+        await dropSaved(p.sub, p.id);
         return undefined;
       default: throw { kind: 'not_in_browser', message: 'This is not available in the browser. Use Yoke for Mac.' };
     }
@@ -138,6 +139,20 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     emit('guest-forgotten', { room: id });
     emit('guest-changed');
   };
+  /** Removes the copy kept here from when a project was on a Mac, or it would be listed again once
+   *  the server stops listing it. */
+  async function dropSaved(person: string, id: string) {
+    const saved = (await store.rooms(person)).find(r => r.room === id);
+    if (!saved) return;
+    recoveries.get(id)?.stop(); recoveries.delete(id);
+    try {
+      const { room, join_id } = await store.removeRoom(person, saved);
+      channel?.postMessage({ room, join_id });
+    } catch (error) {
+      // Another tab removed it first, or joined again since: that one stays.
+      if (!(error instanceof RoomChangedError)) throw error;
+    }
+  }
   const roomEnv = (person: string): GuestEnv => ({
     ...env,
     changed: () => { env.changed(); emit('guest-changed'); },
