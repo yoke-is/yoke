@@ -15,7 +15,7 @@ if (out) mkdirSync(out, { recursive: true });
 const PROJECT = '01SEEDLOCAL';
 const CARDS = { task: 'yoke-7k2.4', epic: 'yoke-7k2', blocked: 'yoke-7k2.5', needs: 'yoke-7k2.7' };
 const KINDS = ['task', 'epic', 'blocked'];
-const SIZES = [['wide', 1280, 900], ['narrow', 700, 800], ['phone', 390, 760], ['short', 1000, 560]];
+const SIZES = [['wide', 1280, 900], ['narrow', 700, 800], ['phone', 390, 760], ['short', 1000, 560], ['wide-short', 1280, 719], ['wide-low', 1280, 720]];
 
 async function open(browser, [, width, height], card, mode) {
   const context = await browser.newContext({ viewport: { width, height } });
@@ -111,7 +111,7 @@ async function states(browser, engine, size) {
   const name = `${engine} ${size[0]} states`;
   const { page, context, errors } = await open(browser, size, CARDS.blocked);
   const panel = page.locator('.drawer');
-  const row = panel.locator('.task-top > .task-state');
+  const row = panel.locator('.task-state');
   const boxInView = async (when) => { const at = await read(page); assert.ok(at.compose.bottom <= at.window.height + 0.5 && at.send.top >= 0 && at.chat.height >= 90, `${name}: the box and chat are in view ${when}`); return at; };
   // Blocked, in an epic: the button stands for the status, and nothing about the block is inline.
   const button = row.getByRole('button', { name: 'Blocked', exact: true });
@@ -283,6 +283,7 @@ async function needsYou(browser, engine, size) {
       .filter((b) => { const r = b.getBoundingClientRect(); return r.height && r.top >= meta.top - 0.5 && r.bottom <= meta.bottom + 0.5; }).map((b) => b.textContent.trim());
   });
   const opened = await answers();
+  assert.equal(await page.locator('.drawer').evaluate((d) => d.hasAttribute('data-wide')), ['wide', 'wide-low'].includes(size[0]), `${name}: the properties are beside the description only with room for them`);
   // The shortest panels show only the start of this area as the card opens.
   if (['wide', 'narrow'].includes(size[0])) for (const part of ['Approve', 'ARCI']) assert.ok(opened.includes(part), `${name}: ${part} is in view: ${opened}`);
   // Focus scrolls the heading into view where it wasn't.

@@ -42,6 +42,40 @@ function sameChatBounds(before, after) {
   }
 }
 
+// A wide panel's title, description, properties and chat each look their own part, with nothing cut off.
+async function checkLayers(drawer) {
+  const seen = await drawer.evaluate((el) => {
+    const q = (s) => el.querySelector(s), box = (s) => q(s).getBoundingClientRect(), css = (s) => getComputedStyle(q(s));
+    const side = box('.task-side'), desc = box('.desc');
+    return {
+      sizes: ['.task-title', '.desc', '.task-side .task-prop'].map((s) => css(s).fontSize),
+      names: [...el.querySelectorAll('.task-side .task-prop')].map((n) => getComputedStyle(n, '::before').content),
+      first: q('.task-side').firstElementChild.className,
+      beside: side.left >= desc.right && Math.abs(side.top - desc.top) < 1,
+      tinted: css('.task-side').backgroundColor !== getComputedStyle(el).backgroundColor,
+      chatBelow: box('.task-chat').top >= box('.task-meta').bottom && box('.task-chat').width === el.clientWidth,
+      cut: [...el.querySelectorAll('.task-side *')].filter((n) => n.getClientRects().length && n.getBoundingClientRect().right > side.right + 1).map((n) => n.className),
+    };
+  });
+  assert.deepEqual(seen, {
+    sizes: ['22px', '14.5px', '12.5px'], names: ['"Priority"', '"Risk"'], first: 'task-state',
+    beside: true, tinted: true, chatBelow: true, cut: [],
+  });
+  // As the panel is dragged, the properties change place at one width, and a name always has room.
+  const at = await drawer.evaluate(async (el) => {
+    const before = el.style.width, found = {};
+    for (const wide of [440, 620, 621, 720, 1000]) {
+      el.style.width = `${wide}px`;
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const row = el.querySelector('.assignee-label .arci-row-value').getBoundingClientRect();
+      found[wide] = [el.querySelector('.task-state').parentElement.className, row.width >= 88];
+    }
+    el.style.width = before;
+    return found;
+  });
+  assert.deepEqual(at, { 440: ['task-top', true], 620: ['task-top', true], 621: ['task-side', true], 720: ['task-side', true], 1000: ['task-side', true] });
+}
+
 async function checkNarrowTaskHeader(browser) {
   const page = await browser.newPage({ viewport: { width: 760, height: 900 } });
   try {
@@ -159,13 +193,15 @@ try {
       assert.equal(await risk.textContent(), 'High', 'the panel names the level');
       assert.match(await risk.getAttribute('title'), /^High risk: Auth, API keys/);
       await drawer.locator('.task-meta').evaluate((el) => { el.scrollTop = 0; });
-      // The status row right under the title, and what the task is about right under that.
-      const boxes = [title, drawer.locator('.task-top > .task-state'), drawer.locator('.task-meta > :first-child')];
+      // What the task is about right under the title, or under the status row a narrow panel keeps there.
+      const wide = width === 1440;
+      const boxes = [title, drawer.locator('.task-state'), drawer.locator('.task-meta > :first-child')];
       const [titleBox, state, about] = await Promise.all(boxes.map((b) => b.boundingBox()));
-      for (const [above, below, what] of [[titleBox, state, 'the status row'], [state, about, 'what the task is about']]) {
+      for (const [above, below, what] of wide ? [[titleBox, about, 'what the task is about']] : [[titleBox, state, 'the status row'], [state, about, 'what the task is about']]) {
         const gap = below.y - (above.y + above.height);
         assert.ok(gap >= 0 && gap <= 14, `${what} is ${gap}px under what is above it`);
       }
+      if (wide) await checkLayers(drawer);
     }
 
     await title.fill(longTitle);

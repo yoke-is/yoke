@@ -177,6 +177,11 @@ export const AGE_TICK_MS = 5000;
 const STALE_KEY = "yoke.board.stale.";
 const KINDS_KEY = "yoke.board.kinds.";
 const FACETS_KEY = "yoke.board.facets.";
+/** How wide an open card's panel is before its properties sit beside its description: a panel at
+ *  its usual half of a 1280 px window. */
+const WIDE_PANEL_PX = 620;
+/** In a shorter window the properties would leave ARCI out of view, so any panel stays narrow. */
+const WIDE_WINDOW_HEIGHT_PX = 720;
 /** The longer side of a canvas's picture above a card's comments, in px (drawn at 2x for sharpness). */
 const PREVIEW_PX = 480;
 /** The rank menu's tallest (it scrolls past this) and each row's height, in px; board.css agrees. */
@@ -1639,8 +1644,32 @@ class Board {
     const drawer = this.content.querySelector<HTMLElement>(":scope > .drawer");
     this.placeComposer(drawer);
     this.watchChat(drawer?.querySelector<HTMLElement>(".task-chat") ?? null);
+    this.layOut(drawer);
     this.fitDescription(drawer);
   }
+  /** A wide panel sets the task's properties beside what it says, with its status and epic first
+   *  among them; a narrower one keeps those right under the title. */
+  private layOut(drawer: HTMLElement | null) {
+    this.panelSize?.disconnect();
+    const top = drawer?.querySelector<HTMLElement>(".task-top");
+    const state = top?.querySelector<HTMLElement>(":scope > .task-state");
+    const side = drawer?.querySelector<HTMLElement>(".task-side");
+    if (!drawer || !top || !state || !side) return drawer?.removeAttribute("data-wide");
+    const place = () => {
+      const wide = drawer.clientWidth >= WIDE_PANEL_PX && window.innerHeight >= WIDE_WINDOW_HEIGHT_PX;
+      drawer.toggleAttribute("data-wide", wide);
+      if (state.parentElement === (wide ? side : top)) return;
+      const active = document.activeElement;
+      if (wide) side.prepend(state);
+      else top.querySelector(".drawer-head")!.after(state);
+      // A move takes focus off what is inside it.
+      if (active instanceof HTMLElement && state.contains(active)) active.focus({ preventScroll: true });
+    };
+    place();
+    this.panelSize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    this.panelSize?.observe(drawer);
+  }
+  private panelSize: ResizeObserver | null = null;
   /** Show the description's "Show more" only when there is more than fits. */
   private fitDescription(drawer: HTMLElement | null) {
     const desc = drawer?.querySelector<HTMLElement>(".desc");
@@ -1681,7 +1710,7 @@ class Board {
     if (!this.el.contains(document.activeElement)) this.focusDrawer = true;
   }
 
-  /** The row under the title: its status, or the Blocked button that says it and why, and the epic
+  /** The row under the title, or first beside the description in a wide panel: its status, or the Blocked button that says it and why, and the epic
    *  it is part of. */
   private stateRow(b: Bead, byId: Map<string, Bead>, status: Column, blocked: HTMLElement | null): HTMLElement {
     const parent = b.parent ? byId.get(b.parent) : undefined;
@@ -2771,10 +2800,11 @@ class Board {
       // Agents on the task beside the one Responsible for it: nothing else on the card names them.
       const others = workers.filter((w) => w !== responsible);
       const size = sizeOf(b);
-      // Shown only while the panel is too narrow for the header to carry them.
-      const narrow = [this.pill(known), size ? h("span", { class: "size pill-size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null].filter((n) => n !== null);
-      for (const n of narrow) n.classList.add("narrow-only");
-      const chips = [...(risk ? [risk] : []), ...others.map((w) => taskAgent(w)), ...labels.map((l) => this.labelChip(l))];
+      // Each named by its data-name where the panel lists them; elsewhere they are a row of chips.
+      const named = (name: string, chip: HTMLElement, ...classes: string[]) => h("span", { class: ["task-prop", ...classes].join(" "), "data-name": name }, chip);
+      // Left out while the header carries them.
+      const inHeader = [named("Priority", this.pill(known), "in-header"), size ? named("Size", h("span", { class: "size pill-size", title: `Size ${size.code}: ${size.meaning}` }, size.code), "in-header") : null].filter((n) => n !== null);
+      const chips = [...(risk ? [named("Risk", risk)] : []), ...others.map((w) => taskAgent(w)), ...labels.map((l) => this.labelChip(l))];
       // The box uses comments read on their own when they hold more than the copy drawn: none
       // when drawn from the list, or a saved copy older than the Board's latest comment read.
       const early = this.earlyComments(b.id);
@@ -2788,8 +2818,9 @@ class Board {
       body = [
         b.description ? this.description(b.description) : null,
         waitsForPerson ? unblock : null,
-        h("div", { class: `task-labels labels${chips.length ? "" : " narrow-only"}`, role: "group", "aria-label": "Risk, agents and labels" }, ...narrow, ...chips),
-        this.peopleRows(assignee, byId, responsible),
+        h("div", { class: "task-side" },
+          h("div", { class: `task-labels labels${chips.length ? "" : " in-header"}`, role: "group", "aria-label": "Priority, size, risk, agents and labels" }, ...inHeader, ...chips),
+          this.peopleRows(assignee, byId, responsible)),
         this.mediaSection(data),
         this.filesSection(known),
         // Each child as its task ID pill, under its status column.

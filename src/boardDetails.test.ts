@@ -517,6 +517,42 @@ it("shows every part of the task open: the description under the title, then Nee
   expect(needsYou.querySelector(".needs-you-action .approve")!.textContent).toBe("Approve");
 });
 
+it("puts the status first among the properties of a wide panel, and back under the title of a narrow one", async () => {
+  let width = 620;
+  const watching = new Set<() => void>();
+  const resized = () => watching.forEach((told) => told());
+  const size = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) { return this.matches(".drawer") ? width : 0; });
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private readonly told: () => void) {}
+    observe(el: Element) { if (el.matches(".drawer")) watching.add(this.told); }
+    disconnect() { watching.delete(this.told); }
+  });
+  try {
+    const { el } = setup("blocked", { labels: ["size:S"], description: "What it says." });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead(task.id);
+    const states = () => [...drawer(el)!.querySelectorAll(".task-state")].map((n) => n.parentElement!.className);
+    expect(states()).toEqual(["task-side"]);
+    expect(drawer(el)!.querySelector(".task-side")!.firstElementChild!.className).toBe("task-state");
+    const button = drawer(el)!.querySelector<HTMLElement>(".blocked-button")!;
+    button.focus();
+    width = 619;
+    resized();
+    expect(states()).toEqual(["task-top"]);
+    expect(document.activeElement).toBe(button);
+    width = 900;
+    resized();
+    expect(states()).toEqual(["task-side"]);
+    // A redraw draws the row afresh and leaves one, in the same place.
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(drawer(el)!.querySelector(".blocked-button")).not.toBe(button));
+    expect(states()).toEqual(["task-side"]);
+  } finally {
+    size.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("keeps a discussion draft through a comment refresh", async () => {
   const { el, comments } = setup("open", { description: "Original description." });
   await vi.waitFor(() => expect(card(el)).not.toBeNull());

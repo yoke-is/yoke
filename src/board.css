@@ -147,9 +147,11 @@
 @container (max-width: 410px) {
   .board-view .drawer-head .pill-badges { display: none; }
 }
+/* A property is only its chip until a wide panel lists it with its name. */
+.board-view .drawer:not([data-wide]) .task-prop { display: contents; }
 /* The header is the drawer less its padding: what it drops at 410px, the row of chips below picks up. */
 @container task-drawer (min-width: 450.1px) {
-  .board-view .drawer .narrow-only { display: none; }
+  .board-view .drawer:not([data-wide]) .in-header { display: none; }
 }
 @container (max-width: 340px) {
   .board-view .task-canvas-label { display: none; }
@@ -502,3 +504,32 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .card-files.drop { outline: 2px dashed var(--b-muted); outline-offset: 4px; border-radius: var(--radius-control); }
 .card-files .card-files-actions { margin-top: 8px; }
 .board-view .drawer button.card-files-add { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12.5px; }
+
+/* A wide panel reads in layers: the title, on a line of its own; what the task says; beside that its
+   quiet properties; and under both the chat, which is still all that scrolls. */
+.board-view .drawer[data-wide] .drawer-head { flex-wrap: wrap; row-gap: 8px; margin-bottom: 10px; }
+.board-view .drawer[data-wide] .drawer-head .pill-badges { display: none; }
+.board-view .drawer[data-wide] .drawer-actions { margin-left: auto; }
+.board-view .drawer[data-wide] .drawer-head .task-title { order: 1; flex: 1 0 100%; font-size: 22px; line-height: 1.25; letter-spacing: -0.01em; }
+/* The rows take the height of what is on the left; the last takes what more the properties need. */
+.board-view .drawer[data-wide] .task-meta:has(> .task-side) { display: grid; grid-template-columns: minmax(0, 1fr) 232px; grid-template-rows: repeat(12, auto) 1fr; column-gap: 24px; align-items: start; }
+.board-view .drawer[data-wide] .task-meta > * { grid-column: 1; min-width: 0; }
+.board-view .drawer[data-wide] .task-meta > .task-side { grid-column: 2; grid-row: 1 / -1; padding: 12px; border-radius: 8px; background: var(--side); font-size: 12.5px; }
+.board-view .drawer[data-wide] .desc { font-size: 14.5px; line-height: 1.6; }
+.board-view .drawer[data-wide] .desc.clamped { max-height: 8em; }
+/* One property to a line, its name in a column of its own. */
+.board-view .drawer[data-wide] .task-side :is(.task-state, .task-labels) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 12.5px; }
+.board-view .drawer[data-wide] .task-side :is(.task-status-word, .blocked-button, .task-status, .task-from, .task-prop) { font-size: 12.5px; }
+.board-view .drawer[data-wide] .task-side :is(.task-from, .task-status, .task-prop) { display: grid; flex: 1 0 100%; grid-template-columns: 64px minmax(0, 1fr); align-items: center; justify-items: start; gap: 0; color: var(--b-muted); }
+.board-view .drawer[data-wide] .task-prop::before { content: attr(data-name); }
+.board-view .drawer[data-wide] .task-side .arci-rows { margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--b-rule); }
+/* A name field shows its box only when it is pointed at or typed in; its hint says it is there. */
+.board-view .drawer[data-wide] .task-side .task-person-input { padding-inline: 3px; }
+.board-view .drawer[data-wide] .task-side .task-person-input:not(:hover, :focus) { border-color: transparent; background: transparent; }
+.board-view .drawer[data-wide] .task-side :is(.assignee-row, .start-now) { min-width: 0; }
+.board-view .drawer[data-wide] .task-side .start-why { display: block; margin-top: 4px; }
+/* Beside the properties, an epic's four status columns go two by two, so its tasks' pills fit. */
+@container task-drawer (max-width: 1000px) {
+  .board-view .drawer[data-wide] .epic-board.titled { flex-wrap: wrap; row-gap: 14px; }
+  .board-view .drawer[data-wide] .epic-board.titled .status-col { flex-basis: calc(50% - 8px); }
+}
