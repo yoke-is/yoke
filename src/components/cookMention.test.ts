@@ -143,6 +143,10 @@ describe("@ a cook", () => {
       ["```\nnpm ci\n``` then tell me", "```\nnpm ci\n```\nthen tell me"],
       // The chat's box reads no name there, so the message is the Concierge's.
       ["```\nnpm ci\n``` run this, Builder", "```\nnpm ci\n``` run this, Builder"],
+      // Nor a person's, a group's or the Concierge's, whom the Goes to line leaves out.
+      ["```\nlog\n``` @Dana look", "```\nlog\n``` @Dana look"],
+      ["```\nlog\n``` @all-people look", "```\nlog\n``` @all-people look"],
+      ["```\nlog\n``` @AD look", "```\nlog\n``` @AD look"],
     ]) {
       call.mockClear();
       text.value = draft;

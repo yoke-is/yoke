@@ -67,7 +67,7 @@ export interface VoiceComposerOptions {
   /** Whether a row of format buttons sits over the words, with their keys. For a box whose words are
    *  sent as Markdown and whose `marks` draw it. */
   format?: boolean;
-  /** Who a draft would go to, so that no words are moved on sending where that would change it. */
+  /** Who a draft would go to, beyond its @-mentions, so that no words are moved on sending where that would change it. */
   goesTo?: (draft: string) => string;
   /** The icon an agent's pill in the draft shows for what runs it. */
   agentIcon?: AgentIcon;

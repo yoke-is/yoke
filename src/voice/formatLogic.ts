@@ -276,8 +276,8 @@ export function unpaired(ends: Ends, was: string, now: string, caret: number): F
 /** The draft to send: `tidied`, and without an empty item on its last line, whose marker would show as
  *  words once the space after it is trimmed. A number alone can be words ("2024. "), so it goes only
  *  where it carries on the list above. Words after a code block's fence go below it, where that
- *  leaves `goesTo` as it was. */
-export function toSend(text: string, ends: Ends, goesTo = (draft: string) => authoredMentions(draft).join()): string {
+ *  mentions no one new and leaves `goesTo` as it was. */
+export function toSend(text: string, ends: Ends, goesTo: (draft: string) => string = () => ""): string {
   const now = belowFences(tidied(text, ends), goesTo);
   const last = now.lastIndexOf("\n");
   const next = last < 0 ? "" : nextMarker(now.slice(now.lastIndexOf("\n", last - 1) + 1, last));
@@ -308,15 +308,15 @@ export function belowFence(text: string, caret: number, ends: Ends): Followed | 
   return { edit: { ...edit, from: to, to }, ends: endsAfter(ends, edit, "", false) };
 }
 
-/** `text` with the words after each code block's fence below it, but for those that would then change
- *  who it goes to, by a name the fence hid: the box said who that is. */
+/** `text` with the words after each code block's fence below it, but for those with a name the fence
+ *  hid: one that would then be mentioned, or change who it goes to. The box showed neither. */
 function belowFences(text: string, goesTo: (text: string) => string): string {
   let out = text;
   for (const s of [...formatSpans(text)].reverse()) {
     const edit = fenceBreak(text, s);
     if (!edit) continue;
     const moved = out.slice(0, edit.start) + edit.insert + out.slice(edit.end);
-    if (goesTo(moved) === goesTo(out)) out = moved;
+    if (authoredMentions(moved).join() === authoredMentions(out).join() && goesTo(moved) === goesTo(out)) out = moved;
   }
   return out;
 }
