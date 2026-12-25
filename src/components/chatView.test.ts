@@ -413,7 +413,7 @@ describe("an invited person's message the lead has picked up", () => {
     app.state.projects = [p];
     const sam = { id: "g1", name: "Sam", role: "guest" } as const;
     // This Mac joined Sam's way into the project, as the room's guest.
-    (app.state as Record<string, unknown>).joined = { room: "p", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] };
+    (app.state as Record<string, unknown>).joined = [{ room: "p", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] }];
     const now = Date.now();
     const theirs = { type: "sent", id: "b", at: now - 60_000, text: "Ship it", to: "p", label: "Concierge", author: { id: "", name: "DROdio", role: "host" } } as const;
     const mine = { type: "sent", id: "c", at: now - 30_000, text: "Can I help?", to: "p", label: "Concierge", author: sam } as const;
@@ -436,7 +436,7 @@ describe("an invited person's chat before the channel list comes", () => {
   it("says the list hasn't arrived where the channels go", async () => {
     const { chatView } = await import("./chatView");
     app.state.projects = [p];
-    (app.state as Record<string, unknown>).joined = { room: "p", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [], channels: null };
+    (app.state as Record<string, unknown>).joined = [{ room: "p", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [], channels: null }];
     try {
       expect(chatView(p as never).querySelector(".thread-box > .channels")?.textContent).toContain("The channel list hasn't arrived yet");
     } finally {
@@ -544,7 +544,7 @@ describe("the line under a waiting message", () => {
     };
     app.state.projects = [p];
     app.state.role = "host";
-    if (guest) (app.state as Record<string, unknown>).joined = { room: "p", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] };
+    if (guest) (app.state as Record<string, unknown>).joined = [{ room: "p", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] }];
     try {
       const got: typeof grid[string] = {};
       for (const state of Object.keys(grid[to])) {
@@ -1012,9 +1012,9 @@ describe("a project with an empty chat", () => {
     expect(labels()).toEqual(["Invite people"]);
     expect(start()!.querySelector("button")!.classList.contains("primary")).toBe(true);
     expect(start()?.querySelector("p")?.textContent).toBe("Type below, or invite people.");
-    Object.assign(app.state, { role: "guest", joined: { room: "r", name: "Sam", access: "member", admitted: true, outbox: [] } });
+    Object.assign(app.state, { role: "guest", joined: [{ room: "r", name: "Sam", access: "member", admitted: true, outbox: [] }] });
     expect(start()).toBeNull();
-    Object.assign(app.state, { role: "host", joined: undefined });
+    Object.assign(app.state, { role: "host", joined: [] });
     chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: "hi", to: "p", label: "Concierge" }]);
     expect(start()).toBeNull();
     // Before the thread has loaded, an empty chat isn't known yet.

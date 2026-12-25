@@ -19,7 +19,7 @@ pub(crate) use activity::OBSERVED_NOTE;
 pub(crate) use front_desk::HANDOFF;
 mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
-pub(crate) use agent::slug as project_handle;
+pub(crate) use agent::{slug as project_handle, uncertain_request};
 /// The limits on agent thread posts, for the preamble's test that agents are told the real ones.
 #[cfg(test)]
 pub(crate) mod agent_limits {
@@ -143,6 +143,19 @@ pub(crate) fn about_message(e: &Event) -> Option<&str> {
 /// `private_ids` over the whole thread).
 pub(crate) fn host_only(e: &Event, ids: &std::collections::HashSet<&str>) -> bool {
     private_to_host(e) || about_message(e).is_some_and(|id| ids.contains(id))
+}
+
+/// Whether message `key` of the thread `events` stays with the host (`host_only`): a message's id,
+/// with "#" and the reply's place for an answer to it, as the window names a row, or with "thread-"
+/// before it for the thread under it (`threadLinkId` in src/threadLogic.ts).
+pub(crate) fn stays_with_host(events: &[Event], key: &str) -> bool {
+    let key = key.strip_prefix("thread-").unwrap_or(key);
+    let id = key.split('#').next().unwrap_or_default();
+    let ids = private_ids(events);
+    ids.contains(id)
+        || events.iter().any(|e| {
+            matches!(e, Event::AgentChat { id: note, .. } if note == id) && host_only(e, &ids)
+        })
 }
 
 /// Whether the host's message `text` with `context` names one of their iMessages in `events`, or
@@ -1148,6 +1161,11 @@ impl Threads {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(e),
         }
+    }
+
+    /// `stays_with_host`, for message `key` of `thread`.
+    pub(crate) fn stays_with_host(&self, thread: &str, key: &str) -> io::Result<bool> {
+        Ok(stays_with_host(&self.load(thread)?, key))
     }
 
     /// The thread's whole lines after byte `since` of its file, the cursor just past the last of
@@ -2716,6 +2734,7 @@ impl Threads {
                     continue;
                 }
                 let mut from = None;
+                let mut asked = None;
                 if post.text.starts_with(agent::MARKER) {
                     if !deliver() {
                         if let Err(error) = self.held_agent_note(thread, &post) {
@@ -2723,9 +2742,12 @@ impl Threads {
                         }
                         continue;
                     }
-                    if let Some((text, cook)) = agent::channel_post(bridge, project, &post.text) {
+                    if let Some((channel, text, cook)) =
+                        agent::channel_post(bridge, project, &post.text)
+                    {
                         self.held_agent_sent(thread, &post);
                         post.text = text;
+                        asked = Some(channel);
                         from = cook;
                     } else {
                         match self.agent_outbox(bridge, project, &post, deliver) {
@@ -2740,7 +2762,16 @@ impl Threads {
                         continue;
                     }
                 }
-                let (goes, text) = channel_post::split(&post.text);
+                let (mut goes, text) = channel_post::split(&post.text);
+                // A request's channel is used as it says it, never written into the text and read
+                // back. Its text naming one as well leaves it unclear which is meant.
+                let in_text = asked.is_none();
+                if let Some(channel) = asked {
+                    goes = match goes {
+                        channel_post::Goes::General => channel_post::Goes::To(channel),
+                        _ => channel_post::Goes::Unreadable,
+                    };
+                }
                 if goes != channel_post::Goes::General {
                     // Without the channels, a private one's post could go to everyone: it waits.
                     let view = match &mut channels {
@@ -2757,7 +2788,8 @@ impl Threads {
                         channel_post::Goes::To(name) => {
                             channel_post::find(view, name, from.as_deref())
                         }
-                        _ => Err("Yoke can't read the channel it names, which goes on its first line as <!-- yoke:channel NAME -->".into()),
+                        _ if !in_text => Err("its text names a channel too: name it only in the request's \"channel\"".into()),
+                        _ => Err("Yoke can't read the channel it names, which goes alone on its first line as <!-- yoke:channel NAME -->; a name with --> in it goes in an agent-chat request's \"channel\" instead".into()),
                     };
                     match found {
                         Ok(channel) => named.insert(post.file.clone(), channel.to_string()),
@@ -5815,7 +5847,7 @@ exit 5
         let ask = |channel: &str| serde_json::json!({"from": chief, "text": "From a request.", "channel": channel});
         for (text, channel, shown) in [
             (
-                "\n<!-- yoke:channel Plans--> On one line.".to_string(),
+                "\n<!-- yoke:channel Plans-->\nOn one line.".to_string(),
                 "Plans",
                 "On one line.",
             ),
@@ -5898,6 +5930,7 @@ exit 5
             "<!-- a note -->\n<!--yoke:channel plans-->",
             "<!-- yoke:needs-answer ->\n<!-- yoke:channel plans -->",
             "<!-- yoke:channel product -->\n<!-- yoke:channel plans -->",
+            "<!-- yoke:channel plans --> On one line.",
         ] {
             let why = poll(&format!("{unreadable}\nThe secret."), true).unwrap();
             assert!(
@@ -6018,15 +6051,71 @@ exit 5
             .iter()
             .any(|e| matches!(e, Event::AgentChat { .. })));
         assert_eq!(
-            channel_post::plain(
-                "product",
-                Some("birch"),
-                "<!-- yoke:needs-answer -->\nShip it?"
-            ),
-            "<!-- yoke:channel product -->\n<!-- yoke:needs-answer -->\n**birch:**\n\nShip it?"
+            channel_post::signed(Some("birch"), "<!-- yoke:needs-answer -->\nShip it?"),
+            "<!-- yoke:needs-answer -->\n**birch:**\n\nShip it?"
         );
-        let said = channel_post::plain("product", Some("birch"), "Hi.");
-        assert_eq!(channel_post::split(&said).1, "**birch:**\n\nHi.");
+        assert_eq!(
+            channel_post::signed(Some("birch"), "Hi."),
+            "**birch:**\n\nHi."
+        );
+    }
+
+    #[test]
+    fn a_post_for_a_private_channel_never_shows_in_general_whatever_its_name() {
+        for name in [
+            "General -> Finance",
+            "General --> Finance",
+            "General -- Finance",
+            "General > Finance",
+            "General->",
+            "General -->",
+            "General--",
+            "--> General",
+            "> General",
+            "General --> -->",
+            "General --> <!-- yoke:needs-answer",
+            "General --> <!-- yoke:channel General",
+            "General --><!-- yoke:channel",
+        ] {
+            let (rig, p, outbox, t) = channel_rig();
+            let dir = rig.bridge.store().dir();
+            let people = Some(vec!["m1".to_string()]);
+            let (made, _) = crate::channels::add(dir, &p.id, name, None, people, "Ana").unwrap();
+            let mut shown = Vec::new();
+            let mut poll = |post: String, there: bool, text: &str| {
+                fs::write(outbox.join("post.md"), &post).unwrap();
+                t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+                    .unwrap();
+                if there {
+                    shown.push((made.name.clone(), text.to_string()));
+                }
+                assert_eq!(posted(&rig, &p, &t), shown, "{post}");
+                assert_eq!(outbox.join("sent/post.md.why").exists(), !there, "{post}");
+                let _ = fs::remove_file(outbox.join("sent/post.md.why"));
+            };
+            // As people see it, and as its #tag.
+            let tag = format!("#{}", name.split_whitespace().collect::<Vec<_>>().join("-"));
+            for (n, written) in [name, &tag].into_iter().enumerate() {
+                for (m, close) in [" -->", "-->"].into_iter().enumerate() {
+                    let text = format!("The secret, {n}{m}.");
+                    let whole = !written.contains("-->");
+                    let post = format!("<!-- yoke:channel {written}{close}\n{text}");
+                    poll(post, whole, &text);
+                }
+            }
+            // A request has no marker to end, so it always gets there.
+            for channel in [&made.id, name, &tag] {
+                let text = format!("Asked of {channel}.");
+                let ask =
+                    serde_json::json!({"from": agent::chief(&p), "text": text, "channel": channel});
+                poll(format!("{}\n{ask}", agent::MARKER), true, &text);
+            }
+            // One whose text names another channel is refused.
+            let text = "<!-- yoke:channel general -->\nThe secret.";
+            let ask =
+                serde_json::json!({"from": agent::chief(&p), "text": text, "channel": made.id});
+            poll(format!("{}\n{ask}", agent::MARKER), false, text);
+        }
     }
 
     fn plow_rig() -> (crate::bridge::tests::Rig, Project, PathBuf, PathBuf) {
