@@ -264,7 +264,8 @@ pub(super) enum Holding {
     /// The agent holding it has it now: queued, being delivered, or delivered or completed (taken
     /// up, answered or not).
     Has,
-    /// As `Unknown`, because this read of the swarm failed: what an earlier one said may still hold.
+    /// This read of the swarm failed, so what an earlier one said may still hold. Never given as
+    /// `Unknown`, which would end that; nothing goes on its own for either.
     Unread,
     /// The swarm says its delivery failed, and its agent is there and neither blocked nor paused.
     Failed,
