@@ -3,7 +3,7 @@
  *  project and one per channel opened there, kept for each person on this Mac: the key of the last
  *  event seen. What comes after both in the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
  *  threads given are the backend's saved copies, which only grow. */
-import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent } from "./thread";
+import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent, goneFrom } from "./thread";
 import { isSelectionBlock } from "./drag/selection";
 import { GENERAL } from "./channelsLogic";
 
@@ -208,11 +208,12 @@ export function inboxOf(
       add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(drawn[at].key) ? { fresh: true as const } : {}) });
     }
     if (!since) continue;
+    const gone = goneFrom(events);
     // Newest first, so of several answers to one message the latest is the one listed.
     for (let i = events.length - 1; i >= since.from; i--) {
       if (!since.isNew(i)) continue;
       const e = events[i];
-      if (!("text" in e) || !e.text || isRoomConversation(e.text) || quiet(e) || writtenBy(e, viewer) || askWindow.has(e.id)) continue;
+      if (!("text" in e) || !e.text || isRoomConversation(e.text) || quiet(e) || writtenBy(e, viewer) || askWindow.has(e.id) || gone(e)) continue;
       const by = who(e);
       if (!by) continue;
       if (mentions(e.text, names)) add(out.mentions, item(e, by));
@@ -263,7 +264,8 @@ export const agentsCursor = (project: string) => `${project}#agents`;
 export function unreadIn(events: readonly ChatEvent[], cursor: Cursor | undefined, viewer: Author, kind: UnreadKind): number {
   if (!cursor) return 0;
   let n = 0;
-  for (let i = firstNew(events, cursor); i < events.length; i++) if (counts(events[i], viewer, kind)) n++;
+  const gone = goneFrom(events);
+  for (let i = firstNew(events, cursor); i < events.length; i++) if (counts(events[i], viewer, kind) && !gone(events[i])) n++;
   return n;
 }
 
@@ -282,8 +284,9 @@ function counts(e: ChatEvent, viewer: Author, kind: UnreadKind): boolean {
 export function unreadByChannel(project: string, events: readonly ChatEvent[], read: Readonly<Cursors>, viewer: Author, channelAt: (id: string) => string): Map<string, number> {
   const out = new Map<string, number>();
   const since = newSince(project, events, read, channelAt);
+  const gone = goneFrom(events);
   if (since) for (let i = since.from; i < events.length; i++) {
-    if (!since.isNew(i) || !counts(events[i], viewer, "chat")) continue;
+    if (!since.isNew(i) || !counts(events[i], viewer, "chat") || gone(events[i])) continue;
     const channel = channelAt(events[i].id);
     out.set(channel, (out.get(channel) ?? 0) + 1);
   }
