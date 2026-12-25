@@ -982,7 +982,7 @@ closes it when the token expires.
 ### Browser guests
 
 Only `https://app.yoke.is` and `https://app-staging.yoke.is` receive CORS access
-on `GET /api/health`, `POST /api/rooms/<room>/redeem` and `/leave`, `DELETE /api/account`, `GET /api/account/projects`,
+on `GET /api/health`, `POST /api/rooms/<room>/redeem`, `/leave` and `/call`, `DELETE /api/account`, `GET /api/account/projects`,
 `GET /api/projects`, `POST /api/orgs/own` and `POST /api/rooms` (so the web app can make a project; listing rooms stays the Mac app's)
 and the project server routes under `/api/projects/<room>/`.
 Preflight allows only each route's method and `authorization, content-type`;

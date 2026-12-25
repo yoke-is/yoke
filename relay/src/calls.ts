@@ -64,11 +64,10 @@ export class Calls {
     this.kv.put(KEY, this.saved);
   }
 
-  /** The project was deleted, and its storage with it: keeps only which rooms the call server still
+  /** The project was deleted, its call ended first, and its storage with it: keeps only which rooms the call server still
    *  has to delete, and nothing once there are none. */
   forget() {
-    const { state: { call, closing: before }, tries, retry_at } = this.now;
-    const closing = call ? [...before, { id: fresh("d_"), room: call.room }] : before;
+    const { state: { closing }, tries, retry_at } = this.now;
     if (closing.length) {
       this.saved = { ...NOTHING, state: { call: null, closing }, tries, retry_at, over: true };
       this.kv.put(KEY, this.saved);
