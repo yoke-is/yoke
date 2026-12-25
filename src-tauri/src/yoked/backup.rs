@@ -81,14 +81,6 @@ struct Repo {
     unsure: bool,
 }
 
-/// What a project's owner was asked: whether work may go to `remote`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Question {
-    remote: String,
-    /// They said no.
-    no: bool,
-}
-
 /// One take of a task, and how much of its work was sent.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Take {
@@ -125,7 +117,10 @@ struct Saved {
     /// Each project's folder, as the app last named it.
     folders: BTreeMap<String, String>,
     repos: BTreeMap<String, Repo>,
-    asks: BTreeMap<String, Question>,
+    /// The remote each project's owner is asked about.
+    asks: BTreeMap<String, String>,
+    /// Each remote a project's owner said no to, the one work was last kept from at the end.
+    noes: BTreeMap<String, Vec<String>>,
     takes: BTreeMap<String, Take>,
 }
 
@@ -146,6 +141,8 @@ pub struct Backup {
     /// When each take's commit was last tried; none since the node started, or since something
     /// changed that it waited for.
     tried: HashMap<String, Instant>,
+    /// [`CALL`], unless a test can't wait that long.
+    pub(super) call: Duration,
     /// The projects whose folder was read since the app named it.
     read: HashSet<String>,
     pub(super) open: fn(&Path, &str) -> io::Result<Wip>,
@@ -173,6 +170,7 @@ impl Backup {
             saved,
             busy: HashSet::new(),
             tried: HashMap::new(),
+            call: CALL,
             read: HashSet::new(),
             open: Wip::open,
             seen: Wip::visibility,
@@ -232,41 +230,48 @@ impl Backup {
 
     /// The owner is to be asked whether work may go to `remote`, unless they were: what to log.
     fn ask(&mut self, project: &str, remote: &str) -> Option<Value> {
-        if (self.saved.asks.get(project)).is_some_and(|q| q.remote == remote) {
+        if self.saved.asks.get(project).is_some_and(|r| r == remote) {
             return None;
         }
-        let q = Question {
-            remote: remote.into(),
-            no: false,
-        };
-        self.saved.asks.insert(project.into(), q);
+        self.saved.asks.insert(project.into(), remote.into());
         self.keep();
         Some(json!({"kind": "work.ask_public", "project": project, "remote": remote}))
     }
 
     /// Whether the owner said no to `remote`.
     fn refused(&self, project: &str, remote: &str) -> bool {
-        (self.saved.asks.get(project)).is_some_and(|q| q.no && q.remote == remote)
+        (self.saved.noes.get(project)).is_some_and(|all| all.iter().any(|r| r == remote))
     }
 
-    fn unanswered(&self, project: &str) -> &'static str {
-        match self.saved.asks.get(project) {
-            Some(q) if q.no => REFUSED,
-            _ => ASKED,
+    /// Work was to go to `remote`, which the owner said no to: it is the one the app shows.
+    fn met(&mut self, project: &str, remote: &str) {
+        let last = self.saved.noes.get(project).and_then(|all| all.last());
+        if last.is_some_and(|r| r == remote) && !self.saved.asks.contains_key(project) {
+            return;
         }
+        self.no(project, remote);
+        self.keep();
+    }
+
+    fn no(&mut self, project: &str, remote: &str) {
+        self.saved.asks.remove(project);
+        let all = self.saved.noes.entry(project.into()).or_default();
+        all.retain(|r| r != remote);
+        all.push(remote.into());
     }
 
     /// What the app shows of `project`: the remote its owner is asked about or said no to, and
     /// each task whose last commit isn't on the remote.
     pub(super) fn shown(&self, project: &str, public: Option<String>) -> Value {
-        let q = self.saved.asks.get(project);
+        let ask = self.saved.asks.get(project);
+        let refused = self.saved.noes.get(project).and_then(|all| all.last());
         let not_saved: Vec<Value> = (self.saved.takes.values())
             .filter(|t| t.project == project)
             .filter_map(|t| Some(json!({"task": t.task, "name": t.name, "why": t.why.as_ref()?})))
             .collect();
         json!({
-            "ask": q.filter(|q| !q.no).map(|q| &q.remote),
-            "refused": q.filter(|q| q.no).map(|q| &q.remote),
+            "ask": ask,
+            "refused": refused.filter(|r| ask.is_none() && public.as_ref() != Some(r)),
             "public": public,
             "not_saved": not_saved,
         })
@@ -274,8 +279,8 @@ impl Backup {
 
     /// Whether `remote` is what the owner of `project` was asked about, or said yes to.
     fn asked(&self, project: &str, remote: &str, public: Option<&str>) -> bool {
-        let q = self.saved.asks.get(project);
-        q.is_some_and(|q| q.remote == remote) || public == Some(remote)
+        let ask = self.saved.asks.get(project);
+        ask.is_some_and(|r| r == remote) || self.refused(project, remote) || public == Some(remote)
     }
 }
 
@@ -290,6 +295,10 @@ fn wip(
     };
     let w = open(&dir, &shared.path).map_err(|e| format!("couldn't open the node's work: {e}"))?;
     Ok(w.until(give_up))
+}
+
+fn real(folder: &str) -> PathBuf {
+    std::fs::canonicalize(folder).unwrap_or_else(|_| folder.into())
 }
 
 /// Read where the projects are whose folder the app named since, before an agent starts there.
@@ -314,7 +323,7 @@ fn pin(shared: &Arc<Shared>) {
         let mut s = shared.lock();
         let been = s.agents.saved().any(|a| {
             s.follow.room(&a.project).unwrap_or(&a.project) == project
-                || Path::new(&a.folder).starts_with(&folder)
+                || real(&a.folder).starts_with(real(&folder))
         });
         let repo = Repo {
             folder,
@@ -483,9 +492,9 @@ fn log(task: &str, e: &str) {
     );
 }
 
-/// Whether another of the node's agents may run in `folder`, that of take `id`, whether or not it
-/// has a task.
-fn shares(shared: &Shared, id: &str, folder: &str) -> bool {
+/// Whether another of the node's agents may run in the checkout that holds `folder`, that of take
+/// `id`, whether or not it has a task.
+fn shares(shared: &Shared, wip: &Wip, id: &str, folder: &str) -> bool {
     let others: Vec<String> = {
         let s = shared.lock();
         let Some(own) = s.work.at_work().into_iter().find(|w| w.id == id) else {
@@ -496,9 +505,14 @@ fn shares(shared: &Shared, id: &str, folder: &str) -> bool {
             .map(|a| a.folder.clone())
             .collect()
     };
-    let real = |f: &str| std::fs::canonicalize(f).unwrap_or_else(|_| f.into());
-    let mine = real(folder);
-    others.iter().any(|f| real(f) == mine)
+    let mine = wip.checkout(Path::new(folder));
+    others
+        .iter()
+        .any(|f| match (&mine, wip.checkout(Path::new(f))) {
+            (Ok(mine), Ok(other)) => *mine == other,
+            // Git can't tell of one of them.
+            _ => real(f).starts_with(real(folder)),
+        })
 }
 
 /// Look at take `id` once: push its agent's last commit when it is new, or when it didn't go
@@ -535,7 +549,7 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
     if take.sent.as_deref() == Some(&head) || take.sent.is_none() && !take.made(&head) {
         return say(None);
     }
-    if shares(shared, id, &take.folder) {
+    if shares(shared, &wip, id, &take.folder) {
         return say(Some(SHARED));
     }
     if take.tried.as_deref() == Some(&head) && !waited {
@@ -558,13 +572,23 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
                     s.backup.tried.remove(id);
                     Some(STOPPED)
                 } else {
-                    (!s.work.holds(id)).then_some(ENDED)
+                    let late = until.is_some_and(|u| Instant::now() >= u);
+                    let held = s.work.holds(id);
+                    (!held).then_some(ENDED).or(late.then_some(FAILED))
                 }
             };
             return say(Some(ended.unwrap_or(why)));
         }
     };
-    if (shared.lock().backup).refused(&take.project, &repo.remote) {
+    let refused = {
+        let b = &mut shared.lock().backup;
+        let refused = b.refused(&take.project, &repo.remote);
+        if refused {
+            b.met(&take.project, &repo.remote);
+        }
+        refused
+    };
+    if refused {
         return say(Some(REFUSED));
     }
     let unreached = std::cell::Cell::new(false);
@@ -601,10 +625,7 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
             };
             (t.sent, t.why) = (Some(commit.clone()), None);
             // It went with no answer: the remote is private after all.
-            let asks = &mut s.backup.saved.asks;
-            if asks.get(&take.project).is_some_and(|q| !q.no) {
-                asks.remove(&take.project);
-            }
+            s.backup.saved.asks.remove(&take.project);
             s.backup.keep();
             let _ = s.record(
                 json!({"kind": "work.saved", "name": take.name, "project": take.project,
@@ -623,7 +644,7 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
             if let Some(said) = s.backup.ask(&take.project, &repo.remote) {
                 let _ = s.record(said);
             }
-            Some(s.backup.unanswered(&take.project))
+            Some(ASKED)
         }
         Ok(Pushed::Behind) => Some(BEHIND),
         Ok(Pushed::Lost) if s.backup.refused(&take.project, &repo.remote) => Some(REFUSED),
@@ -644,7 +665,7 @@ pub(super) fn last(shared: &Arc<Shared>, by: &Agent, task: &str) {
     let Some(id) = shared.lock().work.holding(&by.id, task) else {
         return;
     };
-    let until = Instant::now() + CALL;
+    let until = Instant::now() + shared.lock().backup.call;
     loop {
         let mut s = shared.lock();
         if s.stopped() || !s.work.holds(&id) {
@@ -808,12 +829,11 @@ pub(super) fn answer(
     kept.map_err(|e| format!("couldn't save the answer: {e}"))?;
     if allow {
         s.backup.saved.asks.remove(&project);
+        if let Some(all) = s.backup.saved.noes.get_mut(&project) {
+            all.retain(|r| r != remote);
+        }
     } else {
-        let q = Question {
-            remote: remote.into(),
-            no: true,
-        };
-        s.backup.saved.asks.insert(project.clone(), q);
+        s.backup.no(&project, remote);
     }
     s.backup.tried.clear();
     (s.backup.save()).map_err(|e| format!("couldn't save the answer: {e}"))?;

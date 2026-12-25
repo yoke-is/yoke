@@ -292,6 +292,15 @@ impl Wip {
         .is_ok_and(|out| out.success())
     }
 
+    /// The git directory of the very checkout `folder` is in, apart from any other worktree's.
+    pub fn checkout(&self, folder: &Path) -> Result<PathBuf, String> {
+        let dir = Self::ok(
+            self.git(folder, &[], &["rev-parse", "--absolute-git-dir"], LOCAL)?,
+            "finding the agent's checkout",
+        )?;
+        fs::canonicalize(dir).map_err(|e| e.to_string())
+    }
+
     /// The commit `folder` has checked out.
     pub fn head(&self, folder: &Path) -> Result<String, String> {
         let commit = Self::ok(

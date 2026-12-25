@@ -536,23 +536,10 @@ fn a_read_of_the_project_ended_by_a_stop_doesnt_say_it_is_no_repository() {
     let mut a = r.worker("a1");
     let mut s = r.server(LEASE, json!([]));
     takes(&mut s, &mut a, "t-1", 1);
-    // Stop comes as the project is read: its folder is slow to answer, and never does.
-    let slow = r.at("slow");
-    fs::create_dir(&slow).unwrap();
-    let real = Command::new("which").arg("git").output().unwrap().stdout;
-    let real = String::from_utf8(real).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    let (git, reading) = (slow.join("git"), r.at("reading"));
-    let script = format!(
-        "#!/bin/sh\ncase \"$*\" in *git-common-dir*) touch '{}'; exec sleep 60;; esac\nexec '{}' \"$@\"\n",
-        reading.display(),
-        real.trim()
-    );
-    fs::write(&git, script).unwrap();
-    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    // Stop comes as the project is read.
+    let reading = r.at("reading");
     static SLOW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    SLOW.set(format!("{}:/usr/bin:/bin", slow.display()))
-        .unwrap();
+    SLOW.set(slow_to_read(&r)).unwrap();
     r.n.shared.lock().backup.open = |dir, _| {
         let mut w = Wip::open(dir, SLOW.get().unwrap())?;
         w.protocols = "file";
@@ -569,4 +556,106 @@ fn a_read_of_the_project_ended_by_a_stop_doesnt_say_it_is_no_repository() {
     });
     let why = r.why();
     assert!(why.contains("Everything was stopped"), "{why}");
+}
+
+#[test]
+fn a_no_to_one_remote_stands_through_a_question_about_another() {
+    let mut r = project(public, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    assert_eq!(r.may_go("w1", false)["ok"], true);
+    s.sees_why(&mut r, "You chose not to");
+    let first = r.at("remote.git").to_string_lossy().into_owned();
+    fs::create_dir(r.at("other.git")).unwrap();
+    git(&r.at("other.git"), &["init", "-q", "--bare"]);
+    let other = r.at("other.git").to_string_lossy().into_owned();
+    r.n.shared.lock().backup.seen = private;
+    git(&a.folder, &["remote", "set-url", "origin", &other]);
+    commit(&a.folder, "two");
+    s.sees_why(&mut r, "haven't said yet");
+    assert_eq!(r.shown()["ask"], json!(other));
+    git(&a.folder, &["remote", "set-url", "origin", &first]);
+    commit(&a.folder, "three");
+    s.sees_why(&mut r, "You chose not to");
+    for _ in 0..12 {
+        s.next();
+    }
+    assert_eq!(r.on_remote("t-1"), "");
+    assert_eq!(r.shown()["refused"], json!(first));
+}
+
+#[test]
+fn an_agent_in_a_subfolder_shares_the_checkout_and_one_in_a_worktree_inside_it_doesnt() {
+    let mut r = project(private, SOON);
+    let (mut a, b) = (r.worker("a1"), r.worker("b1"));
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    fs::rename(&b.folder, r.at("aside")).unwrap();
+    let sub = a.folder.join("sub");
+    fs::create_dir(&sub).unwrap();
+    std::os::unix::fs::symlink(&sub, &b.folder).unwrap();
+    commit(&a.folder, "whose");
+    s.sees_why(&mut r, "Another agent works in the same folder");
+    assert_eq!(r.on_remote("t-1"), "");
+    let inner = a.folder.join("inner");
+    let at = inner.to_string_lossy();
+    git(
+        &r.at("project"),
+        &["worktree", "add", "-q", "--detach", &at, "main"],
+    );
+    fs::remove_file(&b.folder).unwrap();
+    std::os::unix::fs::symlink(&inner, &b.folder).unwrap();
+    let c = git(&a.folder, &["rev-parse", "HEAD"]);
+    s.sees(&r, "t-1", &c);
+}
+
+#[test]
+fn a_finish_that_ran_out_of_time_doesnt_say_the_project_is_no_repository() {
+    static SLOW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    // Only the finish looks.
+    let slow = Every {
+        look: Duration::from_secs(3600),
+        ..NEVER_AGAIN
+    };
+    let mut r = project(private, slow);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    SLOW.set(slow_to_read(&r)).unwrap();
+    {
+        let mut n = r.n.shared.lock();
+        n.backup.call = Duration::from_millis(500);
+        n.backup.open = |dir, _| {
+            let mut w = Wip::open(dir, SLOW.get().unwrap())?;
+            w.protocols = "file";
+            Ok(w)
+        };
+    }
+    commit(&a.folder, "one");
+    a.ask("finish_task", json!({"task": "t-1"}));
+    let finish = s.until("finish");
+    let why = r.why();
+    assert!(why.contains("didn't go through"), "{why}");
+    s.answer(&finish, 200, json!({"task": "t-1"}));
+    assert_eq!(s.hears(&a)["ok"], true);
+}
+
+/// A path whose git never says where a project's repository is, and notes in `reading` that it was
+/// asked.
+fn slow_to_read(r: &Rig) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let slow = r.at("slow");
+    fs::create_dir(&slow).unwrap();
+    let real = Command::new("which").arg("git").output().unwrap().stdout;
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *git-common-dir*) touch '{}'; exec sleep 60;; esac\nexec '{}' \"$@\"\n",
+        r.at("reading").display(),
+        String::from_utf8(real).unwrap().trim()
+    );
+    fs::write(slow.join("git"), script).unwrap();
+    fs::set_permissions(slow.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:/usr/bin:/bin", slow.display())
 }
