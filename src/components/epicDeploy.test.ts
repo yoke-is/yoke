@@ -316,6 +316,30 @@ it("reads the preview again on Resume, on screen or not", async () => {
   await ready(reopened);
 });
 
+it("drops a read begun while stopped that ends after Resume with the epic closed", async () => {
+  const words = "Everything is stopped. Resume to check whether Yoke's server can host this project's Worker.";
+  const real = app.call.getMockImplementation()!;
+  let answer!: () => void;
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  let asked = false;
+  app.call.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
+    if (cmd !== "site_deploy_state" || asked) return real(cmd, a);
+    asked = true;
+    await held;
+    return { ...site, site: null, refused: words };
+  });
+  observeStop(true);
+  const closed = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await vi.waitFor(() => expect(asked).toBe(true));
+  closed.remove();
+  resumed();
+  answer();
+  await new Promise((done) => setTimeout(done, 20));
+  const reopened = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  expect(reopened.textContent).not.toContain("Everything is stopped");
+  await ready(reopened);
+});
+
 it("keeps saying where it deployed when only this Mac's log missed it, until the relay says it is down", async () => {
   const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
   await ready(section);
