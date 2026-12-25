@@ -139,10 +139,10 @@ export function createChat(deps: ChatDeps): Chat {
     box.style.height = "auto";
     if (box.scrollHeight) box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
     const can = !!s && canStop(s.link);
-    sendButton.disabled = !can || !box.value.trim();
-    holdButton.disabled = speakButton.disabled = !can;
-    // What is typed now would go with the words on their way, without a tap on Send.
+    // What is typed goes with the spoken words on their way: it isn't added to, or sent apart from them.
     box.readOnly = !!s && talk.sending() === s.project.id;
+    sendButton.disabled = !can || box.readOnly || !box.value.trim();
+    holdButton.disabled = speakButton.disabled = !can;
   }
 
   function send() {

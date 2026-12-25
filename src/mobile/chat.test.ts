@@ -189,10 +189,12 @@ describe("talking in the phone's chat", () => {
     now.mockReturnValue(2_000);
     let words = (_: { text: string; interrupted: boolean }) => {};
     deps.voice.stop.mockReturnValueOnce(new Promise((r) => (words = r)));
-    expect(box.readOnly).toBe(false);
+    const sendButton = chat.el.querySelector<HTMLButtonElement>(".chat-send")!;
+    expect([box.readOnly, sendButton.disabled]).toEqual([false, false]);
     hold.dispatchEvent(new PointerEvent("pointerup", { button: 0 }));
-    // Typed now, it would go with what was said, unsent by the person.
+    // Typed now, it would go with what was said, unsent by the person; Send would split the two.
     expect(box.readOnly).toBe(true);
+    expect(sendButton.disabled).toBe(true);
     chat.update(base({ project: { id: "p2", name: "site" } }));
     expect(box.readOnly).toBe(false);
     chat.update(base());
@@ -205,6 +207,8 @@ describe("talking in the phone's chat", () => {
     chat.update(base());
     expect(box.value).toBe("");
     expect(box.readOnly).toBe(false);
+    type("Next");
+    expect(sendButton.disabled).toBe(false);
   });
 
   it("leaving the chat turns it off", async () => {
