@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { observeStop } from "../stopSignal";
+import { observeStop, resumed } from "../stopSignal";
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "host", projects: [] } }));
 vi.mock("../app", () => app);
 const role = vi.hoisted(() => ({ roleIn: vi.fn(() => "host") }));
@@ -34,7 +34,11 @@ beforeEach(() => {
     }
     if (cmd === "site_deploy_state") return site;
     if (cmd === "site_access_set") { site = { ...site, access: a.access }; return null; }
-    if (cmd === "site_deploy") return { ok: true, url: `https://ydp-${a.id}.example.test`, project: a.id, action: "deploy", at: 1 };
+    if (cmd === "site_deploy") {
+      const url = `https://ydp-${a.id}.example.test`;
+      site = { ...site, live: url };
+      return { ok: true, url, project: a.id, action: "deploy", at: 1 };
+    }
     throw new Error(`unexpected ${cmd}`);
   });
 });
@@ -132,6 +136,108 @@ it("shows a refused choice's reason", async () => {
   expect(select(section).value).toBe("p1");
 });
 
+/** From now on `cmd` fails. */
+const failing = (cmd: string) => {
+  const real = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (c: string, a: Record<string, unknown>) => {
+    if (c === cmd) throw new Error("unreadable");
+    return real(c, a);
+  });
+};
+const pick = (section: HTMLElement, preview: string) => {
+  select(section).value = preview;
+  select(section).dispatchEvent(new Event("change"));
+};
+
+it("keeps a saved pick when the read after it fails, and says that read failed", async () => {
+  const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await ready(section);
+  failing("epic_deploy_targets");
+  pick(section, admin.preview);
+  await vi.waitFor(() => expect(section.textContent).toContain("Couldn't read again where this epic can deploy. Open the epic again to retry."));
+  expect(select(section).value).toBe(admin.preview);
+  await ready(section);
+  deployButton(section).click();
+  await vi.waitFor(() => expect(deploys()).toEqual([{ id: admin.preview }]));
+  // Back to the usual one: that pick stays too.
+  await ready(section);
+  pick(section, "p1");
+  await vi.waitFor(() => expect(deployButton(section).textContent).toBe("Deploy to Shop"));
+  expect(select(section).value).toBe("p1");
+});
+
+it("stops saying Stopped once everything resumes", async () => {
+  const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await ready(section);
+  observeStop(true);
+  deployButton(section).click();
+  expect(section.textContent).toContain("Stopped. Resume before deploying.");
+  resumed();
+  expect(section.textContent).not.toContain("Stopped");
+  // The Mac's own refusal of a deploy that a Stop overtook goes the same way.
+  app.call.mockImplementationOnce(async () => { throw { kind: "stopped", message: "Everything is stopped." }; });
+  deployButton(section).click();
+  await vi.waitFor(() => expect(section.textContent).toContain("Everything is stopped."));
+  resumed();
+  expect(section.textContent).not.toContain("Everything is stopped.");
+  // The first read of the stop state isn't a resume, so reopening the epic drops the words.
+  observeStop(true);
+  deployButton(section).click();
+  observeStop(false);
+  const reopened = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  expect(reopened.textContent).not.toContain("Stopped");
+});
+
+it("stops saying where it deployed once that preview is taken down", async () => {
+  const own = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await ready(own);
+  deployButton(own).click();
+  await vi.waitFor(() => expect(own.textContent).toContain("Deployed to Shop: https://ydp-p1.example.test"));
+  // Changing who can open it leaves it up.
+  noteAccess("p1", "public");
+  await new Promise((done) => setTimeout(done, 20));
+  expect(own.textContent).toContain("Deployed to Shop:");
+  site = { ...site, live: null };
+  noteAccess("p1", null);
+  await vi.waitFor(() => expect(own.textContent).not.toContain("Deployed to Shop"));
+  // A named product leaves the project's targets when it is taken down.
+  chosen = { "yoke-e2": admin };
+  resetEpicDeploy();
+  const named = document.body.appendChild(epicDeploySection("p1", "yoke-e2"));
+  await ready(named);
+  deployButton(named).click();
+  await vi.waitFor(() => expect(named.textContent).toContain("Deployed to Yoke analytics:"));
+  targets = [shop];
+  noteAccess(admin.preview, null);
+  await vi.waitFor(() => expect(named.textContent).toContain("Yoke analytics was taken down."));
+  expect(named.textContent).not.toContain("Deployed to");
+});
+
+it("calls a chosen product by the name it has now", async () => {
+  chosen = { "yoke-e1": { ...admin, name: "yoke Analytics" } };
+  const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await ready(section);
+  expect(select(section).selectedOptions[0].textContent).toBe("Yoke analytics");
+  expect(deployButton(section).textContent).toBe("Deploy to Yoke analytics");
+});
+
+it("says when the saved picks can't be read, deploys nowhere, and goes on once one is chosen", async () => {
+  const real = app.call.getMockImplementation()!;
+  let unreadable = true;
+  app.call.mockImplementation(async (cmd: string, a: Record<string, unknown>) => {
+    if (cmd === "epic_deploy_target_set") unreadable = false;
+    return cmd === "epic_deploy_targets" ? { targets, chosen: { ...chosen }, unreadable } : real(cmd, a);
+  });
+  const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await vi.waitFor(() => expect(section.textContent).toContain("Yoke can't read where this project's epics were set to deploy. Choosing here starts over: its other epics go back to Shop until you choose again for each."));
+  expect(deployButton(section)).toBeNull();
+  expect(select(section).value).toBe("");
+  pick(section, "p1");
+  await ready(section);
+  expect(deployButton(section).textContent).toBe("Deploy to Shop");
+  expect(section.textContent).not.toContain("starts over");
+});
+
 it("picks the epic's own choice, else the project's preview", () => {
   expect(targetOf({ targets: [shop, admin], chosen: {} }, "p1", "e")).toEqual({ target: shop, gone: false });
   expect(targetOf({ targets: [shop, admin], chosen: { e: admin } }, "p1", "e")).toEqual({ target: admin, gone: false });
@@ -184,7 +290,7 @@ it("names the files a deploy skipped as private", async () => {
   const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
   await ready(section);
   const deployed = app.call.getMockImplementation()!;
-  app.call.mockImplementation(async (cmd: string, a: Record<string, unknown>) => cmd === "site_deploy" ? { ok: true, url: "https://ydp-p1.example.test", skipped: ["/credentials.js"] } : deployed(cmd, a));
+  app.call.mockImplementation(async (cmd: string, a: Record<string, unknown>) => cmd === "site_deploy" ? { ...await deployed(cmd, a), skipped: ["/credentials.js"] } : deployed(cmd, a));
   deployButton(section).click();
   await vi.waitFor(() => expect(section.textContent).toContain("1 file skipped because it looks private: /credentials.js"));
 });

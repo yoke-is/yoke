@@ -2272,7 +2272,7 @@ async fn site_deploy_state(
             history: site_deploy::history(b.store(), &id),
             can_roll_back: site_deploy::can_roll_back(b.store(), &id),
             products: if local && id == p.id {
-                site_deploy::named(b.store(), &id)
+                site_deploy::named(b.store(), &id).unwrap_or_default()
             } else {
                 Vec::new()
             },
@@ -2284,16 +2284,11 @@ async fn site_deploy_state(
 
 /// Where project `id`'s epics can deploy (`targets`: its own preview first, then its named
 /// products that are up) and where each epic chosen deploys (`chosen`, epic id → target; an
-/// epic not listed deploys to the first target).
+/// epic not listed deploys to the first target). `unreadable`: the choices are saved but can't be
+/// read, so no epic's is known (`epic_deploy::where_to`).
 #[tauri::command]
-async fn epic_deploy_targets(b: State<'_, Bridge>, id: String) -> R<serde_json::Value> {
-    blocking(&b, move |b| {
-        let p = b.store().get_project(&id)?;
-        let targets = epic_deploy::targets(&p, &site_deploy::named(b.store(), &p.id));
-        let chosen = epic_deploy::chosen(b.store().dir(), &p.id)?;
-        Ok(serde_json::json!({ "targets": targets, "chosen": chosen }))
-    })
-    .await
+async fn epic_deploy_targets(b: State<'_, Bridge>, id: String) -> R<epic_deploy::WhereTo> {
+    blocking(&b, move |b| Ok(epic_deploy::where_to(b.store(), &id)?)).await
 }
 
 /// Choose where `epic` of project `id` deploys: one of its previews (`epic_deploy_targets`), or
@@ -2307,7 +2302,7 @@ async fn epic_deploy_target_set(
 ) -> R<()> {
     blocking(&b, move |b| {
         let p = b.store().get_project(&id)?;
-        let targets = epic_deploy::targets(&p, &site_deploy::named(b.store(), &p.id));
+        let targets = epic_deploy::targets(&p, &site_deploy::named(b.store(), &p.id)?);
         epic_deploy::choose(b.store().dir(), &p.id, &epic, preview.as_deref(), &targets).map_err(
             |message| UiError {
                 kind: "invalid".into(),

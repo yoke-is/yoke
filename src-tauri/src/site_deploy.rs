@@ -1632,9 +1632,10 @@ pub struct Listed {
 }
 
 /// `project`'s named products that are up, in the order they were first deployed.
-pub fn named(store: &Store, project: &str) -> Vec<Listed> {
+/// An error when the log can't be read: that says nothing of what is up.
+pub fn named(store: &Store, project: &str) -> io::Result<Vec<Listed>> {
     let mut products: Vec<(String, Option<Named>)> = Vec::new();
-    for e in log_text(store)
+    for e in read_log(store)?
         .lines()
         .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
         .filter(|e| e.ok && e.project != project && project_of(&e.project) == project)
@@ -1650,7 +1651,7 @@ pub fn named(store: &Store, project: &str) -> Vec<Listed> {
             products.push((e.project, product));
         }
     }
-    products
+    Ok(products
         .into_iter()
         .filter_map(|(id, product)| {
             Some(Listed {
@@ -1658,7 +1659,7 @@ pub fn named(store: &Store, project: &str) -> Vec<Listed> {
                 product: product?,
             })
         })
-        .collect()
+        .collect())
 }
 
 /// The preview's address while it is up: its newest successful deploy, unless a takedown came
@@ -3600,7 +3601,7 @@ pub(crate) mod tests {
         log(&store, "p1", "deploy", &deployed("https://own"), 1);
         add("p1.b", "Blog", &refused("nope"), 2);
         assert_eq!(
-            named(&store, "p1"),
+            named(&store, "p1").unwrap(),
             [],
             "a refused first deploy adds nothing"
         );
@@ -3611,11 +3612,11 @@ pub(crate) mod tests {
         let again = log(&store, "p1.a", "deploy", &deployed("https://docs"), 6);
         assert_eq!(again.product, Some(pick("Docs", "site")));
         assert_eq!(
-            named(&store, "p1"),
+            named(&store, "p1").unwrap(),
             [up("p1.a", "Docs"), up("p1.b", "Blog")],
             "oldest first, and a redeploy keeps its place"
         );
-        assert_eq!(named(&store, "p1.a"), []);
+        assert_eq!(named(&store, "p1.a").unwrap(), []);
 
         assert_eq!(live(&store, "p1").as_deref(), Some("https://own"));
         assert_eq!(history(&store, "p1").len(), 1);
@@ -3625,7 +3626,7 @@ pub(crate) mod tests {
 
         let down = log(&store, "p1.a", "take_down", &Outcome::TakenDown, 7);
         assert_eq!(down.product, Some(pick("Docs", "site")));
-        assert_eq!(named(&store, "p1"), [up("p1.b", "Blog")]);
+        assert_eq!(named(&store, "p1").unwrap(), [up("p1.b", "Blog")]);
         assert_eq!(live(&store, "p1").as_deref(), Some("https://own"));
         let text = std::fs::read_to_string(dir.path().join(LOG)).unwrap();
         assert!(!text.lines().next().unwrap().contains("product"));
