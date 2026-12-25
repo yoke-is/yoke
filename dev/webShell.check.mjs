@@ -210,6 +210,7 @@ async function checkMentionMenu(browser, name, dir, viewport) {
     await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=collaborator&relay=${relay}`);
     await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     await page.locator('main.chat').getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
+    assert.deepEqual(await page.locator('.discuss-views button').allTextContents(), ['Chat'], 'Discuss has no Sketch in a browser, which has nowhere to keep one');
     const text = page.locator('.vc-box .vc-text');
     await text.click();
     await text.pressSequentially('@');
@@ -278,6 +279,17 @@ async function checkChannels(browser, name, dir, viewport) {
         channels: [{ id: 'c-launch', name: 'launch', at: 1 }, { id: 'c-plans', name: 'plans', at: 2, people: [member, 'bo'] }], names: { [member]: person.name, bo: 'Bo' } } }),
     ]);
     const page = await context.newPage();
+    // Every state the page is in between two pieces of work, while General is open: a message the
+    // channel list files elsewhere must not be there, and the private one never.
+    await page.addInitScript(() => {
+      window.misfiled = [];
+      new MutationObserver(() => {
+        const said = document.querySelector('main.chat .thread')?.textContent ?? '';
+        const listed = !!document.querySelector('.channels [data-channel="c-launch"]');
+        if (listed && said.includes('Launch is Thursday.')) window.misfiled.push('launch');
+        if (said.includes('Let us settle the icon.')) window.misfiled.push(listed ? 'private' : 'private, before the list');
+      }).observe(document, { childList: true, subtree: true, characterData: true });
+    });
     const errors = [];
     collectErrors(page, errors);
     await page.goto(origin);
@@ -286,6 +298,9 @@ async function checkChannels(browser, name, dir, viewport) {
     await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
     await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
     await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=collaborator&relay=${relay}`);
+    // On a slow computer the gap between two draws is long enough to see.
+    const slow = name === 'chromium' ? await context.newCDPSession(page) : null;
+    await slow?.send('Emulation.setCPUThrottlingRate', { rate: 20 });
     await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     const thread = page.locator('main.chat .thread'), list = page.getByRole('navigation', { name: 'Channels' });
     const shot = view => page.screenshot({ path: `${dir}/${viewport.width}x${viewport.height}-channels-${view}.png` });
@@ -293,14 +308,11 @@ async function checkChannels(browser, name, dir, viewport) {
     await list.locator('[data-channel="c-plans"]').waitFor();
     assert.deepEqual(await list.locator('.channel-name').allTextContents(), ['General', 'launch', 'plans']);
     assert.equal(await list.locator('.channel-add').count(), 0);
-    // The list draws as soon as the channels arrive, but the thread redraws only once the page is
-    // still (`whenStill` in src/scrollStill.ts), so for a moment General can still hold a message
-    // it drew before it knew the channels: the launch one, or the private one their key just
-    // opened. Wait for that redraw instead of counting once.
-    for (const text of ['Launch is Thursday.', 'Let us settle the icon.']) {
-      await thread.getByText(text).waitFor({ state: 'detached', timeout: 10_000 })
-        .catch(error => assert.fail(`General doesn't show "${text}": ${error.message}`));
-    }
+    // Long enough for a redraw that waits for a still page (`whenStill` in src/scrollStill.ts).
+    await page.waitForTimeout(1_000);
+    assert.deepEqual(await page.evaluate(() => window.misfiled), [], 'General never holds a message of another channel');
+    for (const text of ['Launch is Thursday.', 'Let us settle the icon.']) assert.equal(await thread.getByText(text).count(), 0, `General doesn't show "${text}"`);
+    await slow?.send('Emulation.setCPUThrottlingRate', { rate: 1 });
     await shot('general');
     // A redraw takes the sidebar and header out before it puts the new ones in. The chat must hold its
     // cell meanwhile: laid out in the sidebar's, it is a sliver for a moment, and WebKit can report

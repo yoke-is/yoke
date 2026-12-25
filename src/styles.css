@@ -1318,6 +1318,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .agent-prompt .question { margin: 0 0 10px; }
 .agent-prompt :is(.doing, .why, .recommends, details) { margin: 0 0 8px; }
 .agent-prompt summary { font-size: 12.5px; color: var(--muted); cursor: pointer; }
+.agent-ask .question { white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-prompt .options { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .agent-prompt .cut-off { margin: 0; font-size: 12.5px; color: var(--muted); }
 .agent-prompt .options .btn { text-align: left; font-weight: 500; }
@@ -1432,7 +1433,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .viewer-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .viewer-detail { flex: 1; color: #c9c6bd; white-space: nowrap; }
 /* Outlined, so a black button has an edge on the dark backdrop. */
-.viewer-close, .viewer-annotation-actions .btn:not(.primary) { flex: none; box-shadow: inset 0 0 0 1px #cfccc4; }
+.viewer-edit, .viewer-close, .viewer-annotation-actions .btn:not(.primary) { flex: none; box-shadow: inset 0 0 0 1px #cfccc4; }
 .image-dialog:has(> .viewer-actions) > img { max-height: calc(100vh - 168px); }
 .viewer-actions { display: flex; flex-wrap: nowrap; align-self: center; gap: 4px; padding: 4px; border-radius: 6px; background: var(--white); }
 .viewer-action { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 4px; color: var(--ink); cursor: pointer; }
@@ -1727,6 +1728,12 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .inbox .inbox-filter-chip.on { background: var(--ink, #1f1e1a); border-color: var(--ink, #1f1e1a); color: var(--white, #fff); }
 .inbox .inbox-filter-project { margin-left: 8px; font-size: 12px; }
 .inbox .inbox-filter-note { margin-left: 8px; color: var(--muted); font-size: 12px; }
+/* What the Inbox's count is made of: each part goes to its section. */
+.inbox .inbox-sum { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin-top: 12px; margin-bottom: 0; color: var(--muted); font-size: 12px; }
+.inbox .inbox-sum-part { padding: 2px 0; color: var(--ink); font-size: 12px; cursor: pointer; }
+.inbox .inbox-sum-part:hover { text-decoration: underline; }
+.inbox .inbox-sum-part:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
+.inbox .inbox-sum-n { color: var(--muted); font-variant-numeric: tabular-nums; }
 /* The priority chiclet, as on the Board: P0 red … P3 gray, P4 outlined, "P–" dashed for none. */
 .inbox .prio { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 2px 4px; border-radius: var(--radius-chip); white-space: nowrap; font: 700 10.5px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; color: var(--on-colour); background: var(--pc); border: 1px solid var(--pc); }
 .inbox .prio.outline { background: var(--white); color: var(--muted); border: 1px solid var(--rule-strong); }
@@ -1797,7 +1804,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .directory .dir-person h2 .member-avatar { align-self: center; }
 .directory .dir-person-name { border: 0; padding: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
 .directory .dir-person-name:hover, .directory .dir-person-name:focus-visible { text-decoration: underline; }
-.person-page .ship-stats { margin-top: 24px; }
+.person-page .ship-stats { margin: 12px 0 18px; }
+.person-page .ship-stats h3 { margin: 0 0 6px; font-size: 13px; }
+.person-page .ship-stats > p { margin: 0 0 6px; }
+.person-page .ship-stats > ul > li { border-top: 0; padding: 0; }
 .directory .dir-here { font-size: 11px; font-weight: 500; padding: 0 6px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); }
 .directory .dir-roles { list-style: none; margin: 0 0 8px; padding: 0; font-size: 13px; color: var(--muted); }
 .directory .dir-roles strong { color: var(--ink); font-weight: 600; }

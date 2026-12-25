@@ -28,6 +28,7 @@ pub mod bridge;
 pub mod builder_index;
 pub mod builder_index_report;
 pub mod builder_index_usage;
+pub mod calls;
 pub mod canvas;
 pub mod canvas_room;
 pub mod capacity;
@@ -57,6 +58,7 @@ pub mod hands;
 mod help_tickets;
 pub mod hired_on;
 pub mod ideas;
+pub mod instant;
 pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
@@ -75,6 +77,7 @@ pub mod knightwatch;
 pub mod knightwatch_reviews;
 pub mod knightwatch_runner;
 pub mod knightwatch_setup;
+mod lead_audit;
 pub mod library;
 pub mod library_room;
 pub mod limit_move;
@@ -259,7 +262,9 @@ const HOST_ONLY: &[&str] = &[
     "set_autonomy_instructions",
     "set_backlog_sweep",
     "set_knightwatch_mode",
+    "set_lead_audit",
     "set_risk_levels",
+    "ship_board",
     "site_access_set",
     "site_deploy",
     "site_deploy_state",
@@ -300,6 +305,7 @@ const HOST_ONLY: &[&str] = &[
     "pdf_pages",
     "reveal_file",
     "short_clip_record",
+    "sketch_scene",
     // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
     "chat_react",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
@@ -2210,16 +2216,18 @@ async fn site_deploy_state(
         let live = site_deploy::live_deploy(b.store(), &id);
         let write = b.preview_write(&p.id);
         let store = b.store();
+        // Read once, so the Worker line below matches whether the relay was asked.
+        let stopped = stop.is_stopped();
         // one-shot: both reads end, and the scope joins them before the deploy goes on.
         let (pack, unlisted) = std::thread::scope(|scope| {
-            let unlisted = (local && id == p.id && !stop.is_stopped()).then(|| {
+            let unlisted = (local && id == p.id && !stopped).then(|| {
                 scope.spawn(|| {
                     site_deploy::unlisted_while_quiet(store, &id, &write, || {
                         site_deploy::hosted_at(&relay::base(), &relay::clerk_token())
                     })
                 })
             });
-            let pack = (local && !stop.is_stopped())
+            let pack = (local && !stopped)
                 .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
                 .flatten();
             (
@@ -2237,11 +2245,7 @@ async fn site_deploy_state(
             without_worker,
         } = folder
             .map(|f| {
-                site_deploy::shown(
-                    site_deploy::plan(&id, &f, &|| hosts),
-                    &f,
-                    std::path::Path::new(&p.folder),
-                )
+                site_deploy::tab_shown(&id, &f, std::path::Path::new(&p.folder), hosts, stopped)
             })
             .unwrap_or_default();
         // Only a preview that is up has an access to show: the next deploy sets its own.
@@ -2318,9 +2322,8 @@ async fn site_deploy(
         let account = site_deploy::DeployAccount::default();
         let by = b.host_author().name;
         let asked = site_deploy::Who {
-            by: deployer(),
             product,
-            commit: None,
+            ..Default::default()
         };
         deploy_preview(b, &stop, &relay, &account, &id, asked, |p, entry| {
             keep_deployed_preview(b.store(), p, entry, &by);
@@ -2356,7 +2359,8 @@ fn deploy_preview(
     };
     let project = preview_project(b.store(), id)?.id;
     // Whose deploy this is, before any wait in which someone else can sign in.
-    let settled = account.settle();
+    let settled = account.settle().map_err(site_deploy::no_token);
+    let by = account.by();
     // Behind any change already under way, so only a later one counts as made after this deploy.
     let pressed = {
         let _changes = preview_cleanup::changing();
@@ -2426,7 +2430,7 @@ fn deploy_preview(
         }
     };
     let who = site_deploy::Who {
-        by: asked.by,
+        by,
         commit: site_deploy::commit_of(std::path::Path::new(&p.folder)),
         product,
     };
@@ -2554,15 +2558,20 @@ async fn product_thumbnail(b: State<'_, Bridge>, id: String) -> R<Option<String>
     blocking(&b, move |b| Ok(products::thumbnail_data(b.store(), &id))).await
 }
 
-/// The signed-in person's name (or email) for the deploy history; `None` when it can't be read.
-fn deployer() -> Option<String> {
+/// The signed-in person's id, and their name (or email) for the deploy history; `None` when it
+/// can't be read.
+pub(crate) fn signed_in() -> Option<(String, String)> {
     let p = auth::person().ok().flatten()?;
-    Some(if p.name.trim().is_empty() {
+    let name = if p.name.trim().is_empty() {
         p.email
     } else {
         p.name
-    })
-    .filter(|n| !n.is_empty())
+    };
+    (!name.is_empty()).then_some((p.user_id, name))
+}
+
+fn deployer() -> Option<String> {
+    signed_in().map(|(_, name)| name)
 }
 
 /// Re-point a preview to the upload before the live one. Rolling back again undoes it.
@@ -2574,33 +2583,58 @@ async fn site_roll_back(
 ) -> R<site_deploy::Entry> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        let _changes = preview_cleanup::changing();
-        let project = preview_project(b.store(), &id)?;
-        let write = b.preview_write(&project.id);
-        let _write = write.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some(err) = stopped_refusal(stop.is_stopped(), "site_roll_back") {
-            return Err(err);
-        }
-        let relay = relay::base();
         let account = site_deploy::DeployAccount::default();
-        let outcome = site_deploy::roll_back_at(&relay, &account.token(), &id);
-        let who = site_deploy::Who {
-            by: deployer(),
-            ..Default::default()
-        };
-        let entry = site_deploy::log_on(
-            b.store(),
-            &id,
-            "roll_back",
-            &outcome,
-            limit_move::now_secs(),
-            &who,
-            account.origin(&relay),
-        );
-        screenshot(b.store(), &entry, &stop, b.host_author().name);
-        Ok(entry)
+        roll_back_preview(b, &stop, &relay::base(), &account, &id, |entry| {
+            screenshot(b.store(), entry, &stop, b.host_author().name)
+        })
     })
     .await
+}
+
+/// Roll a preview back and log it. `logged` runs once the answer is logged, with the locks every
+/// change to a preview takes still held.
+fn roll_back_preview(
+    b: &KitchenBridge,
+    stop: &stop::Stop,
+    relay: &str,
+    account: &site_deploy::DeployAccount,
+    id: &str,
+    logged: impl FnOnce(&site_deploy::Entry),
+) -> R<site_deploy::Entry> {
+    let refused = || stopped_refusal(stop.is_stopped(), "site_roll_back");
+    preview_project(b.store(), id)?;
+    if let Some(err) = refused() {
+        return Err(err);
+    }
+    // Whose roll back this is, before any wait in which someone else can sign in.
+    let settled = account.settle();
+    let by = account.by();
+    let _changes = preview_cleanup::changing();
+    let project = preview_project(b.store(), id)?;
+    let write = b.preview_write(&project.id);
+    let _write = write.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(err) = refused() {
+        return Err(err);
+    }
+    let outcome = match settled {
+        Ok(()) => site_deploy::roll_back_at(relay, &account.token(), id),
+        Err(e) => site_deploy::not_rolled_back(e),
+    };
+    let who = site_deploy::Who {
+        by,
+        ..Default::default()
+    };
+    let entry = site_deploy::log_on(
+        b.store(),
+        id,
+        "roll_back",
+        &outcome,
+        limit_move::now_secs(),
+        &who,
+        account.origin(relay),
+    );
+    logged(&entry);
+    Ok(entry)
 }
 
 /// What Add CI would write into the project's repo (the whole file, shown before anything is
@@ -2976,8 +3010,9 @@ async fn kitchen_status(
 }
 
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
-/// starting its agents again (`restarting`), or that it couldn't (`restart_failed`, with
-/// kitchen's words as the message, which the window puts in details).
+/// starting its agents again (`restarting`), or that it couldn't (`restart_failed`), or that they
+/// aren't running (`not_running`), both with kitchen's words as the message, which the
+/// window keeps out of its own.
 fn revive_error(down: kitchen_revive::Down) -> UiError {
     match down {
         kitchen_revive::Down::Error(e) => e.into(),
@@ -2987,6 +3022,10 @@ fn revive_error(down: kitchen_revive::Down) -> UiError {
         },
         kitchen_revive::Down::Failed(problem) => UiError {
             kind: "restart_failed".into(),
+            message: problem,
+        },
+        kitchen_revive::Down::NotRunning(problem) => UiError {
+            kind: "not_running".into(),
             message: problem,
         },
     }
@@ -4196,6 +4235,25 @@ async fn pull_request_stage(
     .await
 }
 
+/// A project's pull requests with their tasks, and how far each has got.
+#[tauri::command]
+async fn ship_board(
+    b: State<'_, Bridge>,
+    stop: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<pull_requests::ship_board::ShipBoard> {
+    let go = stop.unstopped_since();
+    blocking(&b, move |b| {
+        Ok(pull_requests::ship_board::read(
+            b,
+            &id,
+            chat::now_ms(),
+            &go,
+        )?)
+    })
+    .await
+}
+
 /// Open an http(s) link from a reply in the default browser.
 #[tauri::command]
 async fn open_url(url: String) -> R<()> {
@@ -5002,6 +5060,8 @@ struct SettingsView {
     /// Whether the watcher moves agents paused on a limit.
     move_paused: bool,
     backlog_sweep: bool,
+    /// Whether the hourly lead audit runs.
+    lead_audit: bool,
     /// Whether the Shipped chart counts this Mac's Claude Code and Codex sessions.
     agent_sessions: bool,
     /// Whether this Mac's token use goes to the Builder Index (Settings → Integrations).
@@ -5130,6 +5190,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             switch_at,
             move_paused: c.move_paused,
             backlog_sweep: c.backlog_sweep,
+            lead_audit: c.lead_audit,
             agent_sessions: !c.no_agent_sessions,
             builder_index: c.builder_index,
             builder_index_username,
@@ -5384,6 +5445,11 @@ async fn set_agent_sessions(b: State<'_, Bridge>, on: bool) -> R<bool> {
 #[tauri::command]
 async fn set_backlog_sweep(b: State<'_, Bridge>, enabled: bool) -> R<bool> {
     blocking(&b, move |b| Ok(b.set_backlog_sweep(enabled)?)).await
+}
+
+#[tauri::command]
+async fn set_lead_audit(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| Ok(b.set_lead_audit(on)?)).await
 }
 
 #[tauri::command]
@@ -9605,6 +9671,16 @@ async fn sketch_history_scene(
     .await
 }
 
+/// The drawing of the sketch attached as `sketch`, to edit it again.
+#[tauri::command]
+async fn sketch_scene(b: State<'_, Bridge>, id: String, sketch: String) -> R<String> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        Ok(sketch::scene(b.store().dir(), &sketch)?)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn screenshot_open_settings() -> R<()> {
     // one-shot: opens System Settings
@@ -9928,6 +10004,31 @@ pub fn run() {
             }
         })
     };
+    // Once an hour, has one of each project's agents audit the Concierge's answers to the host.
+    let lead_audit_loop = {
+        let (b, t) = (Arc::clone(&bridge), Arc::clone(&threads));
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(lead_audit::EVERY, move || {
+            let running = || !s.is_stopped() && !b.config().no_ai_enabled;
+            if !running() {
+                return;
+            }
+            let projects: Vec<_> = match b.store().load_projects() {
+                Ok(p) => p.unwrap_or_default(),
+                Err(e) => return applog::write(&format!("Lead audit: {e}")),
+            };
+            let hosted: Vec<_> = projects.into_iter().filter(|p| g.hosts(&p.id)).collect();
+            let live = lead_audit::Live {
+                bridge: &b,
+                threads: &t,
+            };
+            let path = lead_audit::path(b.store().dir());
+            let on = b.config().lead_audit;
+            if let Err(e) = lead_audit::tick(&live, &path, &hosted, on, &running, chat::now_ms()) {
+                applog::write(&format!("Lead audit: {e}"));
+            }
+        })
+    };
     // Tells each project's Concierge its project id and how to answer in Yoke, once per engine.
     let brief_loop = {
         let b = Arc::clone(&bridge);
@@ -9991,9 +10092,6 @@ pub fn run() {
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
         presence::PresenceLoop::new(project_chat::EVERY, move || {
             let running = || !s.is_stopped();
-            if !running() {
-                return;
-            }
             let changed = |project: &str| {
                 if let Some(app) = window.get() {
                     use tauri::Emitter;
@@ -10195,6 +10293,8 @@ pub fn run() {
             presence_for_agents.start();
             stop.govern(Arc::clone(&informed_loop) as Arc<dyn stop::Halt>);
             informed_loop.start();
+            stop.govern(Arc::clone(&lead_audit_loop) as Arc<dyn stop::Halt>);
+            lead_audit_loop.start();
             stop.govern(Arc::clone(&brief_loop) as Arc<dyn stop::Halt>);
             brief_loop.start();
             stop.govern(Arc::clone(&prompt_loop) as Arc<dyn stop::Halt>);
@@ -10485,6 +10585,7 @@ pub fn run() {
             open_url,
             pull_request,
             pull_request_stage,
+            ship_board,
             open_spoken_content,
             open_in_app,
             get_settings,
@@ -10573,6 +10674,7 @@ pub fn run() {
             set_switch_at,
             set_move_paused,
             set_backlog_sweep,
+            set_lead_audit,
             agent_sessions,
             set_agent_sessions,
             updater::app_version,
@@ -10739,6 +10841,7 @@ pub fn run() {
             sketch_history_removed,
             sketch_history_restore,
             sketch_history_scene,
+            sketch_scene,
             page_preview_open,
             screenshot_open_settings,
         ]);
@@ -12184,6 +12287,165 @@ mod tests {
         }
     }
 
+    type Answer = Result<String, String>;
+    type SignIn = std::sync::Arc<std::sync::Mutex<Answer>>;
+
+    /// An account that answers as `now` says, which this launch hasn't loaded anyone for.
+    fn account_of(now: &SignIn) -> crate::site_deploy::DeployAccount {
+        let asked = std::sync::Arc::clone(now);
+        let source = std::sync::Arc::new(move || asked.lock().unwrap().clone());
+        crate::site_deploy::DeployAccount::asking(source, || None)
+    }
+
+    /// Rolls a preview back behind another change to it, with the sign-in answering `press`
+    /// before the wait and `later` after it. The answer, and how many requests were sent.
+    fn roll_back_after_a_wait(press: Answer, later: Answer) -> (crate::site_deploy::Entry, usize) {
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+        let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
+        let now = std::sync::Arc::new(std::sync::Mutex::new(press));
+        let account = account_of(&now).named(std::sync::Arc::new(|| {
+            Some(("user_a".into(), "Ana".into()))
+        }));
+        let write = rig.bridge.preview_write(&project.id);
+        let entry = std::thread::scope(|scope| {
+            let changing = write.lock().unwrap();
+            let roll_back = scope.spawn(|| {
+                super::roll_back_preview(&rig.bridge, &stop, &base, &account, &project.id, |_| {})
+            });
+            eventually("the roll back waits", || {
+                std::sync::Arc::strong_count(&write) == 3
+            });
+            *now.lock().unwrap() = later;
+            drop(changing);
+            roll_back.join().unwrap().unwrap()
+        });
+        let sent = seen.lock().unwrap().len();
+        (entry, sent)
+    }
+
+    #[test]
+    fn a_roll_back_that_waits_its_turn_is_still_the_account_that_pressed_it() {
+        use crate::site_deploy::tests::token_for;
+        let a = |n| Ok(token_for("user_a", n));
+        let (entry, sent) = roll_back_after_a_wait(a(1), a(2));
+        assert!(entry.ok, "{entry:?}");
+        assert_eq!(entry.account.as_deref(), Some("user_a"));
+        assert_eq!(entry.by.as_deref(), Some("Ana"));
+        assert_eq!(sent, 1);
+        let failed = |e: crate::auth::AuthError| Err(e.to_string());
+        let offline = || {
+            failed(crate::auth::AuthError::Failed(
+                "couldn't reach Clerk (Dns)".into(),
+            ))
+        };
+        let out = || failed(crate::auth::AuthError::SignedOut);
+        let b = || Ok(token_for("user_b", 1));
+        for (press, later, why) in [
+            (a(1), b(), "Someone else signed in to Yoke after you pressed Roll back, so nothing was rolled back. Log in with the account that deployed this preview to roll it back."),
+            (offline(), b(), "Yoke couldn't check your sign-in, so nothing was rolled back. Check the connection and try again."),
+            (a(1), offline(), "Yoke couldn't check your sign-in, so nothing was rolled back. Check the connection and try again."),
+            (out(), b(), "Log in to Yoke to roll the preview back."),
+            (a(1), out(), "Log in to Yoke to roll the preview back."),
+        ] {
+            let (entry, sent) = roll_back_after_a_wait(press, later);
+            assert!(!entry.ok, "{entry:?}");
+            assert_eq!(entry.reason.as_deref(), Some(why));
+            assert_eq!(sent, 0, "{why}");
+        }
+    }
+
+    #[test]
+    fn a_roll_back_that_cant_run_asks_nobody_who_is_signed_in() {
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let source = std::sync::Arc::new(|| -> Result<String, String> {
+            panic!("the sign-in was asked for")
+        });
+        let account = crate::site_deploy::DeployAccount::asking(source, || None);
+        let roll_back = |id: &str| {
+            super::roll_back_preview(
+                &rig.bridge,
+                &stop,
+                "http://127.0.0.1:9",
+                &account,
+                id,
+                |_| {},
+            )
+        };
+        assert!(roll_back("01GONE").is_err());
+        stop.stop("Ada");
+        assert_eq!(roll_back(&project.id).unwrap_err().kind, "stopped");
+    }
+
+    /// Deploys a static site, with `person` reading who is signed in for the log's name.
+    fn deploy_named(
+        now: &SignIn,
+        person: crate::site_deploy::SignedIn,
+    ) -> (crate::site_deploy::Entry, usize) {
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("index.html"), "hi").unwrap();
+        let project = rig.project(
+            crate::store::LOCAL,
+            "chef",
+            &folder.path().to_string_lossy(),
+        );
+        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+        let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
+        let account = account_of(now).named(person);
+        let entry = super::deploy_preview(
+            &rig.bridge,
+            &stop,
+            &base,
+            &account,
+            &project.id,
+            Default::default(),
+            |_, _| {},
+        )
+        .unwrap();
+        let sent = seen.lock().unwrap().len();
+        (entry, sent)
+    }
+
+    #[test]
+    fn a_deploy_is_never_one_persons_under_anothers_name() {
+        use crate::site_deploy::tests::token_for;
+        let a = || std::sync::Arc::new(std::sync::Mutex::new(Ok(token_for("user_a", 1))));
+        // Someone else signs in while Ana's name is being read.
+        let now = a();
+        let signs_in = std::sync::Arc::clone(&now);
+        let (entry, sent) = deploy_named(
+            &now,
+            std::sync::Arc::new(move || {
+                *signs_in.lock().unwrap() = Ok(token_for("user_b", 1));
+                Some(("user_a".into(), "Ana".into()))
+            }),
+        );
+        assert_eq!(entry.by.as_deref(), Some("Ana"));
+        assert!(!entry.ok, "{entry:?}");
+        assert_eq!(sent, 0);
+        // They signed in before the name was read: it isn't Ana's.
+        let (entry, _) = deploy_named(
+            &a(),
+            std::sync::Arc::new(|| Some(("user_b".into(), "Bo".into()))),
+        );
+        let named = (entry.account.as_deref(), entry.by.as_deref());
+        assert_eq!(named, (Some("user_a"), None));
+        // A token that doesn't say whose it is names nobody.
+        let now = std::sync::Arc::new(std::sync::Mutex::new(Ok("test-token".into())));
+        let (entry, _) = deploy_named(
+            &now,
+            std::sync::Arc::new(|| Some(("user_a".into(), "Ana".into()))),
+        );
+        assert!(entry.ok, "{entry:?}");
+        assert_eq!((entry.account, entry.by), (None, None));
+    }
+
     #[test]
     fn a_worker_that_builds_keeps_no_other_preview_waiting() {
         let (answer, uploads) = deploy_while(
@@ -12823,6 +13085,7 @@ mod tests {
             "chat_agent_action",
             "library_make_memories",
             "bd_init",
+            "sketch_scene",
         ] {
             assert_eq!(refused(&g, cmd, json!({ "id": "mine" })), None, "{cmd}");
             assert_eq!(refused(&g, cmd, json!({ "id": room })), no, "{cmd}");
