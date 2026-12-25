@@ -22,6 +22,12 @@ const OFF_UNSAVED = "Off until you quit Yoke, but that couldn't be saved. Try ag
 const sent = (cmd: string) => invoke.mock.calls.filter(([c]) => c === cmd).map(([, a]) => a);
 const press = (el: HTMLElement, label: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === label)!.click();
 
+/** Puts the note on the page as the window does, with nothing over it. */
+const onPage = (note: HTMLElement) => {
+  document.body.replaceChildren(note);
+  return vi.spyOn(document, "elementFromPoint").mockReturnValue(note);
+};
+
 beforeEach(() => {
   mac = { available: true, on: false, ask: true, sent: false };
   refuse = null;
@@ -47,6 +53,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   resetUsage();
+  vi.useRealTimers();
+  document.body.replaceChildren();
   vi.restoreAllMocks();
 });
 
@@ -152,14 +160,12 @@ describe("counting", () => {
 });
 
 describe("the note", () => {
-  it("shows until it is answered, says it was seen once, and Share turns sharing on", async () => {
+  it("shows until it is answered, and Share turns sharing on", async () => {
     expect(usageNote(false)).toBeNull();
     await startUsage();
     expect(usageNote(true)).toBeNull();
-    expect(sent("usage_noted")).toEqual([]);
     const note = usageNote(false)!;
     expect(usageNote(false), "a redraw keeps the element, and the focus in it").toBe(note);
-    expect(sent("usage_noted")).toHaveLength(1);
     expect(note.textContent).toContain("Share anonymous usage?");
     expect(note.textContent).toContain("a random id for this install");
     press(note, "Share");
@@ -199,58 +205,48 @@ describe("the note", () => {
   });
 
   it("counts nothing until the Mac knows it is up, then the page on screen and the day", async () => {
+    vi.useFakeTimers();
     mac = { ...mac, on: true };
     await loadPerson();
     await startUsage();
     pageDrawn();
     await call("memory_save", {});
-    usageNote(true);
+    const note = usageNote(false)!;
     pageDrawn();
-    expect([sent("usage_count"), sent("usage_day")]).toEqual([[], []]);
-    usageNote(false);
-    expect(sent("usage_count")).toEqual([]);
-    await flush();
-    expect(sent("usage_count")).toHaveLength(1);
+    expect([sent("usage_noted"), sent("usage_count"), sent("usage_day")]).toEqual([[], [], []]);
+    onPage(note);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect([sent("usage_noted"), sent("usage_count")]).toEqual([[{ readable: false }], [{ feature: "chat" }]]);
     expect(sent("usage_day")).toHaveLength(1);
     pageDrawn();
     expect(sent("usage_count")).toHaveLength(1);
   });
 
-  it("tells the Mac it could be read after ten minutes in sight, not counting time covered or hidden", async () => {
+  it("tells the Mac it could be read after ten minutes in sight, and no other time counts", async () => {
     vi.useFakeTimers();
-    try {
-      mac = { ...mac, on: true };
-      await startUsage();
-      const min = (n: number) => vi.advanceTimersByTime(n * 60_000);
-      usageNote(false);
-      min(5);
-      usageNote(true);
-      min(60);
-      usageNote(false);
-      const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-      min(60);
-      seen.mockReturnValue("visible");
-      min(4);
-      expect(sent("usage_noted")).toEqual([{ readable: false }]);
-      min(1);
-      expect(sent("usage_noted")).toEqual([{ readable: false }, { readable: true }]);
-      min(60);
-      expect(sent("usage_noted")).toHaveLength(2);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("isn't seen while the window is hidden, so nothing counts yet", async () => {
     mac = { ...mac, on: true };
-    const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     await startUsage();
-    usageNote(false);
-    expect(sent("usage_noted")).toEqual([]);
+    const min = (n: number) => vi.advanceTimersByTime(n * 60_000);
+    const note = usageNote(false)!;
+    const at = onPage(note);
+    min(5);
+    // A dialog over it.
+    at.mockReturnValue(document.body);
+    min(60);
+    // Another screen in its place, without a draw of its own.
+    at.mockReturnValue(note);
+    note.remove();
+    min(60);
+    document.body.append(note);
+    const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    min(60);
     seen.mockReturnValue("visible");
-    usageNote(false);
-    usageNote(false);
-    expect(sent("usage_noted")).toHaveLength(1);
+    min(4);
+    expect(sent("usage_noted")).toEqual([{ readable: false }]);
+    min(1);
+    expect(sent("usage_noted")).toEqual([{ readable: false }, { readable: true }]);
+    min(60);
+    expect(sent("usage_noted")).toHaveLength(2);
   });
 
   it("stays when Turn off couldn't be saved, and says so, until it is or the note is closed", async () => {

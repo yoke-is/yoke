@@ -13,9 +13,10 @@ await mkdir(output, { recursive: true });
 for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
   const browser = await engine.launch({ headless: true });
   try {
-    const open = async (usage, width = 1180) => {
+    const open = async (usage, width = 1180, first) => {
       const page = await (await browser.newContext({ viewport: { width, height: 820 } })).newPage();
       page.on("pageerror", (e) => assert.fail(e.message));
+      if (first) await page.addInitScript(first);
       const url = new URL(process.env.YOKE_MOCK_URL);
       url.search = `silent=1&update=none&kwmode=off${usage ? `&usage=${usage}` : ""}`;
       await page.goto(url.href);
@@ -30,7 +31,7 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
       await page.screenshot({ path: join(output, `${name}-note-${width}.png`) });
       const box = await note.boundingBox();
       assert.ok(box.x >= 0 && box.x + box.width <= width && box.y + box.height <= 820, "the whole note is on screen");
-      assert.equal((await told(page, "usage_noted")).length, 1);
+      await page.waitForFunction(() => globalThis.__usageCalls.some((c) => c.cmd === "usage_noted"));
       const [off, ok] = [await note.getByRole("button", { name: "Turn off" }).boundingBox(), await note.getByRole("button", { name: "OK" }).boundingBox()];
       assert.ok(off.height === ok.height && off.y === ok.y, "Turn off is as easy to press as OK");
       await note.getByRole("button", { name: "OK" }).click();
@@ -59,6 +60,18 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
     await updated.locator(".autonomy-review .dialog-x").click();
     await updated.locator(".usage-note").waitFor();
     assert.equal(await cards.count(), 1);
+    // Drawn under a dialog, the note isn't seen until the dialog is gone.
+    const under = await open("ask", 1180, () => addEventListener("DOMContentLoaded", () => {
+      const d = document.createElement("dialog");
+      d.id = "over";
+      document.body.append(d);
+      d.showModal();
+    }));
+    await under.locator(".usage-note").waitFor();
+    await under.waitForTimeout(2500);
+    assert.deepEqual(await told(under, "usage_noted"), [], "a note under a dialog isn't seen");
+    await under.evaluate(() => document.getElementById("over").remove());
+    await under.waitForFunction(() => globalThis.__usageCalls.some((c) => c.cmd === "usage_noted"));
     // A "Turn off" that couldn't be saved stays on screen with its reason.
     const stuck = await open("stuck");
     await stuck.locator(".usage-note").getByRole("button", { name: "Turn off" }).click();

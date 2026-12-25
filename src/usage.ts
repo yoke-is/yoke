@@ -12,10 +12,10 @@ interface UsageView { available: boolean; on: boolean; ask: boolean; sent: boole
 
 /** How often a window in front says it is in use. */
 const IN_USE_MS = 10 * 60_000;
-/** The note has to have been up this long, seen and with nothing over it, before the Mac sends anything
- *  unanswered; looked at once every so often. */
+/** The note has to have been in sight this long before the Mac sends anything unanswered. */
 const READING_MS = 10 * 60_000;
-const READING_TICK_MS = 15_000;
+/** How often to look whether it is. */
+const LOOK_MS = 1000;
 /** How long the first of those waits for every project's agents. */
 const LOADING_MS = 60_000;
 
@@ -24,10 +24,8 @@ let page: Page | null = null;
 let noted = false;
 /** The Mac knows the note is up; until then it counts nothing, so nothing is reported. */
 let seen = false;
-/** The last draw showed the note. */
-let showing = false;
 let readFor = 0;
-let reading: ReturnType<typeof setInterval> | undefined;
+let looking: ReturnType<typeof setInterval> | undefined;
 /** The setup went to the Mac once since sharing was on. */
 let told = false;
 /** When this window began to count. */
@@ -40,7 +38,7 @@ let problem: string | null = null;
 /** Closed with that still so: not shown again until Yoke is reopened. */
 let closed = false;
 /** Whether sharing was on when the note came up, which is what it says and asks. */
-let was = false;
+let was: boolean | null = null;
 let built: { shows: string; el: HTMLElement } | null = null;
 let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -63,16 +61,35 @@ export async function startUsage(): Promise<void> {
   onUsed(count);
   since = Date.now();
   timer = setInterval(inUse, IN_USE_MS);
-  reading = setInterval(() => {
-    if (!showing || document.visibilityState !== "visible") return;
-    readFor += READING_TICK_MS;
-    if (readFor < READING_MS) return;
-    clearInterval(reading);
-    quietly("usage_noted", { readable: true });
-  }, READING_TICK_MS);
+  if (view.ask) looking = setInterval(look, LOOK_MS);
   window.addEventListener("focus", inUse);
   inUse();
   render();
+}
+
+/** Whether the note can be read now: asked of the page, since much else can come over it. */
+function inSight(note: HTMLElement): boolean {
+  if (!note.isConnected || document.visibilityState !== "visible") return false;
+  const { left, right, top, bottom } = note.getBoundingClientRect();
+  const inset = 12;
+  return [[left + inset, top + inset], [right - inset, bottom - inset], [(left + right) / 2, (top + bottom) / 2]]
+    .every(([x, y]) => note.contains(document.elementFromPoint(x, y)));
+}
+
+function look() {
+  if (!view?.ask) return clearInterval(looking);
+  if (!built || !inSight(built.el)) return;
+  if (!noted) {
+    noted = true;
+    void call("usage_noted", { readable: false }).then(() => {
+      seen = true;
+      pageDrawn();
+    }, () => {});
+  }
+  readFor += LOOK_MS;
+  if (readFor < READING_MS) return;
+  clearInterval(looking);
+  quietly("usage_noted", { readable: true });
 }
 
 function inUse() {
@@ -129,17 +146,8 @@ export const USAGE_NEVER = "It never sends messages, names, files, tasks, projec
 
 /** The note that asks, until it is answered. `covered`: another notice has the window. */
 export function usageNote(covered: boolean): HTMLElement | null {
-  showing = !covered && !closed && !!view?.available && (view.ask || !!problem);
-  if (!showing || !view) return null;
-  if (!noted && document.visibilityState === "visible") {
-    noted = true;
-    was = view.on;
-    void call("usage_noted", { readable: false }).then(() => {
-      seen = true;
-      pageDrawn();
-    }, () => {});
-  }
-  const on = noted ? was : view.on;
+  if (covered || closed || !view?.available || !(view.ask || problem)) return null;
+  const on = (was ??= view.on);
   // The same element until something in it changes, so a redraw keeps the keyboard's place.
   const shows = JSON.stringify([on, saving, problem]);
   if (built?.shows === shows) return built.el;
@@ -226,16 +234,16 @@ export function usageSection(): HTMLElement | null {
 /** For tests. */
 export function resetUsage(): void {
   clearInterval(timer);
-  clearInterval(reading);
+  clearInterval(looking);
   timer = undefined;
-  showing = false;
   readFor = 0;
   window.removeEventListener("focus", inUse);
   onCalled(null);
   onUsed(null);
   view = null;
   page = null;
-  noted = seen = told = saving = closed = was = false;
+  noted = seen = told = saving = closed = false;
+  was = null;
   problem = null;
   built = null;
   redraw = null;
