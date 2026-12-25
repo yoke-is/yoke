@@ -381,6 +381,15 @@ pub(super) fn has_helper_slot(b: &KitchenBridge, id: &str) -> Result<bool> {
     Ok(confirmed_dispatch(b, id)?.is_some_and(|dispatch| !dispatch.lead))
 }
 
+/// Whether `reply`, one of message `id`'s files, is a request to hand it on that no poll will read:
+/// the first such request decides, and a later one stays where it was written.
+pub(super) fn never_read(b: &KitchenBridge, id: &str, reply: &Reply) -> bool {
+    reply.text.trim_start().starts_with(HANDOFF)
+        && record_path(b, id, "handoff")
+            .and_then(|record| Ok(read_json::<Dispatch>(&record)?))
+            .is_ok_and(|decided| decided.is_some_and(|dispatch| dispatch.file != reply.file))
+}
+
 pub(super) fn queued_helper(b: &KitchenBridge, id: &str) -> Result<Option<String>> {
     let Ok(path) = record_path(b, id, "handoff") else {
         return Ok(None);
@@ -586,6 +595,7 @@ impl Threads {
             helper_reply: Some(reply_id.clone()),
             storage: crate::storage::brief(b.store(), project)?,
             owner: b.asked_by_owner(project, author),
+            next_task_script: b.next_task_script(&project.kitchen.host),
             ..Scope::default()
         };
         let original = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
@@ -1914,6 +1924,7 @@ mod tests {
         let t = Threads::new(r.bridge.store().dir());
         assert!(r.bridge.set_front_desk(&p, Some("sous")).is_err());
         r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+        r.bridge.publish_keep_busy(&p.kitchen.host).unwrap();
         let guest = Author::guest("member-a", "Fran");
         let started = Instant::now();
         let Event::Sent { id, .. } = t
@@ -1975,6 +1986,10 @@ mod tests {
         );
         assert!(body.contains(&format!("msg-{id}")));
         assert!(!body.contains(&format!("~/.yoke/replies/{id}.md")));
+        assert!(
+            body.contains(&format!("`{}`", crate::keep_busy::PULL_LINE)),
+            "the helper's Mac has the next-task script, so its ticket names it"
+        );
     }
 
     #[test]
@@ -2049,7 +2064,7 @@ mod tests {
             // The desk only passes work on and has no merge policy to follow.
             assert!(tickets_to(&r, "desk")[0].contains(never), "{role:?} {then}");
             let handed = &tickets_to(&r, "fern")[0];
-            assert_eq!(handed.contains("They are an Owner"), merges, "{handed}");
+            assert_eq!(handed.contains("They are an Admin"), merges, "{handed}");
             assert_eq!(handed.contains(never), !merges, "{handed}");
         }
     }

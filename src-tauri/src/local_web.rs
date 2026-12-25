@@ -98,7 +98,7 @@ fn message(event: Event) -> Option<Value> {
 /// The thread without the messages the host deleted, nor their answers, as the app's window shows
 /// it (`turns` in `src/thread.ts`). A message to several agents goes only once every send of it is
 /// deleted. A delete read from a moved project's server is recorded here the same way.
-fn undeleted(events: Vec<Event>) -> Vec<Event> {
+pub(crate) fn undeleted(events: Vec<Event>) -> Vec<Event> {
     let gone = crate::chat::deleted_messages(&events);
     if gone.is_empty() {
         return events;
@@ -212,7 +212,7 @@ fn connect(host: &Host, browsers: &mut Browsers, browser: &str, req: Request) {
         &json!({"code":code}).to_string(),
     );
     host.app.dialog().message(format!(
-        "Only allow this if your browser shows {code}.\n\nAnyone using this browser profile can view all projects hosted on this Mac, sync tasks, and read and send Plow messages. Use Forget browser in local web to disconnect."
+        "Only allow this if your browser shows {code}.\n\nAnyone using this browser profile can view all projects kept on this Mac, sync tasks, and read and send Plow messages. Use Forget browser in local web to disconnect."
     )).title("Remember this browser?").buttons(MessageDialogButtons::OkCancelCustom("Allow".into(),"Cancel".into()))
         .show(move |yes| {let _=answer.set(yes);});
 }
