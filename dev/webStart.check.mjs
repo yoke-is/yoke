@@ -11,7 +11,7 @@ import { createServer } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
-import { webBuild } from './webBuild.mjs';
+import { collectErrors, webBuild } from './webBuild.mjs';
 
 const out = process.argv[2];
 const dist = webBuild();
@@ -72,6 +72,7 @@ async function standIn(page, signedIn) {
     if (url.pathname === `${p}/tasks`) return send({ seq: 2, tasks: [] });
     if (url.pathname === `${p}/members`) return send({ seq: 2, host: 'user_check', members: [{ id: 'user_check', name: 'Sam Rivera', role: 'owner', admitted: true }] });
     if (url.pathname === `${p}/requests`) return send({ seq: 2, requests: [] });
+    if (url.pathname === `${p}/leases`) return send({ seq: 2, leases: [] });
     if (url.pathname.startsWith(p)) return send({ seq: 2, messages: [], events: [] });
     return send({ error: 'unknown' }, 404);
   });
@@ -95,7 +96,7 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
         const context = await browser.newContext({ viewport, isMobile: phone && engineName === 'chromium', hasTouch: phone, deviceScaleFactor: 2 });
         const page = await context.newPage();
         const errors = [];
-        page.on('pageerror', (e) => errors.push(String(e)));
+        collectErrors(page, errors);
         const relayed = await standIn(page, signedIn);
         await page.goto(`${origin}/`);
         await page.locator('.web-welcome').waitFor();

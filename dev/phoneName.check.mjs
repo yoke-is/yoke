@@ -18,7 +18,8 @@ function core({ needed, projects }) {
     account_state: () => ({ kind: 'signed_in', person }),
     link_state: () => ({ kind: 'connected', mac: 'studio' }),
     control_state: () => ({ version: 1, projects, boards: {}, threads: {}, asks: [] }),
-    name_needed: () => {
+    name_needed: async () => {
+      if (window.core.held) await window.core.held;
       if (window.core.needed === 'fails') throw "Yoke couldn't be reached.";
       return window.core.needed;
     },
@@ -95,6 +96,22 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
     await other.getByText('Garden plan').waitFor();
     await other.close();
   }
+
+  // A project opened while the server is still answering: the question waits for the list.
+  const chat = await open(null);
+  await looked(chat, 1);
+  await tab(chat, 'Waiting');
+  await chat.evaluate(() => { window.core.needed = 'u1'; window.core.held = new Promise((r) => { window.core.answer = r; }); });
+  await tab(chat, 'Projects');
+  await looked(chat, 2);
+  await chat.getByRole('button', { name: 'Garden plan' }).click();
+  await chat.getByRole('textbox').waitFor();
+  await chat.evaluate(() => window.core.answer());
+  await chat.waitForTimeout(200);
+  assert.equal(await chat.getByRole('dialog').count(), 0, 'not asked over an open chat');
+  await chat.getByRole('button', { name: 'Projects' }).first().click();
+  await chat.getByRole('dialog', { name: 'Add your name' }).waitFor();
+  await chat.close();
 
   const empty = await open('u1', []);
   await empty.getByText('No projects on studio').waitFor();
