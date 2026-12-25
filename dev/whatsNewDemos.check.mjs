@@ -12,7 +12,10 @@ const { version } = JSON.parse(readFileSync('src/assets/whats-new/release/captur
 const released = readFileSync(`docs/releases/v${version}.md`, 'utf8').split(/^## What's new\s*$/m)[1].trim();
 const filler = Array.from({ length: 14 }, (_, i) => `- A smaller change, number ${i + 1}.`).join('\n');
 // The release's own notes, then its first demo again far below, and one drawn with the app's own CSS.
-const id = /<!-- demo:([a-z0-9-]+) -->/.exec(released)[1];
+const demos = [...released.matchAll(/<!-- demo:([a-z0-9-]+) -->/g)].map((m) => m[1]);
+const id = demos[0];
+/** Which item is that copy, below however many demos the release has, and which is the drawn one. */
+const [copy, drawn] = [demos.length, demos.length + 1];
 const notes = `${released}\n\n### Further down\n${filler}\n- **The same demo:** out of view at first. <!-- demo:${id} -->\n- **Agent rows:** one line each. <!-- demo:agent-row -->`;
 
 const browser = await webkit.launch({ headless: true });
@@ -44,7 +47,7 @@ try {
   const sizes = await page.evaluate(() => ['.release-notes h2', '.notes-section h3', '.demo-words'].map((s) => parseFloat(getComputedStyle(document.querySelector(s)).fontSize)));
   assert.ok(sizes[0] > sizes[1] && sizes[1] > sizes[2], `the headings step down to the text: ${sizes}`);
   const box = async (l) => l.boundingBox();
-  for (const n of [0, 1, 2]) {
+  for (const n of [0, copy, drawn]) {
     const [li, demo, words] = await Promise.all([box(item(n)), box(item(n).locator('.demo-stage')), box(item(n).locator('.demo-words'))]);
     assert.ok(Math.abs(demo.width - li.width) < 1 && demo.width > 500, `demo ${n} is as wide as the notes: ${demo.width} of ${li.width}`);
     assert.ok(words.y >= demo.y + demo.height, `demo ${n} is above its words`);
@@ -56,15 +59,15 @@ try {
   const top = (await box(item(0).locator('.demo-words'))).y;
   assert.deepEqual(await seen(at, 0), round, 'the demo in view goes through its notes once');
   assert.equal((await box(item(0).locator('.demo-words'))).y, top, 'nothing under it moves');
-  assert.equal(await at(1), `1 of ${total}`, 'the one further down has not started');
+  assert.equal(await at(copy), `1 of ${total}`, 'the one further down has not started');
   // A fifth of it at the bottom of the notes is not yet the reader getting to it.
-  await item(1).locator('.demo-picture').evaluate((el) => {
+  await item(copy).locator('.demo-picture').evaluate((el) => {
     const notes = el.closest('.notes'), picture = el.getBoundingClientRect();
     notes.scrollTop += picture.top + picture.height / 5 - notes.getBoundingClientRect().bottom;
   });
-  assert.deepEqual(await seen(at, 1), [`1 of ${total}`], 'nor does it start with a fifth of it in view');
-  await item(1).locator('.demo-picture').evaluate((el) => el.scrollIntoView({ block: 'center' }));
-  assert.deepEqual(await seen(at, 1), round, 'it plays once the reader gets to it');
+  assert.deepEqual(await seen(at, copy), [`1 of ${total}`], 'nor does it start with a fifth of it in view');
+  await item(copy).locator('.demo-picture').evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  assert.deepEqual(await seen(at, copy), round, 'it plays once the reader gets to it');
   await item(0).locator('.demo-picture').evaluate((el) => el.scrollIntoView({ block: 'center' }));
   assert.deepEqual(await seen(at, 0), [`1 of ${total}`], 'and the first never plays again');
 
@@ -74,10 +77,10 @@ try {
     assert.ok(Math.abs(inner.width - outer.width) < 4 && Math.abs(inner.height - outer.height) < 4, `the scene fills its picture: ${JSON.stringify([outer, inner])}`);
     return outer.width;
   };
-  await item(2).locator('.demo-stage').evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  await item(drawn).locator('.demo-stage').evaluate((el) => el.scrollIntoView({ block: 'center' }));
   await shot(page, 'whats-new-drawn-demo');
-  const small = await fills(item(2).locator('.demo-stage'));
-  await item(2).locator('.demo-open').click();
+  const small = await fills(item(drawn).locator('.demo-stage'));
+  await item(drawn).locator('.demo-open').click();
   assert.ok(await fills(page.locator('.demo-zoom .demo-stage')) > small * 1.5, 'a click makes it larger');
   await page.keyboard.press('Escape');
 
@@ -116,6 +119,34 @@ try {
   await narrow.page.waitForTimeout(300);
   await shot(narrow.page, 'whats-new-narrow');
   assert.ok(await narrow.page.locator('.release-notes').evaluate((el) => el.scrollWidth <= el.clientWidth), 'nothing is cut off in a narrow window');
+  await narrow.page.close();
+
+  // The captures are light screenshots in both themes, so what is drawn on them stays dark.
+  const dark = await open({ colorScheme: 'dark' });
+  assert.equal(await dark.page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+  await shot(dark.page, 'whats-new-dark');
+  const marks = await dark.item(0).locator('.demo-stage').evaluate((el) => [getComputedStyle(el.querySelector('.demo-step-line path:last-child')).stroke, getComputedStyle(el.querySelector('.demo-target')).borderTopColor]);
+  assert.deepEqual(marks, ['rgb(21, 20, 15)', 'rgb(21, 20, 15)'], 'the line and ring show on a light picture in the dark theme');
+  await dark.page.close();
+
+  // In a narrow window the card is under the picture, and the line crosses the dark dialog to it.
+  const tight = await open({ colorScheme: 'dark', viewport: { width: 400, height: 760 } });
+  const tour = tight.item(0).locator('.demo-stage.card-below');
+  await tour.waitFor();
+  await tour.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  await tight.page.waitForTimeout(300);
+  await shot(tight.page, 'whats-new-dark-narrow');
+  const [picture, card] = [await box(tour.locator('.demo-picture')), await box(tour.locator('.demo-step-card'))];
+  const gap = await tight.page.screenshot({ clip: { x: picture.x, y: picture.y + picture.height + 6, width: picture.width, height: card.y - picture.y - picture.height - 12 } });
+  const brightest = await tight.page.evaluate(async (png) => {
+    const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+    const c = new OffscreenCanvas(image.width, image.height).getContext('2d');
+    c.drawImage(image, 0, 0);
+    // The dimmest row's brightest pixel: the line has to show all the way across.
+    const { data } = c.getImageData(0, 0, image.width, image.height);
+    return Math.min(...Array.from({ length: image.height }, (_, y) => Math.max(...Array.from({ length: image.width }, (_, x) => data[(y * image.width + x) * 4]))));
+  }, gap.toString('base64'));
+  assert.ok(brightest > 140, `the line shows between a narrow picture and its card: ${brightest}`);
   console.log(`What's new: demos above their items, ${small}px wide; step cards play once in view (${round.join(', ')})`);
 } finally {
   await browser.close();

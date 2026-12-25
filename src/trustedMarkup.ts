@@ -1,7 +1,10 @@
 import canvas from "./assets/canvas.svg?raw";
+import chatBubble from "./assets/chat-bubble-left.svg?raw";
 import exportIcon from "./assets/export.svg?raw";
+import lightBulb from "./assets/light-bulb.svg?raw";
 import memory from "./assets/memory.svg?raw";
 import shareBox from "./assets/share-box.svg?raw";
+import sketching from "./assets/sketching.svg?raw";
 import swarm from "./assets/swarm.svg?raw";
 import helpSquare from "./assets/help-square.svg?raw";
 import antigravity from "./assets/kinds/antigravity.svg?raw";
@@ -23,7 +26,7 @@ const svgElement = (markup: string) => {
 };
 const bundled = new Map(
   [
-    canvas, exportIcon, memory, shareBox, swarm, helpSquare, antigravity, claude, codex, gemini, grok, muse, plow,
+    canvas, chatBubble, exportIcon, lightBulb, memory, sketching, shareBox, swarm, helpSquare, antigravity, claude, codex, gemini, grok, muse, plow,
     DemoPointer, DemoPen, DemoDrawing,
   ].map((markup) => [markup, svgElement(markup)]),
 );
