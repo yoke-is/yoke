@@ -493,6 +493,8 @@ impl Threads {
             thread,
             self,
             false,
+            // By the person's own text: `words` can start with a note from Yoke.
+            resent && crate::preamble::in_card_discussion(text),
         );
         // Lost after the ticket command ran, the words may have been queued.
         if resent
@@ -684,6 +686,31 @@ mod tests {
             assert_eq!(
                 sends(&s.threads.load(&s.project.id).unwrap()),
                 1,
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_discussion_post_sent_again_keeps_its_card_brief_and_a_reminder_of_one_has_none() {
+        let brief = "posted in a card's Discussion";
+        let words = "re: task-x1 grill this plan";
+        // Not known to have failed, its words go with a note ahead of them.
+        for (status, again) in [("failed", true), ("unknown", true), ("queued", false)] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t0");
+            s.says(&[("sous", idle())], &[("t0", "sous", status)]);
+            let e = s
+                .threads
+                .ask_again(&s.rig.bridge, &s.project.id, "m1", words, None)
+                .unwrap();
+            assert_eq!(resent(&e), again, "{status}");
+            let sent = tickets(&s);
+            assert_eq!(sent.len(), 1, "{status}");
+            assert_eq!(sent[0].contains(brief), again, "{status}: {}", sent[0]);
+            assert_eq!(
+                sent[0].contains(MAYBE_SENT),
+                status == "unknown",
                 "{status}"
             );
         }
