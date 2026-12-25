@@ -11,7 +11,7 @@ import type { Project } from "./logic";
 import { drawnPlaces } from "./thread";
 import { readingMarker } from "./readingLogic";
 import { readOnce } from "./readOnce";
-import { authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
+import { authorName, eventAsks, eventKey, goneFrom, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
   key: string;
@@ -45,7 +45,7 @@ const asksUnmarked = (text: string) =>
 /** Another person's message, what the Concierge posted unasked when it needs the viewer or
  *  @-mentions them (its routine updates only show in the chat), and each answer to one of the
  *  viewer's own (not progress notes, not room conversation). `me`: the handles that mention the
- *  viewer. */
+ *  viewer. Nothing deleted is one. */
 export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concierge", me: readonly string[] = []): Item[] {
   const { talk } = talkIn(events);
   const quiet = (e: ChatEvent) => ["reply", "posted", "agent_chat"].includes(e.type) && "text" in e && readOnce(e, e.text, "quiet", isQuiet);
@@ -76,7 +76,9 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
   const out: Item[] = all
     .filter((t) => !isMine(t, viewer) && (!t.posted || (t.replies[0] && (readPart(t.replies[0], "forPerson", (s) => needsPerson(s) || asksUnmarked(s)) || readPart(t.replies[0], names, namesMe)))))
     .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "", ...mention(!!t.replies[0] && readPart(t.replies[0], names, namesMe), spot(t.replies[0]?.key ?? "", `${t.id}#0`)) } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...mention(readPart(t, names, namesMe), t.id) }));
+  const gone = goneFrom(events);
   for (const e of events) {
+    if (gone(e)) continue;
     if (e.type === "agent_chat" && (eventAsks(e, e.text) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text, ...(eventAsks(e, e.text) ? { message: e.id } : {}) });
     const t = byId.get(e.id);
     if (!t || t.posted) continue;
@@ -139,6 +141,10 @@ export class Attention {
       this.seen.set(thread, new Set(items.map((i) => i.key)));
       return null;
     }
+    // One deleted since has nothing left to read.
+    const unread = this.unread.get(thread) ?? new Map<string, Item>();
+    const here = new Set(items.map((i) => i.key));
+    for (const key of unread.keys()) if (!here.has(key)) unread.delete(key);
     const fresh: Item[] = [];
     for (const i of items) {
       if (seen.has(i.key)) continue;
@@ -149,7 +155,6 @@ export class Attention {
       if (!shown) fresh.push(i);
     }
     if (!fresh.length) return null;
-    const unread = this.unread.get(thread) ?? new Map<string, Item>();
     for (const i of fresh) unread.set(i.key, i);
     this.unread.set(thread, unread);
     const mentions = fresh.filter((i) => i.mentionsYou);

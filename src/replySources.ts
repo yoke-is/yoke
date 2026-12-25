@@ -1,5 +1,5 @@
 // Match the folded thread's display anchors back to durable source events.
-import { authorName, readPart, stripMarkers, talkIn, turns, type ChatEvent, type ReplyPart, type Turn } from "./thread";
+import { authorName, eventKey, goneFrom, readPart, stripMarkers, talkIn, turns, type ChatEvent, type ReplyPart, type Turn } from "./thread";
 import { parseMarkdown } from "./markdown";
 import { quoteText, compactQuote, type ReplyReference } from "./replyLogic";
 
@@ -17,7 +17,7 @@ const fingerprint = (text: string): string => {
   return `${text.length}:${hash >>> 0}`;
 };
 /** What a thread holds under each message id: its events, and its turns once folded. */
-interface Index { events: Map<string, ChatEvent[]>; turns: Map<string, Turn[]>; rows: Map<string, Row[]> }
+interface Index { events: Map<string, ChatEvent[]>; gone: (e: ChatEvent) => boolean; turns: Map<string, Turn[]>; rows: Map<string, Row[]> }
 const cached = new WeakMap<ChatEvent[], Index>();
 /** Thread updates replace the event array; share its index across rendered quotes. */
 function indexOf(events: ChatEvent[]): Index {
@@ -32,7 +32,8 @@ function indexOf(events: ChatEvent[]): Index {
     }
     return map;
   };
-  const index = { events: by(talkIn(events).talk), turns: by(turns(events)), rows: new Map<string, Row[]>() };
+  const { talk } = talkIn(events);
+  const index = { events: by(talk), gone: goneFrom(talk), turns: by(turns(events)), rows: new Map<string, Row[]>() };
   cached.set(events, index);
   return index;
 }
@@ -78,6 +79,13 @@ export function sourceImage(events: ChatEvent[], ref: ReplyReference): { src: st
   const row = rowOf(events, ref);
   const image = row ? parseMarkdown(stripMarkers(row.part.text)).filter((b) => b.kind === "image")[ref.image - 1] : undefined;
   return image?.kind === "image" ? { src: image.src, alt: image.alt } : null;
+}
+
+/** Whether the message `ref` quotes was deleted, by the chat's own rule for what it no longer shows. */
+export function sourceDeleted(events: ChatEvent[], ref: ReplyReference): boolean {
+  const index = indexOf(events);
+  // A deleted message has its delete under its id; an answer's names its file too.
+  return (index.events.get(ref.id) ?? []).some((e) => (e.type === "cancelled" || eventKey(e) === ref.source) && index.gone(e));
 }
 
 export function sourceAnchor(events: ChatEvent[], ref: ReplyReference): string | null {

@@ -445,6 +445,13 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
             _ => None,
         })
         .collect();
+    let hidden = |e: &Event| match e {
+        Event::Reply { id, file, text, .. } => {
+            gone.contains(id.as_str()) || crate::project_chat::reply_gone(id, file, text, &deleted)
+        }
+        Event::Posted { id, text, .. } => crate::project_chat::post_gone(id, text, &deleted),
+        _ => false,
+    };
     for e in events {
         match e {
             Event::Sent {
@@ -519,12 +526,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 text,
                 from,
                 ..
-            } => {
-                if gone.contains(id.as_str())
-                    || crate::project_chat::reply_gone(id, file, text, &deleted)
-                {
-                    continue;
-                }
+            } if !hidden(e) => {
                 let who = from
                     .as_deref()
                     .or_else(|| cooks.get(id.as_str()).copied())
@@ -538,9 +540,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                     asked.get(id.as_str()).cloned(),
                 ));
             }
-            Event::Posted { id, at, text, .. }
-                if !crate::project_chat::post_gone(id, text, &deleted) =>
-            {
+            Event::Posted { id, at, text, .. } if !hidden(e) => {
                 said.push((
                     format!("posted-{id}"),
                     "agent:Concierge".into(),
@@ -631,7 +631,11 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
             _ => {}
         }
     }
-    let replaced: HashSet<String> = events.iter().filter_map(superseded).collect();
+    // A deleted edit replaces nothing: the chat shows what was first said again.
+    let replaced: HashSet<String> = (events.iter())
+        .filter(|e| !hidden(e))
+        .filter_map(superseded)
+        .collect();
     said.retain(|(id, _, t, ..)| !t.trim().is_empty() && !replaced.contains(id));
     let session = |id: &str| {
         id.strip_prefix("agent-")
@@ -2716,6 +2720,54 @@ mod tests {
         let (t, _) = turns(&events, "Hana");
         let left: Vec<&str> = t.iter().map(|t| t.text.as_str()).collect();
         assert_eq!(left, ["ask"]);
+    }
+
+    #[test]
+    fn what_a_deleted_edit_corrected_is_remembered_as_first_said() {
+        let post = |id: &str, text: &str| Event::Posted {
+            id: id.into(),
+            at: 2_000,
+            file: format!("{id}.md"),
+            text: text.into(),
+            by_concierge: true,
+        };
+        let answer = |file: &str, text: &str| Event::Reply {
+            id: "m1".into(),
+            at: 2_000,
+            file: file.into(),
+            seq: None,
+            is_final: true,
+            from: None,
+            text: text.into(),
+        };
+        let gone = |id: &str| Event::Cancelled {
+            id: id.into(),
+            at: 3_000,
+            deleted: true,
+        };
+        let said = [
+            sent("m1", 1_000, "ask", Author::default(), None),
+            post("p", "post, first"),
+            post(
+                "e",
+                "_Reviewer edit: shorter_\n\npost, edited\n\nReply check for msg-p.",
+            ),
+            answer("r1.md", "answer, first"),
+            answer(
+                "r2.md",
+                "_Reviewer edit: shorter_\n\nanswer, edited\n\n<!-- yoke:reviews r1.md -->",
+            ),
+        ];
+        let left = |events: &[Event]| -> Vec<String> {
+            turns(events, "Hana")
+                .0
+                .into_iter()
+                .map(|t| t.text)
+                .collect()
+        };
+        assert_eq!(left(&said), ["ask", "post, edited", "answer, edited"]);
+        let events = [&said[..], &[gone("e"), gone("m1/r2.md")]].concat();
+        assert_eq!(left(&events), ["ask", "post, first", "answer, first"]);
     }
 
     #[test]

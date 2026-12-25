@@ -12,6 +12,7 @@ const sam: Author = { id: "m-sam", name: "Sam", role: "guest" };
 const sent = (id: string, author: Author = HOST): ChatEvent => ({ type: "sent", id, at: 1, text: `ask ${id}`, to: "Y", label: "AD", author });
 const reply = (id: string, text: string, is_final = true, file = `${id}.md`): ChatEvent => ({ type: "reply", id, at: 2, file, seq: is_final ? null : 1, is_final, text });
 const posted = (id: string, text: string): ChatEvent => ({ type: "posted", id, at: 3, file: `${id}.md`, text });
+const deleted = (id: string): ChatEvent => ({ type: "cancelled", id, at: 4, deleted: true });
 const away = { looking: false, inFront: false, now: 100_000 };
 
 describe("itemsIn", () => {
@@ -19,6 +20,11 @@ describe("itemsIn", () => {
     const events = [sent("a"), reply("a", "note", false, "a.1.md"), reply("a", "Done."), sent("b", sam), reply("b", "Hi Sam."), sent("c"), reply("c", `${ROOM_MARKER}\nnot for me`)];
     expect(itemsIn(events, HOST).map((i) => i.key)).toEqual(["sent|b", "reply|a|a.md"]);
     expect(itemsIn(events, sam).map((i) => i.key)).toEqual(["sent|a", "sent|c", "reply|b|b.md"]);
+  });
+  it("leaves out a deleted answer and a reviewer's edit of it, and keeps the other answers", () => {
+    const edit = reply("a", "_Reviewer edit: shorter_\n\nthe secret\n\n<!-- yoke:reviews r1.md -->", true, "r2.md");
+    const events = [sent("a"), reply("a", "a secret", true, "r1.md"), edit, reply("a", "Done.", true, "r3.md")];
+    expect(itemsIn([...events, deleted("a/r1.md")], HOST).map((i) => i.text)).toEqual(["Done."]);
   });
   it("folds a thread with nothing quiet in it once, for the chat too, and leaves quiet posts out", () => {
     let folds = 0;
@@ -364,6 +370,26 @@ describe("Attention", () => {
     // The same events again change nothing.
     expect(a.observe("Y", [sent("a"), reply("a", "Old answer."), sent("b"), reply("b", "# Shipped it")], HOST, away)).toBeNull();
     a.read("Y");
+    expect(a.count()).toBe(0);
+  });
+
+  it("stops counting a message once it is deleted, and keeps counting the others", () => {
+    const a = new Attention();
+    const elsewhere = { ...away, looking: true, me: ["Mark"], onScreen: () => false };
+    const said = (id: string): ChatEvent => ({ ...sent(id, sam), text: "@Mark look" }) as ChatEvent;
+    a.observe("Y", [], HOST, elsewhere);
+    a.observe("Y", [said("a"), said("b")], HOST, elsewhere);
+    expect(a.count()).toBe(2);
+    expect(a.observe("Y", [said("a"), said("b"), deleted("a")], HOST, elsewhere)).toBeNull();
+    expect(a.count()).toBe(1);
+    a.observe("Y", [said("a"), said("b"), deleted("a"), deleted("b")], HOST, elsewhere);
+    expect(a.count()).toBe(0);
+  });
+
+  it("raises no banner for an answer that came with its own delete", () => {
+    const a = new Attention();
+    a.observe("Y", [sent("a")], HOST, away);
+    expect(a.observe("Y", [sent("a"), reply("a", "a secret"), deleted("a/a.md")], HOST, away)).toBeNull();
     expect(a.count()).toBe(0);
   });
 
