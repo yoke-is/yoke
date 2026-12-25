@@ -192,8 +192,10 @@ export class Calls {
     if (there === undefined && silent < SILENT) return;
     // Whoever came or went meanwhile, the room is no use to them.
     if (there === undefined || there === "gone") {
-      console.warn(`calls: the call server ${there ? "lost the call's room" : "doesn't say who is in the call"}, so the call moves to a new room`);
-      return void this.apply({ is: "gone", room: call.room });
+      const before = this.now.state;
+      const { state } = this.apply({ is: "gone", room: call.room });
+      if (state !== before) console.warn(`calls: the call server ${there ? "lost the call's room" : "doesn't say who is in the call"}, so the call moves to a new room`);
+      return;
     }
     if (this.now.state.call !== call) {
       // Someone came or went meanwhile, so the answer may be out of date: ask again soon.

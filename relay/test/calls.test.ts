@@ -654,6 +654,21 @@ describe("who is in the call", () => {
     expect(logged.filter((x) => x.includes("moves to a new room"))).toHaveLength(1);
   });
 
+  it("isn't said to be lost when it ended while the relay asked who is there", async () => {
+    const p = await calling();
+    const { id } = await p.enter(p.host);
+    let go = () => {};
+    server.hold = { method: "ListParticipants", until: new Promise((r) => { go = r; }) };
+    const look = later(p, 61_000);
+    await new Promise((r) => setTimeout(r, 50));
+    expect((await p.ask(p.host, { op: "end", id })).status).toBe(204);
+    await p.until((s) => !s.closing.length);
+    go();
+    await look;
+    expect(server.rooms.size).toBe(0);
+    expect(logged.filter((x) => x.includes("moves to a new room"))).toEqual([]);
+  });
+
   it("goes on through failures with an answer between them", async () => {
     const p = await calling();
     await p.enter(p.host);
