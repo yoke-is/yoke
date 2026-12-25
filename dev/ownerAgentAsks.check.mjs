@@ -52,7 +52,8 @@ for (const type of [chromium, webkit]) {
       await shot(page.locator('.vc-box'), `owner-agent-draft-${who}`);
       await page.keyboard.press('Enter');
       const note = page.getByText('Waiting for Sam Ortiz to approve this for finch.');
-      await note.waitFor();
+      // Sooner than the chat's own look every 15 s, which would show it in the end anyway.
+      await note.waitFor({ timeout: 8_000 });
       assert.deepEqual(await calls(page), [['ask', member, 'finch', '@finch check the signup page', null]]);
       await shot(page.locator('main'), `owner-agent-sent-${who}`);
       // One that is refused comes back to the box with the reason.
