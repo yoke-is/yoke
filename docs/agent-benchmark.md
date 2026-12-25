@@ -57,4 +57,10 @@ The tasks are in `scripts/agent-bench.json`. Results from before and after a cha
 node scripts/agent-bench.mjs check --only ID
 ```
 
-It passes when the task's tests fail before its pull request and pass after it.
+It passes when the task's tests fail before its pull request and pass after it. That shows only that the original change passes. The words can still leave out a rule the tests hold, and then an agent that did just what was asked counts as failing. So have a fresh agent, which has seen neither the pull request nor its tests, solve each new or reworded task from its words alone:
+
+```sh
+node scripts/agent-bench.mjs run --only ID --label words --results words.jsonl --agent ./agent.sh --review ./review.sh
+```
+
+This uses the account like any run. If `tests` in the result isn't `pass`, read `failed` and `change`. When the change does what the words ask, the words lack a rule: correct them, not the solution, and try again with another fresh agent. Four of the first five tasks needed this; the fifth, `support-left-team`, hasn't had a second solution yet. Until a second solution has passed, don't blame an agent or a model for failing the task.
