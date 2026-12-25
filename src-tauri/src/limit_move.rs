@@ -5475,6 +5475,24 @@ mod tests {
         assert!(!qa_moves());
         answer(Some(true));
         assert!(qa_moves());
+        // The same for one recorded while nobody was signed in.
+        let nobody = Who {
+            name: "DROdio".into(),
+            user_id: None,
+        };
+        crate::owners::hired(store, &project, "qa", Some(nobody)).unwrap();
+        crate::hired_on::hired(store, &project, "qa", Some("work")).unwrap();
+        assert!(!qa_moves());
+        let since = crate::owners::load(store).unwrap().projects[&project]["qa"].since;
+        let answer = |yours| {
+            let asked = format!("this-mac:{since}-{since}");
+            crate::owners::claim(store, "user_now", &asked, yours).unwrap();
+        };
+        answer(Some(false));
+        assert!(!qa_moves());
+        answer(None);
+        answer(Some(true));
+        assert!(qa_moves());
     }
 
     /// The log names agents, and a name is used again: once a replacement took over, a new agent
