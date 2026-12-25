@@ -1562,6 +1562,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "sketch_history_removed",
     "sketch_history_restore",
     "sketch_history_scene",
+    "sketch_scene",
     "take_join_link",
     "take_shared_item_link",
     "terminal_close",

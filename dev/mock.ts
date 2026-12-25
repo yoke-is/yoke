@@ -47,7 +47,7 @@
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
-//   doclinks            a Concierge post linking to two documents in the project's folder, one of them missing
+//   doclinks            a Concierge post linking to files in the project's folder: documents, one of them missing, and code by its line
 //   domains             a project on the project server: Share's Domain row lists ibm.com (4 joined), and
 //                       with members=N the People list shows Kim as having left ibm.com
 //   channelagents       with demochannels, a fourth channel, build, that holds only the agent mock
@@ -1562,9 +1562,9 @@ if (params.has("code") && !thread(seed[0].id).some((e) => e.id === "01CODE")) {
   record(seed[0].id, { type: "posted", id: "01CODE", at: Date.now(), file: "code.md", text });
 }
 
-// `?doclinks`: a Concierge post that links to documents by their paths, as agents write them.
+// `?doclinks`: a Concierge post that links to files by their paths, as agents write them.
 if (params.has("doclinks") && !thread(seed[0].id).some((e) => e.id === "01DOCLINKS")) {
-  const text = "The evaluation is written up in [autonomy-by-role-evaluation.md](/Users/ada/yoke/docs/autonomy-by-role-evaluation.md). An [older draft](docs/gone.md) and [the site](https://yoke.is) are there too, but not [this one](file:///etc/notes.md).";
+  const text = "The evaluation is written up in [autonomy-by-role-evaluation.md](/Users/ada/yoke/docs/autonomy-by-role-evaluation.md). An [older draft](docs/gone.md) and [the site](https://yoke.is) are there too, but not [this one](file:///etc/notes.md). The caps are set in [caps.ts:12](/Users/ada/yoke/src/caps.ts:12), and [step 3](docs/plan.md:40) of the plan uses them.";
   record(seed[0].id, { type: "posted", id: "01DOCLINKS", at: Date.now(), file: "doclinks.md", text });
 }
 
@@ -3888,9 +3888,18 @@ mockIPC(async (cmd, args) => {
       if (!found) throw { kind: "invalid", message: "That sketch's drawing isn't on this Mac." };
       return found.scene;
     }
-    case "drawing_save":
+    case "drawing_save": {
       drawn = String(a.png);
-      return `/tmp/yoke-shots/${a.scene ? "Sketch" : "Drawing"}-${++shots}.png`;
+      if (!a.scene) return `/tmp/yoke-shots/Drawing-${++shots}.png`;
+      const id = `01JF${String(++shots).padStart(22, "0")}`;
+      localStorage.setItem(`yoke-mock-scene-${id}`, String(a.scene));
+      return `/tmp/yoke-shots/Sketch-${id}.png`;
+    }
+    case "sketch_scene": {
+      const scene = localStorage.getItem(`yoke-mock-scene-${a.sketch}`);
+      if (!scene) throw { kind: "invalid", message: "its drawing isn't on this Mac." };
+      return scene;
+    }
     case "chat_attach": {
       const path = String(a.path);
       // ?attach=fail-once: the first drawing's attach fails as a project on another Mac can, to show the retry.
@@ -3908,6 +3917,7 @@ mockIPC(async (cmd, args) => {
     }
     case "document_read": {
       if (String(a.path).endsWith("gone.md")) throw { kind: "refused", message: "There is no such document in the project's folder." };
+      if (String(a.path).endsWith(".ts")) return { name: "caps.ts", text: "// Caps only ever lower a level: *never* raise one.\nexport const caps = {\n  Owner: \"YOLO\",\n  Guest: \"Intern\",\n};\n" };
       return { name: String(a.path).split("/").pop(), text: "# Autonomy by role\n\n**Verdict:** go ahead, one role at a time.\n\n| Role | Level |\n|---|---|\n| Owner | YOLO |\n| Guest | Intern |\n\n- Caps only ever lower a level.\n- An unknown role gets nothing.\n\nNext: [the plan](plan.md)." };
     }
     case "reveal_file": {
