@@ -1344,6 +1344,48 @@ mod tests {
         request(&rig, &source, "ask.md", "AD", "@AP ping again");
         poll(true, false);
         assert!(note.exists());
+        // So is one that follows a post its sender took back.
+        fs::remove_file(held_file(&rig, &source, "ask.md")).unwrap();
+        fs::remove_file(&note).unwrap();
+        poll(true, false);
+        request(&rig, &source, "ask.md", "AD", "@AP ping once more");
+        poll(true, false);
+        assert!(note.exists());
+    }
+
+    #[test]
+    fn a_mac_that_stops_answering_is_asked_for_one_note_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        for file in ["one.md", "two.md", "three.md"] {
+            request(&rig, &source, file, "AD", "@AP ping");
+        }
+        // Answers the read, then nothing.
+        let calls = rig.dir.path().join("asked");
+        let ssh = rig.bridge.config().tools.ssh.clone().unwrap();
+        let once = rig.dir.path().join("ssh-once");
+        fs::write(
+            &once,
+            format!(
+                "#!/bin/sh\necho x >> '{0}'\n[ $(wc -l < '{0}') -gt 1 ] && {{ echo 'ssh: connect to host box port 22: Operation timed out' >&2; exit 255; }}\nexec '{ssh}' \"$@\"\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&once, fs::Permissions::from_mode(0o755)).unwrap();
+        rig.bridge.set_tool("ssh", once.to_str()).unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        t.poll_outbox(&rig.bridge, &source.id, &source, true, &|| false)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&calls).unwrap().lines().count(), 2);
+        // Answering again, it gets all three.
+        rig.bridge.set_tool("ssh", Some(&ssh)).unwrap();
+        t.poll_outbox(&rig.bridge, &source.id, &source, true, &|| false)
+            .unwrap();
+        for file in ["one.md.held", "two.md.held", "three.md.held"] {
+            assert!(held_file(&rig, &source, file).exists(), "{file}");
+        }
     }
 
     #[test]

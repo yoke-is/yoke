@@ -994,6 +994,11 @@ fn unfinished(error: &BridgeError) -> String {
     format!("Yoke hasn't finished with this: {error}. It tries again each time it reads the outbox, so don't post it again.")
 }
 
+/// Whether `error` means the Mac asked didn't answer.
+fn silent(error: &BridgeError) -> bool {
+    matches!(error, BridgeError::Unreachable(_) | BridgeError::Timeout(_))
+}
+
 /// Where one read of the outbox leaves a file it claimed.
 enum Left {
     /// Nothing has settled it: only an error that ended the read leaves one so.
@@ -2496,7 +2501,7 @@ impl Threads {
             let read = self.poll_outbox(bridge, thread, &project, held, deliver);
             // The inboxes are on the same Mac: one that just didn't answer isn't asked again.
             let left = match read {
-                Err(BridgeError::Unreachable(_) | BridgeError::Timeout(_)) => Ok(()),
+                Err(ref error) if silent(error) => Ok(()),
                 _ => self.send_answers(bridge, &project, deliver),
             };
             let directory = if read.is_ok() {
@@ -2545,31 +2550,46 @@ impl Threads {
         held: bool,
         deliver: &dyn Fn() -> bool,
     ) -> Result<()> {
-        let posts = bridge.poll_outbox(project)?;
+        let (posts, unclaimed) = bridge.poll_outbox(project)?;
         let mut claimed = Claimed::new(&posts);
+        // A file that left some other way took its note with it: a later one of its name gets its own.
+        self.outbox_notes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|key, _| {
+                (key.strip_prefix(&format!("{}/", project.id)))
+                    .is_none_or(|file| claimed.0.contains_key(file))
+            });
         let done = self.send_outbox(bridge, thread, project, held, deliver, posts, &mut claimed);
+        // The notes go to the Mac the posts came from: once it doesn't answer, they wait for a read
+        // it answers.
+        let mut answers = done.as_ref().map_or_else(|e| !silent(e), |()| true);
         for (file, left) in claimed.0 {
-            match (left, &done) {
-                (Left::Gone, _) => self.forget_held(project, &file),
-                (Left::Waits(why), _) => self.note_held(bridge, project, &file, &why),
-                (Left::Unsettled, Err(error)) => {
-                    self.note_held(bridge, project, &file, &unfinished(error))
+            let why = match (left, &done) {
+                (Left::Gone, _) => {
+                    self.forget_held(project, &file);
+                    continue;
                 }
-                (Left::Noted | Left::Unsettled, _) => {}
-            }
+                (Left::Waits(why), _) => why,
+                (Left::Unsettled, Err(error)) => unfinished(error),
+                (Left::Noted | Left::Unsettled, _) => continue,
+            };
+            answers = answers && self.note_held(bridge, project, &file, &why);
         }
-        done
+        done?;
+        unclaimed.map_or(Ok(()), Err)
     }
 
     /// Leaves `why` beside `project`'s outbox file `file`, which Yoke still holds: once, and again
     /// when the reason changes or the last note couldn't be left. Stop doesn't hold it back: it
-    /// sends nothing and starts no one, and without it a held file looks like a lost one.
-    fn note_held(&self, bridge: &KitchenBridge, project: &Project, file: &str, why: &str) {
+    /// sends nothing and starts no one, and without it a held file looks like a lost one. False when
+    /// that Mac didn't answer.
+    fn note_held(&self, bridge: &KitchenBridge, project: &Project, file: &str, why: &str) -> bool {
         let key = format!("{}/{file}", project.id);
         let mut noted = self.outbox_notes.lock().unwrap_or_else(|e| e.into_inner());
         let said = noted.get(&key).filter(|(said, _)| said == why);
         let again = match said {
-            Some((_, true)) => return,
+            Some((_, true)) => return true,
             said => said.is_some(),
         };
         // Known before the write, so a slow Mac holds this up for no other project.
@@ -2579,11 +2599,16 @@ impl Threads {
             Ok(()) => {
                 let mut noted = self.outbox_notes.lock().unwrap_or_else(|e| e.into_inner());
                 noted.insert(key, (why.into(), true));
+                true
             }
-            Err(_) if again => {}
-            Err(error) => crate::report::record(&format!(
-                "a held outbox post's note could not be left: {error}"
-            )),
+            Err(error) => {
+                if !again {
+                    crate::report::record(&format!(
+                        "a held outbox post's note could not be left: {error}"
+                    ));
+                }
+                !silent(&error)
+            }
         }
     }
 

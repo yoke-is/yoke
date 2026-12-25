@@ -2787,24 +2787,20 @@ impl KitchenBridge {
         Ok(())
     }
 
-    /// Finished files in the project's outbox on the sous's machine, by name.
-    pub fn poll_outbox(&self, project: &Project) -> Result<Vec<Outgoing>> {
+    /// Finished files in the project's outbox on the sous's machine, by name, and what kept another
+    /// one there from being claimed: those read go on without it.
+    pub fn poll_outbox(&self, project: &Project) -> Result<(Vec<Outgoing>, Option<BridgeError>)> {
         check_id(&project.id)?;
         let script = format!("set -- {}\n{OUTBOX_POLL_SCRIPT}", sh_quote(&project.id));
         let out = self.run_script(&project.kitchen.host, &script)?;
-        let files = parse_files(&out.stdout);
-        // What was read goes on even if another file couldn't be claimed.
-        if files.is_empty() && !out.success() {
-            return Err(BridgeError::Failed(format!(
-                "reading the outbox: {}",
-                out.stderr.trim()
-            )));
-        }
-        Ok(files
+        let unclaimed = (!out.success())
+            .then(|| BridgeError::Failed(format!("reading the outbox: {}", out.stderr.trim())));
+        let files = parse_files(&out.stdout)
             .into_iter()
             .filter(|(f, _)| outbox_name(f))
             .map(|(file, text)| Outgoing { file, text })
-            .collect())
+            .collect();
+        Ok((files, unclaimed))
     }
 
     /// Leave the sender of outbox file `file` a note beside it saying why Yoke holds it or didn't
@@ -4725,6 +4721,7 @@ pub(crate) mod tests {
                 .bridge
                 .poll_outbox(&project)
                 .unwrap()
+                .0
                 .into_iter()
                 .map(|o| (o.file, o.text))
                 .collect();
@@ -4751,12 +4748,12 @@ pub(crate) mod tests {
         for name in ["my post.md", &long, "claimed/old post.md"] {
             fs::write(d.join(name), "never read").unwrap();
         }
-        let files = || -> Result<Vec<String>> {
-            Ok((rig.bridge.poll_outbox(&project)?.into_iter())
-                .map(|o| o.file)
-                .collect())
+        let files = || {
+            let (read, unclaimed) = rig.bridge.poll_outbox(&project).unwrap();
+            let names: Vec<String> = read.into_iter().map(|o| o.file).collect();
+            (names, unclaimed.map(|e| e.to_string()))
         };
-        assert_eq!(files().unwrap(), ["z.md"]);
+        assert_eq!(files(), (vec!["z.md".into()], None));
         for name in ["my post.md", "old post.md", &long] {
             assert!(d.join("sent").join(name).exists(), "{name}");
             let why = fs::read_to_string(d.join("sent").join(format!("{name}.why"))).unwrap();
@@ -4769,14 +4766,11 @@ pub(crate) mod tests {
         };
         fs::write(d.join("a.md"), "stays").unwrap();
         set(0o555);
-        let read = files();
-        fs::remove_file(d.join("claimed/z.md")).unwrap();
-        let none = files();
+        let (read, unclaimed) = files();
         set(0o755);
-        assert_eq!(read.unwrap(), ["z.md"]);
-        // With nothing read, the reason isn't lost.
-        assert!(none.unwrap_err().to_string().contains("reading the outbox"));
-        assert_eq!(files().unwrap(), ["a.md"]);
+        assert_eq!(read, ["z.md"]);
+        assert!(unclaimed.unwrap().contains("reading the outbox: "));
+        assert_eq!(files(), (vec!["z.md".into(), "a.md".into()], None));
     }
 
     #[test]
