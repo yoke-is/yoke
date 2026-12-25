@@ -505,6 +505,12 @@ it("news of a task taken off the checklist isn't unread: no row shows it", async
   const w = await open();
   const { inboxUnreadCount } = await import("./inboxView");
   expect([w.badge(), inboxUnreadCount()]).toEqual([0, 0]);
+  // Nor does a filter hide it.
+  const show = $(".inbox-filter-project") as HTMLSelectElement;
+  show.value = "p";
+  show.dispatchEvent(new Event("change"));
+  await w.settle();
+  expect($(".inbox-empty")?.textContent).toBe("Nothing else needs you right now.");
   core.hands = [];
   await (await import("./hands")).refreshHands(true);
   expect([w.badge(), inboxUnreadCount()]).toEqual([1, 1]);

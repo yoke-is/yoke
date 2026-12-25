@@ -329,6 +329,9 @@ function sumLine(sections: readonly HTMLElement[]): HTMLElement | null {
     }));
 }
 
+/** The blocked news still to be seen, whichever section lists its task: not one dismissed or taken off the checklist. */
+const waitingNews = () => listed(taskNews(), newsItem).filter((n) => !handledTaskIds(n.project).has(n.id));
+
 /** The blocked news the Inbox lists: not a task a Hands item already stands for. */
 const newsToList = () => taskNews().filter((n) => !handsTaskIds(n.project).has(n.id));
 
@@ -429,7 +432,7 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
  *  Hands items and tasks that need you stay out: seeing them doesn't settle them, so they would
  *  keep the pill red for good. */
 export function inboxUnreadCount(): number {
-  return state.role === "guest" ? 0 : inboxUnread(listedInbox()) + listed(taskNews(), newsItem).filter((n) => !handledTaskIds(n.project).has(n.id)).length + listed(directMessages(), dmItem).length + listed(supportMessages(), supportItem).length + listed(requests(), requestItem).length + listed(ownAgentAsks(), agentAskItem).length;
+  return state.role === "guest" ? 0 : inboxUnread(listedInbox()) + waitingNews().length + listed(directMessages(), dmItem).length + listed(supportMessages(), supportItem).length + listed(requests(), requestItem).length + listed(ownAgentAsks(), agentAskItem).length;
 }
 
 /** The projects with something that needs the person and no row of its own here, and what it is. A
@@ -855,7 +858,7 @@ export function inboxView(): HTMLElement {
   const now = Date.now();
   const f = filterNow();
   const inbox = listedInbox(now);
-  const news = listed(taskNews(), newsItem);
+  const news = waitingNews();
   const dms = listed(directMessages(), dmItem);
   const support = listed(supportMessages(), supportItem);
   const held = listed(requests(), requestItem);
