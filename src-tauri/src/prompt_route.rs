@@ -63,7 +63,8 @@ struct Kept {
     /// Since when reads of its agent haven't shown it.
     #[serde(default)]
     missed: Option<u64>,
-    route: Route,
+    /// None remembers a direct-to-person choice, rather than an unhandled prompt.
+    route: Option<Route>,
 }
 
 type Routes = BTreeMap<String, Kept>;
@@ -230,15 +231,15 @@ fn end_gone(
                 now.saturating_sub(k.since),
             );
             let over = if up {
-                k.route == Route::Answered && waited > REDRAW_MS
+                k.route == Some(Route::Answered) && waited > REDRAW_MS
             } else {
                 k.missed.is_some_and(|at| now.saturating_sub(at) >= GONE_MS)
             };
             k.missed = if up { None } else { k.missed.or(Some(now)) };
-            if k.route == Route::Lead && waited > LEAD_MS && !stopped {
-                k.route = Route::Unanswered;
+            if k.route == Some(Route::Lead) && waited > LEAD_MS && !stopped {
+                k.route = Some(Route::Unanswered);
             }
-            if over && k.route != Route::Answered {
+            if over && k.route != Some(Route::Answered) {
                 left.push(k.agent.clone());
             }
             !over
@@ -261,50 +262,47 @@ fn route(
     end_gone(b, project, cooks, found, stopped())?;
     let mut lead = None;
     for ask in found.prompts.iter_mut().filter(|a| permission(a)) {
-        ask.route = edit(b, |kept| kept.get(&ask.id).map(|k| k.route.clone()))?;
-        if ask.route.is_some() && ask.route != Some(Route::Lead) {
+        let kept = edit(b, |kept| kept.get(&ask.id).map(|k| k.route.clone()))?;
+        let seen = kept.is_some();
+        ask.route = kept.flatten();
+        if seen && ask.route != Some(Route::Lead) {
             continue;
         }
         if lead.is_none() {
             lead = Some(b.status(project).map(|s| s.sous().cloned()));
         }
         // A failed status read says nothing about an existing route.
-        let Some(Ok(lead)) = lead.as_ref() else {
-            continue;
-        };
-        let available = lead.as_ref().filter(|s| {
+        let known = lead.as_ref().and_then(|status| status.as_ref().ok());
+        let current = known.and_then(Option::as_ref);
+        let available = current.filter(|s| {
             matches!(s.state.as_str(), "idle" | "busy")
                 && s.paused.is_none()
                 && s.blocked.is_none()
                 && s.name != ask.agent
         });
         if ask.route == Some(Route::Lead) {
-            if available.is_none() {
+            if known.is_some() && available.is_none() {
                 ask.route = edit(b, |kept| {
                     kept.get_mut(&ask.id).map(|k| {
-                        if k.route == Route::Lead {
-                            k.route = Route::Unanswered;
+                        if k.route == Some(Route::Lead) {
+                            k.route = Some(Route::Unanswered);
                         }
                         k.route.clone()
                     })
-                })?;
+                })?
+                .flatten();
             }
             continue;
         }
-        let Some(lead) = lead
-            .as_ref()
-            .filter(|s| s.name != ask.agent)
-            .map(|s| s.name.as_str())
-        else {
-            continue;
-        };
         let to_lead = available.is_some();
         let route = if to_lead {
-            Route::Lead
+            Some(Route::Lead)
+        } else if current.is_some_and(|s| s.name != ask.agent) {
+            Some(Route::Unanswered)
         } else {
-            Route::Unanswered
+            None
         };
-        ask.route = Some(route.clone());
+        ask.route = route.clone();
         if stopped() && to_lead {
             continue;
         }
@@ -325,10 +323,13 @@ fn route(
             let entry = kept.entry(ask.id.clone()).or_insert(entry);
             (first, entry.route.clone())
         })?;
-        ask.route = Some(route);
-        if !first || !to_lead {
+        ask.route = route;
+        if !first {
             continue;
         }
+        let Some(lead) = available.map(|s| s.name.as_str()) else {
+            continue;
+        };
         if let Err(e) = b.send_yoke_ask(project, lead, &ticket(project, lead, ask, &key)) {
             crate::applog::write(&format!("{}'s prompt for {lead}: {e}", ask.agent));
             // One that may have gone waits for the lead as usual.
@@ -336,7 +337,7 @@ fn route(
                 ask.route = Some(Route::Unanswered);
                 edit(b, |kept| {
                     if let Some(k) = kept.get_mut(&ask.id) {
-                        k.route = Route::Unanswered;
+                        k.route = Some(Route::Unanswered);
                     }
                 })?;
             }
@@ -398,11 +399,12 @@ pub(crate) fn settle(
     }
     let agent = kept.agent;
     match kept.route {
-        Route::Escalated(_) => {
+        Some(Route::Escalated(_)) => {
             return no("You passed this one to the person, so it's theirs to answer.")
         }
-        Route::Answered => return no(gone),
-        Route::Lead | Route::Unanswered => {}
+        None => return no("This prompt went straight to the person, so it's theirs to answer."),
+        Some(Route::Answered) => return no(gone),
+        Some(Route::Lead | Route::Unanswered) => {}
     }
     if !status.agents.iter().any(|a| a.name == agent) {
         return no(gone);
@@ -456,7 +458,7 @@ pub(crate) fn settle(
     };
     edit(b, |kept| {
         if let Some(k) = kept.get_mut(&r.ask) {
-            (k.route, k.since) = (route, crate::chat::now_ms());
+            (k.route, k.since) = (Some(route), crate::chat::now_ms());
         }
     })?;
     log(b, &project.id, &agent, Actor::agent(&r.from), action);
@@ -674,7 +676,7 @@ mod tests {
             assert_eq!(look(&rig, &p)[0].route, Some(Route::Unanswered), "{state}");
             assert_eq!(
                 routes(&rig).values().next().unwrap().route,
-                Route::Unanswered
+                Some(Route::Unanswered)
             );
             lead_status(&rig, serde_json::json!({"state": "busy"}));
             assert_eq!(look(&rig, &p)[0].route, Some(Route::Unanswered));
@@ -702,9 +704,9 @@ mod tests {
         ] {
             let (rig, p) = rig(BOTH);
             lead_status(&rig, state);
-            assert_ne!(look(&rig, &p)[0].route, Some(Route::Lead));
+            assert_eq!(look(&rig, &p)[0].route, Some(Route::Unanswered));
             lead_status(&rig, serde_json::json!({"state": "busy"}));
-            assert_ne!(look(&rig, &p)[0].route, Some(Route::Lead));
+            assert_eq!(look(&rig, &p)[0].route, Some(Route::Unanswered));
             assert!(calls(&rig, "ticket").is_empty());
         }
     }
@@ -759,6 +761,21 @@ mod tests {
         rig.kitchen_cases("status) echo unavailable >&2; exit 1 ;;");
         assert_eq!(states(read("ash")), before);
         assert_eq!(calls(&rig, "ticket").len(), 3);
+    }
+
+    #[test]
+    fn a_prompt_first_shown_without_a_readable_lead_stays_with_the_person() {
+        for first in [
+            "status) echo unavailable >&2; exit 1 ;;",
+            r#"status) echo '{"agents":[{"name":"willow","role":"eng","state":"busy"}]}' ;;"#,
+        ] {
+            let (rig, p) = rig(BOTH);
+            rig.kitchen_cases(first);
+            assert_eq!(look(&rig, &p)[0].route, None);
+            lead_status(&rig, serde_json::json!({"state": "busy"}));
+            assert_eq!(look(&rig, &p)[0].route, None);
+            assert!(calls(&rig, "ticket").is_empty());
+        }
     }
 
     #[test]

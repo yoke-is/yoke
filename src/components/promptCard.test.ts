@@ -45,6 +45,7 @@ describe("an agent waiting at a prompt", () => {
     expect(card.querySelector(".source")!.textContent).toBe("Asked on Concierge's terminal. Pick an answer here and Yoke presses it there.");
     expect(card.querySelector(".about")!.textContent).toBe("Bash command\ngit push origin main");
     expect(card.querySelector(".question")!.textContent).toBe("Do you want to proceed?");
+    expect(card.querySelector(".why")).toBeNull();
     expect([...card.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["1. Yes", "2. Yes, and don't ask again", "3. No"]);
   });
 

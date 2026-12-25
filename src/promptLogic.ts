@@ -20,7 +20,7 @@ export interface AgentPrompt {
   multi_select?: boolean;
   /** An optional offer or tip of the agent's tool ("Not now", "Don't show again"): nothing waits on it. */
   optional?: boolean;
-  /** Whether the project's lead has it or the person does (`prompt_route.rs`); none when no lead can take it. */
+  /** Optional lead-related context (`prompt_route.rs`). A prompt can stay with the person without it. */
   route?: { at: "lead" } | { at: "unanswered" } | { at: "escalated"; doing: string; why: string; recommendation: string };
 }
 
