@@ -227,6 +227,25 @@ describe("a replay", { timeout: 30_000 }, () => {
     expect(status).toBe(0);
   });
 
+  it("stopped with Ctrl-C after a copy couldn't be removed, still removes the current one", async () => {
+    const r = repo();
+    const list = join(r.dir, "repo/scripts/agent-bench.json"), [task] = JSON.parse(readFileSync(list, "utf8"));
+    writeFileSync(list, JSON.stringify([task, { ...task, id: "t2" }]));
+    const agent = r.put("agent", `if [ -e ${r.dir}/first ]; then echo $$ > ${r.dir}/pid; exec sleep 60; fi; touch ${r.dir}/first; mkdir locked; touch locked/file; chmod 500 locked; printf 42 > answer.txt`);
+    const child = spawn(process.execPath, r.args(agent, "echo PASS"), { env: r.env });
+    let stderr = "";
+    child.stderr.on("data", (d) => { stderr += d; });
+    const ended = new Promise((resolve) => child.on("close", resolve));
+    await vi.waitFor(() => expect(existsSync(join(r.dir, "pid"))).toBe(true), 15_000);
+    child.kill("SIGINT");
+    const code = await ended;
+    const left = readdirSync(r.tmp).map((d) => join(r.tmp, d)), locked = left.filter((d) => existsSync(join(d, "work/locked")));
+    for (const d of locked) chmodSync(join(d, "work/locked"), 0o755); // So the test's own cleanup can remove it.
+    expect(code).toBe(130);
+    expect(left).toEqual(locked);
+    expect(stderr.match(/couldn't remove/g)).toHaveLength(1);
+  });
+
   it("prints a result it can't save and stops, rather than paying for the next", () => {
     const r = repo();
     const list = join(r.dir, "repo/scripts/agent-bench.json"), [task] = JSON.parse(readFileSync(list, "utf8"));
