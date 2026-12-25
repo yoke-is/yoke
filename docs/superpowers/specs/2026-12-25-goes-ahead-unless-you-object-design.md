@@ -93,11 +93,11 @@ Time asleep or quit isn't counted either. Whenever a clock is paused, the time s
 **Every supported way of objecting does the same thing, and it lasts.** The clock ends, the ask waits for the Owner like any other, and **that task never gets a clock again**: not for a reworded ask, a new commit or a new pull request, and not after a restart. Otherwise an agent could ask until nobody was looking. The ways are:
 
 - **Object**, on the card, the Board or the task's details.
-- **A comment on the task written in Yoke**, on the Mac or from the phone app, whatever it says. Yoke doesn't judge the words. The one exception is exactly "Approved. Go ahead.", which is a yes.
-- **Any other new comment in the tracker**, except one that starts with `Log:` or is a new `Unblock:`. Yoke can't tell who wrote it, so it counts as an objection by "Not known".
+- **A comment on the task written in Yoke**, on the Mac or from the phone app, whatever it says. Yoke doesn't judge the words. The one exception is exactly "Approved. Go ahead." when Yoke itself recorded that the Owner pressed Approve or wrote it in Yoke. That is a yes.
+- **Any other new comment in the tracker**, except one that starts with `Log:` or is a new `Unblock:`. Yoke can't tell who wrote it, so it counts as an objection by "Not known". That includes "Approved. Go ahead.": without Yoke's own record that it came from the Owner, those words never authorize anything, whatever author the tracker shows.
 - **Object from a shared project** (slice 5).
 
-An objection is written down before anything else happens to that task. If it comes after the agent was told, it can't be a brake any more, and becomes Undo (section 5).
+An objection is written down before anything else happens to that task. If it comes after dispatch (`sending` or later), it is too late to stop the clock. It is still recorded for good, and that task never gets a clock again, but it doesn't start Undo: Yoke shows the Owner who objected and offers Undo (section 5). Only the Owner can start it.
 
 ### What else ends a clock
 
@@ -151,7 +151,7 @@ The hours and days are under it, shown once it is on. At a level where agents al
 
 **When it goes ahead**, a notification and a line in the project's chat, as Yoke: "No one objected, so I told birch to merge #12." It says **merged** only once GitHub does. The line has **Undo** and **Stop asking this way**.
 
-**Undo:**
+**Undo**, which only the Owner can start:
 
 - **Not merged yet:** the agent is told to stop. If it merges anyway, the line says so and offers Undo again.
 - **Merged:** the agent is asked for a pull request that reverts it. The Owner's press approves that one revert and nothing else.
@@ -229,7 +229,7 @@ The last four fields, once each happens:
 {"undo": {"by": {"id": "host", "name": "Dana", "kind": "person"}, "asked_at": 1798502400000, "what": "revert", "state": "asked", "pr": null, "done_at": null}}
 ```
 
-`objected.via` is `button`, `board_comment`, `phone_comment`, `tracker_comment`, `text_reply` or `room`. `undo.what` is `stop` or `revert`, and its `state` is `waiting_for_resume`, `asked`, `unconfirmed` or `done`. A record with `objected` or `undo` is kept as long as the task exists. That record, not the state of any one clock, is what refuses a new one.
+`objected.via` is `button`, `board_comment`, `phone_comment`, `tracker_comment`, `text_reply` or `room`. `undo.what` is `stop` or `revert`, and its `state` is `waiting_for_resume`, `asked`, `unconfirmed` or `done`. An objection after dispatch sets `objected` and leaves `state` and `undo` as they were. A record with `objected` or `undo` is kept as long as the task exists. That record, not the state of any one clock, is what refuses a new one.
 
 If either file can't be read, or a newer Yoke wrote it, every ask waits.
 
@@ -267,11 +267,12 @@ An objection travels as members' other asks do, and gets one of three answers:
 ```json
 {"ask": {"do": "object", "bead": "ab12", "clock": "ck-01MB3C"}, "reply": "<one-time key for the answer>"}
 {"objected": {"bead": "ab12", "by": {"id": "m7", "name": "Priya", "kind": "person"}, "at": 1798491600000}}
-{"error": "birch was already told to go ahead. Ask Dana to undo it."}
+{"objected": {"bead": "ab12", "by": {"id": "m7", "name": "Priya", "kind": "person"}, "at": 1798502400000}, "late": "Your objection is recorded, but it came after Yoke started telling birch to go ahead. Only Dana can undo it, and Yoke is asking Dana now."}
 {"error": "Only people who can work on this project can object."}
 ```
 
 - It applies to the task, even when `clock` has been replaced since. Sending it twice changes nothing.
+- The answer with `late` is for an objection after dispatch. It is recorded like any other and prompts the Owner, but starts no Undo.
 - The Owner's app takes the person from the room's own member list, never from the ask, and checks they are admitted and not a Viewer.
 - An older Yoke that joined shows a plain red ask. An older Owner's Yoke sends no `consent`, so there is no Object to press.
 
@@ -288,14 +289,14 @@ An objection travels as members' other asks do, and gets one of three answers:
 
 ## 8. Order, and what done means
 
-**Required first:** the task that shows "Safe to try" or "Asks first" on each task is on main before any of this is built. It gains a third state: "Goes ahead unless you object".
+**Required first:** the task that shows "Safe to try" or "Asks first" on each task is on main before any of this is built. It gains a third state: "Goes ahead unless you object". That task, `task-4ofxh.19`, is now recorded in the tracker as a prerequisite of this one. The dependencies between the slices below are registered when the slices are filed.
 
 **Slice 1, the trial: merges, for the Owner, off by default.** The setting, the line agents add, the clock, the card, Object, going ahead, Undo, Stop and the log land together, since a clock without all of them isn't safe. Tests show:
 
 - **Off:** with the setting off, or a file unreadable, no ask ever goes ahead.
 - **Not on the list:** each case in section 2 gets no clock, and neither does a high-risk task.
-- **Objections:** by Object, and separately by a comment from the phone. After each: Yoke restarts, the agent posts a reworded ask at a new commit, and there is no clock. The same for a Board comment and a tracker comment. A `Log:` comment and a new `Unblock:` are not objections.
-- **At the deadline:** an objection one second before it wins; one after the agent was told becomes Undo; a moved head sends nothing.
+- **Objections:** by Object, and separately by a comment from the phone. After each: Yoke restarts, the agent posts a reworded ask at a new commit, and there is no clock. The same for a Board comment and a tracker comment. A `Log:` comment and a new `Unblock:` are not objections. "Approved. Go ahead." is a yes only with Yoke's own record that the Owner gave it; the same words written straight to the tracker, even under the Owner's name, are an objection by "Not known".
+- **At the deadline:** an objection one second before it wins; one after dispatch is recorded, prompts the Owner and starts no Undo until the Owner presses it, and the task gets no clock again, across a restart; a moved head sends nothing.
 - **Time:** the three times in section 3, a change to summer time, a weekend, a Mac asleep past the deadline, and the 30 minutes after a start, a wake and coming back Here.
 - **Away:** switching to Away, by hand and automatically, pauses the clock and sends no text. Here continues it from what was counted. Hours spent Away are never counted.
 - **Stop:** it pauses the clock, an objection made while stopped is kept, and Resume starts from the beginning.
@@ -314,13 +315,14 @@ If it stays, in this order:
    - Stop prevents a text that hasn't gone, and Resume starts the clock from the beginning, with a new text.
 3. **Deploys.** Done when one with no version to go back to gets no clock, Undo names the right version, and "Undone" waits for that version to be live.
 4. **Reversible high-risk merges.** Done when each condition in section 4 is refused when it alone is missing, also at a YOLO fine-tuned to ask, and when turning it on in one project does nothing in another.
-5. **Shared projects.** Its new data needs approval first. Admins, Team leads and Collaborators see the clock and can object; Viewers only see it. Only the Owner can change the setting or press Go ahead now. Until then the card in a shared project says that only the Owner can object. Done when tests show:
+5. **Shared projects.** Its new data needs approval first. Admins, Team leads and Collaborators see the clock and can object; Viewers only see it. Only the Owner can change the setting, press Go ahead now or start Undo. Until then the card in a shared project says that only the Owner can object. Done when tests show:
    - one test each: an Admin, a Team lead and a Collaborator objects, and the log names that person;
    - a Viewer, someone not yet let in and someone removed are refused, and the clock goes on;
    - an objection lasts across a restart of either Mac, and a reworded ask gets no clock;
    - two members with one name are told apart by id;
-   - an objection to a clock since replaced still counts, a repeat changes nothing, and one after the agent was told gets the first refusal above;
-   - an ask to change the setting or to go ahead now, from anyone but the Owner, is refused;
+   - an objection to a clock since replaced still counts, and a repeat changes nothing;
+   - a member's objection after dispatch is recorded under that member's name, lasts across a restart, gets the answer with `late` and prompts the Owner. No Undo starts until the Owner presses it;
+   - an ask to change the setting, to go ahead now or to start Undo, from anyone but the Owner, is refused;
    - an older Yoke on either side leaves the ask waiting.
 
 **What else changes with the trial:** the preamble says when to add the line, that nothing in "Never by silence" gets one, and what "No one objected" allows. AGENTS.md gains this in two places: the rule that merges at or above the threshold ask, and the list of cases where Yoke tickets an agent itself. The five reasons for `needs-you`, and the "Always ask" line, stay as they are.
