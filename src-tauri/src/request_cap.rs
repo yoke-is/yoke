@@ -273,10 +273,23 @@ pub enum Take {
     Full { limit: u32, from: &'static str },
 }
 
+/// The counts a request raised, for `give_back`: everyone's and, while its sender's role had a
+/// limit of its own, that role's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Counted {
+    group: Option<String>,
+}
+
 /// Count one more request from someone with `role` to `cook` in `project` on `day` (the host's
-/// local day, `YYYY-MM-DD`), unless it already took a limit on them. An error: nothing was
-/// counted, and the request doesn't go.
-pub fn take(dir: &Path, project: &str, cook: &str, role: RoomRole, day: &str) -> io::Result<Take> {
+/// local day, `YYYY-MM-DD`), unless it already took a limit on them; with it, what is counted
+/// for the request, if anything is. An error: nothing was counted, and the request doesn't go.
+pub fn take(
+    dir: &Path,
+    project: &str,
+    cook: &str,
+    role: RoomRole,
+    day: &str,
+) -> io::Result<(Take, Option<Counted>)> {
     take_marked(dir, project, cook, role, day, None)
 }
 
@@ -290,7 +303,7 @@ pub fn take_for(
     role: RoomRole,
     day: &str,
     id: &str,
-) -> io::Result<Take> {
+) -> io::Result<(Take, Option<Counted>)> {
     take_marked(dir, project, cook, role, day, Some(marker(project, id)))
 }
 
@@ -308,11 +321,11 @@ fn take_marked(
     role: RoomRole,
     day: &str,
     mark: Option<String>,
-) -> io::Result<Take> {
+) -> io::Result<(Take, Option<Counted>)> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let limit = limit(dir, project)?;
     if !limit.counts(role) {
-        return Ok(Take::Go);
+        return Ok((Take::Go, None));
     }
     let path = dir.join(COUNTS);
     let mut counts: Counts = read_json(&path)?.unwrap_or_default();
@@ -322,13 +335,15 @@ fn take_marked(
             ..Counts::default()
         };
     }
-    let marked = |m: &String| counts.taken.get(m).is_some_and(|a| a.contains_key(cook));
-    if mark.as_ref().is_some_and(marked) {
-        return Ok(Take::Go);
+    let marked = |m: &&String| counts.taken.get(*m).is_some_and(|a| a.contains_key(cook));
+    if let Some(mark) = mark.as_ref().filter(marked) {
+        let own = counts.by_role.get(mark).and_then(|p| p.get(cook));
+        let group = own.and_then(|g| g.keys().next().cloned());
+        return Ok((Take::Go, Some(Counted { group })));
     }
     let (total, own) = counts.taken(project, cook, role);
     if let Some(full) = limit.reached(role, total, own) {
-        return Ok(full);
+        return Ok((full, None));
     }
     let own = limit.of(role).map(|_| own + 1);
     counts.put(project, cook, role, total + 1, own);
@@ -336,16 +351,17 @@ fn take_marked(
         counts.put(&mark, cook, role, 1, own.map(|_| 1));
     }
     write_json(&path, &counts)?;
-    Ok(Take::Go)
+    let group = own.map(|_| group(role).into());
+    Ok((Take::Go, Some(Counted { group })))
 }
 
-/// Take back one request from someone with `role` counted by `take` for `cook` on `day`, when it
-/// then didn't go. A failure leaves it counted: the safe side.
+/// Take back what `take` `counted` of one request to `cook` on `day`, when it then didn't go. A
+/// failure leaves it counted: the safe side.
 pub fn give_back(
     dir: &Path,
     project: &str,
     cook: &str,
-    role: RoomRole,
+    counted: &Counted,
     day: &str,
 ) -> io::Result<()> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
@@ -353,7 +369,7 @@ pub fn give_back(
     let Some(mut counts) = read_json::<Counts>(&path)?.filter(|c| c.day == day) else {
         return Ok(());
     };
-    counts.drop_one(project, cook, Some(group(role)));
+    counts.drop_one(project, cook, counted.group.as_deref());
     write_json(&path, &counts)
 }
 
@@ -447,6 +463,22 @@ pub fn unread_note(agent: &str) -> String {
 mod tests {
     use super::*;
     use RoomRole::{Collaborator, Lead, Owner, Viewer};
+
+    /// Whether a request goes, without what it counted.
+    fn take(dir: &Path, p: &str, cook: &str, role: RoomRole, day: &str) -> io::Result<Take> {
+        super::take(dir, p, cook, role, day).map(|(take, _)| take)
+    }
+
+    fn take_for(
+        dir: &Path,
+        p: &str,
+        cook: &str,
+        role: RoomRole,
+        day: &str,
+        id: &str,
+    ) -> io::Result<Take> {
+        super::take_for(dir, p, cook, role, day, id).map(|(take, _)| take)
+    }
 
     fn on(n: u32) -> Limit {
         Limit {
@@ -562,9 +594,10 @@ mod tests {
         }
         assert_eq!(take(dir, "p", "eng1", Owner, day).unwrap(), Take::Go);
         // Its sender is an Admin by now: it is still counted once, and as a Collaborator's.
+        let group = Some("Collaborators".into());
         assert_eq!(
-            take_for(dir, "p", "eng1", Owner, day, "01A").unwrap(),
-            Take::Go
+            super::take_for(dir, "p", "eng1", Owner, day, "01A").unwrap(),
+            (Take::Go, Some(Counted { group }))
         );
         assert!(full(dir, "p", "eng1", Collaborator, day));
         give_back_for(dir, "p", "eng1", day, "01A").unwrap();
@@ -648,20 +681,52 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         set(d.path(), "p", on(1), "Dana", 0).unwrap();
         let day = "2026-12-20";
-        assert_eq!(
-            take(d.path(), "p", "eng1", Collaborator, day).unwrap(),
-            Take::Go
-        );
-        give_back(d.path(), "p", "eng1", Collaborator, "2026-12-19").unwrap();
+        let (_, counted) = super::take(d.path(), "p", "eng1", Collaborator, day).unwrap();
+        let counted = counted.unwrap();
+        give_back(d.path(), "p", "eng1", &counted, "2026-12-19").unwrap();
         assert!(
             full(d.path(), "p", "eng1", Collaborator, day),
             "another day's give-back changes nothing"
         );
-        give_back(d.path(), "p", "eng1", Collaborator, day).unwrap();
+        give_back(d.path(), "p", "eng1", &counted, day).unwrap();
         assert_eq!(
             take(d.path(), "p", "eng1", Collaborator, day).unwrap(),
             Take::Go
         );
+    }
+
+    #[test]
+    fn a_request_gives_back_only_the_counts_it_raised() {
+        let d = tempfile::tempdir().unwrap();
+        let (dir, day) = (d.path(), "2026-12-20");
+        let both = Limit {
+            collaborators: Some(2),
+            ..on(5)
+        };
+        set(dir, "p", both, "Dana", 0).unwrap();
+        for _ in 0..2 {
+            assert_eq!(take(dir, "p", "eng1", Collaborator, day).unwrap(), Take::Go);
+        }
+        assert!(full(dir, "p", "eng1", Collaborator, day));
+        // Counted under everyone's limit alone, then given back with the role's limit on again.
+        set(dir, "p", on(5), "Dana", 1).unwrap();
+        let (_, counted) = super::take(dir, "p", "eng1", Collaborator, day).unwrap();
+        set(dir, "p", both, "Dana", 2).unwrap();
+        give_back(dir, "p", "eng1", &counted.unwrap(), day).unwrap();
+        let counts: Counts = read_json(&dir.join(COUNTS)).unwrap().unwrap();
+        assert_eq!(counts.taken("p", "eng1", Collaborator), (2, 2));
+        assert!(full(dir, "p", "eng1", Collaborator, day));
+        // One the role's limit counted is given back to it, though that limit is off by then.
+        let three = Limit {
+            collaborators: Some(3),
+            ..both
+        };
+        set(dir, "p", three, "Dana", 3).unwrap();
+        let (_, counted) = super::take(dir, "p", "eng1", Collaborator, day).unwrap();
+        set(dir, "p", on(5), "Dana", 4).unwrap();
+        give_back(dir, "p", "eng1", &counted.unwrap(), day).unwrap();
+        let counts: Counts = read_json(&dir.join(COUNTS)).unwrap().unwrap();
+        assert_eq!(counts.taken("p", "eng1", Collaborator), (2, 2));
     }
 
     #[test]
@@ -736,7 +801,8 @@ mod tests {
         assert_eq!(ask(Collaborator), Take::Go);
         assert_eq!(ask(Collaborator), full_of(1, "Collaborators"));
         assert_eq!(ask(Viewer), full_of(1, "Collaborators"));
-        assert_eq!([ask(Lead), ask(Lead)], [Take::Go, Take::Go]);
+        assert_eq!(ask(Lead), Take::Go);
+        let (_, lead) = super::take(d.path(), "p", "eng1", Lead, day).unwrap();
         assert_eq!(ask(Lead), full_of(2, "Team leads"));
         for _ in 0..20 {
             assert_eq!(ask(Owner), Take::Go, "Admins have none");
@@ -746,7 +812,7 @@ mod tests {
             [Owner, Lead, Collaborator].map(is_full),
             [false, true, true]
         );
-        give_back(d.path(), "p", "eng1", Lead, day).unwrap();
+        give_back(d.path(), "p", "eng1", &lead.unwrap(), day).unwrap();
         assert_eq!([Lead, Collaborator].map(is_full), [false, true]);
         let admins = Limit {
             admins: Some(1),

@@ -5573,8 +5573,10 @@ impl HostRoom {
             None => take(dir, project, &cook, role, &day),
         };
         match taken.map_err(unread)? {
-            Take::Go => Ok(Some(Spent { cook, role, day })),
-            Take::Full { limit, from } => Err(full_note(&agent, &sous.host_name(), limit, from)),
+            (Take::Go, counted) => Ok(counted.map(|counted| Spent { cook, counted, day })),
+            (Take::Full { limit, from }, _) => {
+                Err(full_note(&agent, &sous.host_name(), limit, from))
+            }
         }
     }
 
@@ -5588,7 +5590,7 @@ impl HostRoom {
     fn refund(&self, spent: Option<Spent>) {
         let Some(s) = spent else { return };
         let (dir, project) = (&self.store_dir, &self.room.project);
-        if let Err(e) = crate::request_cap::give_back(dir, project, &s.cook, s.role, &s.day) {
+        if let Err(e) = crate::request_cap::give_back(dir, project, &s.cook, &s.counted, &s.day) {
             eprintln!(
                 "yoke: a request to {} that didn't go stays counted: {e}",
                 s.cook
@@ -7556,7 +7558,7 @@ impl Shut {
 /// A request counted against `cook`'s requests from other people on `day`.
 struct Spent {
     cook: String,
-    role: RoomRole,
+    counted: crate::request_cap::Counted,
     day: String,
 }
 
