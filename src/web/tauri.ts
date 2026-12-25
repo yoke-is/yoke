@@ -175,9 +175,11 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     const person = sub();
     for (const record of await store.rooms(person)) if (record.secret && trusted.includes(record.relay)) await openStored(record, person, !room, false);
   }
+  /** The relay takes out someone still waiting, or let in to a project on the server. For one let in to
+   *  a project on its owner's Mac it changes nothing. */
   async function notifyLeave(person: string, record: RoomRecord) {
-    const { relay, room, member, admitted } = record;
-    if (!member || admitted || sub() !== person) return;
+    const { relay, room, member } = record;
+    if (!member || sub() !== person) return;
     const token = await env.token();
     if (!await store.valid(person) || sub() !== person) return;
     await env.fetch(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, keepalive: true });
