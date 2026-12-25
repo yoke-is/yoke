@@ -32,7 +32,11 @@ export function hostOnlyIds(events: readonly ChatEvent[]): Set<string> {
 const known = new WeakMap<readonly ChatEvent[], Set<string>>();
 function readHostOnly(events: readonly ChatEvent[]): Set<string> {
   const ids = new Set(events.flatMap((e) => (e.type === "sent" && ((e.author?.role ?? "host") === "host" ? readOnce(e, e.text, "imessage", (t) => t.includes("<!-- yoke:imessage ")) : e.author?.role === "notice" && e.text.startsWith("<!-- yoke:imessage undelivered -->")) ? [e.id] : [])));
-  if (ids.size) for (const e of events) if (e.type === "agent_chat" && e.reply_to && ids.has(e.reply_to)) ids.add(e.id);
+  if (ids.size) for (const e of events) {
+    // A post named so is Yoke's note that the message may not have arrived (`unconfirmed_file` in src-tauri/src/chat.rs).
+    const about = e.type === "agent_chat" ? e.reply_to : e.type === "posted" ? /^send-unconfirmed-(.+)\.md$/.exec(e.file)?.[1] : undefined;
+    if (about && ids.has(about)) ids.add(e.id);
+  }
   return ids;
 }
 

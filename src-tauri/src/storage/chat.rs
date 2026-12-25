@@ -142,7 +142,7 @@ pub(crate) fn archive(store: &Store, id: &str, stopped: &dyn Fn() -> bool) -> Re
     // about one.
     let about = |e: crate::chat::Event| {
         matches!(
-            e,
+            &e,
             crate::chat::Event::Reply { .. }
                 | crate::chat::Event::Cancelled { .. }
                 | crate::chat::Event::Interrupted { .. }
@@ -152,6 +152,9 @@ pub(crate) fn archive(store: &Store, id: &str, stopped: &dyn Fn() -> bool) -> Re
                     reply_to: Some(_),
                     ..
                 }
+        ) || matches!(
+            &e,
+            crate::chat::Event::Posted { file, .. } if crate::chat::unconfirmed_id(file).is_some()
         )
     };
     let events: Vec<crate::chat::Event> =

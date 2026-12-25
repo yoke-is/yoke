@@ -524,8 +524,8 @@ fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
         Some((all.len() + more.len()) as u64)
     );
     assert!(rx.try_iter().next().is_none());
-    // Nor does the line that says it was asked again, Yoke's note about it or a reaction to it, each alone in its
-    // batch.
+    // Nor does the line that says it was asked again, Yoke's notes about it (that nobody took it, that
+    // its arrival wasn't confirmed) or a reaction to it, each alone in its batch.
     let again =
         line(serde_json::json!({"type":"asked_again","id":"i","at":6,"resent":false,"ticket":"t"}));
     let peer = |name: &str| serde_json::json!({"name":name,"project":"I"});
@@ -537,8 +537,12 @@ fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
         serde_json::json!({"type":"reaction","id":"e","at":8,"target":"reply|i|i.md","emoji":"👍",
         "on":true}),
     );
+    let unsure = line(
+        serde_json::json!({"type":"posted","id":"u","at":9,"file":"send-unconfirmed-i.md",
+        "text":"Yoke couldn't confirm that AP got this message."}),
+    );
     let mut log = format!("{all}{more}");
-    for new in [again, waits, reacted] {
+    for new in [again, waits, reacted, unsure] {
         serde_json::from_str::<crate::chat::Event>(&new).unwrap();
         log.push_str(&new);
         std::fs::write(tmp.path().join("threads/I.jsonl"), &log).unwrap();
