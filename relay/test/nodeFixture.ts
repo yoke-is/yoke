@@ -1,5 +1,5 @@
 // A Mac's node for the tests: its key, paired the way the Mac app does it, and its control connection.
-import { SELF } from "cloudflare:test";
+import { SELF, runInDurableObject } from "cloudflare:test";
 import { expect, vi } from "vitest";
 import { BASE, call, type Msg, type Someone } from "./projectFixture";
 import { connecting, pairing } from "../src/nodes";
@@ -19,6 +19,29 @@ export async function nodeKey() {
   return { key, sign };
 }
 export type Key = Awaited<ReturnType<typeof nodeKey>>;
+
+/** How long a connection has to sign in here (AUTH_TIMEOUT_MS in vitest.config.ts). */
+export const SIGN_IN_MS = 1500;
+
+/** What an object has stored: its tables, and its alarm if one is set. */
+export const kept = (stub: DurableObjectStub) => runInDurableObject(stub, async (_, state) => ({
+  tables: state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE name NOT LIKE '\\_cf\\_%' ESCAPE '\\'").toArray().map((t) => t.name),
+  alarm: await state.storage.getAlarm(),
+}));
+
+/** Holds every signature check until `release`. `asked` settles once one is waiting. */
+export function holdVerify() {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const real = crypto.subtle.verify.bind(crypto.subtle);
+  const spy = vi.spyOn(crypto.subtle, "verify").mockImplementation(async (...args: Parameters<SubtleCrypto["verify"]>) => {
+    const ok = await real(...args);
+    if ((args[0] as { name?: string }).name === "Ed25519") await gate;
+    return ok;
+  });
+  const asked = () => vi.waitFor(() => expect(spy.mock.calls.some(([a]) => (a as { name?: string }).name === "Ed25519")).toBe(true), { timeout: 3000, interval: 5 });
+  return { asked, release: () => { release(); spy.mockRestore(); } };
+}
 
 let macs = 0, ips = 0;
 /** A socket from its own address: connecting is limited per address. */

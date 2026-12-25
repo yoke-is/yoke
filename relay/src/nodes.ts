@@ -39,7 +39,7 @@ const HELD_MAX = 200;
 /** How long before a project that couldn't be told a node was revoked is told again. */
 const TELL_AGAIN_MS = 60_000;
 /** How long a new connection, control or data, has to sign in. */
-export const AUTH_TIMEOUT_MS = 5000;
+const AUTH_TIMEOUT_MS = 5000;
 
 /** Close codes a node acts on: a revoked key pairs again; the others reconnect. */
 export const CLOSE_REVOKED = 4003;
@@ -137,14 +137,23 @@ export interface NodeInfo {
 type NodeRow = { id: string; key: string; machine: string; name: string; paired: number; seen: number | null; revoked: number | null; reason: string | null };
 
 /** Kept on each socket so it survives hibernation. Until `node` is set, the socket has only a challenge. */
-interface Attachment { server: string; user: string; nonce: string; deadline: number; node?: string; seen?: number; closed?: true }
+interface Attachment { server: string; user: string; nonce: string; node?: string; seen?: number; closed?: true }
 
 export class NodeHub extends DurableObject<NodeEnv> {
   private sql: SqlStorage;
+  /** Whether this object has its tables. Anyone may open a connection naming any person, so they are
+   *  made only once that person, signed in, asks for a challenge or pairs. */
+  private made: boolean;
 
   constructor(ctx: DurableObjectState, env: NodeEnv) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.made = this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'nodes'").toArray().length > 0;
+    // One made before a table was added gets it here.
+    if (this.made) this.make();
+  }
+
+  private make() {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, machine TEXT NOT NULL, name TEXT NOT NULL, paired INTEGER NOT NULL, seen INTEGER, revoked INTEGER, reason TEXT);
       CREATE TABLE IF NOT EXISTS challenges (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL);
@@ -152,6 +161,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
       CREATE TABLE IF NOT EXISTS cursors (node TEXT NOT NULL, project TEXT NOT NULL, since INTEGER NOT NULL, live INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (node, project));
       CREATE TABLE IF NOT EXISTS work (node TEXT NOT NULL, project TEXT NOT NULL, user TEXT NOT NULL, tell INTEGER, PRIMARY KEY (node, project));
     `);
+    this.made = true;
   }
 
   /** Reads in progress, per project, and the projects with news since theirs began. */
@@ -161,6 +171,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
   /** A project of the person's changed. Answers whether any of their nodes follows it. One that only
    *  has work left there is told too, and asking for it keeps the project telling this hub, as a poke that fails does. */
   async poke(project: string): Promise<boolean> {
+    if (!this.made) return false;
     const took = this.sql.exec<{ node: string }>("SELECT node FROM work WHERE project = ? AND tell IS NULL", project).toArray();
     const follow = this.followers(project).length > 0;
     await Promise.all([...took.map(({ node }) => this.tellStops(node, project)), follow && this.pull(project)]);
@@ -351,6 +362,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
 
   private newChallenge(): { nonce: string; expires: number } {
     const now = Date.now();
+    if (!this.made) this.make();
     this.sql.exec("DELETE FROM challenges WHERE expires <= ?", now);
     if (this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM challenges").one().n >= CHALLENGES_MAX) throw new NodeRefused("too_many_challenges");
     const nonce = b64url(crypto.getRandomValues(new Uint8Array(32)));
@@ -376,6 +388,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
     if (typeof nonce !== "string" || !NONCE.test(nonce)) throw new NodeRefused("bad_nonce");
     const ok = await signedBy(key, pairing(user, nonce, machine, key), sig);
     const id = await nodeId(key);
+    if (!this.made) this.make();
     // From here no await, so the challenge is spent and the key paired in one step.
     const spent = this.sql.exec("DELETE FROM challenges WHERE nonce = ? AND expires > ? RETURNING nonce", nonce, Date.now()).toArray().length > 0;
     if (!spent) throw new NodeRefused("bad_nonce");
@@ -399,6 +412,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
 
   /** Every node the person paired, revoked ones too, newest first. */
   list(): NodeInfo[] {
+    if (!this.made) return [];
     return this.sql.exec<NodeRow>("SELECT * FROM nodes ORDER BY paired DESC").toArray().map((r) => this.info(r));
   }
 
@@ -417,6 +431,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
 
   /** Revokes every node of the person's, whose account is being deleted: no key of theirs connects again. */
   async revokeAll(): Promise<void> {
+    if (!this.made) return;
     this.ctx.storage.transactionSync(() => {
       for (const r of this.sql.exec<NodeRow>("SELECT * FROM nodes WHERE revoked IS NULL").toArray()) this.revokeRow(r, "account_deleted");
     });
@@ -425,6 +440,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
 
   /** What was paired and revoked, oldest first: the person's record of who could act as their Macs. */
   changes(): { at: number; kind: string; node: string; data: unknown }[] {
+    if (!this.made) return [];
     return this.sql.exec<{ at: number; kind: string; node: string; data: string }>("SELECT * FROM changes ORDER BY rowid").toArray().map((c) => ({ ...c, data: JSON.parse(c.data) }));
   }
 
@@ -471,6 +487,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
   }
 
   private row(id: string): NodeRow | undefined {
+    if (!this.made) return undefined;
     return this.sql.exec<NodeRow>("SELECT * FROM nodes WHERE id = ?", id).toArray()[0];
   }
 
@@ -498,10 +515,9 @@ export class NodeHub extends DurableObject<NodeEnv> {
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
     const nonce = b64url(crypto.getRandomValues(new Uint8Array(32)));
-    const deadline = Date.now() + (Number(this.env.AUTH_TIMEOUT_MS) || AUTH_TIMEOUT_MS);
-    server.serializeAttachment({ server: serverOrigin(request, this.env), user, nonce, deadline } satisfies Attachment);
+    server.serializeAttachment({ server: serverOrigin(request, this.env), user, nonce } satisfies Attachment);
     post(server, { type: "challenge", nonce });
-    await this.schedule();
+    closeUnlessSignedIn(server, this.env, (att) => !!(att as Attachment).node);
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -551,27 +567,26 @@ export class NodeHub extends DurableObject<NodeEnv> {
     await Promise.all(took.map(({ project }) => this.tellStops(id, project).catch((e) => console.error("reading a node's Stops failed:", e))));
   }
 
-  /** Wakes for the earliest auth deadline, node falling silent or project to tell of a revoked node. */
+  /** Wakes for the earliest node falling silent or project to tell of a revoked node. */
   private async schedule() {
     const { offline } = timing(this.env);
     let next = this.sql.exec<{ at: number | null }>("SELECT min(tell) AS at FROM work").one().at ?? Infinity;
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment;
-      if (ws.readyState !== WebSocket.OPEN || att.closed) continue;
-      next = Math.min(next, att.node ? att.seen! + offline : att.deadline);
+      if (ws.readyState !== WebSocket.OPEN || att.closed || !att.node) continue;
+      next = Math.min(next, att.seen! + offline);
     }
     if (next !== Infinity) await this.ctx.storage.setAlarm(next);
   }
 
-  /** Closes connections that never authenticated, and those of nodes silent for too long: they are offline. */
+  /** Closes the connections of nodes silent for too long: they are offline. */
   async alarm(): Promise<void> {
     const now = Date.now();
     const { offline } = timing(this.env);
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment;
       if (att.closed) continue;
-      if (!att.node && att.deadline <= now) shut(ws, 4001, "auth timeout");
-      else if (att.node && att.seen! + offline <= now) shut(ws, CLOSE_SILENT, "no ping");
+      if (att.node && att.seen! + offline <= now) shut(ws, CLOSE_SILENT, "no ping");
     }
     await this.tellRevoked(now);
     await this.schedule();
@@ -595,6 +610,16 @@ export function shut(ws: WebSocket, code: number, reason: string) {
   } catch {
     // Already closed.
   }
+}
+
+/** Closes a new connection that hasn't signed in in time. By a timer, not the object's alarm: an alarm
+ *  is stored, and a connection stores nothing until it has signed in. The object stays in memory
+ *  while a timer is set, and a connection doesn't outlive a restart of it. */
+export function closeUnlessSignedIn(ws: WebSocket, env: { AUTH_TIMEOUT_MS?: string }, signedIn: (att: unknown) => boolean) {
+  setTimeout(() => {
+    const att = ws.deserializeAttachment() as { closed?: true };
+    if (!att.closed && !signedIn(att)) shut(ws, 4001, "auth timeout");
+  }, Number(env.AUTH_TIMEOUT_MS) || AUTH_TIMEOUT_MS);
 }
 
 export function post(ws: WebSocket, msg: unknown) {
