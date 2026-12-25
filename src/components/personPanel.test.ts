@@ -71,6 +71,19 @@ describe("person panel", () => {
     expect(dm.openDm).toHaveBeenCalledWith("p", "g1");
   });
 
+  it("marks the messages and questions only the host sees", async () => {
+    const { personDetails } = await import("./personPanel");
+    const { NEEDS_ANSWER_MARKER } = await import("../thread");
+    const event = (id: string, at: number, text: string) => ({ type: "sent", id, at, text, to: "p", label: "AP" });
+    const ask = (id: string, at: number) => ({ type: "reply", id, at, file: `${id}.md`, seq: null, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nWhich day?` });
+    chat.events = [event("m1", 1, "Ship it"), event("i1", 2, '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook it'), ask("m1", 3), ask("i1", 4)];
+    chat.turns = [sent("m1", 1, host), sent("i1", 2, host)];
+    const [needs, , messages] = personDetails(p as never, host, true) as HTMLElement[];
+    const marks = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("li")].filter((li) => li.querySelector(".person-row")).map((li) => "hostOnly" in li.dataset);
+    expect(marks(messages)).toEqual([true, false]);
+    expect(marks(needs).sort()).toEqual([false, true]);
+  });
+
   it("opens Message's conversation beside the project when it was pressed on their People page", async () => {
     const { personDetails } = await import("./personPanel");
     app.state.mode = { kind: "people" };

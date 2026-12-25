@@ -3,6 +3,7 @@ use crate::bots::{self, ChatKind, ChatList, SendFailure};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::chat::{Event, Role, Threads};
 use crate::presence_media::Media;
+use crate::shared_item_link::message_url;
 use crate::store;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -540,6 +541,9 @@ impl Presence {
                 1 => line.push_str(" (1 screenshot in Yoke)"),
                 n => line.push_str(&format!(" ({n} screenshots in Yoke)")),
             }
+            if let Some(link) = message_url(&job.project, item.message) {
+                line.push_str(&format!("\n{link}"));
+            }
             lines.push(line);
             included.push(job.id.clone());
         }
@@ -670,6 +674,7 @@ impl Presence {
                     ));
                 };
                 let media = Media::from_markdown(&self.dir, &copy_text(&item.text))?;
+                let link = message_url(&job.project, item.message);
                 let parts = media.files.len().div_ceil(4).max(1);
                 self.edit(now, |s| {
                     if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
@@ -698,6 +703,13 @@ impl Presence {
                         format!("{from}\n{}", media.text)
                     } else {
                         format!("{from} — more screenshots ({}/{parts})", part + 1)
+                    };
+                    // Last of all, after every screenshot, so it is what the person sees to tap.
+                    let text = match &link {
+                        Some(link) if part + 1 == parts => {
+                            format!("{}\n\n{link}", text.trim_end())
+                        }
+                        _ => text,
                     };
                     let result = plow.notify_files(&dest.id, &text, files, || {
                         self.edit(now, |s| {
@@ -798,8 +810,9 @@ fn in_brief(text: &str, asks: bool, pictures: bool) -> String {
         [r"(?i)\bplease\b", r"(?i)\bplease note\b", r"(?i)^reply\b"]
             .map(|p| Regex::new(p).expect("valid"))
     });
-    let wants = |s: &str| please.is_match(&note.replace_all(s, "")) || asks_unmarked(s);
-    let requests = |s: &str| reply.is_match(s) || wants(s);
+    let requests = |s: &str| {
+        reply.is_match(s) || please.is_match(&note.replace_all(s, "")) || asks_unmarked(s)
+    };
     let said = sentences(text);
     let Some(first) = said.first() else {
         return if pictures {
@@ -832,10 +845,10 @@ fn in_brief(text: &str, asks: bool, pictures: bool) -> String {
     } else {
         return format!("{line} It needs you: open Yoke.");
     };
-    // "Reply A to approve" says how to answer what was asked. "Please reply" may be an ask of its
-    // own, and saying there is more when there isn't does no harm.
-    if cut_off || after.iter().any(|s| wants(s)) {
-        format!("{line} It asks more: open Yoke.")
+    // Anything else may be asked too, whatever its words. "Reply A to approve" only says how to
+    // answer what was asked.
+    if cut_off || after.iter().any(|s| !reply.is_match(s)) {
+        format!("{line} There's more: open Yoke.")
     } else {
         line
     }
@@ -948,11 +961,21 @@ fn split_sentences(block: &str) -> Vec<String> {
 struct Feedback<'a> {
     key: String,
     at: u64,
+    /// The message to open to read this and answer it: the one a reply or a note is about, or a
+    /// post itself.
+    message: &'a str,
     text: Cow<'a, str>,
 }
 /// What the key of a note of Yoke's own starts with.
 const NOTE_KEY: &str = "note:";
 fn host_response(e: &Event) -> Option<u64> {
+    // The host's iMessage brought into the thread isn't them writing in Yoke; their message that
+    // quotes one is.
+    if crate::chat::private_to_host(e)
+        && !matches!(e, Event::Sent { text, .. } if text.starts_with(crate::chat::IMESSAGE_QUOTED))
+    {
+        return None;
+    }
     match e {
         Event::Sent { at, author, .. } if author.role == Role::Host => Some(*at),
         Event::Bot {
@@ -1119,18 +1142,21 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
     let host_request = |id: &str| {
         events.iter().any(|x| matches!(x, Event::Sent { id: request, author, .. } if request == id && author.role == Role::Host))
     };
-    match e {
+    let found = match e {
         // What an agent posts unasked is copied only when it needs the person, as `itemsIn` in
         // src/attention.ts decides for this Mac's banners.
-        Event::Posted { id, at, text, .. } if asks(text) => Some(Feedback { key: format!("post:{id}"), at: *at, text: text.into() }),
-        Event::AgentChat { id, at, .. } => {
+        Event::Posted { id, at, text, .. } if asks(text) => Some(Feedback { key: format!("post:{id}"), at: *at, message: id, text: text.into() }),
+        Event::AgentChat { id, at, reply_to, .. } => {
             let text = crate::chat::phone_text(project, events, e)?;
-            Some(Feedback { key: format!("{NOTE_KEY}{id}"), at: *at, text: text.into() })
+            Some(Feedback { key: format!("{NOTE_KEY}{id}"), at: *at, message: reply_to.as_deref().unwrap_or(id), text: text.into() })
         }
-        Event::Reply { id, file, at, text, .. } if host_request(id) && (urgent || has_marker(text, NEEDS_ANSWER_MARKER) || !has_marker(text, ROOM_MARKER)) => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text: text.into() }),
-        Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, text: text.into() }),
+        Event::Reply { id, file, at, text, .. } if host_request(id) && (urgent || has_marker(text, NEEDS_ANSWER_MARKER) || !has_marker(text, ROOM_MARKER)) => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, message: id, text: text.into() }),
+        Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, message: id, text: text.into() }),
         _ => None,
-    }
+    };
+    // The host's iMessage, what answers it and Yoke's notes about it are never copied to Plow. Asked
+    // last, only of what would be copied: it reads the whole thread.
+    found.filter(|_| !crate::chat::host_only(e, &crate::chat::private_ids(events)))
 }
 
 /// What agents read from `~/.yoke/presence.json`: whether the person is Here (Yoke alone reaches
@@ -1375,7 +1401,11 @@ mod tests {
         for (asker, copied) in [("host", true), ("guest", false)] {
             let events = [line("me", asker), line("bot", "host")];
             let answer = feedback("p", &events, &events[1]);
-            assert_eq!(answer.is_some(), copied, "{asker}");
+            assert_eq!(
+                answer.map(|f| f.message),
+                copied.then_some("b1"),
+                "{asker}: its link opens the exchange"
+            );
         }
     }
 
@@ -2068,6 +2098,73 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
     }
 
     #[test]
+    fn an_answer_to_the_hosts_imessage_is_never_copied_while_away() {
+        let s = setup();
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let mut private = Event::Sent {
+            ticket: None,
+            group_id: None,
+            unwatched: false,
+            id: "i1".into(),
+            at: 1_500,
+            text: crate::chat::imessage_text(&from, "My bank PIN is 4321"),
+            to: s.project.clone(),
+            label: String::new(),
+            cook: None,
+            context: None,
+            author: Author {
+                role: Role::Host,
+                ..Author::default()
+            },
+        };
+        add(&s, &private);
+        // An ordinary message beside it, whose answer is copied.
+        if let Event::Sent { id, at, text, .. } = &mut private {
+            *id = "m1".into();
+            *at = 1_600;
+            *text = "Is the release out?".into();
+        }
+        add(&s, &private);
+        s.presence.set(Mode::Away, 3_000, false).unwrap();
+        tick(&s, 4_000, true);
+        let reply = |id: &str, text: &str| -> Event {
+            serde_json::from_value(serde_json::json!({"type":"reply","id":id,"at":6_000,
+                "file":format!("{id}.md"),"seq":null,"is_final":true,"text":text}))
+            .unwrap()
+        };
+        add(
+            &s,
+            &reply(
+                "i1",
+                "<!-- yoke:needs-answer -->\nYou said your PIN is 4321: pay it now?",
+            ),
+        );
+        add(
+            &s,
+            &reply(
+                "m1",
+                "<!-- yoke:needs-answer -->\nThe release is out. Announce it?",
+            ),
+        );
+        tick(&s, 7_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(
+            sent[0].1.contains("The release is out. Announce it?"),
+            "{}",
+            sent[0].1
+        );
+        assert!(
+            sent.iter().all(|(_, text)| !text.contains("4321")),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
     fn a_single_away_copy_leaves_out_protocol_markers_even_after_a_review_notice() {
         let s = setup();
         // Asked before going Away: a message sent in Yoke after it would bring it back Here.
@@ -2263,8 +2360,8 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             sent[0].1,
             "6 updates while you were away · Yoke\n\
              • Yoke: Done. Both are filed as P1 under the iPhone app MVP.\n\
-             • Yoke: When you have your iPhone nearby, please install TestFlight build 71 of the Yoke app.\n\
-             • Yoke: Two of my three questions from an earlier message are settled. I: may I turn off the invite link you sent Mark earlier?\n\
+             • Yoke: When you have your iPhone nearby, please install TestFlight build 71 of the Yoke app. There's more: open Yoke.\n\
+             • Yoke: Two of my three questions from an earlier message are settled. I: may I turn off the invite link you sent Mark earlier? There's more: open Yoke.\n\
              • Yoke: Three approvals need you, F, G and H. I've closed nine of my older questions. It needs you: open Yoke.\n\
              • Yoke: Added to your Hands list: Replace the exposed invite link. It needs you: open Yoke.\n\
              • Yoke: A reviewer marked an earlier message urgent. It needs you: open Yoke."
@@ -2329,17 +2426,19 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             (
                 "Two things need you today. May I delete the old site? May I pay the $400 invoice?",
                 true,
-                "Two things need you today. May I delete the old site? It asks more: open Yoke.",
+                "Two things need you today. May I delete the old site? There's more: open Yoke.",
             ),
-            ("1. Merge #12?\n2. Merge #13?", true, "Merge #12? It asks more: open Yoke."),
+            ("May I delete the old site? Sign in to Cloudflare so the deploy can run.", true, "May I delete the old site? There's more: open Yoke."),
+            ("Two approvals need you.\n\n**A.** May I delete the old site?\n\n**B.** Approve the $400 invoice.\n\nReply A B to approve both.", true, "Two approvals need you. A. May I delete the old site? There's more: open Yoke."),
+            ("1. Merge #12?\n2. Merge #13?", true, "Merge #12? There's more: open Yoke."),
             ("May I delete the old site today? Reply \"yes\" to delete it.", true, "May I delete the old site today?"),
-            ("May I delete the old site today? Please reply to the vendor by Friday.", true, "May I delete the old site today? It asks more: open Yoke."),
+            ("May I delete the old site today? Please reply to the vendor by Friday.", true, "May I delete the old site today? There's more: open Yoke."),
             (
                 "Please note the deploy finished. Approve the $400 invoice in Yoke.",
                 true,
                 "Please note the deploy finished. Approve the $400 invoice in Yoke. It needs you: open Yoke.",
             ),
-            ("公開しますか？はい、と思います。", true, "公開しますか？"),
+            ("公開しますか？はい、と思います。", true, "公開しますか？ There's more: open Yoke."),
             ("The release “Dusk” is “ready.” Ship it?", true, "The release “Dusk” is “ready.” Ship it?"),
             ("```\nls\n```", false, "Open Yoke to read this message."),
             ("👍", false, "Open Yoke to read this message."),
@@ -2360,11 +2459,11 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             "word ".repeat(80)
         );
         let cut = in_brief(&late, true, false);
-        assert!(cut.ends_with(" word… It asks more: open Yoke."), "{cut}");
+        assert!(cut.ends_with(" word… There's more: open Yoke."), "{cut}");
         let long = format!("{}end? May I pay the invoice?", "word ".repeat(80));
         let cut = in_brief(&long, true, false);
         assert!(
-            cut.ends_with(" word… May I pay the invoice? It asks more: open Yoke."),
+            cut.ends_with(" word… May I pay the invoice? There's more: open Yoke."),
             "{cut}"
         );
     }
@@ -2449,6 +2548,85 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         assert!(sent[0].1.starts_with("Yoke\nSecond."), "{}", sent[0].1);
     }
 
+    const HOST_MSG: &str = "01MAJNVQCMBZ9X1Y1VVWKPGANS";
+    const POST: &str = "01MAJNWA2B3C4D5E6F7G8H9JKM";
+
+    fn agent_replies(s: &Setup, id: &str, at: u64, text: &str) {
+        let e = serde_json::json!({
+            "type": "reply", "id": id, "file": "a.md", "at": at, "text": text, "seq": null,
+            "is_final": true,
+        });
+        add(s, &serde_json::from_value(e).unwrap());
+    }
+
+    #[test]
+    fn each_away_text_ends_with_a_link_to_the_message_to_answer() {
+        let s = setup();
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        let at = |id: &str| format!("https://yoke.is/m/{}/{id}", s.project);
+
+        // A post that asks is its own message to answer.
+        post(&s, POST, 2_000, "Ship it?");
+        tick(&s, 2_100, true);
+        assert_eq!(
+            sends(&s.plow)[0].1,
+            format!("Yoke\nShip it?\n\n{}", at(POST))
+        );
+
+        // A note of Yoke's opens the message it is about: the note's own id is no message.
+        let note = "<!-- yoke:needs-answer -->\nNot picked up: AP isn't working on it.";
+        let note = yokes_line(&s, "not-picked-up", HOST_MSG, 2_200, note);
+        add(&s, &serde_json::from_value(note).unwrap());
+        tick(&s, 2_300, true);
+        assert_eq!(
+            sends(&s.plow)[1].1,
+            format!(
+                "Yoke\nNot picked up: AP isn't working on it.\n\n{}",
+                at(HOST_MSG)
+            )
+        );
+    }
+
+    #[test]
+    fn an_away_answer_links_to_the_hosts_message_after_its_last_screenshot() {
+        let s = setup();
+        let img = base64::engine::general_purpose::STANDARD.encode(PNG);
+        host_says(&s, HOST_MSG, 2_000);
+        let shots = format!("\n![a](data:image/png;base64,{img})").repeat(5);
+        agent_replies(&s, HOST_MSG, 2_100, &format!("It shipped.\n{shots}"));
+        // Read before Away starts: the host's own message would end it.
+        tick(&s, 2_200, true);
+        s.presence.set(Mode::Away, 2_300, false).unwrap();
+        tick(&s, 2_400, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(!sent[0].1.contains("yoke.is/m/"), "{}", sent[0].1);
+        assert_eq!(
+            sent[1].1,
+            format!(
+                "Yoke — more screenshots (2/2)\n\nhttps://yoke.is/m/{}/{HOST_MSG}",
+                s.project
+            )
+        );
+    }
+
+    #[test]
+    fn a_digest_gives_each_update_its_own_link_and_none_to_an_id_the_page_refuses() {
+        let s = setup();
+        post(&s, POST, 2_000, "Ship it?");
+        post(&s, "o2", 2_100, "Which release?");
+        tick(&s, 3_000, true);
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        tick(&s, 5_000, true);
+        assert_eq!(
+            sends(&s.plow)[0].1,
+            format!(
+                "2 updates while you were away · Yoke\n• Yoke: Ship it?\nhttps://yoke.is/m/{}/{POST}\n• Yoke: Which release?",
+                s.project
+            )
+        );
+    }
+
     #[test]
     fn a_long_digest_names_twenty_and_counts_the_rest() {
         let s = setup();
@@ -2487,6 +2665,47 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         post(&s, "o2", 2_000 + 13 * 60_000, "Another");
         tick(&s, 2_000 + 14 * 60_000, true);
         assert_eq!(sends(&s.plow).len(), 1, "back Here: nothing more goes out");
+    }
+
+    #[test]
+    fn the_hosts_imessage_in_the_thread_doesnt_end_away() {
+        let s = setup();
+        post(&s, "o1", 2_000, "A question for you");
+        let snap = tick(&s, 2_000 + 10 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let e: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id":"i", "at": 2_000 + 11 * 60_000, "to": s.project, "label":"AP",
+            "text": crate::chat::imessage_text(&from, "from my phone")
+        }))
+        .unwrap();
+        add(&s, &e);
+        // Yoke's note that it still waits, which needs the host, isn't copied to Plow.
+        let copies = sends(&s.plow).len();
+        let peer = |name: &str| serde_json::json!({"name":name,"project":s.project});
+        let note = serde_json::from_value(serde_json::json!({
+            "type":"agent_chat", "id":"not-picked-up-i", "at": 2_000 + 11 * 60_000 + 1,
+            "from":peer("Yoke"), "to":peer("you"), "reply_to":"i",
+            "text":"<!-- yoke:needs-answer -->\nNot picked up: AP isn't working on your message “from my phone”."
+        }))
+        .unwrap();
+        add(&s, &note);
+        let snap = tick(&s, 2_000 + 12 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
+        assert_eq!(sends(&s.plow).len(), copies);
+        // Their message in Yoke that quotes it does end Away.
+        let quoted = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id":"q", "at": 2_000 + 13 * 60_000, "to": s.project, "label":"AP",
+            "text": format!("{} x -->\nThanks", crate::chat::IMESSAGE_QUOTED)
+        }))
+        .unwrap();
+        add(&s, &quoted);
+        let snap = tick(&s, 2_000 + 14 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Here, false));
     }
 
     #[test]

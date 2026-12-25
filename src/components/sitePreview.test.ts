@@ -18,7 +18,7 @@ it("asks before a preview goes public, and claims nothing until it has", () => {
   const draw = () => previewSection(s, vi.fn(), vi.fn(), null, vi.fn(), changed, open)!;
   const answer = (label: string) => [...draw().querySelectorAll<HTMLButtonElement>(".ask-public button")].find((b) => b.textContent === label)!.click();
   const view = draw();
-  expect(view.textContent).toContain("Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it.");
+  expect(view.textContent).toContain("Permissioned: only signed-in project members, and anyone who used a link from Use, can open it.");
   expect(pick(view, "public").value).toBe("permissioned");
   expect(changed).not.toHaveBeenCalled();
   expect(draw().querySelector(".ask-public")!.textContent).toContain("Once public, anyone with the link can open it.");
@@ -102,7 +102,7 @@ it("says a Worker project's static site goes without its Worker where the relay 
 it("says what Deploy again sends for a live Worker project, after who can open it", () => {
   const live = { local: true, live: "https://example.workers.dev", can_roll_back: true } as const;
   const worker = previewSection({ ...idle, value: { ...live, site: "public", worker: "wrangler.jsonc", access: "permissioned", pack: { state: "live", paid_until: null, price_credits: 5 } } }, vi.fn(), vi.fn())!;
-  expect(worker.textContent).toContain("Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it. Deploy again builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it with public/.");
+  expect(worker.textContent).toContain("Permissioned: only signed-in project members, and anyone who used a link from Use, can open it. Deploy again builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it with public/.");
   const without = previewSection({ ...idle, value: { ...live, site: "public", without_worker: "wrangler.toml", access: "public", pack: { state: "live", paid_until: null, price_credits: 5 } } }, vi.fn(), vi.fn())!;
   expect(without.textContent).toContain("Public: anyone with the address can open it. Deploy again publishes public/ without the Worker in wrangler.toml: Yoke's server can't host a project's own Worker yet.");
   // A preview that is down or paused is brought back by Deploy again too, so it says the same.
@@ -169,6 +169,57 @@ it("after a deploy, says what the next one sends from the fresh read, not the fi
   await vi.waitFor(() => expect(reads).toBe(2));
   await vi.waitFor(() => expect(sitePreview(p)!.textContent).toContain("Deploy again builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it with public/."));
   expect(sitePreview(p)!.textContent).not.toContain("without the Worker");
+});
+
+it("reads a preview again after Resume, so a card read while stopped doesn't keep saying so", async () => {
+  const { resumed, stopped: stopAll } = await import("../stopSignal");
+  stopAll();
+  const p = { id: "site-stopped" } as Project;
+  let stopped = true;
+  vi.mocked(call).mockImplementation(async (cmd: string) => cmd === "site_deploy_state"
+    ? stopped
+      ? { local: true, site: null, worker: null, refused: "Everything is stopped. Resume to check whether Yoke's server can host this project's Worker.", live: null }
+      : { local: true, site: "", worker: "wrangler.jsonc", live: null }
+    : null);
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)!.textContent).toContain("Everything is stopped. Resume to check whether Yoke's server can host this project's Worker."));
+  expect(sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(true);
+  stopped = false;
+  resumed();
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)!.textContent).toContain("Builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it. New previews are Permissioned."));
+  expect(sitePreview(p)!.textContent).not.toContain("Everything is stopped");
+  expect(sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false);
+});
+
+it("reads a picked product folder again after Resume, keeping the line until the answer comes", async () => {
+  const { resumed, stopped: stopAll } = await import("../stopSignal");
+  stopAll();
+  const p = { id: "product-stopped", name: "Yoke", folder: "/code/yoke" } as Project;
+  const STOPPED = "Everything is stopped. Resume to check what a folder deploys.";
+  let reads = 0;
+  let plan: () => Promise<unknown> = () => Promise.reject({ kind: "stopped", message: STOPPED });
+  vi.mocked(call).mockImplementation((cmd: string) => cmd === "site_product_plan" ? (reads += 1, plan()) : Promise.resolve({ local: true, site: "dist", live: null, products: [] }));
+  const form = () => sitePreview(p)?.querySelector<HTMLFormElement>(".deploy-product-form");
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-add-product")).toBeTruthy());
+  sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-add-product")!.click();
+  // A Resume while no folder is picked leaves nothing to read again.
+  resumed();
+  stopAll();
+  vi.mocked(open).mockResolvedValueOnce("/code/yoke/apps/web");
+  form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
+  await vi.waitFor(() => expect(form()!.textContent).toContain(STOPPED));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(reads, "one read for one pick").toBe(1);
+  let answer: (v: unknown) => void = () => {};
+  plan = () => new Promise((resolve) => { answer = resolve; });
+  resumed();
+  await vi.waitFor(() => { form(); expect(reads).toBe(2); });
+  expect(form()!.textContent).toContain(STOPPED);
+  answer({ site: "apps/web", worker: null, refused: null, without_worker: null });
+  await vi.waitFor(() => expect(form()!.textContent).toContain("Publishes apps/web/."));
+  expect(form()!.textContent).not.toContain(STOPPED);
+  expect(reads, "read once for one Resume").toBe(2);
 });
 it("says how many files the deploy skipped, and which", () => {
   const live = { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev" };

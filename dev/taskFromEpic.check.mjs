@@ -32,7 +32,7 @@ try {
     g.fillRect(40, 40, 160, 80);
     return c.toDataURL("image/png").split(",")[1];
   });
-  await page.getByText("Board", { exact: true }).first().click();
+  await page.locator('.view-toggle button[aria-label^="Build"]').click();
   await page.locator('.epic-card[data-epic="yoke-7k2"]').click();
   await page.locator(".drawer .card-files input.card-files-input").setInputFiles({ name: "epic-plan.png", mimeType: "image/png", buffer: Buffer.from(picture, "base64") });
   await page.locator(".drawer .card-files .lib-tile", { hasText: "epic-plan.png" }).waitFor({ timeout: 30_000 });

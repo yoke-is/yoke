@@ -150,6 +150,23 @@ try {
   await settle();
   assert.equal(await shown(), 'ticket', 'the ticket is back once the task closes');
 
+  // With the agents panel folded away, a ticket takes the side without unfolding it.
+  await panel.locator('.side-panel-close').click();
+  await panel.waitFor({ state: 'detached' });
+  const agents = page.locator('aside.panel');
+  const unfold = page.getByRole('button', { name: /^Open the agents panel/ });
+  await page.evaluate(async () => { (await import('/src/components/panes.ts')).setAgentsPanelCollapsed(true); (await import('/src/app.ts')).render(); });
+  await unfold.waitFor();
+  assert.equal(await agents.count(), 0, 'the agents panel is folded');
+  await pick('@ada', 'Ada Park');
+  await settle();
+  assert.equal(await shown(), 'ticket', 'the ticket shows');
+  assert.equal(await unfold.count(), 0, "the ticket has the folded panel's place, so no button offers it");
+  await panel.locator('.side-panel-close').click();
+  await unfold.waitFor();
+  assert.equal(await agents.count(), 0, 'the agents panel is still folded once the ticket closes');
+  await page.evaluate(async () => { (await import('/src/components/panes.ts')).setAgentsPanelCollapsed(false); (await import('/src/app.ts')).render(); });
+
   // A channel's settings and the ticket take turns the same way.
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&update=none&members=3&demochannels&calm&silent&relay=up`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });
@@ -183,6 +200,34 @@ try {
   await panel.locator('.ticket-error').filter({ hasText: "Support on yoke.is can't be reached right now. Try again in a few minutes." }).waitFor();
   assert.equal(await box.inputValue(), 'I need support for sign-in');
   await page.screenshot({ path: `${out}/ticket-7-failed${tag}.png` });
+
+  // A ticket whose link was replaced on yoke.is: the panel says so and what to do, whether an answer
+  // or only the next read is refused, and keeps the conversation and an answer that couldn't go.
+  const replaced = async () => {
+    await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&update=none&support=replaced`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });
+    await page.evaluate(async () => {
+      const app = await import('/src/app.ts');
+      app.setMode({ kind: 'view' });
+      app.setView('chat');
+      (await import('/src/supportTicket.ts')).startTicket(app.selectedProject(), 'My agents stopped');
+    });
+    await panel.waitFor();
+    await panel.getByRole('button', { name: 'Create ticket' }).click();
+    await pill.waitFor();
+    assert.equal(await panel.locator('.ticket-error').isVisible(), false);
+  };
+  const dead = panel.locator('.ticket-error').filter({ hasText: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." });
+  await replaced();
+  await page.evaluate(async () => (await import('/src/supportTicket.ts')).refreshTicket());
+  await dead.waitFor();
+  assert.equal(await panel.locator('.ticket-line').count(), 1, 'the conversation stays');
+  await replaced();
+  await box.fill('Any news?');
+  await box.press('Enter');
+  await dead.waitFor();
+  assert.equal(await box.inputValue(), 'Any news?');
+  await page.screenshot({ path: `${out}/ticket-9-link-replaced${tag}.png` });
   assert.deepEqual(errors, []);
   console.log('ok', { out });
 } finally {
