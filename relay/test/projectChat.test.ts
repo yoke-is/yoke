@@ -154,6 +154,25 @@ it("deletes a message for its writer: the words are gone from every read, replay
   expect(stored).not.toContain("plum");
 });
 
+it("deletes each of two messages one person posted under the same id, the newest first", async () => {
+  const p = await project();
+  const ada = await p.member("ada");
+  const id = requestId();
+  const left = async () => texts((await p.api(p.host, "GET", "/events")).body.events);
+  const remove = async () => (await p.api(ada, "DELETE", `/messages/${id}`, {})).body;
+  await p.api(ada, "POST", "/messages", { id, text: "first" });
+  // Ids are remembered for days, then forgotten, so the same one can be posted again.
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM request_ids WHERE id = ?", id));
+  await p.api(ada, "POST", "/messages", { id, text: "second" });
+  expect(await left()).toEqual(["first", "second"]);
+  await remove();
+  expect(await left()).toEqual(["first"]);
+  const last = await remove();
+  expect(await left()).toEqual([]);
+  // With both gone, asking again answers with the latest delete and records nothing more.
+  expect(await remove()).toEqual(last);
+});
+
 it("tells nobody outside a private channel that a message there was deleted", async () => {
   const p = await project();
   const [ada, bo] = [await p.member("ada"), await p.member("bo")];

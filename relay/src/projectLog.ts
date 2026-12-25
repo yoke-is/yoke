@@ -346,7 +346,9 @@ export class ProjectLog {
     const about = this.sql.exec<Row>("SELECT * FROM events WHERE kind IN ('message', 'message_deleted') AND json_extract(data, '$.id') = ? ORDER BY seq DESC", id).toArray().filter((e) => sees(eventOf(e)));
     // The same answer for one that doesn't exist and one in a channel they aren't in.
     if (!about.length) throw new Refused("no_message", 404);
-    const mine = about.find((e) => e.by === author.user);
+    // Ids are forgotten in time, so one they deleted and one still there can share this one.
+    const theirs = about.filter((e) => e.by === author.user);
+    const mine = theirs.find((e) => e.kind === "message") ?? theirs[0];
     if (!mine) throw new Refused("not_yours", 403);
     if (mine.kind === "message_deleted") return { status: 200, body: { id, seq: mine.seq } };
     for (const r of this.each("seq = ? AND state = 'waiting'", mine.seq)) this.settle(author, r, "cancelled");
