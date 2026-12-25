@@ -19,6 +19,7 @@ pub mod audit;
 pub mod auth;
 pub mod autonomy_policy;
 mod autoscale;
+mod awake;
 pub mod bd_mirror;
 pub mod beads;
 mod block_starts;
@@ -95,6 +96,7 @@ pub mod nearby;
 pub mod node_local;
 pub mod node_server;
 pub mod onepassword;
+mod outbox_loop;
 pub mod owners;
 pub mod page_preview;
 pub mod page_publish;
@@ -4080,6 +4082,56 @@ fn placing<T>(app: &tauri::AppHandle, b: &KitchenBridge, id: &str, run: impl FnO
         drop(app.emit("channels-changed", id));
     }
     done
+}
+
+/// Reads the outboxes the window leaves unread, and keeps macOS from napping Yoke meanwhile. Both
+/// end with Stop, and neither runs on a Mac that hosts no project.
+fn outbox_loop(app: &tauri::AppHandle, stop: &Arc<stop::Stop>) -> Arc<presence::PresenceLoop> {
+    use tauri::Manager as _;
+    let awake = Arc::new(awake::Awake::default());
+    let (held, now) = (Arc::clone(&awake), Arc::downgrade(stop));
+    stop.subscribe(move |stopped| {
+        if stopped {
+            held.set(|| now.upgrade().is_some_and(|s| !s.is_stopped()));
+        }
+    });
+    let (app, stop) = (app.clone(), Arc::clone(stop));
+    let logged = std::sync::Mutex::new(String::new());
+    presence::PresenceLoop::new(outbox_loop::EVERY, move || {
+        let b = Arc::clone(app.state::<Bridge>().inner());
+        let t = Arc::clone(app.state::<Arc<Threads>>().inner());
+        let g = Arc::clone(app.state::<Arc<guest::Guest>>().inner());
+        let hosting = std::cell::Cell::new(false);
+        let hosts = |id: &str| {
+            let hosts = g.hosts(id);
+            hosting.set(hosting.get() || hosts);
+            hosts
+        };
+        let read = |id: String| {
+            let (app, stop) = (app.clone(), Arc::clone(&stop));
+            let (b, t) = (Arc::clone(&b), Arc::clone(&t));
+            // one-shot: one read of one project's outbox
+            std::thread::spawn(move || {
+                let reviews = app
+                    .try_state::<Arc<unblocker::Controller>>()
+                    .map(|r| Arc::clone(r.inner()));
+                let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
+                let deliver = || !stop.is_stopped() && may();
+                // What failed is logged there, and shown by the window's own next read.
+                placing(&app, &b, &id, || t.read_outbox(&b, &id, !may(), &deliver));
+            });
+        };
+        let error = match outbox_loop::tick(&b, &t, outbox_loop::LATE, &hosts, &read) {
+            Ok(()) => String::new(),
+            Err(e) => e.to_string(),
+        };
+        awake.set(|| hosting.get() && !stop.is_stopped());
+        let mut logged = logged.lock().unwrap_or_else(|e| e.into_inner());
+        if !error.is_empty() && *logged != error {
+            applog::write(&format!("Reading the outboxes: {error}"));
+        }
+        *logged = error;
+    })
 }
 
 /// Collect replies to the thread's open messages; returns what was recorded after cursor
@@ -10415,6 +10467,9 @@ pub fn run() {
             stop.govern(Arc::clone(&project_chat_loop) as Arc<dyn stop::Halt>);
             drop(chat_window.set(app.handle().clone()));
             project_chat_loop.start();
+            let outbox_loop = outbox_loop(app.handle(), &stop);
+            stop.govern(Arc::clone(&outbox_loop) as Arc<dyn stop::Halt>);
+            outbox_loop.start();
             // A split saved while stopped, or just before the last quit, is told on Resume or now.
             let split = Arc::clone(app.state::<Bridge>().inner());
             stop.govern(
