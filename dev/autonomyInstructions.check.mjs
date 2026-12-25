@@ -32,7 +32,7 @@ try {
   assert.match(await text.inputValue(), /^- Autonomy is Teammate\. Act on everything below Medium risk/);
   await page.locator('section.autonomy').screenshot({ path: `${out}/2-teammate.png` });
   await level(0);
-  assert.match(await text.inputValue(), /Autonomy is Intern\. Ask the host before you change anything/);
+  assert.match(await text.inputValue(), /Autonomy is Intern\. Ask the owner before you change anything/);
   // An unsaved edit stays with its level while the slider moves.
   await level(4);
   await text.fill('- Autonomy is YOLO. Ship everything below Very high; ask only for money.');

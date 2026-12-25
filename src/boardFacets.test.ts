@@ -99,7 +99,7 @@ describe("Board filters for size, priority and risk", () => {
 
   it("draws risk as one purple-outlined pill, with no per-level colours", () => {
     const css = readFileSync(`${__dirname}/board.css`, "utf8");
-    expect(css).toMatch(/\.board-view \.risk-pill, \.board-filters \.risk-pill \{[^}]*border: 1px solid #7c3aed/);
+    expect(css).toMatch(/\.board-view \.risk-pill, \.board-filters \.risk-pill \{[^}]*border: 1px solid var\(--risk\)/);
     expect(css).not.toMatch(/risk-pill[^{]*\[data-risk/);
     expect(css).not.toMatch(/task-risk/);
   });
