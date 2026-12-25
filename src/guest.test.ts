@@ -107,6 +107,19 @@ describe("the web app's window once signed in", () => {
     expect(page.textContent).not.toContain("Garden");
   });
 
+  it.each(["fresh", "guest"])("goes back to the project from Add project's Join step, which starts over next time (%s)", async (role) => {
+    const { webStartShown } = await import("./guest");
+    Object.assign(app.state, { role, projects: [onMac], selected: "mac", mode: { kind: "add" } });
+    expect(webStartShown()).toBe(true);
+    [...welcome(() => {}).querySelectorAll<HTMLButtonElement>(".web-choice")].find((b) => b.textContent!.includes("Join project"))!.click();
+    expect(welcome(() => {}).querySelector("textarea[name=link]")).not.toBeNull();
+    app.state.mode = { kind: "view" };
+    expect(webStartShown()).toBe(false);
+    app.state.mode = { kind: "add" };
+    expect(webStartShown()).toBe(true);
+    expect(welcome(() => {}).querySelector("textarea[name=link]")).toBeNull();
+  });
+
   it("keeps a Mac project picked while another was still opening", async () => {
     const { openBrowserRoom, showLater } = await import("./guest");
     app.state.projects = [onMac, onServer];

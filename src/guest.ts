@@ -207,7 +207,7 @@ export async function loadInvitations() {
   // The one on screen has moved to the server since: open it, as picking it now would,
   // but not from under someone who is making or joining another.
   const shown = state.projects.find((p) => p.id === state.selected);
-  const adding = state.mode.kind !== "view" || webStep !== "choose";
+  const adding = webStartShown() || state.mode.kind !== "view";
   if (browserGuest && !adding && shown && !shown.on_mac && !openingRoom && state.joined?.room !== shown.id) void openBrowserRoom(shown.id);
   waitingInvites = got?.invites ?? [];
   listFailed = failed;
@@ -493,10 +493,14 @@ function resumeCreate() {
   if (Date.now() - left < SIGN_IN_WAIT) webStep = "yoke";
 }
 
+let inAdd = false;
 /** Whether the web app's window shows Create and Join: asked for from the sidebar, partway through
  *  one before any project is open, or with no project to show. */
 export function webStartShown(): boolean {
-  if (state.mode.kind === "add") return true;
+  if (state.mode.kind === "add") return (inAdd = true);
+  // Left partway, Add project starts over next time and holds nothing else back.
+  if (inAdd) webStep = "choose";
+  inAdd = false;
   if (state.role !== "fresh") return false;
   resumeCreate();
   return webStep !== "choose" || !state.projects.some((p) => p.id === state.selected);
