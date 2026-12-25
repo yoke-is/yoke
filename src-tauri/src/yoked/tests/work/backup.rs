@@ -143,6 +143,25 @@ impl Srv {
         self.serve_until("the commit on the remote", &|| r.on_remote(task) == commit);
     }
 
+    /// `commit` goes on top of `before`, which stays on the branch.
+    fn sees_joined(&mut self, r: &Rig, task: &str, before: &str, commit: &str) {
+        let of = |what: &str| {
+            let at = r.at("remote.git");
+            let out = Command::new("git")
+                .args(["rev-parse", what])
+                .current_dir(at)
+                .output();
+            String::from_utf8(out.unwrap().stdout)
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        let on = |rest: &str| of(&format!("yoke/{task}{rest}"));
+        self.serve_until("the newer commits on top", &|| on("^2") == commit);
+        assert_eq!(on("^1"), before);
+        assert_eq!(on("^{tree}"), of(&format!("{commit}^{{tree}}")));
+    }
+
     fn sees_why(&mut self, r: &mut Rig, has: &str) {
         let until = Instant::now() + HANG;
         loop {
@@ -872,11 +891,11 @@ fn a_rebase_that_isnt_done_yet_never_replaces_the_saved_work() {
     git(&a.folder, &["rebase", "--abort"]);
     git(&a.folder, &["rebase", "-q", "main"]);
     let done = git(&a.folder, &["rev-parse", "HEAD"]);
-    s.sees(&r, "t-1", &done);
+    s.sees_joined(&r, "t-1", &two, &done);
 }
 
 #[test]
-fn work_on_a_second_branch_never_replaces_what_the_first_still_holds() {
+fn work_on_a_second_branch_goes_on_top_of_what_the_first_saved() {
     let mut r = project(private, SOON);
     let mut a = r.worker("a1");
     let mut s = r.server(LEASE, json!([]));
@@ -885,9 +904,14 @@ fn work_on_a_second_branch_never_replaces_what_the_first_still_holds() {
     let one = commit(&a.folder, "one");
     s.sees(&r, "t-1", &one);
     git(&a.folder, &["checkout", "-q", "-b", "second-part", "main"]);
-    commit(&a.folder, "other");
-    s.sees_why(&mut r, "without the work saved before");
-    assert_eq!(r.on_remote("t-1"), one);
+    let other = commit(&a.folder, "other");
+    s.sees_joined(&r, "t-1", &one, &other);
+    // And the next commit on top of that, with nothing said to be unsaved.
+    let tip = r.on_remote("t-1");
+    let more = commit(&a.folder, "more");
+    s.sees_joined(&r, "t-1", &tip, &more);
+    looks(&mut s);
+    assert_eq!(r.shown()["not_saved"], json!([]));
 }
 
 #[test]
@@ -1046,25 +1070,7 @@ fn a_project_without_its_whole_history_says_its_work_cant_be_saved() {
 }
 
 #[test]
-fn an_agent_that_starts_over_from_main_never_replaces_what_was_saved() {
-    let mut r = project(private, SOON);
-    let mut a = r.worker("a1");
-    let mut s = r.server(LEASE, json!([]));
-    takes(&mut s, &mut a, "t-1", 1);
-    commit(&a.folder, "one");
-    // Amended, which does replace it.
-    git(&a.folder, &["commit", "-q", "--amend", "-m", "one again"]);
-    let one = git(&a.folder, &["rev-parse", "HEAD"]);
-    s.sees(&r, "t-1", &one);
-    // On no branch, as an agent told to go on from earlier work is.
-    git(&a.folder, &["checkout", "-q", "--detach", "main"]);
-    commit(&a.folder, "over");
-    s.sees_why(&mut r, "without the work saved before");
-    assert_eq!(r.on_remote("t-1"), one);
-}
-
-#[test]
-fn an_agent_never_rewrites_the_earlier_ones_commits_away() {
+fn an_agent_that_rewrites_all_it_started_from_takes_nothing_off_the_branch() {
     let mut r = project(private, SOON);
     let (mut a, mut b) = (r.worker("a1"), r.worker("b1"));
     let mut s = r.server(LEASE, json!([]));
@@ -1075,13 +1081,33 @@ fn an_agent_never_rewrites_the_earlier_ones_commits_away() {
     git(&b.folder, &["checkout", "-q", "--detach", &one]);
     let two = commit(&b.folder, "two");
     s.sees(&r, "t-1", &two);
-    // Its own it may.
-    git(&b.folder, &["commit", "-q", "--amend", "-m", "two again"]);
-    let two = git(&b.folder, &["rev-parse", "HEAD"]);
-    s.sees(&r, "t-1", &two);
-    git(&b.folder, &["rebase", "-q", "--onto", "main", &one]);
-    s.sees_why(&mut r, "never overwritten");
-    assert_eq!(r.on_remote("t-1"), two);
+    git(&b.folder, &["reset", "-q", "--soft", "main"]);
+    git(&b.folder, &["commit", "-q", "-m", "squashed"]);
+    let squashed = git(&b.folder, &["rev-parse", "HEAD"]);
+    s.sees_joined(&r, "t-1", &two, &squashed);
+    // Then starts over.
+    let tip = r.on_remote("t-1");
+    git(&b.folder, &["checkout", "-q", "--detach", "main"]);
+    let over = commit(&b.folder, "over");
+    s.sees_joined(&r, "t-1", &tip, &over);
+}
+
+#[test]
+fn a_newer_commit_that_never_went_is_shown_after_an_earlier_one_did() {
+    let mut r = project(private, SOON);
+    let (mut a, b) = (r.worker("a1"), r.worker("b1"));
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let one = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &one);
+    // The second one's folder is now the first one's, by another name.
+    fs::rename(&b.folder, r.at("aside")).unwrap();
+    std::os::unix::fs::symlink(&a.folder, &b.folder).unwrap();
+    commit(&a.folder, "two");
+    s.sees_why(&mut r, "Another agent works in the same folder");
+    finishes(&mut s, &mut a, "t-1");
+    looks(&mut s);
+    assert!(r.why().contains("Another agent"), "{}", r.shown());
 }
 
 #[test]

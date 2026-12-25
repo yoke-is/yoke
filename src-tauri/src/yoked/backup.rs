@@ -74,7 +74,6 @@ const FINISHED: &str =
     "The agent finished before its last commit was saved. It isn't tried again: the commit is only in the agent's folder on this Mac.";
 const UNREAD: &str = "The agent's folder couldn't be read, so its last commit may not be saved.";
 const MIDWAY: &str = "The agent's folder is in the middle of a rebase or a bisect. Its commits are saved once that is done.";
-const PARTED: &str = "The agent went on from an older commit, without the work saved before. That stays saved, and the newer commits aren't.";
 const PARTIAL: &str =
     "The project's folder doesn't hold its whole history (a shallow or partial clone), so commits made there can't be saved.";
 
@@ -107,9 +106,13 @@ struct Take {
     sent: Option<String>,
     /// The remote it went to.
     sent_to: Option<String>,
+    /// What that push left on the task's branch: `sent`, or a commit on top of it.
+    tip: Option<String>,
     tried: Option<String>,
     /// Why its last commit isn't on the remote.
     why: Option<String>,
+    /// Its last commit went, and `why` is only of a remote set since.
+    moved: bool,
     /// This Mac no longer has the task under this take.
     over: bool,
 }
@@ -249,9 +252,11 @@ impl Backup {
         self.tried.clear();
     }
 
-    /// Set why take `id`'s last commit isn't on the remote: what to log when that changed.
-    fn because(&mut self, id: &str, why: Option<&str>) -> Option<Value> {
+    /// Set why take `id`'s last commit isn't on the remote, which `moved` says is one set since that
+    /// commit went: what to log when that changed.
+    fn because(&mut self, id: &str, why: Option<&str>, moved: bool) -> Option<Value> {
         let t = self.saved.takes.get_mut(id)?;
+        t.moved = moved;
         if t.why.as_deref() == why {
             return None;
         }
@@ -437,8 +442,10 @@ pub(super) fn begin(shared: &Arc<Shared>, by: &Agent, take: &Working) -> Value {
             bundle: None,
             sent: None,
             sent_to: None,
+            tip: None,
             tried: None,
             why: None,
+            moved: false,
             over: false,
         });
         t.bundle = None;
@@ -468,7 +475,6 @@ pub(super) fn begin(shared: &Arc<Shared>, by: &Agent, take: &Working) -> Value {
             git_dir: &repo.git_dir,
             remote: &repo.remote,
             last: None,
-            earlier: None,
         };
         let base = first.flatten();
         let found = wip.earlier(&work, base.as_deref(), &dir.join("work.bundle"));
@@ -571,7 +577,7 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
     };
     let say = |why: Option<&str>| {
         let mut s = shared.lock();
-        if let Some(said) = s.backup.because(id, why) {
+        if let Some(said) = s.backup.because(id, why, false) {
             let _ = s.record(said);
         }
     };
@@ -646,7 +652,11 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
         b.refused(&take.project, &repo.remote)
     };
     if refused {
-        return say(Some(REFUSED));
+        let mut s = shared.lock();
+        if let Some(said) = s.backup.because(id, Some(REFUSED), saved) {
+            let _ = s.record(said);
+        }
+        return;
     }
     let unreached = std::cell::Cell::new(false);
     let seen = shared.lock().backup.seen;
@@ -668,8 +678,7 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
         folder: Path::new(&take.folder),
         git_dir: &repo.git_dir,
         remote: &repo.remote,
-        last: take.sent.as_deref().filter(|_| there),
-        earlier: take.earlier.as_deref(),
+        last: take.tip.as_deref().filter(|_| there),
     };
     let holds = || {
         let s = shared.lock();
@@ -679,13 +688,19 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
     let newest = wip.head(work.folder).ok();
     let mut s = shared.lock();
     let why = match done {
-        Ok(Pushed::Commit(commit)) => {
+        Ok(done @ (Pushed::Commit(_) | Pushed::Joined { .. })) => {
+            let (commit, tip) = match done {
+                Pushed::Joined { commit, tip } => (commit, tip),
+                Pushed::Commit(commit) => (commit.clone(), commit),
+                _ => unreachable!(),
+            };
             // Its agent said it was done since, with a commit after this one.
             let more = s.backup.late.contains(id) && newest.as_ref() != Some(&commit);
             let Some(t) = s.backup.saved.takes.get_mut(id) else {
                 return;
             };
-            (t.sent, t.sent_to) = (Some(commit.clone()), Some(repo.remote.clone()));
+            t.sent = Some(commit.clone());
+            (t.sent_to, t.tip) = (Some(repo.remote.clone()), Some(tip));
             if !more {
                 t.why = None;
             }
@@ -723,7 +738,6 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
             s.backup.tried.remove(id);
             Some(MIDWAY)
         }
-        Ok(Pushed::Parted) => Some(PARTED),
         Ok(Pushed::Partial) => Some(PARTIAL),
         Ok(Pushed::Behind) => Some(BEHIND),
         Ok(Pushed::Lost) if s.backup.refused(&take.project, &repo.remote) => Some(REFUSED),
@@ -733,7 +747,7 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
             Some(if s.work.holds(id) { FAILED } else { ENDED })
         }
     };
-    if let Some(said) = s.backup.because(id, why) {
+    if let Some(said) = s.backup.because(id, why, saved) {
         let _ = s.record(said);
     }
 }
@@ -755,7 +769,7 @@ pub(super) fn last(shared: &Arc<Shared>, by: &Agent, task: &str) {
         }
         if Instant::now() >= until {
             s.backup.late.insert(id.clone());
-            if let Some(said) = s.backup.because(&id, Some(FAILED)) {
+            if let Some(said) = s.backup.because(&id, Some(FAILED), false) {
                 let _ = s.record(said);
             }
             return;
@@ -779,25 +793,19 @@ impl Drop for Free {
 /// Settle the takes this Mac no longer has: one with nothing left to save is forgotten, and one
 /// whose last commit didn't go says so.
 fn settle(shared: &Arc<Shared>, working: &[Working]) {
-    let over: Vec<(String, Take, bool, bool)> = {
+    let over: Vec<(String, Take, bool)> = {
         let s = shared.lock();
         (s.backup.saved.takes.iter())
             .filter(|(id, _)| !working.iter().any(|w| w.id == **id))
             .filter(|(id, _)| !s.backup.busy.contains(*id))
-            .map(|(id, t)| {
-                let late = s.backup.late.contains(id);
-                (id.clone(), t.clone(), s.work.finished(id), late)
-            })
+            .map(|(id, t)| (id.clone(), t.clone(), s.work.finished(id)))
             .collect()
     };
     let old = now_secs().saturating_sub(IDS_KEPT_DAYS * 86_400);
-    for (id, t, finished, late) in over {
+    for (id, t, finished) in over {
         // It isn't tried again now, whatever is answered or resumed.
         let waited = [FAILED, UNREACHED, STOPPED, ASKED, MIDWAY].map(Some);
-        // Its last commit went, and what is said is only of a remote set since.
-        let unread = t.why.as_deref() == Some(UNREAD);
-        let went = t.sent.is_some() && t.sent == t.tried && !late && !unread;
-        let gave_up = !t.over && !went && waited.contains(&t.why.as_deref());
+        let gave_up = !t.over && !t.moved && waited.contains(&t.why.as_deref());
         // What was finished had its last push before the server heard, and its agent may since have
         // gone on to another task in the same folder.
         let left = !t.over && !finished && t.why.is_none() && {
@@ -810,7 +818,7 @@ fn settle(shared: &Arc<Shared>, working: &[Working]) {
         let mut s = shared.lock();
         if left || gave_up {
             let why = if finished { FINISHED } else { ENDED };
-            if let Some(said) = s.backup.because(&id, Some(why)) {
+            if let Some(said) = s.backup.because(&id, Some(why), false) {
                 let _ = s.record(said);
             }
         }
@@ -819,7 +827,7 @@ fn settle(shared: &Arc<Shared>, working: &[Working]) {
         }
         let b = &mut s.backup;
         // What the owner chose not to save is no news to them.
-        let chosen = went || t.why.as_deref().is_none_or(|w| w == REFUSED);
+        let chosen = t.moved || t.why.as_deref().is_none_or(|w| w == REFUSED);
         if t.at < old || !left && chosen {
             b.saved.takes.remove(&id);
             b.tried.remove(&id);
@@ -869,8 +877,10 @@ fn round(shared: &Arc<Shared>, every: Every) {
                 bundle: None,
                 sent: None,
                 sent_to: None,
+                tip: None,
                 tried: None,
                 why: None,
+                moved: false,
                 over: false,
             });
             Free(shared.clone(), w.id.clone())

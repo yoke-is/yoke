@@ -51,8 +51,6 @@ pub struct Work<'a> {
     pub remote: &'a str,
     /// What this same agent's last push left on the task's branch there.
     pub last: Option<&'a str>,
-    /// An earlier agent's work there, which this one started from.
-    pub earlier: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +65,8 @@ pub enum Visibility {
 pub enum Pushed {
     /// The commit now on the task's branch.
     Commit(String),
+    /// `commit` is on the task's branch, under `tip`, which joins it to what was pushed before.
+    Joined { commit: String, tip: String },
     /// Nothing was committed since the last push.
     Nothing,
     /// The remote is public, or might be, and the project's owner hasn't said yes to it.
@@ -77,8 +77,6 @@ pub enum Pushed {
     Lost,
     /// The checkout is in the middle of a rebase or a bisect, so its commit isn't the agent's work yet.
     Midway,
-    /// The commit neither follows the last one pushed nor rewrites it.
-    Parted,
     /// The project's repository lacks part of its history, so it can't be pushed anywhere.
     Partial,
 }
@@ -434,26 +432,33 @@ impl Wip {
         Ok(repo)
     }
 
-    /// What became of `commit` in `folder`'s checkout, by its own record of where it has been: the
-    /// commit that amends, rebases and later commits led to from it. Going elsewhere, as a checkout
-    /// or a reset does, isn't followed.
-    fn became(&self, folder: &Path, commit: &str) -> Result<String, String> {
-        let list = ["reflog", "show", "--format=%H %gs", "HEAD", "--"];
-        let out = Self::ok(self.git(folder, &[], &list, LOCAL)?, "reading the reflog")?;
-        let steps: Vec<(&str, &str)> = out
-            .lines()
-            .rev()
-            .filter_map(|l| l.split_once(' '))
-            .collect();
-        let mut now = commit;
-        for pair in steps.windows(2) {
-            let ((from, _), (to, how)) = (pair[0], pair[1]);
-            let on = ["commit", "rebase", "pull", "merge", "cherry-pick", "revert"];
-            if from == now && on.iter().any(|w| how.starts_with(w)) {
-                now = to;
-            }
-        }
-        Ok(now.into())
+    /// A commit with the files of `commit`, on top of both it and `tip`: what an agent rewrote goes
+    /// on the branch without taking off what is there.
+    fn joined(&self, repo: &Path, tip: &str, commit: &str) -> Result<String, String> {
+        let who = [
+            "GIT_AUTHOR_NAME=Yoke",
+            "GIT_AUTHOR_EMAIL=yoke@localhost",
+            "GIT_COMMITTER_NAME=Yoke",
+            "GIT_COMMITTER_EMAIL=yoke@localhost",
+        ];
+        let tree = format!("{commit}^{{tree}}");
+        let said = "The agent's newer commits, in place of those saved before";
+        let join = [
+            "-c",
+            "commit.gpgsign=false",
+            "commit-tree",
+            &tree,
+            "-p",
+            tip,
+            "-p",
+            commit,
+            "-m",
+            said,
+        ];
+        Self::ok(
+            self.git(repo, &who, &join, LOCAL)?,
+            "joining the agent's newer commits to those saved before",
+        )
     }
 
     /// Bring `commit` from the project's repository into the node's.
@@ -606,8 +611,7 @@ impl Wip {
                 Err(e)
             };
         }
-        // Set only for a commit that isn't on top of the last one pushed.
-        let mut replaces = None;
+        let mut tip = commit.clone();
         if let Some(last) = work.last {
             let within = |a: &str, b: &str| {
                 self.within(&repo, a, b)
@@ -617,47 +621,32 @@ impl Wip {
                 return Ok(Pushed::Nothing);
             }
             if !within(last, &commit)? {
-                if let Some(theirs) = work.earlier {
-                    if within(theirs, last)? && !within(theirs, &commit)? {
-                        return Ok(Pushed::Behind);
-                    }
-                }
-                let now = self.became(work.folder, last)?;
-                if now == last || self.within(&repo, &now, &commit) != Some(true) {
-                    return Ok(Pushed::Parted);
-                }
-                replaces = Some(last);
+                tip = self.joined(&repo, last, &commit)?;
             }
         }
         if !holds() {
             return Ok(Pushed::Lost);
         }
         let over = format!("GIT_ALLOW_PROTOCOL={}", self.protocols);
-        let to = format!("{commit}:refs/heads/{branch}");
-        let send = |more: Option<&str>| {
-            let mut args = vec![
-                "push",
-                "--porcelain",
-                "--no-follow-tags",
-                "--recurse-submodules=no",
-            ];
-            args.extend(more);
-            args.extend(["--", work.remote, &to]);
-            self.git(&repo, &[&over], &args, NETWORK)
-        };
+        let to = format!("{tip}:refs/heads/{branch}");
+        // Never by force: what is on the branch stays there.
+        let args = [
+            "push",
+            "--porcelain",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            "--",
+            work.remote,
+            &to,
+        ];
+        let out = self.git(&repo, &[&over], &args, NETWORK)?;
         let behind = |l: &str| {
             l.starts_with('!')
-                && ["(fetch first)", "(non-fast-forward)", "(stale info)"]
+                && ["(fetch first)", "(non-fast-forward)"]
                     .iter()
                     .any(|why| l.contains(why))
         };
         let refused = |out: &Output| !out.success() && out.stdout.lines().any(behind);
-        let mut out = send(None)?;
-        // An agent may amend what was already pushed. That replaces the branch only while it is
-        // exactly where this agent's last push left it.
-        if let Some(c) = replaces.filter(|_| refused(&out)) {
-            out = send(Some(&format!("--force-with-lease=refs/heads/{branch}:{c}")))?;
-        }
         if refused(&out) {
             return Ok(Pushed::Behind);
         }
@@ -668,12 +657,16 @@ impl Wip {
         // Keeps git from clearing out what the next push is compared with.
         let sent = format!("refs/sent/{}", work.task);
         if let Err(e) = self
-            .git(&repo, &[], &["update-ref", &sent, &commit], LOCAL)
+            .git(&repo, &[], &["update-ref", &sent, &tip], LOCAL)
             .and_then(|out| Self::ok(out, "keeping what was pushed"))
         {
             eprintln!("yoked: {e}");
         }
-        Ok(Pushed::Commit(commit))
+        Ok(if tip == commit {
+            Pushed::Commit(commit)
+        } else {
+            Pushed::Joined { commit, tip }
+        })
     }
 }
 
@@ -757,10 +750,9 @@ mod tests {
                 git_dir: &self.at("project/.git"),
                 remote: &self.remote,
                 last: last.as_deref(),
-                earlier: None,
             };
             let done = self.wip.push(&work, &|_| seen, &|| holds);
-            if let Ok(Pushed::Commit(c)) = &done {
+            if let Ok(Pushed::Commit(c) | Pushed::Joined { tip: c, .. }) = &done {
                 *self.last.borrow_mut() = Some(c.clone());
             }
             done
@@ -793,18 +785,25 @@ mod tests {
         assert_eq!(r.push(), Ok(Pushed::Nothing));
         let c = commit(&agent, "more");
         assert_eq!(r.push(), Ok(Pushed::Commit(c)));
-        git(&agent, &["commit", "-q", "--amend", "-m", "reworded"]);
-        let c = git(&agent, &["rev-parse", "HEAD"]);
-        assert_eq!(r.push(), Ok(Pushed::Commit(c.clone())));
-        assert_eq!(git(&remote, &["rev-parse", "yoke/t-1"]), c);
         // The branch was deleted, then this Mac went down after a push but before saving it.
         git(&remote, &["branch", "-q", "-D", "yoke/t-1"]);
         let c = commit(&agent, "again");
         assert_eq!(r.push(), Ok(Pushed::Commit(c)));
         commit(&agent, "unsaved");
         git(&agent, &["push", "-q", &r.remote, "HEAD:yoke/t-1"]);
-        let next = commit(&agent, "after");
-        assert_eq!(r.push(), Ok(Pushed::Commit(next)));
+        let c = commit(&agent, "after");
+        assert_eq!(r.push(), Ok(Pushed::Commit(c.clone())));
+        git(&agent, &["commit", "-q", "--amend", "-m", "reworded"]);
+        let reworded = git(&agent, &["rev-parse", "HEAD"]);
+        let Ok(Pushed::Joined { commit: sent, tip }) = r.push() else {
+            panic!("it isn't on top of the last")
+        };
+        assert_eq!(sent, reworded);
+        let on = |what: &str| git(&remote, &["rev-parse", what]);
+        assert_eq!(on("yoke/t-1"), tip);
+        // What went before stays, and the files are the agent's own.
+        assert_eq!((on("yoke/t-1^1"), on("yoke/t-1^2")), (c, reworded.clone()));
+        assert_eq!(on("yoke/t-1^{tree}"), on(&format!("{reworded}^{{tree}}")));
     }
 
     #[test]
@@ -964,7 +963,6 @@ mod tests {
             git_dir: &r.at("project/.git"),
             remote: &r.remote,
             last: None,
-            earlier: None,
         };
         let see = |_: &str| {
             asked.set(true);
@@ -1059,7 +1057,6 @@ mod tests {
             git_dir: &dot,
             remote: &r.remote,
             last: None,
-            earlier: None,
         };
         // Swapped once everything was looked at.
         let look = |_: &str| {
