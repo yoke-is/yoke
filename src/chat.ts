@@ -17,7 +17,7 @@ import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
-import { noteThread } from "./attention";
+import { bringIntoView, noteThread } from "./attention";
 import { inlineImages } from "./chatImages";
 import { newMessageId } from "./messageIdLogic";
 import { hasCompactMemoryId, withMemoryKeys } from "./memoryIdLogic";
@@ -25,7 +25,7 @@ import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
-import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
+import { callOwner, isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
 import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
@@ -64,7 +64,8 @@ export const chat = {
   beadsUnread: new Map<string, Map<string, ChatEvent>>(),
   /** Each project's beads' columns, for a chip's status dot. */
   beadColumns: new Map<string, Map<string, Column>>(),
-  /** Each project's chat messages that its beads cite, with the citing beads' ids. */
+  /** Each project's chat messages that its beads cite, with the citing beads' ids; no entry until
+   *  the project's task list has been read. */
   filedFor: new Map<string, Map<string, string[]>>(),
   /** Each project's in-progress beads by assignee, for an agent's task pill. */
   beadClaims: new Map<string, Map<string, string>>(),
@@ -201,6 +202,8 @@ export function resetTracker(p: Project) {
   noted.delete(p.id);
   noteBeads(p.id, []);
   noted.delete(p.id);
+  // Which asks the new tracker's tasks cite isn't known until it is read.
+  chat.filedFor.delete(p.id);
   void loadBeadIds(p.id);
 }
 
@@ -557,7 +560,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
 export async function steerMessage(p: Project, text: string, context?: string): Promise<boolean> {
   const why = steerRefusal(roleIn(p.id), routeIn(p, text), context, state.joined?.access);
   if (typeof why === "string") {
-    chat.sendError.set(p.id, why);
+    chat.sendError.set(p.id, callOwner(why, p.id));
     render();
     return false;
   }
@@ -631,13 +634,16 @@ export async function goOn(p: Project, to: string, cook: string): Promise<boolea
 
 /**
  * "@help" in `p`'s thread, as the user, and Help's greeting. With no Concierge to answer (a fresh install,
- * a guest, a kitchen that's down), the "Report a problem" dialog opens instead.
+ * a guest, a kitchen that's down), the "Report a problem" dialog opens instead. Both lines are in General,
+ * which the chat then shows at the greeting, whatever channel or thread it was asked from.
  */
 export async function startHelp(p: Project | undefined): Promise<boolean> {
   if (!p || !conciergeUp(p, roleIn(p.id), state.status.get(p.id))) return (openReport(), true);
   const id = `help${Date.now()}`;
   if (!(await record(p, { type: "bot", id, at: Date.now(), alias: "help", role: "me", from: "me", text: "@help" }))) return false;
-  return record(p, helpLine(id, GREETING));
+  const saved = await record(p, helpLine(id, GREETING));
+  if (state.selected === p.id && state.mode.kind === "view" && state.view === "chat") bringIntoView(p.id, `${id}#0`);
+  return saved;
 }
 
 /** A line from Help in turn `id`. */
@@ -781,7 +787,7 @@ export async function agentRequestAction(p: Project, id: string, action: "cancel
     return null;
   } catch (error) {
     await poll(p.id);
-    return agentActionError(error);
+    return callOwner(agentActionError(error), p.id);
   } finally {
     agentActions.delete(key);
     render();
@@ -1014,6 +1020,13 @@ export function replaceThread(id: string, events: ChatEvent[]) {
   noteThread(id, copy, viewerIn(id));
 }
 
+/** Read a joined project's channels again, after its messages: a message that came since the last
+ *  read would show in General until the next one. */
+export async function readJoined(id: string) {
+  const joined = await call<GuestView | null>("guest_view").catch(() => null);
+  if (joined?.room === id && state.joined?.room === id) state.joined = joined;
+}
+
 /** Drop a project's thread once this Mac has left it: joined again, it is read afresh. */
 export function forgetThread(id: string) {
   for (const m of [chat.threads, savedCopies, held, roomCounted]) m.delete(id);
@@ -1117,6 +1130,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     const requests = isGuestIn(id) ? [] : agent_requests;
     const requestChanged = requests !== undefined && JSON.stringify(chat.agentRequests.get(id) ?? []) !== JSON.stringify(requests);
     if (requests) chat.agentRequests.set(id, requests);
+    if (isGuestIn(id)) await readJoined(id);
     const took = takeLines(id, sent, polled);
     const events = took.copy;
     let errorsChanged = activityChanged;
