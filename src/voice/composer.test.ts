@@ -797,6 +797,53 @@ describe("the format buttons", () => {
     vc.el.remove();
   });
 
+  it("sends words typed after a code block's fence on a line of their own, where they show", async () => {
+    const sent: string[] = [];
+    const backend = { status: async () => ({ available: false }), onEvent: async () => () => {} } as unknown as VoiceBackend;
+    const vc = createVoiceComposer({ send: (words) => void sent.push(words), backend, format: true, prefs: { get: () => null, set: () => {} } });
+    document.body.append(vc.el);
+    await flush();
+    const box = vc.el.querySelector<TextBox>(".vc-text")!;
+    for (const [draft, want] of [
+      ["```\nnpm ci\n``` then tell me", "```\nnpm ci\n```\nthen tell me"],
+      ["> ```\n> a\n> ```docs\nb", "> ```\n> a\n> ```\n> docs\nb"],
+      ["```\na\n```b\n~~~\nc\n~~~ d", "```\na\n```\nb\n~~~\nc\n~~~\nd"],
+      ["```js\na\n```", "```js\na\n```"],
+      // A name there was no mention in the box, so it isn't made one on the way out.
+      ["```\na\n``` @app look", "```\na\n``` @app look"],
+      ["```\na\n````", "```\na\n````"],
+      ["```\nnever closed", "```\nnever closed"],
+    ]) {
+      sent.length = 0;
+      box.setRangeText(draft, 0, box.value.length, "end");
+      vc.controller.sendNow();
+      await flush();
+      expect(sent).toEqual([want]);
+    }
+    // Typed there, they go to the next line at once, and one Undo takes them back out.
+    const put = (words: string) => {
+      box.focus();
+      const at = document.getSelection()!.getRangeAt(0);
+      at.insertNode(document.createTextNode(words));
+      document.getSelection()!.collapseToEnd();
+      box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+    };
+    for (const [draft, words, now] of [
+      ["```\nnpm ci\n```", "t", "```\nnpm ci\n```\nt"],
+      ["```\nnpm ci\n``` ", "@app", "```\nnpm ci\n```\n@app"],
+      ["> ```\n> a\n> ```", "t", "> ```\n> a\n> ```\n> t"],
+      ["```\nnpm ci\n```", " ", "```\nnpm ci\n``` "],
+      ["```", "js", "```js"],
+    ]) {
+      box.setRangeText(draft, 0, box.value.length, "end");
+      put(words);
+      expect(box.value).toBe(now);
+      expect(box.selectionStart).toBe(now.length);
+      expect(box.selectionEnd).toBe(now.length);
+    }
+    vc.el.remove();
+  });
+
   it("leaves an empty last list item out of what is sent", async () => {
     const sent: string[] = [];
     const backend = { status: async () => ({ available: false }), onEvent: async () => () => {} } as unknown as VoiceBackend;

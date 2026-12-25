@@ -197,6 +197,18 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.deepEqual(await back.locator('strong').allInnerTexts(), ['Deleted once']);
       assert.ok(!(await back.innerText()).includes('*'), await back.innerText());
 
+      // Words typed right after a code block show under it.
+      await clear();
+      await page.getByRole('button', { name: 'Code block' }).click();
+      await page.keyboard.type('npm ci');
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('End');
+      await page.keyboard.type(' then tell me');
+      await page.keyboard.press('Enter');
+      const under = page.locator('.msg.me .bubble').filter({ hasText: 'npm ci' }).last();
+      await under.waitFor();
+      assert.ok((await under.innerText()).includes('then tell me'), await under.innerText());
+
       // Clearing words takes the marks around them along.
       await clear();
       await page.keyboard.press(`${mod}+b`);

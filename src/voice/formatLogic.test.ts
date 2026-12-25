@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatSpans } from "../markdown";
-import { endsAfter, followEnds, formatsAt, nextItem, press as pressIn, spaceAt, tidied, toggleFormat, unpaired, type DraftEdit, type Ends, type Format } from "./formatLogic";
+import { endsAfter, followEnds, formatsAt, nextItem, press as pressIn, spaceAt, tidied, toggleFormat, toSend, unpaired, type DraftEdit, type Ends, type Format } from "./formatLogic";
 
 /** A draft with its selection written in it: `|` at a caret, or `[` and `]` around the selected words. */
 const read = (s: string) => {
@@ -97,6 +97,23 @@ describe("inline formats", () => {
     // Well under a second; reading the whole draft again for each line takes over 30.
     expect((process.cpuUsage().user - start) / 1000).toBeLessThan(10_000);
     expect(edit.insert.startsWith(starts)).toBe(true);
+  }, 60_000);
+
+  it("doesn't hold up the box over a thousand lines with two formats on each", () => {
+    const go = (text: string, e: DraftEdit) => text.slice(0, e.start) + e.insert + text.slice(e.end);
+    const words = "words here\n".repeat(1000).trimEnd();
+    const start = process.cpuUsage().user;
+    const bold = pressIn(words, 0, words.length, "strong", [])!;
+    let text = go(words, bold.edit);
+    const both = pressIn(text, bold.edit.from, bold.edit.to, "em", bold.ends)!;
+    text = go(text, both.edit);
+    expect(text.startsWith("***words here***\n***")).toBe(true);
+    expect(both.ends).toHaveLength(2000);
+    expect(unpaired(both.ends, text, text.slice(0, -1), text.length - 1)).not.toBeNull();
+    expect(toSend(text, both.ends)).toBe(text);
+    expect(go(text, pressIn(text, both.edit.from, both.edit.to, "em", both.ends)!.edit)).toBe(go(words, bold.edit));
+    // Under half a second; reading the whole draft again for each line takes over 20.
+    expect((process.cpuUsage().user - start) / 1000).toBeLessThan(5_000);
   }, 60_000);
 
   it("leaves a code block alone from its end too, closed or still open", () => {

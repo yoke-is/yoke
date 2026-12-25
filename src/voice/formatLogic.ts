@@ -210,18 +210,21 @@ function closingAt(text: string, at: number): FormatSpan | undefined {
   return [...pairs.map((p) => ({ ...p, end: p.end - 1 })), ...held].find((s) => s.end - s.close === at);
 }
 
-/** `ends` as the draft reads: each where its format's closing mark begins, with that format. */
-function settled(ends: Ends, text: string): { at: number; span?: FormatSpan }[] {
-  const out: { at: number; span?: FormatSpan }[] = [];
-  // After a letter the draft as it stands says which format ends there, in one read for all of them.
+/** `ends` as the draft reads: each where its format's closing mark begins, with that format. A `sure`
+ *  one has neither a space nor an empty pair before it, so there is nothing to tidy at it. */
+function settled(ends: Ends, text: string): { at: number; span?: FormatSpan; sure: boolean }[] {
+  const out: { at: number; span?: FormatSpan; sure: boolean }[] = [];
+  // After a letter, and in the marks right after such an end, the draft as it stands says which format
+  // ends there: one read for all of them.
   const plain = new Map<number, FormatSpan>();
   if (ends.length) for (const s of formatSpans(text)) if (isInline(s.kind)) plain.set(s.end - s.close, s);
   let past = -1;
   for (const at of [...new Set(ends)].sort((a, b) => a - b)) {
     // Inside the mark before it: no end of its own.
     if (at < past) continue;
-    const span = (/[^\s*_~`]/.test(text[at - 1] ?? "") && plain.get(at)) || closingAt(text, at);
-    out.push({ at, span });
+    const read = /[^\s*_~`]/.test(text[at - 1] ?? "") || (at === past && out[out.length - 1].sure) ? plain.get(at) : undefined;
+    const span = read ?? closingAt(text, at);
+    out.push({ at, span, sure: !!read });
     if (span) past = span.end;
   }
   return out;
@@ -272,14 +275,47 @@ export function unpaired(ends: Ends, was: string, now: string, caret: number): F
 
 /** The draft to send: `tidied`, and without an empty item on its last line, whose marker would show as
  *  words once the space after it is trimmed. A number alone can be words ("2024. "), so it goes only
- *  where it carries on the list above. */
+ *  where it carries on the list above. Words after a code block's fence go below it. */
 export function toSend(text: string, ends: Ends): string {
-  const now = tidied(text, ends);
+  const now = belowFences(tidied(text, ends));
   const last = now.lastIndexOf("\n");
   const next = last < 0 ? "" : nextMarker(now.slice(now.lastIndexOf("\n", last - 1) + 1, last));
   const line = now.slice(last + 1);
   const bullet = now.slice(0, Math.max(last, 0)).trim() !== "" && /^[-*+]\s+$/.test(line.slice(LEAD.exec(line)![0].length));
   return bullet || (next && line === next) ? now.slice(0, last) : now;
+}
+
+/** The words after the closing fence of `block` moved to the next line: the chat draws none there. */
+function fenceBreak(text: string, block: FormatSpan): DraftEdit | null {
+  if (block.kind !== "fence" || !block.close) return null;
+  const start = text.lastIndexOf("\n", block.end - 1) + 1;
+  const { quote, after } = fenceTail(text.slice(start, block.end));
+  if (!/[^\s`~]/.test(after)) return null;
+  const end = block.end - after.length;
+  const from = start + text.slice(start, end).trimEnd().length;
+  return { start: from, end, insert: `\n${quote}`, from: block.end, to: block.end };
+}
+
+/** What typing at `caret` leaves to do after a code block's closing fence, so that the words show. */
+export function belowFence(text: string, caret: number, ends: Ends): Followed | null {
+  const line = linesAt(text, caret, caret)[0];
+  if (!/^[\s>]*(?:```|~~~)/.test(text.slice(line.start, line.end))) return null;
+  const block = formatSpans(text).find((s) => s.kind === "fence" && s.close && line.start < s.end && s.end <= line.end);
+  const edit = block && fenceBreak(text, block);
+  if (!edit || caret < edit.end) return null;
+  const to = caret + edit.insert.length - (edit.end - edit.start);
+  return { edit: { ...edit, from: to, to }, ends: endsAfter(ends, edit, "", false) };
+}
+
+/** `text` with the words after each code block's fence below it, unless a name there would then be
+ *  mentioned: the box showed the message going to no one new. */
+function belowFences(text: string): string {
+  let out = text;
+  for (const s of [...formatSpans(text)].reverse()) {
+    const edit = fenceBreak(text, s);
+    if (edit) out = out.slice(0, edit.start) + edit.insert + out.slice(edit.end);
+  }
+  return out === text || authoredMentions(out).join() !== authoredMentions(text).join() ? text : out;
 }
 
 /** What the item after the one on `line` begins with, or "" when `line` is no item. */
@@ -293,7 +329,7 @@ function nextMarker(line: string): string {
  *  which would show beside one, and a pair with no words goes. Marks a person typed stay as they are. */
 export function tidied(text: string, ends: Ends): string {
   // The inner of two formats first: an empty pair hides the spaces of the one it is in.
-  for (let left = [...ends].sort((a, b) => a - b); left.length; ) {
+  for (let left = settled(ends, text).filter((e) => !e.sure).map((e) => e.at); left.length; ) {
     const now = tidiedAt(text, left[0]);
     left = [...followEnds(left.slice(1), text, now)];
     text = now;
@@ -302,8 +338,6 @@ export function tidied(text: string, ends: Ends): string {
 }
 
 function tidiedAt(text: string, at: number): string {
-  // Only a space or another mark before it leaves anything to do.
-  if (/[^\s*_~`]/.test(text[at - 1] ?? "")) return text;
   const { pairs, held } = atCaret(text, at);
   const pair = pairs[pairs.length - 1];
   if (pair) {
@@ -326,7 +360,9 @@ export function press(text: string, start: number, end: number, f: Format, ends:
   const all = start !== end || f === "fence";
   const list = !all && (f === "ul" || f === "ol") ? text.lastIndexOf("\n", start - 1) + 1 : null;
   let [left, from, to, still] = [text, start, end, ends];
+  const sure = new Set(settled(ends, text).filter((e) => e.sure).map((e) => e.at));
   for (const at of [...ends].sort((a, b) => b - a)) {
+    if (sure.has(at)) continue;
     if (list !== null ? at !== list : !all && at === start) continue;
     const next = tidied(left, [at]);
     if (next === left) continue;
@@ -591,14 +627,20 @@ function toggleList(text: string, start: number, end: number, f: "ol" | "ul"): D
   return asEdit(text, changes, { start, end });
 }
 
+/** The words on a code block's closing line, and the quote they are in: a line that starts with the
+ *  fence closes the block, with words after it or not. */
+function fenceTail(line: string): { quote: string; after: string } {
+  const [, quote, after] = /^((?: {0,3}>(?: |$))*)\s*(?:`+|~+)?\s*([^]*)$/.exec(line)!;
+  return { quote, after };
+}
+
 function toggleFence(text: string, start: number, end: number): DraftEdit | null {
   const spans = formatSpans(text);
   const on = spans.find((s) => s.kind === "fence" && covers(s, { start, end }));
   if (on) {
     const last = on.close ? text.lastIndexOf("\n", on.end - 1) : on.end;
     const first = Math.min(on.start + on.open, last);
-    // A line that starts with the fence closes the block, with words after it or not: those stay.
-    const [, quote, after] = /^((?: {0,3}>(?: |$))*)\s*(?:`+|~+)?\s*([^]*)$/.exec(on.close ? text.slice(last + 1, on.end) : "")!;
+    const { quote, after } = fenceTail(on.close ? text.slice(last + 1, on.end) : "");
     const insert = text.slice(first, last) + (after ? `\n${quote}${after}` : "");
     const put = (n: number) => on.start + (after && n > last ? insert.length - Math.min(after.length, on.end - n) : Math.max(0, Math.min(last - first, n - first)));
     return { start: on.start, end: on.end, insert, from: put(start), to: put(end) };
