@@ -269,8 +269,9 @@ pub(super) enum Holding {
     /// The swarm says a pause cut off its turn, and its agent is there and neither blocked nor
     /// paused now. The agent had it, and may have done some of it; the swarm won't hand it out again.
     CutOff,
-    /// Anything else: interrupted, held, gone, its agent paused or left, or the swarm can't be read
-    /// or doesn't say. It may have arrived, or its agent may be held, so nothing goes on its own.
+    /// The swarm can't be read now.
+    Unread,
+    /// Anything else: interrupted, held, gone, its agent paused or left, or the swarm doesn't say. It may have arrived, or its agent may be held, so nothing goes on its own.
     Unknown,
 }
 
@@ -279,7 +280,7 @@ pub(super) fn holding(bridge: &KitchenBridge, project: &Project, ticket: &str) -
         Ok(record) => record,
         Err(e) => {
             eprintln!("yoke: reading ticket {ticket} in {}: {e}", project.id);
-            return Holding::Unknown;
+            return Holding::Unread;
         }
     };
     let pickup = record.pickup(ticket);

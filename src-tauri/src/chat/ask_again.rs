@@ -79,6 +79,15 @@ pub(super) struct Held {
     taken: HashMap<String, u64>,
 }
 
+impl Held {
+    /// The swarm, or its agent's screen, couldn't be read at `now`. An agent seen at work on the message lately still counts
+    /// as that; otherwise Yoke can't go on by itself.
+    fn unread(&mut self, now: u64) {
+        self.working &= now.saturating_sub(self.worked) < LOOK_MS;
+        (self.stuck, self.prompt, self.looked) = (!self.working, false, now);
+    }
+}
+
 /// The host's unanswered messages in a thread that Yoke goes on asking about by itself.
 #[derive(Default)]
 pub(super) struct StillAsking {
@@ -190,6 +199,13 @@ impl Threads {
         held.working &= !stuck;
     }
 
+    /// Keeps that what `message`'s agent is doing couldn't be read at `now`.
+    fn set_unread(&self, thread: &str, message: &str, now: u64) {
+        let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
+        let held = all.entry(format!("{thread}/{message}")).or_default();
+        held.unread(now);
+    }
+
     /// Keeps that `message` waits for its agent's prompt to be answered, as seen at `now`.
     fn set_at_prompt(&self, thread: &str, message: &str, now: u64) {
         let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
@@ -219,8 +235,7 @@ impl Threads {
         let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
         let held = all.entry(format!("{thread}/{message}")).or_default();
         let Ok(turn) = turn else {
-            held.working &= now.saturating_sub(held.worked) < LOOK_MS;
-            held.stuck = !held.working;
+            held.unread(now);
             return None;
         };
         held.working = turn.is_some_and(|turn| {
@@ -346,8 +361,12 @@ impl Threads {
             let seen = if let Some(ticket) = crate::waiting::ticket_of(bridge.store().dir(), &id) {
                 (bridge.store().get_project(&to).map_err(BridgeError::from)).map(|project| {
                     let holding = pickup::holding(bridge, &project, &ticket);
-                    let stuck =
-                        matches!(holding, pickup::Holding::Unknown | pickup::Holding::CutOff);
+                    let stuck = matches!(
+                        holding,
+                        pickup::Holding::Unread
+                            | pickup::Holding::Unknown
+                            | pickup::Holding::CutOff
+                    );
                     self.set_stuck(thread, &id, stuck, now);
                 })
             } else {
@@ -533,6 +552,10 @@ impl Threads {
             })
         };
         let has = holding == pickup::Holding::Has;
+        if retry.is_some() && holding == pickup::Holding::Unread {
+            self.set_unread(thread, message, now);
+            return Ok(None);
+        }
         if retry.is_some() {
             self.set_stuck(thread, message, holding == pickup::Holding::Unknown, now);
         }
@@ -550,7 +573,7 @@ impl Threads {
                     return Ok(None);
                 }
                 Err(_) => {
-                    self.set_stuck(thread, message, true, now);
+                    self.set_unread(thread, message, now);
                     return Ok(None);
                 }
             }
@@ -579,7 +602,10 @@ impl Threads {
             return Ok(None);
         }
         // Not known to have failed, the copy that went before may be with the agent, or was.
-        if matches!(holding, pickup::Holding::Unknown | pickup::Holding::CutOff) {
+        if matches!(
+            holding,
+            pickup::Holding::Unread | pickup::Holding::Unknown | pickup::Holding::CutOff
+        ) {
             self.may_have_arrived(thread, message);
         }
         let maybe_sent = {
@@ -1455,15 +1481,54 @@ mod tests {
         assert!(dir.join("status-fails").exists());
         assert_eq!(at_work(&s, 100), ["m1"], "as last seen");
 
-        // It wrote a note, which shows it has the message without a read; then none works for long.
+        // No read works, the one of whether it has the message included.
         fs::remove_file(dir.join("on-status")).unwrap();
-        reply(&s, "m1", 101, false);
-        assert_eq!(retries(&s, 110, 600), Vec::<u64>::new());
+        assert_eq!(went(&s, [130, 160]), Vec::<u64>::new());
+        assert_eq!(asking(&s, 160), ["m1"]);
+        assert_eq!(at_work(&s, 160), ["m1"], "as last seen");
+        // Between retries too, and it is looked at again soon.
+        s.unreadable(false);
+        assert_eq!(went(&s, [190]), Vec::<u64>::new());
+        s.unreadable(true);
+
+        // It wrote a note, which shows it has the message without a read; then none works for long.
+        reply(&s, "m1", 191, false);
+        assert_eq!(retries(&s, 200, 600), Vec::<u64>::new());
         assert!(at_work(&s, 600).is_empty(), "nobody can tell any more");
         assert!(asking(&s, 600).is_empty(), "so the person can ask");
         s.unreadable(false);
         assert_eq!(retries(&s, 610, 700), Vec::<u64>::new());
         assert_eq!(at_work(&s, 700), ["m1"]);
+    }
+
+    #[test]
+    fn a_swarm_that_stays_unreadable_leaves_an_agent_last_seen_at_work_to_the_person() {
+        let s = Swarm::on(LOCAL);
+        to_basil(&s);
+        s.says(&[("basil", on("t0"))], &[("t0", "basil", "delivered")]);
+        assert_eq!(retries(&s, 0, 100), Vec::<u64>::new());
+        s.unreadable(true);
+        assert_eq!(retries(&s, 110, 350), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 350), ["m1"]);
+        assert_eq!(retries(&s, 360, 500), Vec::<u64>::new());
+        assert!(at_work(&s, 500).is_empty());
+        assert!(asking(&s, 500).is_empty());
+    }
+
+    #[test]
+    fn a_screen_on_another_mac_that_cannot_be_read_for_a_moment_leaves_an_agent_at_work() {
+        let s = Swarm::on("box");
+        to_basil(&s);
+        s.says(&[("basil", on("t0"))], &[("t0", "basil", "delivered")]);
+        let peek = s.rig.dir.path().join("peek.json");
+        fs::write(&peek, r#"{"state": "working", "lines": ["Editing"]}"#).unwrap();
+        assert_eq!(retries(&s, 0, 100), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 100), ["m1"]);
+        fs::write(&peek, "not json").unwrap();
+        assert_eq!(retries(&s, 110, 350), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 350), ["m1"], "as last seen");
+        assert_eq!(retries(&s, 360, 500), Vec::<u64>::new());
+        assert!(asking(&s, 500).is_empty(), "so the person can ask");
     }
 
     #[test]
