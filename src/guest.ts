@@ -484,9 +484,10 @@ function signUpForCreate() {
   signedIn("make a project on yoke.is", () => toStep("yoke"));
 }
 
-/** Goes on to naming the project someone left to sign in for. Called only once someone is signed
- *  in: the page is drawn signed out on the way to sign-in and back. */
+/** Goes on to naming the project someone left to sign in for, once someone is signed in: the page
+ *  is drawn signed out on the way to sign-in and back. */
 function resumeCreate() {
+  if (!signedInPerson()) return;
   const left = Number(sessionStorage.getItem(CREATE_AFTER_SIGN_IN));
   if (!left) return;
   sessionStorage.removeItem(CREATE_AFTER_SIGN_IN);
@@ -507,7 +508,7 @@ export function webStartShown(): boolean {
 }
 
 function webStartView(enter: () => void, person: boolean): HTMLElement {
-  if (person) resumeCreate();
+  resumeCreate();
   const section = (title: string, ...body: (Node | null)[]) => h("section", { class: `add-form web-start web-start-${webStep}` }, h("h2", {}, title), ...body);
   switch (webStep) {
     case "choose": return section("Start", h("div", { class: "web-choices" },

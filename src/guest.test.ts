@@ -172,6 +172,16 @@ describe("the web app's window once signed in", () => {
     expect(opens()).toBe(2);
   });
 
+  it("keeps a Create left for sign-in while still signed out, also when the window comes back to the front", async () => {
+    const { loadInvitations } = await import("./guest");
+    sessionStorage.setItem("yoke.web.createAfterSignIn", String(Date.now()));
+    app.state.projects = [onMac];
+    app.state.selected = "mac";
+    app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [], failed: false } : cmd === "list_projects" ? [{ ...onMac, on_mac: undefined }] : null);
+    await loadInvitations();
+    expect(sessionStorage.getItem("yoke.web.createAfterSignIn")).not.toBeNull();
+  });
+
   it("lists the projects when only the window's first read of them failed", async () => {
     const { loadInvitations } = await import("./guest");
     app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [], failed: false } : cmd === "list_projects" ? [onMac] : null);
