@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import fixture from "../test-fixtures/ship-board.json";
 import {
@@ -144,4 +145,10 @@ it("names the repository, the ones left out, and why there is none to show", () 
     "Read from GitHub just now", "Read from GitHub just now", "Read from GitHub 1 minute ago", "Read from GitHub 1 minute ago",
     "Read from GitHub 1 hour ago", "Read from GitHub 2 hours ago",
   ]);
+});
+
+it("counts delivered ones against the limit the Mac's reader keeps", () => {
+  // `allMerged` is wrong as soon as the two differ.
+  const reader = readFileSync(new URL("../src-tauri/src/pull_requests/ship_board.rs", import.meta.url), "utf8");
+  expect(reader).toMatch(/^const MOST_DELIVERED: usize = 100;$/m);
 });
