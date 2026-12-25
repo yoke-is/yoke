@@ -54,6 +54,25 @@ describe("what only the host sees", () => {
   });
 });
 
+describe("a message to an Owner's own agent", () => {
+  it("shows under it how it stands, only the newest, until the answer opens its thread", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    const line = (role: "me" | "note" | "bot", at: number, text: string) => ({ type: "bot" as const, id: "b1", at, alias: "finch", role, from: role === "me" ? "me" : "finch (Dana's agent)", text });
+    const show = (...events: ReturnType<typeof line>[]) => {
+      chat.threads.set("p", events);
+      return [...chatView(p as never).querySelectorAll(".working.note")].map((n) => n.textContent);
+    };
+    const asked = line("me", 1, "@finch check the page");
+    const waits = line("note", 2, "Waiting for Dana to approve this for finch.");
+    const has = line("note", 3, "finch has this and will answer here.");
+    expect(show(asked, waits)).toEqual(["Waiting for Dana to approve this for finch."]);
+    expect(show(asked, waits, has)).toEqual(["finch has this and will answer here."]);
+    expect(show(asked, waits, has, line("bot", 4, "It works."))).toEqual([]);
+  });
+});
+
 describe("cancelling a message still being worked on", () => {
   const sent = { type: "sent", id: "m1", at: Date.now(), text: "Rewrite the relay", to: "p", label: "Concierge" } as const;
 
@@ -190,6 +209,7 @@ describe("a message sent to several agents", () => {
     const [build, ops] = sent(Date.now() - 11 * 60_000);
     app.state.projects = [p];
     chat.threads.set("p", [build, ops, { type: "reply", id: ops.id, at: Date.now(), file: "ops.md", seq: null, is_final: true, text: "The relay is healthy." }]);
+    chat.stillAsking.set("p", new Set());
     app.call.mockClear();
     app.call.mockImplementation((async () => ({ type: "asked_again", id: build.id, at: Date.now(), resent: false })) as never);
 

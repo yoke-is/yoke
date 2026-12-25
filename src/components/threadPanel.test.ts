@@ -235,6 +235,40 @@ describe("the thread panel", () => {
     expect(box().value).toBe("for the channel");
   });
 
+  it("puts words that didn't go back in the channel's box from an open thread, never over what is drafted there or in the thread", async () => {
+    const { to, openThread } = await start();
+    const { editAgain } = await import("./composer");
+    write("for the channel");
+    await to("a");
+    write("for the logo");
+    expect(editAgain(p as never, "@finch look")).toBe("Send or clear what's in the channel's message box first, then press Edit.");
+    expect(box().value).toBe("for the logo");
+    await to(null);
+    expect(box().value).toBe("for the channel");
+    write("");
+    await to("a");
+    expect(editAgain(p as never, "@finch look")).toBeNull();
+    app.render();
+    await flush();
+    expect(openThread("p")).toBeNull();
+    expect(box().value).toBe("@finch look");
+    await to("a");
+    expect(box().value).toBe("for the logo");
+  });
+
+  it("doesn't put words that didn't go over a thread's while its reply is still going", async () => {
+    const { to } = await start();
+    const { editAgain } = await import("./composer");
+    call.mockImplementation((cmd) => (cmd === "chat_send" ? new Promise(() => {}) : Promise.resolve(null)));
+    await to("a");
+    write("in the thread");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    write("next reply");
+    expect(editAgain(p as never, "@finch look")).toBe("Your reply in the thread is still sending. Press Edit again once it has gone.");
+    expect(box().value).toBe("next reply");
+  });
+
   it("answers the first message where nothing has answered it", async () => {
     const { to } = await start();
     await to("z");
