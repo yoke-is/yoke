@@ -1506,7 +1506,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (path === "/leave" && method === "POST") {
       if (caller.user === this.meta("owner")) return error("is_host", 409);
-      // Their chain stays (K7) until a removal, or until they delete their account (`keepsChain`).
+      // Their chain stays (K7) until a removal, or until they delete their account (`keepsAnyOf`).
       const ended = this.takeOut(caller.user, 4001, "unauthorized", "keep");
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member: caller.user, left: true });
       await this.unnote(ended ?? []);
@@ -1830,9 +1830,11 @@ export class Room extends DurableObject<RoomEnv> {
     return !!this.meta("tasks_on_server") && !this.meta("shares_closed");
   }
 
-  /** Whether this room holds a device chain of `user`'s, as it does for someone who left (K7). */
-  keepsChain(user: string): boolean {
-    return this.exists() && hasChain(this.sql, user);
+  /** Whether this room holds anything `forgetJoined` would delete for `user`: a device chain, as it does
+   *  for someone who left (K7), or their membership and details, as it does once its creator's account is gone. */
+  keepsAnyOf(user: string): boolean {
+    return this.exists() && (hasChain(this.sql, user)
+      || this.sql.exec("SELECT 1 FROM members WHERE id = ?1 UNION ALL SELECT 1 FROM people WHERE id = ?1 LIMIT 1", user).toArray().length > 0);
   }
 
   /** This project in `user`'s list. Why not, when it isn't: they aren't in it, it isn't on the server,
