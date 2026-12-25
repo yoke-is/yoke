@@ -1,6 +1,7 @@
 import { Library, Maximize2, Minimize2, X } from "lucide";
 import type { CanvasAdapter, CanvasEditor } from "../canvas/adapter";
 import { connectionPauseReason } from "../stopSignal";
+import { captionOf } from "../attachLogic";
 import { button, h } from "../dom";
 import { confirmDialog } from "./confirmDialog";
 import { icon, iconButton } from "./icons";
@@ -571,12 +572,13 @@ function unchanged(draft: SketchDraft, kept: SketchDraft | null): boolean {
   try { return drawn(draft.scene) === drawn(kept.scene); } catch { return false; }
 }
 
-/** The name and note of the attached sketch drawn as `scene` and listed as `title`. Its history entry
- *  tells them apart; without one, `title` is its note. */
+/** The name and note of the attached sketch drawn as `scene` and listed as `title`, or as a sent
+ *  message captions it. Its history entry tells them apart; without one, `title` is its note. Known
+ *  limit: one drawing attached twice under one name opens with the later note. */
 export async function namedAs(history: SketchHistory, title: string, scene: string): Promise<{ name: string; note: string }> {
   const lists = await Promise.all([history.list().catch(() => null), history.removed().catch(() => null)]);
   for (const item of lists.flatMap((list): RemovedSketch[] => list ?? [])) {
-    if (item.kind !== "attached" || !item.name || titleOf(item) !== title) continue;
+    if (item.kind !== "attached" || !item.name || captionOf(item.name) !== captionOf(title)) continue;
     const { note, name = "" } = draftOf(item, scene);
     const held = await history.scene(item.id).catch(() => null);
     if (held && unchanged({ scene, note, name }, { scene: held, note, name })) return { name, note };

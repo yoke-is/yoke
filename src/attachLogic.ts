@@ -18,12 +18,15 @@ export type DraftAttachment = Attachment | RoomPicture;
  *  picture as pasted, which is kept so it can be fitted again when another one is added. */
 export interface RoomPicture { path?: undefined; name: string; thumb: string; image: string; source?: string }
 
+/** `name` as a message writes it over a picture: brackets and line breaks would end the caption early. */
+export const captionOf = (name: string) => name.replace(/[\[\]\r\n]/g, " ").trim();
+
 /** The person's words, paths the agents can read, and images the conversation keeps. */
 export function withAttachments(text: string, files: DraftAttachment[]): string {
   if (!files.length) return text;
   const paths = files.flatMap((f) => f.path ? [`- ${f.path}`] : []);
   const list = paths.length ? `Attached:\n${paths.join("\n")}` : "";
-  const images = files.filter((f) => f.image).map((f) => `![${f.name.replace(/[\[\]\r\n]/g, " ")}](${f.image})`).join("\n\n");
+  const images = files.filter((f) => f.image).map((f) => `![${captionOf(f.name)}](${f.image})`).join("\n\n");
   return [text.trimEnd(), list, images].filter(Boolean).join("\n\n");
 }
 

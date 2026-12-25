@@ -573,9 +573,11 @@ it("opens a named attached sketch again with the name and note it was attached w
  const other=entry("other","Wider header","Another drawing");
  const field=(label:string)=>document.querySelector<HTMLInputElement>(`.inline-sketch input[aria-label="${label}"]`)!.value;
  try{
-  for(const [kept,gone,name,note] of [[[other,mine],[],"Wider header","Give it room"],[[other],[mine],"Wider header","Give it room"],[[other],[],"","Wider header"]] as const){
+  // The last is captioned in a sent message, which leaves its brackets out.
+  const bracketed=entry("mine","Login [v2]","Give it room");
+  for(const [kept,gone,title,name,note] of [[[other,mine],[],"Wider header","Wider header","Give it room"],[[other],[mine],"Wider header","Wider header","Give it room"],[[other],[],"Wider header","","Wider header"],[[bracketed],[],"Login  v2","Login [v2]","Give it room"]] as const){
    listed=[...kept];removed=[...gone];
-   await at.editSketch(p as never,"01JF0000000000000000000001","Wider header");await flush();
+   await at.editSketch(p as never,"01JF0000000000000000000001",title);await flush();
    expect([field("Sketch name"),field("Sketch note")]).toEqual([name,note]);
    at.resetAttachments();draw();
   }
