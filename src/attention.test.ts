@@ -192,7 +192,7 @@ describe("a mention in a channel that isn't on screen", () => {
     attention.mentionHandlesFrom(() => ["Mark"]);
     attention.channelsFrom(channels);
     const id = `c${++thread}`;
-    Object.assign(state, { role, projects: [{ id, name: "Site" }], selected: role === "host" ? id : null, joined: { room: id }, view: "chat" });
+    Object.assign(state, { role, projects: [{ id, name: "Site" }], selected: id, joined: role === "host" ? [] : [{ room: id }], view: "chat" });
     state.mode.kind = "view";
     const viewer: Author = role === "host" ? HOST : { id: "m-mark", name: "Mark", role: "guest" };
     attention.noteThread(id, [], viewer);
@@ -223,6 +223,19 @@ describe("a mention in a channel that isn't on screen", () => {
     see();
     expect(badge()).toEqual({ count: 1 });
     channels.shown.mockReturnValue("design");
+    see();
+    expect(badge()).toEqual({ count: null });
+  });
+
+  it("is said, and stays unread, while a project the web app can only name is on screen", async () => {
+    const { id, note, see } = await open("guest");
+    Object.assign(state, { projects: [{ id, name: "Site" }, { id: "mac", name: "Flower shop", on_mac: true }], selected: "mac" });
+    placed.a = "general";
+    note([said("a", "@Mark can you look?")]);
+    see();
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(badge()).toEqual({ count: 1 });
+    state.selected = id;
     see();
     expect(badge()).toEqual({ count: null });
   });

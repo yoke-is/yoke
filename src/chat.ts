@@ -25,7 +25,7 @@ import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
-import { callOwner, isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
+import { callOwner, isGuestIn, joinedIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
 import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
@@ -47,6 +47,11 @@ export const chat = {
   agentRequests: new Map<string, AgentRequestState[]>(),
   /** Why a thread or message couldn't be checked on the last poll, by project or message id. */
   pollError: new Map<string, string>(),
+  /** The host's unanswered messages Yoke still asks about on its own, by project id; no entry until
+   *  the project's first reply poll says. */
+  stillAsking: new Map<string, ReadonlySet<string>>(),
+  /** Those of `stillAsking` that wait for their agent's prompt to be answered. */
+  atPrompt: new Map<string, ReadonlySet<string>>(),
   /** Why a project's agent activity couldn't be read, until a read works, by project id. */
   activityError: new Map<string, string>(),
   sendError: new Map<string, string>(),
@@ -215,6 +220,7 @@ export function beadPriority(projectId: string, id: string): number | null | und
 }
 
 export async function loadBeadIds(projectId: string, needsVerdict = false) {
+  if (state.projects.some((p) => p.id === projectId && p.on_mac)) return;
   if (needsVerdict) chat.beadReadPending.add(projectId);
   if (loadingBeads.has(projectId)) {
     beadsAgain.add(projectId);
@@ -365,7 +371,7 @@ export async function loadThreads(projects: Project[]) {
   if (state.selected) ensureBeadIds(state.selected);
   await Promise.all(
     projects
-      .filter((p) => !chat.threads.has(p.id))
+      .filter((p) => !p.on_mac && !chat.threads.has(p.id))
       .map(async (p) => {
         try {
           // With its cursor, so the first poll reads only what came after it, not the whole
@@ -443,10 +449,8 @@ async function sendToOwnerAgent(p: Project, to: OwnerAgentMention, text: string,
     return false;
   }
   // It went: what follows only shows it sooner than the next look would.
-  if (isGuestIn(p.id)) {
-    const joined = await call<GuestView | null>("guest_view").catch(() => null);
-    if (joined?.room === p.id && state.joined?.room === p.id) state.joined = joined;
-  } else await poll(p.id).catch(() => {});
+  if (isGuestIn(p.id)) await readJoined(p.id);
+  else await poll(p.id).catch(() => {});
   render();
   return true;
 }
@@ -628,7 +632,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
  * them into the work under way, rather than queueing them as a ticket behind it. The host, or an Owner guest through the host's app.
  */
 export async function steerMessage(p: Project, text: string, context?: string): Promise<boolean> {
-  const why = steerRefusal(roleIn(p.id), routeIn(p, text), context, state.joined?.access);
+  const why = steerRefusal(roleIn(p.id), routeIn(p, text), context, joinedIn(p.id)?.access);
   if (typeof why === "string") {
     chat.sendError.set(p.id, callOwner(why, p.id));
     render();
@@ -709,7 +713,7 @@ export async function goOn(p: Project, to: string, cook: string): Promise<boolea
  */
 export async function startHelp(p: Project | undefined): Promise<boolean> {
   if (!p || !conciergeUp(p, roleIn(p.id), state.status.get(p.id))) return (openReport(), true);
-  const id = `help${Date.now()}`;
+  const id = newMessageId();
   if (!(await record(p, { type: "bot", id, at: Date.now(), alias: "help", role: "me", from: "me", text: "@help" }))) return false;
   const saved = await record(p, helpLine(id, GREETING));
   if (state.selected === p.id && state.mode.kind === "view" && state.view === "chat") bringIntoView(p.id, `${id}#0`);
@@ -755,7 +759,7 @@ export async function react(p: Project, target: string, emoji: string, on: boole
 
 /** Send to a Plow-chat bot and record the exchange in `p`'s thread as it happens. */
 async function sendBot(p: Project, alias: string, body: string, text: string): Promise<boolean> {
-  const id = `bot${Date.now()}`;
+  const id = newMessageId();
   const line = (role: "me" | "bot" | "note", from: string, t: string): ChatEvent => ({ type: "bot", id, at: Date.now(), alias, role, from, text: t });
   if (!(await record(p, line("me", "me", text)))) return false;
   chat.live.add(id);
@@ -810,8 +814,8 @@ export async function cancelMessage(p: Project, t: { id: string }) {
 }
 
 /** Delete the human's message drawn for `group` before any agent replied: each send is
- *  cancelled and the message is gone from this Mac's thread (a moved project's server keeps its
- *  copy, which the thread then says). */
+ *  cancelled and the message is gone from this Mac's thread. A moved project's server is asked to
+ *  delete it too, and the thread says when it may still be there. */
 export async function deleteMessage(p: Project, group: readonly Turn[]) {
   const first = group[0];
   if (!first || group.some((t) => cancelling.has(t.id))) return;
@@ -828,7 +832,7 @@ export async function deleteMessage(p: Project, group: readonly Turn[]) {
   render();
 }
 
-interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[] }
+interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[]; still_asking?: string[]; at_prompt?: string[] }
 const agentActions = new Set<string>();
 export const agentRequestBusy = (project: string, id: string) => agentActions.has(`${project}/${id}`);
 
@@ -1016,8 +1020,8 @@ async function deliver(p: Project, to: string, text: string, options: { context?
     const current = chat.threads.get(p.id) ?? [];
     if (!current.some((item) => item.type === e.type && item.id === e.id)) chat.threads.set(p.id, [...current, e]);
   } else {
-    const joined = await call<GuestView | null>("guest_view");
-    if (joined?.room === p.id && state.joined?.room === p.id) state.joined = joined;
+    const joined = await call<GuestView | null>("guest_view", { id: p.id });
+    if (joined?.room === p.id) state.joined = state.joined.map((v) => (v.room === p.id ? joined : v));
   }
   // Before the redraw, so the message is never shown twice.
   taken?.();
@@ -1093,8 +1097,8 @@ export function replaceThread(id: string, events: ChatEvent[]) {
 /** Read a joined project's channels again, after its messages: a message that came since the last
  *  read would show in General until the next one. */
 export async function readJoined(id: string) {
-  const joined = await call<GuestView | null>("guest_view").catch(() => null);
-  if (joined?.room === id && state.joined?.room === id) state.joined = joined;
+  const joined = await call<GuestView | null>("guest_view", { id }).catch(() => null);
+  if (joined?.room === id) state.joined = state.joined.map((v) => (v.room === id ? joined : v));
 }
 
 /** Drop a project's thread once this Mac has left it: joined again, it is read afresh. */
@@ -1211,6 +1215,10 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
       for (const m of ids) chat.pollError.delete(m);
       for (const [m, why] of errors) chat.pollError.set(m, why);
       errorsChanged ||= before !== JSON.stringify(errors);
+      for (const [kept, now] of [[chat.stillAsking, polled.still_asking ?? []], [chat.atPrompt, polled.at_prompt ?? []]] as const) {
+        errorsChanged ||= JSON.stringify([...(kept.get(id) ?? [])]) !== JSON.stringify(now) || kept === chat.stillAsking && !kept.has(id);
+        kept.set(id, new Set(now));
+      }
     }
     // Nothing recorded since the last poll: the thread as shown stands.
     if (!events) {
@@ -1220,6 +1228,9 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     if (showCopy(id, events) || errorsChanged || requestChanged) drawNews();
   } catch (e) {
     if (cmd !== "chat_poll") return;
+    // What Yoke still asks about can't be read: the person is told, as when it asks about nothing.
+    chat.stillAsking.set(id, new Set());
+    chat.atPrompt.delete(id);
     for (const t of open(id)) chat.pollError.set(t.id, (e as UiError).message);
     render(new Arrival(id));
   } finally {
@@ -1244,7 +1255,7 @@ export function startPolling() {
     }
   }, POLL_MS);
   setInterval(() => {
-    for (const p of state.projects) void poll(p.id, "chat_outbox");
+    for (const p of state.projects) if (!p.on_mac) void poll(p.id, "chat_outbox");
   }, OUTBOX_MS);
   setInterval(() => {
     const targets = new Set<string>();
