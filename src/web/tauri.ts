@@ -109,6 +109,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'server_withdraw': await p.call('DELETE', `/invites/${args.invite}`); return undefined;
       case 'server_admit': await p.admit(args.member); return undefined;
       case 'server_remove': await p.remove(args.member); return undefined;
+      case 'server_stop_task': return p.lease(args.bead, 'stop');
+      case 'server_allow_task': await p.lease(args.bead, 'allow'); return undefined;
       case 'room_task_changes': return null;
       case 'guest_leave':
         if (!p.view().removed) await p.write('POST', '/leave', {});

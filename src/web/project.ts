@@ -6,7 +6,7 @@ import { GENERAL, type Channel } from '../channelsLogic';
 import type { ChatEvent } from '../thread';
 import type { GuestView, Pending as Waiting } from '../app';
 import type { RoomRole } from '../room';
-import type { ServerPerson as Person } from '../serverProjectLogic';
+import type { Holder, ServerPerson as Person, StopOutcome, TaskLease } from '../serverProjectLogic';
 import type { GuestEnv } from './guest';
 
 /** `onServer: false`: still kept on its creator's Mac, so it can't open in the browser yet. */
@@ -25,6 +25,8 @@ export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete
 type Json = Record<string, any>;
 interface LogEvent { seq: number; at: number; by: string; agent?: string; kind: string; ref: string; data: Json }
 type Task = Bead & { seq: number };
+/** A task a Mac took, as the server lists it (relay/README.md, "Leases, takeover and Stop"). */
+interface Lease { task: string; state: TaskLease['state']; user: string; agent: string; requester: string; outcome: StopOutcome | null; takeover?: { at: number; from: { user: string; agent: string } } }
 interface Sending { id: string; text: string; at: number; channel: string; cook?: string; error?: string; posted?: boolean }
 
 export const UNNAMED = 'Untitled project';
@@ -41,6 +43,7 @@ const REFUSED: Record<string, string> = {
   not_invited: 'This invite was withdrawn or has run out. Ask for a new one.', is_host: 'You made this project, so you are already in it.',
   bad_email: "That isn't an email address Yoke can invite.", too_many_invites: 'Too many invites are waiting. Withdraw one first.',
   rate_limited: 'Too many tries just now. Wait a minute and try again.', identity_unavailable: "Yoke couldn't check your account just now. Try again.",
+  not_stopped: "This task isn't stopped any more.",
   bad_text: 'That is empty, or too long to send in one message.',
   room_quota: "You've reached 50 projects, the most one account can make. Delete one you no longer use to make another.",
   org_refused: "Yoke can't make projects for this account. Ask for help at yoke.is/support.", bad_name: 'Give the project a name.',
@@ -109,6 +112,9 @@ export class ServerProject {
   /** Names outlive membership: what someone wrote stays theirs after they go. */
   private names = new Map<string, string>();
   private requests: Record<string, { state: string; reason?: string }> = {};
+  private leases = new Map<string, Lease>();
+  /** The newest event the leases read here take in. */
+  private leasesAt = 0;
   private sending: Sending[] = [];
   private seq = 0;
   private socket: WebSocket | null = null; private connected = false; private stopped = false;
@@ -131,7 +137,7 @@ export class ServerProject {
   private read(): Promise<void> {
     return (this.reading ??= (async () => {
       const [c, t, m, r] = await Promise.all([
-        this.call('GET', '/channels'), this.call('GET', '/tasks'), this.call('GET', '/members'), this.call('GET', '/requests'),
+        this.call('GET', '/channels'), this.call('GET', '/tasks'), this.call('GET', '/members'), this.call('GET', '/requests'), this.readLeases(),
       ]);
       const from = Math.min(c.seq, t.seq, m.seq, r.seq);
       this.tasks = new Map(t.tasks.map((task: Task) => [task.id, task]));
@@ -141,6 +147,22 @@ export class ServerProject {
       await this.takeChannels(c.channels);
       this.seq = from; this.loaded = true;
     })().finally(() => { this.reading = undefined; }));
+  }
+  /** Which tasks Macs have now. */
+  private async readLeases() {
+    const { leases = [], seq = 0 } = await this.call<{ leases?: Lease[]; seq?: number }>('GET', '/leases').catch((e: unknown) => {
+      // A relay from before leases has none to list.
+      if (e instanceof ApiError && e.code === 'not_found') return {} as { leases?: Lease[]; seq?: number };
+      throw e;
+    });
+    // A slower answer from before one already taken in.
+    if (this.stopped || this.removed || seq < this.leasesAt) return;
+    const now = new Map(leases.map(l => [l.task, l]));
+    // A task being stopped leaves the list only by finishing first, which whoever pressed Stop is told.
+    for (const [id, had] of this.leases) {
+      if (!now.has(id) && (had.state === 'stopping' || had.state === 'done')) now.set(id, { ...had, state: 'done', outcome: 'already_finished' });
+    }
+    this.leases = now; this.leasesAt = seq;
   }
   private takePeople(members: Person[]) {
     const named = members.map(p => ({ ...p, name: p.name || (p.id === this.sub && this.me.name) || 'Someone with no name' }));
@@ -212,7 +234,7 @@ export class ServerProject {
   }
   /** Out of the project: nothing of it stays in this tab. */
   private forget() {
-    this.tasks.clear(); this.said.clear(); this.people.clear(); this.channels = []; this.sending = []; this.requests = {};
+    this.tasks.clear(); this.said.clear(); this.people.clear(); this.channels = []; this.sending = []; this.requests = {}; this.leases.clear();
   }
 
   private async take(m: Json) {
@@ -253,6 +275,10 @@ export class ServerProject {
         this.takePeople((await this.call('GET', '/members')).members);
         return;
       case 'project': this.listed = { ...this.listed, name: e.data.name }; return;
+      case 'lease.taken': case 'lease.takeover': case 'lease.ended': case 'lease.done': case 'stop': case 'stop.lifted':
+        // The list says who may stop each, which an event doesn't. One read takes in every event up to its number.
+        if (e.seq > this.leasesAt) await this.readLeases();
+        return;
     }
   }
 
@@ -349,6 +375,37 @@ export class ServerProject {
     else throw new ApiError('not_found', true);
     return this.name(this.sub);
   }
+  /** Stops the work on a task, or with `allow` lets a stopped one be taken again. Answers how a Stop
+   *  ended, null while its Mac hasn't said. */
+  async lease(id: string, act: 'stop' | 'allow'): Promise<StopOutcome | null> {
+    try {
+      const { outcome = null } = await this.write<{ outcome?: StopOutcome | null }>('POST', `/tasks/${encodeURIComponent(id)}/${act}`, {});
+      return outcome;
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'not_yours') throw { kind: 'project', message: 'Only the person who added this task, or whose agent has it, can do that.' };
+      throw e;
+    } finally {
+      // Its event may be slow to come, or already here. A failed read leaves it to that event.
+      await this.readLeases().catch(() => {});
+      this.env.changed();
+    }
+  }
+  /** Each task a Mac took, with who that is and what this person may do about it, by the server's rules (`Leases` in relay/src/leases.ts). */
+  private taken(): Record<string, TaskLease> {
+    const writes = (id: string) => { const p = this.people.get(id); return !!p?.admitted && p.role !== 'viewer'; };
+    const holder = (l: { user: string; agent: string }): Holder => ({ agent: l.agent, owner: this.name(l.user), mine: l.user === this.sub });
+    const me = this.listed.admitted && this.listed.role !== 'viewer';
+    return Object.fromEntries([...this.leases.values()].map((l): [string, TaskLease] => {
+      const theirs = [...new Set([l.requester, l.user])], able = theirs.filter(writes);
+      const allowers = able.length ? able : [this.host];
+      return [l.task, {
+        ...holder(l), state: l.state, outcome: l.outcome, ...(l.takeover && { takeover: { at: l.takeover.at, from: holder(l.takeover.from) } }),
+        stop: me && theirs.includes(this.sub) && (l.state === 'leased' || (l.state === 'board' && !l.outcome)),
+        allow: me && l.state === 'stopped' && allowers.includes(this.sub),
+        allowers: allowers.map(id => this.name(id)),
+      }];
+    }));
+  }
   async invites() { return (await this.call('GET', '/invites')).invites; }
   async remove(member: string) { await this.call('DELETE', `/members/${member}`); await this.readPeople(); }
   async admit(member: string) { await this.write('POST', `/members/${member}/admit`, {}); await this.readPeople(); }
@@ -362,7 +419,7 @@ export class ServerProject {
     return {
       room: this.id, member: this.sub, name: this.name(this.sub), connected: this.connected, admitted, access: role,
       // No Mac has to be online for this project.
-      host_online: this.connected, server: { requests: this.requests, mine: this.host === this.sub, people: this.members(), at: relayHost(this.api.relay) },
+      host_online: this.connected, server: { requests: this.requests, mine: this.host === this.sub, people: this.members(), at: relayHost(this.api.relay), leases: this.taken() },
       removed: this.removed, revoked: this.removed && !this.left_org, deleted: this.deleted, left_org: this.left_org, problem: null, omitted_beads: 0,
       outbox: waiting, host: null,
       channels: this.channels.length ? { channels: this.channels, placed, names: Object.fromEntries(this.names) } : null,
