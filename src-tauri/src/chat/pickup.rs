@@ -2768,6 +2768,66 @@ pub(crate) mod tests {
         assert!(waiting_file(&s).exists());
     }
 
+    /// m1, with a copy and a failed ticket, asked again while a later message is queued and its
+    /// folder takes no writes. `ticket`: what the swarm says to the ticket it goes as instead.
+    fn asked_again_with_no_copy_written(s: &Swarm, ticket: &str) -> crate::bridge::Result<()> {
+        first_sent(s, "m1", "queued");
+        settle(s, now_ms());
+        let file = waiting_file_of(s, "m1");
+        assert!(file.exists());
+        s.says(
+            &[("sous", idle())],
+            &[
+                ("t1", "sous", "failed"),
+                ("t3", "sous", "queued"),
+                ("t4", "sous", "queued"),
+            ],
+        );
+        let dir = s.rig.bridge.store().dir();
+        crate::waiting::set_last_ticket(dir, &s.project.id, "sous", "t3").unwrap();
+        s.rig.kitchen_cases(ticket);
+        let folder = file.parent().unwrap();
+        let may = |mode| fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+        may(0o500);
+        let again = s
+            .threads
+            .ask_again(&s.rig.bridge, &s.project.id, "m1", "first words", None);
+        may(0o700);
+        again.map(drop)
+    }
+
+    #[test]
+    fn a_message_asked_again_whose_copy_cant_be_written_leaves_none_once_cancelled() {
+        let s = Swarm::on("box");
+        let queued = r#"  ticket) echo '{"status":"queued","ticket":"t4"}' ;;"#;
+        asked_again_with_no_copy_written(&s, queued).unwrap();
+        // It went as its own ticket, not in the queued one.
+        assert_eq!(tickets_sent(&s).len(), 2);
+        assert_eq!(
+            crate::waiting::kept(s.rig.bridge.store().dir(), "m1")
+                .unwrap()
+                .ticket,
+            "t4"
+        );
+        s.threads
+            .cancel(&s.rig.bridge, &s.project.id, "m1")
+            .unwrap();
+        assert!(!waiting_file_of(&s, "m1").exists());
+        assert!(kept(&s).is_empty());
+    }
+
+    #[test]
+    fn a_message_asked_again_that_couldnt_go_at_all_still_has_its_old_copy_removed() {
+        let s = Swarm::on("box");
+        let refused = "  ticket) echo 'ERR_KITCHEN unknown cook sous' >&2; exit 1 ;;";
+        asked_again_with_no_copy_written(&s, refused).unwrap_err();
+        assert!(waiting_file_of(&s, "m1").exists());
+        // Its first ticket is over, so the next look takes the copy away.
+        settle(&s, now_ms() + LOOK_MS);
+        assert!(!waiting_file_of(&s, "m1").exists());
+        assert!(kept(&s).is_empty());
+    }
+
     #[test]
     fn a_message_isnt_cancelled_while_what_is_kept_cant_be_read() {
         let s = Swarm::on("box");
