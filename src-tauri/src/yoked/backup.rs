@@ -714,6 +714,10 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
     }
     let (repo, changed) = match repo(shared, &wip, &take.project) {
         Ok(r) => r,
+        Err(_) if !saved && late() => {
+            ran_out(shared, id);
+            return false;
+        }
         Err(why) => {
             // A read ended because the task or everything was says nothing of the project.
             let ended = {
@@ -723,7 +727,7 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
                     Some(STOPPED)
                 } else {
                     let held = s.work.holds(id);
-                    (!held).then_some(ENDED).or(late().then_some(FAILED))
+                    (!held).then_some(ENDED)
                 }
             };
             say((!saved).then(|| ended.unwrap_or(why)));
@@ -931,11 +935,9 @@ fn out_of_time<'a>(
         Ok(all) if all.is_empty() => return None,
         all => all.is_ok(),
     };
-    if refused {
-        return Some(REFUSED);
-    }
     let over = |w: &str| PASSING.contains(&w) || w == REFUSED || w == UNREAD && read;
-    Some(why.filter(|w| !over(w)).unwrap_or(FAILED))
+    let else_ = if refused { REFUSED } else { FAILED };
+    Some(why.filter(|w| !over(w)).unwrap_or(else_))
 }
 
 /// Take `id` is finished with no last look at it: say so, unless all of it is saved. Read while its
@@ -1183,6 +1185,7 @@ mod tests {
             (&some, Some(REFUSED), false, FAILED),
             (&some, Some(SHARED), false, SHARED),
             (&some, Some(BEHIND), false, BEHIND),
+            (&some, Some(NO_REMOTE), true, NO_REMOTE),
             (&some, Some(UNREAD), false, FAILED),
             (&unread, Some(UNREAD), false, UNREAD),
             (&unread, None, false, FAILED),

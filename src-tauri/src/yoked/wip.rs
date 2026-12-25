@@ -175,7 +175,7 @@ const LOG_MAX: u64 = 32 << 20;
 
 /// A step in a checkout's log of where it has been.
 struct Step {
-    /// Its commits and time, which tell it from the others.
+    /// Its commits, time and `how`, which tell it from the others.
     key: String,
     to: String,
     how: String,
@@ -204,7 +204,7 @@ fn steps(dir: &Path) -> Option<Vec<Step>> {
         let id = matches!(to.len(), 40 | 64) && to.bytes().all(|b| b.is_ascii_hexdigit());
         let when = at.rsplit(' ').nth(1)?;
         id.then(|| Step {
-            key: format!("{from} {to} {when}"),
+            key: format!("{from} {to} {when} {how}"),
             to: to.into(),
             how: how.into(),
         })
@@ -1328,6 +1328,18 @@ mod tests {
         assert!(wip.git(d.path(), &[], &["push"], LOCAL).is_err());
         std::thread::sleep(Duration::from_millis(2000));
         assert!(!ran.exists(), "the helper went on");
+    }
+
+    #[test]
+    fn two_steps_between_the_same_commits_in_one_second_are_told_apart() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir(d.path().join("logs")).unwrap();
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let line = |how: &str| format!("{a} {b} T <t@example.com> 1700000000 +0000\t{how}\n");
+        let log = line("commit: one") + &line("merge x: Fast-forward");
+        fs::write(d.path().join("logs/HEAD"), log).unwrap();
+        let all = steps(d.path()).unwrap();
+        assert_ne!(all[0].key, all[1].key);
     }
 
     #[test]
