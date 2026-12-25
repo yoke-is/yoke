@@ -41,15 +41,19 @@ async function run(engine) {
     const recordAll = (events) => inApp(page, '/src/app.ts', ({ call }, [id, events]) => { for (const event of events) void call('chat_record', { id, event }); }, [HERE, events]);
     const twoFrames = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     const settle = () => page.waitForTimeout(400);
+    /** The event with this file is in the thread. */
+    const came = async (file) => {
+      const has = () => inApp(page, '/src/chat.ts', ({ chat }, [id, file]) => (chat.threads.get(id) ?? []).some((e) => e.file === file), [HERE, file]);
+      for (let i = 0; !await has(); i++) {
+        assert.ok(i < 100, `${engine.name()}: ${file} never came`);
+        await page.waitForTimeout(100);
+      }
+    };
     let sent = 0;
     const arrives = async (text = 'short.') => {
       const id = `new${sent++}`;
       await recordAll([{ type: 'posted', id, at: Date.now(), file: `${id}.md`, text: `${id}: ${text}` }]);
-      const came = () => inApp(page, '/src/chat.ts', ({ chat }, [project, id]) => (chat.threads.get(project) ?? []).some((e) => e.id === id), [HERE, id]);
-      for (let i = 0; !await came(); i++) {
-        assert.ok(i < 100, `${engine.name()}: ${id} never came`);
-        await page.waitForTimeout(100);
-      }
+      await came(`${id}.md`);
       return `${id}#0`;
     };
     await show(HERE);
@@ -142,8 +146,12 @@ async function run(engine) {
       await view('board');
       await page.locator('.thread-panel').waitFor({ state: 'detached' });
       await settle();
-      if (more) await recordAll([{ type: 'reply', id: 'ask', at: Date.now(), file: `late-${Date.now()}.md`, seq: null, is_final: true, text: `Late. ${'A line of the answer. '.repeat(20)}` }]);
-      if (more) await page.waitForTimeout(4500);
+      if (more) {
+        const file = `late-${Date.now()}.md`;
+        await recordAll([{ type: 'reply', id: 'ask', at: Date.now(), file, seq: null, is_final: true, text: `Late. ${'A line of the answer. '.repeat(20)}` }]);
+        await came(file);
+        await settle();
+      }
       await view('chat');
       await settle();
       const what = `a thread left ${up ? `${up}px up` : 'at its end'}${more ? ', with a new answer' : ''}`;
