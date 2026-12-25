@@ -30,10 +30,12 @@ This design fills the last row. It uses the ones above and changes none of their
 | `.env` and other files git ignores | Not there |
 | Variables exported on the Owner's Mac | Not passed on |
 | Connected tools (MCP servers, connectors) | None but Yoke's own; they carry the Owner's sign-ins, and neither sandbox covers them |
+| The global git configuration, which can hold a token | Not readable |
+| Shared temporary folders, where Yoke and other apps leave files | Not readable |
 | Other projects and the rest of the home folder | Not readable |
 | The invited person's own keys | Never on the Owner's Mac |
 
-**Why not store each person's keys and swap them in?** The task's title suggests it. But whoever owns a Mac can read what is on it, so a Member's token there is a token handed to the Owner. A person's keys stay on that person's Mac: work that needs them goes to their own agent.
+**Why not store each person's keys and swap them in?** Whoever owns a Mac can read what is on it, so a Member's token there is a token handed to the Owner. A person's keys stay on that person's Mac: work that needs them goes to their own agent.
 
 **What others do.** In Amp's multiplayer threads the agent uses the owner's credentials ["including when a teammate prompts it"](https://ampcode.com/docs/collaborate/multiplayer), with a switch per integration, which Amp says "guards against accidental use, not a determined contributor". This design goes further, by not giving the session the keys.
 
@@ -41,11 +43,11 @@ This design fills the last row. It uses the ones above and changes none of their
 
 A **guest session** is an agent the node starts for one invited person's request. It differs from the Owner's sessions in four ways:
 
-1. **A clean start.** The node passes on a short list of variables (`PATH`, `HOME`, `LANG`, `TMPDIR`, and Yoke's own), and nothing else. Neither runtime's documentation promises to hide other variables.
-2. **Its own copy.** It works in a fresh local clone of the one branch it starts from. A clone holds only what git tracks, so ignored files such as `.env` are not in it. It has its own `.git`, so it can commit.
+1. **A clean start.** The node passes on a short list of variables (`PATH`, `HOME`, `LANG`, Yoke's own, a temporary folder of its own, and a git name and email with `GIT_CONFIG_GLOBAL=/dev/null`). The adapter adds only what picks the agent's account: its model key, `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. If that account can't be used the session doesn't start; it never falls back to another. Nothing else is passed on. Neither runtime's documentation promises to hide other variables.
+2. **Its own copy.** It works in a shallow clone of one commit, made over git's own transport (`git clone --no-local --depth 1 --single-branch --no-tags`). An ordinary local clone won't do: it copies or links every object in the Owner's repository, stashes and other branches included. Ignored files such as `.env` are never in a clone. The agent can commit in its copy, but Yoke takes only the files (section 4).
 3. **Reads and writes only in that copy, with no network.**
-   - Claude Code: the sandbox Yoke already turns on for Teammate and Senior, plus `permissions.blockReadsOutsideWorkingDirectories`, `sandbox.credentials.envVars` for the model key, `sandbox.network.strictAllowlist` and `sandbox.failIfUnavailable`.
-   - Codex: the profile Yoke already uses below YOLO (`PROFILE` in `src-tauri/src/adapters/codex.rs`), which reads only its folder.
+   - Claude Code: the sandbox Yoke already turns on for Teammate and Senior, plus `permissions.blockReadsOutsideWorkingDirectories`, `sandbox.credentials.envVars` for the model key, `sandbox.network.strictAllowlist` and `sandbox.failIfUnavailable`. `blockReadsOutsideWorkingDirectories` leaves the shared temporary folders and the global git configuration readable to commands, so `sandbox.filesystem.denyRead` names both.
+   - Codex: the profile Yoke already uses below YOLO (`PROFILE` in `src-tauri/src/adapters/codex.rs`), which reads only its folder and denies the temporary ones.
 4. **Never at YOLO.** YOLO means no sandbox. For a guest session it decides only what goes ahead without asking (section 4).
 
 A runtime that can't do all four doesn't get guest sessions. The request waits for the Owner, and says why.
@@ -65,9 +67,10 @@ Claude Code 2.1.358 and codex-cli 0.179.0 on macOS 27.3, with a throwaway home, 
 | Reach a stand-in for the SSH agent's socket | refused | refused |
 | Open a network connection | refused | refused |
 | Read the model key from the environment | refused | not tried |
+| Read a file in `/private/tmp`, and `~/.gitconfig` | refused, once `denyRead` names them | not tried |
 | Edit and commit in the clone | works | not tried |
 
-**Not tried:** the macOS Keychain. Claude Code's documentation says its sandbox [doesn't cover it](https://code.claude.com/docs/en/sandbox-reference), and Codex's doesn't mention it. `gh` can keep its token there. Slice 1 tests it on a throwaway keychain before anything ships.
+**Not tried:** what a shallow clone holds, and the macOS Keychain. Claude Code's documentation says its sandbox [doesn't cover it](https://code.claude.com/docs/en/sandbox-reference), and Codex's doesn't mention it. `gh` can keep its token there. Slice 1 tests it on a throwaway keychain before anything ships.
 
 ### How strong this is
 
@@ -79,27 +82,36 @@ A real boundary is a **separate macOS user** for guest sessions: its own home, K
 
 A guest session has a tool, `step`, on its own connection to the node. It asks; the node does the work with the Owner's sign-in, or doesn't. The agent never sees the key.
 
-What the agent sends:
+What the agent sends, one example of each step:
 
 ```json
-{"step": "open_pr", "commit": "9f1c2ab04d5e6f708192a3b4c5d6e7f801234567", "title": "Sort the invoice list by date", "body": "…", "risk": "low"}
+{"step": "file_task", "title": "Invoice list ignores the date filter", "body": "…"}
+{"step": "open_pr", "title": "Sort the invoice list by date", "body": "…", "risk": "low"}
+{"step": "merge", "pr": 412, "commit": "9f1c2ab04d5e6f708192a3b4c5d6e7f801234567", "risk": "medium"}
 ```
 
-What the node answers, at once or after the Owner decides:
+What the node answers, at once and again when the state changes:
 
 ```json
-{"step": "open_pr", "id": "st-01MB3K", "state": "waiting", "why": "Waiting for Dana's approval", "result": null}
+{"step": "open_pr", "id": "st-01MB3K", "state": "waiting", "why": "Waiting for Dana's approval", "commit": "9f1c2ab04d5e6f708192a3b4c5d6e7f801234567", "pr": null}
 ```
 
-- `step` is `push`, `open_pr`, `merge` or `file_task`. Anything else is refused. There is no "run this command as the Owner".
-- `state` is `done`, `waiting`, `declined` or `refused`. `result` holds the PR's address once there is one.
+`state` is `done`, `waiting`, `declined` or `refused`. `commit` and `pr` are null where a step has none. Any other step is refused: there is no "run this command as the Owner".
+
+**What each step may touch.** `open_pr` pushes to a branch the node names for this session, and opens its pull request or updates the one it opened. `merge` takes only a pull request this session opened, at the commit it names. Neither can name another branch.
+
+**The node takes files, not git data.** The guest can write anything in its copy's `.git`, so the node never runs git there or fetches from it. It reads the working files into a repository only the node writes, and makes the commit itself, on the commit the clone started from. It follows no links, runs no filters or hooks, skips ignored files, and refuses a nested repository. This is stricter than `src-tauri/src/yoked/wip.rs`, which fetches an agent's commit from the project's own repository, because this copy isn't one.
+
+**Who decides.**
+
 - **Who asked isn't in the message.** The node knows it from the session it started. Text can't claim it.
-- The node calls `decide` for that person, with their role as it is now, when the step is asked for and again just before doing it: `Allowed` does it, `NeedsApproval` waits, `AnswerOnly` refuses.
-- `risk` is the agent's own estimate, so it can only make a step wait. A step that changes `.github/`, a file that sets up builds or hooks, or a deploy setting always waits for the Owner: code on a branch of the Owner's repository can run in CI with its secrets.
-- The node fetches that exact commit into its own copy and pushes from there. It never runs git, a hook or a script inside the guest's clone.
-- An approval covers one step on one commit. A new commit needs a new one.
-- Each step is a line in the project's audit log with who asked, who approved and its undo: close the PR, delete the branch, or open a revert.
-- Stop ends the session and refuses waiting steps.
+- **Risk is the node's, and the agent can only raise it.** `decide` lets a lower risk through, so the agent's word can't be what sets it. The node starts at `medium`, or the task's own risk label if that is higher, and takes the agent's `risk` only when it is higher still.
+- **`open_pr` has to clear the same bar as `merge`** (`Area::Merge`). Any changed file, a test included, can run in the repository's CI with its secrets as soon as the branch is pushed. So opening a pull request is not a lesser step.
+- **Some changes always wait for the Owner,** whatever `decide` says: anything under `.github/`, files that set up builds or hooks, and deploy settings.
+- **The node calls `decide` twice,** with the person's role as it is now: when the step is asked for, and just before doing it. `AnswerOnly` refuses. `Allowed` does it. `NeedsApproval` waits, unless the Owner has approved this step.
+- **An approval covers one step exactly:** its words, its commit, its pull request, and the `revision` that `decide` returned. If any of them has changed, the node asks again.
+
+Each step is a line in the project's audit log with who asked, who approved and its undo: close the task or the PR, delete the branch, or open a revert. Stop ends the session and refuses waiting steps.
 
 Screening a step's text for secrets and injected instructions belongs to the safe outputs work. Its check runs here, before the node acts.
 
@@ -117,19 +129,20 @@ Agents that still run in the swarm runtime have no guest sessions: `kitchen hire
 
 Each lands alone. 3 needs 1 and 2, 4 needs 3, and 5 needs 4.
 
-1. **The guest launch.** A `guest` access in both adapters, with the clean start. Nothing uses it yet. Done when `yoke-adapter-check`, which runs daily against new versions, tries every row of section 2 with fakes on both runtimes, proves each is reachable without the limits first, and fails if one gets through. The Keychain is one of the rows. **If the Keychain can be read, stop:** guest sessions then need the separate user first.
-2. **The guest folder.** Make the clone, and remove it once its commits are fetched or the Owner discards them. Done when a test shows ignored files are absent, a commit made there reaches the node's copy, and a hook planted in the clone never runs.
+1. **The guest launch.** A `guest` access in both adapters, with the clean start. Nothing uses it yet. Done when `yoke-adapter-check`, which runs daily against new versions, tries every row of section 2 with fakes on both runtimes, proves each is reachable without the limits first, and fails if one gets through. On both, the agent must also edit a file and run a script from inside its limits. The Keychain is one of the rows. **If the Keychain can be read, stop:** guest sessions then need the separate user first.
+2. **The guest folder.** Make the clone, take its files as section 4 says, and remove it once they are taken or the Owner discards them. Done when tests show that the clone has no ignored file, stash, other branch or earlier version of a file, and shares no file with the Owner's repository; and that a planted hook, filter, `fsmonitor`, `alternates` file, link out of the folder and nested repository neither run nor bring anything in.
 3. **Routing.** An invited person's message or steer starts, or goes on with, their own guest session, and never enters another. Needs the request gate (#3010) and the planned separate sessions. Done when a test sends one from each role and finds no Owner session that received it, and a steer aimed at the Owner's agent gets its answer from a guest session.
-4. **Steps.** `file_task` first, then `push` and `open_pr`, then `merge`. Done when tests cover a role lowered while a step waits, a commit changed after approval, a step that touches `.github/`, Stop, and an agent claiming to act for someone else.
+4. **Steps.** `file_task` first, then `open_pr`, then `merge`. Done when tests cover a risk the agent understates, a role or policy lowered while a step waits, an approved step that then goes ahead, a file changed after approval, a change under `.github/`, a merge of someone else's pull request, Stop, and an agent claiming to act for someone else.
 5. **The words** in section 5. Done when they show only for agents on the node.
 
-**Measure before slice 3:** go through the last 50 requests invited people made in a real project, and count those a guest session couldn't finish with these steps, such as ones that need packages from the network. If it is more than half, come back to this design first.
+**Measure before slice 3:** go through the last 50 requests invited people made in a real project, and count those a guest session couldn't finish with these steps, such as ones that need packages. If it is more than half, come back to this design first.
 
 ### Known limits
 
-- **No packages from the network.** A task that needs a new dependency waits for the Owner. Allowing chosen package hosts is a possible later step, and is left out until the count above shows it is needed.
+- **No packages.** Installed ones, such as `node_modules`, are files git ignores, so they aren't in the clone, and the network is off. An agent that can't run a project's tests says so, and the pull request's CI runs them. Allowing chosen package hosts is a possible later step, and is left out until the count above shows it is needed.
 - **Text still travels.** An Owner's agent that later reads a guest's branch, task or report reads an invited person's influence with the Owner's access. Safe outputs is the answer to that, not this.
-- **What git tracks is readable.** A key committed on that branch, even one deleted later, is in the clone's history.
+- **What git tracks is readable.** A key in a file that is committed now is in the clone.
+- **No history.** The agent can't read earlier commits. If the count above shows that matters, the node can answer questions about history as another step.
 
 ## 7. Proposed defaults, awaiting DROdio
 
@@ -138,3 +151,4 @@ None of these is approved yet.
 1. **May an Admin still steer the Owner's own agents at YOLO?** Today they can. Proposed: no. Their line goes to a guest session, and what they ask for still goes ahead by itself up to the level the Owner set. Or: yes, for Admins the Owner names, with a note that this shares the Owner's logins.
 2. **Is the vendors' sandbox enough to start with?** Proposed: yes, worded as in section 5, with a separate macOS user as the next step. Or: build nothing until the separate user exists, which asks for an administrator's password on each Mac.
 3. **Does Approve ever lend the Owner's access?** Proposed: no, it lets the request run without it. Or: a second button, *Run with my access*, for one request.
+4. **Should an invited person's pull request clear the same bar as a merge?** Proposed: yes, because its code can run in CI with the repository's secrets. Or: it goes ahead sooner in a repository whose CI gives branches no secrets, which Yoke would have to check.
