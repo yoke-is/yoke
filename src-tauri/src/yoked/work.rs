@@ -75,6 +75,7 @@ impl Ask {
 /// One take of a task by one agent.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Held {
+    /// The project's room, as the server knows it. The agent goes by the app's own id for it.
     project: String,
     task: String,
     agent: String,
@@ -878,7 +879,9 @@ impl Work {
             how => how,
         };
         h.outcome = Some(how);
-        let said = json!({"kind": "work.ended", "agent": h.agent, "name": h.name, "project": h.project,
+        // As its other events name it.
+        let project = h.record.as_ref().map_or(&h.project, |a| &a.project);
+        let said = json!({"kind": "work.ended", "agent": h.agent, "name": h.name, "project": project,
                           "task": h.task, "outcome": how, "stopped": h.stop});
         if let Err(e) = self.save() {
             eprintln!("yoked: couldn't save {WORK_FILE}: {e}");
@@ -895,14 +898,13 @@ fn valid_task(task: &str) -> bool {
 /// End each agent whose task was stopped or lost, or whose lease ran out, for as long as the node
 /// runs. Apart from the connection, so it goes on while the server can't be reached.
 pub fn work_loop(shared: &Arc<Shared>, quit: &AtomicBool) {
-    // Any agent from before in a project that can be on the server may hold a task whose Stop could
-    // no longer be matched to it.
+    // Any agent from before may hold a task whose Stop could no longer be matched to it, also one in
+    // a project that isn't followed any more.
     let mut orphans = Vec::new();
     {
         let mut s = shared.lock();
         if s.work.unread {
             orphans = s.agents.running();
-            orphans.retain(|a| super::uplink::valid_project(&a.project));
         }
         for a in &orphans {
             let _ = s.record(
@@ -976,10 +978,10 @@ pub fn take(shared: &Shared, by: &super::Agent, task: &str) -> Result<(), String
         if s.stopped() {
             return Err(super::server::STOPPED.into());
         }
-        if !s.follow.projects.contains_key(&by.project) {
+        let Some(room) = s.follow.room(&by.project).map(str::to_string) else {
             return Err("This project's tasks aren't on the project server.".into());
-        }
-        s.work.take(&by.project, &by.id, &by.name, task)?
+        };
+        s.work.take(&room, &by.id, &by.name, task)?
     };
     let late = "The project server hasn't answered yet, so this agent doesn't have the task. Don't start on it; ask again.";
     wait(shared, by, &id, false, late)?;
