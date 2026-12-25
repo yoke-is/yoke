@@ -3,9 +3,8 @@
  *  project, kept for each person on this Mac: the key of the last event seen. What comes after it in
  *  the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
  *  threads given are the backend's saved copies, which only grow. */
-import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent, goneFrom } from "./thread";
+import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent, goneFrom, unconfirmedSend } from "./thread";
 import { isSelectionBlock } from "./drag/selection";
-import { unconfirmedSend } from "./thread";
 
 export interface InboxItem {
   project: string;
