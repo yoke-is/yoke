@@ -29,7 +29,7 @@ What it doesn't vouch for: Tailscale doesn't say whether Remote Login is on, whi
 - Node.js uses the official macOS archive for v26.15.0 and checks its SHA-256 against the release's SHASUMS256.txt: https://nodejs.org/en/download
 - Rust uses the official rustup-init distribution for the worker's architecture, checks its published SHA-256, and installs without editing shell profiles: https://rust-lang.org/tools/install/
 - Codex uses the official `@openai/codex` npm package with lifecycle scripts disabled: https://github.com/openai/codex
-- Kitchen uses its minisign-authenticated release manifest: https://github.com/plow-pbc/kitchen/releases
+- Kitchen uses the one release this Yoke is tested with, checked against the SHA-256 written in Yoke: https://github.com/plow-pbc/kitchen/releases
 - tmux and libevent are built for both Mac architectures from the pinned, SHA-256-checked sources in `scripts/build-tmux.sh`.
 - Claude Code uses the official `@anthropic-ai/claude-code` npm package with its native postinstall step, then verifies `claude --version`; browser authentication: https://code.claude.com/docs/en/authentication
 - Codex device authentication: https://developers.openai.com/codex/auth/

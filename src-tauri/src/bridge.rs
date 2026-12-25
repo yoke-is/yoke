@@ -3514,6 +3514,12 @@ const RESOLVE_SCRIPT: &str = r#"for t in kitchen bd plow ssh; do
   # Yoke's own kitchen comes first where worker setup installed it, beside one too old to use.
   own="$HOME/.local/share/yoke-worker/shim/kitchen"
   [ "$t" != kitchen ] || [ ! -x "$own" ] || [ -L "$own" ] || [ ! -f "${own%/shim/kitchen}/bin/kitchen" ] || [ ! -x "${own%/shim/kitchen}/bin/kitchen" ] || p="$own"
+  # Then the one setup put in Yoke's own folder on this Mac (`install_kitchen` in setup.rs).
+  if [ "$t" = kitchen ] && [ -z "$p" ]; then
+    for own in "$HOME"/.yoke/kitchen/*/kitchen; do
+      if [ -f "$own" ] && [ -x "$own" ]; then p="$own"; break; fi
+    done
+  fi
   [ -n "$p" ] || p=$(/bin/zsh -lc "command -v $t" 2>/dev/null </dev/null | tail -n 1)
   case "$p" in /*) ;; *) p="" ;; esac
   if [ -z "$p" ]; then
@@ -4990,6 +4996,45 @@ pub(crate) mod tests {
         assert_eq!(t.bd, None);
         assert_eq!(t.plow, None);
         assert_eq!(t.ssh.as_deref(), Some("/usr/bin/ssh"));
+    }
+
+    #[test]
+    fn the_kitchen_setup_installed_is_the_one_found_wherever_else_one_is() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        // Only this folder's tools: not the ones on the Mac running the test.
+        let script = RESOLVE_SCRIPT
+            .replace("/bin/zsh -lc", "false")
+            .replace(" /opt/homebrew/bin /usr/local/bin ", " ");
+        let found = || {
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            parse_resolved(&String::from_utf8(out.stdout).unwrap())
+        };
+        assert_eq!(found().kitchen, None);
+        // Each comes before the ones above it.
+        for at in [
+            ".local/bin/kitchen",
+            ".yoke/kitchen/0.1.0-39/kitchen",
+            ".local/share/yoke-worker/shim/kitchen",
+        ] {
+            let mut put = vec![at];
+            if at.contains("shim") {
+                put.push(".local/share/yoke-worker/bin/kitchen");
+            }
+            for file in put {
+                let file = home.path().join(file);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(&file, "").unwrap();
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let want = home.path().join(at).display().to_string();
+            assert_eq!(found().kitchen, Some(want));
+            assert_eq!(found().bd, None, "only kitchen is looked for there");
+        }
     }
 
     #[test]
