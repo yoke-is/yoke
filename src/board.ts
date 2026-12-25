@@ -28,7 +28,7 @@ import { informedNote, type ArciLists } from "./arciNotice";
 import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
-import { cardDraft, cardDraftsStand, cardPostGoing, keepCardDraft } from "./cardDrafts";
+import { cardDraft, cardDraftsStand, cardFailure, cardPostGoing, clearCardFailure, keepCardDraft, setCardFailure } from "./cardDrafts";
 import { taskTextRuns } from "./taskTextLogic";
 import { prReferences } from "./prReferenceLogic";
 import { chiclet } from "./components/chiclet";
@@ -3278,13 +3278,12 @@ class Board {
       this.composerHidden = drawer!.hidden;
       voiceMoved();
     }
-    const why = discussionErrors.get(cardAt(this.project.id, id));
+    const why = cardFailure(this.project.id, id);
     slot.querySelector(".discussion-error")?.remove();
     if (why) slot.prepend(h("p", { class: "discussion-error", role: "alert" }, why));
   }
 
   private makeComposer(id: string, epic: boolean): CardComposer {
-    const at = cardAt(this.project.id, id);
     const stand = this.draftsStand = cardDraftsStand(this.project.id);
     const made: CardComposer = cardComposer({
       project: this.project.id, card: id, epic, draft: cardDraft(this.project.id, id),
@@ -3292,7 +3291,7 @@ class Board {
         if (stand()) keepCardDraft(this.project.id, id, words);
       },
       send: async (words) => {
-        discussionErrors.delete(at);
+        clearCardFailure(this.project.id, id);
         const bead = this.beads?.find((b) => b.id === id);
         const data = this.detail?.id === id ? this.detail.data : null;
         const holder = (data && !("kind" in data) ? data.bead.assignee : null) || bead?.assignee || null;
@@ -3309,14 +3308,14 @@ class Board {
         if (this.composer === made) throw { kind: "send", message: failure };
         if (!stand()) return;
         // The card closed or opened again while it went, maybe on the Board the person came back to.
-        discussionErrors.set(at, failure);
+        setCardFailure(this.project.id, id, failure);
         giveBack(this.project.id, id, words);
         if (current?.project.id === this.project.id) current.render();
       },
     });
     // The reason was about the words as they were; editing them takes it away.
     made.el.querySelector(".vc-text")!.addEventListener("input", () => {
-      if (discussionErrors.delete(at)) made.el.parentElement?.querySelector(".discussion-error")?.remove();
+      if (clearCardFailure(this.project.id, id)) made.el.parentElement?.querySelector(".discussion-error")?.remove();
     });
     return made;
   }
@@ -3423,11 +3422,6 @@ let landing: string | null = null;
 let landingInvite = false;
 /** The canvas an invite link named (`c=`): opened if the host lists it, else the card's first. */
 let landingCanvasId: string | null = null;
-/** Why the last post about a card didn't go, by `cardAt`. Kept apart from the board that sent it,
- *  which can be gone by the time the post ends. */
-const discussionErrors = new Map<string, string>();
-const cardAt = (project: string, card: string) => `${project}\n${card}`;
-
 /** Words written for a card whose box has since gone: into its box on the shown board, or its draft
  *  until it opens. `last` puts them after what the draft has, as words said after those. */
 function giveBack(project: string, card: string, words: string, last = false) {

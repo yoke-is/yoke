@@ -52,6 +52,19 @@ function save(project: string) {
   } catch { /* kept until Yoke quits */ }
 }
 
+/** Why the last post about each card didn't go, by project and card, until its words change. */
+const failures = new Map<string, Map<string, string>>();
+
+export const cardFailure = (project: string, card: string) => failures.get(project)?.get(card);
+
+export function setCardFailure(project: string, card: string, why: string) {
+  if (!failures.has(project)) failures.set(project, new Map());
+  failures.get(project)!.set(card, why);
+}
+
+/** True when there was one. */
+export const clearCardFailure = (project: string, card: string): boolean => failures.get(project)?.delete(card) ?? false;
+
 /** How many times each project's drafts were forgotten. */
 const forgotten = new Map<string, number>();
 
@@ -66,6 +79,7 @@ export function cardDraftsStand(project: string): () => boolean {
 export function forgetCardDrafts(project: string) {
   forgotten.set(project, (forgotten.get(project) ?? 0) + 1);
   cache.delete(project);
+  failures.delete(project);
   for (const post of [...going]) if (post.project === project) going.delete(post);
   try { localStorage.removeItem(key(project)); } catch { /* nothing kept */ }
 }

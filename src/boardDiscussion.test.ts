@@ -418,3 +418,21 @@ it("saves nothing typed or sent on a card still open when its project is removed
   await vi.waitFor(() => expect(discuss).toHaveBeenCalled());
   expect(savedDrafts()).toBeNull();
 });
+
+it("drops why a post failed with the drafts of a removed project", async () => {
+  let finish!: (failure: string | null) => void;
+  const links = { discussion: () => [], discuss: () => new Promise<string | null>((done) => (finish = done)) };
+  const { el, ready } = open(links, "demo-2");
+  await ready;
+  typeInCard(el, "Going now");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  leaveBoard();
+  finish("Not sent.");
+  await vi.waitFor(() => expect(cardDraft(room.id, "demo-2")).toBe("Going now"));
+  forgetCardDrafts(room.id);
+  const again = open(links, "demo-2");
+  await again.ready;
+  expect(cardBox(again.el)!.value).toBe("");
+  expect(again.el.querySelector(".discussion-error")).toBeNull();
+});
