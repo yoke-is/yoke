@@ -22,10 +22,14 @@ const SIGN_IN_AGAIN: &str =
 const UNREACHABLE: &str = "Yoke couldn't reach yoke.is. Check your connection and try again.";
 const UNAVAILABLE: &str =
     "Support on yoke.is can't be reached right now. Try again in a few minutes.";
+const FULL: &str = "yoke.is can't take reports right now. Email hello@yoke.is instead.";
 const TOO_MANY: &str = "Too many messages. Wait a minute, then try again.";
 const TOO_LONG: &str = "That message is too long. Shorten it and try again.";
 const EMPTY: &str = "Write a message first.";
-const NOT_FOUND: &str = "That ticket isn't on yoke.is any more.";
+/// A 404 for a ticket's link: yoke.is gives the same one for a replaced link and a deleted ticket.
+const LINK_DEAD: &str = "This ticket's link no longer works. If you replaced it, open the ticket \
+                         from Your tickets on yoke.is.";
+const NOT_HERE: &str = "Yoke doesn't have that ticket's link on this Mac any more.";
 const FAILED: &str = "Yoke couldn't send that. Try again.";
 const READ_FAILED: &str = "Yoke couldn't check for support's answer.";
 const UNREADABLE: &str = "Yoke couldn't read the tickets saved on this Mac. Nothing was sent.";
@@ -91,18 +95,32 @@ pub fn answer(r: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Valu
                 .map_err(|_| FAILED.into())
         }
         Ok(_) => Err(FAILED.into()),
-        // What the server said is never read: only its status picks the words.
-        Err(ureq::Error::Status(status, _)) => Err(match status {
+        // What the server said is never shown: its status picks the words, and for a 503 whether it
+        // gave the one code known here.
+        Err(ureq::Error::Status(status, res)) => Err(match status {
             401 => SIGN_IN_AGAIN,
-            404 => NOT_FOUND,
+            404 => UNAVAILABLE,
             413 => TOO_LONG,
             429 => TOO_MANY,
-            503 => UNAVAILABLE,
+            503 => {
+                if says_full(res) {
+                    FULL
+                } else {
+                    UNAVAILABLE
+                }
+            }
             _ => FAILED,
         }
         .into()),
         Err(ureq::Error::Transport(_)) => Err(UNREACHABLE.into()),
     }
+}
+
+/// Whether yoke.is refused a message because it has no room for more tickets, which trying again
+/// doesn't change.
+fn says_full(res: ureq::Response) -> bool {
+    serde_json::from_reader(std::io::Read::take(res.into_reader(), READ_MAX_BYTES))
+        .is_ok_and(|v: serde_json::Value| v["error"] == "tickets_full")
 }
 
 /// The ticket's subject: its first line, cut short.
@@ -220,11 +238,19 @@ fn find(dir: &Path, number: u64) -> Result<Kept, String> {
         .map_err(|_| UNREADABLE.to_string())?
         .into_iter()
         .find(|k| k.number == number)
-        .ok_or_else(|| NOT_FOUND.to_string())
+        .ok_or_else(|| NOT_HERE.to_string())
+}
+
+/// [`answer`] for a request made with a ticket's link, where a 404 is about that link.
+fn link_answer(r: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Value, String> {
+    match r {
+        Err(ureq::Error::Status(404, _)) => Err(LINK_DEAD.into()),
+        r => answer(r),
+    }
 }
 
 fn read_kept(base: &str, k: &Kept) -> Result<Ticket, String> {
-    let v = answer(
+    let v = link_answer(
         request(base, "GET", "/api/tickets/thread", None)
             .set("x-ticket-token", &k.token)
             .call(),
@@ -254,7 +280,7 @@ pub fn read(base: &str, dir: &Path, number: u64) -> Result<Ticket, String> {
 pub fn send(base: &str, dir: &Path, number: u64, message: &str) -> Result<Option<Ticket>, String> {
     let k = find(dir, number)?;
     let message = checked(message)?;
-    answer(
+    link_answer(
         request(base, "POST", "/api/tickets/thread", None)
             .set("x-ticket-token", &k.token)
             .send_json(serde_json::json!({ "message": message })),
@@ -468,8 +494,29 @@ mod tests {
         assert!(posted.ends_with(r#"{"message":"Thanks"}"#), "{posted}");
         assert_eq!(
             send(&base, dir.path(), 8, "x").unwrap_err(),
-            "That ticket isn't on yoke.is any more."
+            "Yoke doesn't have that ticket's link on this Mac any more."
         );
+    }
+
+    #[test]
+    fn a_link_that_stopped_working_is_never_called_a_missing_ticket() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, _asked) = site(vec![(200, MADE), (200, THREAD), (404, "{}"), (404, "{}")]);
+        create(&base, dir.path(), Some("t"), "hi", "0.1.30", 1).unwrap();
+        // yoke.is answers 404 both for a replaced link and for a deleted ticket.
+        let said = "This ticket's link no longer works. If you replaced it, open the ticket from \
+                    Your tickets on yoke.is.";
+        assert_eq!(read(&base, dir.path(), 7).unwrap_err(), said);
+        assert_eq!(send(&base, dir.path(), 7, "x").unwrap_err(), said);
+    }
+
+    #[test]
+    fn a_404_without_a_ticket_says_nothing_of_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, _asked) = site(vec![(404, "{}"), (404, "{}")]);
+        let made = create(&base, dir.path(), Some("t"), "hi", "0.1.30", 1);
+        assert_eq!(made.unwrap_err(), UNAVAILABLE);
+        assert_eq!(team(&base, Some("t")).unwrap_err(), UNAVAILABLE);
     }
 
     #[test]
@@ -549,6 +596,26 @@ mod tests {
             team("http://127.0.0.1:9", Some("t")).unwrap_err(),
             "Yoke couldn't reach yoke.is. Check your connection and try again."
         );
+    }
+
+    #[test]
+    fn full_ticket_storage_gives_the_email_address_for_a_new_ticket_and_a_reply() {
+        const FULL_ANSWER: &str =
+            r#"{"ok":false,"error":"tickets_full","email":"someone@else.test"}"#;
+        let want = "yoke.is can't take reports right now. Email hello@yoke.is instead.";
+        let dir = tempfile::tempdir().unwrap();
+        let (base, asked) = site(vec![
+            (503, FULL_ANSWER),
+            (200, MADE),
+            (200, THREAD),
+            (503, FULL_ANSWER),
+        ]);
+        let make = || create(&base, dir.path(), Some("t"), "help", "0.1.30", 1);
+        assert_eq!(make().unwrap_err(), want);
+        assert!(kept(dir.path()).unwrap().is_empty());
+        make().unwrap();
+        assert_eq!(send(&base, dir.path(), 7, "Thanks").unwrap_err(), want);
+        assert_eq!(asked.iter().count(), 4);
     }
 
     #[test]

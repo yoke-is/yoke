@@ -691,6 +691,28 @@ fn an_image_in_use_closes_only_when_forced() {
 }
 
 #[test]
+fn an_image_left_unlocked_and_busy_for_a_moment_still_opens_and_is_still_found_made() {
+    let (_d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    let left_unlocked = || {
+        disk.attached.borrow_mut().insert(p.bundle.clone());
+        disk.held.set(5);
+    };
+    left_unlocked();
+    assert_eq!(make(&p, &keys, &disk), Ok(State::Closed));
+    assert!(disk.attached.borrow().is_empty());
+    left_unlocked();
+    assert_eq!(open(&p, &keys, &disk), Ok(()));
+    close(&p, &disk, false).unwrap();
+    // One that stays busy is a program's.
+    disk.attached.borrow_mut().insert(p.bundle.clone());
+    disk.busy.set(true);
+    let said = "a program is using the image outside its folder";
+    assert_eq!(open(&p, &keys, &disk), Err(said.into()));
+    assert!(disk.attached.borrow().contains(&p.bundle));
+}
+
+#[test]
 fn nothing_can_be_written_where_a_closed_image_opens() {
     let (_d, keys, disk, p) = stand_ins();
     let refused = || {
