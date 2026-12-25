@@ -4084,6 +4084,20 @@ fn placing<T>(app: &tauri::AppHandle, b: &KitchenBridge, id: &str, run: impl FnO
     done
 }
 
+/// What may go out of project `id`'s outbox now.
+fn outbox_gate(app: &tauri::AppHandle, stop: Arc<stop::Stop>, id: &str) -> outbox_loop::Gate {
+    use tauri::Manager as _;
+    // No controller means automatic reviews never started, so none can be in flight.
+    let reviews = app
+        .try_state::<Arc<unblocker::Controller>>()
+        .map(|r| Arc::clone(r.inner()));
+    let id = id.to_string();
+    outbox_loop::Gate::new(
+        move || stop.is_stopped(),
+        move || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id)),
+    )
+}
+
 /// Reads the outboxes the window leaves unread, and keeps macOS from napping Yoke meanwhile. Both
 /// end with Stop, and neither runs on a Mac that hosts no project.
 fn outbox_loop(app: &tauri::AppHandle, stop: &Arc<stop::Stop>) -> Arc<presence::PresenceLoop> {
@@ -4112,13 +4126,11 @@ fn outbox_loop(app: &tauri::AppHandle, stop: &Arc<stop::Stop>) -> Arc<presence::
             let (b, t) = (Arc::clone(&b), Arc::clone(&t));
             // one-shot: one read of one project's outbox
             std::thread::spawn(move || {
-                let reviews = app
-                    .try_state::<Arc<unblocker::Controller>>()
-                    .map(|r| Arc::clone(r.inner()));
-                let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
-                let deliver = || !stop.is_stopped() && may();
-                // What failed is logged there, and shown by the window's own next read.
-                placing(&app, &b, &id, || t.read_outbox(&b, &id, !may(), &deliver));
+                let gate = outbox_gate(&app, stop, &id);
+                // What failed is in Yoke's log: `read_outbox` prints each new error there.
+                placing(&app, &b, &id, || {
+                    t.read_outbox(&b, &id, gate.held(), &|| gate.open())
+                });
             });
         };
         let error = match outbox_loop::tick(&b, &t, outbox_loop::LATE, &hosts, &read) {
@@ -4174,11 +4186,7 @@ async fn chat_outbox(
     }
     let t = Arc::clone(t.inner());
     let stop = Arc::clone(s.inner());
-    use tauri::Manager as _;
-    // No controller means automatic reviews never started, so none can be in flight.
-    let reviews = app
-        .try_state::<Arc<unblocker::Controller>>()
-        .map(|r| Arc::clone(r.inner()));
+    let gate = outbox_gate(&app, Arc::clone(&stop), &id);
     let (reader, bridge, halt, project) = (
         Arc::clone(&t),
         Arc::clone(b.inner()),
@@ -4193,11 +4201,8 @@ async fn chat_outbox(
     });
     let (sweep_bridge, sweep_stop) = (Arc::clone(b.inner()), Arc::clone(&stop));
     let result = blocking(&b, move |b| {
-        let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
-        // Checked again right before each send: a review can start or be superseded mid-poll.
-        let deliver = || !stop.is_stopped() && may();
         let mut polled = placing(&app, b, &id, || {
-            t.outbox_holding(b, &id, !may(), &deliver, since)
+            t.outbox_holding(b, &id, gate.held(), &|| gate.open(), since)
         })?
         .refer_images(&id);
         polled.errors.extend(t.activity_error(&id));

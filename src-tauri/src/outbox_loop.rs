@@ -13,6 +13,37 @@ pub const EVERY: Duration = Duration::from_secs(5);
 /// (`OUTBOX_MS` in `src/chat.ts`), so a window that keeps up is the only reader.
 pub const LATE: Duration = Duration::from_secs(20);
 
+type Ask = Box<dyn Fn() -> bool + Send + Sync>;
+
+/// What may leave an outbox now. Ordinary posts are recorded either way; what starts work (a
+/// handoff, an agent's request) goes only while the gate is open.
+pub struct Gate {
+    stopped: Ask,
+    may_hand_off: Ask,
+}
+
+impl Gate {
+    pub fn new(
+        stopped: impl Fn() -> bool + Send + Sync + 'static,
+        may_hand_off: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Gate {
+            stopped: Box::new(stopped),
+            may_hand_off: Box::new(may_hand_off),
+        }
+    }
+
+    /// Whether an automatic review is holding the project's handoffs.
+    pub fn held(&self) -> bool {
+        !(self.may_hand_off)()
+    }
+
+    /// Asked again right before each send: a Stop or a review can start during a read.
+    pub fn open(&self) -> bool {
+        !(self.stopped)() && !self.held()
+    }
+}
+
 /// Call `read` with each project this Mac hosts whose outbox was last read `late` ago or longer.
 /// `read` starts the read and returns, so one slow Mac doesn't hold up the other projects.
 pub fn tick(
@@ -99,6 +130,33 @@ mod tests {
         });
         assert_eq!(during.into_inner(), Some(Vec::new()));
         assert_eq!(late(&rig, &t, NOW, true), [p.id]);
+    }
+
+    #[test]
+    fn a_handoff_waits_for_stop_and_reviews_while_posts_are_recorded() {
+        for (stopped, reviewing, note) in [(true, false, false), (false, true, true)] {
+            let rig = Rig::new();
+            let p = rig.project("box", "k", "/");
+            let t = Threads::new(rig.bridge.store().dir());
+            let outbox = rig.dir.path().join(".yoke/outbox").join(&p.id);
+            fs::create_dir_all(&outbox).unwrap();
+            fs::write(outbox.join("note.md"), "Done.").unwrap();
+            fs::write(
+                outbox.join("ask.md"),
+                "<!-- yoke:plow cedar -->\nLook into it.",
+            )
+            .unwrap();
+            let gate = Gate::new(move || stopped, move || !reviewing);
+            t.read_outbox(&rig.bridge, &p.id, gate.held(), &|| gate.open());
+            assert!(outbox.join("sent/note.md").exists());
+            assert!(outbox.join("claimed/ask.md").exists());
+            let events = t.load(&p.id).unwrap();
+            let held = events.iter().any(|e| {
+                matches!(e, crate::chat::Event::Bot { text, .. } if text.starts_with("Held: an automatic review"))
+            });
+            assert_eq!(held, note, "{events:?}");
+        }
+        assert!(Gate::new(|| false, || true).open());
     }
 
     #[test]
