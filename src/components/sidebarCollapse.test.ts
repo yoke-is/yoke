@@ -21,6 +21,7 @@ vi.mock("./allocation", () => ({ allocationBadge: () => null, shareLabel: () => 
 vi.mock("../commandPalette", () => ({ commandPaletteButton: () => Object.assign(document.createElement("button"), { className: "command-launch" }) }));
 vi.mock("./accountMenu", () => ({ accountMenu: () => null }));
 
+const { keepingFocus } = await import("../dom");
 const { sidebar } = await import("./sidebar");
 const panes = await import("./panes");
 const { icon } = await import("./icons");
@@ -62,6 +63,17 @@ it("folds the sidebar to its icons and opens it again, keeping the choice for th
   localStorage.setItem("yoke.panes.main", JSON.stringify({ side: 232, panel: 264 }));
   panes.loadPanes();
   expect(panes.sideCollapsed()).toBe(false);
+});
+
+it("keeps focus on the fold button when a redraw replaces the sidebar", () => {
+  for (const [folded, name] of [[true, "Open the sidebar"], [false, "Collapse the sidebar"]] as const) {
+    panes.setSideCollapsed(folded);
+    document.body.replaceChildren(sidebar());
+    toggle(document.body).focus();
+    keepingFocus(() => document.body.replaceChildren(sidebar()));
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(name);
+  }
+  document.body.replaceChildren();
 });
 
 it("never folds a narrow guest window's drawer, and ends a rename in progress when folding", () => {

@@ -1,32 +1,43 @@
-// python3 scripts/check-ui.py -- node dev/sidebarCollapse.check.mjs OUT_DIR
+// python3 scripts/check-ui.py -- node dev/sidebarCollapse.check.mjs OUT_DIR [chromium|webkit]
 // Folds the sidebar to its icons and opens it again in the mock app: folded, it is the rail's width,
 // shows the Inbox as a bell with its count, a project's initial for each project and no resize
 // handle; the choice survives a reload; opening it restores the width it had.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 
 const output = process.argv[2];
 assert.ok(output && process.env.YOKE_MOCK_URL, 'Use check-ui.py and pass a screenshot directory.');
 await mkdir(output, { recursive: true });
-const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
+const engine = process.argv[3] ?? 'chromium';
+const tag = `${engine === 'chromium' ? '' : `-${engine}`}${process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : ''}`;
 
-const browser = await chromium.launch({ headless: true });
+const browser = await { chromium, webkit }[engine].launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const ready = () => page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   // With a question waiting, the Inbox has a count to show.
   await page.goto(`${process.env.YOKE_MOCK_URL}?asks`);
   await ready();
-  const side = page.locator('nav.side');
-  const width = async () => Math.round((await side.boundingBox()).width);
+  // One read: a redraw can replace the sidebar between finding it and measuring it.
+  const width = () => page.evaluate(() => Math.round(document.querySelector('nav.side').getBoundingClientRect().width));
   const open = await width();
   await page.screenshot({ path: join(output, `sidebar-open${tag}.png`) });
 
   await page.getByRole('button', { name: 'Collapse the sidebar' }).click();
   await page.locator('nav.side.collapsed').waitFor();
-  assert.ok(await page.evaluate(() => document.activeElement?.matches('nav.side .side-toggle')), 'focus stays on the fold button');
+  const focused = () => page.evaluate(() => !!document.activeElement?.matches('nav.side .side-toggle'));
+  assert.ok(await focused(), 'focus stays on the fold button');
+  // The app redraws by itself soon after, which can replace the sidebar.
+  const replaced = await page.evaluate(async () => {
+    const { render } = await import('/src/app.ts');
+    const was = document.querySelector('nav.side');
+    render();
+    return !was.isConnected;
+  });
+  assert.ok(replaced, 'the redraw replaces the sidebar');
+  assert.ok(await focused(), 'focus stays on the fold button after a redraw');
   const rail = await page.evaluate(() => parseInt(getComputedStyle(document.documentElement).getPropertyValue('--side-w'), 10));
   assert.equal(await width(), rail, 'folded to the rail');
   assert.ok(rail < 80, `the rail is narrow (${rail}px)`);
@@ -60,7 +71,7 @@ try {
   await page.getByRole('button', { name: 'Open the sidebar' }).click();
   await page.locator('nav.side:not(.collapsed)').waitFor();
   assert.equal(await width(), open, 'opening restores the width');
-  console.log(`PASS sidebar folds to ${rail}px with the Inbox bell${count ? ` (${count})` : ''}, stays folded across a reload, and opens to ${open}px.`);
+  console.log(`PASS ${engine}: sidebar folds to ${rail}px with the Inbox bell${count ? ` (${count})` : ''}, stays folded across a reload, and opens to ${open}px.`);
 } finally {
   await browser.close();
 }
