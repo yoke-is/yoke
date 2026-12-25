@@ -117,6 +117,9 @@ pub struct Config {
     /// Allow proactive reviews for projects with Keep improving enabled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub backlog_sweep: bool,
+    /// Allow the hourly lead audit of the Concierge's answers to the host (off by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lead_audit: bool,
     /// Off switch for counting this Mac's agent sessions on the Shipped chart (on by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_agent_sessions: bool,

@@ -9,7 +9,7 @@ const close = vi.fn();
 const tick = () => new Promise((r) => setTimeout(r));
 const fire = (el: Element, ev: Event) => el.dispatchEvent(ev);
 const down = (el: Element, button = 0) => fire(el, new PointerEvent("pointerdown", { bubbles: true, button }));
-const up = (el: Element, button = 0) => fire(el, new PointerEvent("pointerup", { bubbles: true, button }));
+const up = (el: Element, button = 0, pointerType = "mouse") => fire(el, new PointerEvent("pointerup", { bubbles: true, button, pointerType }));
 
 beforeEach(() => {
   close.mockReset();
@@ -26,9 +26,10 @@ const start = () => closeOnPressOutside((t) => t instanceof Node && menu.contain
 it("closes once a click outside is done, not on the press, and not for a click inside", async () => {
   start();
   down(outside);
-  up(outside);
   await tick();
   expect(close).not.toHaveBeenCalled();
+  // A browser sends a mouse's release and its click in one task.
+  up(outside);
   fire(outside, new MouseEvent("click", { bubbles: true, detail: 1 }));
   expect(close).not.toHaveBeenCalled();
   await tick();
@@ -96,4 +97,55 @@ it("still closes after a Shift-click outside: a key pressed during the press lea
   fire(outside, new MouseEvent("click", { bubbles: true, detail: 1, shiftKey: true }));
   await tick();
   expect(close).toHaveBeenCalledTimes(1);
+});
+
+it("closes after a press outside that is released with no click, as on a disabled control", async () => {
+  start();
+  down(outside);
+  await tick();
+  expect(close, "still held").not.toHaveBeenCalled();
+  up(outside);
+  expect(close, "not on the release itself").not.toHaveBeenCalled();
+  await tick();
+  expect(close).toHaveBeenCalledTimes(1);
+  down(menu);
+  up(menu);
+  await tick();
+  expect(close, "a press inside").toHaveBeenCalledTimes(1);
+});
+
+it("waits for a tap's click, which can come after the release, and closes once", () => {
+  vi.useFakeTimers();
+  try {
+    start();
+    down(outside);
+    up(outside, 0, "touch");
+    vi.advanceTimersByTime(300);
+    expect(close, "the click may still come").not.toHaveBeenCalled();
+    fire(outside, new MouseEvent("click", { bubbles: true, detail: 1 }));
+    vi.advanceTimersByTime(1000);
+    expect(close).toHaveBeenCalledTimes(1);
+    // A tap on a disabled control gets no click.
+    down(outside);
+    up(outside, 0, "touch");
+    vi.advanceTimersByTime(1000);
+    expect(close).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("doesn't close during a second press that began before a tap's wait was over", () => {
+  vi.useFakeTimers();
+  try {
+    start();
+    down(outside);
+    up(outside, 0, "touch");
+    vi.advanceTimersByTime(100);
+    down(outside);
+    vi.advanceTimersByTime(1000);
+    expect(close).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
