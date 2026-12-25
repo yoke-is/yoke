@@ -6,6 +6,7 @@
 // scroll had settled. A thread open beside the chat is open again, at its own place.
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
+import { inApp } from './threadFixture.mjs';
 
 assert.ok(process.env.YOKE_MOCK_URL, 'Run this through scripts/check-ui.py.');
 const HERE = '01SEEDLOCAL';
@@ -34,21 +35,24 @@ async function run(engine) {
     await page.addInitScript(([id, events]) => localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events)), [HERE, THREAD]);
     await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    const view = (v) => page.evaluate(async (v) => (await import('/src/app.ts')).setView(v), v);
+    const view = (v) => inApp(page, '/src/app.ts', (app, v) => { void app.setView(v); }, v);
+    const show = (id) => inApp(page, '/src/app.ts', (app, id) => { app.select(id); }, id);
+    /** Record events in order, without waiting for them in the page. */
+    const recordAll = (events) => inApp(page, '/src/app.ts', ({ call }, [id, events]) => { for (const event of events) void call('chat_record', { id, event }); }, [HERE, events]);
     const twoFrames = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     const settle = () => page.waitForTimeout(400);
     let sent = 0;
     const arrives = async (text = 'short.') => {
       const id = `new${sent++}`;
-      await page.evaluate(async ([project, id, text]) => {
-        const { call } = await import('/src/app.ts');
-        const { chat } = await import('/src/chat.ts');
-        await call('chat_record', { id: project, event: { type: 'posted', id, at: Date.now(), file: `${id}.md`, text: `${id}: ${text}` } });
-        for (let i = 0; i < 100 && !(chat.threads.get(project) ?? []).some((e) => e.id === id); i++) await new Promise((r) => setTimeout(r, 100));
-      }, [HERE, id, text]);
+      await recordAll([{ type: 'posted', id, at: Date.now(), file: `${id}.md`, text: `${id}: ${text}` }]);
+      const came = () => inApp(page, '/src/chat.ts', ({ chat }, [project, id]) => (chat.threads.get(project) ?? []).some((e) => e.id === id), [HERE, id]);
+      for (let i = 0; !await came(); i++) {
+        assert.ok(i < 100, `${engine.name()}: ${id} never came`);
+        await page.waitForTimeout(100);
+      }
       return `${id}#0`;
     };
-    await page.evaluate(async (id) => (await import('/src/app.ts')).select(id), HERE);
+    await show(HERE);
     await view('chat');
     await page.locator('.channels .channel-row').first().waitFor();
     for (let i = 0; i < 24; i++) await arrives();
@@ -123,7 +127,11 @@ async function run(engine) {
 
     // A thread beside the chat.
     const LIST = '.thread-panel .thread-list';
-    await page.evaluate(async (id) => { (await import('/src/threadOpen.ts')).setThread(id, 'ask'); (await import('/src/app.ts')).render(); }, HERE);
+    const reopen = async () => {
+      await inApp(page, '/src/threadOpen.ts', ({ setThread }, id) => { setThread(id, 'ask'); }, HERE);
+      await inApp(page, '/src/app.ts', ({ render }) => { render(); });
+    };
+    await reopen();
     await page.locator(LIST).waitFor();
     for (const up of [600, 0]) for (const more of [false, true]) {
       const chat = await start(500);
@@ -134,7 +142,7 @@ async function run(engine) {
       await view('board');
       await page.locator('.thread-panel').waitFor({ state: 'detached' });
       await settle();
-      if (more) await page.evaluate(async (id) => { await (await import('/src/app.ts')).call('chat_record', { id, event: { type: 'reply', id: 'ask', at: Date.now(), file: `late-${Date.now()}.md`, seq: null, is_final: true, text: `Late. ${'A line of the answer. '.repeat(20)}` } }); }, HERE);
+      if (more) await recordAll([{ type: 'reply', id: 'ask', at: Date.now(), file: `late-${Date.now()}.md`, seq: null, is_final: true, text: `Late. ${'A line of the answer. '.repeat(20)}` }]);
       if (more) await page.waitForTimeout(4500);
       await view('chat');
       await settle();
@@ -143,10 +151,15 @@ async function run(engine) {
       judge(`the chat beside ${what}`, chat, await page.evaluate(place));
     }
     // Help asked for from the Board answers in the channel, which the thread left open doesn't cover.
-    const reopen = () => page.evaluate(async (id) => { (await import('/src/threadOpen.ts')).setThread(id, 'ask'); (await import('/src/app.ts')).render(); }, HERE);
     await view('board');
     await settle();
-    await page.evaluate(async () => (await import('/src/components/helpCard.ts')).openHelp());
+    // Looked at as the chat is drawn: once the greeting is saved, bringing it into view closes the thread too.
+    const first = await inApp(page, '/src/components/helpCard.ts', ({ openHelp }) => {
+      openHelp();
+      return { chat: !!document.querySelector('main.chat'), thread: !!document.querySelector('.thread-panel') };
+    });
+    assert.ok(first.chat, `${engine.name()}: Help shows the chat at once`);
+    if (first.thread) bad.push('a thread left open covers Help as it opens');
     await settle();
     if (await page.locator('.thread-panel').count()) bad.push('a thread left open covers Help');
     if (!await page.locator('main.chat .composer-wrap .vc-text').count()) bad.push('the message box is not in the channel for Help');
@@ -181,13 +194,10 @@ async function run(engine) {
     await page.setViewportSize(WIDE);
     await page.locator('.thread-panel .side-panel-close').click();
     await view('board');
-    await page.evaluate(async (id) => {
-      const { call } = await import('/src/app.ts');
-      for (let i = 0; i < 60; i++) {
-        await call('chat_record', { id, event: { type: 'sent', id: `q${i}`, at: Date.now() - 2_000_000 + i, to: id, label: 'Concierge', text: `Question ${i}` } });
-        await call('chat_record', { id, event: { type: 'reply', id: `q${i}`, at: Date.now() - 1_900_000 + i, file: `q${i}.md`, seq: null, is_final: true, text: `Answer ${i}` } });
-      }
-    }, HERE);
+    await recordAll(Array.from({ length: 60 }, (_, i) => [
+      { type: 'sent', id: `q${i}`, at: Date.now() - 2_000_000 + i, to: HERE, label: 'Concierge', text: `Question ${i}` },
+      { type: 'reply', id: `q${i}`, at: Date.now() - 1_900_000 + i, file: `q${i}.md`, seq: null, is_final: true, text: `Answer ${i}` },
+    ]).flat());
     await view('chat');
     await page.waitForTimeout(4500);
     await page.locator('.threads-row').click();
@@ -198,8 +208,7 @@ async function run(engine) {
     await settle();
     const listAt = await rows();
     assert.ok(listAt.top > 500 && listAt.rows > 55, `${engine.name()}: far down the list (${JSON.stringify(listAt)})`);
-    const other = await page.evaluate(async (id) => (await import('/src/app.ts')).state.projects.find((p) => p.id !== id).id, HERE);
-    const show = (id) => page.evaluate(async (id) => (await import('/src/app.ts')).select(id), id);
+    const other = await inApp(page, '/src/app.ts', ({ state }, id) => state.projects.find((p) => p.id !== id).id, HERE);
     const trips = [
       ['the Board', async () => { await view('board'); await settle(); }],
       ["another project's chat", async () => { await show(other); await settle(); await show(HERE); }],

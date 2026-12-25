@@ -27,10 +27,11 @@ export async function seedThread(page, waiting, { answered = false } = {}) {
 /** Run `fn` with one of the app's modules, for a step that redraws a lot. An `await import()` inside
  *  `page.evaluate` leaves a promise waiting through the redraw, which Chromium can garbage-collect:
  *  the step runs to its end, but Playwright reports "Execution context was destroyed, most likely
- *  because of a navigation". Here the module is loaded first, and `fn` must not return a promise. */
+ *  because of a navigation". Here the module is loaded first, and `fn` must not return a promise.
+ *  Resolves with what `fn` returned. */
 export const inApp = async (page, module, fn, arg) => {
   const loaded = await page.evaluateHandle((path) => import(path), module);
-  await loaded.evaluate(fn, arg);
+  return loaded.evaluate(fn, arg);
 };
 
 /** Record a thread event as the app would, which redraws the thread. */
