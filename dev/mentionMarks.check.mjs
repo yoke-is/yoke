@@ -26,7 +26,7 @@ try {
   const before = await marks();
   console.log('before', before);
   const blue = before.filter((m) => m.mention);
-  assert.equal(blue.length, 2, 'one blue mark for each message that mentions the host');
+  assert.equal(blue.length, 2, 'one blue mark for each message that mentions the owner');
   assert.ok(blue.every((m) => m.label.startsWith('Mentions you: ')), 'blue marks say why');
   const mentionColour = await page.evaluate(() => {
     const probe = document.createElement('i');

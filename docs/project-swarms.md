@@ -12,6 +12,17 @@ The old sharing offer is removed. Automatic separation is logged with Undo, whic
 
 Stop retains prior swarm references from routing repair history for projects that still exist, so changing a folder does not hide its previous swarm.
 
+## Swarms that share a tracker
+
+Agents take their next task with a command Yoke puts in their messages. It claims the task under the agent's name and runs `bd` in the agent's current folder. When swarms on several Macs share one tracker, or a swarm's folder holds no tracker, set either or both on the Mac the agents run on, in the plain file `~/.yoke/claims/SWARM`, named after the swarm. The first line goes before the agent's name. The second is the full path of the folder that holds the tracker:
+
+```
+imac-
+/Users/me/projects
+```
+
+An agent called `wren` in that swarm then claims as `imac-wren`. Leave a line empty to keep that part as it is. The next claim reads the file, so nothing needs a restart. If the file can't be read or the folder can't be opened, no task is claimed. This changes only that command, not the scheduled checks that look for ready work.
+
 ## Concierge
 
 A person's chat in a project goes to its project lead, the Concierge, whose row in the Agents panel is labelled concierge. The host can rename it from that row. A Front desk agent chosen in an earlier version still takes chat that names no agent first; the Agents panel says so, and Send them to the Concierge sends it to the lead again. Reports, work-order sweeps and lead timers keep their operations route.

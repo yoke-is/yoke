@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), state: { role: "guest", joined: null as unknown, projects: [] as unknown[], mode: { kind: "view" } } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), state: { role: "guest", joined: [] as unknown[], projects: [] as unknown[], mode: { kind: "view" } } }));
 vi.mock("./app", () => app);
 const platform = vi.hoisted(() => ({ browser: false }));
 vi.mock("./platform", () => ({ get browserGuest() { return platform.browser; } }));
@@ -28,7 +28,7 @@ beforeEach(async () => {
   vi.resetModules();
   vi.useFakeTimers({ now: 1_000_000 });
   app.call.mockReset().mockResolvedValue(list);
-  app.state.joined = joined();
+  app.state.joined = [joined()];
   ({ factsIn } = await import("./components/personPanel"));
 });
 afterEach(() => vi.useRealTimers());
@@ -46,7 +46,7 @@ describe("another invited person's photo", () => {
 
   it("stays initials for a Collaborator, a Viewer and an Owner not let in, who never ask", async () => {
     for (const over of [{ access: "collaborator" }, { access: "viewer" }, { admitted: false }, { removed: true }]) {
-      app.state.joined = joined(over);
+      app.state.joined = [joined(over)];
       factsIn(p, kim);
       await settle();
       expect(factsIn(p, kim).photo).toBeNull();
@@ -54,10 +54,23 @@ describe("another invited person's photo", () => {
     expect(app.call).not.toHaveBeenCalled();
   });
 
+  it("goes by the project it is shown in, for someone in two", async () => {
+    const q = { id: "r2", name: "Site" } as never;
+    app.call.mockImplementation(async (_: string, { id }: { id: string }) => [{ ...list[1], photo: `${PHOTO}-${id}` }]);
+    // The first project's owner is away; the second's answers.
+    app.state.joined = [joined({ host_online: false }), joined({ room: "r2", member: "me2" })];
+    factsIn(p, kim);
+    factsIn(q, kim);
+    await settle();
+    expect(app.call.mock.calls).toEqual([["guest_members", { id: "r2", act: "list" }]]);
+    expect(factsIn(p, kim).photo).toBeNull();
+    expect(factsIn(q, kim).photo).toBe("https://img.clerk.com/kim-r2");
+  });
+
   it("goes when an Owner who had the list becomes a Collaborator", async () => {
     factsIn(p, kim);
     await settle();
-    app.state.joined = joined({ access: "collaborator" });
+    app.state.joined = [joined({ access: "collaborator" })];
     expect(factsIn(p, kim).photo).toBeNull();
   });
 
@@ -93,10 +106,10 @@ describe("another invited person's photo", () => {
   });
 
   it("waits a minute after a failed ask, and doesn't ask while the owner's Yoke is offline", async () => {
-    app.state.joined = joined({ host_online: false });
+    app.state.joined = [joined({ host_online: false })];
     factsIn(p, kim);
     expect(asks()).toBe(0);
-    app.state.joined = joined();
+    app.state.joined = [joined()];
     app.call.mockRejectedValueOnce({ message: "The project owner's Yoke didn't answer." });
     factsIn(p, kim);
     await settle();
@@ -115,7 +128,7 @@ describe("another invited person's photo", () => {
     await askMembers("r", "list");
     expect(factsIn(p, kim).photo).toBe(PHOTO);
     expect(asks()).toBe(1);
-    app.state.joined = joined({ member: "other" });
+    app.state.joined = [joined({ member: "other" })];
     expect(factsIn(p, kim).photo).toBeNull();
   });
 });
