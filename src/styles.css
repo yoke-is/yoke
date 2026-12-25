@@ -933,8 +933,8 @@ button.person-mention[aria-pressed="true"] { background: rgb(var(--tint) / 0.14)
 .working .dots-cancel .cancel:hover { background: rgba(166, 27, 27, 0.08); }
 .working .poll-error { color: var(--faint); }
 .working.note { color: var(--faint); margin: 0 0 20px; font-size: 12.5px; }
-.msg .chip, .filed .chip, .ref-chip .chip { display: inline-block; font: 500 12px/1.6 ui-monospace, "SF Mono", monospace; padding: 0 7px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); cursor: pointer; }
-.msg .chip:hover, .filed .chip:hover, .ref-chip .chip:hover { background: var(--side-sel); }
+.msg .chip, .filed .chip, .ref-chip .chip, .working.note .agent-pill { display: inline-block; font: 500 12px/1.6 ui-monospace, "SF Mono", monospace; padding: 0 7px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); cursor: pointer; }
+.msg .chip:hover, .filed .chip:hover, .ref-chip .chip:hover, .working.note .agent-pill:hover { background: var(--side-sel); }
 .msg .bead-pill, .filed .bead-pill, .ref-chip .bead-pill { display: inline-flex; align-items: center; gap: 5px; }
 .working.filed { gap: 6px; flex-wrap: wrap; }
 /* An ask's work state: its status square, then the words. */
@@ -1085,6 +1085,10 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 /* A sketch in the message box gives way as in the channel, keeping a few lines of the thread. */
 .thread-panel:has(.composer-wrap.sketching) .thread-list { min-height: 64px; }
 @media (max-height: 540px) { .thread-panel:has(.composer-wrap.sketching) .thread-list { min-height: 24px; } }
+/* The panel has none of the chat's edges to keep clear of, so its message box fills it, 10px in, with
+   a sketch open too. */
+.thread-panel .composer-wrap { padding: 10px; }
+.window .thread-panel .composer-wrap > .col { width: 100%; }
 .thread-box-slot { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .thread-panel .thread-list:focus-visible { outline-offset: -2px; }
 .thread-count { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--muted); font-size: 12.5px; }
