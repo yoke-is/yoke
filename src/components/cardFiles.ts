@@ -1,13 +1,13 @@
 // A task's or epic's files: what was added on its card, kept in the project's Library with the
 // card's id, so the Library lists it under that card and the card shows it.
 import { Upload } from "lucide";
-import { call, render, state } from "../app";
+import { call, render } from "../app";
 import { blobToBase64 } from "../base64";
 import { focusKeyed, h } from "../dom";
 import { cardItems, libraryRights, MAX_BYTES, type LibraryItem } from "../libraryLogic";
 import { plainWords, type Project } from "../logic";
 import { browserGuest } from "../platform";
-import { featuresIn, roleIn } from "../role";
+import { featuresIn, joinedIn, roleIn } from "../role";
 import { icon } from "./icons";
 import { keptInLibrary, libraryItemsIn, libraryTile, readLibrary } from "./libraryView";
 
@@ -20,7 +20,7 @@ const why = (key: string) => [...(failed.get(key)?.values() ?? [])].join(" ");
 
 /** Whoever may add to the project's Library, where it has one; the web app only reads it. */
 function mayAdd(p: Project): boolean {
-  return !browserGuest && featuresIn(p.id).library && libraryRights(roleIn(p.id), state.joined?.access).add;
+  return !browserGuest && featuresIn(p.id).library && libraryRights(roleIn(p.id), joinedIn(p.id)?.access).add;
 }
 
 /** Add `files` to the Library on card `card`, one at a time; each kept one shows on the card. */

@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { joined: null as { access: string } | null } }));
+const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { joined: [] as { room: string; access: string }[] } }));
 vi.mock("../app", () => app);
 const role = vi.hoisted(() => ({ is: "host", library: true }));
-vi.mock("../role", () => ({ roleIn: () => role.is, featuresIn: () => ({ library: role.library }) }));
+vi.mock("../role", () => ({ roleIn: () => role.is, featuresIn: () => ({ library: role.library }), joinedIn: (id: string) => app.state.joined.find((v) => v.room === id) }));
 const platform = vi.hoisted(() => ({ browserGuest: false }));
 vi.mock("../platform", () => platform);
 type Item = { id: string; title: string; card?: string; added_at: number };
@@ -38,16 +38,17 @@ beforeEach(() => {
   app.render.mockReset();
   role.is = "host";
   role.library = true;
-  app.state.joined = null;
+  app.state.joined = [];
   platform.browserGuest = false;
   library.items = [];
   library.kept = [];
   library.read = 0;
 });
 
+/** Invited to `p` as `access`, and to a project joined before it in a role with other rights. */
 const invited = (access: string) => {
   role.is = "guest";
-  app.state.joined = { access };
+  app.state.joined = [{ room: "other", access: access === "viewer" ? "owner" : "viewer" }, { room: "p", access }];
 };
 
 describe("a card's Files", () => {
