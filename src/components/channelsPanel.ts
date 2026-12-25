@@ -40,7 +40,8 @@ const RETRY_MS = 30_000;
 const again = new Set<string>();
 /** Each project's latest read, with the one `again` adds to it. */
 const reading = new Map<string, Promise<void>>();
-/** By project, the invited people's messages a read has looked for: one it didn't place is in General. */
+/** Per project, the messages the core places (`placeArrivals`) that a read has looked for: invited
+ *  people's, and anyone's kept as a `bot` line, such as one to an Owner's own agent. */
 const lookedFor = new Map<string, Set<string>>();
 /** The channel the host added last in each project, which Undo removes while nothing was sent in it. */
 const added = new Map<string, string>();
