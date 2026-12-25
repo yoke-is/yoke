@@ -77,6 +77,9 @@
 //   loglinks=off        yoke.is makes no log links: Copy logs' Make a secret link is refused
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
+//   agentasks           mode=guest&access=owner: two messages to this Mac's own agent probe wait for Approve or Deny; the second, which says MOCK-REFUSE, fails to answer
+//   unclaimed           with myagents: the host's list has kestrel, which this Mac hasn't added; Add claims it
+//   guestowneragent     mode=guest: another Owner's own agent finch is in the project, for a message with @finch
 //   myagents=away       as myagents, but the host's Yoke is away, so a Withdraw keeps waiting for it
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
@@ -993,10 +996,20 @@ let rejoined = false;
 /** An Owner guest's new agents the mock host keeps for its Approve (`mode=guest&access=owner&held`). */
 const guestHires: { id: string; name: string; state: "waiting" }[] = [];
 /** This Mac's own agents an Owner guest's Yoke offered to the project (`mode=guest&access=owner&myagents`). */
-const guestOffers: { name: string; runtime: string; state: string; error?: string }[] = params.has("myagents")
-  ? [{ name: "scout", runtime: "claude", state: "waiting" }, { name: "probe", runtime: "codex", state: "approved" }, { name: "ranger", runtime: "gemini", state: "removed" }]
+const guestOffers: { name: string; runtime: string; state: string; error?: string; chosen?: boolean }[] = params.has("myagents")
+  ? [{ name: "scout", runtime: "claude", state: "waiting" }, { name: "probe", runtime: "codex", state: "approved" }, { name: "ranger", runtime: "gemini", state: "removed" }, ...(params.has("unclaimed") ? [{ name: "kestrel", runtime: "claude", state: "approved", chosen: false }] : [])]
   : [];
-const guestView = () => ({ hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(joined && !firstRun ? INVITED : load()[0].id) });
+/** Messages from the project that wait for this person's Approve before their own agent starts (`agentasks`). */
+let guestAgentAsks: { id: string; agent: string; text: string; name: string; at: number; waiting: boolean }[] = params.has("agentasks")
+  ? [
+      { id: "ask-1", agent: "probe", text: "@probe can you check the signup page on a phone?", name: "Kim Lee", at: Date.now() - 4 * 60_000, waiting: true },
+      { id: "ask-2", agent: "probe", text: "@probe MOCK-REFUSE\nIt has two lines.", name: "Omar Haddad", at: Date.now() - 60_000, waiting: true },
+    ]
+  : [];
+/** The last Stop, message to an Owner's agent and answer, for a check to read. */
+const ownerAgentCalls: unknown[] = [];
+(window as unknown as { mockOwnerAgentCalls: unknown[] }).mockOwnerAgentCalls = ownerAgentCalls;
+const guestView = () => ({ hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), agent_asks: guestAgentAsks.map((x) => ({ ...x })), registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(joined && !firstRun ? INVITED : load()[0].id) });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.filter((e) => !(mockChannels(id).placed[e.id] && !params.has("oldhost") && !channelsForGuest(id).placed[e.id])).map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
@@ -2198,7 +2211,8 @@ mockIPC(async (cmd, args) => {
         const task = /^\s*([A-Za-z0-9_.-]+)/.exec(MOCK_TICKETS[x.active ?? ""] ?? "")?.[1].replace(/\.+$/, "");
         return task && SAMPLE_BEADS.some((b) => b.id === task) ? { ...x, task } : x;
       };
-      return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
+      const theirs = guestIn(a.id) && params.has("guestowneragent") ? { owner_agents: [{ member: "m-ana", owner: "Ana Ruiz", name: "finch", runtime: "codex" }] } : {};
+      return { ...(remoteSample(a.id) ? remoteStatus : status), ...theirs, agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
     }
     case "has_beads":
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
@@ -3097,6 +3111,10 @@ mockIPC(async (cmd, args) => {
         return guestOffers.map((x) => ({ ...x }));
       }
       if (!o) throw { kind: "invalid", message: "That agent isn't one you offered to this project." };
+      if (cmd === "guest_offer_agent" && o.chosen === false && o.state === "approved") {
+        o.chosen = true;
+        return guestOffers.map((x) => ({ ...x }));
+      }
       if (cmd === "guest_offer_agent") o.state = o.state === "removed" ? "waiting" : "approved";
       else if (o.state === "declined" || o.state === "removed") o.state = "withdrawn";
       else if (o.state !== "withdrawn") {
@@ -3110,6 +3128,26 @@ mockIPC(async (cmd, args) => {
         }
       }
       return guestOffers.map((x) => ({ ...x }));
+    }
+    // As Guest::answer_agent_ask: Approve sends it on to the agent, Deny tells its sender.
+    case "guest_answer_agent_ask": {
+      await new Promise((r) => setTimeout(r, 300));
+      const { ask, yes } = args as { ask: string; yes: boolean };
+      if (guestAgentAsks.find((x) => x.id === ask)?.text.includes("MOCK-REFUSE")) throw { kind: "invalid", message: "Everything is stopped. Resume, then try again." };
+      ownerAgentCalls.push(["answer", ask, yes]);
+      guestAgentAsks = guestAgentAsks.flatMap((x) => (x.id !== ask ? [x] : yes ? [{ ...x, waiting: false }] : []));
+      return null;
+    }
+    // As HostRoom::ask_owner_agent: the message goes in the thread, with a line on where it stands.
+    case "owner_agent_ask": {
+      if (a.text.includes("MOCK-REFUSE")) throw { kind: "invalid", message: "Sam Ortiz's agent can't take messages until Sam Ortiz opens the newest Yoke." };
+      ownerAgentCalls.push(["ask", a.member, a.agent, a.text, a.channel ?? null]);
+      const id = `01ASK${Date.now()}`;
+      const author = guestIn(a.id) ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {};
+      record(a.id, { type: "bot", id, at: Date.now(), alias: a.agent, role: "me", from: "me", text: a.text, ...author });
+      placeInChannel(a.id, id, a.channel);
+      record(a.id, { type: "bot", id, at: Date.now() + 1, alias: a.agent, role: "note", from: "", text: `Waiting for Sam Ortiz to approve this for ${a.agent}.` });
+      return null;
     }
     case "guest_dismiss": {
       const at = guestHires.findIndex((x) => x.id === a.msg);
@@ -3179,6 +3217,7 @@ mockIPC(async (cmd, args) => {
       if (held?.held && (a.act === "approve" || a.act === "discard")) held.held = held.held.filter((m) => !(m.member === a.member && m.id === a.msg));
       // As HostRoom::remove_agent: the host's Remove of an Owner's approved agent.
       const owned = r as { owner_agents?: { member: string; name: string; waiting?: boolean }[] } | undefined;
+      if (a.act === "stop_agent") ownerAgentCalls.push(["stop", a.member, a.agent]);
       if (a.act === "remove_agent") {
         const at = owned?.owner_agents?.findIndex((x) => x.member === a.member && !x.waiting && x.name.toLowerCase() === a.agent.toLowerCase()) ?? -1;
         if (at < 0) throw { kind: "invalid", message: "That agent is no longer in the project" };

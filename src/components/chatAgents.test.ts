@@ -110,6 +110,23 @@ describe("an agent's @name", () => {
   expect(view.querySelector("button.agent-pill")).toBeNull();
  });
 
+ it("is the pill of an Owner's own agent that has the name of one that left", async () => {
+  const joined = app.state.joined;
+  app.state.joined = { ...joined, room: "p" } as never;
+  const left = [record("ticket", "AD", "finch"), ask("Did @finch finish?")];
+  const icons = (el: Element) => el.querySelectorAll('[data-msg="m"] .agent-pill .kind').length;
+  try {
+   expect(icons(await draw([agent("hazel")], left))).toBe(0);
+   app.state.status.set("p", { kitchen_id: "k", agents: [agent("hazel")], owner_agents: [{ member: "m-dana", owner: "Dana", name: "finch", runtime: "codex" }] });
+   const { chatView } = await import("./threadTestHelpers");
+   const view = chatView(project);
+   expect(pills(view)).toEqual(["@finch"]);
+   expect(icons(view)).toBe(1);
+  } finally {
+   app.state.joined = joined;
+  }
+ });
+
  it("stays a pill by the name the agent was given, once it has left", async () => {
   const { agents } = await import("../agents");
   agents.aliases.p = { "cx-9": "Hazel" };
