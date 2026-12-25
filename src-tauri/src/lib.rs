@@ -75,6 +75,7 @@ pub mod knightwatch;
 pub mod knightwatch_reviews;
 pub mod knightwatch_runner;
 pub mod knightwatch_setup;
+mod lead_audit;
 pub mod library;
 pub mod library_room;
 pub mod limit_move;
@@ -259,6 +260,7 @@ const HOST_ONLY: &[&str] = &[
     "set_autonomy_instructions",
     "set_backlog_sweep",
     "set_knightwatch_mode",
+    "set_lead_audit",
     "set_risk_levels",
     "site_access_set",
     "site_deploy",
@@ -5031,6 +5033,8 @@ struct SettingsView {
     /// Whether the watcher moves agents paused on a limit.
     move_paused: bool,
     backlog_sweep: bool,
+    /// Whether the hourly lead audit runs.
+    lead_audit: bool,
     /// Whether the Shipped chart counts this Mac's Claude Code and Codex sessions.
     agent_sessions: bool,
     /// Whether this Mac's token use goes to the Builder Index (Settings → Integrations).
@@ -5159,6 +5163,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             switch_at,
             move_paused: c.move_paused,
             backlog_sweep: c.backlog_sweep,
+            lead_audit: c.lead_audit,
             agent_sessions: !c.no_agent_sessions,
             builder_index: c.builder_index,
             builder_index_username,
@@ -5413,6 +5418,11 @@ async fn set_agent_sessions(b: State<'_, Bridge>, on: bool) -> R<bool> {
 #[tauri::command]
 async fn set_backlog_sweep(b: State<'_, Bridge>, enabled: bool) -> R<bool> {
     blocking(&b, move |b| Ok(b.set_backlog_sweep(enabled)?)).await
+}
+
+#[tauri::command]
+async fn set_lead_audit(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| Ok(b.set_lead_audit(on)?)).await
 }
 
 #[tauri::command]
@@ -9967,6 +9977,31 @@ pub fn run() {
             }
         })
     };
+    // Once an hour, has one of each project's agents audit the Concierge's answers to the host.
+    let lead_audit_loop = {
+        let (b, t) = (Arc::clone(&bridge), Arc::clone(&threads));
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(lead_audit::EVERY, move || {
+            let running = || !s.is_stopped() && !b.config().no_ai_enabled;
+            if !running() {
+                return;
+            }
+            let projects: Vec<_> = match b.store().load_projects() {
+                Ok(p) => p.unwrap_or_default(),
+                Err(e) => return applog::write(&format!("Lead audit: {e}")),
+            };
+            let hosted: Vec<_> = projects.into_iter().filter(|p| g.hosts(&p.id)).collect();
+            let live = lead_audit::Live {
+                bridge: &b,
+                threads: &t,
+            };
+            let path = lead_audit::path(b.store().dir());
+            let on = b.config().lead_audit;
+            if let Err(e) = lead_audit::tick(&live, &path, &hosted, on, &running, chat::now_ms()) {
+                applog::write(&format!("Lead audit: {e}"));
+            }
+        })
+    };
     // Tells each project's Concierge its project id and how to answer in Yoke, once per engine.
     let brief_loop = {
         let b = Arc::clone(&bridge);
@@ -10234,6 +10269,8 @@ pub fn run() {
             presence_for_agents.start();
             stop.govern(Arc::clone(&informed_loop) as Arc<dyn stop::Halt>);
             informed_loop.start();
+            stop.govern(Arc::clone(&lead_audit_loop) as Arc<dyn stop::Halt>);
+            lead_audit_loop.start();
             stop.govern(Arc::clone(&brief_loop) as Arc<dyn stop::Halt>);
             brief_loop.start();
             stop.govern(Arc::clone(&prompt_loop) as Arc<dyn stop::Halt>);
@@ -10612,6 +10649,7 @@ pub fn run() {
             set_switch_at,
             set_move_paused,
             set_backlog_sweep,
+            set_lead_audit,
             agent_sessions,
             set_agent_sessions,
             updater::app_version,

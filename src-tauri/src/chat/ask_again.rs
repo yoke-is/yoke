@@ -12,10 +12,11 @@
 //! On its own it only reminds an agent that has the message, or sends the words again when the
 //! swarm says their delivery failed, or a pause cut off the turn on them, and the agent is free to
 //! take them now. It sends nothing while delivery isn't known, the agent is paused, held or was
-//! interrupted, or a helper has the message. An interrupted one waits for a person's Ask again. A
-//! retry whose own send fails is tried again after the gap that follows. Once a copy of the words
-//! arrived before a pause cut it off, or may have arrived, they say from then on that they may be a
-//! second copy (known limit: not after Yoke restarts, which forgets it).
+//! interrupted, a helper has the message, or a reply to it waits to be read. An interrupted one
+//! waits for a person's Ask again. A retry whose own send fails is tried again after the gap that
+//! follows. Once a copy of the words arrived before a pause cut it off, or may have arrived, they
+//! say from then on that they may be a second copy (known limit: not after Yoke restarts, which
+//! forgets it).
 
 use super::*;
 
@@ -317,6 +318,12 @@ impl Threads {
         if retry.is_some() && !crate::remote_recovery::at_no_prompt(bridge, &project, &agent) {
             return Ok(None);
         }
+        // Last, as everything above takes a while: an answer may have come since the poll that led
+        // here. One written from now until the ticket is queued doesn't stop it, and its agent is
+        // asked once more for what it has answered.
+        if retry.is_some() && !no_reply_waits(bridge, &project, events, message) {
+            return Ok(None);
+        }
         // Not known to have failed, the copy that went before may be with the agent, or was.
         if matches!(holding, pickup::Holding::Unknown | pickup::Holding::CutOff) {
             self.may_have_arrived(thread, message);
@@ -398,6 +405,22 @@ impl Threads {
         }
         Ok(Some(e))
     }
+}
+
+/// Whether nothing `message`'s agent wrote, an answer or a progress note, waits for the next poll to
+/// read it into the thread. Replies that can't be looked for may be there.
+fn no_reply_waits(
+    bridge: &KitchenBridge,
+    project: &Project,
+    events: &[Event],
+    message: &str,
+) -> bool {
+    bridge
+        .poll_replies(project, message)
+        .is_ok_and(|mut replies| {
+            replies.retain(|reply| !front_desk::never_read(bridge, message, reply));
+            new_replies(events, message, replies, 0).is_empty()
+        })
 }
 
 /// Whether the latest reminder of `message` still waits in its agent's queue, queued or being
@@ -695,6 +718,134 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Leaves the reply file `file` holding `text` where `m1`'s agent writes them, while the swarm
+    /// answers its next status read.
+    fn replies_at_status(s: &Swarm, file: &str, text: &str) {
+        let dir = s.rig.dir.path();
+        let to = dir.join(".yoke/replies");
+        fs::create_dir_all(&to).unwrap();
+        let hook = format!("printf '%s' '{text}' > '{}'", to.join(file).display());
+        fs::write(dir.join("on-status"), hook).unwrap();
+    }
+
+    #[test]
+    fn a_reply_that_lands_after_a_retrys_check_stops_it() {
+        // An answer or a progress note, before its words would go again or a reminder.
+        for (host, status, file) in [
+            (LOCAL, "failed", "m1.md"),
+            (LOCAL, "delivered", "m1.md"),
+            (LOCAL, "failed", "m1.1.md"),
+            ("box", "failed", "m1.md"),
+            ("box", "delivered", "m1.md"),
+        ] {
+            let case = format!("{host} {status} {file}");
+            let s = Swarm::on(host);
+            s.message("m1", "t0");
+            s.says(&[("sous", idle())], &[("t0", "sous", status)]);
+            replies_at_status(&s, file, "Done.");
+            assert_eq!(went(&s, [10]), Vec::<u64>::new(), "{case}");
+            assert_eq!(retry_lines(&s), Vec::<u8>::new(), "{case}");
+            // Left for the poll, which records it.
+            fs::write(s.rig.dir.path().join("on-status"), "").unwrap();
+            s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
+            let thread = s.threads.load(&s.project.id).unwrap();
+            let read = |e: &Event| matches!(e, Event::Reply { id, text, .. } if id == "m1" && text == "Done.");
+            assert_eq!(thread.iter().filter(|e| read(e)).count(), 1, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_progress_note_already_in_the_thread_doesnt_stop_a_retry() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        s.says(&[("sous", idle())], &[("t0", "sous", "delivered")]);
+        s.add(Event::Reply {
+            id: "m1".into(),
+            at: s.sent,
+            file: "m1.1.md".into(),
+            seq: Some(1),
+            is_final: false,
+            text: "On it.".into(),
+            from: None,
+        });
+        // Its file wasn't moved aside.
+        let to = s.rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&to).unwrap();
+        fs::write(to.join("m1.1.md"), "On it.").unwrap();
+        assert_eq!(went(&s, [10]), vec![10]);
+    }
+
+    #[test]
+    fn a_retry_waits_while_its_replies_cant_be_looked_for() {
+        let s = Swarm::on("box");
+        s.message("m1", "t0");
+        s.says(&[("sous", idle())], &[("t0", "sous", "failed")]);
+        let dir = s.rig.dir.path();
+        let (ssh, real) = (dir.join("ssh"), dir.join("ssh-real"));
+        fs::rename(&ssh, &real).unwrap();
+        let script = format!(
+            "#!/bin/sh\ns=$(cat)\ncase \"$s\" in *YOKE-FILE*) exit 255 ;; esac\nprintf '%s\\n' \"$s\" | {} \"$@\"\n",
+            real.display()
+        );
+        fs::write(&ssh, script).unwrap();
+        fs::set_permissions(&ssh, fs::metadata(&real).unwrap().permissions()).unwrap();
+        assert_eq!(went(&s, [10]), Vec::<u64>::new());
+        // A person's Ask again doesn't.
+        ask(&s).unwrap();
+        assert_eq!(tickets(&s).len(), 1);
+    }
+
+    #[test]
+    fn a_second_request_to_hand_on_a_refused_message_doesnt_hold_its_retries_for_good() {
+        let s = Swarm::on(LOCAL);
+        let id = crate::store::new_id();
+        s.message(&id, "t0");
+        let has = ["t0", "t1", "t2", "t3"].map(|t| (t, "sous", "delivered"));
+        s.says(&[("sous", idle())], &has);
+        // The short status, which lists who could take it.
+        s.rig.kitchen_cases(
+            r#"  status) case "$*" in *--full*) exit 99 ;; esac; echo '{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","active":null}]}' ;;"#,
+        );
+        let to = s.rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&to).unwrap();
+        let hand_on = |n: u8| {
+            let text = format!("{}{{\"helper\":\"researcher\"}}", front_desk::HANDOFF);
+            fs::write(to.join(format!("{id}.{n}.md")), text).unwrap();
+        };
+        // The poll will read the first one, and refuse it: there is no researcher.
+        hand_on(1);
+        assert_eq!(went(&s, [10]), Vec::<u64>::new());
+        s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
+        assert!(!to.join(format!("{id}.1.md")).exists());
+        // Written again, as if Yoke quit before its receipt reached the thread, it is still read.
+        let thread = s.threads.path(&s.project.id);
+        let all = fs::read_to_string(&thread).unwrap();
+        let unread: String = (all.split_inclusive('\n').filter(|l| !l.contains(".1.md"))).collect();
+        assert_ne!(unread, all);
+        fs::write(&thread, unread).unwrap();
+        hand_on(1);
+        assert_eq!(went(&s, [3650]), Vec::<u64>::new());
+        s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
+        assert!(!to.join(format!("{id}.1.md")).exists());
+        hand_on(2);
+        s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
+        assert!(to.join(format!("{id}.2.md")).exists());
+        // The poll made a retry of its own, an hour after the message.
+        assert_eq!(went(&s, [3700]), vec![3700]);
+    }
+
+    #[test]
+    fn a_retry_held_back_for_a_reply_goes_once_none_waits() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        s.says(&[("sous", idle())], &[("t0", "sous", "failed")]);
+        replies_at_status(&s, "m1.md", "Done.");
+        assert_eq!(went(&s, [10]), Vec::<u64>::new());
+        fs::write(s.rig.dir.path().join("on-status"), "").unwrap();
+        fs::remove_file(s.rig.dir.path().join(".yoke/replies/m1.md")).unwrap();
+        assert_eq!(went(&s, [20, 40]), vec![40]);
     }
 
     #[test]
