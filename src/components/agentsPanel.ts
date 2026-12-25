@@ -213,7 +213,7 @@ function readRowInputs(p: Project, list: AgentState[]) {
   }
 }
 
-/** The app bar's button that opens the agents panel again, while it is folded away. It carries the
+/** The button in the chat's bar that opens the agents panel again, while it is folded away. It carries the
  *  panel's total, so an agent that needs the person still shows red, and says why the agents of
  *  this project or another of the person's Macs aren't listed. */
 export function agentsPanelOpener(p: Project): HTMLElement {

@@ -6,8 +6,9 @@
 // also checks Build's own bar under the app bar with tasks that need the person (?needs=12): it
 // fits too, the Board tab's name says how many, and neither bar shows a count beside it.
 // With seven members (?members=7) their circles drop out whole, so they never push a control out.
-// With the agents panel folded away the sidebar takes its width back and the bar ends in the button
-// that opens the panel again, with the panel's counts: that button shows whole, its red count too,
+// With the agents panel folded away the sidebar takes its width back and Discuss's own bar, on the
+// row below, ends in the button that opens the panel again, with the panel's counts: that button
+// shows whole on that row, its red count too,
 // and its mark when another Mac can't be reached (?unreachable), its widest.
 // Run: python3 scripts/check-ui.py -- node scripts/check-app-bar-fit.mjs [screenshot-prefix]
 // APP_BAR_WIDTHS=700,720,... overrides the window widths for a sweep.
@@ -42,8 +43,8 @@ try {
       // What each case adds arrives with the mock's data; the quiet window starts after it.
       if (relay === 'up') await page.locator('.side button.people-invite').waitFor({ state: 'attached' });
       if (variant && !folded) await page.locator('.view-toggle button[aria-label^="Build, "][aria-label*=" need you"]').waitFor({ state: 'attached' });
-      if (folded) await page.locator('.app-bar button.agents-panel-open .agent-count.count-red').waitFor({ state: 'attached' });
-      if (variant === 'folded-unreachable') await page.locator('.app-bar button.agents-panel-open .agents-unread-mark').waitFor({ state: 'attached' });
+      if (folded) await page.locator('.build-bar button.agents-panel-open .agent-count.count-red').waitFor({ state: 'attached' });
+      if (variant === 'folded-unreachable') await page.locator('.build-bar button.agents-panel-open .agents-unread-mark').waitFor({ state: 'attached' });
       if (variant === 'members') await page.locator('.member-avatar').first().waitFor({ state: 'attached' });
       await settled(page, `${width}px, relay ${relay}${variant ? `, ${variant}` : ''}`);
       const m = await page.evaluate(() => {
@@ -68,19 +69,21 @@ try {
           active: ((b) => b && getComputedStyle(b).backgroundColor)(bar.querySelector('.view-toggle button[aria-pressed="true"]')),
           barCounts: bar.querySelectorAll('.badge').length,
           sub: ((b) => b && { scroll: b.scrollWidth, client: b.clientWidth })(document.querySelector('.build-bar')),
-          // The button that opens a folded agents panel, and its red count: each whole inside the bar.
+          // The button that opens a folded agents panel, and its red count: each whole inside Discuss's
+          // bar, on the row below the app bar.
           opener: ((o) => {
             if (!o) return null;
-            const inside = (el) => !!el && el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().right <= bar.getBoundingClientRect().right + 0.5;
+            const row = document.querySelector('.build-bar').getBoundingClientRect();
+            const inside = (el) => ((r) => !!r && r.width > 0 && r.right <= row.right + 0.5 && r.top >= bar.getBoundingClientRect().bottom && r.bottom <= row.bottom)(el?.getBoundingClientRect());
             const mark = o.querySelector('.agents-unread-mark');
             return { whole: inside(o), red: inside(o.querySelector('.count-red')), ...(mark ? { mark: inside(mark) } : {}) };
-          })(bar.querySelector('button.agents-panel-open')),
+          })(document.querySelector('button.agents-panel-open')),
         };
       });
       const at = `${width}px, relay ${relay}${variant ? `, ${variant}` : ''}`;
-      if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}-${relay}${variant ? `-${variant}` : ''}-${width}.png`, clip: { x: 0, y: 0, width, height: 70 } });
-      if (folded) assert.deepEqual(m.opener, { whole: true, red: true, ...(variant === 'folded-unreachable' ? { mark: true } : {}) }, `${at}: the button that opens the agents panel, its red count or its mark is cut off or missing`);
-      else assert.equal(m.opener, null, `${at}: the bar has a button to open an agents panel that is open`);
+      if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}-${relay}${variant ? `-${variant}` : ''}-${width}.png`, clip: { x: 0, y: 0, width, height: 100 } });
+      if (folded) assert.deepEqual(m.opener, { whole: true, red: true, ...(variant === 'folded-unreachable' ? { mark: true } : {}) }, `${at}: the button that opens the agents panel, its red count or its mark is cut off, missing or not on the row below the app bar`);
+      else assert.equal(m.opener, null, `${at}: there is a button to open an agents panel that is open`);
       if (variant && !folded) assert.match(m.buildLabel ?? '', /^Build, \d\d tasks need you/, `${at}: the Build tab's name should say how many tasks need you`);
       assert.equal(m.barCounts, 0, `${at}: the app bar shows a count`);
       assert.equal(m.chips, 0, `${at}: a separate needs-you chip repeats the Build tab's count`);
