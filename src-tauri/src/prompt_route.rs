@@ -1,8 +1,9 @@
 //! A permission prompt an agent is stopped at goes to the project's lead first. Yoke tickets the
 //! lead what the prompt asks; the lead answers it, or escalates it to the person in its own words,
-//! through the outbox. The person's window hides a prompt while the lead has it, and each outcome
-//! is a line in the project's audit log. The lead's own prompts, those of a project with no lead
-//! running, and questions that aren't permission prompts go to the person as before.
+//! through the outbox. The person's window and paired phone leave a prompt out while the lead has
+//! it, and each outcome is a line in the project's audit log. The lead's own prompts, those of a
+//! project with no lead running, and questions that aren't permission prompts go to the person as
+//! before.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
