@@ -79,7 +79,7 @@ const MIDWAY: &str =
 const OUTSIDE: &str =
     "The agent's folder is in another git repository than the project's, so its commits can't be saved.";
 const ELSEWHERE: &str =
-    "The agent's folder holds new commits that weren't made there, so whose they are can't be told and they aren't sent.";
+    "The agent's folder holds new commits that weren't made there and that no remote is known to have. Whose they are can't be told, so they aren't sent.";
 const PARTIAL: &str =
     "The project's folder doesn't hold its whole history (a shallow or partial clone), so commits made there can't be saved.";
 
@@ -162,7 +162,7 @@ impl Take {
         made.midway = made.midway.filter(|c| !self.older(wip, c));
         made.elsewhere = made.elsewhere.filter(|c| !self.older(wip, c));
         if let Some(c) = &made.elsewhere {
-            if wip.on_a_remote(folder, c)? {
+            if wip.on_a_remote(&self.project, folder, c)? {
                 made.elsewhere = None;
             }
         }
@@ -180,9 +180,41 @@ impl Take {
         after.into_iter().any(on)
     }
 
-    /// Every commit made on the task that isn't on its branch, read with no deadline.
+    /// [`Take::pending`], without what is no news to an owner who chose not to save this work.
+    fn news(&self, shared: &Shared, wip: &Wip) -> Result<Pending, String> {
+        let mut pending = self.pending(wip)?;
+        let s = shared.lock();
+        let goes = s.backup.saved.goes.get(&self.project);
+        if goes.is_some_and(|r| s.backup.refused(&self.project, r)) {
+            pending.0.elsewhere = None;
+        }
+        Ok(pending)
+    }
+
+    /// [`Take::news`], read with no deadline.
     fn unsaved_now(&self, shared: &Arc<Shared>) -> Result<Pending, String> {
-        wip(shared, || false).and_then(|w| self.pending(&w))
+        wip(shared, || false).and_then(|w| self.news(shared, &w))
+    }
+
+    /// Whether the row left of commits that weren't made there is over: a remote has them all now.
+    fn has_gone(&self, shared: &Arc<Shared>) -> bool {
+        let project = shared
+            .lock()
+            .backup
+            .saved
+            .folders
+            .get(&self.project)
+            .cloned();
+        let Ok(wip) = wip(shared, || false) else {
+            return false;
+        };
+        // The agent's worktree may be gone, and the project's folder has the same refs.
+        let folders = [Some(&self.folder), project.as_ref()];
+        let there = |c: &String| {
+            let on = |f: &&String| wip.on_a_remote(&self.project, Path::new(f), c) == Ok(true);
+            folders.iter().flatten().any(on)
+        };
+        !self.unsaved.is_empty() && self.unsaved.iter().all(there)
     }
 }
 
@@ -314,6 +346,12 @@ impl Backup {
     #[cfg(test)]
     pub(super) fn hold(&mut self, id: &str) {
         self.busy.insert(id.into());
+    }
+
+    /// As if the node hadn't noted take `id` yet.
+    #[cfg(test)]
+    pub(super) fn forget(&mut self, id: &str) {
+        self.saved.takes.remove(id);
     }
 
     #[cfg(test)]
@@ -692,7 +730,7 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
         }
         s.backup.keep();
     };
-    let Ok(pending) = take.pending(&wip) else {
+    let Ok(pending) = take.news(shared, &wip) else {
         let had = take.base.is_some() || take.sent.is_some();
         let nothing = !had && wip.bare_of_commits(folder);
         let ended = {
@@ -710,13 +748,7 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
         return false;
     };
     unsaved(pending.all());
-    // What its owner chose not to save is no news to them.
-    let chosen = {
-        let s = shared.lock();
-        let goes = s.backup.saved.goes.get(&take.project);
-        goes.is_some_and(|r| s.backup.refused(&take.project, r))
-    };
-    let rest = pending.rest().filter(|w| *w != ELSEWHERE || !chosen);
+    let rest = pending.rest();
     let wip::Made { commits, all, .. } = pending.0;
     let saved = commits.is_empty();
     if saved && !take.moved {
@@ -765,7 +797,7 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
                     (!held).then(|| ended(&s, id))
                 }
             };
-            say((!saved).then(|| ended.unwrap_or(why)));
+            say((!saved).then(|| ended.unwrap_or(why)).or(rest));
             return false;
         }
     };
@@ -855,7 +887,7 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
     if let Ok((commit, tip)) = &done {
         let mut now = take.clone();
         (now.sent, now.tip) = (Some(commit.clone()), Some(tip.clone()));
-        more = now.pending(&wip).map(|p| p.all()).unwrap_or_default();
+        more = now.news(shared, &wip).map(|p| p.all()).unwrap_or_default();
         landed = rows_of(shared, &take);
         let repo = wip.repo(&take.project);
         let on = |c: &String| wip.within(&repo, c, tip) == Some(true);
@@ -1028,7 +1060,7 @@ fn ran_out(shared: &Arc<Shared>, id: &str) {
         if t.sent != take.sent || t.why != take.why {
             continue;
         }
-        let why = if elsewhere && !refused {
+        let why = if elsewhere {
             Some(ELSEWHERE)
         } else {
             out_of_time(&all, take.why.as_deref(), refused, stopped)
@@ -1052,7 +1084,8 @@ impl Drop for Free {
 
 /// Settle the takes this Mac no longer has: one with nothing left to save is forgotten, and one
 /// whose last commit didn't go says so.
-fn settle(shared: &Arc<Shared>, working: &[Working]) {
+/// A row of commits a remote may have since is looked at again when it was last before `since`.
+fn settle(shared: &Arc<Shared>, working: &[Working], since: Option<Instant>) {
     let over: Vec<(String, Take, bool)> = {
         let s = shared.lock();
         (s.backup.saved.takes.iter())
@@ -1066,12 +1099,23 @@ fn settle(shared: &Arc<Shared>, working: &[Working]) {
         // What was finished had its last push before the server heard, and its agent may since have
         // gone on to another task in the same folder.
         let now = (!t.over && !finished).then(|| {
-            let new = |w: Wip| t.pending(&w).map(|p| p.all());
+            let new = |w: Wip| t.news(shared, &w).map(|p| p.all());
             wip(shared, || false).and_then(new).ok()
         });
         let any = matches!(&now, Some(Some(all)) if !all.is_empty());
         // Its agent dropped what a row was about.
         let nothing = matches!(&now, Some(Some(all)) if all.is_empty()) && !t.moved;
+        let again = t.over && t.why.as_deref() == Some(ELSEWHERE) && {
+            let mut s = shared.lock();
+            let tried = s.backup.tried.entry(id.clone()).or_default();
+            let last = tried.get(ELSEWHERE).copied();
+            let due = last.is_none_or(|at| since.is_some_and(|since| at < since));
+            if due {
+                tried.insert(ELSEWHERE.into(), Instant::now());
+            }
+            due
+        };
+        let nothing = nothing || again && t.has_gone(shared);
         // It isn't tried again now, whatever is answered or resumed.
         let passing = t.why.as_deref().is_some_and(|w| PASSING.contains(&w));
         let gave_up = !t.over && !t.moved && !nothing && passing;
@@ -1120,7 +1164,7 @@ pub fn backup_loop(shared: &Arc<Shared>, every: Every, quit: &AtomicBool) {
 fn round(shared: &Arc<Shared>, every: Every) {
     pin(shared);
     let working = shared.lock().work.at_work();
-    settle(shared, &working);
+    settle(shared, &working, Instant::now().checked_sub(every.again));
     for w in working {
         let free = {
             let mut s = shared.lock();

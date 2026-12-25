@@ -522,7 +522,10 @@ impl Wip {
         };
         let since = &since[since.len().saturating_sub(STEPS_MAX)..];
         let mut ids: Vec<&str> = since.iter().map(|s| &*s.to).collect();
+        // While a rebase is under way, the commit it began at says whose work it is.
+        let began = place.rebase.as_ref().filter(|r| an_id(r));
         ids.extend(place.head.as_deref());
+        ids.extend(began.map(|r| &**r));
         ids.sort_unstable();
         ids.dedup();
         let about = self.about(folder, &ids)?;
@@ -540,8 +543,8 @@ impl Wip {
                 all.push(head.clone());
             }
         }
-        let elsewhere =
-            (place.head.clone()).filter(|h| place.rebase.is_none() && !all.contains(h) && new(h));
+        let at_now = began.or(place.head.as_ref());
+        let elsewhere = at_now.filter(|h| !all.contains(h) && new(h)).cloned();
         if all.is_empty() {
             let made = Made {
                 elsewhere,
@@ -549,16 +552,11 @@ impl Wip {
             };
             return Ok((made, place));
         }
-        // While a rebase is under way, the commit it began at is wanted, and not yet its own.
-        let held = place
-            .rebase
-            .as_ref()
-            .filter(|r| an_id(r))
-            .or(place.head.as_ref());
         let mut args = vec!["rev-list", "--ignore-missing"];
         args.extend(all.iter().map(|c| &**c));
         args.extend(["--not", "--branches", "--tags"]);
-        args.extend(held.map(|h| &**h));
+        // A rebase's own commits aren't wanted yet.
+        args.extend(at_now.map(|h| &**h));
         let gone = Self::ok(
             self.git(folder, &[], &args, LOCAL)?,
             "reading which commits are still there",
@@ -606,8 +604,19 @@ impl Wip {
         Ok(said.lines().filter_map(of).collect())
     }
 
-    /// Whether `folder`'s repository knows of a remote that has `commit`, as of its last fetch or push.
-    pub fn on_a_remote(&self, folder: &Path, commit: &str) -> Result<bool, String> {
+    /// Whether a remote is known to have `commit`: the node pushed or read it for a task of `project`,
+    /// or `folder`'s repository has it from its last fetch or push.
+    pub fn on_a_remote(&self, project: &str, folder: &Path, commit: &str) -> Result<bool, String> {
+        let repo = self.repo(project);
+        if repo.is_dir() {
+            let has = ["for-each-ref", "--count=1", "--contains", commit];
+            let refs = ["refs/sent", "refs/earlier"];
+            // It fails for a commit the node's own repository lacks.
+            let out = self.git(&repo, &[], &[&has[..], &refs].concat(), LOCAL)?;
+            if out.success() && !out.stdout.trim().is_empty() {
+                return Ok(true);
+            }
+        }
         let lacks = ["rev-list", "-n", "1", commit, "--not", "--remotes"];
         let said = Self::ok(
             self.git(folder, &[], &lacks, LOCAL)?,
@@ -832,6 +841,18 @@ impl Wip {
         }))
     }
 
+    /// Note that `tip` is on `task`'s branch. It also keeps git from clearing out what the next push is
+    /// compared with.
+    fn sent(&self, repo: &Path, task: &str, tip: &str) {
+        let sent = format!("refs/sent/{task}");
+        if let Err(e) = self
+            .git(repo, &[], &["update-ref", &sent, tip], LOCAL)
+            .and_then(|out| Self::ok(out, "keeping what was pushed"))
+        {
+            eprintln!("yoked: {e}");
+        }
+    }
+
     /// Push what `work`'s agent has committed, if anything is new. `visibility` is
     /// [`Wip::visibility`]; `holds` says whether this Mac's lease on the task still stands, asked
     /// last, just before the push, with the agent's commit, what the push is to leave on the branch,
@@ -879,6 +900,9 @@ impl Wip {
                 "looking for the last push",
             )?;
             landed = there.starts_with(unheard).then_some(unheard);
+        }
+        if let Some(tip) = landed {
+            self.sent(&repo, work.task, tip);
         }
         let mut tip = commit.clone();
         if let Some(last) = landed.or(work.last) {
@@ -929,14 +953,7 @@ impl Wip {
             return Ok(Pushed::Partial);
         }
         Self::ok(out, "pushing the work")?;
-        // Keeps git from clearing out what the next push is compared with.
-        let sent = format!("refs/sent/{}", work.task);
-        if let Err(e) = self
-            .git(&repo, &[], &["update-ref", &sent, &tip], LOCAL)
-            .and_then(|out| Self::ok(out, "keeping what was pushed"))
-        {
-            eprintln!("yoked: {e}");
-        }
+        self.sent(&repo, work.task, &tip);
         Ok(if tip == commit {
             Pushed::Commit(commit)
         } else {
@@ -1586,5 +1603,40 @@ mod tests {
         git(&agent, &["reset", "-q", "--hard", "HEAD~1"]);
         let made = r.wip.committed(&agent, mark.as_deref(), 0).unwrap();
         assert_eq!(made.commits, [one]);
+    }
+
+    /// A rebase of `agent`'s commits onto `onto` that stops on a conflict in its first one.
+    fn conflicts(agent: &Path, onto: &str) {
+        let out = Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false", "rebase", "-q", onto])
+            .current_dir(agent)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "it stops at the conflict");
+    }
+
+    #[test]
+    fn a_rebase_under_way_is_judged_by_the_commit_it_began_at() {
+        for theirs in [true, false] {
+            let r = Rig::new();
+            let (agent, project) = (r.at("agent"), r.at("project"));
+            let mark = r.wip.mark(&agent);
+            git(&project, &["checkout", "-q", "-b", "other"]);
+            fs::write(project.join("x"), "another").unwrap();
+            git(&project, &["add", "x"]);
+            git(&project, &["commit", "-q", "-m", "another x"]);
+            git(&project, &["checkout", "-q", "main"]);
+            let began = if theirs {
+                let one = commit(&project, "x");
+                git(&agent, &["merge", "-q", "main"]);
+                one
+            } else {
+                commit(&agent, "x")
+            };
+            conflicts(&agent, "other");
+            let made = r.wip.committed(&agent, mark.as_deref(), 0).unwrap();
+            assert_eq!(made.elsewhere, theirs.then_some(began), "{theirs}");
+        }
     }
 }

@@ -1953,9 +1953,9 @@ fn work_from_elsewhere(r: &Rig, a: &Asker) -> String {
     let at = sub.to_string_lossy();
     git(
         &a.folder,
-        &["worktree", "add", "-q", "-b", "sub", &at, "main"],
+        &["worktree", "add", "-q", "-b", "sub", &at, "HEAD"],
     );
-    let one = commit(&sub, "one");
+    let one = commit(&sub, "sub");
     git(&a.folder, &["merge", "-q", "sub"]);
     assert_eq!(git(&a.folder, &["rev-parse", "HEAD"]), one);
     one
@@ -2035,4 +2035,95 @@ fn an_owner_who_said_no_isnt_told_of_commits_made_in_another_folder() {
     work_from_elsewhere(&r, &a);
     looks(&mut s);
     assert_eq!(r.shown()["not_saved"], json!([]));
+}
+
+#[test]
+fn work_the_node_sent_for_another_agent_isnt_said_to_be_unsaved() {
+    for run in [&["checkout", "-q", "--detach"][..], &["merge", "-q"]] {
+        let mut r = project(private, SOON);
+        let (mut a, mut b) = (r.worker("a1"), r.worker("b1"));
+        let mut s = r.server(LEASE, json!([]));
+        takes(&mut s, &mut a, "t-1", 1);
+        takes(&mut s, &mut b, "t-2", 1);
+        let one = commit(&a.folder, "one");
+        s.sees(&r, "t-1", &one);
+        git(&b.folder, &[run, &[&one]].concat());
+        looks(&mut s);
+        assert_eq!(r.shown()["not_saved"], json!([]), "{run:?}");
+        finishes(&mut s, &mut b, "t-2");
+        looks(&mut s);
+        assert_eq!(r.shown()["not_saved"], json!([]), "{run:?}");
+        assert_eq!(r.on_remote("t-2"), "");
+    }
+}
+
+#[test]
+fn a_finish_that_cant_read_the_project_still_shows_commits_made_in_another_folder() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let own = commit(&a.folder, "own");
+    s.sees(&r, "t-1", &own);
+    only_the_finish_looks(&r);
+    work_from_elsewhere(&r, &a);
+    git(&a.folder, &["remote", "remove", "origin"]);
+    finishes(&mut s, &mut a, "t-1");
+    r.n.shared.lock().backup.told("a1");
+    looks(&mut s);
+    assert!(r.why().contains("weren't made there"), "{}", r.shown());
+}
+
+#[test]
+fn an_owner_who_said_no_isnt_told_of_them_when_the_hold_ends_either() {
+    let mut r = project(public, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "own");
+    s.sees_why(&mut r, "haven't said yet");
+    r.may_go("n", false);
+    s.sees_why(&mut r, "chose not to save");
+    git(&a.folder, &["reset", "-q", "--hard", "main"]);
+    comes_to_nothing_unsaved(&mut s, &mut r);
+    work_from_elsewhere(&r, &a);
+    looks(&mut s);
+    lost(&r, &mut s, &a, "t-1", 1);
+    looks(&mut s);
+    assert_eq!(r.shown()["not_saved"], json!([]));
+}
+
+#[test]
+fn a_row_of_commits_made_in_another_folder_goes_once_a_remote_has_them() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    work_from_elsewhere(&r, &a);
+    finishes(&mut s, &mut a, "t-1");
+    looks(&mut s);
+    assert!(r.why().contains("weren't made there"), "{}", r.shown());
+    git(&r.at("project"), &["push", "-q", "origin", "sub"]);
+    // The agent's worktree is often gone by then.
+    fs::rename(&a.folder, r.at("aside")).unwrap();
+    comes_to_nothing_unsaved(&mut s, &mut r);
+}
+
+#[test]
+fn a_commit_made_before_the_node_noted_the_take_goes() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    only_the_finish_looks(&r);
+    let one = commit(&a.folder, "one");
+    // Git's times are in seconds.
+    std::thread::sleep(Duration::from_millis(1100));
+    {
+        let mut n = r.n.shared.lock();
+        let id = n.work.holding("a1", "t-1").unwrap();
+        n.backup.forget(&id);
+        n.backup.told("a1");
+    }
+    s.sees(&r, "t-1", &one);
 }
