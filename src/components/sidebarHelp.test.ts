@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { icon } from "./icons";
 
 const app = vi.hoisted(() => ({
-  state: { role: "host", projects: [] as unknown[], joined: null as unknown, mode: { kind: "view" }, view: "chat", selected: "a", loadError: null },
+  state: { role: "host", projects: [] as unknown[], joined: [] as unknown, mode: { kind: "view" }, view: "chat", selected: "a", loadError: null },
   call: vi.fn(async () => null), render: vi.fn(), select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), loadProjects: vi.fn(), removeProject: vi.fn(), renameProject: vi.fn(),
   selectedProject: () => app.state.projects[0],
 }));
@@ -28,13 +28,13 @@ beforeEach(() => {
   panes.folded = false;
   app.state.role = "host";
   app.state.projects = [project];
-  app.state.joined = null;
+  app.state.joined = [];
 });
 
 it.each([
   ["a project on this Mac", () => {}],
-  ["a project on the server", () => { app.state.joined = { room: "a", server: { requests: {}, mine: false, people: [], at: "yoke.is" }, host: null }; }],
-  ["a guest's project", () => { app.state.role = "guest"; app.state.joined = { room: "a", host: { name: "Mark" } }; }],
+  ["a project on the server", () => { app.state.joined = [{ room: "a", server: { requests: {}, mine: false, people: [], at: "yoke.is" }, host: null }]; }],
+  ["a guest's project", () => { app.state.role = "guest"; app.state.joined = [{ room: "a", host: { name: "Mark" } }]; }],
   ["no project yet", () => { app.state.projects = []; }],
 ])("shows Help with a life preserver at the foot of the sidebar in %s", (_, set) => {
   set();
