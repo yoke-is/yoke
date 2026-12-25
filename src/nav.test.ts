@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
 const app = vi.hoisted(() => {
-  const state = { mode: { kind: "view" } as { kind: string }, view: "chat", selected: "a" as string | null, projects: [{ id: "a" }, { id: "b" }] as { id: string; on_mac?: true }[], joined: null as { room: string } | null };
+  const state = { mode: { kind: "view" } as { kind: string }, view: "chat", selected: "a" as string | null, projects: [{ id: "a" }, { id: "b" }] as { id: string; on_mac?: true }[], joined: [] as { room: string }[] };
   return {
     state,
     render: vi.fn(),
@@ -234,7 +234,7 @@ it("passes over another project in the web app, which has one open at a time, bu
   web.browserGuest = true;
   app.state.projects = [{ id: "a" }, { id: "b" }, { id: "mac", on_mac: true }];
   try {
-    for (const id of ["a", "mac", "b"]) go(() => { at(id); app.state.joined = { room: id === "mac" ? "a" : id }; });
+    for (const id of ["a", "mac", "b"]) go(() => { at(id); app.state.joined = [{ room: id === "mac" ? "a" : id }]; });
     app.select.mockClear();
     expect(canGoBack()).toBe(true);
     goBack();
@@ -248,6 +248,6 @@ it("passes over another project in the web app, which has one open at a time, bu
   } finally {
     web.browserGuest = false;
     app.state.projects = projects;
-    app.state.joined = null;
+    app.state.joined = [];
   }
 });

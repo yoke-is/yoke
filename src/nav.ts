@@ -55,7 +55,7 @@ export function notePlace() {
 
 /** Whether project `id` can be shown by selecting it. The web app has one project on the server open at
  *  a time, and opens another only from the sidebar; one still on a Mac it only names. */
-const canShow = (id: string) => state.projects.some((x) => x.id === id && (!browserGuest || !!x.on_mac || state.joined?.room === id));
+const canShow = (id: string) => state.projects.some((x) => x.id === id && (!browserGuest || !!x.on_mac || state.joined.some((v) => v.room === id)));
 
 /** Its project is still in Yoke, and its channel still there. */
 const exists = (p: Place) => p.project === null || (canShow(p.project) && (p.channel === undefined || !channelGone(p.project, p.channel)));

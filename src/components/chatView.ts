@@ -112,7 +112,7 @@ import type { AgentState } from "../logic";
 import { readAloudVoice } from "../voices";
 import { browserGuest } from "../platform";
 import { requestLine } from "../serverProjectLogic";
-import { admittedOwner, isGuestIn, onServer, ownProjects, roleIn, viewerIn } from "../role";
+import { admittedOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, viewerIn } from "../role";
 import { mayCancel } from "../steerLogic";
 import { withSettingsLinks } from "../settingsLink";
 import { readableTurns } from "./channelsPanel";
@@ -413,7 +413,7 @@ export function chatView(p: Project): HTMLElement {
   const wanted = asks.filter((e) => e.type !== "agent_chat").map((e) => threads.top(e.id));
   for (const key of answerIds) wanted.push(threads.top(key));
   // So is the first message of a thread where the viewer's own didn't go.
-  if (isGuestIn(p.id)) for (const m of channelTurns(p.id, state.joined?.outbox ?? [])) {
+  if (isGuestIn(p.id)) for (const m of channelTurns(p.id, joinedIn(p.id)?.outbox ?? [])) {
     const root = notSent(m) ? threads.goesTo(m.context) : null;
     if (root) wanted.push(root);
   }
@@ -549,7 +549,7 @@ export function chatView(p: Project): HTMLElement {
 function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly { id: string }[]): HTMLElement | null {
   if (!hasChannels(p.id)) return missingChannels(p.id);
   // What waits on the person, by message id, so a channel not on screen still says it has some.
-  const unsent = isGuestIn(p.id) ? state.joined?.outbox ?? [] : [];
+  const unsent = isGuestIn(p.id) ? joinedIn(p.id)?.outbox ?? [] : [];
   // A message that @-mentions them is counted apart, in blue: it asks for their attention, not their answer.
   const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...asks.map((e) => e.id)]);
   const mentionIds = new Set(unopenedMentions(p, chatTurns(p), answerIds).map((t) => t.id));
@@ -734,7 +734,7 @@ const bars = new Map<string, HTMLElement>();
 /** How the viewer's own messages on their way to a thread stand; one that didn't go comes first. */
 function threadSending(p: Project, threads: Threads, root: string): { text: string; bad?: boolean } | null {
   const here = (m: { context?: string }) => threads.goesTo(m.context) === root;
-  const mine = isGuestIn(p.id) ? channelTurns(p.id, state.joined?.outbox ?? []).filter(here) : [];
+  const mine = isGuestIn(p.id) ? channelTurns(p.id, joinedIn(p.id)?.outbox ?? []).filter(here) : [];
   if (mine.some(notSent)) return { text: "Not sent", bad: true };
   if (mine.some((m) => m.ack?.status === "held")) return { text: "Waiting for approval" };
   return mine.length || stillSending(p).some(here) ? { text: "Sending…" } : null;
@@ -989,11 +989,11 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     readingsVersion(),
     canShareSecretItem(p.id),
     // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
-    state.joined?.host,
+    joinedIn(p.id)?.host,
     // The other people's names and photos, on their messages to the host or an invited Owner;
     // each photo loads after those are first drawn.
     isGuestIn(p.id) ? rosterKey(p.id) : photoKey(roomMembers(p) ?? []),
-    !!photoAt(state.joined?.host?.photo),
+    !!photoAt(joinedIn(p.id)?.host?.photo),
     // The viewer's own, on theirs.
     ownSpeakerKey(viewerIn(p.id)),
   ]);
@@ -1056,7 +1056,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
     : h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, e.activity === "hired" ? "added" : e.activity === "clocked_out" ? "stopped" : "→"), pill(e.to));
   const where = agentChatMacs(e, state.projects);
   const copyText = () => withImages(p.id, text);
-  const tools = () => [copyButton(copyText, "Copy message"), msgMenu(copyText, undefined, keepMessageAction(p.id, e.id, () => text, "Message"))];
+  const tools = () => [copyButton(copyText, "Copy message"), msgMenu(copyText, undefined, keepRow(p.id, e.id, () => text, "Message"))];
   if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id, ...only },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()),
@@ -1507,7 +1507,16 @@ export function time(at: number, hour: "numeric" | "2-digit" = "numeric"): strin
   return new Date(at).toLocaleTimeString([], { hour, minute: "2-digit" });
 }
 
+/** Whether only the host sees row `key`: a message's id, or its reply's `id#n`. */
+const hostOnlyRow = (project: string, key: string): boolean => hostOnlyIds(chat.threads.get(project) ?? []).has(key.split("#")[0]!);
+
+/** Keeps a row's words in the Library, but for a row only the host sees, which the core refuses
+ *  (`add_here`), since the project's people see the Library. */
+const keepRow: typeof keepMessageAction = (project, key, text, title) =>
+  hostOnlyRow(project, key) ? null : keepMessageAction(project, key, text, title);
+
 function messageSecretLink(p: Project, id: string, author: string, read: () => string): HTMLButtonElement | null {
+  // The core refuses a link to a message only the host sees (`shared_message`).
   if (!mayShare(p, id.split("#")[0])) return null;
   const share = secretLinkButton(p.id, () => ({
     kind: "message",
@@ -1585,7 +1594,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     // The host's own window, for a file the host attached: a guest can name any path.
     const hostFiles = roleIn(p.id) === "host" && t.author.role === "host";
     // Keep reads the file on this Mac, so only in a project here (`attached_in` in library.rs).
-    const keepable = hostFiles && p.kitchen.host === "local";
+    const keepable = hostFiles && p.kitchen.host === "local" && !hostOnlyRow(p.id, t.id);
     const editFile = (f: SentFile) => {
       const sketch = hostFiles ? sketchId(f.path) : undefined;
       return sketch ? () => void editSketch(p, sketch, f.name) : undefined;
@@ -1601,7 +1610,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     };
     const sentTools = [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
       share: messageSecretLink(p, t.id, authorName(t.author), sentText),
-      addToLibrary: keepMessageAction(p.id, t.id, sentText, "Message"),
+      addToLibrary: keepRow(p.id, t.id, sentText, "Message"),
       remove: mine ? {
         allowed: () => { const now = sends(); return now.length === group.length && canDelete(now, viewerIn(p.id), Date.now()); },
         run: () => void deleteMessage(p, sends()),
@@ -1673,7 +1682,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           copyButton(copyReply, "Copy message"),
           ...replyActions(replyKey, copyReply, replies, {
             share: messageSecretLink(p, replyKey, who, () => display),
-            addToLibrary: keepMessageAction(p.id, replyKey, () => copyableReply(r.text)),
+            addToLibrary: keepRow(p.id, replyKey, () => copyableReply(r.text)),
           }))),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
@@ -1943,7 +1952,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   const st = target ? state.status.get(target.id) : undefined;
   const all = st && st !== "loading" && !("kind" in st) ? (st as KitchenStatus).agents : undefined;
   // Only this person's own messages; in a joined project the project owner's app drops it for them.
-  const cancel = mine && mayCancel(roleIn(p.id), isGuestIn(p.id) ? state.joined : null, browserGuest) ? withContext(iconButton(Trash2, grouped ? `Cancel message to ${name}` : "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext(`Cancel this message to ${name}`, p)) : null;
+  const cancel = mine && mayCancel(roleIn(p.id), isGuestIn(p.id) ? joinedIn(p.id) ?? null : null, browserGuest) ? withContext(iconButton(Trash2, grouped ? `Cancel message to ${name}` : "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext(`Cancel this message to ${name}`, p)) : null;
   if (cancel && isCancelling(t.id)) (cancel as HTMLButtonElement).disabled = true;
   // After this long, none of "to pick it up", "has it" and "working on it" is still known: an agent can take a
   // message and end its turn with no word, or be busy with another by now.
