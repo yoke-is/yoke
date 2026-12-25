@@ -6,7 +6,7 @@ import { controlContext, projectContext, withContext } from "../context";
 import { button, focusKeyed, h, img } from "../dom";
 import { hostedOn, isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Bell, ChevronDown, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
+import { Bell, ChevronDown, Inbox, Library, LifeBuoy, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
 import { hiddenAttention, hiddenText, type MenuProject } from "../projectMenuLogic";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
@@ -16,9 +16,10 @@ import { cachedForm } from "./forms";
 import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashDialogButton } from "./trash";
 import { accountMenu } from "./accountMenu";
+import { openHelp } from "./helpCard";
 import { withShortcut } from "../shortcuts";
-import { featuresIn, isGuestIn, onServer } from "../role";
-import { guestLeaveButton, openBrowserRoom } from "../guest";
+import { featuresIn, guestWindow, isGuestIn, joinedIn, onServer } from "../role";
+import { guestLeaveButton, noneListed, openBrowserRoom, showLater } from "../guest";
 import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
 import { closeOnPressOutside } from "./pressOutside";
@@ -119,7 +120,9 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     }
     list.append(li);
   }
-  const sections = [peopleRow(navigate, rail), libraryRow(navigate), memoryRow()].filter((x): x is HTMLElement => !!x);
+  // With no project open in the web app, there are no pages of one to list.
+  const open = selectedProject();
+  const sections = (browserGuest && (!open || open.on_mac) ? [] : [peopleRow(navigate, rail), libraryRow(navigate), memoryRow()]).filter((x): x is HTMLElement => !!x);
   const switcher = rail ? null : projectSwitcher(navigate, list, rows);
   const nav = h(
     "nav",
@@ -142,6 +145,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     // Open, the current project's own pages sit indented under its name, and follow it when it changes.
     rail ? null : projectSections(sections),
     h("div", { class: "grow" }),
+    withContext(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), controlContext("Ask how to use Yoke, or report a problem")),
     ...(rail ? sections : []),
     accountMenu(),
   );
@@ -156,7 +160,10 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
 /** Opens a project picked in the sidebar and closes the menu. */
 function openProject(id: string): void {
   setProjectMenu(false);
-  if (browserGuest) void openBrowserRoom(id);
+  if (browserGuest) {
+    if (state.projects.find((p) => p.id === id)?.on_mac) showLater(id);
+    else void openBrowserRoom(id);
+  }
   else {
     // People follows the picked project, as Library and Memory do.
     const people = state.mode.kind === "people";
@@ -185,14 +192,14 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
   const marks = h(
     "span",
     { class: "switch-marks" },
-    state.role === "guest" && hidden.needYou.length ? h("span", { class: "need-mark", role: "img", "aria-label": hiddenText({ ...hidden, mentions: 0, unread: 0 }) }) : null,
+    guestWindow() && hidden.needYou.length ? h("span", { class: "need-mark", role: "img", "aria-label": hiddenText({ ...hidden, mentions: 0, unread: 0 }) }) : null,
     mentionBadge(hidden.mentions),
     unreadBadge(hidden.unread, "new in other projects' chats"),
   );
   const trigger = button(
     [
       h("span", { class: `mono ${light?.color ?? ""}` }, p ? initial(p.name) : "?"),
-      h("span", { class: "name" }, h("span", { class: "name-text" }, p?.name ?? (rows.length ? "Choose a project" : "No projects yet"))),
+      h("span", { class: "name" }, h("span", { class: "name-text" }, p?.name ?? (rows.length ? "Choose a project" : noneListed()))),
       p ? h("span", { class: "sub" }, subtitle(p)) : null,
       marks,
       icon(ChevronDown),
@@ -271,7 +278,7 @@ function memoryRow(): HTMLElement | null {
 /** Opens your inbox across every project, with how many items wait there: a red pill while any of
  *  them is unread, white once all have been seen. The host's: a guest's one room is its chat. */
 function inboxRow(navigate: Navigate, rail: boolean): HTMLElement | null {
-  if (state.role === "guest") return null;
+  if (guestWindow()) return null;
   const n = inboxBadge();
   const unread = n ? inboxUnreadCount() : 0;
   const badge = n
@@ -340,7 +347,7 @@ function subtitle(p: Project): string {
   const at = onServer(p.id)?.at;
   // Someone else's project on their Mac says whose it is.
   if (isGuestIn(p.id) && !at) {
-    const host = state.joined?.host?.name;
+    const host = joinedIn(p.id)?.host?.name;
     return own || (host ? `Shared by ${host}` : kitchenLabel(p));
   }
   const rest = own || (!at && !p.kitchen.name ? "finding swarm" : "");

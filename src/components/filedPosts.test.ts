@@ -1,12 +1,13 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ChannelsView } from "../channelsLogic";
+import type { GuestView } from "../app";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 let channels: ChannelsView;
 const call = vi.fn(async (cmd: string): Promise<unknown> => cmd === "channels_list" ? channels : null);
 const app = { call, render: vi.fn(), setView: vi.fn(), initBeads: vi.fn(), refreshProject: vi.fn(), showNotice: vi.fn(), selectedProject: () => p,
-  state: { role: "host", joined: null as unknown, projects: [p], selected: "p", view: "chat", mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() } };
+  state: { role: "host", joined: [] as GuestView[], projects: [p], selected: "p", view: "chat", mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 
 beforeEach(() => {
@@ -14,12 +15,12 @@ beforeEach(() => {
   vi.clearAllMocks();
   document.body.replaceChildren();
   app.state.role = "host";
-  app.state.joined = null;
+  app.state.joined = [];
   channels = { channels: [{ id: "general", name: "General", at: 0 }, { id: "product", name: "Product", at: 1 }], placed: { ask: "product", private: "secret" } };
 });
 
 async function setup(guest = false) {
-  if (guest) app.state.joined = { room: "p", member: "me", name: "Sam", connected: true, admitted: true, access: "owner", outbox: [], channels: { ...channels, names: {} } };
+  if (guest) app.state.joined = [{ room: "p", member: "me", name: "Sam", connected: true, host_online: true, admitted: true, access: "owner", removed: false, problem: null, omitted_beads: 0, outbox: [], channels: { ...channels, names: {} } }];
   const { chat } = await import("../chat");
   const { chatView } = await import("./chatView");
   const panel = await import("./channelsPanel");
@@ -73,8 +74,8 @@ it("rechecks visibility when a previously visible link is pressed", async () => 
   const { panel } = await setup(true);
   const link = document.querySelector<HTMLButtonElement>(".filed .filed-post-link")!;
   expect(link.getAttribute("aria-label")).toContain("#Design");
-  const joined = app.state.joined as Record<string, unknown>;
-  app.state.joined = { ...joined, channels: { ...channels, channels: channels.channels.filter(c => c.id !== "design"), names: {} } };
+  const joined = app.state.joined[0]!;
+  app.state.joined = [{ ...joined, channels: { ...channels, channels: channels.channels.filter(c => c.id !== "design"), names: {} } }];
   link.click();
   expect(app.setView).not.toHaveBeenCalled();
   expect(panel.currentChannel("p")).toBe("product");
@@ -84,8 +85,8 @@ it("rechecks visibility when a previously visible link is pressed", async () => 
 it("updates the link when its post moves without changing the message", async () => {
   const { draw } = await setup(true);
   expect(document.querySelector(".filed .filed-post-link")).not.toBeNull();
-  const joined = app.state.joined as Record<string, unknown>;
-  app.state.joined = { ...joined, channels: { ...channels, placed: { ...channels.placed, follow: "product" }, names: {} } };
+  const joined = app.state.joined[0]!;
+  app.state.joined = [{ ...joined, channels: { ...channels, placed: { ...channels.placed, follow: "product" }, names: {} } }];
   draw();
   expect(document.querySelector(".filed .filed-post-link")).toBeNull();
 });
