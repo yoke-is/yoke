@@ -111,6 +111,8 @@ pub enum Down {
     Starting,
     /// The reopen failed: kitchen's own words, for details.
     Failed(String),
+    /// It stays down with its agents saved: kitchen's own words.
+    NotRunning(String),
 }
 
 /// `Some(true)` when `e` says the kitchen is down with its agents saved (`open --resume`),
@@ -317,7 +319,11 @@ pub fn on_down(
     let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut seen = load(&dir);
     let Some(i) = seen.iter().position(|s| s.is(k)) else {
-        return Down::Error(e);
+        return if saved {
+            Down::NotRunning(e.to_string())
+        } else {
+            Down::Error(e)
+        };
     };
     if !saved {
         // Closed: its agents are gone, and it isn't Yoke's to open again.
@@ -333,7 +339,7 @@ pub fn on_down(
             seen.remove(i);
             save(&dir, &seen);
         }
-        return Down::Error(e);
+        return Down::NotRunning(e.to_string());
     }
     match seen[i].phase.clone() {
         Phase::Running => {
@@ -342,14 +348,14 @@ pub fn on_down(
                 // recorded afresh once it runs again.
                 seen.remove(i);
                 save(&dir, &seen);
-                return Down::Error(e);
+                return Down::NotRunning(e.to_string());
             };
             if now <= was + RESTART_GAP {
                 // Down with no restart (a suspend in Terminal, a crash), or a clock change: it
                 // stays down, and a later restart doesn't bring it back either.
                 seen.remove(i);
                 save(&dir, &seen);
-                return Down::Error(e);
+                return Down::NotRunning(e.to_string());
             }
             seen[i].boot = Some(now);
             seen[i].phase = Phase::Reopening { since: now_ms() };
@@ -748,7 +754,7 @@ mod tests {
         f.stop.stop_and_wait("key", Duration::from_secs(20));
         assert!(!f.path("up").exists(), "the stop suspended it");
         for _ in 0..3 {
-            assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+            assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
         }
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(f.opens(), 0, "{:?}", f.calls());
@@ -763,7 +769,7 @@ mod tests {
         // Suspended by Yoke on another path (another Mac's Stop, the node): never reopened, even
         // with nothing stopped.
         f.b.suspend_kitchen("local", "i1").unwrap();
-        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
 
         // Closed: kitchen's hint is a plain `open`, so its agents are gone.
         fs::write(f.path("up"), "").unwrap();
@@ -772,7 +778,7 @@ mod tests {
         fs::write(f.path("closed"), "").unwrap();
         assert!(matches!(read(&f, &k), Err(Down::Error(_))));
         fs::remove_file(f.path("closed")).unwrap();
-        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(f.opens(), 1, "only Resume's: {:?}", f.calls());
     }
@@ -791,7 +797,10 @@ mod tests {
         f.restart();
         let p = f.b.store().load_projects().unwrap().unwrap()[0].clone();
         for _ in 0..3 {
-            assert!(matches!(status(&f.b, &unreached, &p), Err(Down::Error(_))));
+            assert!(matches!(
+                status(&f.b, &unreached, &p),
+                Err(Down::NotRunning(_))
+            ));
         }
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(f.opens(), 0, "{:?}", f.calls());
@@ -810,12 +819,12 @@ mod tests {
             // `kitchen suspend` in Terminal: down, and the Mac didn't restart.
             fs::remove_file(f.path("up")).unwrap();
             for _ in 0..3 {
-                assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+                assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
             }
         }
         // Nor does a restart afterwards bring back one that went down before it.
         f.restart();
-        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(f.opens(), 0, "{:?}", f.calls());
     }
@@ -830,7 +839,7 @@ mod tests {
         fs::remove_file(f.path("up")).unwrap();
         // The clock was set a minute and a half forward: the boot time moves by as much.
         f.boot_moves(90);
-        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(f.opens(), 0, "{:?}", f.calls());
     }
@@ -845,7 +854,7 @@ mod tests {
         f.restart();
         fs::remove_file(f.path("boot")).unwrap();
         for _ in 0..3 {
-            assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+            assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
         }
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(f.opens(), 0, "{:?}", f.calls());
@@ -866,7 +875,7 @@ mod tests {
         assert_eq!(phase(&f.b, &k), Some(Phase::Running));
         // The Mac restarts while everything is stopped; Yoke reads its status meanwhile.
         f.restart();
-        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
         assert_eq!(
             phase(&f.b, &k),
             None,
@@ -908,7 +917,7 @@ mod tests {
             "recorded with the boot it came back on"
         );
         fs::remove_file(f.path("up")).unwrap();
-        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(f.opens(), 1, "{:?}", f.calls());
     }
@@ -943,7 +952,7 @@ mod tests {
         // The Mac restarts; its boot time can't be read when Yoke finds the swarm down.
         f.restart();
         fs::remove_file(f.path("boot")).unwrap();
-        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
         // Someone opens it; Yoke sees it running. Recorded with no boot time, not the old one,
         // so its next suspend can't look like a restart.
         fs::write(f.path("up"), "").unwrap();
@@ -967,7 +976,7 @@ mod tests {
         );
         fs::remove_file(f.path("up")).unwrap();
         fs::write(f.path("boot"), "1766003600").unwrap();
-        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(f.opens(), 0, "{:?}", f.calls());
     }
@@ -983,7 +992,7 @@ mod tests {
         read(&f, &k).unwrap();
         f.b.suspend_kitchen("local", "i1").unwrap();
         f.restart();
-        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(f.opens(), 0, "{:?}", f.calls());
     }
@@ -1004,9 +1013,54 @@ mod tests {
         let f = fake();
         let k = kitchen("local");
         f.project("local");
-        assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(f.opens(), 0, "{:?}", f.calls());
+    }
+
+    /// A swarm whose terminal closed: down with its agents saved, and its Mac didn't restart.
+    fn closed_terminal(host: &str) -> (Fake, KitchenRef) {
+        let f = fake();
+        let k = kitchen(host);
+        f.project(host);
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        fs::remove_file(f.path("up")).unwrap();
+        (f, k)
+    }
+
+    #[test]
+    fn a_swarm_that_stays_down_with_its_agents_saved_reads_as_not_running() {
+        for host in ["local", "box"] {
+            let (f, k) = closed_terminal(host);
+            // The read that finds it down, and each one after Yoke forgot it.
+            for _ in 0..3 {
+                let down = read(&f, &k);
+                assert!(
+                    matches!(&down, Err(Down::NotRunning(why)) if why.contains("is not open")),
+                    "{down:?}"
+                );
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(f.opens(), 0, "{:?}", f.calls());
+        }
+    }
+
+    #[test]
+    fn a_swarm_that_was_down_before_a_stop_still_reads_as_not_running() {
+        let (f, k) = closed_terminal("local");
+        f.stop.stop_and_wait("key", Duration::from_secs(20));
+        assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
+        assert_eq!(f.opens(), 0, "{:?}", f.calls());
+    }
+
+    #[test]
+    fn a_swarm_closed_with_no_agents_saved_shows_kitchens_error() {
+        let (f, k) = closed_terminal("local");
+        fs::write(f.path("closed"), "").unwrap();
+        for _ in 0..2 {
+            assert!(matches!(read(&f, &k), Err(Down::Error(_))));
+        }
     }
 
     #[test]

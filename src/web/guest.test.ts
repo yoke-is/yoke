@@ -1,3 +1,4 @@
+import calls from '../../test-fixtures/calls.json';
 import links from '../../test-fixtures/guest-links.json';
 import { describe, it, expect, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
@@ -613,4 +614,27 @@ it('only accepts a registry for this room from its host after admission, indepen
   expect((await store.rooms('A'))[0].registry).toEqual(registry);
   await g.onFrame({ ...hello, admitted: false });
   expect(g.view().registry).toBeUndefined();
+});
+it('ignores a call, which it cannot join', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  let changed = 0;
+  const g = new GuestRoom(store, 'A', { room, relay, key: encode(key), name: 'A', member: 'm' }, { fetch, token: async () => 'test', socket: () => { throw Error('unused'); }, persist: async () => {}, changed: () => { changed++; }, stale: () => {}, now: () => 0 });
+  await store.write('A', g.record);
+  await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'collaborator' });
+  const before = JSON.stringify(g.record); changed = 0;
+  for (const frame of [calls.on, calls.changing, calls.off, calls.ended]) await g.onFrame(frame);
+  expect(JSON.stringify(g.record)).toBe(before); expect(changed).toBe(0);
+  g.stop();
+});
+
+it("sends an Owner's own agent's message in the shape the host's app reads", async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  const wire: any[] = [];
+  const socket = { send: (text: string) => wire.push(JSON.parse(text)), close: () => {}, onopen: null, onmessage: null, onclose: null } as unknown as WebSocket;
+  const g = new GuestRoom(store, 'A', { room, relay, key: encode(key), name: 'A', member: 'm' }, { fetch, token: async () => 'test-access', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 });
+  await store.write('A', g.record); await g.connect(); socket.onopen!({} as Event);
+  await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'collaborator' });
+  await g.send('@finch check the page', undefined, undefined, undefined, { member: 'm-dana', name: 'finch' });
+  const [frame] = wire.filter(f => f.type === 'send');
+  expect(JSON.parse(new TextDecoder().decode(open(key, 'guest', 'send', room, frame.body).plain))).toEqual({ text: '@finch check the page', agent: { member: 'm-dana', name: 'finch' } });
 });

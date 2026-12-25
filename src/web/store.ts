@@ -30,7 +30,7 @@ export function takeFallback(room: RoomRecord) {
   delete room.key_token; delete room.key_ask; delete room.key_asked;
   if (next.key_token && next.key_ask) { room.key_token = next.key_token; room.key_ask = next.key_ask; }
 }
-export interface Pending { id: string; text: string; at: number; context?: unknown; cook?: string; channel?: string; ack?: { status: string; error?: string; message?: string };
+export interface Pending { id: string; text: string; at: number; context?: unknown; cook?: string; agent?: { member: string; name: string }; channel?: string; ack?: { status: string; error?: string; message?: string };
   /** Cancelled here: the id of the withdrawal that goes in its place until the host's app answers, and
    * why it couldn't cancel it the last time (`Pending` in guest.rs). */
   withdraw?: string; not_withdrawn?: string }
