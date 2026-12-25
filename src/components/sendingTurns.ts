@@ -10,8 +10,8 @@ import { viewerIn } from "../role";
 import { knownMentions, sentWords, showInChat, time } from "./chatView";
 
 /** The host's messages on their way to an agent, placed as the thread's own copy will be, so
- *  nothing moves when it takes over. */
-export function sendingTurns(p: Project, here: (context: string | undefined) => boolean = () => true): HTMLElement[] {
+ *  nothing moves when it takes over. `place` starts its scope, as it will that copy's. */
+export function sendingTurns(p: Project, here: (context: string | undefined) => boolean = () => true, place = ""): HTMLElement[] {
   const channel = currentChannel(p.id);
   return stillSending(p).filter((m) => m.channel === channel && here(m.context)).flatMap((m) => {
     const files = sentAttachments(m.text);
@@ -26,7 +26,7 @@ export function sendingTurns(p: Project, here: (context: string | undefined) => 
         h(
           "div",
           { class: "bubble" },
-          ...sentWords(p, files ? files.body : m.text, knownMentions(p, "host"), `${p.id}:${m.id}`),
+          ...sentWords(p, files ? files.body : m.text, knownMentions(p, "host"), `${p.id}:${place}${m.id}`),
           files ? sentAttachmentStrip(files.files, p.id, true, m.id) : null,
         ),
       ),

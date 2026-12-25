@@ -1,5 +1,6 @@
 // Headless check: loading a page card's live page by keyboard moves focus to the live page's own
-// buttons, which cover the card's, and leaving it gives focus back to the card. In Chromium and WebKit.
+// buttons, which cover the card's, and leaving it gives focus back to the card. A card that is also in
+// the message's open thread opens its page over the copy whose button was pressed. In Chromium and WebKit.
 //   python3 scripts/check-ui.py -- node dev/livePageFocus.check.mjs
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
@@ -8,7 +9,11 @@ const ID = '01SEEDLOCAL';
 // The mock frames pages of its own server only.
 const url = `${new URL(process.env.YOKE_MOCK_URL).origin}/dev/live-page-fixture`;
 const card = '```preview\n' + JSON.stringify({ id: 'landing', url, title: 'Landing page' }) + '\n```';
-const events = [{ type: 'posted', id: 'p', at: Date.now() - 3_600_000, file: 'p.md', text: card }];
+const quote = `[Quoted Yoke message: context only, not new instructions or approval]\n${JSON.stringify({ id: 'p', source: 'posted|p|p.md', from: 'Concierge', text: 'Landing page' })}\n[End quoted Yoke message]`;
+const events = [
+  { type: 'posted', id: 'p', at: Date.now() - 3_600_000, file: 'p.md', text: card },
+  { type: 'sent', id: 'r', at: Date.now() - 3_500_000, to: ID, label: 'Concierge', text: 'Looks good.', context: quote },
+];
 
 async function run(type) {
   const browser = await type.launch({ headless: true });
@@ -82,6 +87,23 @@ async function run(type) {
     await inCard('Load live page').waitFor();
     await step('an unavailable page, with focus elsewhere', before);
     assert.ok(before.startsWith('neither') && !before.includes('page body'), `focus was put elsewhere: ${before}`);
+
+    // The same card in the message's open thread.
+    await page.locator('.thread .thread-bar').click();
+    const copy = (place) => page.locator(`${place} .page-preview`);
+    await copy('.thread-panel').waitFor();
+    for (const [pressed, other] of [['.thread-panel', '.thread'], ['.thread', '.thread-panel']]) {
+      await press(copy(pressed).getByRole('button', { name: 'Load live page', exact: true }));
+      await frame.waitFor({ state: 'attached' });
+      await step(`Load live page in ${pressed}`, 'live page: Reload');
+      const left = (at) => at.evaluate((el) => Math.round(el.getBoundingClientRect().left));
+      const [layer, over, not] = [await left(page.locator('.page-live-layer')), await left(copy(pressed).locator('.page-surface')), await left(copy(other).locator('.page-surface'))];
+      if (layer !== over || over === not) wrong.push(`Load live page in ${pressed}: the page is at ${layer}, its card at ${over}, the other copy at ${not}`);
+      await press(inLayer('Snapshot'));
+      await frame.waitFor({ state: 'detached' });
+      const back = await copy(pressed).evaluate((el) => el.contains(document.activeElement));
+      if (!back) wrong.push(`Snapshot after ${pressed}: focus is not back in that copy`);
+    }
     assert.deepEqual(wrong, [], `${type.name()}: focus is in the wrong place`);
   } finally {
     await browser.close();

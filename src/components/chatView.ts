@@ -656,7 +656,7 @@ function windowed(p: Project, groups: TurnGroup[], start: number, end: number, w
  *  What is in the threads is drawn too, since a new answer is read aloud from it. */
 function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], prompts: RailPrompt[], answerIds: ReadonlySet<string>, threads: Threads): Node[] {
   const rows: { at: number; node: Node }[] = [];
-  drawing = { project: p.id, threads };
+  drawing = { project: p.id, threads, place: "" };
   const { draw, done } = keeper(p, p.id, known);
   for (const top of groups) {
     const replies = threads.under.get(top[0].id) ?? [];
@@ -774,7 +774,7 @@ export function threadMessages(p: Project, root: string): { top: Node[]; replies
   const { groups, threads } = channelThreads(p);
   const first = groups.find(([t]) => t.id === root);
   if (!first) return null;
-  drawing = { project: p.id, threads };
+  drawing = { project: p.id, threads, place: THREAD };
   const { draw, done } = keeper(p, `${p.id}|thread`, knownMentions(p, "host"));
   const replies = threads.under.get(root) ?? [];
   const top: Node[] = [];
@@ -797,7 +797,7 @@ export function threadMessages(p: Project, root: string): { top: Node[]; replies
   return {
     top: replies.length ? [...top, ...notes] : top,
     replies: rows.sort((a, b) => a.at - b.at).map((r) => r.node),
-    notes: [...(replies.length ? [] : notes), ...pendingTurns(p, mine), ...sendingTurns(p, mine)],
+    notes: [...(replies.length ? [] : notes), ...pendingTurns(p, mine), ...sendingTurns(p, mine, THREAD)],
     sum: summarize(first, replies, (t) => isMine(t, viewer)),
   };
 }
@@ -849,8 +849,11 @@ function quotesItsThread(p: Project, t: Turn): boolean {
   return !!ref && ref.image === undefined && drawing?.project === p.id && drawing.threads.top(t.id) !== t.id && drawing.threads.top(ref.id) === drawing.threads.top(t.id);
 }
 
-/** The threads of the messages being drawn. */
-let drawing: { project: string; threads: Threads } | null = null;
+/** The threads of the messages being drawn, and where: `place` starts each one's scope, so the open
+ *  thread's copy of a message has page cards and folds of its own, apart from the channel's. */
+let drawing: { project: string; threads: Threads; place: string } | null = null;
+const THREAD = "thread:";
+const scopeOf = (p: Project, key: string) => `${p.id}:${drawing?.place ?? ""}${key}`;
 
 /** What a turn's build did besides making nodes, done again each draw it is kept. */
 type Replay = (prompts: RailPrompt[]) => void;
@@ -1555,7 +1558,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       h(
         "div",
         { class: "bubble" },
-        ...sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id)),
+        ...sentWords(p, body, roster, scopeOf(p, t.id), mine ? undefined : imageTools(p, t.id)),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(
           files.files, p.id, hostFiles, t.id,
@@ -1615,7 +1618,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
             addToLibrary: keepMessageAction(p.id, replyKey, () => copyableReply(r.text)),
           }))),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
-      h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
+      h("div", { class: "reply-body" }, ...paragraphs(p, display, scopeOf(p, replyKey), imageTools(p, replyKey))),
       who === HELP && isGreeting(r.text) ? helpOffers(p) : null,
       reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
