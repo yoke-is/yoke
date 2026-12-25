@@ -261,6 +261,8 @@ export class ServerProject {
       case 'task': {
         const had = this.tasks.get(e.ref);
         if (!had || had.seq <= e.seq) this.tasks.set(e.ref, { ...had, ...e.data, id: e.ref, seq: e.seq } as Task);
+        // Opened again, it is new work: how the last of it ended is no longer said of it.
+        if (e.data.status && e.data.status !== 'closed') this.finished.delete(e.ref);
         return;
       }
       case 'message': if (this.channels.some(c => c.id === e.ref)) this.hear(e); return;

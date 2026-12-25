@@ -281,7 +281,19 @@ it('says a Stop came too late only when the server says so', async () => {
   // Work nobody stopped just ends.
   f.say({ ...leaseEvent(8, 'lease.done'), ref: 't2', data: { agent: 'app' } });
   await vi.waitFor(() => expect(f.p.view().server!.leases).toEqual({ t1: { agent: 'app', owner: 'Hana', mine: false, state: 'done', outcome: 'already_finished', stop: false, allow: false, allowers: [] } }));
-  // Opened again and taken again, it is that take's.
+  // Opened again, it is new work, whoever closes it next.
+  f.say({ type: 'event', seq: 9, at: 9, by: 'user_hana', kind: 'task', ref: 't1', data: { status: 'open' } });
+  await vi.waitFor(() => expect(f.p.view().server!.leases).toEqual({}));
+});
+
+it('forgets a Stop that came too late once the task is taken again', async () => {
+  const f = fixture();
+  f.answers['/leases'] = { leases: [lease({ state: 'stopping' })], seq: 5 };
+  await f.start();
+  f.answers['/leases'] = { leases: [], seq: 9 };
+  f.say({ ...leaseEvent(6, 'lease.done'), data: { agent: 'app' } });
+  f.say({ ...leaseEvent(7, 'stop'), data: { outcome: 'already_finished' } });
+  await vi.waitFor(() => expect(f.p.view().server!.leases).toHaveProperty('t1'));
   f.answers['/leases'] = { leases: [], seq: 10 };
   f.say(leaseEvent(10, 'lease.taken'));
   await vi.waitFor(() => expect(f.p.view().server!.leases).toEqual({}));

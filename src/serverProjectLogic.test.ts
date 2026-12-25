@@ -38,6 +38,10 @@ it("says who took a task over, from whom and when", () => {
   // Its Mac may be online and its agent ended: nobody can say. Only an open task can be taken.
   expect(said({ state: "board" }, "open")).toEqual([null, "web on Ana's Mac no longer holds this task, though it may still be working there. Another agent may take it over."]);
   for (const status of ["in_progress", "blocked", "closed"]) expect(said({ state: "board" }, status)).toEqual([null, "web on Ana's Mac no longer holds this task, though it may still be working there."]);
+  // Its owner left, its Mac was unpaired, or a Stop nobody could confirm was allowed again.
+  expect(said({ state: "board", outcome: "unconfirmed" }, "open")).toEqual([null, "Nobody can say whether web's work on this on Ana's Mac ended. Another agent may take it over."]);
+  expect(said({ state: "board", outcome: "unconfirmed" })).toEqual([null, "Nobody can say whether web's work on this on Ana's Mac ended."]);
+  expect(said({ state: "board", outcome: "unconfirmed" }, "closed")).toEqual([null]);
   // Put back by a person: nobody has it.
   expect(said({ state: "board", outcome: "cancelled" })).toEqual([null]);
 });

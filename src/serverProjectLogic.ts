@@ -87,8 +87,12 @@ export function leaseLines(l: TaskLease, status: string, now: number): string[] 
   // Nobody takes a closed task, and one opened again after it was finished is new work.
   if (l.state === "stopped" ? closed : l.state === "done" && !closed) return [];
   switch (l.state) {
-    // Work put back by a person has an outcome, and no Mac is on it.
-    case "board": return l.outcome ? [] : [`${onMac(l)} no longer holds this task, though it may still be working there.${status === "open" ? " Another agent may take it over." : ""}`];
+    case "board": {
+      // Put back by a person once its Mac had said it ended: nobody is on it.
+      if (l.outcome === "cancelled" || (l.outcome && closed)) return [];
+      const known = l.outcome ? `Nobody can say whether ${l.agent}'s work on this on ${macOf(l)} ended.` : `${onMac(l)} no longer holds this task, though it may still be working there.`;
+      return [status === "open" ? `${known} Another agent may take it over.` : known];
+    }
     case "leased": return [over ?? `${onMac(l)} has this task.`];
     case "stopped": return [over, stop, l.allow ? "No agent can take it until you allow it again." : `No agent can take it until ${l.allowers.join(" or ")} allows it again.`].filter((x) => x !== null);
     default: return [over, stop].filter((x) => x !== null);

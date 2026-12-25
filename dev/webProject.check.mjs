@@ -218,7 +218,7 @@ async function check(name, type, viewport, host, visitor) {
     await lease.getByText("app on Hana Host's Mac has this task.").waitFor();
     assert.equal(await lease.getByRole('button').count(), 0, "someone else's work isn't theirs to stop");
     await hanas.gone();
-    await lease.waitFor({ state: 'detached' });
+    await lease.getByText("Nobody can say whether app's work on this on Hana Host's Mac ended. Another agent may take it over.").waitFor();
     const { fence } = await veras.say('take', { task: hedge, agent: 'web' });
     const over = "web on your Mac took this over from app on Hana Host's Mac just now.";
     await lease.getByText(over).waitFor();
