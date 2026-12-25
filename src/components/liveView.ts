@@ -17,7 +17,7 @@ import { liveOwnerLine, ownerTitle } from "../ownerLogic";
 import { markdown } from "./markdownView";
 import type { AgentState, Project, UiError } from "../logic";
 import { macOverChat } from "./macOverChat";
-import { isGuestIn } from "../role";
+import { callOwner, isGuestIn } from "../role";
 import { openAutonomy } from "./dialogs";
 import { openSettingsSection } from "../settingsLink";
 import { kindIcon } from "./kindIcon";
@@ -214,7 +214,7 @@ function paint() {
   live.paused.textContent = box ? `Agents' thread paused. Typing here goes to ${shown}'s terminal and doesn't resume it. Write in ${box}.` : "";
   const guest = isGuestIn(live.project.id);
   const owned = liveOwnerLine(a?.owner, live.project.kitchen.host, guest);
-  live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `Agent name: ${live.cook}` }, shown), owned && a?.owner ? h("span", { class: "live-owner", title: ownerTitle(a.owner, guest) }, ` · ${owned}`) : "");
+  live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `Agent name: ${live.cook}` }, shown), owned && a?.owner ? h("span", { class: "live-owner", title: callOwner(ownerTitle(a.owner, guest), live.project.id) }, ` · ${callOwner(owned, live.project.id)}`) : "");
   // A guest isn't told an agent's level. Until this view's own status read is in, the level on
   // hand may be from before its last change. The Concierge has no level of its own to set: it
   // shows the host's, which Settings changes.
