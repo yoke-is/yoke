@@ -8,12 +8,12 @@ try {
   await page.goto(process.env.YOKE_MOCK_URL + '?epics=1&signedin=1&silent=1&update=none');
   await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
   await page.locator('.card .t').first().click();
-  await page.locator('.drawer dl').waitFor();
+  await page.locator('.drawer .arci').first().waitFor();
   results.push(['task',await page.locator('.drawer').evaluate(e=>e.getBoundingClientRect().width)]);
   await page.screenshot({path:process.argv[2]+'-task.png'});
   await page.locator('.drawer .close').click();
   await page.locator('.epic-card').first().click();
-  await page.locator('.drawer dl').waitFor();
+  await page.locator('.drawer .arci').first().waitFor();
   results.push(['epic',await page.locator('.drawer').evaluate(e=>e.getBoundingClientRect().width)]);
   await page.screenshot({path:process.argv[2]+'-epic.png'});
   await page.evaluate(async () => (await import('/src/app.ts')).setView('memory'));

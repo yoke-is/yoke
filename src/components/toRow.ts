@@ -5,7 +5,7 @@ import { threadTurns } from "../chat";
 import { closeDm, dmLists, dmName, openDm, UNNAMED } from "../dm";
 import { h } from "../dom";
 import type { Project } from "../logic";
-import { isGuestIn } from "../role";
+import { isGuestIn, joinedIn } from "../role";
 import { admittedMembers } from "../room";
 import { choosesTo, FINDING, founderWords, sendDmAt, TO_SELF, toPerson, toTeam } from "../sendDm";
 import { founderOf } from "../supportDmLogic";
@@ -28,7 +28,7 @@ interface Group {
  *  An invited person's Yoke knows the others by their messages and conversations; one it has no name
  *  for can't be told from another in a list, so they aren't in it. */
 function peopleIn(p: Project): string[] {
-  const j = state.joined;
+  const j = joinedIn(p.id);
   if (isGuestIn(p.id) && (!j?.admitted || j.removed || j.not_let_in || j.other_account)) return [];
   const guest = (id: string): Author => ({ id, name: "", role: "guest" });
   const who: Author[] = isGuestIn(p.id)

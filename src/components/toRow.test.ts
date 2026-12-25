@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({
   render: vi.fn(), call: vi.fn(), select: vi.fn(), setMode: vi.fn(),
-  state: { projects: [] as unknown[], selected: "p" as string | null, mode: { kind: "view" }, joined: null as unknown },
+  state: { projects: [] as unknown[], selected: "p" as string | null, mode: { kind: "view" }, joined: [] as unknown[] },
 }));
 vi.mock("../app", () => app);
 const room = vi.hoisted(() => ({ members: {} as Record<string, unknown[]> }));
@@ -13,7 +13,7 @@ vi.mock("../room", () => ({
   isShared: (id: string) => id in room.members,
 }));
 const role = vi.hoisted(() => ({ guest: [] as string[] }));
-vi.mock("../role", () => ({ isGuestIn: (id: string) => role.guest.includes(id), admittedOwner: () => null, featuresIn: () => ({ library: false }) }));
+vi.mock("../role", () => ({ joinedIn: (id: string) => (app.state.joined as { room: string }[]).find((v) => v.room === id), isGuestIn: (id: string) => role.guest.includes(id), admittedOwner: () => null, featuresIn: () => ({ library: false }) }));
 const chat = vi.hoisted(() => ({ turns: [] as unknown[] }));
 vi.mock("../chat", () => ({ chat: { threads: { get: () => chat.turns, has: () => true } }, threadTurns: () => chat.turns, writableAgents: () => new Set(), beadPriority: () => null }));
 vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn() }));
@@ -46,7 +46,7 @@ describe("who Send DM can write to", () => {
     });
     app.state.projects = [{ id: "p", name: "Demo" }, { id: "q", name: "Solo" }];
     app.state.selected = "p";
-    app.state.joined = null;
+    app.state.joined = [];
     room.members = { p: [{ id: "user_sam", name: "Sam Ortiz", admitted: true }, { id: "user_wren", name: "Wren Ito", admitted: false }] };
     role.guest = [];
     chat.turns = [];
@@ -426,7 +426,8 @@ describe("who Send DM can write to", () => {
     app.state.projects = [{ id: "g", name: "Theirs" }];
     app.state.selected = "g";
     role.guest = ["g"];
-    app.state.joined = { room: "g", member: "user_me", host_id: "user_host", host: { name: "Mo" }, admitted: true, removed: false };
+    const joined = { room: "g", member: "user_me", host_id: "user_host", host: { name: "Mo" }, admitted: true, removed: false };
+    app.state.joined = [joined];
     chat.turns = [{ author: { role: "guest", id: "user_kim", name: "Kim" } }, { author: { role: "guest", id: "user_me", name: "Me" } }, { author: { role: "guest", id: "user_kim", name: "Kim" } }];
     const { s, draw } = await load();
     const { dmLists } = await import("../dm");
@@ -435,16 +436,36 @@ describe("who Send DM can write to", () => {
     // Someone whose name this Mac doesn't know can't be told from another, so they aren't listed.
     dmLists.set("g", { me: "user_me", conversations: [{ with: "user_unnamed", unread: 0, last: { id: "0", from: "user_unnamed", to: "user_me", text: "hi", at: 1, delivered: true, when: 1 } }] });
     expect(people()).toEqual(["Kim · Theirs", "Mo · Theirs"]);
-    const joined = app.state.joined as object;
     // Still waiting, or taken out: the relay would refuse every message.
     for (const out of [{ admitted: false }, { removed: true }, { not_let_in: true }, { other_account: true }]) {
-      app.state.joined = { ...joined, ...out };
+      app.state.joined = [{ ...joined, ...out }];
       expect(people(), JSON.stringify(out)).toBeUndefined();
     }
-    app.state.joined = { ...joined, access: "viewer" };
+    app.state.joined = [{ ...joined, access: "viewer" }];
     expect(people()).toBeUndefined();
     dmLists.set("g", { me: "user_me", conversations: [{ with: "user_host", unread: 0, last: { id: "1", from: "user_host", to: "user_me", text: "hi", at: 1, delivered: true, when: 1 } }] });
     expect(people()).toEqual(["Mo · Theirs"]);
+  });
+
+  it("someone in several shared projects is offered each one's people by their own place in it", async () => {
+    app.state.projects = [{ id: "g", name: "Theirs" }, { id: "k", name: "Hers" }];
+    app.state.selected = "g";
+    role.guest = ["g", "k"];
+    const g = { room: "g", member: "me_g", host_id: "host_g", host: { name: "Mo" }, admitted: true, removed: false };
+    const k = { room: "k", member: "me_k", host_id: "host_k", host: { name: "Kay" }, admitted: true, removed: false };
+    app.state.joined = [g, k];
+    const { s, draw } = await load();
+    await s.writeToFounder(HEY);
+    const people = () => offered(draw()).find(([l]) => l === "People in your projects")?.[1];
+    expect(people()).toEqual(["Kay · Hers", "Mo · Theirs"]);
+    // Out of the first, or waiting in it, says nothing about the second; and the other way round.
+    app.state.joined = [{ ...g, removed: true }, k];
+    expect(people()).toEqual(["Kay · Hers"]);
+    app.state.joined = [g, { ...k, admitted: false }];
+    expect(people()).toEqual(["Mo · Theirs"]);
+    // A Viewer in one still writes to whoever they may in the other.
+    app.state.joined = [{ ...g, access: "viewer" }, k];
+    expect(people()).toEqual(["Kay · Hers"]);
   });
 
   it("To names whose conversation is open after going from yourself to someone and back", async () => {

@@ -23,7 +23,7 @@ pub const VIEWER_STARTS: &str = "A Viewer can answer a direct message but can't 
 pub const NOT_MEMBER: &str = "That person isn't let in to this project";
 pub const NO_RELAY: &str =
     "This project's server can't carry direct messages yet; try again after it's updated";
-pub const NOT_IN: &str = "Wait for the host to let you in first.";
+pub const NOT_IN: &str = "Wait for the owner to let you in first.";
 pub const NO_SUCH: &str = "That message isn't one you sent here";
 pub const NOTHING_TO_DELETE: &str = "There's no conversation with them here to delete";
 
@@ -61,13 +61,87 @@ pub enum Sealed {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shared: Option<SharedChannels>,
     },
+    /// From the app that made a video call's key: that key, for one generation of the call.
+    CallKey(crate::calls::Key),
     /// To the host's app, from an invited person's: it can read private channels. One that can't
     /// is older and says nothing, so silence is what tells the host.
     Reads {
         from: String,
         to: String,
+        /// It also takes messages for that person's own agents (`Ask`).
+        #[serde(default)]
+        asks: bool,
+    },
+    /// From the host's app, to the person whose own agent it names: a message for that agent.
+    Ask(Ask),
+    /// Back to the host's app: how message `id` to their agent `agent` stands.
+    Stands {
+        from: String,
+        to: String,
+        id: String,
+        agent: String,
+        state: AskState,
+    },
+    /// The host's app has recorded what `Stands` said of message `id`; `ended`: its last word.
+    Heard {
+        from: String,
+        to: String,
+        id: String,
+        ended: bool,
+    },
+    /// From the host's app: message `id` is over there. End the run it has their agent in, or
+    /// drop it if it waits.
+    Halt {
+        from: String,
+        to: String,
+        id: String,
     },
 }
+
+/// Someone's message to a person's own agent, as the host's app passes it to that person's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ask {
+    /// The message's id in the project's thread.
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub agent: String,
+    pub text: String,
+    /// Who wrote it: their member id and the name the project shows.
+    pub sender: String,
+    pub name: String,
+}
+
+/// How a message to a person's own agent stands on that person's Mac.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case")]
+pub enum AskState {
+    /// Kept for that person's Approve.
+    Waiting,
+    Working,
+    Declined,
+    /// Stopped before it answered, by the project's owner or with the agent's place there.
+    Stopped,
+    Failed {
+        error: String,
+    },
+    Answered {
+        text: String,
+    },
+}
+
+impl AskState {
+    pub fn ended(&self) -> bool {
+        !matches!(self, AskState::Waiting | AskState::Working)
+    }
+}
+
+/// The longest message to someone's own agent, in characters: words, not pictures.
+pub const MAX_ASK: usize = 20_000;
+/// The longest answer of theirs one frame carries, in bytes; a longer one is cut.
+pub const MAX_ANSWER: usize = 100_000;
+/// The longest reason why one didn't answer, in characters.
+pub const MAX_WHY: usize = 500;
 
 /// The project's channels as one invited person may see them: never one they can't read.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -107,10 +181,15 @@ impl Sealed {
     fn ends(&self) -> (&str, &str) {
         match self {
             Sealed::Message(m) => (&m.from, &m.to),
+            Sealed::CallKey(k) => (&k.from, &k.to),
             Sealed::Receipt { from, to, .. }
             | Sealed::Moved { from, to, .. }
             | Sealed::Channels { from, to, .. }
-            | Sealed::Reads { from, to } => (from, to),
+            | Sealed::Reads { from, to, .. }
+            | Sealed::Stands { from, to, .. }
+            | Sealed::Heard { from, to, .. }
+            | Sealed::Halt { from, to, .. } => (from, to),
+            Sealed::Ask(a) => (&a.from, &a.to),
         }
     }
 }
@@ -161,6 +240,11 @@ pub fn seal(key: &RoomKey, sender: Sender, room: &str, s: &Sealed) -> Frame {
         Sealed::Moved { .. } => new_id("dv-"),
         Sealed::Channels { .. } => new_id("dk-"),
         Sealed::Reads { .. } => new_id("dc-"),
+        Sealed::CallKey(_) => new_id("dl-"),
+        Sealed::Ask(_) => new_id("da-"),
+        Sealed::Stands { .. } => new_id("ds-"),
+        Sealed::Heard { .. } => new_id("dg-"),
+        Sealed::Halt { .. } => new_id("dh-"),
     };
     let plain = serde_json::to_vec(s).expect("a direct message serializes");
     Frame {
@@ -214,6 +298,22 @@ pub fn open(
         {
             Err("channel keys that aren't keys".into())
         }
+        Sealed::CallKey(k) if !k.is_key() => Err("a call key that isn't a key".into()),
+        Sealed::Ask(a)
+            if !crate::seal::valid_id(&a.id)
+                || a.text.trim().is_empty()
+                || a.text.chars().count() > MAX_ASK =>
+        {
+            Err("a message for an agent that isn't one".into())
+        }
+        Sealed::Stands {
+            state: AskState::Failed { error },
+            ..
+        } if error.chars().count() > MAX_WHY => Err("a reason longer than any app writes".into()),
+        Sealed::Stands {
+            state: AskState::Answered { text },
+            ..
+        } if text.len() > MAX_ANSWER => Err("an answer longer than any app sends".into()),
         _ => Ok(s),
     }
 }
@@ -596,13 +696,68 @@ impl Store {
         std::fs::rename(&tmp, &file)
     }
 
+    /// Adds everything `from` holds to this copy: its conversations, each message once, its read
+    /// marks, and what was deleted there with its day to undo. `from` is left as it is, so one
+    /// that failed can be tried again.
+    pub fn take_in(&self, from: &Store) -> io::Result<()> {
+        let entries = match std::fs::read_dir(&from.dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        std::fs::create_dir_all(&self.dir)?;
+        for e in entries {
+            let e = e?;
+            let name = e.file_name();
+            let other = name.to_str().and_then(|n| n.strip_suffix(".jsonl"));
+            if let Some(other) = other.filter(|o| file_name_ok(o)) {
+                self.merge_back(other, &e.path())?;
+            }
+        }
+        let mut marks = self.read_marks();
+        for (other, at) in from.read_marks() {
+            let mark = marks.entry(other).or_default();
+            *mark = (*mark).max(at);
+        }
+        self.write_marks(&marks)?;
+        if from.deleted_dir().exists() {
+            std::fs::create_dir_all(self.deleted_dir())?;
+            let had = self.changes();
+            for c in from.changes() {
+                let (kept, to) = (from.kept(&c.with, c.at), self.kept(&c.with, c.at));
+                if c.what == "delete" && kept.exists() && !to.exists() {
+                    std::fs::copy(kept, to)?;
+                }
+                if !had.contains(&c) {
+                    self.note(&c)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes everything this Mac keeps here, once another copy has taken it in.
+    pub fn discard(&self) -> io::Result<()> {
+        match std::fs::remove_dir_all(&self.dir) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether this Mac keeps any direct messages of the room.
+    #[cfg(test)]
+    pub fn exists(&self) -> bool {
+        self.dir.exists()
+    }
+
     /// Brings back the latest copy of the conversation with `other` deleted within the day at
     /// `now`, beside anything that arrived since, with its read mark. False when there is none.
     pub fn unforget(&self, other: &str, now: u64) -> io::Result<bool> {
         self.file(other)?;
         self.prune(now);
         let changes = self.changes();
-        let Some(del) = changes.iter().rev().find(|c| {
+        // By time, not place: deletes taken in from another copy come after this one's.
+        let left = changes.iter().filter(|c| {
             c.what == "delete"
                 && c.with == other
                 && now.saturating_sub(c.at) < KEEP_DELETED_MS
@@ -610,7 +765,8 @@ impl Store {
                 && !changes
                     .iter()
                     .any(|u| u.undid == Some(c.at) && u.with == other)
-        }) else {
+        });
+        let Some(del) = left.max_by_key(|c| c.at) else {
             return Ok(false);
         };
         let kept = self.kept(other, del.at);
@@ -648,6 +804,57 @@ mod tests {
     }
 
     #[test]
+    fn taking_in_another_copy_keeps_each_message_once_with_its_read_marks_and_deletes() {
+        let d = tmp();
+        let (a, b) = (Store::new(d.path(), "a"), Store::new(d.path(), "b"));
+        let said = |text: &str, at| compose("me", "bo", text, at).unwrap();
+        let both = said("in both", 1);
+        a.keep("me", &both, 1).unwrap();
+        b.keep("me", &both, 1).unwrap();
+        a.keep("me", &said("only there", 2), 2).unwrap();
+        b.keep("me", &said("only here", 3), 3).unwrap();
+        a.mark_read("bo", 9).unwrap();
+        b.mark_read("bo", 4).unwrap();
+        a.keep("me", &compose("me", "cy", "deleted there", 5).unwrap(), 5)
+            .unwrap();
+        a.forget("cy", 6).unwrap();
+        b.take_in(&a).unwrap();
+        let texts = |with: &str| -> Vec<String> {
+            let c = b.conversation("me", with).unwrap();
+            c.into_iter().map(|s| s.message.text).collect()
+        };
+        assert_eq!(texts("bo"), ["in both", "only there", "only here"]);
+        assert_eq!(b.read_marks()["bo"], 9);
+        assert!(texts("cy").is_empty(), "still deleted");
+        assert!(b.wrote_to("me", "cy").unwrap());
+        assert!(b.unforget("cy", 7).unwrap());
+        assert_eq!(texts("cy"), ["deleted there"]);
+        // Taking it in again changes nothing.
+        b.take_in(&a).unwrap();
+        assert_eq!(texts("bo").len(), 3);
+    }
+
+    #[test]
+    fn undo_after_taking_in_another_copy_brings_back_the_latest_delete_first() {
+        let d = tmp();
+        let (a, b) = (Store::new(d.path(), "a"), Store::new(d.path(), "b"));
+        for (store, text, at) in [(&a, "deleted first", 1), (&b, "deleted last", 3)] {
+            let m = compose("me", "bo", text, at).unwrap();
+            store.keep("me", &m, at).unwrap();
+            store.forget("bo", at + 1).unwrap();
+        }
+        b.take_in(&a).unwrap();
+        let texts = || -> Vec<String> {
+            let c = b.conversation("me", "bo").unwrap();
+            c.into_iter().map(|s| s.message.text).collect()
+        };
+        assert!(b.unforget("bo", 5).unwrap());
+        assert_eq!(texts(), ["deleted last"]);
+        assert!(b.unforget("bo", 6).unwrap());
+        assert_eq!(texts().len(), 2);
+    }
+
+    #[test]
     fn channel_keys_open_only_when_each_is_a_key_for_a_channel() {
         let key = RoomKey::random();
         let one = |channel: &str, keys: Vec<String>| {
@@ -675,6 +882,26 @@ mod tests {
         );
         assert!(one("c1", vec![]).is_err(), "no key");
         assert!(one("c1", vec![good, "short".into()]).is_err(), "not a key");
+    }
+
+    #[test]
+    fn a_call_key_opens_only_when_it_is_a_key() {
+        let key = RoomKey::random();
+        let one = |bytes: String| {
+            let handed = Sealed::CallKey(crate::calls::Key {
+                from: "ada".into(),
+                to: "bo".into(),
+                id: "c_1".into(),
+                gen: 1,
+                bytes,
+            });
+            let f = seal(&key, Sender::Guest, "r1", &handed);
+            assert_eq!(f.to.as_deref(), Some("bo"));
+            let body = f.body.unwrap();
+            open(&key, Sender::Guest, "r1", "ada", "bo", &body).map(|got| got == handed)
+        };
+        assert_eq!(one(RoomKey::random().encode()), Ok(true));
+        assert!(one("short".into()).is_err());
     }
 
     #[test]
