@@ -66,10 +66,10 @@ function informedAgents(p: Project): string[] | null {
   return st.agents.filter((a) => a.role !== "sous").flatMap((a) => [a.name, agentName(p, a, agents.aliases[p.id])]);
 }
 
-/** The @-names the host's message reaches wherever they stand in it: agents, Concierges and the
- *  groups that hold agents. */
+/** The @-names that choose who a message here goes to, wherever they stand in it: agents, Concierges
+ *  and, for the host, the groups that hold agents. */
 const reached = (p: Project) =>
-  knownMentions(p).filter((m) => (isGroupMention(m) ? reachesAgents(m.group) : !isPersonMention(m) && !!m.project)).map((m) => m.handle);
+  knownMentions(p).filter((m) => (isGroupMention(m) ? !isGuestIn(p.id) && reachesAgents(m.group) : !isPersonMention(m) && !!m.project)).map((m) => m.handle);
 
 /** Names in a card's message box, as the chat's box has them: the @ menu and the pills. */
 function cardMentions(p: Project): CardMentions {
@@ -116,7 +116,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     cardFilesKey: (id) => cardFilesKey(p, id),
     cardTiles: (id) => cardTiles(p, id),
     discuss: async (id, words, epic, holder) => {
-      const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder, isGuestIn(p.id) ? [] : reached(p));
+      const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder, reached(p), isGuestIn(p.id));
       // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
       chat.sendError.delete(p.id);
       return (await sendMessage(p, message, undefined, false, recipient, [], false, newMessageId())) ? null : (chat.sendError.get(p.id) ?? "Not sent.");

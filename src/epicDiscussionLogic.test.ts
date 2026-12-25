@@ -149,6 +149,19 @@ describe("discussionMessage", () => {
     expect(discussionMessage("yoke-7k2", "Tell @Dana too", team, false, "otter", ["Dragon"]).message).toBe("@otter re: task-7k2 Tell @Dana too");
   });
 
+  it("puts the agent an invited person names ahead of their words, which go to the one agent they start with", () => {
+    const team = [{ name: "otter" }, { name: "Dragon" }];
+    const guest = (words: string) => discussionMessage("yoke-7k2", words, team, false, "otter", ["AD", "otter", "Dragon"], true).message;
+    expect(guest("Could @dragon look?")).toBe("@Dragon re: task-7k2 Could @dragon look?");
+    expect(guest("@Dana could @Dragon look?")).toBe("@Dragon re: task-7k2 @Dana could @Dragon look?");
+    // Already in front, or the first of two: that one alone.
+    expect(guest("@Dragon look with @otter")).toBe("@Dragon re: task-7k2 look with @otter");
+    expect(guest("Could @Dragon and @otter look?")).toBe("@Dragon re: task-7k2 Could @Dragon and @otter look?");
+    // The Concierge is reached by name anywhere; no name leaves it with the holder.
+    expect(guest("Could @AD look?")).toBe("re: task-7k2 Could @AD look?");
+    expect(guest("Could you look?")).toBe("@otter re: task-7k2 Could you look?");
+  });
+
   const cooks = [{ name: "otter" }];
   it("puts the epic ahead of the words, after a leading agent so it still gets it", () => {
     expect(discussionMessage("yoke-ep1", " what next? ", cooks)).toEqual({ message: "re: epic-ep1 what next?", recipient: "what next?" });

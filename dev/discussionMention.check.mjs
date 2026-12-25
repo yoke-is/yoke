@@ -69,6 +69,28 @@ const check = async (name, engine) => {
     });
     assert.ok(seen, "the answer is in view without scrolling");
     await shot("5-answered");
+
+    // An invited Collaborator's pick keeps its agent when words are put ahead of it.
+    const guest = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+    guest.on("pageerror", (error) => errors.push(error.message));
+    await guest.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&filed&silent=1&update=none`);
+    await guest.locator("html[data-mock-ready]").waitFor({ state: "attached" });
+    await guest.locator('.view-toggle button[aria-label^="Build"]').click();
+    await guest.locator(".board .card:not(.epic-card)", { hasText: "Mock data for the board" }).first().click();
+    const guestBox = guest.locator(".drawer .task-compose .vc-text");
+    await guestBox.click();
+    await guest.keyboard.type(`@${AGENT.slice(0, 4)}`);
+    await guest.locator('.drawer .mention-row[data-kind="agents"]', { hasText: `@${AGENT}` }).waitFor();
+    await guest.keyboard.press("Enter");
+    await guest.keyboard.type("look?");
+    await guestBox.evaluate((b) => b.setSelectionRange(0, 0));
+    await guest.keyboard.type("Could ");
+    assert.equal(await guestBox.evaluate((b) => b.value), `Could @${AGENT} look?`);
+    await guest.evaluate(() => { window.__yokeTickets.length = 0; });
+    await guest.keyboard.press("Enter");
+    await guest.locator(".drawer .discussion-line.mine", { hasText: "look?" }).locator(".discussion-status", { hasText: `Sent to ${AGENT}` }).waitFor();
+    assert.deepEqual(await guest.evaluate(() => window.__yokeTickets.map((t) => t.cook)), [AGENT]);
+    await guest.locator(".drawer").screenshot({ path: `${out}/${name}-6-guest.png` });
     assert.deepEqual(errors, []);
     console.log(`${name}: ok`);
   } finally {

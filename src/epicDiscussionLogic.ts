@@ -102,16 +102,19 @@ export function discussionSignature(lines: DiscussionLine[]): string {
  * the words, so it is part of the discussion, after a leading @agent so that agent still gets it.
  * Words that open with no @-mention go to `holder`, the agent that has the card, when there is one,
  * unless they name someone in `reaches` (handles a message goes to wherever they stand in it): then
- * they go to whoever they name alone.
+ * they go to whoever they name alone. An invited person's message (`oneAgent`) goes to the one agent
+ * it starts with, so the first agent named further in is put ahead of their words.
  * `recipient` is the words, which choose who it goes to. A bare "@agent" goes as written, for the
  * chat to turn away as it does there.
  */
-export function discussionMessage(id: string, words: string, cooks: readonly { name: string }[], epic = true, holder?: string | null, reaches: readonly string[] = []): { message: string; recipient: string } {
+export function discussionMessage(id: string, words: string, cooks: readonly { name: string }[], epic = true, holder?: string | null, reaches: readonly string[] = [], oneAgent = false): { message: string; recipient: string } {
   const typed = words.trim();
   const cook = (name: string | undefined | null) => cooks.find((c) => c.name.toLowerCase() === name?.trim().toLowerCase());
   const keys = new Set(reaches.map(mentionKey));
-  const named = authoredMentions(typed, (k) => keys.has(k)).some((k) => keys.has(k));
-  const held = leadingMention(typed) || named ? undefined : cook(holder);
+  const named = authoredMentions(typed, (k) => keys.has(k)).find((k) => keys.has(k));
+  const opens = leadingMention(typed);
+  const held = named === undefined ? (opens ? undefined : cook(holder))
+    : oneAgent && (!opens || mentionKey(opens[1]) !== named) ? cook(named) : undefined;
   const text = held ? `@${held.name} ${typed}` : typed;
   const lead = leadingMention(text);
   const split = lead && cook(lead[1]) ? lead[0].length : 0;

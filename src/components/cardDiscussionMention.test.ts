@@ -3,7 +3,7 @@ import { beforeAll, expect, it, vi } from "vitest";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 const roster = { agents: [{ name: "sous", role: "sous", state: "idle" }, { name: "Dragon", role: "eng", state: "idle", backend: "claude" }, { name: "otter", role: "eng", state: "idle", backend: "codex" }] };
-const app = { call: vi.fn(), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", view: "board", projects: [p], selected: "p", status: new Map<string, unknown>([["p", roster]]), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", view: "board", projects: [p], selected: "p", joined: null as unknown, status: new Map<string, unknown>([["p", roster]]), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 beforeAll(async () => {
   await import("./boardView");
@@ -70,5 +70,61 @@ it("offers @Dragon in a card, keeps the pill once sent, asks Dragon alone, and s
     stopBoard();
     chat.threads.delete("p");
     el.remove();
+  }
+});
+
+it("sends an invited person's message to the agent they name further in, not to the task's holder", async () => {
+  const { boardView } = await import("./boardView");
+  const { openBead, stopBoard } = await import("../board");
+  const { beads, cardBox, cardSend, typeInCard } = await import("../boardTestFixtures");
+  const held = { ...beads[0], assignee: "otter" };
+  const sends: Record<string, unknown>[] = [];
+  const joined = { room: "p", member: "m9", name: "Sam", host: null, access: "collaborator", admitted: true, connected: true, outbox: [] };
+  app.state.joined = joined;
+  app.call.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+    if (cmd === "beads_list") return [held];
+    if (cmd === "guest_view") return joined;
+    if (cmd === "chat_send") sends.push(args);
+    return cmd === "bead_show" ? { bead: held, comments: [] } : null;
+  });
+  const el = document.createElement("div");
+  app.render.mockImplementation(() => el.replaceChildren(boardView(p as never)));
+  app.render();
+  try {
+    await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+    await openBead("demo-1");
+    await vi.waitFor(() => expect(cardBox(el)).not.toBeNull());
+    typeInCard(el, "Could @Dragon look?");
+    cardSend(el).click();
+    await vi.waitFor(() => expect(sends).toHaveLength(1));
+    expect([sends[0].cook, sends[0].text]).toEqual(["Dragon", "@Dragon re: task-1 Could @Dragon look?"]);
+  } finally {
+    stopBoard();
+    app.state.joined = null;
+  }
+});
+
+it("says on a server project's card where a request to an agent stands, and nothing of what people write", async () => {
+  const { messageStatus } = await import("./chatView");
+  const { chat } = await import("../chat");
+  const server = { requests: {} as Record<string, { state: string }>, mine: false, people: [], at: "yoke.is" };
+  app.state.joined = { room: "p", member: "m9", name: "Sam", host: null, server, access: "collaborator", admitted: true };
+  const sent = { type: "sent", at: Date.now(), to: "p", text: "re: task-1 look?", author: { id: "m9", name: "Sam", role: "guest" } };
+  chat.threads.set("p", [{ ...sent, id: "ask", label: "Dragon", cook: "Dragon" }, { ...sent, id: "talk", label: "Yoke" }] as never);
+  const says = (id: string) => {
+    const status = messageStatus(p as never, [id]);
+    return status && [status.words, ...status.lines.map((l) => l.textContent)];
+  };
+  try {
+    expect(says("ask")).toEqual(["", "Waiting for Dragon's Mac to take it"]);
+    server.requests.ask = { state: "taken" };
+    expect(says("ask")).toEqual(["", "Dragon has it"]);
+    expect(says("talk")).toBeNull();
+    server.requests.ask = { state: "done" };
+    chat.threads.set("p", [...chat.threads.get("p")!, { type: "reply", id: "ask", at: Date.now(), file: "a.md", seq: null, is_final: true, text: "Fine." }]);
+    expect(says("ask")).toEqual(["Answered by Dragon"]);
+  } finally {
+    chat.threads.delete("p");
+    app.state.joined = null;
   }
 });

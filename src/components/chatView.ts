@@ -1710,15 +1710,17 @@ function waitNodes(p: Project, t: Turn, name: string, grouped: boolean): Documen
 }
 
 /** Who has the message sent as `ids` (one turn for each agent it went to), for its place in a card's
- *  discussion: what happened to it, and the chat's own lines while an answer is awaited. */
+ *  discussion: what happened to it, and the chat's own lines while an answer is awaited. In a project
+ *  on the server only a message to an agent has a state, and its line there says all but "Answered". */
 export function messageStatus(p: Project, ids: readonly string[]): { words: string; lines: HTMLElement[] } | null {
-  const sent = threadTurns(p.id).filter((t) => ids.includes(t.id) && !t.posted && !t.bot && !t.steered && !t.interrupted && t.author.role !== "notice" && !isHelpTurn(t) && !isReaction(t));
-  if (!sent.length || onServer(p.id)) return null;
+  const server = !!onServer(p.id);
+  const sent = threadTurns(p.id).filter((t) => ids.includes(t.id) && (!server || !!t.cook) && !t.posted && !t.bot && !t.steered && !t.interrupted && t.author.role !== "notice" && !isHelpTurn(t) && !isReaction(t));
+  if (!sent.length) return null;
   const events = chat.threads.get(p.id) ?? [];
   const said = sent.map((t) => {
     const name = answererOf(p, t);
     const lines = [...waitNodes(p, t, name, sent.length > 1).children] as HTMLElement[];
-    const words = t.replies.some((r) => r.isFinal && !r.note) ? `Answered by ${name}` : t.cancelled ? "" : pickupConfirmed(events, t.id) ? `Picked up by ${name}` : `Sent to ${name}`;
+    const words = t.replies.some((r) => r.isFinal && !r.note) ? `Answered by ${name}` : t.cancelled || server ? "" : pickupConfirmed(events, t.id) ? `Picked up by ${name}` : `Sent to ${name}`;
     return { words, lines };
   });
   return { words: said.map((x) => x.words).filter(Boolean).join(" · "), lines: said.flatMap((x) => x.lines) };
