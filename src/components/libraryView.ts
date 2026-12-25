@@ -8,13 +8,19 @@ import { blobToBase64, fromBase64, toBase64 } from "../base64";
 import { button, focusKeyed, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
 import { browserGuest } from "../platform";
-import { isGuestIn, roleIn } from "../role";
+import { callOwner, isGuestIn, roleIn } from "../role";
 import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
 import { withHelpAsk } from "./helpAsk";
+import { beadChip } from "./beadChip";
+import { beadLabel } from "../boardLogic";
+import { chat } from "../chat";
+
+/** A card's name as its pill shows it: task-… or epic-… once the Board knows which. */
+const cardName = (project: string) => (id: string) => beadLabel(id, chat.beadMarks.get(project)?.get(id)?.epic);
 
 const DENSITY_KEY = "yoke.library.view";
 const why = (e: unknown) => plainWords(call, e, { from: "the Library", failed: "something went wrong." });
@@ -123,6 +129,8 @@ async function load(p: Project, quiet = false) {
   const was = { items: JSON.stringify(s.items), error: s.error };
   try {
     const items = await call<LibraryItem[]>("library_list", { id: p.id });
+    // Anything but a list is no list: other views (a card's Files) draw from what is kept here.
+    if (!Array.isArray(items)) throw { kind: "failed", message: "Yoke couldn't read the Library." };
     // A read that began earlier but came back later has an older list.
     if (turn > r.applied) {
       r.applied = turn;
@@ -243,14 +251,14 @@ async function remove(p: Project, item: LibraryItem) {
   // Stamped before the core's own clock starts, so Undo is never offered past the core's day.
   const at = Date.now();
   // The Remove button goes with its card: focus moves on rather than dropping to the page.
-  const shown = Array.isArray(s.items) ? matching(s.items, inputs(p).search.value).map((i) => i.id) : [];
+  const shown = Array.isArray(s.items) ? matching(s.items, inputs(p).search.value, cardName(p.id)).map((i) => i.id) : [];
   let next: string | null = item.id;
   try {
     await call("library_remove", { id: p.id, item: item.id });
     confirmed(s, { gone: item.id });
     contents.delete(item.id);
     previews.delete(item.id);
-    thumbnails.delete(thumbnailKey(p.id, item));
+    for (const requested of [false, true]) thumbnails.delete(thumbnailKey(p.id, item, requested));
     s.removed = [...undoable(s.removed, at), { item, at }];
     s.edited = undefined;
     s.error = undefined;
@@ -731,7 +739,9 @@ function openLink(url: string) {
 
 function meta(p: Project, i: LibraryItem): HTMLElement {
   const bits = [kindWord(i), i.kind === "url" ? null : sizeLabel(i.size), i.added_by, when(i.added_at)].filter(Boolean);
-  return h("span", { class: "lib-meta" }, bits.join(" · "), memoryAction(p, i));
+  // Added on a task or epic: its pill names the card and opens it.
+  const card = i.card ? h("span", { class: "lib-card" }, beadChip(i.card, p.id)) : null;
+  return h("span", { class: "lib-meta" }, bits.join(" · "), card, memoryAction(p, i));
 }
 
 /** How many lists the project had read when an item was first missing from one, by project/id. */
@@ -762,7 +772,7 @@ export function openLibraryItem(project: string, item: string) {
   // A search that hides the item would make the click look like it did nothing.
   const f = fields.get(project);
   const i = libraryItem(project, item);
-  if (f && i && typeof i !== "string" && !matching([i], f.search.value).length) f.search.value = "";
+  if (f && i && typeof i !== "string" && !matching([i], f.search.value, cardName(project)).length) f.search.value = "";
   setView("library");
 }
 
@@ -847,12 +857,13 @@ function readContent(p: Project, i: LibraryItem) {
     });
 }
 
-function thumbnailKey(project: string, i: LibraryItem): string {
-  return `${project}/${i.id}/${i.file}/${i.size}`;
+/** A press of Preview (`requested`) can draw what viewing the card didn't, so each is kept. */
+function thumbnailKey(project: string, i: LibraryItem, requested: boolean): string {
+  return `${project}/${i.id}/${i.file}/${i.size}${requested ? "/requested" : ""}`;
 }
 
 async function readThumbnail(p: Project, i: LibraryItem, requested: boolean): Promise<string | null> {
-  const key = thumbnailKey(p.id, i);
+  const key = thumbnailKey(p.id, i, requested);
   const known = thumbnails.get(key);
   if (known !== undefined) {
     // Keep recently seen cards when a long Library scrolls past the cache limit.
@@ -901,37 +912,53 @@ async function readVisibleThumbnails(observer: IntersectionObserver) {
   }
 }
 
+/** Whether the core draws the item without being asked: not a PDF someone else added. */
+function drawnUnasked(i: LibraryItem, kind: "pdf" | "image"): boolean {
+  return !!i.host_added || kind === "image";
+}
+
 /** `now`: read the picture at once rather than when the card scrolls into view, for a view that
  *  shows only a few and isn't the Library, whose observer stops when the Library leaves the screen. */
 function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image", now = false): HTMLElement {
   const box = iconPreview(i, true);
   if (!(i.size > 0 && i.size <= MAX_BYTES)) return box;
-  const key = thumbnailKey(p.id, i);
   const show = async (requested = false) => {
+    const key = thumbnailKey(p.id, i, requested);
     const picture = await readThumbnail(p, i, requested);
-    if (!picture?.startsWith("data:image/png;base64,")) return;
+    if (!picture?.startsWith("data:image/png;base64,")) return offer();
     const img = h("img", { src: picture, alt: kind === "pdf" ? `First page of ${i.title}` : i.title });
     try { await img.decode(); } catch {
       if (thumbnails.get(key) === picture) thumbnails.set(key, null);
-      return;
+      return offer();
     }
     // Cached previews can fill their new card before it is mounted.
     box.classList.replace("none", "image");
     box.replaceChildren(img);
   };
-  if (thumbnails.has(key)) {
-    if (thumbnails.get(key) !== null) void show();
-    return box;
-  }
-  if (!i.host_added) {
+  const asked = thumbnailKey(p.id, i, true);
+  // For someone else's file with no picture yet. A tile (`now`) is a button itself, so has none.
+  const offer = () => {
+    if (i.host_added || now || thumbnails.get(asked) === null || box.querySelector("button")) return;
     const load = button("Preview", async () => {
       load.disabled = true;
       await show(true);
-      if (thumbnails.get(key) === null) load.remove();
+      if (thumbnails.get(asked) === null) load.remove();
       else load.disabled = false;
     }, "lib-add");
     load.setAttribute("aria-label", `Preview ${i.title}`);
     box.append(load);
+  };
+  if (thumbnails.has(asked)) {
+    if (thumbnails.get(asked) !== null) void show(true);
+    return box;
+  }
+  const seen = thumbnails.get(thumbnailKey(p.id, i, false));
+  if (seen === null || !drawnUnasked(i, kind)) {
+    offer();
+    return box;
+  }
+  if (seen !== undefined) {
+    void show();
     return box;
   }
   if (now) {
@@ -1023,9 +1050,8 @@ export function libraryItemsIn(p: Project, fresh = false): LibraryItem[] | "load
 /** An item as a small tile outside the Library: the picture the Library draws unasked on this Mac,
  *  else its kind's icon, with its title. Pressing it shows the item in the Library. */
 export function libraryTile(p: Project, i: LibraryItem): HTMLElement {
-  // Only a file added on this Mac is decoded unasked; the Library's Preview asks for the rest.
-  const local = i.kind === "file" && i.host_added && roleIn(p.id) === "host" ? localThumbnailKind(i) : null;
-  const tile = button([local ? thumbnail(p, i, local, true) : iconPreview(i, true), h("span", { class: "lib-tile-name" }, i.title)], () => openLibraryItem(p.id, i.id), "lib-tile");
+  const local = roleIn(p.id) === "host" ? localThumbnailKind(i) : null;
+  const tile = button([local && drawnUnasked(i, local) ? thumbnail(p, i, local, true) : iconPreview(i, true), h("span", { class: "lib-tile-name" }, i.title)], () => openLibraryItem(p.id, i.id), "lib-tile");
   tile.setAttribute("title", `Show ${i.title} in the Library`);
   return tile;
 }
@@ -1054,7 +1080,7 @@ export function libraryView(p: Project): HTMLElement {
     views.append(b);
   }
   const all = Array.isArray(s.items) ? s.items : [];
-  const shown = matching(all, f.search.value);
+  const shown = matching(all, f.search.value, cardName(p.id));
   const may = rights(p);
   let body: HTMLElement;
   if (s.items === "loading") body = h("p", { class: "lib-note" }, "Loading the Library…");
@@ -1089,7 +1115,7 @@ export function libraryView(p: Project): HTMLElement {
     ),
     may.add ? adderPanel(p, s) : null,
     s.memoryItem && memoryAllowed(p) ? memoryConfirmation(p, s.memoryItem) : null,
-    isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add && state.joined?.access === "lead" ? "Kept on the project owner's Mac. What you add is saved there under your name; as a Team lead you can also edit and remove what neither an Owner nor the host added." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac.") : null,
+    isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, callOwner(may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Admin you can also edit and remove items." : may.add && state.joined?.access === "lead" ? "Kept on the project owner's Mac. What you add is saved there under your name; as a Team lead you can also edit and remove what neither an Admin nor the owner added." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac.", p.id)) : null,
     ...status,
     libraryViews(views),
     body,

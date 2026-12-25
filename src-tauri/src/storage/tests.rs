@@ -43,9 +43,101 @@ fn a_missing_credential_never_changes_the_selected_backend() {
     let input: Setup =
         serde_json::from_str(r#"{"tasks":"postgres","memories":"beads","chat":"jsonl"}"#).unwrap();
     assert!(input.validate().is_err());
-    let input: Setup =
-        serde_json::from_str(r#"{"tasks":"linear","memories":"beads","chat":"jsonl"}"#).unwrap();
-    assert!(input.validate().is_err());
+}
+
+#[test]
+fn a_new_project_cannot_be_put_on_linear() {
+    let input: Setup = serde_json::from_str(
+        r#"{"tasks":"linear","memories":"beads","chat":"jsonl","credentials":{"linear":"key","team":"ENG"}}"#,
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let err = input.prepare(dir.path(), "new").unwrap_err();
+    assert!(err
+        .to_string()
+        .contains("no longer connects projects to Linear"));
+    assert!(keychain::get(SERVICE, "new").unwrap().is_none());
+}
+
+thread_local! { static LINEAR: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) }; }
+/// Where this test's Linear is: a local stand-in, never the real one.
+pub(super) fn linear_api() -> String {
+    LINEAR.with_borrow(Clone::clone)
+}
+
+#[test]
+fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
+    use crate::{
+        beads::{self, Write},
+        bridge::KitchenBridge,
+    };
+    const ISSUE: &str = r#"{"id":"u1","identifier":"ENG-2","title":"Plan","priority":1,"team":{"id":"t"},"project":{"id":"p"},"state":{"type":"started","name":"Doing"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false}}}"#;
+    fn reply(data: String) -> (&'static str, &'static str) {
+        (
+            "200 OK",
+            Box::leak(format!(r#"{{"data":{data}}}"#).into_boxed_str()),
+        )
+    }
+    let list = || {
+        reply(format!(
+            r#"{{"team":{{"issues":{{"nodes":[{ISSUE}],"pageInfo":{{"hasNextPage":false}}}}}}}}"#
+        ))
+    };
+    let (api, rx) = responses(vec![
+        list(),
+        ("500 Internal Server Error", "{}"),
+        reply(format!(r#"{{"issue":{ISSUE}}}"#)),
+        reply(r#"{"issueUpdate":{"success":true}}"#.into()),
+        list(),
+    ]);
+    LINEAR.set(api);
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().into());
+    let kitchen = KitchenRef {
+        host: "local".into(),
+        name: "example".into(),
+    };
+    let id = store.add_project("Old", "/example", kitchen).unwrap().id;
+    // As an earlier version saved it: the plan in the projects file, the key in the Keychain.
+    let file = tmp.path().join("projects.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["storage"][&id] = serde_json::json!({"environment":"local","tasks":"linear","memories":"markdown","chat":"jsonl"});
+    std::fs::write(&file, saved.to_string()).unwrap();
+    keychain::set(SERVICE, &id, br#"{"database":"","linear":"key","team":"ENG","team_id":"t","linear_project":"p","endpoint":"","memorystack":"","memorycloud":"","archive":"","username":"","password":""}"#).unwrap();
+
+    let b = KitchenBridge::open_unresolved(Store::new(tmp.path().into()));
+    let p = b.store().get_project(&id).unwrap();
+    assert!(brief(b.store(), &p)
+        .unwrap()
+        .tasks
+        .unwrap()
+        .contains("Linear team ENG"));
+    let mut listed = beads::list(&b, &p).unwrap();
+    assert_eq!(listed[0].title, "Plan");
+    // As a Postgres list counts them: comments that can't be read are said so.
+    listed[0].comment_count = Some(1);
+    let times = beads::last_comments_in(&b, &p, &listed, &["ENG-2".into()]);
+    assert_eq!(times.get("ENG-2"), Some(&None));
+    let key = keychain::get(SERVICE, &id).unwrap().unwrap();
+    keychain::delete(SERVICE, &id).unwrap();
+    let times = beads::last_comments_in(&b, &p, &listed, &["ENG-2".into()]);
+    assert_eq!(times.get("ENG-2"), Some(&None), "nor without its key");
+    keychain::set(SERVICE, &id, &key).unwrap();
+    let title = Write::Title {
+        title: "New plan".into(),
+    };
+    beads::write(&b, &p, "ENG-2", &title, "Sam").unwrap();
+    let synced = beads::sync_project(&b, &id, Tasks::Linear).unwrap();
+    assert_eq!((synced.issues, synced.github.is_some()), (1, false));
+    let sent: Vec<_> = rx.try_iter().collect();
+    assert_eq!(sent.len(), 5);
+    assert!(sent.iter().all(|r| r.contains("Authorization: key")));
+    assert!(sent[3].contains("issueUpdate") && sent[3].contains("New plan"));
+
+    switch_to_beads(b.store(), &id).unwrap();
+    assert_eq!(b.store().storage(&id).unwrap().tasks, Tasks::Beads);
+    assert!(keychain::get(SERVICE, &id).unwrap().is_none());
 }
 
 // Keep every test (including the opt-in database test) out of the user's Keychain.
@@ -65,7 +157,7 @@ pub(super) mod keychain {
     }
 }
 
-fn project(store: &Store, mut input: Setup) -> crate::store::Project {
+fn project(store: &Store, input: Setup) -> crate::store::Project {
     let id = crate::store::new_id();
     input.prepare(store.dir(), &id).unwrap();
     store
@@ -220,6 +312,31 @@ fn postgres_round_trip() {
     assert_eq!(store.storage(id).unwrap(), Plan::default());
 }
 
+#[test]
+fn forgetting_a_project_unasked_removes_its_own_keychain_entry_only() {
+    let rig = crate::bridge::tests::Rig::new();
+    let b = &rig.bridge;
+    let plan = Plan {
+        chat: Chat::WebDav,
+        ..Plan::default()
+    };
+    // As an add leaves them once `prepare` has saved the credentials.
+    for id in ["NEW", "OTHER"] {
+        let kitchen = KitchenRef {
+            host: "local".into(),
+            name: "example".into(),
+        };
+        b.store()
+            .add_with_storage(id.into(), id, &format!("/{id}"), kitchen, plan)
+            .unwrap();
+        keychain::set(SERVICE, id, b"{}").unwrap();
+    }
+    // What an add that can't be logged runs.
+    crate::project_forget::remove_unasked(b, "NEW").unwrap();
+    assert!(keychain::get(SERVICE, "NEW").unwrap().is_none());
+    assert!(keychain::get(SERVICE, "OTHER").unwrap().is_some());
+}
+
 fn responses(
     replies: Vec<(&'static str, &'static str)>,
 ) -> (String, std::sync::mpsc::Receiver<String>) {
@@ -327,6 +444,117 @@ fn webdav_does_not_checkpoint_an_unconfirmed_write() {
 }
 
 #[test]
+fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
+    let (archive_url, rx) = responses(vec![("201 Created", ""), ("201 Created", "")]);
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().into());
+    let c = Credentials {
+        archive: archive_url,
+        username: "sample".into(),
+        password: "example".into(),
+        ..Credentials::default()
+    };
+    let id = "I";
+    let plan = Plan {
+        chat: Chat::WebDav,
+        ..Plan::default()
+    };
+    store
+        .add_with_storage(
+            id.into(),
+            "Project",
+            "/folder",
+            KitchenRef {
+                host: "local".into(),
+                name: "example".into(),
+            },
+            plan,
+        )
+        .unwrap();
+    keychain::set(SERVICE, id, &serde_json::to_vec(&c).unwrap()).unwrap();
+    std::fs::create_dir_all(tmp.path().join("threads")).unwrap();
+    let from = crate::chat::FromImessage {
+        chat: "cht_1".into(),
+        message: "msg_1".into(),
+        sent: None,
+    };
+    let line = |v: serde_json::Value| format!("{v}\n");
+    let public = line(
+        serde_json::json!({"type":"posted","id":"p","at":1,"file":"p.md","text":"Public update"}),
+    );
+    let private = line(
+        serde_json::json!({"type":"sent","id":"i","at":2,"to":"I","label":"AP",
+        "text": crate::chat::imessage_text(&from, "private words")}),
+    );
+    let answer = line(
+        serde_json::json!({"type":"reply","id":"i","at":3,"file":"i.md","seq":null,
+        "is_final":true,"text":"private answer"}),
+    );
+    // Yoke's note that one didn't reach the lead stays here too.
+    let note = line(
+        serde_json::json!({"type":"sent","id":"n","at":3,"to":"I","label":"",
+        "author":{"name":"Yoke","role":"notice"},
+        "text": crate::chat::imessage_undelivered_text(Some("2026-12-21T02:00:00Z"), None)}),
+    );
+    let later =
+        line(serde_json::json!({"type":"posted","id":"q","at":4,"file":"q.md","text":"Later"}));
+    let all = format!("{public}{private}{answer}{note}{later}");
+    std::fs::write(tmp.path().join("threads/I.jsonl"), &all).unwrap();
+    archive(&store, id, &|| false).unwrap();
+    let path = tmp.path().join("chat-archive/I.json");
+    assert_eq!(
+        crate::store::read_json::<u64>(&path).unwrap(),
+        Some(all.len() as u64),
+        "the whole log counts as copied"
+    );
+    let put = rx.try_iter().collect::<Vec<_>>();
+    assert_eq!(put.len(), 1, "{put:?}");
+    assert!(put[0].ends_with(&format!("{public}{later}")), "{}", put[0]);
+    assert!(!put[0].contains("private"), "{}", put[0]);
+    assert!(!put[0].contains("reach the lead"), "{}", put[0]);
+    // Only host-only lines new since: nothing goes, and the checkpoint still moves on.
+    let more = line(
+        serde_json::json!({"type":"reply","id":"i","at":5,"file":"i.md","seq":1,
+        "is_final":false,"text":"private progress"}),
+    );
+    std::fs::write(tmp.path().join("threads/I.jsonl"), format!("{all}{more}")).unwrap();
+    archive(&store, id, &|| false).unwrap();
+    assert_eq!(
+        crate::store::read_json::<u64>(&path).unwrap(),
+        Some((all.len() + more.len()) as u64)
+    );
+    assert!(rx.try_iter().next().is_none());
+    // Nor does the line that says it was asked again, Yoke's note about it, a reaction to it or what
+    // came of sending it, each alone in its batch.
+    let again =
+        line(serde_json::json!({"type":"asked_again","id":"i","at":6,"resent":false,"ticket":"t"}));
+    let peer = |name: &str| serde_json::json!({"name":name,"project":"I"});
+    let waits = line(
+        serde_json::json!({"type":"agent_chat","id":"w","at":7,"from":peer("Yoke"),
+        "to":peer("you"),"text":"Not picked up: private words","reply_to":"i"}),
+    );
+    let reacted = line(
+        serde_json::json!({"type":"reaction","id":"e","at":8,"target":"reply|i|i.md","emoji":"👍",
+        "on":true}),
+    );
+    let came = line(
+        serde_json::json!({"type":"delivery","id":"i","at":9,"attempt":1,"state":"queued","ticket":"t"}),
+    );
+    let mut log = format!("{all}{more}");
+    for new in [again, waits, reacted, came] {
+        serde_json::from_str::<crate::chat::Event>(&new).unwrap();
+        log.push_str(&new);
+        std::fs::write(tmp.path().join("threads/I.jsonl"), &log).unwrap();
+        archive(&store, id, &|| false).unwrap();
+        assert_eq!(
+            crate::store::read_json::<u64>(&path).unwrap(),
+            Some(log.len() as u64)
+        );
+        assert!(rx.try_iter().next().is_none(), "{new}");
+    }
+}
+
+#[test]
 fn every_environment_round_trips_cloud_providers_without_keys() {
     for env in ["local", "staging", "prod"] {
         let raw = serde_json::json!({"environment":env,"tasks":"linear","memories":"memorycloud","chat":"webdav"});
@@ -404,4 +632,66 @@ fn a_local_beads_project_saves_memories_on_its_server_once_bd_says_it_moved() {
     let moved = brief(&store, &p).unwrap();
     assert!(moved.server_memory);
     assert_eq!(moved.memories, None);
+}
+
+#[test]
+fn claim_text_outside_beads_states_the_rule_beads_projects_follow() {
+    use crate::beads::{clear_to_take, Bead};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().into());
+    let p = store
+        .add_with_storage(
+            crate::store::new_id(),
+            "Project",
+            "/example",
+            KitchenRef {
+                host: "local".into(),
+                name: "example".into(),
+            },
+            Plan {
+                tasks: Tasks::Postgres,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let postgres = words(&brief(&store, &p).unwrap().tasks.unwrap());
+    let linear = words(&linear_tasks("ENG"));
+    assert!(
+        postgres.contains(
+            "priority (0 to 4), assignee and parent (the id of the task or epic it is under, if any) in the task JSON object."
+        ),
+        "{postgres}"
+    );
+    assert!(postgres.contains("Claim with a conditional update only if unassigned."));
+    assert!(linear.contains("Claim an issue only if unassigned."));
+    assert!(linear.ends_with("A completed or canceled issue counts as closed."));
+
+    // Each case the rule keeps from an agent, beside the words that say so.
+    let beads = |json: serde_json::Value| -> Vec<Bead> { serde_json::from_value(json).unwrap() };
+    let split = |child: &str| {
+        beads(serde_json::json!([
+            {"id": "t", "status": "open"},
+            {"id": "c", "status": child, "parent": "t"}
+        ]))
+    };
+    let held = beads(serde_json::json!([
+        {"id": "t", "status": "open", "parent": "e"},
+        {"id": "e", "status": "open", "parent": "top"},
+        {"id": "top", "status": "open", "labels": ["one-reading"]}
+    ]));
+    for open in ["open", "in_progress", "blocked"] {
+        assert!(!clear_to_take(&split(open)[0], &split(open)), "{open}");
+    }
+    assert!(clear_to_take(&split("closed")[0], &split("closed")));
+    assert!(!clear_to_take(&held[0], &held));
+    assert!(!clear_to_take(&held[2], &held));
+    for text in [&postgres, &linear] {
+        for rule in [
+            "Never claim a task that has a child task (one whose parent is it) not yet closed: what is left of it is in its children.",
+            "Never claim one labelled one-reading, or one with a task or epic above it, at any level, labelled so.",
+        ] {
+            assert!(text.contains(rule), "{text}");
+        }
+    }
 }

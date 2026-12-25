@@ -22,6 +22,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long Memory's check waits for a swarm's Mac to name the swarm (`memory_swarm`); a Mac that
+/// takes longer counts as one whose agents' sessions can't go.
+pub const SWARM_LOOKUP: Duration = Duration::from_secs(5);
 /// How long Stop waits for a host to say which swarms it runs. A host that misses it is named
 /// in Stop's warning, so a slow or sleeping Mac doesn't hold up the global stop.
 pub const STOP_LIST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -55,7 +59,7 @@ pub enum BridgeError {
     /// A refusal worded for the person; the UI may show it as is.
     Refused(String),
     /// `kitchen ticket` ran but didn't confirm: it may have queued the message, so it must
-    /// not be sent again without checking.
+    /// not be sent again without checking, or saying it may be a second copy.
     Unconfirmed(String),
 }
 
@@ -83,6 +87,10 @@ impl From<std::io::Error> for BridgeError {
         BridgeError::Store(e.to_string())
     }
 }
+
+/// Why a cancel didn't go, when the message's file can't be removed from the waiting folder.
+pub const NOT_WITHDRAWN: &str =
+    "Yoke couldn't take that message back from the agent, so it isn't cancelled. Try again.";
 
 pub type Result<T> = std::result::Result<T, BridgeError>;
 
@@ -349,6 +357,12 @@ pub struct KitchenBridge {
     /// call timeout.
     canvas_lock: Mutex<()>,
     recovery_locks: Mutex<RecoveryLocks>,
+    /// The swarm name each iMessage send pinned to a runtime id was resolved from, by Mac and
+    /// pinned name, so both ways of reaching one lead take the same recovery lock.
+    pinned_names: Mutex<HashMap<(String, String), String>>,
+    /// The Macs this launch has written the next-task script to (`publish_keep_busy`), so a
+    /// ticket there can name it.
+    next_task_hosts: Mutex<std::collections::BTreeSet<String>>,
     /// Whether each project was idle (`beads::is_idle`) at its latest bead read, and when.
     idle: Mutex<HashMap<String, (bool, Instant)>>,
     /// Each local project's latest bead list, under the key of the bd store it was read from
@@ -425,6 +439,8 @@ impl KitchenBridge {
             guest: AtomicBool::new(false),
             canvas_lock: Mutex::new(()),
             recovery_locks: Mutex::new(HashMap::new()),
+            pinned_names: Mutex::new(HashMap::new()),
+            next_task_hosts: Mutex::default(),
             idle: Mutex::new(HashMap::new()),
             bead_lists: Mutex::new(HashMap::new()),
             unkeyed_lists: Mutex::new(HashMap::new()),
@@ -629,7 +645,7 @@ impl KitchenBridge {
     fn no_guest(&self) -> Result<()> {
         if self.guest.load(Ordering::SeqCst) {
             return Err(BridgeError::Failed(
-                "Only the host's Mac can run these tools.".into(),
+                "Only the owner's Mac can run these tools.".into(),
             ));
         }
         Ok(())
@@ -795,6 +811,7 @@ impl KitchenBridge {
             builder_index::record_consent(&mut next, has_key, crate::limit_move::now_secs());
         } else {
             next.builder_index_consented_at = None;
+            next.builder_index_consent_terms = None;
         }
         self.save_config(&next)?;
         *config = next;
@@ -851,6 +868,20 @@ impl KitchenBridge {
         Ok(Some(id.to_string()))
     }
 
+    /// Record that the Builder Index stored the 180-day backfill for `client_id`, unless that is
+    /// no longer the pinned id.
+    pub fn mark_builder_index_backfilled(&self, client_id: &str) -> Result<()> {
+        let mut config = self.config.lock().unwrap();
+        if config.builder_index_client_id.as_deref() != Some(client_id) {
+            return Ok(());
+        }
+        let mut next = config.clone();
+        next.builder_index_backfilled = Some(client_id.to_string());
+        self.save_config(&next)?;
+        *config = next;
+        Ok(())
+    }
+
     /// Turn the Builder Index report off and forget its account: the key leaves the Keychain
     /// first, and nothing else changes if it can't.
     pub fn forget_builder_index(&self, keys: &dyn builder_index::Keys) -> Result<()> {
@@ -865,7 +896,9 @@ impl KitchenBridge {
         next.builder_index = false;
         next.builder_index_username = None;
         next.builder_index_consented_at = None;
+        next.builder_index_consent_terms = None;
         next.builder_index_client_id = None;
+        next.builder_index_backfilled = None;
         self.save_config(&next)?;
         *config = next;
         Ok(())
@@ -898,6 +931,20 @@ impl KitchenBridge {
         self.save_config(&next)?;
         *config = next;
         Ok(enabled)
+    }
+
+    pub fn set_lead_audit(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. The lead audit wasn't changed.".into(),
+            ));
+        }
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        next.lead_audit = on;
+        self.save_config(&next)?;
+        *config = next;
+        Ok(on)
     }
 
     pub fn set_natural_speech(&self, on: bool) -> Result<bool> {
@@ -949,6 +996,116 @@ impl KitchenBridge {
         self.save_config(&next)?;
         *c = next;
         Ok(true)
+    }
+
+    /// Keep the terminal sessions of `project`'s swarm out of Memory for good, for every project
+    /// in it, before its lead is handed the host's iMessage: saved first, so a mark that couldn't
+    /// be kept, or a swarm the runtime can't name as exactly one, stops the send. Returns
+    /// `project` pointed at that swarm by its id alone (`store::BY_KITCHEN_ID`), so the send
+    /// reaches the swarm that was marked even if a name changes hands in between.
+    pub fn hold_imessage_session(&self, project: &Project) -> Result<Project> {
+        let swarm = self.kitchen_of(project)?;
+        let ids = self.swarm_ids(&swarm, CALL_TIMEOUT)?;
+        let [id] = ids.as_slice() else {
+            return Err(BridgeError::Refused(format!(
+                "The Mac {} has more than one swarm {}: rename one, so the message reaches the right lead.",
+                swarm.host, swarm.name
+            )));
+        };
+        let mut c = self.config.lock().unwrap();
+        let mut next = c.clone();
+        if next.hold_imessage_swarm(&ids) {
+            self.save_config(&next)?;
+            *c = next;
+        }
+        drop(c);
+        let mut pinned = project.clone();
+        pinned.kitchen = KitchenRef {
+            host: swarm.host,
+            name: format!("{}{id}", store::BY_KITCHEN_ID),
+        };
+        self.pinned_names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                (pinned.kitchen.host.clone(), pinned.kitchen.name.clone()),
+                swarm.name,
+            );
+        Ok(pinned)
+    }
+
+    /// The swarm runtime's ids for swarm `k` on its Mac: each swarm there whose id or name `k`
+    /// gives, asked within `budget`. An id stays the same whichever name of the Mac reaches it,
+    /// and through a rename.
+    fn swarm_ids(&self, k: &KitchenRef, budget: Duration) -> Result<Vec<String>> {
+        let ids: Vec<String> = self
+            .list_kitchens_by(&k.host, budget)?
+            .into_iter()
+            .filter(|s| !k.name.is_empty() && (s.id == k.name || s.name == k.name))
+            .map(|s| s.id)
+            .filter(|id| !id.is_empty())
+            .collect();
+        if ids.is_empty() {
+            return Err(BridgeError::Refused(format!(
+                "The Mac {} has no swarm {}.",
+                k.host, k.name
+            )));
+        }
+        Ok(ids)
+    }
+
+    /// Project `p`'s swarm by the runtime's id now: the id, and `p` pointed at that swarm by it
+    /// alone (`store::BY_KITCHEN_ID`), so what is then read is the swarm whose id was checked.
+    /// None when the swarm's Mac doesn't name exactly one swarm within `SWARM_LOOKUP`; a project
+    /// whose swarm isn't named yet has none, rather than waiting on the longer search that names
+    /// it. Asks the Mac (`kitchen ls`) once, so a caller holding a lock finds it first.
+    pub fn memory_swarm(&self, p: &Project) -> Option<(String, Project)> {
+        if p.kitchen.name.is_empty() {
+            return None;
+        }
+        let k = self.kitchen_of(p).ok()?;
+        let ids = self.swarm_ids(&k, SWARM_LOOKUP).ok()?;
+        let [id] = ids.as_slice() else {
+            return None;
+        };
+        let mut pinned = p.clone();
+        pinned.kitchen = KitchenRef {
+            host: k.host,
+            name: format!("{}{id}", store::BY_KITCHEN_ID),
+        };
+        Some((id.clone(), pinned))
+    }
+
+    /// `memory_swarm`'s id for project `id`, as one list for `Config`'s checks.
+    fn memory_swarm_of(&self, id: &str) -> Vec<String> {
+        self.store
+            .get_project(id)
+            .ok()
+            .and_then(|p| self.memory_swarm(&p))
+            .map(|(swarm, _)| vec![swarm])
+            .unwrap_or_default()
+    }
+
+    /// Whether project `id`'s agents' terminal sessions may go to Memory, by the swarm the
+    /// runtime says it is in now. False when that can't be found; the swarm is asked only when
+    /// the host allowed them.
+    pub fn sparkle_transcripts_allowed(&self, id: &str) -> bool {
+        if !self.config().sparkle_transcripts_chosen(id) {
+            return false;
+        }
+        let swarm = self.memory_swarm_of(id);
+        self.config().sparkle_transcripts_allowed(id, &swarm)
+    }
+
+    /// Whether Memory still asks the host to allow project `id`'s agents' terminal sessions:
+    /// never when they couldn't go. False when its swarm can't be found; the swarm is asked
+    /// only when there is something to ask.
+    pub fn sparkle_transcripts_pending(&self, id: &str) -> bool {
+        if !self.config().sparkle_transcripts_unasked(id) {
+            return false;
+        }
+        let swarm = self.memory_swarm_of(id);
+        self.config().sparkle_transcripts_pending(id, &swarm)
     }
 
     /// Point a tool on this Mac at `path` (from Settings), or clear it so it is
@@ -1380,9 +1537,7 @@ impl KitchenBridge {
         if cancelled() {
             return Err(stopped());
         }
-        if !kitchen.is_empty() {
-            argv.extend(["--kitchen".to_string(), kitchen.to_string()]);
-        }
+        argv.extend(kitchen_selector(kitchen));
         argv.extend(rest.iter().map(|s| s.to_string()));
         let ssh = self
             .config
@@ -1437,10 +1592,7 @@ impl KitchenBridge {
     ) -> Result<String> {
         let (sub, rest) = args.split_first().expect("subcommand");
         let mut argv = vec!["kitchen".to_string(), sub.to_string()];
-        if !kitchen.is_empty() {
-            argv.push("--kitchen".into());
-            argv.push(kitchen.into());
-        }
+        argv.extend(kitchen_selector(kitchen));
         argv.extend(rest.iter().map(|s| s.to_string()));
         let out = self.run(host, None, &argv, timeout)?;
         if !out.success() {
@@ -1805,6 +1957,7 @@ impl KitchenBridge {
         let k = self.kitchen_of(project)?;
         let (_, agent) = chief_of_staff(project);
         let body = format!("Yoke scheduled review msg-{id} is cancelled automatically because its policy changed or it expired. Stop working on this review and drop its queued work. This is not a message or approval from the host. Do not reply to this notice.");
+        let body = format!("{body}\n\n{}", crate::waiting::ahead(&project.id, agent));
         self.kitchen_call(
             &k.host,
             &k.name,
@@ -1840,7 +1993,7 @@ impl KitchenBridge {
         .map_err(|e| {
             crate::report::record(&format!("an invited person's image couldn't be kept: {e}"));
             BridgeError::Refused(
-                "The host's Yoke couldn't pass your image on to the agents, so this message wasn't sent. Try again, or send the picture as a link.".into(),
+                "The owner's Yoke couldn't pass your image on to the agents, so this message wasn't sent. Try again, or send the picture as a link.".into(),
             )
         })
     }
@@ -1889,8 +2042,9 @@ impl KitchenBridge {
     ) -> Result<Option<String>> {
         crate::agents::check_cook(agent)?;
         let k = self.kitchen_of(project)?;
+        let body = format!("{body}\n\n{}", crate::waiting::ahead(&project.id, agent));
         let out = self
-            .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, body])
+            .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])
             .map_err(|error| match error {
                 BridgeError::Failed(detail) if refused_before_queueing(&detail) => {
                     BridgeError::NotDelivered(detail)
@@ -1905,6 +2059,24 @@ impl KitchenBridge {
             ticket: out,
         }
         .ticket_id())
+    }
+
+    /// The lock that serializes screen recovery for `agent` in swarm `k`: one per lead, whether
+    /// the send names its swarm or the runtime id an iMessage was pinned to.
+    fn recovery_lock(&self, k: &KitchenRef, agent: &str) -> Arc<Mutex<()>> {
+        let name = self
+            .pinned_names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(k.host.clone(), k.name.clone()))
+            .cloned()
+            .unwrap_or_else(|| k.name.clone());
+        self.recovery_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry((k.host.clone(), name, agent.into()))
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1922,14 +2094,7 @@ impl KitchenBridge {
     ) -> Result<Sent> {
         check_id(id)?;
         let k = self.kitchen_of(project)?;
-        let target_lock = (k.host != LOCAL).then(|| {
-            self.recovery_locks
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .entry((k.host.clone(), k.name.clone(), agent.into()))
-                .or_insert_with(|| Arc::new(Mutex::new(())))
-                .clone()
-        });
+        let target_lock = (k.host != LOCAL).then(|| self.recovery_lock(&k, agent));
         // Serialize screen recovery only; ticket sends retain their existing async order.
         let recovered = {
             let _guard = target_lock
@@ -1971,6 +2136,7 @@ impl KitchenBridge {
         let person = matches!(author.role, Role::Host | Role::Guest);
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
         scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
+        scope.owner = self.asked_by_owner(project, author);
         let body = preamble::render_with_risks(
             id,
             &scope,
@@ -1980,6 +2146,14 @@ impl KitchenBridge {
             crate::chat::now_ms(),
             &crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::Invalid)?,
         );
+        // After the line that names the ticket's own message, ahead of all it asks for.
+        let body = match body.split_once('\n') {
+            Some((top, rest)) if !person => {
+                let ahead = crate::waiting::ahead(&project.id, agent);
+                format!("{top}\n{ahead}\n{rest}")
+            }
+            _ => body,
+        };
         if project.kitchen.host != LOCAL {
             crate::remote_recovery::running(self).map_err(|e| {
                 if author.role == Role::Guest {
@@ -1989,7 +2163,12 @@ impl KitchenBridge {
                 }
             })?;
         }
-        let joined = person
+        // The host's iMessage, or a reminder of one, always goes to the swarm marked for it: the
+        // waiting folder is shared with whichever swarm the project uses next.
+        let private = text.contains(crate::chat::IMESSAGE_MARK)
+            || text.contains(crate::chat::IMESSAGE_PRIVATE)
+            || text.contains(crate::chat::IMESSAGE_QUOTES_PRIVATE);
+        let joined = (person && !private)
             .then(|| self.join_waiting(&k, project, agent, id, &body, thread))
             .flatten();
         let sent = match joined {
@@ -2006,6 +2185,9 @@ impl KitchenBridge {
                         crate::report::record(&format!(
                             "waiting messages: the last ticket wasn't kept: {e}"
                         ));
+                    }
+                    if !private {
+                        self.wait_first(project, agent, id, &body, thread, &ticket);
                     }
                 }
                 sent
@@ -2074,6 +2256,20 @@ impl KitchenBridge {
         })
     }
 
+    /// Whether `author` is an invited person let in to `project` as an Owner, by the host or by
+    /// another Owner.
+    pub(crate) fn asked_by_owner(&self, project: &Project, author: &Author) -> bool {
+        author.role == Role::Guest
+            && crate::room::is_admitted_owner(self.store.dir(), &project.id, &author.id)
+    }
+
+    /// Whether a PR for what `author` asks of `project` merges under the host's threshold though
+    /// they are invited. Settings that can't be read say no.
+    pub(crate) fn owner_merges(&self, project: &Project, author: &Author) -> bool {
+        self.asked_by_owner(project, author)
+            && crate::risk::load(self.store.dir()).is_ok_and(|r| r.owners_merge())
+    }
+
     /// Ticket the desk directly. It never runs prompt recovery or the operational preamble.
     pub(crate) fn send_desk_prompt(
         &self,
@@ -2131,7 +2327,7 @@ impl KitchenBridge {
     ) -> Option<Sent> {
         let dir = self.store.dir();
         let ahead = crate::waiting::last_ticket(dir, &project.id, agent)?;
-        if self.ticket_status(k, &ahead).ok()?.as_deref() != Some("queued") {
+        if self.ticket_status(k, &ahead).ok()?.as_deref() != Some(crate::waiting::QUEUED) {
             return None;
         }
         let entry = crate::waiting::Entry {
@@ -2140,9 +2336,11 @@ impl KitchenBridge {
             project: project.id.clone(),
             agent: agent.into(),
             ticket: ahead.clone(),
-            at: crate::chat::now_ms(),
+            at: crate::waiting::sent_at(dir, id).unwrap_or_else(crate::chat::now_ms),
             body: body.into(),
             resent: false,
+            first: false,
+            copy: crate::waiting::Copied::No,
         };
         let at = entry.at;
         crate::waiting::keep(dir, entry).ok()?;
@@ -2150,13 +2348,69 @@ impl KitchenBridge {
             crate::report::record(&format!(
                 "waiting messages: {id} went as its own ticket: {e}"
             ));
-            let _ = crate::waiting::forget(dir, id);
+            let _ = crate::waiting::take(dir, id);
             return None;
         }
         Some(Sent {
             message_id: id.into(),
             ticket: serde_json::json!({ "ticket": ahead }).to_string(),
         })
+    }
+
+    /// Keeps message `id`, just sent as `ticket`, so that while it waits behind others the chat's
+    /// poll puts a copy in `agent`'s waiting folder ([`Self::copy_waiting`]), which the tickets
+    /// Yoke sends say to answer first.
+    fn wait_first(
+        &self,
+        project: &Project,
+        agent: &str,
+        id: &str,
+        body: &str,
+        thread: &str,
+        ticket: &str,
+    ) {
+        let dir = self.store.dir();
+        let kept = crate::waiting::keep(
+            dir,
+            crate::waiting::Entry {
+                id: id.into(),
+                thread: thread.into(),
+                project: project.id.clone(),
+                agent: agent.into(),
+                ticket: ticket.into(),
+                at: crate::waiting::sent_at(dir, id).unwrap_or_else(crate::chat::now_ms),
+                body: body.into(),
+                resent: false,
+                first: true,
+                copy: crate::waiting::Copied::No,
+            },
+        );
+        if let Err(e) = kept {
+            crate::report::record(&format!(
+                "waiting messages: {id} waits only as its ticket: {e}"
+            ));
+        }
+    }
+
+    /// Writes the copy of `e`, whose own ticket is queued, in its agent's waiting folder. The
+    /// message itself went, so one that can't be written only leaves it to wait its turn, or for
+    /// the next look at its ticket to write. The caller holds the message, so it isn't cancelled or
+    /// sent again meanwhile.
+    pub(crate) fn copy_waiting(&self, k: &KitchenRef, e: &crate::waiting::Entry) {
+        use crate::waiting::Copied;
+        let dir = self.store.dir();
+        // Said first: a file nothing here knows of would never be deleted.
+        if !matches!(crate::waiting::set_copied(dir, e, Copied::Maybe), Ok(true)) {
+            return;
+        }
+        match self.write_waiting(k, &e.project, &e.agent, e.at, &e.id, &e.body) {
+            Ok(()) => drop(crate::waiting::set_copied(dir, e, Copied::Yes)),
+            // Once, not at every look that tries again.
+            Err(err) if e.copy == Copied::No => {
+                crate::report::record(&format!("waiting messages: the copy of {}: {err}", e.id));
+            }
+            Err(_) => {}
+        }
     }
 
     /// A ticket's status in its swarm, or `None` when the swarm has no such ticket.
@@ -2273,13 +2527,49 @@ impl KitchenBridge {
         }
         let k = self.kitchen_of(project)?;
         let (_, agent) = chief_of_staff(project);
-        let body = cancel_notice(message_id, text, cook, guest);
-        self.kitchen_call(
-            &k.host,
-            &k.name,
-            &["ticket", "--notice", "--", agent, &body],
-        )?;
-        Ok(())
+        let body = format!(
+            "{}\n\n{} Message {message_id} is cancelled: skip its file if it is still there.",
+            cancel_notice(message_id, text, cook, guest),
+            crate::waiting::ahead(&project.id, agent)
+        );
+        // Out of the folder before the agent is told to answer what is there. One whose file can't
+        // be removed isn't cancelled: once it was, nothing would be sure to remove it later. It
+        // stays kept until the agent is told, so a quit in between loses no file. The caller holds
+        // the message, so the poll leaves it alone meanwhile.
+        use crate::waiting::{self, Copied};
+        let dir = self.store.dir();
+        let not_withdrawn = |err: String| {
+            crate::report::record(&format!("waiting messages: {message_id} stays: {err}"));
+            BridgeError::NotDelivered(NOT_WITHDRAWN.into())
+        };
+        let kept = waiting::try_kept(dir, message_id).map_err(|e| not_withdrawn(e.to_string()))?;
+        if let Some(e) = &kept {
+            if e.copy != Copied::No {
+                waiting::set_copied(dir, e, Copied::Maybe)
+                    .map_err(|e| not_withdrawn(e.to_string()))?;
+            }
+            self.delete_waiting(&k, e)
+                .map_err(|e| not_withdrawn(e.to_string()))?;
+        }
+        let args = ["ticket", "--notice", "--", agent, &body];
+        let told = self.kitchen_call(&k.host, &k.name, &args).map(drop);
+        match &kept {
+            // One it can't forget now has no file, and is forgotten by the poll as answered.
+            Some(e) if told.is_ok() => drop(waiting::forget(dir, e)),
+            // The next poll writes the copy of a ticket of its own again.
+            Some(e) if e.own_ticket() => {}
+            // One that joined another ticket has only this file, for that ticket's turn.
+            Some(e) => {
+                if let Err(err) = self.write_waiting(&k, &e.project, &e.agent, e.at, &e.id, &e.body)
+                {
+                    crate::report::record(&format!(
+                        "waiting messages: {message_id} waits for its ticket to end: {err}"
+                    ));
+                }
+            }
+            None => {}
+        }
+        told
     }
 
     /// Tell each project's sous its new share of agents when the person's split changed it,
@@ -2308,6 +2598,7 @@ impl KitchenBridge {
                 continue;
             };
             let (_, agent) = chief_of_staff(p);
+            let body = format!("{body}\n\n{}", crate::waiting::ahead(&p.id, agent));
             let sent = self.kitchen_of(p).and_then(|k| {
                 self.kitchen_call(
                     &k.host,
@@ -2371,6 +2662,7 @@ impl KitchenBridge {
                 .ok()
                 .and_then(|l| l.agents_brief());
         }
+        scope.next_task_script = self.next_task_script(&project.kitchen.host);
         scope
     }
 
@@ -2606,7 +2898,16 @@ impl KitchenBridge {
         Ok(())
     }
 
-    /// Writes the idle check and backlog drain scripts (`keep_busy::install`) on `host`.
+    /// Whether `host` has this version's next-task script. Until it does, a ticket spells the
+    /// command out.
+    pub(crate) fn next_task_script(&self, host: &str) -> bool {
+        self.next_task_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(host)
+    }
+
+    /// Writes the next-task, idle check and backlog drain scripts (`keep_busy::install`) on `host`.
     pub fn publish_keep_busy(&self, host: &str) -> Result<()> {
         self.no_guest()?;
         // Bounded as presence's write is: both run on the presence loop.
@@ -2622,6 +2923,10 @@ impl KitchenBridge {
                 out.stderr.trim()
             )));
         }
+        self.next_task_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(host.to_string());
         Ok(())
     }
 
@@ -3005,6 +3310,8 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         asked: Vec::new(),
         waiting: None,
         hand_off: false,
+        owner: false,
+        next_task_script: false,
     }
 }
 
@@ -3783,6 +4090,16 @@ fn parse_replies(id: &str, stdout: &str) -> Vec<Reply> {
     out
 }
 
+/// The arguments that pick swarm `kitchen` for a kitchen call: by the runtime's id alone for one
+/// named `store::BY_KITCHEN_ID` and an id, else by name or id; none for an empty one.
+fn kitchen_selector(kitchen: &str) -> Vec<String> {
+    match kitchen.strip_prefix(store::BY_KITCHEN_ID) {
+        Some(id) => vec!["--kitchen-id".into(), id.into()],
+        None if kitchen.is_empty() => Vec::new(),
+        None => vec!["--kitchen".into(), kitchen.into()],
+    }
+}
+
 pub(crate) fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
     #[derive(Deserialize)]
     struct Ls {
@@ -3910,6 +4227,160 @@ fn file_script(folder_f: &str, name: &str, bytes: &[u8], then: Option<&str>) -> 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn an_imessage_keeps_its_swarm_out_of_memory_by_the_runtimes_id_however_it_is_named() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        let tools = b.config().remote_tools["box"].clone();
+        b.config
+            .lock()
+            .unwrap()
+            .remote_tools
+            .insert("box.local".into(), tools);
+        // The runtime on "box" lists swarm i1 named chef, and i0 named old.
+        let first = rig.project("box", "chef", "/work/first");
+        let by_id = rig.project("box", "i1", "/work/by-id");
+        let by_alias = rig.project("box.local", "chef", "/work/alias");
+        let apart = rig.project("box", "old", "/work/apart");
+        let lost = rig.project("down", "chef", "/work/lost");
+        for p in [&first, &by_id, &by_alias, &apart, &lost] {
+            b.set_sparkle(&p.id, true).unwrap();
+        }
+        assert!(b.sparkle_transcripts_allowed(&by_alias.id));
+        assert!(!b.sparkle_transcripts_pending(&by_alias.id));
+        assert!(
+            !b.sparkle_transcripts_allowed(&lost.id),
+            "a swarm the runtime can't name never sends"
+        );
+
+        let pinned = b.hold_imessage_session(&first).unwrap();
+        // The send selects the marked swarm by its id alone, never by its name again.
+        assert_eq!(pinned.kitchen.host, "box");
+        assert_eq!(pinned.kitchen.name, "kitchen-id:i1");
+        let _ = b.kitchen_call(&pinned.kitchen.host, &pinned.kitchen.name, &["status"]);
+        assert_eq!(
+            rig.calls().last().unwrap(),
+            &["status", "--kitchen-id", "i1"]
+        );
+        assert_eq!(b.store().load_config().unwrap().imessage_swarms, ["i1"]);
+        // Screen recovery for its lead is one lock, by name or by the pinned id.
+        let by_name = b.kitchen_of(&first).unwrap();
+        assert!(Arc::ptr_eq(
+            &b.recovery_lock(&by_name, "sous"),
+            &b.recovery_lock(&pinned.kitchen, "sous")
+        ));
+        assert!(!Arc::ptr_eq(
+            &b.recovery_lock(&by_name, "sous"),
+            &b.recovery_lock(&b.kitchen_of(&apart).unwrap(), "sous")
+        ));
+        assert!(!b.sparkle_transcripts_allowed(&first.id));
+        assert!(!b.sparkle_transcripts_allowed(&by_id.id), "named by its id");
+        assert!(
+            !b.sparkle_transcripts_allowed(&by_alias.id),
+            "its Mac by another name"
+        );
+        assert!(b.sparkle_transcripts_allowed(&apart.id), "another swarm");
+        // Memory reads the swarm it checked by that id alone, for the list and each screen.
+        let (swarm, read) = b.memory_swarm(&apart).unwrap();
+        assert_eq!(swarm, "i0");
+        let _ = b.status(&read);
+        assert_eq!(
+            rig.calls().last().unwrap(),
+            &["status", "--kitchen-id", "i0"]
+        );
+        let _ = crate::agents::peek(b, &read, "eng1", true);
+        assert_eq!(
+            rig.calls().last().unwrap(),
+            &["peek", "--kitchen-id", "i0", "--full", "--", "eng1"]
+        );
+
+        // Renamed: a project that names it by its new name is kept out, and one by its old name,
+        // which the runtime no longer knows, never sends.
+        rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i0","name":"old","running":true},{"id":"i1","name":"renamed","running":true}]}' ;;"#,
+        );
+        let renamed = rig.project("box", "renamed", "/work/renamed");
+        b.set_sparkle(&renamed.id, true).unwrap();
+        assert!(!b.sparkle_transcripts_allowed(&renamed.id));
+        assert!(!b.sparkle_transcripts_allowed(&first.id));
+        assert!(b.sparkle_transcripts_allowed(&apart.id));
+    }
+
+    #[test]
+    fn an_imessage_session_is_saved_before_it_counts_and_a_mark_not_kept_says_so() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        let lost = rig.project("down", "chef", "/work/lost");
+        assert!(
+            b.hold_imessage_session(&lost).is_err(),
+            "a swarm the runtime can't name stops the send"
+        );
+        let p = rig.project("box", "chef", "/work/p");
+        // The config can't be written: the send must not go, so the mark is an error.
+        let file = rig.dir.path().join("support/config.json");
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir_all(file.join("in-the-way")).unwrap();
+        assert!(b.hold_imessage_session(&p).is_err());
+        assert!(b.config().imessage_swarms.is_empty());
+    }
+
+    #[test]
+    fn an_imessage_isnt_sent_to_a_swarm_name_two_swarms_answer_to() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        // One swarm is named chef, and another's id is chef.
+        rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i1","name":"chef","running":true},{"id":"chef","name":"other","running":true}]}' ;;"#,
+        );
+        let p = rig.project("box", "chef", "/work/p");
+        b.set_sparkle(&p.id, true).unwrap();
+        assert!(b.hold_imessage_session(&p).is_err());
+        assert!(
+            b.config().imessage_swarms.is_empty(),
+            "nothing went, so nothing is marked"
+        );
+        // Nor does Memory read a swarm it can't tell apart.
+        assert!(b.memory_swarm(&p).is_none());
+        assert!(!b.sparkle_transcripts_allowed(&p.id));
+    }
+
+    #[test]
+    fn memorys_check_waits_only_briefly_for_a_swarms_mac_and_never_searches_for_one() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        // Lists only after 30 s, like a Mac on a bad link.
+        rig.kitchen_cases("  ls) sleep 30 ;;");
+        let p = rig.project("box", "chef", "/work/p");
+        let unnamed = rig.project("box", "", "/work/chef");
+        b.set_sparkle(&p.id, true).unwrap();
+        b.set_sparkle(&unnamed.id, true).unwrap();
+        let start = Instant::now();
+        assert!(!b.sparkle_transcripts_allowed(&p.id));
+        assert!(!b.sparkle_transcripts_allowed(&unnamed.id));
+        assert!(
+            start.elapsed() < SWARM_LOOKUP + Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_project_whose_host_didnt_allow_its_sessions_never_asks_its_swarm() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        let p = rig.project("box", "chef", "/work/p");
+        rig.start_scripts();
+        let before = rig.calls().len();
+        assert!(!b.sparkle_transcripts_allowed(&p.id));
+        assert!(!b.sparkle_transcripts_pending(&p.id));
+        assert_eq!(
+            rig.calls().len(),
+            before,
+            "no kitchen ls: {:?}",
+            rig.calls()
+        );
+    }
 
     #[test]
     fn a_cancel_notice_names_an_invited_person_and_keeps_their_words_on_one_plain_line() {
@@ -4337,6 +4808,38 @@ pub(crate) mod tests {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// A ticket names the next-task script only on a Mac this launch wrote it to; before that,
+    /// after a failed write, and on any other Mac it spells the command out.
+    #[test]
+    fn a_ticket_names_the_next_task_script_only_where_it_is_written() {
+        let mut rig = Rig::new();
+        let here = rig.project("local", "k", "/project");
+        let there = rig.project("box", "k", "/project");
+        let command = |rig: &Rig, p: &Project| {
+            let t =
+                preamble::render_with("01J", &rig.bridge.scope(p), &Author::default(), "", "hi", 0);
+            let spelled = t.contains(&format!("`{}`", preamble::pull_next()));
+            let named = t.contains(&format!("`{}`", crate::keep_busy::PULL_LINE));
+            assert_ne!(spelled, named, "one or the other");
+            if named {
+                "named"
+            } else {
+                "spelled out"
+            }
+        };
+        assert_eq!(command(&rig, &here), "spelled out");
+        let home = rig.dir.path().join("agents-home");
+        fs::write(&home, "a file where the folder should be").unwrap();
+        rig.bridge.local_home = Some(home.clone());
+        assert!(rig.bridge.publish_keep_busy(LOCAL).is_err());
+        assert_eq!(command(&rig, &here), "spelled out");
+        fs::remove_file(&home).unwrap();
+        rig.bridge.publish_keep_busy(LOCAL).unwrap();
+        assert!(home.join(".yoke/keep-busy/pull-next.sh").is_file());
+        assert_eq!(command(&rig, &here), "named");
+        assert_eq!(command(&rig, &there), "spelled out");
     }
 
     #[test]
@@ -5346,6 +5849,19 @@ case "$1" in
       [ $i -lt 50 ] || : > {dir}/comments-alone
     fi
     [ -e {dir}/comments-$2.json ] && exec cat {dir}/comments-$2.json ;;
+  # `export` prints each task with a `comments-<id>.json` file on one line, closed if it has a
+  # `closed-<id>` file too. Each run is a line in exports.log. An `export-delay` file holds how many
+  # seconds it takes, and an `export-fails` file makes it fail after its first lines.
+  export) echo run >> {dir}/exports.log
+    [ -e {dir}/export-delay ] && sleep "$(cat {dir}/export-delay)"
+    for f in {dir}/comments-*.json; do
+      [ -e "$f" ] || continue
+      id=${{f##*/comments-}}; id=${{id%.json}}; st=open
+      [ -e {dir}/closed-$id ] && st=closed
+      printf '{{"id":"%s","status":"%s","comments":%s}}\n' "$id" "$st" "$(tr '\n' ' ' < "$f")"
+    done
+    [ -e {dir}/export-fails ] && {{ echo "database is locked" >&2; exit 1; }}
+    exit 0 ;;
   list) [ -e {dir}/list-delay ] && sleep "$(cat {dir}/list-delay)"
     [ -e {dir}/list.json ] && exec cat {dir}/list.json
     pwd; echo '[{{"id":"r-1","title":"Remote bead","status":"in_progress","issue_type":"task"}}]' ;;
@@ -5400,7 +5916,7 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             };
             let mut config = Config {
                 user_name: "Pat".into(),
-                // Most fixtures test transport, not the asynchronous reply reviewer.
+                // Most fixtures test transport, not the review of tasks that need the person.
                 no_reply_review: true,
                 tools: tools.clone(),
                 ..Default::default()
@@ -7230,7 +7746,7 @@ esac
             assert_eq!(error.kind, "failed");
             assert_eq!(
                 error.message,
-                "command failed: Only the host's Mac can run these tools."
+                "command failed: Only the owner's Mac can run these tools."
             );
         }
         assert!(rig.bridge.status(&p).is_err() && rig.bridge.send_to_sous(&p, "hi").is_err());
@@ -7621,6 +8137,17 @@ esac
     }
 
     #[test]
+    fn the_lead_audit_defaults_off_and_is_saved() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().lead_audit);
+        assert!(bridge.set_lead_audit(true).unwrap());
+        assert!(bridge.store().load_config().unwrap().lead_audit);
+        assert!(!bridge.set_lead_audit(false).unwrap());
+        assert!(!bridge.store().load_config().unwrap().lead_audit);
+    }
+
+    #[test]
     fn backlog_sweep_defaults_off_and_only_changes_after_a_successful_save() {
         let rig = Rig::new();
         let bridge = &rig.bridge;
@@ -7974,7 +8501,7 @@ esac
     }
 
     /// A project whose embedded store the test changes by hand: rig, project, manifest file.
-    fn embedded_project(gap: Duration) -> (Rig, Project, PathBuf) {
+    pub(crate) fn embedded_project(gap: Duration) -> (Rig, Project, PathBuf) {
         let mut rig = Rig::new();
         rig.bridge.bead_list_gap = gap;
         let folder = rig.dir.path().join("proj");
@@ -7988,15 +8515,73 @@ esac
     }
 
     /// The tasks as the window, the phone and guests are shown them.
-    fn shown(rig: &Rig, p: &Project) -> Result<Vec<crate::beads::Bead>> {
+    pub(crate) fn shown(rig: &Rig, p: &Project) -> Result<Vec<crate::beads::Bead>> {
         crate::beads::recent(&rig.bridge, p, crate::beads::READ_TIMEOUT)
     }
 
-    fn lists_run(rig: &Rig) -> usize {
+    pub(crate) fn lists_run(rig: &Rig) -> usize {
         rig.calls()
             .iter()
             .filter(|c| c.first().is_some_and(|a| a == "list"))
             .count()
+    }
+
+    /// `look`, begun while a list from before another agent's write runs, reads the changed store
+    /// in a list of its own, after that one ends.
+    pub(crate) fn reads_in_turn(rig: &Rig, p: &Project, manifest: &Path, look: impl FnOnce()) {
+        rig.kitchen_cases(
+            r#"  list) log="$(dirname "$0")/turns"; echo start >> "$log"; sleep 2; echo end >> "$log"; exit 99 ;;"#,
+        );
+        let turns = || fs::read_to_string(rig.dir.path().join("turns")).unwrap_or_default();
+        std::thread::scope(|s| {
+            let before = s.spawn(|| shown(rig, p));
+            let began = Instant::now();
+            while turns().is_empty() && began.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(turns(), "start\n", "the first list is running");
+            fs::write(manifest, "root-2").unwrap();
+            look();
+            before.join().unwrap().unwrap();
+        });
+        assert_eq!(turns(), "start\nend\nstart\nend\n");
+    }
+
+    #[test]
+    fn a_background_look_shares_a_running_bead_list_of_an_unchanged_store() {
+        let (rig, p, _) = embedded_project(Duration::from_secs(3600));
+        fs::write(rig.dir.path().join("list-delay"), "2").unwrap();
+        // Long enough that the first reader is still parsing it when a waiter would look for it.
+        let task = r#"{"id":"r-1","title":"Remote bead","status":"open","issue_type":"task"}"#;
+        let many = format!("[{}]", vec![task; 50_000].join(","));
+        fs::write(rig.dir.path().join("list.json"), many).unwrap();
+        std::thread::scope(|s| {
+            let before = s.spawn(|| shown(&rig, &p));
+            std::thread::sleep(Duration::from_millis(700));
+            assert_eq!(lists_run(&rig), 1, "the first list is running");
+            crate::beads::list_in_turn(&rig.bridge, &p).unwrap();
+            before.join().unwrap().unwrap();
+        });
+        assert_eq!(lists_run(&rig), 1);
+    }
+
+    #[test]
+    fn a_bead_list_that_ends_late_doesnt_replace_one_started_after_it() {
+        let (rig, p, manifest) = embedded_project(Duration::from_secs(3600));
+        let delay = rig.dir.path().join("list-delay");
+        fs::write(&delay, "4").unwrap();
+        std::thread::scope(|s| {
+            let late = s.spawn(|| shown(&rig, &p));
+            std::thread::sleep(Duration::from_millis(1000));
+            fs::remove_file(&delay).unwrap();
+            fs::write(&manifest, "root-2").unwrap();
+            crate::beads::list(&rig.bridge, &p).unwrap();
+            assert!(!late.is_finished(), "the newer list ended first");
+            late.join().unwrap().unwrap();
+        });
+        assert_eq!(lists_run(&rig), 2);
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists_run(&rig), 2, "the newer list is still the kept one");
     }
 
     #[test]

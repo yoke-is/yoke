@@ -13,6 +13,7 @@ import { button, h } from "../dom";
 import type { InboxItem } from "../inboxLogic";
 import type { Project } from "../logic";
 import { initials } from "../memberAvatarsLogic";
+import { rosterPhoto } from "../ownerRoster";
 import { personFacts, type PersonFacts } from "../personLogic";
 import { isPersonMention } from "../peopleMentionLogic";
 import { addedBy, asksFor, sentBy } from "../personPanelLogic";
@@ -27,6 +28,7 @@ import { libraryItemsIn, libraryTile } from "./libraryView";
 import { needsYouTasks } from "./needsYouTasks";
 import { messageTarget } from "./personPill";
 import { sidePanel } from "./sidePanel";
+import { hostOnlyMark } from "../imessageLogic";
 
 /** Past this many, the newest are listed: neither list holds anything that waits on a person. */
 const MESSAGES_SHOWN = 20;
@@ -35,7 +37,10 @@ const ITEMS_SHOWN = 12;
 /** What this window knows of `who` in `p`: name, role, photo, and a note such as not being let in. */
 export function factsIn(p: Project, who: Author): PersonFacts {
   const guest = isGuestIn(p.id);
-  return personFacts(who, guest ? null : roomMembers(p), guest ? state.joined?.host ?? null : null);
+  const facts = personFacts(who, guest ? null : roomMembers(p), guest ? state.joined?.host ?? null : null);
+  // An invited Owner's list is from one moment, so it gives a photo, but not a role or whether
+  // someone is still in the project: those may have changed since.
+  return guest && who.role === "guest" && who.id ? { ...facts, photo: rosterPhoto(p.id, who.id) } : facts;
 }
 
 /** Whether `who` is the person at this window. */
@@ -47,11 +52,14 @@ function isViewer(p: Project, who: Author): boolean {
 const opened = { needs: true, only: false };
 
 function section(kind: keyof typeof opened, title: string, count: number, rows: HTMLElement[], empty: string): HTMLElement {
+  const summary = h("summary", {}, title, count ? h("span", { class: "person-count" }, String(count)) : null);
   const box = h("details", { class: `person-section person-${kind}` },
-    h("summary", {}, title, count ? h("span", { class: "person-count" }, String(count)) : null),
-    ...(rows.length ? rows : [h("p", { class: "muted" }, empty)]));
-  (box as HTMLDetailsElement).open = opened[kind];
-  box.addEventListener("toggle", () => { opened[kind] = (box as HTMLDetailsElement).open; });
+    summary,
+    ...(rows.length ? rows : [h("p", { class: "muted" }, empty)])) as HTMLDetailsElement;
+  box.open = opened[kind];
+  // A press is kept at once, so a redraw before the toggle event lands doesn't undo it.
+  summary.addEventListener("click", (e) => { if (!e.defaultPrevented) opened[kind] = !box.open; });
+  box.addEventListener("toggle", () => { opened[kind] = box.open; });
   return box;
 }
 
@@ -76,7 +84,7 @@ function needs(p: Project, who: Author, you: boolean, name: string): HTMLElement
     const item = { project: p.id, projectName: p.name, key: e.id, at: e.at, who: by, text: e.text } as InboxItem;
     const row = button([by ? h("b", {}, by) : null, h("span", {}, firstLine(e.text, 120))], () => showAnswerInChat(item), "person-row");
     row.title = "Show it in the chat";
-    return h("li", {}, row);
+    return h("li", hostOnlyMark(chat.threads.get(p.id), e.id), row);
   });
   const listed = you ? handsTaskIds(p.id) : new Set<string>();
   const tasks = who.role === "host" ? needsYouTasks(p.id).filter((id) => !listed.has(id)) : [];
@@ -87,7 +95,7 @@ function needs(p: Project, who: Author, you: boolean, name: string): HTMLElement
 /** The project owner's checklist and agents' on-screen choices: only the owner's own Yoke has them. */
 function only(p: Project, who: Author, you: boolean, name: string): HTMLElement {
   const rows = you && who.role === "host" ? handsIn(p.id, (task) => (task ? beadPriority(p.id, task) : null)) : [];
-  const count = rows.reduce((n, el) => n + el.querySelectorAll(":scope > li, .agent-prompt").length, 0);
+  const count = rows.reduce((n, el) => n + el.querySelectorAll(":scope > li, .agent-prompt:not(.closed)").length, 0);
   const empty = you
     ? "Nothing only you can do right now."
     : who.role === "host" ? `Only ${name}'s own Yoke lists what only they can do.` : `Nothing only ${name} can do. Yoke keeps that list for the project's owner.`;
@@ -100,7 +108,7 @@ function messages(p: Project, who: Author, name: string): HTMLElement {
   const rows = sent.slice(0, MESSAGES_SHOWN).map((t) => {
     const row = button([h("span", { class: "muted person-when" }, ago(now - t.at)), h("span", {}, t.text.trim() ? firstLine(t.text, 120) : "A message with attachments")], () => showInChat(p.id, t.id), "person-row");
     row.title = "Show it in the chat";
-    return h("li", {}, row);
+    return h("li", hostOnlyMark(chat.threads.get(p.id), t.id), row);
   });
   return h("section", { class: "person-section person-messages", "aria-label": "Messages" },
     h("h4", {}, "Messages"),

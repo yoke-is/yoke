@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
 
 const app = vi.hoisted(() => {
   const state = { role: "host", mode: { kind: "view" }, view: "chat", selected: "p", projects: [] as unknown[], status: new Map(), rooms: new Map(), beads: new Map() };
@@ -66,12 +67,12 @@ it.each(["task", "epic"])("opens a canonical %s pill alongside Chat, using the B
   expect(panel.querySelector(".drawer")).not.toBeNull();
   expect(panel.querySelector(".board-main")).toBeNull();
   expect(app.call).toHaveBeenCalledWith("bead_show", {id:p.id,bead:b.id});
-  const comment = panel.querySelector<HTMLTextAreaElement>('[name="discussion"]')!;
+  const comment = panel.querySelector<TextBox>(".task-compose .vc-text")!;
   comment.value = "Half-written message";
   comment.dispatchEvent(new Event("input"));
   const again = chatTaskPanel(p)!;
   expect(again).toBe(panel);
-  expect(again.querySelector<HTMLTextAreaElement>('[name="discussion"]')?.value).toBe("Half-written message");
+  expect(again.querySelector<TextBox>(".task-compose .vc-text")?.value).toBe("Half-written message");
   const replacement = beadChip(b.id, p.id);
   const conversation = document.createElement("main");
   conversation.className = "chat";
@@ -132,7 +133,7 @@ it("uses the room snapshot for a guest and keeps its details read-only", async (
     await vi.waitFor(() => expect(panel.querySelector(".drawer h2")?.textContent).toBe(task.title));
     expect(panel.querySelector('[name="title"], [name="comment"]')).toBeNull();
     // Writing about it goes through the chat, as any message of theirs does.
-    expect(panel.querySelector('.card-discussion [name="discussion"]')).not.toBeNull();
+    expect(panel.querySelector(".task-compose .vc-text")).not.toBeNull();
     expect(app.call.mock.calls.some(([cmd])=>cmd === "bead_show")).toBe(false);
     expect(panel.textContent).toContain("Comments stay on the project owner");
   } finally {app.state.role = "host";}

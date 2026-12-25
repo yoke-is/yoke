@@ -25,9 +25,9 @@ const STEP_PX = -30;
 const DURING_MS = 200;
 
 const events = Array.from({ length: TURNS }, (_, i) => [
-  { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: ID, label: 'Concierge', text: `Question ${i}` },
-  { type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true, text: `Answer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}` },
-  // Turns still being worked on, above where the reader reads.
+  // Questions, since plain news from an agent folds under one line.
+  { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}?\n\nAnswer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}` },
+  // Turns still being worked on, above where the reader reads. An answer adds a thread's line to each.
   ...(i >= ABOVE - WAITING && i < ABOVE ? [{ type: 'sent', id: `w${i}`, at: 1_002 + i * 10, to: ID, label: 'Concierge', text: `Still waiting on ${i}` }] : []),
 ]).flat();
 
@@ -78,7 +78,7 @@ async function run(engine) {
     await page.waitForTimeout(800);
     const above = await page.evaluate((last) => { const t = document.querySelector('.thread'); return t.querySelector(`[data-msg="${last}"]`).getBoundingClientRect().bottom < t.getBoundingClientRect().top; }, `w${ABOVE - 1}`);
     assert.ok(above, `${engine.name()}: the waiting turns start above the view`);
-    const gapSrc = `() => { const t = document.querySelector('.thread'); const y = (sel) => t.querySelector(sel).getBoundingClientRect().top; return y('[data-msg="q${ABOVE}"]') - y('[data-msg="w${ABOVE - WAITING}"]'); }`;
+    const gapSrc = `() => { const t = document.querySelector('.thread'); const y = (sel) => t.querySelector(sel).getBoundingClientRect().top; return y('[data-msg="q${ABOVE}#0"]') - y('[data-msg="w${ABOVE - WAITING}"]'); }`;
     const before = await page.evaluate(`(${gapSrc})()`);
     const box = await page.locator('.thread').boundingBox();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -88,7 +88,8 @@ async function run(engine) {
     await page.evaluate(() => {
       const t = document.querySelector('.thread');
       const mid = t.getBoundingClientRect().top + t.clientHeight / 2;
-      const m = [...t.querySelectorAll('[data-msg]')].find((e) => { const r = e.getBoundingClientRect(); return r.top <= mid && r.bottom > mid; });
+      // Or the next one down, when the middle falls in the gap between two.
+      const m = [...t.querySelectorAll('[data-msg]')].find((e) => e.getBoundingClientRect().bottom > mid);
       const key = m.dataset.msg;
       const seen = (window.__seen = []);
       const tick = () => { const e = t.querySelector(`[data-msg="${CSS.escape(key)}"]`); seen.push({ at: performance.now(), top: e.getBoundingClientRect().top, scrollTop: t.scrollTop }); window.__tick = requestAnimationFrame(tick); };

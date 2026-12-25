@@ -3,7 +3,7 @@ use crate::bridge::{BridgeError, Result};
 use crate::capture::MAX_DRAWING;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -17,6 +17,10 @@ const KEEP_UNSENT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 pub struct Draft {
     pub scene: String,
     pub note: String,
+    /// The chat channel the sketch was drawn in. A draft kept before channels were saved with it
+    /// has none, and Send asks where it goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     /// The sketch history entry this draft was kept as, so keeping it again updates that entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
@@ -68,6 +72,15 @@ pub fn draft(
         if value.note.len() > 4000 {
             return Err(BridgeError::Invalid(
                 "Keep the sketch note under 4,000 bytes.".into(),
+            ));
+        }
+        if value
+            .channel
+            .as_ref()
+            .is_some_and(|c| c.is_empty() || c.len() > 200)
+        {
+            return Err(BridgeError::Invalid(
+                "That sketch's channel couldn't be read.".into(),
             ));
         }
         crate::store::write_json(&path, &value)?;
@@ -133,6 +146,49 @@ pub(crate) fn sent_pictures(root: &Path, ids: &[String]) -> Vec<PathBuf> {
         }
     }
     pictures
+}
+
+/// The editable scene attached as sketch `id`, to open in the editor again.
+pub fn scene(root: &Path, id: &str) -> Result<String> {
+    let picture = sent_pictures(root, &[id.to_string()])
+        .pop()
+        .ok_or_else(|| BridgeError::Invalid("its drawing isn't on this Mac.".into()))?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(picture.with_extension("excalidraw"))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_DRAWING as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_DRAWING {
+        return Err(BridgeError::Invalid(
+            "that saved sketch is too large to open.".into(),
+        ));
+    }
+    let scene = String::from_utf8(bytes)
+        .map_err(|_| BridgeError::Invalid("That sketch couldn't be read.".into()))?;
+    validate(&scene)?;
+    Ok(scene)
+}
+
+/// Keep the saved picture at `path` in project `project`'s Library, named `title`, once: None when
+/// the Library already took it, even if it was removed there since.
+pub(crate) fn keep_in_library(
+    store: &crate::store::Store,
+    project: &str,
+    path: &Path,
+    title: &str,
+    by: &str,
+    now: u64,
+) -> std::io::Result<Option<crate::library::Item>> {
+    let picture = crate::library::Artifact::Picture {
+        path,
+        source: "sketch",
+        title: Some(title.trim())
+            .filter(|t| !t.is_empty())
+            .unwrap_or("Sketch"),
+        limit: MAX_DRAWING as u64,
+    };
+    crate::library::Library::keep_artifact(store, project, picture, by, now)
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -271,6 +327,7 @@ mod tests {
         let value = Draft {
             scene: SCENE.into(),
             note: "Move the heading".into(),
+            channel: Some("c1".into()),
             entry: Some("01JF0000000000000000000000".into()),
         };
         draft(root.path(), "project-a", Some(value.clone()), false).unwrap();
@@ -285,6 +342,24 @@ mod tests {
             .is_some());
         draft(root.path(), "project-a", None, true).unwrap();
         assert_eq!(draft(root.path(), "project-a", None, false).unwrap(), None);
+    }
+
+    #[test]
+    fn a_draft_kept_before_channels_were_saved_reopens_with_none() {
+        let root = tempfile::tempdir().unwrap();
+        let path = directory(root.path())
+            .unwrap()
+            .join(format!("draft-{}.json", crate::canvas::scene_sha("p")));
+        let old = serde_json::json!({ "scene": SCENE, "note": "Move the heading" });
+        fs::write(&path, old.to_string()).unwrap();
+        let saved = draft(root.path(), "p", None, false).unwrap().unwrap();
+        assert_eq!(saved.channel, None);
+        assert_eq!(saved.note, "Move the heading");
+        let unnamed = Draft {
+            channel: Some(String::new()),
+            ..saved
+        };
+        assert!(draft(root.path(), "p", Some(unnamed), false).is_err());
     }
 
     #[test]
@@ -312,6 +387,70 @@ mod tests {
                 fs::metadata(path).unwrap().permissions().mode() & 0o777,
                 0o600
             );
+        }
+    }
+
+    #[test]
+    fn an_attached_sketch_opens_again_with_the_scene_it_was_saved_with() {
+        let root = tempfile::tempdir().unwrap();
+        let drawn = r#"{"type":"excalidraw","elements":[{"id":"stroke"}],"files":{}}"#;
+        let sketch = id(&save(root.path(), PNG, drawn).unwrap());
+        save(root.path(), PNG, SCENE).unwrap();
+        assert_eq!(scene(root.path(), &sketch).unwrap(), drawn);
+        fs::write(root.path().join("other.excalidraw"), SCENE).unwrap();
+        for id in ["../../other", "01JF0000000000000000000000"] {
+            let refused = scene(root.path(), id).unwrap_err().to_string();
+            assert!(refused.contains("isn't on this Mac"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn an_attached_sketch_is_not_opened_through_a_symlink() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let outside = save(elsewhere.path(), PNG, SCENE).unwrap();
+        let linked = save(root.path(), PNG, SCENE).unwrap();
+        let editable = linked.with_extension("excalidraw");
+        fs::remove_file(&editable).unwrap();
+        symlink(outside.with_extension("excalidraw"), &editable).unwrap();
+        let refused = scene(root.path(), &id(&linked)).unwrap_err().to_string();
+        assert!(refused.contains("isn't on this Mac"), "{refused}");
+
+        let linked_root = tempfile::tempdir().unwrap();
+        symlink(
+            outside.parent().unwrap(),
+            linked_root.path().join("sketches"),
+        )
+        .unwrap();
+        let refused = scene(linked_root.path(), &id(&outside))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("isn't on this Mac"), "{refused}");
+    }
+
+    #[test]
+    fn a_saved_file_too_large_or_not_a_sketch_is_not_opened() {
+        let root = tempfile::tempdir().unwrap();
+        let file = save(root.path(), PNG, SCENE).unwrap();
+        let editable = file.with_extension("excalidraw");
+        let refused = || scene(root.path(), &id(&file)).unwrap_err().to_string();
+        fs::File::create(&editable)
+            .unwrap()
+            .set_len(20 * 1024 * 1024 + 1)
+            .unwrap();
+        assert!(refused().contains("too large to open"), "{}", refused());
+        for (bytes, why) in [
+            (&b"plain words"[..], "couldn't be read"),
+            (&b"\xff\xfe"[..], "couldn't be read"),
+            (
+                &br#"{"type":"other","elements":[]}"#[..],
+                "isn't an editable sketch",
+            ),
+            (&br#"{"type":"excalidraw"}"#[..], "isn't an editable sketch"),
+        ] {
+            fs::write(&editable, bytes).unwrap();
+            assert!(refused().contains(why), "{}", refused());
         }
     }
 
