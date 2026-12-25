@@ -83,8 +83,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   const messages = open && threadMessages(p, open.root);
   if (!open || !messages) {
     // Another project's thread stays open while this chat is shown.
-    if (threadElsewhere(p.id)) notePlace();
-    else drawn = null;
+    if (!threadElsewhere(p.id)) drawn = null;
     return null;
   }
   const key = `${p.id}|${open.root}`;
@@ -147,11 +146,12 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
 export function leaveThread() {
   setThreadLeft(true);
   if (state.mode.kind === "view") closeThreadListAlone();
-  notePlace();
+  noteThreadPlace();
 }
 
-/** Notes where the reader is in the thread, before a draw takes it off the page. */
-function notePlace() {
+/** Notes where the reader is in the thread, before a draw takes it off the page: for another project's
+ *  chat before that is built, which takes the message box out of the thread and so changes its height. */
+export function noteThreadPlace() {
   if (!drawn?.list.isConnected || drawn.left) return;
   const { list } = drawn;
   drawn.left = { atEnd: nearEnd(list), top: list.scrollTop, anchor: topVisible(list) };

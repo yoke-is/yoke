@@ -214,7 +214,7 @@ async function run(engine) {
     }
     // So does the thread itself, opened over that list.
     await reopen();
-    for (const up of [600, 0]) for (const [how, trip] of trips) {
+    for (const up of [600, 60, 0]) for (const [how, trip] of trips) {
       await page.evaluate(([list, up]) => { const t = document.querySelector(list); t.scrollTop = t.scrollHeight - t.clientHeight - up; }, [LIST, up]);
       await settle();
       const was = await page.evaluate(place, LIST);

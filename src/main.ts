@@ -28,7 +28,7 @@ import { leaveMemory, memoryView } from "./components/memoryView";
 import { leaveLibrary, libraryView } from "./components/libraryView";
 import { chatView, dropScrollers, keepingPlace, leaveThreadsList, threadsView, tickClocks } from "./components/chatView";
 import { watchChannels } from "./components/channelsPanel";
-import { threadsListed } from "./threadOpen";
+import { threadElsewhere, threadsListed } from "./threadOpen";
 import { chatHidden } from "./components/readAloudSwitch";
 import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
@@ -37,7 +37,7 @@ import { readsSame, shows } from "./arrivalRedraw";
 import { chat, loadBots, noteDraw, startPolling, threadTurns, watchThreads } from "./chat";
 import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
-import { leaveThread, threadPanel } from "./components/threadPanel";
+import { leaveThread, noteThreadPlace, threadPanel } from "./components/threadPanel";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
@@ -222,6 +222,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   const waiting = p && guest && (state.view === "board" || state.view === "library") ? waitingRoom(p, state.view) : null;
   let main: HTMLElement;
   const stays = mainStays(came);
+  if (p && threadElsewhere(p.id)) noteThreadPlace();
   if (stays) main = drawn!.main;
   else if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings, setLimitMovePaused));
