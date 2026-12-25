@@ -575,7 +575,7 @@ export function threadsView(p: Project): HTMLElement {
   if (!main.isConnected) now.drawn = new Set();
   const all = myThreads(p);
   const answerIds = new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
-  const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
+  const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p), answeredIn(viewerIn(p.id), p.id));
   const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(t, answerIds) || listedUnread(p, t));
   for (const t of shown) now.drawn.add(t.root.id);
   // Replies waiting to be read aloud are the channel's, which is off screen.

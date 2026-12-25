@@ -974,6 +974,31 @@ describe("a question asked about a selection", () => {
     }
   });
 
+  it("stops counting on its channel in the Threads list too, once marked answered", async () => {
+    const { chat } = await import("../chat");
+    const { chatView, threadsView } = await import("./threadTestHelpers");
+    const { closeThreadList, listThreads } = await import("../threadOpen");
+    const { NEEDS_ANSWER_MARKER } = await import("../thread");
+    app.state.projects = [p];
+    chat.threads.set("p", [
+      { type: "sent", id: "m2", at: 2, text: "Tell me about this.", to: "p", label: "Concierge" },
+      { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nWant me to raise it to Senior?` },
+    ]);
+    const waiting = () => {
+      listThreads("p");
+      return threadsView(p as never).querySelector(".channel-waiting")?.textContent;
+    };
+    try {
+      expect(waiting()).toBe("1");
+      closeThreadList();
+      chatView(p as never).querySelector<HTMLButtonElement>(".mark-answered")!.click();
+      expect(waiting()).toBeUndefined();
+    } finally {
+      closeThreadList();
+      localStorage.removeItem("yoke.answered");
+    }
+  });
+
   it("shows one still unanswered past the wait, where the chat offers to ask again", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./threadTestHelpers");
