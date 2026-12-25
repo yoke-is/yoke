@@ -13,7 +13,7 @@ const app = vi.hoisted(() => ({
   inboxShown: () => app.state.mode.kind === "inbox",
 }));
 vi.mock("../app", () => app);
-const board = vi.hoisted(() => ({ landOn: vi.fn(), openBead: vi.fn() }));
+const board = vi.hoisted(() => ({ landOn: vi.fn(), forgetLeftCard: vi.fn(), openBead: vi.fn() }));
 vi.mock("../board", () => board);
 const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer: { name: "", role: "host" }, beadIds: new Map<string, Set<string>>(), priorities: new Map<string, number | null>(), beadMarks: new Map<string, Map<string, { epic: boolean }>>() }));
 vi.mock("../chat", () => ({
@@ -480,6 +480,8 @@ it("lists the tasks that need you and what only you can do, counts both, and ope
   expect(inboxBadge()).toBe(5);
   rows[0].click();
   expect([app.setMode.mock.lastCall?.[0], app.select.mock.lastCall?.[0], board.landOn.mock.lastCall, app.setView.mock.lastCall?.[0]]).toEqual([{ kind: "view" }, "p", ["t-1", false], "board"]);
+  expect(board.forgetLeftCard).toHaveBeenLastCalledWith("p");
+  expect(board.forgetLeftCard.mock.invocationCallOrder.at(-1)).toBeLessThan(app.setMode.mock.invocationCallOrder.at(-1)!);
   // Mark all read leaves them: each needs the person to act, not to look.
   [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
   expect(inboxBadge()).toBe(5);

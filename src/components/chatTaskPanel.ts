@@ -26,7 +26,7 @@ export function openProjectTask(project: string, id: string, back: HTMLElement |
     return;
   }
   const wasHere = state.selected === project && state.mode.kind === "view";
-  // Its Board opens for this task: the card it was left on would be a step on the way.
+  // Before any draw: the card its Board was left on would be a step on the way.
   if (!wasHere) forgetLeftCard(project);
   beforeOpen?.();
   const isHere = state.selected === project && state.mode.kind === "view";

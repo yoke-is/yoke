@@ -14,7 +14,7 @@ const app = vi.hoisted(() => ({
   inboxShown: () => app.state.mode.kind === "inbox",
 }));
 vi.mock("../app", () => app);
-vi.mock("../board", () => ({ landOn: vi.fn(), openBead: vi.fn() }));
+vi.mock("../board", () => ({ landOn: vi.fn(), forgetLeftCard: vi.fn(), openBead: vi.fn() }));
 const world = vi.hoisted(() => ({
   beads: [] as unknown[], threads: new Map<string, unknown[]>(), hands: [] as unknown[], prompts: [] as string[],
   held: [] as unknown[], red: false,
