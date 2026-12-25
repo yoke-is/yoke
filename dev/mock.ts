@@ -4003,10 +4003,10 @@ mockIPC(async (cmd, args) => {
         const products = [...(own ? [{ id: project, name: find(project)?.name ?? "Preview" }] : []), ...namedProducts(project)];
         return products.map(({ id, name }) => {
           const paused = siteMode === "several" && id === demoPreview(project) && !previewOnline.has(id);
-          return { id, project, name, url: previewUrl(id), visibility: previewAccess.get(id) === "public" ? "public" : "private", can_switch: !paused, state: paused ? "paused" : "live", description: null, built_by: "Wren Ito", deployed_at: opened };
+          return { id, project, name, url: previewUrl(id), visibility: previewAccess.get(id) === "public" ? "public" : "private", admins_only: previewAccess.get(id) === "admins", can_switch: !paused, state: paused ? "paused" : "live", description: null, built_by: "Wren Ito", deployed_at: opened };
         });
       }
-      return SHIPPED.map(([id, name, description, state, access, built_by, ago]) => ({ id, project, name, url: `https://ydp-${id}.yoke-is.workers.dev`, visibility: (previewAccess.get(id) ?? access) === "public" ? "public" : "private", can_switch: state === "live", state, description, built_by, deployed_at: opened - ago }));
+      return SHIPPED.map(([id, name, description, state, access, built_by, ago]) => ({ id, project, name, url: `https://ydp-${id}.yoke-is.workers.dev`, visibility: (previewAccess.get(id) ?? access) === "public" ? "public" : "private", admins_only: previewAccess.get(id) === "admins", can_switch: state === "live", state, description, built_by, deployed_at: opened - ago }));
     }
     case "product_links":
       if (params.get("links") === "fail") throw { kind: "failed", message: "Couldn't read this product's links." };

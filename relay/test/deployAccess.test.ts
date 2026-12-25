@@ -189,6 +189,60 @@ describe("preview access", () => {
     expect((await open(session)).status).toBe(503);
   });
 
+  it("opens an Admins only preview to its owner, its Admins and whoever used a link, and refuses every other role at once", async () => {
+    const room = "d".repeat(31) + String(sequence % 10);
+    const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
+    await stub.init("org_access", owner, { role: "org:admin", name: "Owner", email: "" }, "project", room, true);
+    const people = { user_adm: ["owner", 1], user_waiting: ["owner", 0], user_lead: ["lead", 1], user_collab: ["collaborator", 1], user_viewer: ["viewer", 1], user_odd: ["Owner", 1] } as const;
+    await runInDurableObject(stub, async (_, state) => {
+      for (const [id, [role, admitted]] of Object.entries(people)) {
+        state.storage.sql.exec("INSERT INTO members (id, admitted, created, role) VALUES (?, ?, ?, ?)", id, admitted, Date.now(), role);
+        state.storage.sql.exec("INSERT INTO people (id, role, name, email, checked, issuer) VALUES (?, 'project:member', 'Someone', '', ?, ?)", id, Date.now(), env.CLERK_ISSUER);
+      }
+    });
+    const key = await importPKCS8(env.TEST_JWT_PRIVATE, "RS256");
+    const token = (user: string) => new SignJWT({ azp: "https://relay-staging.yoke.is", sid: "sess_preview" }).setProtectedHeader({ alg: "RS256", typ: "JWT" }).setSubject(user).setIssuer(env.CLERK_ISSUER).setExpirationTime("1m").sign(key);
+    const signIn = async (user: string) => worker.fetch(new Request(`https://relay.test/api/preview-grants/${name}`, { method: "POST", headers: { authorization: `Bearer ${await token(user)}` } }), env as Env);
+    const open = async (session: string) => (await worker.fetch(new Request(`https://relay.internal/api/preview-access/${name}`, { headers: { "x-yoke-preview-grant": session } }), env as Env)).status;
+    const enter = async (user: string) => (await meter().exchangeGrant((await meter().issueGrant(user))!))!;
+    const setRole = (user: string, role: string) => runInDurableObject(stub, async (_, state) => { state.storage.sql.exec("UPDATE members SET role = ? WHERE id = ?", role, user); });
+
+    expect(await meter().setAccess(owner, "permissioned", room)).toBe(true);
+    const before = await enter("user_collab");
+    expect(await open(before)).toBe(200);
+    expect(await meter().changeAccess(owner, "admins", room)).toEqual({ ok: true, before: "permissioned" });
+    expect(await meter().access()).toBe("admins");
+    expect(await open(before)).toBe(403);
+
+    expect((await signIn(owner)).status).toBe(200);
+    expect((await signIn("user_adm")).status).toBe(200);
+    for (const user of ["user_waiting", "user_lead", "user_collab", "user_viewer", "user_odd", "user_stranger"]) {
+      const refused = await signIn(user);
+      expect([user, refused.status, await refused.json()]).toEqual([user, 403, { error: "not_member" }]);
+    }
+
+    // The role is read again for each file, so an open session ends with it.
+    const session = await enter("user_adm");
+    expect(await open(session)).toBe(200);
+    await setRole("user_adm", "collaborator");
+    expect(await open(session)).toBe(403);
+    await setRole("user_adm", "owner");
+    expect(await open(session)).toBe(200);
+
+    const link = await meter().makeLink(owner);
+    if (!link.ok) throw new Error(link.error);
+    expect(await meter().issueGrant("user_viewer", false, link.secret)).not.toBeNull();
+    expect(await open(await enter("user_viewer"))).toBe(200);
+
+    // A setting this relay doesn't know, as from a newer one, is no wider than Admins only.
+    await runInDurableObject(meter(), async (_, state) => { await state.storage.put("access", "someday"); });
+    expect((await signIn("user_collab")).status).toBe(403);
+    // With no room, nobody's role can be told: it is the deployer's alone.
+    expect(await meter().setAccess(owner, "admins")).toBe(true);
+    expect((await signIn("user_adm")).status).toBe(403);
+    expect((await signIn(owner)).status).toBe(200);
+  });
+
   it("defaults to permissioned and never accepts an arbitrary token or unsigned identity", async () => {
     expect(await meter().access()).toBe("permissioned");
     expect(await meter().checkAccess("")).toBe(false);

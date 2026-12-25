@@ -46,6 +46,12 @@ try {
   await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
   assert.deepEqual(field, theme, "in the dark the drop-down has the theme's background and edge");
   assert.notEqual(off[2], field[2], "a disabled one looks disabled");
+  await select.selectOption("admins");
+  await page.waitForFunction(() => document.querySelector(".deploy-preview")?.textContent.includes("Admins only: only the project's owner and Admins, signed in, and anyone who used a link from Use, can open it."));
+  assert.equal(await select.inputValue(), "admins");
+  await page.screenshot({ path: out + "/admins.png", fullPage: true });
+  await select.selectOption("permissioned");
+  await page.waitForFunction(() => document.querySelector(".deploy-preview")?.textContent.includes("Permissioned: only signed-in"));
   await select.focus();
   await select.selectOption("public");
   const ask = page.locator(".deploy-preview .ask-public");
@@ -61,6 +67,6 @@ try {
   await page.screenshot({ path: out + "/public.png", fullPage: true });
   await select.selectOption("permissioned");
   await page.waitForFunction(() => document.querySelector(".deploy-preview")?.textContent.includes("only signed-in project members, and anyone who used a link from Use, can open it."));
-  console.log(`PASS ${engine.name()} mock Ship tab:`, "Permissioned → asked → Public → Permissioned; screenshots " + out);
+  console.log(`PASS ${engine.name()} mock Ship tab:`, "Permissioned → Admins only → Permissioned → asked → Public → Permissioned; screenshots " + out);
 } finally { await browser.close(); }
 }

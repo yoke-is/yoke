@@ -135,14 +135,16 @@ export class DeployMeter extends DurableObject<MeterEnv> {
     return meter;
   }
   /** Whether this person can open the preview: anyone while it is Public, else its owner, whoever
-   * used a link to it, and the project's people. The room comes last, since it may ask Clerk. */
+   * used a link to it, and the project's people, or its Admins alone for any setting but
+   * Permissioned. The room comes last, since it may ask Clerk. */
   private async member(user: string): Promise<boolean> {
     const meter = await this.open();
     if (!meter) return false;
-    if (user === meter.user || await this.access() === "public") return true;
+    const access = await this.access();
+    if (user === meter.user || access === "public") return true;
     if ((await this.links()).some(l => l.used?.by === user)) return true;
     const room = await this.ctx.storage.get<string>("access_room");
-    return !!room && await this.env.ROOMS.get(this.env.ROOMS.idFromName(room)).canViewDeploy(meter.user, user);
+    return !!room && await this.env.ROOMS.get(this.env.ROOMS.idFromName(room)).canViewDeploy(meter.user, user, access !== "permissioned");
   }
 
   /** Without the unused ones past their date, which then drop out of storage with the next write. */

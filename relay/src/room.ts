@@ -567,15 +567,16 @@ export class Room extends DurableObject<RoomEnv> {
     return asks === true && !person.name && !this.sql.exec("SELECT 1 FROM members WHERE id = ?", user).toArray().length;
   }
 
-  /** Deploy membership is project-scoped even for legacy organization rooms. */
-  async canViewDeploy(owner: string, user: string): Promise<boolean> {
+  /** Deploy membership is project-scoped even for legacy organization rooms. `adminsOnly` refuses
+   *  every member whose stored role isn't `owner`, which people read as Admin. */
+  async canViewDeploy(owner: string, user: string, adminsOnly = false): Promise<boolean> {
     if (this.meta("owner") !== owner || this.meta("kind") !== "project") return false;
     if (user === owner) return true;
     const member = this.sql
-      .exec<{ admitted: number; issuer: string | null }>("SELECT m.admitted, p.issuer FROM members m LEFT JOIN people p USING (id) WHERE m.id = ?", user)
+      .exec<{ admitted: number; role: RoomRole; issuer: string | null }>("SELECT m.admitted, m.role, p.issuer FROM members m LEFT JOIN people p USING (id) WHERE m.id = ?", user)
       .toArray()[0];
     // A preview session keeps no issuer of its own: the instance that last answered for them here, else the first.
-    if (member?.admitted !== 1) return false;
+    if (member?.admitted !== 1 || (adminsOnly && member.role !== "owner")) return false;
     try {
       return !!await this.person(user, member.issuer || undefined);
     } catch (e) {

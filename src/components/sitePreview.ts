@@ -11,6 +11,8 @@ import { sendsLine, type Sends } from "./deployPlanLogic";
 /** GitHub check runs on the commit the project folder has checked out. */
 export interface HeadChecks { sha: string; state: "passing" | "failing" | "pending" | "none" | "unknown"; failing: string[]; pending: string[] }
 export type { DeployEntry };
+/** Who a live preview can be set to open for: anyone, the project's people, or its owner and Admins. */
+export type PreviewAccess = "public" | "permissioned" | "admins";
 /** `access`: who can open the live preview; `ungated` is one deployed before previews had a sign-in
  * gate, which anyone with the address can open, and null is unread. `history`: the project's deploys,
  * rollbacks and takedowns, newest first. */
@@ -18,7 +20,7 @@ interface NamedPreview { id: string; name: string }
 /** A preview the relay has up for this account that this Mac never logged: Yoke stopped after the
  * relay published its first deploy and before writing it down. Its name and folder were never sent. */
 export interface Unlisted extends Pack { id: string; url: string | null }
-export interface SiteState { local: boolean; site: string | null; worker?: string | null; refused?: string | null; without_worker?: string | null; live: string | null; access?: "public" | "permissioned" | "ungated" | null; skipped?: string[]; history?: DeployEntry[]; can_roll_back?: boolean; pack?: Pack | null; products?: NamedPreview[]; unlisted?: Unlisted[] }
+export interface SiteState { local: boolean; site: string | null; worker?: string | null; refused?: string | null; without_worker?: string | null; live: string | null; access?: PreviewAccess | "ungated" | null; skipped?: string[]; history?: DeployEntry[]; can_roll_back?: boolean; pack?: Pack | null; products?: NamedPreview[]; unlisted?: Unlisted[] }
 type Action = "deploying" | "taking_down" | "rolling_back";
 type Busy = Action | null;
 const COMMAND: Record<Action, string> = { deploying: "site_deploy", taking_down: "site_take_down", rolling_back: "site_roll_back" };
@@ -48,7 +50,7 @@ function noteChanged(id: string) {
 }
 
 /** Change who can open preview `id`. */
-export function setAccess(id: string, access: "public" | "permissioned"): Promise<void> {
+export function setAccess(id: string, access: PreviewAccess): Promise<void> {
   const project = projectOf(id);
   noteChanged(id);
   const change = call<void>("site_access_set", { id, access });
@@ -138,7 +140,7 @@ export function reloadPreview(p: Project) {
 
 /** Shipped just changed who can open preview `id`: this tab's copy says the same, or, when
  * the change couldn't be confirmed (null), that it has to be read again. */
-export function noteAccess(id: string, access: "public" | "permissioned" | null) {
+export function noteAccess(id: string, access: PreviewAccess | null) {
   noteChanged(id);
   const value = previews.get(id)?.value;
   if (value) value.access = access;
@@ -334,6 +336,7 @@ export function siteLine(v: SiteState, readAgain = "Refresh to check it."): stri
       : v.pack?.state === "down" ? "This preview is down. Deploy again to bring it back as Permissioned."
       : v.access === "public" ? "Public: anyone with the address can open it."
       : v.access === "permissioned" ? "Permissioned: only signed-in project members, and anyone who used a link from Use, can open it."
+      : v.access === "admins" ? "Admins only: only the project's owner and Admins, signed in, and anyone who used a link from Use, can open it."
       : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned."
       : `Preview access couldn't be read. ${readAgain}`;
     return [now, v.live ? againSends(v) : null].filter(Boolean).join(" ");
@@ -352,7 +355,7 @@ export function noteDeployed(id: string) {
 
 /** Kept apart from loading so each state renders without a backend. */
 
-export function previewSection(s: Preview, deploy: () => void, takeDown: () => void, checks?: HeadChecks | null, rollBack: () => void = () => {}, changeAccess: (access: "public" | "permissioned") => void = () => {}, openPreview?: () => void, title = "Preview", id = ""): HTMLElement | null {
+export function previewSection(s: Preview, deploy: () => void, takeDown: () => void, checks?: HeadChecks | null, rollBack: () => void = () => {}, changeAccess: (access: PreviewAccess) => void = () => {}, openPreview?: () => void, title = "Preview", id = ""): HTMLElement | null {
   const v = s.value;
   const attrs = { class: "deploy-note deploy-preview", "aria-label": title };
   if (!v) return s.error ? h("section", attrs, h("h3", {}, title), h("p", { role: "alert" }, `${s.error} Refresh reads it again.`)) : null;
@@ -363,19 +366,19 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
   const down = v.pack?.state === "down";
   // A preview that isn't up starts Permissioned; a live one whose access is unread claims neither.
   const current = v.access === "ungated" ? "public" : v.access ?? (live && !down ? "" : "permissioned");
-  const select = h("select", { "aria-label": "Preview access" }, current ? null : h("option", { value: "" }, "Unknown"), h("option", { value: "permissioned" }, "Permissioned"), h("option", { value: "public" }, "Public"));
+  const select = h("select", { "aria-label": "Preview access" }, current ? null : h("option", { value: "" }, "Unknown"), h("option", { value: "permissioned" }, "Permissioned"), h("option", { value: "admins" }, "Admins only"), h("option", { value: "public" }, "Public"));
   select.value = current;
   select.disabled = !live || paused || !v.access || v.access === "ungated" || s.loading || !!s.busy || !!s.accessBusy;
   select.addEventListener("change", () => {
     const value = select.value;
     select.value = current;
-    if (value === "permissioned") changeAccess(value);
+    if (value === "permissioned" || value === "admins") changeAccess(value);
     else if (value === "public") { s.asking = true; render(); }
   });
   const accessKey = `deploy-access:${id}`;
   const linkKey = `deploy-live:${id}`;
   focusKeyed(select, accessKey, `${accessKey}:cancel`);
-  const ask = s.asking && v.access === "permissioned" && !select.disabled
+  const ask = s.asking && v.access !== "public" && !select.disabled
     ? askPublic(accessKey, accessKey, linkKey, yes => { s.asking = false; if (yes) changeAccess("public"); else render(); })
     : null;
   const deployBtn = button(s.busy === "deploying" ? "Deploying…" : live ? "Deploy again" : "Deploy preview", deploy, "deploy-site");
