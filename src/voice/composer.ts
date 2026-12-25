@@ -67,6 +67,8 @@ export interface VoiceComposerOptions {
   /** Whether a row of format buttons sits over the words, with their keys. For a box whose words are
    *  sent as Markdown and whose `marks` draw it. */
   format?: boolean;
+  /** Who a draft would go to, so that no words are moved on sending where that would change it. */
+  goesTo?: (draft: string) => string;
   /** The icon an agent's pill in the draft shows for what runs it. */
   agentIcon?: AgentIcon;
 }
@@ -333,7 +335,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     asSent: (draft, to) => {
       follow();
       if (draft !== text.value) return draft;
-      return opts.format && to === "send" ? toSend(draft, ends) : tidied(draft, ends);
+      return opts.format && to === "send" ? toSend(draft, ends, opts.goesTo) : tidied(draft, ends);
     },
     thread: opts.thread,
     canSendEmpty: opts.canSendEmpty,

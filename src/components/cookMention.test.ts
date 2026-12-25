@@ -133,6 +133,28 @@ describe("@ a cook", () => {
     expect(m.draw().querySelector(".working")!.textContent).toMatch(/^Builder isn't in this project's swarm any more, /);
   });
 
+  it("moves words out from behind a code block's fence only where that leaves who they go to", async () => {
+    await load();
+    const { composer } = await import("./composer");
+    const wrap = composer(p as never);
+    document.body.append(wrap);
+    const text = wrap.querySelector<TextBox>(".vc-text")!;
+    for (const [draft, goes] of [
+      ["```\nnpm ci\n``` then tell me", "```\nnpm ci\n```\nthen tell me"],
+      // The chat's box reads no name there, so the message is the Concierge's.
+      ["```\nnpm ci\n``` run this, Builder", "```\nnpm ci\n``` run this, Builder"],
+    ]) {
+      call.mockClear();
+      text.value = draft;
+      text.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(wrap.textContent).not.toContain("Goes to");
+      text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ text: goes })));
+      expect(call.mock.calls.filter(([c]) => c === "chat_send").map(([, a]) => a!.cook)).toEqual([undefined]);
+      await vi.waitFor(() => expect(text.value).toBe(""));
+    }
+  });
+
   it("steers a cook with ⌥↩: its words alone, typed in now, while Enter and Send queue", async () => {
     await load();
     const { composer } = await import("./composer");

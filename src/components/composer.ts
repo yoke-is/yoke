@@ -556,14 +556,18 @@ function showWhere(b: Built) {
   b.vc.refresh();
 }
 
-/** Names who the draft will reach when that isn't the Concierge, worked out as the send will. */
+/** Who `text` would reach from the box when that isn't the Concierge, worked out as the send will. */
+function reaches(p: Project, text: string): string[] {
+  const reply = answering(p);
+  return draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text);
+}
+
+/** Names who the draft will reach when that isn't the Concierge. */
 function showTo(b: Built) {
   const p = current;
   noteBox();
   showWhere(b);
-  const reply = p ? answering(p) : null;
-  const text = b.text.value;
-  const names = p ? draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text) : [];
+  const names = p ? reaches(p, b.text.value) : [];
   const said = names.length ? `Goes to ${andList(names)}` : "";
   if (b.to.textContent !== said) b.to.textContent = said;
   b.to.hidden = !said;
@@ -949,6 +953,7 @@ function build(): Built {
       return k ? kindIcon(k) : null;
     },
     format: true,
+    goesTo: (draft) => (current ? reaches(current, draft).join("\n") : ""),
     // Throwing hands the words back to the composer, which shows why.
     send: async (text) => {
       const steer = steerNext;

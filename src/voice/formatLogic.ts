@@ -275,9 +275,10 @@ export function unpaired(ends: Ends, was: string, now: string, caret: number): F
 
 /** The draft to send: `tidied`, and without an empty item on its last line, whose marker would show as
  *  words once the space after it is trimmed. A number alone can be words ("2024. "), so it goes only
- *  where it carries on the list above. Words after a code block's fence go below it. */
-export function toSend(text: string, ends: Ends): string {
-  const now = belowFences(tidied(text, ends));
+ *  where it carries on the list above. Words after a code block's fence go below it, where that
+ *  leaves `goesTo` as it was. */
+export function toSend(text: string, ends: Ends, goesTo = (draft: string) => authoredMentions(draft).join()): string {
+  const now = belowFences(tidied(text, ends), goesTo);
   const last = now.lastIndexOf("\n");
   const next = last < 0 ? "" : nextMarker(now.slice(now.lastIndexOf("\n", last - 1) + 1, last));
   const line = now.slice(last + 1);
@@ -307,15 +308,17 @@ export function belowFence(text: string, caret: number, ends: Ends): Followed | 
   return { edit: { ...edit, from: to, to }, ends: endsAfter(ends, edit, "", false) };
 }
 
-/** `text` with the words after each code block's fence below it, unless a name there would then be
- *  mentioned: the box showed the message going to no one new. */
-function belowFences(text: string): string {
+/** `text` with the words after each code block's fence below it, but for those that would then change
+ *  who it goes to, by a name the fence hid: the box said who that is. */
+function belowFences(text: string, goesTo: (text: string) => string): string {
   let out = text;
   for (const s of [...formatSpans(text)].reverse()) {
     const edit = fenceBreak(text, s);
-    if (edit) out = out.slice(0, edit.start) + edit.insert + out.slice(edit.end);
+    if (!edit) continue;
+    const moved = out.slice(0, edit.start) + edit.insert + out.slice(edit.end);
+    if (goesTo(moved) === goesTo(out)) out = moved;
   }
-  return out === text || authoredMentions(out).join() !== authoredMentions(text).join() ? text : out;
+  return out;
 }
 
 /** What the item after the one on `line` begins with, or "" when `line` is no item. */

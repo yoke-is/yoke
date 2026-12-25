@@ -811,6 +811,7 @@ describe("the format buttons", () => {
       ["```js\na\n```", "```js\na\n```"],
       // A name there was no mention in the box, so it isn't made one on the way out.
       ["```\na\n``` @app look", "```\na\n``` @app look"],
+      ["```\na\n``` then this\n```\nb\n``` @app look", "```\na\n```\nthen this\n```\nb\n``` @app look"],
       ["```\na\n````", "```\na\n````"],
       ["```\nnever closed", "```\nnever closed"],
     ]) {
@@ -840,6 +841,9 @@ describe("the format buttons", () => {
       expect(box.value).toBe(now);
       expect(box.selectionStart).toBe(now.length);
       expect(box.selectionEnd).toBe(now.length);
+      if (now === draft + words) continue;
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }));
+      expect(box.value).toBe(draft);
     }
     vc.el.remove();
   });
