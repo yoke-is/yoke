@@ -196,8 +196,9 @@ export function directory(host: string, viewer: Viewer | null, projects: readonl
       });
     }
     for (const a of p.ownAgents ?? []) {
-      account(a.member, a.owner).agents.push({
-        key: a.name, name: a.name, project: p.id, projectName: p.name, does: ownerAgentLine(a), model: null, status: "", on: null, own: true,
+      const to = account(a.member, a.owner);
+      to.agents.push({
+        key: a.name, name: a.name, project: p.id, projectName: p.name, does: ownerAgentLine({ ...a, owner: to.name }), model: null, status: "", on: null, own: true,
       });
     }
   }

@@ -9338,6 +9338,17 @@ pub(crate) mod tests {
             .map(|a| (a.owner.as_str(), a.name.as_str(), a.waiting))
             .collect();
         assert_eq!(listed, [("Sam", "scout", false), ("Sam", "probe", true)]);
+        // An address in place of a name is the host's alone to see.
+        let sam = h.room.members.iter().position(|m| m.id == "m1").unwrap();
+        for address in ["sam@example.com", "Sam (sam@example.com)"] {
+            h.room.members[sam].name = address.into();
+            send(&mut h, &mut g, &mut seq);
+            let shown = g.agents().unwrap();
+            assert_eq!(shown["owner_agents"][0]["owner"], "Someone with no name");
+            assert!(!shown.to_string().contains("example.com"));
+            assert_eq!(h.shared_owner_agents(true)[0].owner, address);
+        }
+        h.room.members[sam].name = "Sam".into();
         // Not while everything is stopped.
         let stopped = d.path().join("host").join(crate::stop::FILE);
         std::fs::write(&stopped, "{}").unwrap();

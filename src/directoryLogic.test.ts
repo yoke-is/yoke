@@ -264,7 +264,7 @@ describe("directory for an invited person", () => {
   it("lists an Admin's own agent under them, without saying what it's doing", () => {
     const [project] = joinedProject([]);
     const people = directory("DROdio", v("sam"), [{ ...project, ownAgents: [
-      { member: "kim", owner: "Kim", name: "scout", runtime: "claude" }, { member: "sam", owner: "Sam", name: "probe", runtime: "codex" },
+      { member: "kim", owner: "Kim", name: "scout", runtime: "claude" }, { member: "sam", owner: "", name: "probe", runtime: "codex" },
     ] }], { member: "sam", hostId: "host-1", hostPhoto: null });
     expect(people.map((p) => [p.name, p.you, p.agents.map((a) => [a.name, a.status, a.does, a.own])])).toEqual([
       ["DROdio", false, []],

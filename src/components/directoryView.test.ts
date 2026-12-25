@@ -212,6 +212,43 @@ it.each(["collaborator", "lead", "viewer"])("lists a %s's joined project from th
   }
 });
 
+it("gives no inbox to a name that is no one here, and says only that their agents are in the project", async () => {
+  const { directoryView } = await import("./directoryView");
+  const seeded = app.state.status.get("q");
+  app.state.status.set("q", { agents: [{ name: "moss", role: "eng", state: "idle", owner: { name: "Lee", user_id: null, this_mac: false } }] });
+  try {
+    app.state.selected = "q";
+    app.state.joined = { room: "q", member: "u1", name: "Sam", access: "viewer", admitted: true, removed: false, host: { name: "DROdio", photo: null }, roster: { more: 0, people: [{ id: "kim", name: "Kim", role: "viewer" }] } };
+    const cards = [...directoryView().querySelectorAll("section.dir-person")];
+    expect(cards.map((c) => [c.getAttribute("aria-label"), !!c.querySelector(".dir-inbox")])).toEqual([["DROdio", true], ["Kim", true], ["Lee", false], ["Sam", true]]);
+    expect(cards[2].textContent).toBe("LLeeTheir agents are in this project.1 agent");
+  } finally {
+    app.state.status.set("q", seeded);
+    app.state.joined = null;
+    app.state.selected = "p";
+  }
+});
+
+it("counts an Admin's own agent on the host's page too, once it has joined", async () => {
+  const { directoryView } = await import("./directoryView");
+  const own = (name: string, waiting?: boolean) => ({ member: "ana", owner: "Ana Lee", name, runtime: "claude", waiting });
+  const real = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (cmd, args) => {
+    const got = await real(cmd, args);
+    return cmd === "room_view" && args?.id === "p" ? { ...(got as object), owner_agents: [own("scout"), own("probe", true)] } as never : got;
+  });
+  // With sharing up, the window reads the project's room by itself.
+  const st = app.state as typeof app.state & { relayUp?: boolean };
+  st.relayUp = true;
+  try {
+    const count = () => directoryView().querySelectorAll("section.dir-person")[1]?.querySelector(".dir-agent-count")?.textContent;
+    await vi.waitFor(() => expect(count()).toBe("2 agents"));
+  } finally {
+    delete st.relayUp;
+    app.call.mockImplementation(real);
+  }
+});
+
 it("asks the host's app for the people once this person becomes an Admin with People open", async () => {
   const { directoryView, leaveDirectory } = await import("./directoryView");
   leaveDirectory();

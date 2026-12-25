@@ -11,6 +11,7 @@ import { directory, type DirMember, type Person, type PersonAgent } from "../dir
 import { roleName } from "../roleNames";
 import { initials } from "../memberAvatarsLogic";
 import { askMembers } from "../ownerRoster";
+import { hostOwnerAgents } from "../room";
 import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
 import { openAgent, openPerson, openPersonInbox } from "./directoryOpen";
@@ -110,7 +111,8 @@ export function currentDirectory(): Person[] {
         return { ...a, shown: agentName(p, a, agentsState.aliases[p.id]), on: bead ? beadTitle(p.id, bead) ?? null : null };
       });
       const local = p.kitchen.host === "local";
-      const ownAgents = v && st && typeof st === "object" && "agents" in st ? st.owner_agents : undefined;
+      // One still waiting for the host's Approve isn't in the project yet.
+      const ownAgents = v ? (st && typeof st === "object" && "agents" in st ? st.owner_agents : undefined) : hostOwnerAgents(p).filter((a) => !a.waiting);
       return { id: p.id, name: p.name, ownAgents, members: v ? joinedPeople(p.id) : members.get(p.id) ?? [], agents, remote: isRemoteAgent(p), mac: v ? "the project owner's Mac" : local ? "this Mac" : p.kitchen.host };
     }),
     v ? { member: v.member, hostId: v.host_id ?? null, hostPhoto: v.host?.photo ?? null } : undefined,
@@ -158,9 +160,10 @@ function personFacts(p: Person): HTMLElement[] {
   ];
 }
 
-/** The way to a person's inbox; a Mac's account has none. */
+/** The way to a person's inbox; none for a Mac's account, or for a name nothing in the chat can be matched to. */
 function inboxLink(p: Person, project: string): HTMLButtonElement | null {
-  if (p.mac) return null;
+  const owner = p.roles.some((r) => r.role === "host");
+  if (!p.you && !authorOf(p, owner, null)) return null;
   const b = button("Inbox", () => openPersonInbox(project, p.key), "dir-inbox");
   b.title = p.you ? "Open your inbox" : `Open ${p.name}'s inbox`;
   return b;

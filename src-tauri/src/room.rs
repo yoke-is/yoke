@@ -3623,13 +3623,14 @@ impl HostRoom {
         &self.room.owner_agents
     }
 
-    /// Owners' agents as the agents panel lists them: those in the project, and with `waiting` also
-    /// those offered and waiting for Approve.
+    /// Owners' agents as the agents panel lists them: those in the project, and with `waiting`, for
+    /// the host's own window, also those offered and waiting for Approve. Anyone else is never told
+    /// an email address that stands for a name.
     pub fn shared_owner_agents(&self, waiting: bool) -> Vec<SharedOwnerAgent> {
-        let owner = |member: &str| {
-            self.member(member)
-                .map(|m| m.name.clone())
-                .unwrap_or_default()
+        let owner = |member: &str| match self.member(member) {
+            Some(m) if waiting => m.name.clone(),
+            Some(m) => shared_name(&m.name),
+            None => String::new(),
         };
         let approved = self.room.owner_agents.iter().map(|a| SharedOwnerAgent {
             member: a.member.clone(),
@@ -4416,11 +4417,9 @@ impl HostRoom {
         let mut roster = Roster::default();
         let mut left = ROSTER_BYTES;
         for m in members {
-            let name = crate::chat::display_name(&m.name);
-            let named = !name.is_empty() && !holds_address(&name);
             let person = RosterPerson {
                 id: m.id.clone(),
-                name: if named { name } else { NO_NAME.into() },
+                name: shared_name(&m.name),
                 role: m.role,
             };
             let size = serde_json::json!(person).to_string().len() + 1;
@@ -7627,6 +7626,16 @@ fn holds_address(name: &str) -> bool {
             .windows(2)
             .any(|p| !p[0].is_empty() && !p[1].is_empty())
     })
+}
+
+/// `name` as the project's other people are told it: never an email address.
+fn shared_name(name: &str) -> String {
+    let name = crate::chat::display_name(name);
+    if name.is_empty() || holds_address(&name) {
+        NO_NAME.into()
+    } else {
+        name
+    }
 }
 
 /// The name and photo in the host's profile while they are signed in, else the name of the Mac's
