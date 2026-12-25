@@ -27,7 +27,7 @@ export const levelName = (l: Level): string => LEVELS.find((x) => x.key === l)?.
 
 /** What the agent does with other people's requests, at the level it is at. */
 export function requestsLine(level: Level, shown: string, approves: AutonomyPerson[]): string {
-  if (level === "yolo") return `${shown} runs other people's requests without asking you. You stay responsible for what it runs.`;
+  if (level === "yolo") return `${shown} runs other people's requests without your Approve. You stay responsible for what it runs.`;
   const through = approves.map((p) => p.name);
   const but = through.length ? ` Requests from ${through.join(", ")} go ahead.` : "";
   return `Other people's requests to ${shown} wait for your Approve in your Inbox.${but}`;

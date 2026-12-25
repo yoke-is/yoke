@@ -20,17 +20,20 @@ export interface RiskSettings {
   automatic_deploys?: boolean | null;
   /** At YOLO, whether a PR an Owner asked for merges under the threshold without asking the host; unset is yes. */
   owner_merges?: boolean | null;
+  /** Whether other people in a project someone else runs can task this person's own agents without
+   *  asking them; unset goes by the level, where only YOLO lets them. */
+  others_task?: boolean | null;
 }
 export function autonomyState(saved: RiskSettings) {
   const legacy = { low: 0, medium: 2, high: 3, "very-high": 4 };
   const index = saved.autonomy ? AUTONOMY_LEVELS.findIndex(p => p.code === saved.autonomy) : legacy[saved.ask_before_merging_at ?? "medium"];
   const profile = AUTONOMY_LEVELS[index];
-  return { index, merge: saved.ask_before_merging_at ?? "medium", act: saved.ask_before_acting_at ?? profile.act, deploy: saved.automatic_deploys ?? saved.autonomy === "yolo", owners: saved.autonomy === "yolo" && saved.owner_merges !== false };
+  return { index, merge: saved.ask_before_merging_at ?? "medium", act: saved.ask_before_acting_at ?? profile.act, deploy: saved.automatic_deploys ?? saved.autonomy === "yolo", owners: saved.autonomy === "yolo" && saved.owner_merges !== false, others: saved.others_task ?? saved.autonomy === "yolo" };
 }
-export function autonomyOverrides(index: number, merge: RiskCode, act: RiskCode, deploy: boolean, owners: boolean): string[] {
+export function autonomyOverrides(index: number, merge: RiskCode, act: RiskCode, deploy: boolean, owners: boolean, others: boolean): string[] {
   const profile = AUTONOMY_LEVELS[index];
   const name = (code: RiskCode) => ({ low: "Low", medium: "Medium", high: "High", "very-high": "Very high" })[code];
-  return [merge !== profile.merge ? `Merges: ask at ${name(merge)}` : "", act !== profile.act ? `Other actions: ask at ${name(act)}` : "", deploy !== profile.deploy ? `Automatic deploys: ${deploy ? "on" : "off"}` : "", profile.code === "yolo" && !owners ? "Merges Admins ask for: wait for you" : ""].filter(Boolean);
+  return [merge !== profile.merge ? `Merges: ask at ${name(merge)}` : "", act !== profile.act ? `Other actions: ask at ${name(act)}` : "", deploy !== profile.deploy ? `Automatic deploys: ${deploy ? "on" : "off"}` : "", profile.code === "yolo" && !owners ? "Merges Admins ask for: wait for you" : "", others !== (profile.code === "yolo") ? `Messages to your own agents: ${others ? "start without your Approve" : "wait for you"}` : ""].filter(Boolean);
 }
 /** True while the saved policy is still the default nobody chose: no profile picked and no override set. */
 export function untouchedAutonomy(saved: RiskSettings): boolean {

@@ -176,13 +176,16 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
     let dir = folder(root, project)?;
     let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
     let id = match id {
-        Some(id)
-            if (read_index(&dir)?.iter()).any(|e| e.id == id && e.kind == Kind::Attached)
-                || still_removed(&dir)?.iter().any(|r| r.entry.id == id) =>
-        {
-            None
+        Some(id) => {
+            let index = read_index(&dir)?;
+            let replaces = match index.iter().find(|e| e.id == id) {
+                Some(listed) => listed.kind == Kind::Draft,
+                // When the removed ones can't be read, this may be one of them.
+                None => read_removed(&dir).is_ok_and(|gone| gone.iter().all(|r| r.entry.id != id)),
+            };
+            replaces.then_some(id)
         }
-        id => id,
+        None => None,
     };
     let fresh = id.is_none();
     let id = id.unwrap_or_else(|| ulid::Ulid::new().to_string());
@@ -969,6 +972,26 @@ mod tests {
             40,
         );
         assert_eq!(same.unwrap().id, id);
+    }
+
+    #[test]
+    fn a_draft_is_kept_when_the_list_of_removed_ones_cant_be_read() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let gone = kept(root, "gone", 1);
+        let open = kept(root, "open", 2);
+        remove(root, "p", &gone, "Ada", 10).unwrap();
+        fs::write(folder(root, "p").unwrap().join("removed.json"), "{").unwrap();
+        let again = |id: &str, name: &str, now| {
+            let id = Some(id.to_string());
+            keep(root, "p", id, name, Kind::Draft, &drawn(name), PNG, now).unwrap()
+        };
+        // One the index lists isn't removed, so it is still itself.
+        assert_eq!(again(&open, "open 2", 20).id, open);
+        // Any other may be a removed one, whose files stay as they were.
+        assert_ne!(again(&gone, "later", 30).id, gone);
+        assert_eq!(listed(root), ["later", "open 2"]);
+        assert_eq!(scene(root, "p", &gone).unwrap(), drawn("gone"));
     }
 
     #[test]

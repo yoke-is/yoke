@@ -7,7 +7,7 @@ describe("agent autonomy", () => {
   it("says that below YOLO others' requests wait, except from the people let through", () => {
     expect(requestsLine("senior", "Dragon", [])).toBe("Other people's requests to Dragon wait for your Approve in your Inbox.");
     expect(requestsLine("intern", "Dragon", [{ id: "m1", name: "Megan" }])).toContain("Requests from Megan go ahead.");
-    expect(requestsLine("yolo", "Dragon", [])).toContain("You stay responsible");
+    expect(requestsLine("yolo", "Dragon", [])).toBe("Dragon runs other people's requests without your Approve. You stay responsible for what it runs.");
   });
 
   it("asks for the owner's tick only when turning YOLO on", () => {
