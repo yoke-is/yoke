@@ -6,7 +6,7 @@ const views = { channels: [{ id: "general", name: "General", at: 0 }, launch, { 
 const message = { id: "d1", from: "m1", to: "me", text: "hi", at: 5, delivered: true, when: 5 };
 const app = vi.hoisted(() => ({
   call: vi.fn(), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), select: vi.fn(), showNotice: vi.fn(),
-  state: { role: "host", joined: null, projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() },
+  state: { role: "host", joined: [], projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() },
 }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));

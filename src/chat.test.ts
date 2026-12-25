@@ -72,7 +72,7 @@ describe("startPolling", () => {
       const { chat, startPolling } = await import("./chat");
       const joined = (channels: object | null) => ({ room: "g", member: "m1", name: "Sam", admitted: true, outbox: [], channels });
       state.projects = [{ id: "g", name: "Yoke", path: "" }];
-      state.joined = joined(null);
+      state.joined = [joined(null)];
       chat.threads.set("g", []);
       const channels = { channels: [], placed: { secret: "c-plans" }, names: {} };
       let landed = false;
@@ -83,7 +83,7 @@ describe("startPolling", () => {
         return { events: [{ type: "sent", id: "secret", at: 1, to: "g", label: "AD", text: "Hi" }], errors: [], agent_requests: [], cursor: null, full: true };
       }) as never);
       const drawn: unknown[] = [];
-      vi.mocked(app.render).mockImplementation((() => void (chat.threads.get("g")?.length && drawn.push((state.joined as { channels: unknown }).channels))) as never);
+      vi.mocked(app.render).mockImplementation((() => void (chat.threads.get("g")?.length && drawn.push((state.joined as { channels: unknown }[])[0].channels))) as never);
       startPolling();
       await vi.advanceTimersByTimeAsync(16_000);
       expect(drawn[0]).toEqual(channels);
@@ -511,7 +511,7 @@ describe("sendMessage", () => {
     const channels = { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["gone", "dragon"] }], placed: {}, names: {} };
     const joined = { room: fanHome.id, member: "user_sam", name: "Sam", access: "collaborator", admitted: true, outbox: [], host: { name: "Dan" }, channels };
     const before = (app.state as { joined?: unknown }).joined;
-    Object.assign(app.state, { joined });
+    Object.assign(app.state, { joined: [joined] });
     const typed = (text: string, context?: string) => sendMessage(p, text, context, true, text, [], true);
     try {
       expect(composerAgent(p)).toBeUndefined();
@@ -662,7 +662,7 @@ describe("sendMessage", () => {
     state.projects.push(room);
     state.status.set(room.id, { agents: [{ name: "room-agent", role: "eng" }] });
     const joined = { room: room.id, member: "guest", name: "Sam", access: "collaborator" };
-    Object.assign(state, { joined });
+    Object.assign(state, { joined: [joined] });
     const sent: { id: string; to: string; cook?: string; groupId?: string }[] = [];
     app.call.mockImplementation(async (cmd: string, args) => {
       if (cmd === "chat_send") sent.push(args);
@@ -678,7 +678,7 @@ describe("sendMessage", () => {
         [room.id, room.id, "room-agent", false],
       ]);
     } finally {
-      Object.assign(state, { joined: null });
+      Object.assign(state, { joined: [] });
       app.call.mockReset();
     }
   });
@@ -870,7 +870,7 @@ describe("a message to an Owner's own agent", () => {
     m.chat.sendError.clear();
     m.chat.threads.delete("op");
     const sent: unknown[] = [];
-    Object.assign(app.state, { role, joined: null, projects: [p], status: new Map([["op", { agents: [{ name: "sous", role: "sous" }, { name: "app", role: "eng" }] }]]) });
+    Object.assign(app.state, { role, joined: [], projects: [p], status: new Map([["op", { agents: [{ name: "sous", role: "sous" }, { name: "app", role: "eng" }] }]]) });
     app.call.mockReset();
     app.call.mockImplementation(async (cmd: string, a?: Record<string, unknown>) => {
       if (cmd === "owner_agent_ask") {
@@ -903,6 +903,24 @@ describe("a message to an Owner's own agent", () => {
     for (const text of ["@finch check the page", "thanks @finch"]) await guest.sendMessage(p as never, text);
     expect(guest.sent).toEqual([["owner", "m-dana", "finch", "@finch check the page"], ["project", null, "thanks @finch"]]);
     await done();
+  });
+
+  it("shows in the project it was sent from, leaving this Mac's other joined projects as they were", async () => {
+    const { sendMessage } = await setUp("guest");
+    const other = { room: "first", member: "m-sam", outbox: [] };
+    const waiting = { id: "o1", at: 1, text: "@finch check the page", agent: { member: "m-dana", name: "finch" }, ack: null };
+    const before = (app.state as { joined?: unknown }).joined;
+    Object.assign(app.state, { joined: [other, { room: "op", member: "m-kim", outbox: [] }] });
+    const send = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string, a?: Record<string, unknown>) => (cmd === "guest_view" ? (a?.id === "op" ? { room: "op", member: "m-kim", outbox: [waiting] } : null) : send(cmd, a)));
+    try {
+      expect(await sendMessage(p as never, "@finch check the page")).toBe(true);
+      expect(app.call).toHaveBeenCalledWith("owner_agent_ask", { id: "op", member: "m-dana", agent: "finch", text: "@finch check the page" });
+      expect((app.state as { joined?: unknown }).joined).toEqual([other, { room: "op", member: "m-kim", outbox: [waiting] }]);
+    } finally {
+      Object.assign(app.state, { joined: before });
+      await done();
+    }
   });
 
   it("says who it goes to while it's written, and no one when it would be refused", async () => {
