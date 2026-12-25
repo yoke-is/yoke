@@ -1450,7 +1450,7 @@ if (params.has("posted") && !thread(seed[0].id).some((e) => e.type === "posted")
 }
 
 // `?asks`: a Concierge posts a question marked as needing an answer, so its project's square is
-// amber until you write in its thread: Marlow's with `?shared` (Yoke's board is red), else Yoke's.
+// amber until you write in its thread: Orchard's with `?shared` (Yoke's board is red), else Yoke's.
 const asker = params.has("shared") ? SHARED : seed[0].id;
 if (params.has("asks") && !thread(asker).some((e) => e.id === "01ASKS")) {
   const text = "<!-- yoke:needs-answer -->\nShould the relay keep frames for 24 h or 7 days? I recommend 24 h: less to store, and guests rarely stay away longer.";
@@ -1515,7 +1515,7 @@ if (params.has("prs") && !thread(seed[0].id).some(e => e.id === "01PRS")) {
 // `?bareprs`: an agent's reply that names pull requests by number alone, as agents write them.
 if (params.has("bareprs") && !thread(seed[0].id).some(e => e.id === "01BAREPRS")) {
   const at = Date.now() - 60_000;
-  record(seed[0].id, { type: "sent", id: "01BAREPRS", at, text: "What's left on Mark's two PRs?", to: seed[0].id, label: "AD" });
+  record(seed[0].id, { type: "sent", id: "01BAREPRS", at, text: "What's left on Noor's two PRs?", to: seed[0].id, label: "AD" });
   record(seed[0].id, { type: "reply", id: "01BAREPRS", at: at + 1000, file: "bareprs.md", seq: null, is_final: true, text: "Both need a merge with main:\n\n- **#1062** Someone who stopped waiting to join no longer shows as waiting\n- **#1247** waits on review\n\nStep #12 of the plan stays text." });
 }
 
