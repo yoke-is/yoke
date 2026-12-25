@@ -45,14 +45,15 @@ const SEALED_KEPT: usize = 50;
 const SEALED_BYTES: usize = 1 << 20;
 /// The relay's limit on a frame body, as sealed and encoded.
 const BODY_MAX: usize = 256 * 1024;
-/// The first joined room's file, the only one an older Yoke reads.
+/// One joined room's file, the only one an older Yoke reads; a room joined later takes it once it is
+/// free. The list goes by `Joined::first_joined`, not by file.
 const FILE: &str = "guest.json";
-/// Where each further joined room is kept, as `<room>.json`.
+/// Where each other joined room is kept, as `<room>.json`.
 const MORE: &str = "guest-rooms";
 /// The folder for older copies of a joined room, from when it couldn't be opened and was joined
 /// again. Nothing opens these; leaving the project deletes them.
 const UNOPENED: &str = "guest-unopened";
-/// Where hosting puts a first room that couldn't be opened (`Guest::choose_host`).
+/// Where hosting puts a room in `FILE` that couldn't be opened (`Guest::choose_host`).
 const UNREADABLE: &str = "guest.unreadable.json";
 const PING_EVERY: Duration = Duration::from_secs(20);
 const DEAD_AFTER: Duration = Duration::from_secs(60);
@@ -80,7 +81,7 @@ pub fn launch_mode(dir: &Path) -> Mode {
     }
 }
 
-/// The files of the joined rooms after the first.
+/// The files of the joined rooms not kept in `FILE`.
 fn more_files(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join(MORE))
         .into_iter()
@@ -416,9 +417,9 @@ pub struct Pending {
     pub ack: Option<Ack>,
 }
 
-/// A joined room as kept in app support (`guest.json`, or `guest-rooms/<room>.json` for each
-/// after the first, mode 0600). Holds the
-/// room key: never logged, never sent anywhere but the relay.
+/// A joined room as kept in app support (one in `guest.json`, each other in
+/// `guest-rooms/<room>.json`, mode 0600). Holds the room key: never logged, never sent anywhere but
+/// the relay.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Joined {
     pub relay: String,
@@ -3653,8 +3654,8 @@ impl Guest {
         self.rooms.lock().unwrap().iter().any(|l| has(args, &l.id))
     }
 
-    /// Host on this Mac, next to the joined rooms if there are any; a saved first room that
-    /// couldn't be read is set aside first.
+    /// Host on this Mac, next to the joined rooms if there are any; a room in `FILE` that couldn't
+    /// be read is set aside before that.
     pub fn choose_host(&self) -> Result<(), String> {
         let saved = self.dir.join(FILE);
         if !self.keeps(&saved) && saved.exists() {
@@ -7989,7 +7990,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The first joined room's file in `dir`.
+    /// The room kept in `FILE` in `dir`.
     fn load_first(dir: &Path) -> io::Result<Option<GuestRoom>> {
         GuestRoom::load(dir, &dir.join(FILE))
     }
