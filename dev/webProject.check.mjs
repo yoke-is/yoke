@@ -307,7 +307,6 @@ async function landing(name, type, viewport, host, gus) {
 
     // Leaving to sign in for a new project comes back to naming it, with a project of theirs and an invite waiting.
     const waiting = await project(host, 'collaborator', 'gus@example.com');
-    made.push([host, `${waiting.at}/members/user_guest`]);
     const other = await browserFor(type, viewport, gus);
     try {
       const start = other.page.locator('main.web-welcome');
@@ -325,6 +324,7 @@ async function landing(name, type, viewport, host, gus) {
       assert.deepEqual(other.problems, []);
     } catch (e) { await other.page.screenshot({ path: `${out}/${name}-${size}-failed-create.png` }).catch(() => {}); throw e; } finally { await other.browser.close(); }
     await api(gus, 'POST', `${waiting.at}/join`, {});
+    made.push([host, `${waiting.at}/members/user_guest`]);
     assert.deepEqual(problems, []);
     console.log(`${name} ${size}: the signed-in landing, with no project and with one on the server and one on a Mac, passed.`);
   } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} landing: ${e.message}\n${problems.join('\n')}` }); } finally {
