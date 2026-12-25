@@ -548,7 +548,7 @@ describe('projects on the server', () => {
           net.asked.push(JSON.parse(String(init?.body)));
           return Response.json(net.join === 201 ? { role: 'viewer', admitted: true } : { error: net.refusal }, { status: net.join });
         }
-        return Response.json({ seq: 1, host: 'hana', channels: [{ id: 'general', name: 'General', agents: null, people: null }], tasks: [], requests: [], members: [], messages: [{ seq: 1, at: 1, by: 'hana', ref: 'general', data: { id: 'm1', text: 'hi' } }] });
+        return Response.json({ seq: 1, host: 'hana', channels: [{ id: 'general', name: 'General', agents: null, people: null }], tasks: [], requests: [], leases: [], members: [], messages: [{ seq: 1, at: 1, by: 'hana', ref: 'general', data: { id: 'm1', text: 'hi' } }] });
       }) as typeof fetch,
     }, () => person, 'https://yoke.is', ['https://yoke.is']);
     return { bridge, net, store, as: (p: string) => { person = p; }, end: () => { bridge.dispose(); store.db.close(); } };
