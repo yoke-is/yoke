@@ -180,8 +180,8 @@ fn ticket(project: &Project, lead: &str, ask: &Ask, key: &str) -> String {
 }
 
 /// The prompts on `cooks`' screens, each with where it is (`Ask::route`). A permission prompt not
-/// seen before goes to the lead, unless everything is stopped: then it waits for Resume. When the
-/// routes can't be kept, every prompt goes to the person.
+/// seen before goes to an available lead; otherwise it stays with the person. A fresh lead-bound
+/// prompt waits for Resume while stopped. When routes can't be kept, prompts go to the person.
 pub fn read(
     b: &KitchenBridge,
     project: &Project,
@@ -239,7 +239,7 @@ fn end_gone(
             if k.route == Some(Route::Lead) && waited > LEAD_MS && !stopped {
                 k.route = Some(Route::Unanswered);
             }
-            if over && k.route != Some(Route::Answered) {
+            if over && k.route.is_some() && k.route != Some(Route::Answered) {
                 left.push(k.agent.clone());
             }
             !over
@@ -775,6 +775,27 @@ mod tests {
             lead_status(&rig, serde_json::json!({"state": "busy"}));
             assert_eq!(look(&rig, &p)[0].route, None);
             assert!(calls(&rig, "ticket").is_empty());
+        }
+    }
+
+    #[test]
+    fn a_direct_prompt_ends_without_a_route_audit_entry() {
+        let alone = r#"{"name":"willow","role":"eng","state":"busy"}"#;
+        for (roster, agent) in [(BOTH, "sous"), (alone, "willow")] {
+            let (rig, p) = rig(roster);
+            let read = || {
+                read(&rig.bridge, &p, &[agent.into()], &|| false)
+                    .unwrap()
+                    .prompts
+            };
+            assert_eq!(read()[0].route, None);
+            assert!(audited(&rig, &p).is_empty());
+            show(&rig, &["Done"]);
+            assert!(read().is_empty());
+            missing_for(&rig, GONE_MS + 1_000);
+            assert!(read().is_empty());
+            assert!(routes(&rig).is_empty());
+            assert!(audited(&rig, &p).is_empty());
         }
     }
 
