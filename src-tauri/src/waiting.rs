@@ -167,17 +167,6 @@ pub fn forget(dir: &Path, entry: &Entry) -> io::Result<()> {
     change(dir, |s| s.entries.retain(|e| !e.is(entry)))
 }
 
-/// Forgets message `id` and returns what was kept of it.
-pub fn take(dir: &Path, id: &str) -> io::Result<Option<Entry>> {
-    if kept(dir, id).is_none() {
-        return Ok(None);
-    }
-    change(dir, |s| {
-        let at = s.entries.iter().position(|e| e.id == id)?;
-        Some(s.entries.remove(at))
-    })
-}
-
 /// Records whether `entry` has a copy in the folder. False when it isn't what is kept any more.
 pub fn set_copied(dir: &Path, entry: &Entry, copy: Copied) -> io::Result<bool> {
     change(dir, |s| {
@@ -367,7 +356,7 @@ mod tests {
         assert_eq!(ticket_of(dir.path(), "b").as_deref(), Some("t1"));
         assert_eq!(last_ticket(dir.path(), "p", "sous").as_deref(), Some("t1"));
         assert_eq!(last_ticket(dir.path(), "p", "other"), None);
-        take(dir.path(), "a").unwrap();
+        forget(dir.path(), &kept(dir.path(), "a").unwrap()).unwrap();
         assert_eq!(in_thread(dir.path(), "p").len(), 1);
         assert!(in_thread(dir.path(), "other-thread").is_empty());
     }

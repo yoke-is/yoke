@@ -2923,6 +2923,77 @@ pub(crate) mod tests {
         assert_eq!(tickets_sent(&s).len(), 2);
     }
 
+    /// From here on, a file written to the waiting folder lands and the write says it failed.
+    fn writes_land_but_fail(s: &Swarm) {
+        let d = s.rig.dir.path();
+        fs::rename(d.join("ssh"), d.join("ssh-real")).unwrap();
+        fs::write(
+            d.join("ssh"),
+            format!(
+                "#!/bin/sh\nin={0}/in.$$; cat > $in; {0}/ssh-real \"$@\" < $in; code=$?\nif {WRITES}; then exit 1; fi\nexit $code\n",
+                d.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(d.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// m2, new, sent while the person's m1 is queued as t1: its copy lands though the write fails,
+    /// and the swarm says `ticket` to the ticket it goes as instead.
+    fn new_one_whose_copy_landed(s: &Swarm, ticket: &str) -> crate::bridge::Result<()> {
+        first_sent(s, "m1", "queued");
+        writes_land_but_fail(s);
+        s.rig.kitchen_cases(ticket);
+        let author = s.rig.bridge.host_author();
+        (s.rig.bridge)
+            .send_ticket_with_id(&s.project, "sous", "second", None, &author, "m2")
+            .map(drop)
+    }
+
+    #[test]
+    fn a_new_message_whose_copy_landed_though_its_write_failed_leaves_none_once_cancelled() {
+        let s = Swarm::on("box");
+        let queued = r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#;
+        new_one_whose_copy_landed(&s, queued).unwrap();
+        // It went as its own ticket.
+        assert_eq!(tickets_sent(&s).len(), 2);
+        let landed = waiting_file(&s);
+        assert!(landed.exists());
+        s.message("m2", "t2");
+        s.says(
+            &[("sous", idle())],
+            &[("t1", "sous", "queued"), ("t2", "sous", "queued")],
+        );
+        // The copy its own ticket waits with is that same file.
+        settle(&s, now_ms());
+        assert_eq!(waiting_file(&s), landed);
+        (s.threads)
+            .cancel(&s.rig.bridge, &s.project.id, "m2")
+            .unwrap();
+        assert!(!waiting_file(&s).exists());
+        assert!(!kept(&s).contains(&"m2".to_string()));
+    }
+
+    #[test]
+    fn a_new_message_that_was_refused_leaves_no_copy_for_the_agent_to_answer() {
+        let s = Swarm::on("box");
+        new_one_whose_copy_landed(&s, REFUSED).unwrap_err();
+        assert!(!waiting_file(&s).exists());
+        assert!(!kept(&s).contains(&"m2".to_string()));
+    }
+
+    #[test]
+    fn a_new_message_that_may_have_gone_loses_its_copy_when_the_one_ahead_starts() {
+        let s = Swarm::on("box");
+        new_one_whose_copy_landed(&s, LOST).unwrap_err();
+        assert!(waiting_file(&s).exists());
+        s.says(&[("sous", idle())], &[("t1", "sous", "delivered")]);
+        settle(&s, now_ms());
+        assert!(!waiting_file(&s).exists());
+        assert!(!kept(&s).contains(&"m2".to_string()));
+        assert_eq!(tickets_sent(&s).len(), 2);
+    }
+
     #[test]
     fn a_copy_that_landed_though_its_write_failed_goes_with_a_message_sent_again_before() {
         let s = Swarm::on("box");
@@ -2942,17 +3013,7 @@ pub(crate) mod tests {
         assert!(!waiting_file(&s).exists());
         crate::waiting::set_last_ticket(dir, &s.project.id, "sous", "t3").unwrap();
         s.rig.kitchen_cases(REFUSED);
-        let d = s.rig.dir.path();
-        fs::rename(d.join("ssh"), d.join("ssh-real")).unwrap();
-        fs::write(
-            d.join("ssh"),
-            format!(
-                "#!/bin/sh\nin={0}/in.$$; cat > $in; {0}/ssh-real \"$@\" < $in; code=$?\nif {WRITES}; then exit 1; fi\nexit $code\n",
-                d.display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(d.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+        writes_land_but_fail(&s);
         (s.threads)
             .ask_again(&s.rig.bridge, &s.project.id, "m2", "second", None)
             .unwrap_err();
