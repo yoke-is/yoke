@@ -81,6 +81,32 @@ jobs:
           ONLY: ${{ inputs.only }}
         run: node scripts/changelog/build-changelog.mjs --limit "$LIMIT" $BACKFILL ${ONLY:+--only "$ONLY"}
 
+  # Which people shipped each entry; scripts/changelog/credits.mjs holds the rule. It runs after the entries
+  # are written, and also when that failed, since older entries may still need it. A failure here leaves an
+  # entry's contributors unknown, so it doesn't turn the run red: the release gate reads this run's result.
+  credits:
+    name: Send who shipped each entry
+    needs: sync
+    if: ${{ !cancelled() && github.event_name != 'release' }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Send contributors
+        env:
+          CHANGELOG_TOKEN: ${{ secrets.CHANGELOG_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$CHANGELOG_TOKEN" ]; then
+            echo "::notice::Contributors not sent: repo secret CHANGELOG_TOKEN not set."
+            exit 0
+          fi
+          node scripts/changelog/credits.mjs
+
   releases:
     name: Send release dates to the changelog
     runs-on: ubuntu-latest
