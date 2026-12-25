@@ -69,6 +69,13 @@ export const HOST_ONLY = "data-host-only";
 export const hostOnlyMark = (events: readonly ChatEvent[] | undefined, key: string): Record<string, string> =>
   hostOnlyIds(events ?? []).has(key.split("#")[0]!) ? { [HOST_ONLY]: "" } : {};
 
+/** `HOST_ONLY` for the host's message `m` on its way: naming one of the lines only the host sees
+ *  makes it one too, once the thread has it. */
+export function sendingHostOnly(events: readonly ChatEvent[] | undefined, m: { text: string; context?: string } | undefined): Record<string, string> {
+  const said = m ? `${m.text}\n${m.context ?? ""}` : "";
+  return [...hostOnlyIds(events ?? [])].some((id) => said.includes(id)) ? { [HOST_ONLY]: "" } : {};
+}
+
 /** `text` without its iMessage mark: the words the host wrote. */
 export function withoutImessageMark(text: string): string {
   return text.replace(/<!--\s*yoke:imessage\s+[\s\S]*?-->\n?/, "");

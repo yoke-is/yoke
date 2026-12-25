@@ -381,6 +381,15 @@ pub(super) fn has_helper_slot(b: &KitchenBridge, id: &str) -> Result<bool> {
     Ok(confirmed_dispatch(b, id)?.is_some_and(|dispatch| !dispatch.lead))
 }
 
+/// Whether `reply`, one of message `id`'s files, is a request to hand it on that no poll will read:
+/// the first such request decides, and a later one stays where it was written.
+pub(super) fn never_read(b: &KitchenBridge, id: &str, reply: &Reply) -> bool {
+    reply.text.trim_start().starts_with(HANDOFF)
+        && record_path(b, id, "handoff")
+            .and_then(|record| Ok(read_json::<Dispatch>(&record)?))
+            .is_ok_and(|decided| decided.is_some_and(|dispatch| dispatch.file != reply.file))
+}
+
 pub(super) fn queued_helper(b: &KitchenBridge, id: &str) -> Result<Option<String>> {
     let Ok(path) = record_path(b, id, "handoff") else {
         return Ok(None);
@@ -428,10 +437,17 @@ pub(super) fn desk_prompt(
 }
 
 impl Dispatch {
-    fn receipt(&self) -> String {
+    /// What the person reads in the chat. `project` names the lead as its host does.
+    fn receipt(&self, project: &Project) -> String {
         if self.lead {
             return match self.outcome {
-                Outcome::Queued { .. } => format!("@{} is on it.", self.label),
+                Outcome::Queued { .. } => {
+                    format!(
+                        "{} passed this to @{}.",
+                        super::desk_label(project),
+                        self.label
+                    )
+                }
                 Outcome::Refused if self.lead_asked => NO_RESEARCHER.into(),
                 Outcome::Refused => LEAD_UNREACHED.into(),
                 Outcome::InFlight | Outcome::Unconfirmed => format!(
@@ -527,7 +543,7 @@ impl Threads {
 
         let record = record_path(b, id, "handoff")?;
         if let Some(dispatch) = read_json::<Dispatch>(&record)? {
-            return Ok((dispatch.file == reply.file).then(|| dispatch.receipt()));
+            return Ok((dispatch.file == reply.file).then(|| dispatch.receipt(project)));
         }
         if crate::remote_recovery::running(b).is_err() {
             return Ok(None);
@@ -561,7 +577,7 @@ impl Threads {
                         lead_asked: ask_lead_to_answer(b, project, id),
                     };
                     write_json(&record, &dispatch)?;
-                    return Ok(Some(dispatch.receipt()));
+                    return Ok(Some(dispatch.receipt(project)));
                 }
             }
         } else {
@@ -590,6 +606,7 @@ impl Threads {
             helper_reply: Some(reply_id.clone()),
             storage: crate::storage::brief(b.store(), project)?,
             owner: b.asked_by_owner(project, author),
+            next_task_script: b.next_task_script(&project.kitchen.host),
             ..Scope::default()
         };
         let original = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
@@ -662,7 +679,7 @@ impl Threads {
             dispatch.lead_asked = ask_lead_to_answer(b, project, id);
         }
         write_json(&record, &dispatch)?;
-        Ok(Some(dispatch.receipt()))
+        Ok(Some(dispatch.receipt(project)))
     }
 
     /// Asks the lead for the answer it owes message `id` once the findings show, and publishes one
@@ -706,26 +723,9 @@ impl Threads {
                         file: reply.file.clone(),
                         seq: None,
                         is_final: true,
-                        text: crate::reply_review::published_text(b, &reply.text),
+                        text: crate::reply_review::without_attention_markers(&reply.text),
                         from: Some(super::lead_label(project)),
                     };
-                    let host = events.iter().any(|e| {
-                        matches!(e, Event::Sent { id: original, author, .. } if original == id && author.role == Role::Host)
-                    });
-                    if let Err(error) = super::review_queue::stage(
-                        b,
-                        thread,
-                        project,
-                        &event,
-                        &reply.text,
-                        Some(CHIEF_OF_STAFF),
-                        host,
-                    ) {
-                        // The answer still shows; only its later check is missing.
-                        crate::report::record(&format!(
-                            "couldn't save a pending reply check: {error}"
-                        ));
-                    }
                     self.append(thread, &[event])?;
                     Some(reply.file)
                 }
@@ -791,7 +791,7 @@ impl Threads {
                 file: dispatch.file.clone(),
                 seq: completion.receipt_seq,
                 is_final: false,
-                text: format!("{RECEIPT}{}", dispatch.receipt()),
+                text: format!("{RECEIPT}{}", dispatch.receipt(project)),
             };
             let mut fresh = new_replies(&events, id, vec![receipt], at);
             let known = |file: &str| {
@@ -809,22 +809,9 @@ impl Threads {
                     file,
                     seq: None,
                     is_final: !dispatch.lead,
-                    text: crate::reply_review::published_text(b, &text),
+                    text: crate::reply_review::without_attention_markers(&text),
                     from: Some(dispatch.label.clone()),
                 };
-                // Checked like any reply to the person: shown now, its review edits it in place.
-                if let Err(error) = super::review_queue::stage(
-                    b,
-                    thread,
-                    project,
-                    &answer,
-                    &crate::reply_review::without_attention_markers(&text),
-                    Some(&dispatch.helper),
-                    completion.requester.role == Role::Host,
-                ) {
-                    // The answer still shows; only its later check is missing.
-                    crate::report::record(&format!("couldn't save a pending reply check: {error}"));
-                }
                 fresh.push(answer);
             }
             self.append(thread, &fresh)?;
@@ -1664,6 +1651,7 @@ mod tests {
         ]}"#,
         );
         let p = r.project("box", "chef", "/work/chef");
+        r.bridge.store().set_chief(&p.id, "Dragon").unwrap();
         let t = Threads::new(r.bridge.store().dir());
         let started = Instant::now();
         let Event::Sent { id, cook, .. } = t
@@ -1699,7 +1687,7 @@ mod tests {
         t.poll(&r.bridge, &p.id).unwrap();
         assert_eq!(
             reply_text(&t, &p.id, &id, false),
-            [format!("{RECEIPT}@researcher-1 is on it.")]
+            [format!("{RECEIPT}Dragon passed this to @researcher-1.")]
         );
         let receipt_after = started.elapsed();
         println!("Receipt shown with the lead holding 40 reports: {receipt_after:?}");
@@ -1740,7 +1728,10 @@ mod tests {
         let findings = "A test timed out on the build Mac.";
         assert_eq!(
             reply_text(&t, &p.id, &id, false),
-            [&format!("{RECEIPT}@researcher-1 is on it."), findings]
+            [
+                &format!("{RECEIPT}Dragon passed this to @researcher-1."),
+                findings
+            ]
         );
         assert!(reply_text(&t, &p.id, &id, true).is_empty());
         assert_eq!(tickets_to(&r, "sous").len(), 1);
@@ -1778,6 +1769,29 @@ mod tests {
             .map(|e| format!("{e:?}"))
             .collect();
         assert!(!shown.to_lowercase().contains("front desk"), "{shown}");
+    }
+
+    #[test]
+    fn a_lead_with_no_name_is_called_concierge_when_it_hands_a_message_off() {
+        let r = Rig::new();
+        let mut p = r.project("box", "chef", "/work/chef");
+        let dispatch = Dispatch {
+            file: "m.1.md".into(),
+            helper: "researcher-1".into(),
+            label: "researcher-1".into(),
+            outcome: Outcome::Queued {
+                ticket: "t1".into(),
+            },
+            completion: None,
+            lead: true,
+            at: 0,
+            lead_asked: false,
+        };
+        p.chief = " ".into();
+        assert_eq!(
+            dispatch.receipt(&p),
+            "Concierge passed this to @researcher-1."
+        );
     }
 
     #[test]
@@ -1968,6 +1982,7 @@ mod tests {
         let t = Threads::new(r.bridge.store().dir());
         assert!(r.bridge.set_front_desk(&p, Some("sous")).is_err());
         r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+        r.bridge.publish_keep_busy(&p.kitchen.host).unwrap();
         let guest = Author::guest("member-a", "Fran");
         let started = Instant::now();
         let Event::Sent { id, .. } = t
@@ -2029,6 +2044,10 @@ mod tests {
         );
         assert!(body.contains(&format!("msg-{id}")));
         assert!(!body.contains(&format!("~/.yoke/replies/{id}.md")));
+        assert!(
+            body.contains(&format!("`{}`", crate::keep_busy::PULL_LINE)),
+            "the helper's Mac has the next-task script, so its ticket names it"
+        );
     }
 
     #[test]
@@ -2103,7 +2122,7 @@ mod tests {
             // The desk only passes work on and has no merge policy to follow.
             assert!(tickets_to(&r, "desk")[0].contains(never), "{role:?} {then}");
             let handed = &tickets_to(&r, "fern")[0];
-            assert_eq!(handed.contains("They are an Owner"), merges, "{handed}");
+            assert_eq!(handed.contains("They are an Admin"), merges, "{handed}");
             assert_eq!(handed.contains(never), !merges, "{handed}");
         }
     }
@@ -2181,27 +2200,8 @@ mod tests {
         let answer = serde_json::to_value(&events[2]).unwrap();
         assert_eq!(answer["id"], id);
         assert_eq!(answer["from"], "Fern Helper");
-        // The helper's answer to the person is shown and checked like any other reply to them.
-        assert_eq!(
-            answer["text"],
-            "_Shown before review._\n\nThe release is ready."
-        );
+        assert_eq!(answer["text"], "The release is ready.");
         assert_eq!(answer["is_final"], true);
-        let pending: Vec<_> = fs::read_dir(
-            r.bridge
-                .store()
-                .dir()
-                .join("reply-review-pending")
-                .join(&p.id),
-        )
-        .unwrap()
-        .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
-        .collect();
-        assert_eq!(pending.len(), 1, "{pending:?}");
-        let staged: serde_json::Value = serde_json::from_str(&pending[0]).unwrap();
-        assert_eq!(staged["text"], "The release is ready.");
-        assert_eq!(staged["sender"], "fern");
-        assert_eq!(staged["owner"], true);
         assert_eq!(
             fs::read_to_string(replies.join("shown").join(format!("{file}.msg")))
                 .unwrap()

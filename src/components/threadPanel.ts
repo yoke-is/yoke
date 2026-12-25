@@ -1,12 +1,13 @@
 // A reply thread, laid over the right of the chat where a task's details go: the message it hangs
 // from, what answers it, and the message box, which writes in the thread while it is open.
 import { render, state } from "../app";
+import { onReaderScroll, READER_MS, whenStill } from "../scrollStill";
 import { h, mount } from "../dom";
 import type { Project } from "../logic";
 import { repliesLabel } from "../threadLogic";
-import { dropThread, markThreadRead, openThread } from "../threadOpen";
+import { closeThreadList, dropThread, markThreadRead, openThread } from "../threadOpen";
 import { channelName, currentChannel } from "./channelsPanel";
-import { ThreadIcon } from "./chatReply";
+import { ThreadIcon } from "./icons";
 import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./chatView";
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
@@ -17,17 +18,45 @@ let drawn: Drawn | null = null;
 /** Within this of the end, the list follows what comes in. */
 const NEAR_END_PX = 24;
 
+/** Keep a list at its end there as the message box under it grows and takes its room. */
+function followBox(list: HTMLElement) {
+  if (typeof ResizeObserver === "undefined") return;
+  let inputAt = -Infinity;
+  onReaderScroll(list, () => { inputAt = performance.now(); });
+  const reading = () => performance.now() - inputAt < READER_MS;
+  let was = 0;
+  let waiting = false;
+  const follow = () => {
+    const now = list.clientHeight;
+    const lost = was - now;
+    // By a distance, as the chat moves (chatView.ts `holdAnchor`). Off the page, it has no height.
+    if (now && lost > 0 && list.scrollHeight - list.scrollTop - was <= NEAR_END_PX) list.scrollBy({ top: lost, behavior: "instant" });
+    was = now;
+  };
+  new ResizeObserver(() => {
+    if (waiting) return;
+    if (!reading()) return follow();
+    // A write now would stop the reader's scroll.
+    waiting = true;
+    whenStill(list, reading, () => {
+      waiting = false;
+      follow();
+    });
+  }).observe(list);
+}
+
 function close() {
   const root = drawn?.key;
   dropThread();
   render();
   // Back to the line that opened it.
-  if (root) document.querySelector<HTMLElement>(`.thread [data-focus-key="${CSS.escape(`thread:${root}`)}"]`)?.focus({ preventScroll: true });
+  if (root) document.querySelector<HTMLElement>(`:is(.thread, .threads-list) [data-focus-key="${CSS.escape(`thread:${root}`)}"]`)?.focus({ preventScroll: true });
 }
 
 function make(key: string, beside: string): Drawn {
   const line = h("div", { class: "thread-count" });
   const list = h("div", { class: "thread-list", role: "log", "aria-label": "Thread messages", tabindex: "0" });
+  followBox(list);
   const box = h("div", { class: "thread-box-slot" });
   const panel = sidePanel({ name: "thread", label: "Thread", kicker: " ", icon: ThreadIcon, title: "Thread", onClose: close }, list, box);
   panel.classList.add("thread-panel");
@@ -99,8 +128,11 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   return d.panel;
 }
 
-/** Leaving the chat closes its thread; what was being written in it is kept. */
+/** Leaving the chat closes its thread and the list of threads; what was being written in it is kept. */
 export function leaveThread() {
-  if (state.mode.kind === "view") dropThread();
+  if (state.mode.kind === "view") {
+    dropThread();
+    closeThreadList();
+  }
   drawn = null;
 }

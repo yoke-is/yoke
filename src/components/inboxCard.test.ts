@@ -27,6 +27,8 @@ const channels = vi.hoisted(() => ({
   showChannel: vi.fn(),
 }));
 vi.mock("./channelsPanel", () => channels);
+const arrival = vi.hoisted(() => ({ leaveInboxFor: vi.fn() }));
+vi.mock("./inboxArrival", () => arrival);
 
 const detail: BeadDetail = {
   bead: { id: "yoke-9", title: "Merge the release", status: "open", priority: 1, issue_type: "task", labels: ["needs-you"], assignee: "vale", dependencies: [] } as unknown as BeadDetail["bead"],
@@ -34,6 +36,7 @@ const detail: BeadDetail = {
 };
 
 beforeEach(() => {
+  arrival.leaveInboxFor.mockReset();
   app.call.mockReset();
   app.render.mockReset();
   app.select.mockReset();
@@ -221,6 +224,24 @@ it("a card stays open while the Inbox shows under People", async () => {
   }
 });
 
+it.each([
+  ["may have been saved", { kind: "unconfirmed", message: "not confirmed: unread" }, "Yoke can't tell whether the approval was saved. Look at the task's comments before approving again."],
+  ["was refused", { kind: "refused", message: "Viewers can't change this project's tasks." }, "The approval wasn't saved. Try again."],
+])("an approval that %s says so", async (_, error, words) => {
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "bead_show") return detail;
+    if (cmd === "bead_write") throw error;
+    return null;
+  });
+  const { openInboxCard, closeInboxCard, approve } = await import("./inboxCard");
+  const source = { kind: "task" as const, news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn() };
+  openInboxCard(source);
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("What it needs from you"));
+  expect(await approve(source)).toBe(false);
+  expect((await shown()).textContent).toContain(words);
+  closeInboxCard();
+});
+
 it.each<[string, boolean | Error]>([["says no", false], ["throws", new Error("outbox full")]])("a task approved but not passed on to the Concierge stays listed: telling it %s", async (_, told) => {
   app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? detail : cmd === "bead_write" ? "DROdio" : null));
   if (told instanceof Error) chat.tellConcierge.mockRejectedValueOnce(told);
@@ -323,6 +344,9 @@ it("Discuss talks with the project lead inside the card, out of the main chat, u
   await vi.waitFor(() => expect(app.setView).toHaveBeenCalledWith("chat"));
   expect(app.select).toHaveBeenCalledWith("p");
   expect(inboxCardOverlay()).toBeNull();
+  // The chat it opens names its project, noted while the Inbox was still the page.
+  expect(arrival.leaveInboxFor).toHaveBeenCalledWith("p");
+  expect(arrival.leaveInboxFor.mock.invocationCallOrder[0]).toBeLessThan(app.setMode.mock.invocationCallOrder[0]);
   expect(discuss).not.toHaveBeenCalled();
   el.remove();
 

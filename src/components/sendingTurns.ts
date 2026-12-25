@@ -1,11 +1,13 @@
 import { sentAttachments } from "../attachLogic";
 import { chat, stillSending } from "../chat";
 import { h } from "../dom";
-import { HOST_ONLY, hostOnlyIds } from "../imessageLogic";
+import { sendingHostOnly } from "../imessageLogic";
 import type { Project } from "../logic";
 import { sentAttachmentStrip } from "./attachmentTile";
 import { currentChannel } from "./channelsPanel";
 import { quotedContext } from "./chatReply";
+import { ownSpeaker } from "./messageFace";
+import { viewerIn } from "../role";
 import { knownMentions, sentWords, showInChat, time } from "./chatView";
 
 /** The host's messages on their way to an agent, placed as the thread's own copy will be, so
@@ -14,14 +16,11 @@ export function sendingTurns(p: Project, here: (context: string | undefined) => 
   const channel = currentChannel(p.id);
   return stillSending(p).filter((m) => m.channel === channel && here(m.context)).flatMap((m) => {
     const files = sentAttachments(m.text);
-    // Naming one of the lines only the host sees makes it one too, once the thread has it.
-    const said = `${m.text}\n${m.context ?? ""}`;
-    const only: Record<string, string> = [...hostOnlyIds(chat.threads.get(p.id) ?? [])].some((id) => said.includes(id)) ? { [HOST_ONLY]: "" } : {};
     return [
       h(
         "div",
-        { class: "msg me pending", ...only },
-        h("div", { class: "who mine" }, h("b", {}, "You"), h("span", {}, time(m.at))),
+        { class: "msg spoken me pending", ...sendingHostOnly(chat.threads.get(p.id), m) },
+        h("div", { class: "who mine" }, ...ownSpeaker(viewerIn(p.id)), h("span", { class: "who-at" }, time(m.at))),
         m.context
           ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
           : null,

@@ -85,6 +85,7 @@ fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
     };
     let (api, rx) = responses(vec![
         list(),
+        ("500 Internal Server Error", "{}"),
         reply(format!(r#"{{"issue":{ISSUE}}}"#)),
         reply(r#"{"issueUpdate":{"success":true}}"#.into()),
         list(),
@@ -112,7 +113,17 @@ fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
         .tasks
         .unwrap()
         .contains("Linear team ENG"));
-    assert_eq!(beads::list(&b, &p).unwrap()[0].title, "Plan");
+    let mut listed = beads::list(&b, &p).unwrap();
+    assert_eq!(listed[0].title, "Plan");
+    // As a Postgres list counts them: comments that can't be read are said so.
+    listed[0].comment_count = Some(1);
+    let times = beads::last_comments_in(&b, &p, &listed, &["ENG-2".into()]);
+    assert_eq!(times.get("ENG-2"), Some(&None));
+    let key = keychain::get(SERVICE, &id).unwrap().unwrap();
+    keychain::delete(SERVICE, &id).unwrap();
+    let times = beads::last_comments_in(&b, &p, &listed, &["ENG-2".into()]);
+    assert_eq!(times.get("ENG-2"), Some(&None), "nor without its key");
+    keychain::set(SERVICE, &id, &key).unwrap();
     let title = Write::Title {
         title: "New plan".into(),
     };
@@ -120,9 +131,9 @@ fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
     let synced = beads::sync_project(&b, &id, Tasks::Linear).unwrap();
     assert_eq!((synced.issues, synced.github.is_some()), (1, false));
     let sent: Vec<_> = rx.try_iter().collect();
-    assert_eq!(sent.len(), 4);
+    assert_eq!(sent.len(), 5);
     assert!(sent.iter().all(|r| r.contains("Authorization: key")));
-    assert!(sent[2].contains("issueUpdate") && sent[2].contains("New plan"));
+    assert!(sent[3].contains("issueUpdate") && sent[3].contains("New plan"));
 
     switch_to_beads(b.store(), &id).unwrap();
     assert_eq!(b.store().storage(&id).unwrap().tasks, Tasks::Beads);
@@ -513,8 +524,8 @@ fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
         Some((all.len() + more.len()) as u64)
     );
     assert!(rx.try_iter().next().is_none());
-    // Nor does the line that says it was asked again, Yoke's note about it or a reaction to it, each alone in its
-    // batch.
+    // Nor does the line that says it was asked again, Yoke's note about it, a reaction to it or what
+    // came of sending it, each alone in its batch.
     let again =
         line(serde_json::json!({"type":"asked_again","id":"i","at":6,"resent":false,"ticket":"t"}));
     let peer = |name: &str| serde_json::json!({"name":name,"project":"I"});
@@ -526,8 +537,11 @@ fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
         serde_json::json!({"type":"reaction","id":"e","at":8,"target":"reply|i|i.md","emoji":"👍",
         "on":true}),
     );
+    let came = line(
+        serde_json::json!({"type":"delivery","id":"i","at":9,"attempt":1,"state":"queued","ticket":"t"}),
+    );
     let mut log = format!("{all}{more}");
-    for new in [again, waits, reacted] {
+    for new in [again, waits, reacted, came] {
         serde_json::from_str::<crate::chat::Event>(&new).unwrap();
         log.push_str(&new);
         std::fs::write(tmp.path().join("threads/I.jsonl"), &log).unwrap();
