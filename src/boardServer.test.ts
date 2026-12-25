@@ -79,13 +79,15 @@ it("stops a Mac's work and allows it again, on the card and in the task, as each
   expect(f.el.querySelector(".card .task-id-pill")!.getAttribute("title")).toContain("Not stopped yet");
   expect(f.button()).toBeNull();
   // The keyboard goes to what the press led to, not back to the top of the page.
-  expect(document.activeElement?.textContent).toMatch(/Not stopped yet: Vera's Mac hasn't answered/);
+  expect(document.activeElement).toBe(f.el.querySelector(".drawer .task-lease-lines"));
+  expect(document.activeElement!.textContent).toMatch(/Not stopped yet: Vera's Mac hasn't answered/);
   f.set({ state: "stopped", outcome: "cancelled", allow: true });
   expect(f.card()).toBe("Stopped");
   expect(document.activeElement).toBe(f.button());
   await vi.waitFor(() => { f.button()!.click(); expect(asked(f.call).at(-1)![0]).toBe("server_allow_task"); });
   f.set({ state: "board", outcome: "cancelled", allow: false });
   expect(f.el.querySelector(".task-lease, .card-lease")).toBeNull();
+  expect(document.activeElement).toBe(f.el.querySelector(".drawer button.close"));
   f.el.remove();
 });
 
@@ -127,4 +129,16 @@ it("says on an epic's card that its Stop hasn't been answered", async () => {
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector(".epic-card .card-lease")?.textContent).toBe("Not stopped yet"));
   el.remove();
+});
+
+it("doesn't count a stopped task among those an agent may claim", async () => {
+  // Its lease ran out before the Stop, so it is back in Backlog, open.
+  const f = await takenBoard({ state: "board" });
+  const claimable = () => f.el.querySelector(".lane-claimable")!.textContent;
+  expect(claimable()).toBe("1 claimable now");
+  for (const state of ["stopping", "stopped"]) {
+    f.set({ state, outcome: state === "stopped" ? "cancelled" : null });
+    expect(claimable()).toBe("0 claimable now");
+  }
+  f.el.remove();
 });

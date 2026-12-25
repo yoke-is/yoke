@@ -1467,6 +1467,7 @@ class Board {
     })) : null;
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
     close.addEventListener("click", () => void this.close());
+    focusKeyed(close, "task-close");
     return h("div", { class: "drawer-head" }, this.idChip(id, data, heading, canvasOpen), heading, h("span", { class: "drawer-actions" }, canvas, secretLink, talk, close));
   }
 
@@ -1710,7 +1711,7 @@ class Board {
   /** How many Backlog tasks an agent's claim command may take now: fewer than Backlog when some
    *  are held, waiting on the person, kept for the host's approval or lessons. */
   private claimable(backlog: Bead[], byId: Map<string, Bead>): HTMLElement {
-    const n = backlog.filter((b) => claimableNow(b, byId)).length;
+    const n = backlog.filter((b) => claimableNow(b, byId) && !this.stopOn(b)).length;
     const count = h("p", { class: "lane-claimable", title: callOwner("Tasks an agent may claim now: open, not held, waiting on no open task, with no open child task, and not kept for you, the owner's approval, an access agents lack, or a lesson.") }, `${n} claimable now`);
     if (!this.order.size) return count;
     const note = h("p", { class: "lane-order-note" }, `${callOwner("Your tasks share one line with the owner's.")} An agent asking for its next task gets the highest priority first, then by epic order, then the oldest.`);
@@ -2763,6 +2764,7 @@ class Board {
       const status = statusColumn(known, this.beads ?? [], byId);
       const workers = this.onCards.get(b.id) ?? [];
       const responsible = workers.find((w) => w.agent.toLowerCase() === assignee.assignee?.trim().toLowerCase());
+      lease = this.leaseSection(known);
       const labels = plainLabels(known);
       const risk = this.riskPill({ ...known, labels: b.labels });
       // Agents on the task beside the one Responsible for it: nothing else on the card names them.
@@ -2780,7 +2782,6 @@ class Board {
       const waitsForPerson = needsYou(known);
       // What only the person can clear stays on the card; any other block is a button away.
       this.blockedDetail = waitsForPerson || !unblock ? null : { el: unblock, drawn: unblock.outerHTML };
-      lease = this.leaseSection(known);
       state = this.stateRow(known, byId, status, this.blockedDetail && this.blockedButton(b.id, blockedWhy(known, byId)));
       talk = this.discussionSection(assignee, byId, this.server ? this.withPosted(b.id, data.comments) : this.room ? [] : fromList ? null : splitComments(this.withPosted(b.id, data.comments)).comments);
       body = [
@@ -2833,6 +2834,12 @@ class Board {
     return JSON.stringify(Object.entries(leases).map(([id, l]) => [id, leaseLines(l, status.get(id) ?? "open", Date.now()), l.state, l.stop, l.allow]));
   }
 
+  /** The Stop that keeps every agent off an unfinished task: asked for, or done and not allowed again. */
+  private stopOn(b: Bead): TaskLease | null {
+    const l = this.server?.leases?.[b.id];
+    return l && b.status !== "closed" && (l.state === "stopping" || l.state === "stopped") ? l : null;
+  }
+
   private leaseMark(b: Bead): HTMLElement | null {
     const l = this.server?.leases?.[b.id];
     const mark = l && leaseMark(l, b.status, Date.now());
@@ -2848,9 +2855,9 @@ class Board {
     const press = act && h("button", { type: "button", class: "btn", "aria-label": `${act === "stop" ? "Stop" : "Allow again"}: ${b.title || this.label(b)}` }, act === "stop" ? "Stop" : "Allow again");
     press?.addEventListener("click", () => void this.stopOrAllow(b, act!));
     const said = h("div", { class: "task-lease-lines" }, ...lines.map((line) => h("p", {}, line)));
-    // With nothing left to press, the keyboard goes to what the press led to.
+    // With nothing left to press, the keyboard goes to what the press led to, or to Close once that has gone too.
     if (!press) said.tabIndex = -1;
-    focusKeyed(press ?? said, "task-lease");
+    focusKeyed(press ?? said, "task-lease", "task-close");
     return h("div", { class: "task-lease", "data-state": l.state }, said, press);
   }
 
@@ -2934,8 +2941,8 @@ class Board {
     const { open, ...pillOptions } = options;
     let mark = beadMark(b, this.beads ?? [], byId);
     // Its status stays In progress until someone allows it again, but nothing is to run on it: no green.
-    const stop = this.server?.leases?.[b.id];
-    if (stop && b.status !== "closed" && (stop.state === "stopping" || stop.state === "stopped")) mark = { ...mark, color: STATUS_COLOR.blocked, words: leaseMark(stop, b.status, Date.now())! };
+    const stop = this.stopOn(b);
+    if (stop) mark = { ...mark, color: STATUS_COLOR.blocked, words: leaseMark(stop, b.status, Date.now())! };
     const pill = taskIdPill({ id: b.id, column: columnOf(b, byId), mark, priority: b.priority, size: size?.code }, open ?? (() => void this.open(b.id)), { stopPropagation: true, ...pillOptions });
     if (size) pill.querySelector<HTMLElement>(".pill-size")!.title = `Size ${size.code}: ${size.meaning}`;
     return pill;
@@ -3214,16 +3221,16 @@ class Board {
   chatChanged() {
     // The same refusal reads differently once this person is let in, or either end connects or drops.
     if (this.error?.kind === "not_ready" && this.drawnOnItsWay !== onItsWay(this.project)) return this.render();
+    if (this.startReason() !== this.drawnStartReason) {
+      this.drawnStartReason = this.startReason();
+      if (this.detail) this.render();
+      return;
+    }
     if (this.leasesKey() !== this.drawnLeases) {
       this.render();
       // Whose task it is and where it stands moved with it.
       void this.reread();
       if (this.detail) void this.reload(this.detail.id);
-      return;
-    }
-    if (this.startReason() !== this.drawnStartReason) {
-      this.drawnStartReason = this.startReason();
-      if (this.detail) this.render();
       return;
     }
     // The move a task offers redraws as Share's does: asked, moving, then moved.

@@ -276,7 +276,9 @@ it('says a Stop came too late only when the server says so', async () => {
   f.answers['/leases'] = { leases: [lease({ state: 'stopping' }), lease({ task: 't2' })], seq: 5 };
   await f.start();
   f.answers['/leases'] = { leases: [], seq: 9 };
+  // The server closes the task between the two.
   f.say({ ...leaseEvent(6, 'lease.done'), data: { agent: 'app' } });
+  f.say({ type: 'event', seq: 6, at: 6, by: 'user_hana', kind: 'task', ref: 't1', data: { status: 'closed' } });
   f.say({ ...leaseEvent(7, 'stop'), data: { outcome: 'already_finished' } });
   // Work nobody stopped just ends.
   f.say({ ...leaseEvent(8, 'lease.done'), ref: 't2', data: { agent: 'app' } });

@@ -224,8 +224,9 @@ async function check(name, type, viewport, host, visitor) {
     await lease.getByText(over).waitFor();
     await until('who has it, on the open task', async () => await page.getByRole('combobox', { name: 'Responsible' }).inputValue() === 'web');
     await fits(); await shot('6-taken-over');
-    await lease.getByRole('button', { name: 'Stop: Trim the hedge' }).click();
+    await lease.getByRole('button', { name: 'Stop: Trim the hedge' }).press('Enter');
     await lease.getByText("Not stopped yet: your Mac hasn't answered, and web may still be working.").waitFor();
+    await until('the keyboard on how the Stop stands', () => page.evaluate(() => document.activeElement?.matches('.task-lease-lines')));
     await card.getByText('Not stopped yet').waitFor({ state: 'attached' });
     assert.equal((await api(host, 'GET', `${p.at}/leases`)).leases[0].state, 'stopping');
     await fits(); await shot('7-not-stopped');
