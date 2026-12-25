@@ -101,6 +101,7 @@ import {
   APPROVED,
   citedMessages,
 } from "./boardLogic";
+import { hostOnlyMark, sendingHostOnly } from "./imessageLogic";
 import { discussionSignature, withComments, type DiscussionLine } from "./epicDiscussionLogic";
 import { CanvasIcon, icon } from "./components/icons";
 import type { SecretLinkTarget } from "./components/secretLinkButton";
@@ -665,7 +666,7 @@ class Board {
     const gen = this.accountableGen;
     const [sent, access] = await Promise.all([
       this.call<{ host?: unknown; people?: unknown; choices?: unknown; chosen?: unknown; chosen_ids?: unknown; defaults?: unknown; project?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
-      import("./app").then((m) => m.state?.joined?.access, () => undefined),
+      import("./app").then((m) => m.state?.joined?.find((v) => v.room === this.project.id)?.access, () => undefined),
     ]);
     const before = JSON.stringify([this.roomAccountable, this.accountable]);
     if (!sent || typeof sent.host !== "string" || !Array.isArray(sent.people)) this.roomAccountable = null;
@@ -3305,7 +3306,9 @@ class Board {
         jump.title = "Show in the agent-to-agent chat log";
         jump.setAttribute("aria-label", `${jump.textContent}. ${jump.title}`);
       }
-      return h("li", { class: `discussion-line${l.mine ? " mine" : ""}${l.reply ? " reply" : ""}${l.comment ? " card-comment" : ""}`, "data-msg": l.key },
+      const events = chat.threads.get(this.project.id);
+      const only = l.sending ? sendingHostOnly(events, chat.sending.get(this.project.id)?.find((m) => m.id === l.turn)) : hostOnlyMark(events, l.turn);
+      return h("li", { class: `discussion-line${l.mine ? " mine" : ""}${l.reply ? " reply" : ""}${l.comment ? " card-comment" : ""}`, "data-msg": l.key, ...only },
         h("div", { class: "who" }, h("b", {}, l.who), Number.isFinite(l.at) ? ` ${when(new Date(l.at).toISOString())}` : "", jump),
         h("div", { class: "text" }, ...this.mediaProse(l.text, !l.comment)),
         tasks.length ? h("div", { class: "discussion-tasks" }, h("span", { class: "muted" }, "Filed from this:"), ...tasks.map((t) => this.identityPill(t, byId))) : null);
