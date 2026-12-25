@@ -48,9 +48,13 @@ function aliases(ids: ReadonlySet<string>): Map<string, string | null> {
 export function beadReferences(text: string, known: Iterable<string>): BeadReference[] {
   const ids = known instanceof Set ? known : new Set(known);
   return referenceTokens(text).flatMap(token => {
-    if (ids.has(token.text)) return [{ ...token, id: token.text }];
-    if (!/^(?:task|epic|bug|feature|chore)-/.test(token.text)) return [];
-    const id = aliases(ids).get(token.text);
+    const id = beadNamed(token.text, ids);
     return id ? [{ ...token, id }] : [];
   });
+}
+
+/** The bead one whole word names, by its id or its `task-abc` style alias. */
+export function beadNamed(word: string, ids: ReadonlySet<string>): string | null {
+  if (ids.has(word)) return word;
+  return /^(?:task|epic|bug|feature|chore)-/.test(word) ? aliases(ids).get(word) ?? null : null;
 }

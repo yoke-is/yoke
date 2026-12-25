@@ -31,6 +31,11 @@ describe("mentionedAgent", () => {
     expect(mentionedAgent(here, "@HAZEL", world())).toMatchObject({ name: "hazel", kind: "codex" });
   });
 
+  it("finds an Owner's own agent by its @name, with what runs it", () => {
+    const owned = { handle: "finch-dana", project: "", label: "finch (Dana's agent)", owned: { member: "m1", owner: "Dana", name: "finch", runtime: "codex" } };
+    expect(mentionedAgent(here, "@Finch-Dana", world({ known: [owned] }))).toEqual({ project: "", agent: null, name: "finch-dana", kind: "codex" });
+  });
+
   it("finds this project's Concierge by the name shown for it", () => {
     expect(mentionedAgent(here, "@ad", world())).toMatchObject({ project: "yoke", name: "AD", kind: "claude" });
   });
