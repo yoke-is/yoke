@@ -23,9 +23,9 @@ import { newMessageId } from "./messageIdLogic";
 import { hasCompactMemoryId, withMemoryKeys } from "./memoryIdLogic";
 import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
-import { cooksOf } from "./agentLogic";
+import { conciergeName, cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
-import { callOwner, isGuestIn, joinedIn, ownProjects, roleIn, viewerIn } from "./role";
+import { callOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
 import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
@@ -523,9 +523,16 @@ function bodyFor(text: string, cook: string): string {
   return leading?.[1].toLowerCase() === cook.toLowerCase() ? text.slice(leading[0].length) : text;
 }
 
+/** Whether `context` quotes what one of `p`'s agents, not its Concierge, answered. */
+export function answersAgent(p: Project, context: string | undefined): boolean {
+  const reply = decodeReply(context);
+  return !!reply?.source.startsWith("reply|") && !!threadTurns(p.id).find((t) => t.id === reply.id)?.cook;
+}
+
 /**
  * Who a draft in `p`'s composer would reach if sent now, by the labels the thread will show, when
- * that isn't `p`'s Concierge alone: worked out as `sendMessage` does, from the same `text` (the
+ * that isn't `p`'s Concierge alone (named too to an invited person whose words answer an agent and
+ * go to the Concierge instead): worked out as `sendMessage` does, from the same `text` (the
  * message as it will go, references and attachments included), `recipientText` (the words typed)
  * and `context` (a chosen Reply). Empty for the Concierge, Help, or a Plow bot.
  */
@@ -537,7 +544,9 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
   if (isGuestIn(p.id)) {
     const { target: g } = guestTarget(p, text, recipientText, context, true, true);
     // A bare @name is refused on send, so it reaches no one.
-    return g.kind === "cook" && saysSomething(g.body) ? [g.label] : [];
+    if (g.kind === "cook") return saysSomething(g.body) ? [g.label] : [];
+    // Nor does one to the Concierge from a channel that doesn't hold it.
+    return g.kind === "kitchen" && !onServer(p.id) && !limitedChannel(p.id) && answersAgent(p, context) ? [conciergeName(p)] : [];
   }
   const groups = agentGroups(p);
   if (goesToHelp(p, text, recipientText, groups, true)) return [];
