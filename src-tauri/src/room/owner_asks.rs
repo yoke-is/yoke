@@ -267,7 +267,11 @@ impl HostRoom {
         let Asked { ask, person, .. } = &self.room.asked[at];
         let agent = &ask.agent;
         let (role, text) = match state {
-            AskState::Working => ("note", format!("{agent} has this and will answer here.")),
+            // Also while their Mac asks them to confirm it, or another message is ahead of it.
+            AskState::Working => (
+                "note",
+                format!("{person}'s Mac has this for {agent}. The answer comes here."),
+            ),
             AskState::Answered { text } => ("bot", text.clone()),
             AskState::Waiting => (
                 "note",

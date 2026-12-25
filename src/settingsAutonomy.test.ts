@@ -75,7 +75,7 @@ it("shows the level's own answer to who can task my agents until it's changed, a
  // One person let through for one agent is let through whatever this says.
  expect(el.querySelector('#others-task-help')?.textContent).toContain("Off, each message waits for your Approve, except from people you let through for one agent in its Autonomy");
  // The node asks before it wakes an agent, whatever this says.
- expect(el.querySelector('#others-task-help')?.textContent).toContain("this Mac asks for your Touch ID or password");
+ expect(el.querySelector('#others-task-help')?.textContent).toContain("this Mac can first ask for your Touch ID or password. One yes covers your other agents in the same project and folder too");
  expect(el.querySelector('#others-task-help')?.textContent).not.toContain("at once");
  await save();
  expect(f.saved().others_task).toBeNull();

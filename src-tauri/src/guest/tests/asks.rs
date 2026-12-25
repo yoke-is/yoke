@@ -222,7 +222,10 @@ fn a_message_reaches_an_owners_agent_and_its_answer_comes_back_under_its_name() 
     t.trade();
     assert_eq!(
         t.last(),
-        pair_of("note", "scout has this and will answer here.")
+        pair_of(
+            "note",
+            "Sam's Mac has this for scout. The answer comes here."
+        )
     );
     node.answers("It is green.");
     t.step(&node);
@@ -234,7 +237,7 @@ fn a_message_reaches_an_owners_agent_and_its_answer_comes_back_under_its_name() 
             (
                 "note".into(),
                 "scout (Sam's agent)".into(),
-                "scout has this and will answer here.".to_string()
+                "Sam's Mac has this for scout. The answer comes here.".to_string()
             ),
             (
                 "bot".into(),
@@ -288,7 +291,7 @@ fn a_message_waits_for_the_agents_owner_who_approves_or_declines_it() {
     assert_eq!(t.last(), pair_of("note", "Sam declined this for scout."));
     let under_way = |t: &Two| {
         (t.thread().iter())
-            .filter(|l| l.2 == "scout has this and will answer here.")
+            .filter(|l| l.2 == "Sam's Mac has this for scout. The answer comes here.")
             .count()
     };
     assert_eq!(under_way(&t), 1, "Approve says it started");
@@ -512,8 +515,17 @@ fn the_hosts_stop_reaches_a_message_its_owner_is_still_asked_about() {
     t.kim_asks("one", None).unwrap();
     // Looked at again soon, not as late as a node that can't be asked.
     assert!(!t.step(&node).troubled);
-    t.h.stop_owner_agent("m1", "Scout", &t.sous).unwrap();
     t.trade();
+    // Sam may still say no, so it doesn't say that scout has it.
+    assert_eq!(
+        t.last(),
+        pair_of(
+            "note",
+            "Sam's Mac has this for scout. The answer comes here."
+        )
+    );
+    let frames = t.h.stop_owner_agent("m1", "Scout", &t.sous).unwrap();
+    t.deliver(frames);
     t.step(&node);
     let run = node.messages.borrow()[0].0.clone();
     assert_eq!(*node.stopped.borrow(), [run]);
@@ -967,7 +979,10 @@ fn an_agent_that_cant_answer_says_why_without_its_macs_details() {
         t.trade();
         assert_eq!(
             t.last(),
-            pair_of("note", "scout has this and will answer here.")
+            pair_of(
+                "note",
+                "Sam's Mac has this for scout. The answer comes here."
+            )
         );
     }
     t.step(&node);
