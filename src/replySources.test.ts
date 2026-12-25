@@ -47,3 +47,11 @@ it("reads the message asked for and no other, and one whose id ends as an answer
   expect(sourceAt(events, "X#2")).toMatchObject({ id: "X#2", source: "message|X#2", text: "Odd" });
   expect(sourceAt(events, "O1#7")).toBeNull();
 });
+it("quotes a researcher's findings, apart from the lead's answer in the same words", () => {
+  const findings: ChatEvent = { ...final, at: 2, file: "f1.md", is_final: false, from: "researcher-1" };
+  const events = [sent, findings, final];
+  const ref = sourceAt(events, "A#0")!;
+  expect(ref).toEqual({ id: "A", source: "reply|A|f1.md", from: "researcher-1", text: "Answer" });
+  expect(sourceAnchor(events, ref)).toBe("A#0");
+  expect(sourceAt(events, "A#1")).toMatchObject({ source: "reply|A|A.md", from: "AD" });
+});

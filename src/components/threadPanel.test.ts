@@ -362,6 +362,43 @@ describe("the thread panel", () => {
     }
   });
 
+  it.each(["host", "guest"])("quotes a researcher's findings, and names the Concierge who gets the reply, for the %s", async (role) => {
+    const s = app.state as Record<string, unknown>;
+    app.state.status.set("p", { kitchen_id: "k", agents: [["sous", "sous"], ["vale", "eng"], ["researcher-1", "researcher"]].map(([name, r]) => ({ name, role: r, state: "idle", active: null })) });
+    call.mockImplementation(async (cmd, a) => (cmd === "chat_send" ? { type: "sent", id: `new${next++}`, at: Date.now(), text: a!.text, context: a!.context, to: "p", label: "AD" } : null));
+    try {
+      s.role = role;
+      if (role === "guest") s.joined = [{ room: "p", member: "sam", name: "Sam", access: "collaborator", admitted: true, connected: true, host_online: true, outbox: [], host: { name: "Dan" } }];
+      const { chat, draw, to } = await start();
+      const now = Date.now();
+      const viewer = role === "guest" ? { id: "sam", name: "Sam", role: "guest" } : { name: "", role: "host" };
+      chat.threads.set("p", [
+        sent("a", 1, "Which logo?"), { ...answer("a", 2, "The blue one tested best."), file: "f1.md", is_final: false, from: "researcher-1" }, answer("a", 3, "Blue."),
+        // Another agent's question to the viewer is newer: the reply still doesn't go there.
+        sent("v", now - 2, "@vale build it", { cook: "vale", label: "vale", author: viewer }), answer("v", now - 1, "Which branch?"),
+      ] as never);
+      await to("a");
+      document.querySelector<HTMLButtonElement>(".thread-panel [data-msg='a#0'] .message-reply")!.click();
+      draw();
+      await flush();
+      expect(document.querySelector(".thread-panel .reply-quote")?.textContent).toContain("The blue one tested best.");
+      expect(box().placeholder).toMatch(/^Reply to AD…/);
+      write("How many people?");
+      expect(document.querySelector<HTMLElement>(".composer-to")!.textContent).toBe("Goes to AD");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      const went = await vi.waitFor(() => {
+        expect(sends()).toHaveLength(1);
+        return sends()[0] as { cook?: string; context?: string };
+      });
+      expect(went.cook).toBeUndefined();
+      expect(decodeReply(went.context)).toMatchObject({ id: "a", source: "reply|a|f1.md", from: "researcher-1" });
+    } finally {
+      s.role = "host";
+      delete s.joined;
+      app.state.status.clear();
+    }
+  });
+
   it("names nobody for an invited person's reply that would be refused: its agent has left, in a channel without the Concierge", async () => {
     const s = app.state as Record<string, unknown>;
     app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }] });

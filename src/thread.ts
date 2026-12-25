@@ -670,14 +670,15 @@ export function addressedCook(text: string, cooks: readonly Cook[]): Cook | unde
 export const ANSWER_WINDOW_MS = 10 * 60_000;
 
 /**
- * The cook in `here` whose message `viewer`'s next message answers: the one a chosen Reply quotes,
- * else the one whose final reply, ending in a question asked in the last `ANSWER_WINDOW_MS`, is the
- * newest thing in the thread and answers a message `viewer` sent it.
+ * The cook in `here` whose message `viewer`'s next message answers: the one a chosen Reply quotes
+ * (none when the message quoted was the Concierge's to answer), else the one whose final reply,
+ * ending in a question asked in the last `ANSWER_WINDOW_MS`, is the newest thing in the thread and
+ * answers a message `viewer` sent it.
  */
 export function answeredCook(thread: Turn[], here: string, viewer: Author, reply: { id: string; source: string } | null | undefined, now: number): string | undefined {
   if (reply) {
     const quoted = thread.find((t) => t.id === reply.id);
-    if (quoted?.cook && quoted.to === here && !reply.source.startsWith("message|")) return quoted.cook;
+    if (quoted?.to === here && !reply.source.startsWith("message|")) return quoted.cook;
   }
   let last: Turn | undefined;
   let lastSeen = -Infinity;

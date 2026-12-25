@@ -6,7 +6,7 @@ import { quoteText, compactQuote, type ReplyReference } from "./replyLogic";
 type Row = Omit<ReplyReference, "text"> & { anchor: string; part: Turn | ReplyPart };
 const same = (event: ChatEvent, part: ReplyPart): boolean => {
   if (!("text" in event) || event.at !== part.at || event.text !== part.text) return false;
-  if (event.type === "reply") return event.is_final === part.isFinal && !part.from;
+  if (event.type === "reply") return event.is_final === part.isFinal && event.from === part.from;
   if (event.type === "posted") return part.isFinal && !part.from;
   return event.type === "bot" && event.role === "bot" && event.from === part.from;
 };
