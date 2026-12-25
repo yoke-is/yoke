@@ -984,10 +984,9 @@ pub struct Threads {
     read: std::sync::atomic::AtomicU64,
 }
 
-/// What a sender is told of a post an automatic review holds back.
-const HELD_BY_REVIEW: &str = "Yoke is holding this: an automatic review of this project may still be running. It goes out once the review ends, so don't post it again.";
-/// And of one Stop does. A review can start while the outbox is read, so it names that too.
-const HELD_BY_STOP: &str = "Yoke is holding this: everything is stopped, or an automatic review of this project is running. It goes out after that, so don't post it again.";
+/// What a sender is told of a post Stop or an automatic review holds back. Both can at once, and
+/// either can start while the outbox is read, so it names both.
+const HOLD: &str = "Yoke is holding this while everything is stopped or an automatic review of this project may still be running. It goes out after that, so don't post it again.";
 
 /// What a sender is told of a post that `error` kept from being finished.
 fn unfinished(error: &BridgeError) -> String {
@@ -1005,8 +1004,6 @@ enum Left {
     Unsettled,
     /// Still claimed, and why.
     Waits(String),
-    /// Still claimed, with a note already beside it.
-    Noted,
     /// Moved to `sent/`.
     Gone,
 }
@@ -1024,9 +1021,6 @@ impl Claimed {
     }
     fn waits(&mut self, file: &str, why: impl Into<String>) {
         self.0.insert(file.into(), Left::Waits(why.into()));
-    }
-    fn noted(&mut self, file: &str) {
-        self.0.insert(file.into(), Left::Noted);
     }
     fn gone(&mut self, file: &str) {
         self.0.insert(file.into(), Left::Gone);
@@ -2498,7 +2492,11 @@ impl Threads {
         let _done = Done(&self.polling, key);
         let mut errors = Vec::new();
         if let Ok(project) = bridge.store().get_project(thread) {
-            let read = self.poll_outbox(bridge, thread, &project, held, deliver);
+            let (read, unclaimed) = match self.poll_outbox(bridge, thread, &project, held, deliver)
+            {
+                Ok(unclaimed) => (Ok(()), unclaimed.map_or(Ok(()), Err)),
+                Err(error) => (Err(error), Ok(())),
+            };
             // The inboxes are on the same Mac: one that just didn't answer isn't asked again.
             let left = match read {
                 Err(ref error) if silent(error) => Ok(()),
@@ -2509,7 +2507,7 @@ impl Threads {
             } else {
                 Ok(())
             };
-            let failed: Vec<_> = [read, left, directory]
+            let failed: Vec<_> = [read, unclaimed, left, directory]
                 .into_iter()
                 .filter_map(|done| Some(done.err()?.to_string()))
                 .collect();
@@ -2541,7 +2539,8 @@ impl Threads {
     }
 
     /// Reads the project's outbox and sends what it holds. Every file read has gone when this
-    /// returns, or has a note beside it saying why it waits (`note_held`).
+    /// returns, or has a note beside it saying why it waits (`note_held`). Answers with what kept a
+    /// file from being claimed, which holds back nothing else.
     fn poll_outbox(
         &self,
         bridge: &KitchenBridge,
@@ -2549,10 +2548,10 @@ impl Threads {
         project: &Project,
         held: bool,
         deliver: &dyn Fn() -> bool,
-    ) -> Result<()> {
+    ) -> Result<Option<BridgeError>> {
         let (posts, unclaimed) = bridge.poll_outbox(project)?;
         let mut claimed = Claimed::new(&posts);
-        // A file that left some other way took its note with it: a later one of its name gets its own.
+        // One whose file left some other way is dropped: a later file of its name gets its own.
         self.outbox_notes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -2561,9 +2560,9 @@ impl Threads {
                     .is_none_or(|file| claimed.0.contains_key(file))
             });
         let done = self.send_outbox(bridge, thread, project, held, deliver, posts, &mut claimed);
-        // The notes go to the Mac the posts came from: once it doesn't answer, they wait for a read
-        // it answers.
-        let mut answers = done.as_ref().map_or_else(|e| !silent(e), |()| true);
+        // The notes go to the Mac the posts came from. Once one gets no answer, the rest wait for the
+        // next read. An error in `done` isn't reason enough: a slow `kitchen` gives the same one.
+        let mut answers = true;
         for (file, left) in claimed.0 {
             let why = match (left, &done) {
                 (Left::Gone, _) => {
@@ -2572,12 +2571,11 @@ impl Threads {
                 }
                 (Left::Waits(why), _) => why,
                 (Left::Unsettled, Err(error)) => unfinished(error),
-                (Left::Noted | Left::Unsettled, _) => continue,
+                (Left::Unsettled, Ok(())) => continue,
             };
             answers = answers && self.note_held(bridge, project, &file, &why);
         }
-        done?;
-        unclaimed.map_or(Ok(()), Err)
+        done.map(|()| unclaimed)
     }
 
     /// Leaves `why` beside `project`'s outbox file `file`, which Yoke still holds: once, and again
@@ -2631,7 +2629,6 @@ impl Threads {
         read: Vec<Outgoing>,
         claimed: &mut Claimed,
     ) -> Result<()> {
-        let hold = if held { HELD_BY_REVIEW } else { HELD_BY_STOP };
         let mut posts = Vec::new();
         // Read once: an unreadable project list holds back only Plow handoffs, which stay in
         // the outbox for the next poll, never the ordinary posts beside them.
@@ -2644,7 +2641,7 @@ impl Threads {
         for post in read {
             if let Some((alias, body)) = plow_request(&post.text) {
                 if !deliver() {
-                    claimed.waits(&post.file, hold);
+                    claimed.waits(&post.file, HOLD);
                     if held {
                         let id = format!("plow-outbox-{}-held", post.file);
                         let key = format!("{thread}/{id}");
@@ -2792,7 +2789,7 @@ impl Threads {
                 if post.text.starts_with(memory::MARKER) {
                     // It writes to the project server, so it waits for Resume like a request.
                     if !deliver() {
-                        claimed.waits(&post.file, hold);
+                        claimed.waits(&post.file, HOLD);
                         continue;
                     }
                     if memory_waits {
@@ -2823,7 +2820,7 @@ impl Threads {
                 if post.text.starts_with(crate::prompt_route::MARKER) {
                     // It presses a key on an agent's screen, so it waits for Resume.
                     if !deliver() {
-                        claimed.waits(&post.file, hold);
+                        claimed.waits(&post.file, HOLD);
                         continue;
                     }
                     match crate::prompt_route::settle(bridge, project, &post, deliver) {
@@ -2840,7 +2837,7 @@ impl Threads {
                             files.push(post.file);
                         }
                         // Stop came while it was being carried out: it waits for Resume too.
-                        Err(_) if !deliver() => claimed.waits(&post.file, hold),
+                        Err(_) if !deliver() => claimed.waits(&post.file, HOLD),
                         Err(error) => {
                             claimed.waits(&post.file, unfinished(&error));
                             failed.get_or_insert(error);
@@ -2852,7 +2849,7 @@ impl Threads {
                     // Checking its sender can read the roster on another Mac, so it waits for
                     // Resume. The chat says nothing of it: it only shows on its message once read.
                     if !deliver() {
-                        claimed.waits(&post.file, hold);
+                        claimed.waits(&post.file, HOLD);
                         continue;
                     }
                     let known = |name: &str| match agent::member(bridge, project, name) {
@@ -2872,7 +2869,7 @@ impl Threads {
                 let mut from = None;
                 if post.text.starts_with(agent::MARKER) {
                     if !deliver() {
-                        claimed.waits(&post.file, hold);
+                        claimed.waits(&post.file, HOLD);
                         if let Err(error) = self.held_agent_note(thread, &post) {
                             failed.get_or_insert(error);
                         }
@@ -2884,13 +2881,13 @@ impl Threads {
                         from = cook;
                     } else {
                         match self.agent_outbox(bridge, project, &post, deliver) {
-                            Ok(true) => self.held_agent_sent(thread, &post),
-                            Ok(false) => {
-                                // Stopped on the way, or paused, which says so itself.
-                                match deliver() {
-                                    true => claimed.noted(&post.file),
-                                    false => claimed.waits(&post.file, hold),
-                                }
+                            Ok(agent::Outcome::Settled) => self.held_agent_sent(thread, &post),
+                            Ok(agent::Outcome::Stopped) => {
+                                claimed.waits(&post.file, HOLD);
+                                continue;
+                            }
+                            Ok(agent::Outcome::Paused) => {
+                                claimed.waits(&post.file, agent::paused_hold());
                                 continue;
                             }
                             Err(error) => {
@@ -2935,7 +2932,7 @@ impl Threads {
                                 agent::tell_session(bridge, project, from, request, &why, deliver);
                                 files.push(post.file);
                             } else {
-                                claimed.waits(&post.file, hold);
+                                claimed.waits(&post.file, HOLD);
                             }
                             continue;
                         }
@@ -6351,6 +6348,11 @@ exit 5
         assert!(!events.iter().any(|e| matches!(e, Event::Bot { .. })));
         assert!(!calls.exists());
         assert!(!outbox.join("sent/a-work.md").exists());
+        let held = fs::read_to_string(outbox.join("claimed/a-work.md.held")).unwrap();
+        assert!(
+            held.contains("couldn't read its list of projects"),
+            "{held}"
+        );
     }
 
     #[test]

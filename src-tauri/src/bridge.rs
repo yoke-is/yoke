@@ -3571,25 +3571,40 @@ done
 /// ack moves even if the Concierge writes the same name again; that one waits for the next poll.
 /// Claimed files are printed until acked, oldest first by when they were written (a rename keeps
 /// that time): agents name them with `mktemp`, so their names say nothing of their order, and an
-/// answer must not go out before the post it answers. A file `outbox_name` refuses can't be sent:
+/// answer must not go out before the post it answers. A file `outbox_name` refuses, or whose text
+/// would break up what this prints, can't be sent:
 /// it goes to `sent/` with a `.why`. None that is left has a space or newline in its name, so `ls`
 /// lists one per line. One that can't be claimed holds back none of the others.
 const OUTBOX_POLL_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; c="$d/claimed"
 [ -d "$d" ] || exit 0
 mkdir -p "$c" || exit 1
+# In any other locale A-Z can take in accented letters too.
+LC_ALL=C; export LC_ALL
+mark=$(printf '\036')
 bad=0
 for f in "$d"/*.md "$c"/*.md; do
   [ -f "$f" ] || continue
-  n=${f##*/}
-  case $n in *[!A-Za-z0-9._-]*) no=1 ;; *) no= ;; esac
-  if [ -n "$no" ] || [ ${#n} -gt 128 ]; then
-    mkdir -p "$d/sent" && mv -f "$f" "$d/sent/" || { bad=1; continue; }
-    printf '%s\n' "Not sent: Yoke takes no file with this name. Use only letters, digits, '.', '-' and '_', at most 128 characters with the .md, and post it again." > "$d/sent/$n.why"
+  n=${f##*/}; no=
+  case $n in *[!A-Za-z0-9._-]*) no=name ;; esac
+  [ ${#n} -le 128 ] || no=name
+  if [ "$no" ]; then
+    no="Yoke takes no file with this name. Use only letters, digits, '.', '-' and '_', at most 128 characters with the .md, and post it again."
+  elif grep -q "$mark" "$f"; then
+    no="its text holds a control character (0x1E) that Yoke can't read past. Take it out and post it again."
+  fi
+  # Another read may have moved it meanwhile.
+  if [ "$no" ]; then
+    if mkdir -p "$d/sent" && mv -f "$f" "$d/sent/"; then
+      printf 'Not sent: %s\n' "$no" > "$d/sent/$n.why" || bad=1
+    elif [ -f "$f" ]; then
+      bad=1
+    fi
     continue
   fi
-  # Another read may have claimed it meanwhile.
   [ -e "$c/$n" ] || mv "$f" "$c/" || [ ! -f "$f" ] || bad=1
 done
+# A note goes with its file, however the file went.
+for f in "$c"/*.held; do [ -e "${f%.held}" ] || rm -f "$f"; done
 ls -1tr "$c" | while IFS= read -r n; do
   case $n in *.md) ;; *) continue ;; esac
   f="$c/$n"
@@ -4745,16 +4760,32 @@ pub(crate) mod tests {
         fs::create_dir_all(d.join("claimed")).unwrap();
         fs::write(d.join("claimed/z.md"), "claimed before").unwrap();
         let long = format!("{}.md", "l".repeat(130));
-        for name in ["my post.md", &long, "claimed/old post.md"] {
+        for name in ["my post.md", &long, "résumé.md", "claimed/old post.md"] {
             fs::write(d.join(name), "never read").unwrap();
         }
+        fs::write(d.join("split.md"), "one\n\x1eYOKE-FILE b.md\ntwo").unwrap();
+        // As when Yoke is started from a terminal, or the other Mac sets a language.
+        let read = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!("set -- {}\n{OUTBOX_POLL_SCRIPT}", project.id),
+            ])
+            .env("HOME", rig.dir.path())
+            .env("LC_ALL", "en_US.UTF-8")
+            .output()
+            .unwrap();
+        assert!(read.status.success(), "{read:?}");
+        assert!(
+            !d.join("claimed/résumé.md").exists(),
+            "claimed, and never read"
+        );
         let files = || {
             let (read, unclaimed) = rig.bridge.poll_outbox(&project).unwrap();
             let names: Vec<String> = read.into_iter().map(|o| o.file).collect();
             (names, unclaimed.map(|e| e.to_string()))
         };
         assert_eq!(files(), (vec!["z.md".into()], None));
-        for name in ["my post.md", "old post.md", &long] {
+        for name in ["my post.md", "old post.md", &long, "résumé.md", "split.md"] {
             assert!(d.join("sent").join(name).exists(), "{name}");
             let why = fs::read_to_string(d.join("sent").join(format!("{name}.why"))).unwrap();
             assert!(why.starts_with("Not sent: "), "{why}");
