@@ -32,7 +32,7 @@ describe("keeping chat in the Library", () => {
   it("keeps a reply as text titled by its first line, and says so", async () => {
     keepMessageAction("p1", "t1#0", () => "## The plan\n\nDo it.")!();
     await flush();
-    expect(call).toHaveBeenCalledWith("library_add", { id: "p1", item: { kind: "text", title: "The plan", text: "## The plan\n\nDo it." } });
+    expect(call).toHaveBeenCalledWith("library_add", { id: "p1", item: { kind: "text", title: "The plan", text: "## The plan\n\nDo it." }, message: "t1#0" });
     expect(kept).toHaveBeenCalledWith("p1", item);
     expect(toasts).toEqual(["Kept The plan in the Library."]);
   });
