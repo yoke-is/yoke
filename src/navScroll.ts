@@ -2,10 +2,14 @@
 // takes the scrolled boxes of the place they leave off the page before anyone could ask. The chat's
 // own thread isn't here: it keeps the reader's place by message (chatView.ts `readingPlace`).
 
-export interface Spot { top: number; left: number; /** At its end, in a thread, which goes on growing. */ end?: true }
+export interface Spot { top: number; left: number; /** At its end, in a thread or a card's chat, which go on growing. */ end?: true }
 export type Spots = Map<string, Spot>;
 
-const BOXES = ["main", ".board-main", ".lane-cards", ".task-panel-content", ".thread-list", ".mem-saved", ".mem-timeline", ".mem-plex-viewport", ".shipped-list"];
+const BOXES = ["main", ".board-main", ".lane-cards", ".task-meta", ".task-chat", ".thread-list", ".mem-saved", ".mem-timeline", ".mem-plex-viewport", ".shipped-list"];
+/** These open at their newest message. */
+const ENDS = [".thread-list", ".task-chat"];
+/** Told to a box put back above its end, so it doesn't follow what is new there. */
+export const HELD = "yoke-scroll-held";
 /** How long a place has to load what it was scrolled over. */
 const RETURN_MS = 10_000;
 const AT_END_PX = 24;
@@ -37,7 +41,7 @@ function boxes(): Map<string, HTMLElement> {
 }
 
 function spot(el: HTMLElement): Spot {
-  const end = el.matches(".thread-list") && el.scrollHeight - el.clientHeight - el.scrollTop <= AT_END_PX;
+  const end = el.matches(ENDS.join(",")) && el.scrollHeight - el.clientHeight - el.scrollTop <= AT_END_PX;
   return { top: el.scrollTop, left: el.scrollLeft, ...(end && { end: true as const }) };
 }
 
@@ -67,13 +71,14 @@ function putBack() {
   for (const [key, to] of returning) {
     const el = there.get(key);
     if (!el) {
-      // Its box comes at the top by itself, but for a thread's, which opens at its end.
-      if (!to.top && !to.left && !key.startsWith('[".thread-list"')) returning.delete(key);
+      // Its box comes at the top by itself, but for one that opens at its end.
+      if (!to.top && !to.left && !ENDS.includes(JSON.parse(key)[0])) returning.delete(key);
       continue;
     }
     const top = to.end ? el.scrollHeight - el.clientHeight : to.top;
     // Read back: a box still too short takes less than it is given.
     if (Math.abs(el.scrollTop - top) > 1) el.scrollTop = top;
+    if (!to.end) el.dispatchEvent(new Event(HELD));
     if (Math.abs(el.scrollLeft - to.left) > 1) el.scrollLeft = to.left;
     if (Math.abs(el.scrollTop - top) <= 1 && Math.abs(el.scrollLeft - to.left) <= 1) returning.delete(key);
   }

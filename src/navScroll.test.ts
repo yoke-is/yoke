@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
-import { bringBack, newPlace, spots, watchScroll } from "./navScroll";
+import { bringBack, HELD, newPlace, spots, watchScroll } from "./navScroll";
 
 let frames: (() => void)[] = [];
 vi.stubGlobal("requestAnimationFrame", (f: () => void) => frames.push(f));
@@ -61,16 +61,22 @@ it("leaves a page alone once the person scrolls it, but not for the rest of the 
   expect(main.scrollTop).toBe(100);
 });
 
-it("brings a thread read from its top back there, though it opens at its end", async () => {
-  /** A thread's list opened at its end, 500 px down. */
+it.each(["thread-list", "task-chat"])("brings a %s read from its top back there, though it opens at its end", async (kind) => {
+  /** One opened at its end, 500 px down. */
   const open = () => {
     const list = document.body.appendChild(document.createElement("div"));
-    list.className = "thread-list";
+    list.className = kind;
+    list.addEventListener(HELD, held);
     Object.defineProperties(list, { scrollHeight: { value: 800 }, clientHeight: { value: 300 } });
     list.scrollTop = 500;
     return list;
   };
+  const held = vi.fn();
+  open();
+  newPlace();
+  const atEnd = spots();
   open().scrollTop = 0;
+  document.body.firstElementChild!.remove();
   newPlace();
   const kept = spots();
   document.body.replaceChildren();
@@ -79,4 +85,11 @@ it("brings a thread read from its top back there, though it opens at its end", a
   const list = open();
   frame();
   expect(list.scrollTop).toBe(0);
+  // Its owner stops following what is new; one left at its end goes on doing that.
+  expect(held).toHaveBeenCalled();
+  held.mockClear();
+  bringBack(atEnd);
+  await Promise.resolve();
+  expect(list.scrollTop).toBe(500);
+  expect(held).not.toHaveBeenCalled();
 });

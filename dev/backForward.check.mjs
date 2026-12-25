@@ -37,7 +37,7 @@ const look = (page) => page.evaluate(() => {
     chat: at('.thread'),
     thread: at('.thread-panel .thread-list'),
     task: document.querySelector('.task-panel-content')?.dataset.scrollScope.split(':').at(-1) ?? null,
-    panel: ((el) => el && Math.round(el.scrollTop))(document.querySelector('.task-panel-content')),
+    panel: ((el) => el && [...el.querySelectorAll('.task-meta, .task-chat')].map((box) => Math.round(box.scrollTop)))(document.querySelector('.task-panel-content')),
     main: document.querySelector('main')?.className.split(' ')[0] ?? null,
   };
 });
@@ -113,16 +113,17 @@ async function run(engine) {
     await page.locator(`.thread-panel [data-msg="r8"] [data-bead-id="${TASK}"] button`).first().click();
     await page.waitForFunction((id) => document.querySelector('.task-panel-content')?.dataset.scrollScope.endsWith(`:${id}`), TASK);
     await settle();
-    await page.evaluate(() => { document.querySelector('.task-panel-content').scrollTop = 140; });
+    // What the card is about, and its chat, which opens at its end: each scrolls by itself.
+    const inCard = () => page.evaluate(() => { document.querySelector('.task-meta').scrollTop = 40; document.querySelector('.task-chat').scrollTop = 30; });
+    const newest = (await look(page)).panel[1];
+    await inCard();
     await settle();
     const task = await look(page);
-    assert.equal(task.panel, 140, 'the card is long enough to scroll');
+    assert.deepEqual(task.panel, [40, 30], 'the card is long enough to scroll');
+    assert.ok(newest > 60, `its chat opens at its end, ${newest} px down`);
     await shot('3-task');
     // 4. Its epic.
-    await page.locator('.task-panel-content').evaluate((el) => { el.scrollTop = 0; });
     const toEpic = page.locator(`.task-panel-content [data-bead-id="${EPIC}"] button, .task-panel-content .epic-discussion-open`).first();
-    await page.evaluate(() => { document.querySelector('.task-panel-content').scrollTop = 140; });
-    await settle();
     await toEpic.evaluate((b) => b.click());
     await page.waitForFunction((id) => document.querySelector('.task-panel-content')?.dataset.scrollScope.endsWith(`:${id}`), EPIC);
     await settle();
