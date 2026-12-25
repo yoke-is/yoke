@@ -302,8 +302,8 @@ function fenceBreak(text: string, block: FormatSpan): DraftEdit | null {
 export function aboveBlock(text: string, at: number): { at: number; lead: string } | null {
   const line = linesAt(text, at, at)[0];
   const block = formatSpans(text).find((s) => s.kind === "fence" && s.close && line.start <= s.start && s.start < line.end);
-  const [, lead, ahead] = (block && OPENS.exec(text.slice(line.start, line.end))) ?? [];
-  return lead === undefined || ahead || at < line.start + lead.length ? null : { at: line.start, lead };
+  const [, lead, ahead, , after] = (block && OPENS.exec(text.slice(line.start, line.end))) ?? [];
+  return lead === undefined || ahead || !isTag(after) ? null : { at: line.start, lead };
 }
 
 /** Whether `text` ends on a code block's closing line, where the chat draws no words. */
@@ -315,10 +315,13 @@ export function endsInFence(text: string): boolean {
  *  the fence, and what comes after. */
 const OPENS = /^((?: {0,3}>(?: |$))*\s*)([`~]{0,2}[^\s`~][^`~]*)?(`{3,}|~{3,})([^]*)$/;
 
+/** Whether what comes after an opening fence is no more than a language. */
+const isTag = (after: string) => /^\s*[!-~]*\s*$/.test(after) && !/[@,:;!?]/.test(after);
+
 /** What typing at `caret` leaves to do on a code block's opening line, for the words to go above it.
- *  Ahead of the fence they would break the block. After it the chat reads one word as the language and
- *  draws none. */
-function aboveFence(text: string, caret: number, ends: Ends): Followed | null {
+ *  `was`: the draft before. Ahead of the fence they would break the block. After it the chat reads one word as the language and
+ *  draws none, but a line that already held more was put in with its block, and stays. */
+function aboveFence(was: string, text: string, caret: number, ends: Ends): Followed | null {
   const line = linesAt(text, caret, caret)[0];
   const [, lead, ahead, fence, after] = OPENS.exec(text.slice(line.start, line.end)) ?? [];
   // Backticks after it can be inline code still being typed.
@@ -333,13 +336,14 @@ function aboveFence(text: string, caret: number, ends: Ends): Followed | null {
   };
   if (ahead) return caret === from + ahead.length ? put(ahead, fence + after, caret) : null;
   const words = after.trimStart();
-  if (/^[!-~]*\s*$/.test(words) && !/[@,:;!?]/.test(words) || caret <= line.end - words.length) return null;
+  const before = OPENS.exec(was.slice(line.start).split("\n", 1)[0])?.[4];
+  if (isTag(words) || (before && !isTag(before)) || caret <= line.end - words.length) return null;
   return put(words, fence, from + words.length - (line.end - caret));
 }
 
 /** What typing at `caret` leaves to do on a code block's fences, so that the words show. */
-export function offFence(text: string, caret: number, ends: Ends): Followed | null {
-  return belowFence(text, caret, ends) ?? aboveFence(text, caret, ends);
+export function offFence(was: string, text: string, caret: number, ends: Ends): Followed | null {
+  return belowFence(text, caret, ends) ?? aboveFence(was, text, caret, ends);
 }
 
 /** The words after a closing fence, as `offFence` moves them. */

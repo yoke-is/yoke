@@ -489,7 +489,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     }
     // The chat draws no words on a code block's fences, so they get a line of their own.
     if (opts.format && !isComposing && /^insert(?!Replacement|Composition)/.test(inputType) && text.selectionStart === text.selectionEnd) {
-      const off = offFence(text.value, text.selectionEnd, ends);
+      const off = offFence(was, text.value, text.selectionEnd, ends);
       if (off) apply(off, true);
     }
     drawDraft();

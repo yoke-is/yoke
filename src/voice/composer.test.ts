@@ -857,7 +857,10 @@ describe("the format buttons", () => {
       ["```Run¦\nnpm ci\n```", " t", "Run t¦\n```\nnpm ci\n```"],
       ["```App¦\nnpm ci\n```", ",", "App,¦\n```\nnpm ci\n```"],
       ["```¦\nnpm ci\n```", "@", "@¦\n```\nnpm ci\n```"],
-      ["Hi\n> ``` Run¦ it\n> a\n> ```", " t", "Hi\n> Run t¦ it\n> ```\n> a\n> ```"],
+      ["Hi\n> ``` Run¦\n> a\n> ```", " t", "Hi\n> Run t¦\n> ```\n> a\n> ```"],
+      // What a block was pasted with can be edited in place.
+      ['```js title="a¦.js"\na\n```', "b", '```js title="ab¦.js"\na\n```'],
+      ["```rust,ign¦\na\n```", "o", "```rust,igno¦\na\n```"],
       ["```¦\nnpm ci\n```", "c++", "```c++¦\nnpm ci\n```"],
       ["```js¦\nnpm ci\n```", " ", "```js ¦\nnpm ci\n```"],
       // Right before the fence, they would break the block.
