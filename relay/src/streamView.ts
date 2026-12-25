@@ -70,6 +70,22 @@ const clean = (name: string) => hidden(name);
 /** A name as names are compared: the Mac's `same_name` in src-tauri/src/redact.rs. */
 const bare = (name: string) => name.trim().replace(/^@+/, "").trim().toLowerCase();
 
+/** `bare` without accents or letter width, as names are matched in text. */
+const plain = (name: string) => bare(name.normalize("NFKD").replace(/\p{M}/gu, "")).replace(/[łøđ]/g, (c) => ({ ł: "l", ø: "o", đ: "d" })[c]!);
+
+/** What every id an import brought starts with, as `yoke-` in `yoke-1` and `yoke-2`, in words; none
+ *  until two of them, not counting a task's own children, share it. */
+function sharedPrefix(ids: Iterable<string>): string[] {
+  const roots = new Set([...ids].map((id) => id.replace(/(?:\.\d+)+$/, "")));
+  if (roots.size < 2) return [];
+  const [first, ...rest] = roots;
+  let n = first.length;
+  for (const id of rest) while (!id.startsWith(first.slice(0, n))) n--;
+  return words(first.slice(0, first.lastIndexOf("-", n - 1) + 1));
+}
+
+const words = (name: string) => plain(name).split(/[\s._-]+/).filter(Boolean);
+
 /** The ids this server makes for tasks and channels: hex alone, which can't spell a name or a key. */
 const MINTED = /^[tc]-[0-9a-f]{10}$/;
 
@@ -155,12 +171,20 @@ export function hidden(text: string): string {
   let out = text.replace(/[\uE000\uE001]/g, "");
   out = markers(out);
   out = attachments(out);
-  out = out.replace(/!\[[^\]\r\n]{0,1000}\]\((?:yoke-image:|data:)[^()\s]+\)/gi, "[Image omitted]");
-  // A picture whose alt text is longer than the line above reads: its address goes, the words stay.
-  out = out.replace(/\]\((?:yoke-image:|data:)[^()\s]+\)/gi, "] [Image omitted]");
+  out = out.replace(PICTURE, (_all, alt) => (alt === undefined ? "] [Image omitted]" : "[Image omitted]"));
   out = out.replace(/\b(?:yoke-image:|data:[^,\s]{0,1000};base64,)[^\s)]+/gi, "[Image omitted]");
   return out.trim();
 }
+
+/** An inline picture. Its address goes up to its closing bracket, past spaces, a quoted title and
+ *  bracket pairs in it; one that never closes goes to the end of its line. Alt text that is long, or
+ *  has a line break or a bracket in it, stays. Some branch always matches from an address on, so none
+ *  of the text is read twice. */
+const PICTURE = (() => {
+  const rest = String.raw`[^()"\r\n]*(?:(?:"[^"\r\n]*"|\([^()\r\n]*\))[^()"\r\n]*)*\)`;
+  const is = "(?:yoke-image:|data:)";
+  return new RegExp(String.raw`(!\[[^\]\r\n]{0,1000})?\]\(\s*(?:<\s*${is}[^<>\r\n]*>${rest}|${is}${rest}|<?\s*${is}[^\r\n]*)`, "gi");
+})();
 
 const MARKER = /<!--\s*yoke:[\s\S]*?(?:-->|$)/g;
 
@@ -435,7 +459,9 @@ function failed(what: string, e: unknown) {
  *  per stream while its level and people stay as they are. */
 export class StreamView {
   readonly user: string;
-  private named = { seq: 0, people: new Set<string>(), imported: new Set<string>(), agents: new Set<string>() };
+  private named = { seq: 0, people: new Set<string>(), imported: new Set<string>(), agents: new Set<string>(), ids: new Set<string>() };
+  /** The words of the prefix every imported task's id shares. */
+  private prefix: string[] = [];
   private key = "";
   private projection: Projection | null = null;
   private events = new Map<number, { event: StreamEvent | null; chars: number }>();
@@ -463,17 +489,22 @@ export class StreamView {
     more.people.forEach((n) => this.named.people.add(n));
     more.imported.forEach((n) => this.named.imported.add(n));
     more.agents.forEach((a) => this.named.agents.add(a));
+    more.ids.forEach((id) => this.named.ids.add(id));
+    if (more.ids.length) this.prefix = sharedPrefix(this.named.ids);
     // Kept once seen, so a name someone has since changed stays hidden.
     for (const m of ctx.members) if (m.id !== ctx.host.id) this.named.people.add(m.name);
     // An import's names don't say which are agents. One the creator named is, so the words of its
     // name stay in view. One with no space is a handle, a person's or an agent's, so it is hidden
     // only whole, however its words are joined: `yoke-old` hides `yoke old`, but neither `yoke` nor a
     // project id that starts with it, and `first.last` hides that full name in the same spelling. One that is
-    // the host's first name or handle is the host's own, under another tracker's name.
-    const agents = new Set([...this.named.agents].map(bare));
-    const hostWords = clean(ctx.host.name).toLowerCase().split(/\s+/).filter(Boolean);
+    // the host's first name or handle is the host's own, under another tracker's name. One
+    // that is in the prefix every task's id shares stays in view: every id shows it, so it says
+    // nothing of who made one, and hiding it would hide every task.
+    const agents = new Set([...this.named.agents].map(plain));
+    const inPrefix = (n: string) => !/\s/.test(n) && ` ${this.prefix.join(" ")} `.includes(` ${words(n).join(" ")} `);
+    const hostWords = plain(clean(ctx.host.name)).split(/\s+/).filter(Boolean);
     const hostForms = new Set([hostWords[0] ?? "", hostWords.join("-")].filter(Boolean));
-    const imported = [...this.named.imported].map(clean).filter((n) => n && !agents.has(bare(n)) && !hostForms.has(bare(n)));
+    const imported = [...this.named.imported].map(clean).filter((n) => n && !agents.has(plain(n)) && !hostForms.has(plain(n)) && !inPrefix(n));
     const others = new Set([...[...this.named.people].map(clean), ...imported.filter((n) => /\s/.test(n))]);
     others.delete(clean(ctx.host.name));
     others.delete("");
@@ -605,13 +636,15 @@ export class StreamView {
 
   /** What happened after `since` that the stream may see, projected, in the log's pages, from no
    *  further back than a viewer may read. `truncated` says events after `since` were left out, so a
-   *  viewer that kept state from then reads the board, channels and people again. */
-  since(ctx: Context, since: number): Omit<Page, "events"> & { events: StreamEvent[]; truncated?: true } {
+   *  viewer that kept state from then reads the board, channels and people again. It does so too when
+   *  `level` isn't the one its state was read at: ids are aliases below `none`, so what it holds from
+   *  another level doesn't match what is sent now. A `stream` event tells it of a change as it happens. */
+  since(ctx: Context, since: number): Omit<Page, "events"> & { events: StreamEvent[]; level: Level; truncated?: true } {
     const p = this.at(ctx);
     const floor = this.floor();
     const page = this.log.since(this.user, Math.max(since, floor));
     const events = page.events.map((e) => this.event(p, e)).filter((e): e is StreamEvent => e !== null);
-    return { ...page, events, ...(since < floor && { truncated: true as const }) };
+    return { ...page, events, level: ctx.level, ...(since < floor && { truncated: true as const }) };
   }
 
   /** An event as it happens, projected for this stream, or null when the stream isn't sent it. */

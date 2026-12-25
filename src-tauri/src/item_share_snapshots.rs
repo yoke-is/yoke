@@ -22,8 +22,15 @@ pub(crate) fn shared_text(text: &str) -> String {
         Regex::new(r"(?m)(?:\A|\r?\n\r?\n)Attached:\r?\n(?:- /[^\r\n]+\s*)+(?:!\[[^\r\n]*\]\((?:data:image/|yoke-image:)[^\r\n]*\)\s*)*\z").unwrap()
     });
     let media = MEDIA.get_or_init(|| {
-        Regex::new(r"(?i)!\[[^\]\r\n]*\]\((?:yoke-image:|data:)[^()\s]+\)|\b(?:yoke-image:|data:[^,\s]*;base64,)[^\s)]+")
-            .unwrap()
+        // The address up to its closing bracket, past spaces, a quoted title and bracket pairs in
+        // it; one that never closes goes to the end of its line.
+        let rest = r#"[^()"\r\n]*(?:(?:"[^"\r\n]*"|\([^()\r\n]*\))[^()"\r\n]*)*\)"#;
+        let is = "(?:yoke-image:|data:)";
+        let address = format!(r"\(\s*(?:<\s*{is}[^<>\r\n]*>{rest}|{is}{rest}|<?\s*{is}[^\r\n]*)");
+        Regex::new(&format!(
+            r"(?i)(?P<alt>!\[[^\]\r\n]*)?\]{address}|\b(?:yoke-image:|data:[^,\s]*;base64,)[^\s)]+"
+        ))
+        .unwrap()
     });
     // Taking a marker out can join the text around it into another (`<!-- <!-- yoke:a -->yoke:b -->`),
     // so look again a few times, then cut the text at one still there, which keeps it linear.
@@ -40,7 +47,17 @@ pub(crate) fn shared_text(text: &str) -> String {
     }
     let text = attachments.replace(&text, "\n\n[Attachment omitted]");
     let text = crate::chat::text_with_image_notice(&text, "[Image omitted]");
-    media.replace_all(&text, "[Image omitted]").trim().into()
+    media
+        .replace_all(&text, |c: &regex::Captures| {
+            // Alt text with a line break or a bracket in it stays; only the address goes.
+            if c.name("alt").is_none() && c[0].starts_with(']') {
+                "] [Image omitted]"
+            } else {
+                "[Image omitted]"
+            }
+        })
+        .trim()
+        .into()
 }
 
 /// The clicked row already resolved which turn or reply was displayed. Freeze just that text.
@@ -865,6 +882,54 @@ mod tests {
         // Someone else's write, which may have added a task of a new prefix.
         std::fs::write(&manifest, "root-2").unwrap();
         assert_eq!(preview(), (true, "See task-•••.".into()));
+    }
+
+    #[test]
+    fn an_inline_pictures_address_goes_however_it_is_written() {
+        for (text, want) in [
+            (
+                "a ![two\nlines](data:text/plain,SECRET) b",
+                "a ![two\nlines] [Image omitted] b",
+            ),
+            (
+                "a ![x [y]](yoke-image:SECRET) b",
+                "a ![x [y]] [Image omitted] b",
+            ),
+            (
+                "a ![x](data:text/plain,one SECRET) b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](data:text/plain,y \"SECRET (1) :)\") b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](<data:text/plain,one SECRET>) b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](< DATA:text/plain,SECRET> 'SECRET') b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](data:image/svg+xml,<svg a=\"b\" c=\"rotate(4)\">SECRET</svg>) b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](data:text/plain,f(1) SECRET) b (c)",
+                "a [Image omitted] b (c)",
+            ),
+            (
+                "a ![x](data:text/plain,((1)) SECRET\nb",
+                "a [Image omitted]\nb",
+            ),
+            (
+                "a [x](https://example.com/data:1) b",
+                "a [x](https://example.com/data:1) b",
+            ),
+        ] {
+            assert_eq!(shared_text(text), want, "{text}");
+        }
     }
 
     #[test]

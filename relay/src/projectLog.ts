@@ -506,9 +506,9 @@ export class ProjectLog {
    *  from, asked or put in a channel. A task's creator and assignee count only from an import, whose
    *  tasks keep their tracker's ids and creators: elsewhere any member could make a word a name.
    *  Anyone can give a write an agent's name, so only the creator's say which names are agents, and
-   *  one already in a channel they changed doesn't count. `seq` is the newest event read. */
-  named(after: number): { seq: number; people: string[]; imported: string[]; agents: string[] } {
-    const found = { seq: after, people: [] as string[], imported: [] as string[], agents: [] as string[] };
+   *  one already in a channel they changed doesn't count. `ids` are the imported tasks'. `seq` is the newest event read. */
+  named(after: number): { seq: number; people: string[]; imported: string[]; agents: string[]; ids: string[] } {
+    const found = { seq: after, people: [] as string[], imported: [] as string[], agents: [] as string[], ids: [] as string[] };
     const rows = this.sql.exec<{ seq: number; ref: string; writer: string | null; made: number; agent: string | null; person: string | null; author: string | null; assignee: string | null; asked: string | null; held: string | null; before: string | null }>(
       `SELECT seq, ref, agent AS writer, kind = 'task' AND json_extract(data, '$.created_at') IS NOT NULL AS made, CASE by WHEN ?2 THEN agent END AS agent,
          CASE kind WHEN 'member' THEN json_extract(data, '$.name') END AS person,
@@ -522,7 +522,9 @@ export class ProjectLog {
       found.seq = r.seq;
       if (typeof r.person === "string") found.people.push(r.person);
       // A task made here has the id the server gave it, and its writer as its creator.
-      const here = r.made && /^t-[0-9a-f]{10}$/.test(r.ref) && r.author === (r.writer ?? this.host);
+      const minted = /^t-[0-9a-f]{10}$/.test(r.ref);
+      const here = r.made && minted && r.author === (r.writer ?? this.host);
+      if (r.made && !minted) found.ids.push(r.ref);
       if (!here) for (const n of [r.author, r.made && r.assignee]) if (typeof n === "string") found.imported.push(n);
       const had = new Set(r.before ? JSON.parse(r.before) as string[] : []);
       const added = r.held ? (JSON.parse(r.held) as string[]).filter((a) => !had.has(a)) : [];
