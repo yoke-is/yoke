@@ -85,6 +85,7 @@ fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
     };
     let (api, rx) = responses(vec![
         list(),
+        ("500 Internal Server Error", "{}"),
         reply(format!(r#"{{"issue":{ISSUE}}}"#)),
         reply(r#"{"issueUpdate":{"success":true}}"#.into()),
         list(),
@@ -112,7 +113,17 @@ fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
         .tasks
         .unwrap()
         .contains("Linear team ENG"));
-    assert_eq!(beads::list(&b, &p).unwrap()[0].title, "Plan");
+    let mut listed = beads::list(&b, &p).unwrap();
+    assert_eq!(listed[0].title, "Plan");
+    // As a Postgres list counts them: comments that can't be read are said so.
+    listed[0].comment_count = Some(1);
+    let times = beads::last_comments_in(&b, &p, &listed, &["ENG-2".into()]);
+    assert_eq!(times.get("ENG-2"), Some(&None));
+    let key = keychain::get(SERVICE, &id).unwrap().unwrap();
+    keychain::delete(SERVICE, &id).unwrap();
+    let times = beads::last_comments_in(&b, &p, &listed, &["ENG-2".into()]);
+    assert_eq!(times.get("ENG-2"), Some(&None), "nor without its key");
+    keychain::set(SERVICE, &id, &key).unwrap();
     let title = Write::Title {
         title: "New plan".into(),
     };
@@ -120,9 +131,9 @@ fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
     let synced = beads::sync_project(&b, &id, Tasks::Linear).unwrap();
     assert_eq!((synced.issues, synced.github.is_some()), (1, false));
     let sent: Vec<_> = rx.try_iter().collect();
-    assert_eq!(sent.len(), 4);
+    assert_eq!(sent.len(), 5);
     assert!(sent.iter().all(|r| r.contains("Authorization: key")));
-    assert!(sent[2].contains("issueUpdate") && sent[2].contains("New plan"));
+    assert!(sent[3].contains("issueUpdate") && sent[3].contains("New plan"));
 
     switch_to_beads(b.store(), &id).unwrap();
     assert_eq!(b.store().storage(&id).unwrap().tasks, Tasks::Beads);
@@ -430,6 +441,117 @@ fn webdav_does_not_checkpoint_an_unconfirmed_write() {
     assert!(sent[2].starts_with("PUT /T-00000000000000000000.jsonl"));
     assert!(sent[2].contains("If-None-Match: *"));
     assert!(sent[2].ends_with("event\n"));
+}
+
+#[test]
+fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
+    let (archive_url, rx) = responses(vec![("201 Created", ""), ("201 Created", "")]);
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().into());
+    let c = Credentials {
+        archive: archive_url,
+        username: "sample".into(),
+        password: "example".into(),
+        ..Credentials::default()
+    };
+    let id = "I";
+    let plan = Plan {
+        chat: Chat::WebDav,
+        ..Plan::default()
+    };
+    store
+        .add_with_storage(
+            id.into(),
+            "Project",
+            "/folder",
+            KitchenRef {
+                host: "local".into(),
+                name: "example".into(),
+            },
+            plan,
+        )
+        .unwrap();
+    keychain::set(SERVICE, id, &serde_json::to_vec(&c).unwrap()).unwrap();
+    std::fs::create_dir_all(tmp.path().join("threads")).unwrap();
+    let from = crate::chat::FromImessage {
+        chat: "cht_1".into(),
+        message: "msg_1".into(),
+        sent: None,
+    };
+    let line = |v: serde_json::Value| format!("{v}\n");
+    let public = line(
+        serde_json::json!({"type":"posted","id":"p","at":1,"file":"p.md","text":"Public update"}),
+    );
+    let private = line(
+        serde_json::json!({"type":"sent","id":"i","at":2,"to":"I","label":"AP",
+        "text": crate::chat::imessage_text(&from, "private words")}),
+    );
+    let answer = line(
+        serde_json::json!({"type":"reply","id":"i","at":3,"file":"i.md","seq":null,
+        "is_final":true,"text":"private answer"}),
+    );
+    // Yoke's note that one didn't reach the lead stays here too.
+    let note = line(
+        serde_json::json!({"type":"sent","id":"n","at":3,"to":"I","label":"",
+        "author":{"name":"Yoke","role":"notice"},
+        "text": crate::chat::imessage_undelivered_text(Some("2026-12-21T02:00:00Z"), None)}),
+    );
+    let later =
+        line(serde_json::json!({"type":"posted","id":"q","at":4,"file":"q.md","text":"Later"}));
+    let all = format!("{public}{private}{answer}{note}{later}");
+    std::fs::write(tmp.path().join("threads/I.jsonl"), &all).unwrap();
+    archive(&store, id, &|| false).unwrap();
+    let path = tmp.path().join("chat-archive/I.json");
+    assert_eq!(
+        crate::store::read_json::<u64>(&path).unwrap(),
+        Some(all.len() as u64),
+        "the whole log counts as copied"
+    );
+    let put = rx.try_iter().collect::<Vec<_>>();
+    assert_eq!(put.len(), 1, "{put:?}");
+    assert!(put[0].ends_with(&format!("{public}{later}")), "{}", put[0]);
+    assert!(!put[0].contains("private"), "{}", put[0]);
+    assert!(!put[0].contains("reach the lead"), "{}", put[0]);
+    // Only host-only lines new since: nothing goes, and the checkpoint still moves on.
+    let more = line(
+        serde_json::json!({"type":"reply","id":"i","at":5,"file":"i.md","seq":1,
+        "is_final":false,"text":"private progress"}),
+    );
+    std::fs::write(tmp.path().join("threads/I.jsonl"), format!("{all}{more}")).unwrap();
+    archive(&store, id, &|| false).unwrap();
+    assert_eq!(
+        crate::store::read_json::<u64>(&path).unwrap(),
+        Some((all.len() + more.len()) as u64)
+    );
+    assert!(rx.try_iter().next().is_none());
+    // Nor does the line that says it was asked again, Yoke's note about it, a reaction to it or what
+    // came of sending it, each alone in its batch.
+    let again =
+        line(serde_json::json!({"type":"asked_again","id":"i","at":6,"resent":false,"ticket":"t"}));
+    let peer = |name: &str| serde_json::json!({"name":name,"project":"I"});
+    let waits = line(
+        serde_json::json!({"type":"agent_chat","id":"w","at":7,"from":peer("Yoke"),
+        "to":peer("you"),"text":"Not picked up: private words","reply_to":"i"}),
+    );
+    let reacted = line(
+        serde_json::json!({"type":"reaction","id":"e","at":8,"target":"reply|i|i.md","emoji":"👍",
+        "on":true}),
+    );
+    let came = line(
+        serde_json::json!({"type":"delivery","id":"i","at":9,"attempt":1,"state":"queued","ticket":"t"}),
+    );
+    let mut log = format!("{all}{more}");
+    for new in [again, waits, reacted, came] {
+        serde_json::from_str::<crate::chat::Event>(&new).unwrap();
+        log.push_str(&new);
+        std::fs::write(tmp.path().join("threads/I.jsonl"), &log).unwrap();
+        archive(&store, id, &|| false).unwrap();
+        assert_eq!(
+            crate::store::read_json::<u64>(&path).unwrap(),
+            Some(log.len() as u64)
+        );
+        assert!(rx.try_iter().next().is_none(), "{new}");
+    }
 }
 
 #[test]
