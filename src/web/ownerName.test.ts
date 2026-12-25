@@ -94,3 +94,13 @@ it('gives no name when the server has none, and keeps the plain words', async ()
     expect(await f.bridge.invoke('list_projects')).toMatchObject([{ kitchen: { host: "the owner's Mac" } }]);
   } finally { f.close(); }
 });
+
+it("lists the owner once among the people, by the listed name, when their agents never came", async () => {
+  const f = await browser('DROdio');
+  try {
+    await f.bridge.invoke('guest_join', { link: f.link, name: 'Ann' });
+    f.frame({ type: 'hello', host: 'h', member: 'me', admitted: true, access: 'owner' });
+    f.frame({ type: 'beads', from: 'h', seq: 1, body: seal(key, 'host', 'beads', room, 'b1', new TextEncoder().encode(JSON.stringify({ beads: [], omitted: 0, accountable: { host: 'Dana Mac', people: ['Dana Mac', 'Kim'], choices: ['Dana Mac', { id: 'm1', name: 'Kim' }], chosen: {} } }))) });
+    await vi.waitFor(async () => expect(await f.bridge.invoke('guest_view')).toMatchObject({ host: { name: 'DROdio' }, people: ['Kim'] }));
+  } finally { f.close(); }
+});
