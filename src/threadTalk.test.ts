@@ -103,3 +103,9 @@ it("the message keeps the note whichever way the thread was read first", () => {
   turns(talk);
   expect(turns(events)[0].unconfirmed).toBe("n");
 });
+
+it("the host's message that quotes their iMessage and may not have arrived is read as both", () => {
+  const quoting = { ...sent("a"), text: "<!-- yoke:imessage quoted Private. -->\nWhy now?" } as ChatEvent;
+  const note = { type: "posted", id: "n", at: 2, file: "send-unconfirmed-a.md", text: DELIVERY } as ChatEvent;
+  expect(turns([quoting, note])[0]).toMatchObject({ text: "Why now?", quotesImessage: true, unconfirmed: "n" });
+});

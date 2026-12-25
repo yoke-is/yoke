@@ -658,7 +658,11 @@ it("says on the one message of a card that may not have reached the lead, as a d
   buttonNamed(await shown(), "Discuss")!.click();
   const titles = () => [...inboxCardOverlay()!.querySelectorAll<HTMLElement>(".card-chat-lines > *")].map((l) => l.title);
   expect(titles()).toEqual(["", "", ""]);
+  // It quotes the host's iMessage too: its mark stays beside the detail.
+  chat.chat.threads.set("p", [{ type: "sent", id: "c8", at: 2, to: "p", label: "AD", text: "<!-- yoke:imessage quoted Private. -->\nWhy now?" }]);
   chat.threadTurns.mockReturnValue([{ ...sent, unconfirmed: "n8" }, later]);
   expect(titles()).toEqual([expect.stringMatching(/^Yoke couldn't confirm that AD got this message\./), "", ""]);
+  expect([...inboxCardOverlay()!.querySelectorAll(".card-chat-lines > *")].map((l) => l.hasAttribute("data-host-only"))).toEqual([true, false, false]);
   closeInboxCard();
+  chat.chat.threads.clear();
 });
