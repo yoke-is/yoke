@@ -76,11 +76,6 @@ struct Kept {
 }
 
 impl Kept {
-    /// Whether its end is a line in the audit log: one never sent to a lead was only the person's.
-    fn news(&self) -> bool {
-        self.route != Route::Answered && self.again > 0
-    }
-
     fn new(project: &Project, ask: &Ask) -> Self {
         Self {
             project: project.id.clone(),
@@ -268,37 +263,17 @@ fn end_gone(
                 k.missed.is_some_and(|at| now.saturating_sub(at) >= GONE_MS)
             };
             k.missed = if up { None } else { k.missed.or(Some(now)) };
-            if over && k.news() {
+            // One never sent to a lead was only the person's: its end isn't news.
+            if over && k.route != Route::Answered && k.again > 0 {
                 left.push(k.agent.clone());
             }
             !over
         });
     })?;
-    log_left(b, project, &left);
-    Ok(())
-}
-
-fn log_left(b: &KitchenBridge, project: &Project, agents: &[String]) {
-    for agent in agents {
+    for agent in left {
         let action = "prompt left its screen".to_string();
-        log(b, &project.id, agent, Actor::agent(agent), action);
+        log(b, &project.id, &agent, Actor::agent(&agent), action);
     }
-}
-
-/// End the kept prompts of agents no longer in `roster`: a retired agent's screen can't be read, so
-/// [`end_gone`] would keep them, and look at it, for good.
-fn end_retired(b: &KitchenBridge, project: &Project, roster: &[String]) -> Result<()> {
-    let mut left = Vec::new();
-    edit(b, |kept| {
-        kept.retain(|_, k| {
-            let here = k.project != project.id || roster.contains(&k.agent);
-            if !here && k.news() {
-                left.push(k.agent.clone());
-            }
-            here
-        });
-    })?;
-    log_left(b, project, &left);
     Ok(())
 }
 
@@ -413,13 +388,6 @@ pub(crate) fn tick(
         let Ok(status) = b.status(project) else {
             continue;
         };
-        let roster: Vec<String> = status.agents.iter().map(|a| a.name.clone()).collect();
-        if let Err(e) = end_retired(b, project, &roster) {
-            crate::applog::write(&format!(
-                "{}'s prompts of retired agents: {e}",
-                project.name
-            ));
-        }
         let held = status.agents.iter().filter(|a| a.blocked.is_some());
         let cooks: Vec<String> = held.map(|a| a.name.clone()).collect();
         if let Err(e) = read(b, project, &cooks, &|| !running()) {
@@ -766,7 +734,6 @@ mod tests {
         assert_eq!(calls(&rig, "ticket").len(), 2);
     }
 
-    const SOUS: &str = r#"{"name":"sous","role":"sous","state":"idle","active":null}"#;
     const WILLOW: &str = r#"{"name":"willow","role":"eng","state":"busy","active":null}"#;
 
     /// What `kitchen status` says from now on: this roster, or nothing it can read.
@@ -841,35 +808,20 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_whose_agent_was_retired_ends_once_the_roster_says_so() {
-        for (roster, sous, lines) in [(WILLOW, "", 0), (BOTH, SOUS, 1)] {
-            let (rig, p) = rig(roster);
-            look(&rig, &p);
-            let run = || tick(&rig.bridge, &|_| true, &|| true).unwrap();
-            // Its screen can't be read any more, but it is still on the roster, or that isn't known.
-            let peek = "  peek) echo gone >&2; exit 1 ;;\n";
-            let says = |agents: &str| {
-                let status = format!(r#"{{"kitchen_id":"i1","agents":[{agents}]}}"#);
-                rig.kitchen_cases(&format!("{peek}  status) printf '%s\\n' '{status}' ;;"));
-            };
-            says(roster);
-            run();
-            let unread = read(&rig.bridge, &p, &["willow".into()], &|| false).unwrap();
-            assert_eq!(unread.unread, ["willow"]);
-            rig.kitchen_cases(&format!("{peek}  status) echo broken >&2; exit 1 ;;"));
-            run();
-            let mut kept = routes(&rig);
-            assert_eq!(kept.len(), 1);
-            let mut other = kept.values().next().unwrap().clone();
-            other.project = "another".into();
-            kept.insert("ask-other".into(), other);
-            write_json(&rig.bridge.store().dir().join(FILE), &kept).unwrap();
-            says(sous);
-            run();
-            let left: Vec<String> = routes(&rig).into_keys().collect();
-            assert_eq!(left, ["ask-other"], "another project's stays");
-            assert_eq!(audited(&rig, &p), vec!["prompt left its screen"; lines]);
-        }
+    fn a_prompt_only_the_person_had_ends_when_its_agent_is_retired() {
+        let (rig, p) = rig(WILLOW);
+        look(&rig, &p);
+        // Off the roster, with no screen left to read.
+        let empty = r#"{"kitchen_id":"i1","agents":[]}"#;
+        rig.kitchen_cases(&format!(
+            "  peek) echo gone >&2; exit 1 ;;\n  status) printf '%s\\n' '{empty}' ;;"
+        ));
+        let run = || tick(&rig.bridge, &|_| true, &|| true).unwrap();
+        run();
+        assert_eq!(routes(&rig).len(), 1, "one look may catch a redraw");
+        missing_for(&rig, GONE_MS);
+        run();
+        assert!(routes(&rig).is_empty());
     }
 
     #[test]
