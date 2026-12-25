@@ -7,7 +7,7 @@ import { beadsNoted, loadBeadIds, notedBeads } from "../chat";
 import { button, focusKeyed, h, mount, type Child } from "../dom";
 import type { Project } from "../logic";
 import {
-  SHIP_COLUMNS, allMerged, columnCount, comparedLine, deliveredLine, limitLine, mergedLine, namedIn, noRepoLine, prTasks, readLine, repoLines,
+  MOST_DELIVERED, SHIP_COLUMNS, allMerged, columnCount, comparedLine, deliveredLine, limitLine, mergedLine, namedIn, noRepoLine, prTasks, readLine, repoLines,
   sharedTasks, sharedWords, shipColumns, taskCount, unknownWhy, type PrTask, type ShipBoard, type ShipColumn, type ShipPr,
 } from "../shipBoardLogic";
 import { savedFolds, saveFolds } from "../shipTab";
@@ -76,9 +76,8 @@ async function read(s: Shown) {
 
 onResume(() => {
   for (const s of boards.values()) {
-    if (!s.main.isConnected) continue;
     if (s.reading) s.again = true;
-    else void read(s);
+    else if (s.main.isConnected) void read(s);
   }
 });
 
@@ -186,10 +185,11 @@ function columns(s: Shown, board: ShipBoard, beads: readonly Bead[] | null): HTM
     return now.el;
   };
   const limit = limitLine(board.merged_limit);
+  const deliveredLimit = by.delivered.length >= MOST_DELIVERED ? `The latest ${MOST_DELIVERED} delivered PRs` : limit;
   const lines: Record<ShipColumn, (string | null)[]> = {
     open: [],
     merged: [mergedLine(board.shipped, by.merged), limit],
-    delivered: [deliveredLine(board.shipped), comparedLine(board.shipped), board.shipped.state === "known" ? limit : null],
+    delivered: [deliveredLine(board.shipped), comparedLine(board.shipped), board.shipped.state === "known" ? deliveredLimit : null],
   };
   for (const { key, title } of SHIP_COLUMNS) {
     const prs = by[key];

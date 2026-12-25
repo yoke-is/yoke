@@ -125,7 +125,7 @@ it("reads nothing while everything is stopped, and reads on Resume", async () =>
 });
 
 it("a read that Stop ends isn't a failure, and Resume makes it again", async () => {
-  const first = held();
+  const first = held(), again = held();
   draw(); await flush();
   stop.state = { stopped: true }; draw();
   // Resume can come before the ended read does.
@@ -133,6 +133,8 @@ it("a read that Stop ends isn't a failure, and Resume makes it again", async () 
   expect(reads()).toBe(1);
   await first.refuse();
   expect(reads()).toBe(2);
+  expect(text(".ship-message")).toEqual(["Reading pull requests…"]);
+  await again.answer(board);
   expect(text(".ship-message")).toEqual([]);
   const second = held();
   press("Refresh"); await flush();
@@ -219,6 +221,20 @@ it("says under Merged, and under a Delivered it could tell, how far back the rea
   expect(text(".ship-lines p")).toEqual(["From the latest 100 merged PRs", "Can't tell what's in production"]);
 });
 
+it("says under Delivered when it holds the most the read brings, in place of how far back that went", async () => {
+  const delivered = (many: number) => Array.from({ length: many }, (_, i) => ({ ...board.prs[3], number: i + 1, tasks: [] }));
+  app.call.mockResolvedValueOnce({ ...board, prs: delivered(100) });
+  draw(); await flush();
+  expect(text(".ship-column h3")[2]).toBe("Delivered to production 100 PRs, 0 tasks");
+  expect(text('[data-column="delivered"] .ship-lines p')).toEqual(["In release v1.8.0", "The latest 100 delivered PRs"]);
+  app.call.mockResolvedValueOnce({ ...board, prs: delivered(100), merged_limit: 500 });
+  press("Refresh"); await flush();
+  expect(text('[data-column="delivered"] .ship-lines p')).toEqual(["In release v1.8.0", "The latest 100 delivered PRs"]);
+  app.call.mockResolvedValueOnce({ ...board, prs: delivered(99) });
+  press("Refresh"); await flush();
+  expect(text('[data-column="delivered"] .ship-lines p')).toEqual(["In release v1.8.0"]);
+});
+
 it("says on each task's pill where it was named, and claims only the pull requests read", async () => {
   chat.beads = [...chat.beads!, { ...bead("notes-c1", "Close me"), close_reason: "Merged in #412" }];
   const twice = { ...board.prs[1], tasks: board.prs[0].tasks };
@@ -269,6 +285,21 @@ it("keeps what a read brings after the view is left, without reading again there
     expect(document.querySelectorAll(".ship-pr")).toHaveLength(settle === "answer" ? 4 : 0);
     expect(text(".ship-message p")).toEqual(settle === "answer" ? [] : ["Couldn't read pull requests from GitHub"]);
   }
+});
+
+it("doesn't call a read that Stop ended a failure when the view was left before Resume", async () => {
+  const first = held();
+  draw(); await flush();
+  stop.state = { stopped: true }; draw();
+  document.body.replaceChildren();
+  app.render.mockImplementation(() => {});
+  stop.state = { stopped: false }; resumed();
+  await first.refuse();
+  expect(reads()).toBe(1);
+  held();
+  draw(); await flush();
+  expect(reads()).toBe(2);
+  expect(text(".ship-message")).toEqual(["Reading pull requests…"]);
 });
 
 it("makes no read again for a Resume once the view is left", async () => {

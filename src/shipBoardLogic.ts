@@ -124,7 +124,7 @@ export function sharedTasks(prs: readonly ShipPr[], carried: ReadonlyMap<number,
 }
 
 /** The most delivered pull requests an answer holds; older ones aren't in it. */
-const MOST_DELIVERED = 100;
+export const MOST_DELIVERED = 100;
 
 /** Whether the answer has every pull request merged into the default branch. */
 export const allMerged = (board: ShipBoard): boolean =>
