@@ -9,7 +9,7 @@ import { extname, resolve, sep } from 'node:path';
 import { build } from 'esbuild';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
-import { noNetwork, webBuild } from './webBuild.mjs';
+import { collectErrors, noNetwork, webBuild } from './webBuild.mjs';
 
 const dist = webBuild(), proxy = await noNetwork();
 const out = process.argv[2] ?? 'evidence/web/arrival';
@@ -93,6 +93,9 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
   }));
   const open = async () => {
     const page = await context.newPage();
+    collectErrors(page, seen.errors);
+    page.on('console', message => seen.sent.push(message.text()));
+    page.on('dialog', dialog => void (seen.decline ? dialog.dismiss() : dialog.accept()));
     // WebKit on Linux reports a request that leaving the page cuts short as an access-control error,
     // so a page goes elsewhere once it is quiet. One whose request a case holds back is left as it is.
     const goto = page.goto.bind(page);
@@ -100,15 +103,12 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
       await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => {});
       return goto(...to);
     };
-    // A browser says this when a resize is told a frame late, which a busy machine brings on by itself.
-    page.on('pageerror', error => { if (error.message !== 'ResizeObserver loop completed with undelivered notifications.') seen.errors.push(error.message); });
-    page.on('console', message => seen.sent.push(message.text()));
-    page.on('dialog', dialog => void (seen.decline ? dialog.dismiss() : dialog.accept()));
     return page;
   };
   const done = async () => {
     for (const page of context.pages()) await page.waitForLoadState('networkidle');
-    assert.deepEqual(seen.errors, []);
+    // A browser says this when a resize is told a frame late, which a busy machine brings on by itself.
+    assert.deepEqual(seen.errors.filter(error => error !== 'ResizeObserver loop completed with undelivered notifications.'), []);
     assert.deepEqual(seen.unexpected, []);
     await context.close();
   };
