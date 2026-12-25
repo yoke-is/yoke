@@ -226,6 +226,21 @@ it('stores the named agent with a browser message queued for reconnect', async (
   } finally { bridge.dispose(); }
 });
 
+it("queues a message to an Owner's own agent for that agent, and none in the project's place", async () => {
+  const store = await BrowserStore.open(new IDBFactory());
+  const sub = 'A', room = 'r';
+  await store.signIn({ sub, name: sub, signedIn: true });
+  await store.write(sub, { room, relay: 'https://yoke.is', key: 'key', name: 'A', member: 'm', admitted: true, access: 'collaborator' });
+  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+  try {
+    await bridge.invoke('guest_open', { room });
+    await bridge.invoke('owner_agent_ask', { id: room, member: 'm-dana', agent: 'finch', text: '@finch check the page' });
+    const [kept] = (await store.rooms(sub))[0].outbox!;
+    expect(kept).toMatchObject({ text: '@finch check the page', agent: { member: 'm-dana', name: 'finch' } });
+    expect(kept.cook).toBeUndefined();
+  } finally { bridge.dispose(); }
+});
+
 it('reads inactive rooms from storage and distinguishes unavailable activity from an empty snapshot', async () => {
   const store = await BrowserStore.open(new IDBFactory());
   const sub = 'A', relay = 'https://yoke.is';
@@ -533,11 +548,21 @@ describe('projects on the server', () => {
           net.asked.push(JSON.parse(String(init?.body)));
           return Response.json(net.join === 201 ? { role: 'viewer', admitted: true } : { error: net.refusal }, { status: net.join });
         }
-        return Response.json({ seq: 1, host: 'hana', channels: [{ id: 'general', name: 'General', agents: null, people: null }], tasks: [], requests: [], members: [], messages: [{ seq: 1, at: 1, by: 'hana', ref: 'general', data: { id: 'm1', text: 'hi' } }] });
+        return Response.json({ seq: 1, host: 'hana', channels: [{ id: 'general', name: 'General', agents: null, people: null }], tasks: [], requests: [], leases: [], members: [], messages: [{ seq: 1, at: 1, by: 'hana', ref: 'general', data: { id: 'm1', text: 'hi' } }] });
       }) as typeof fetch,
     }, () => person, 'https://yoke.is', ['https://yoke.is']);
     return { bridge, net, store, as: (p: string) => { person = p; }, end: () => { bridge.dispose(); store.db.close(); } };
   }
+
+  it('opens on a project of theirs with an invite waiting, and still offers the invite', async () => {
+    const f = await serverBridge();
+    const mine = { project: 'o'.repeat(32), name: 'Orchard', role: 'owner', admitted: true, host: 'Alice' };
+    f.net.list = async () => ({ projects: [mine], invites: [garden] });
+    try {
+      expect(await f.bridge.invoke('app_mode', {})).toMatchObject({ room: { room: mine.project } });
+      expect(await f.bridge.invoke('web_invites', {})).toMatchObject({ invites: [garden] });
+    } finally { f.end(); }
+  });
 
   it("passes on which of the person's own addresses can't use an invite", async () => {
     const f = await serverBridge();
