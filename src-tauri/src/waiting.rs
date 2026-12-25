@@ -87,6 +87,7 @@ impl Entry {
             && self.ticket == other.ticket
             && self.first == other.first
             && self.resent == other.resent
+            && self.maybe_sent == other.maybe_sent
     }
 }
 
@@ -161,7 +162,7 @@ pub fn keep(dir: &Path, entry: Entry) -> io::Result<()> {
     })
 }
 
-/// Forgets `entry`, unless its message was sent again since `entry` was read.
+/// Forgets `entry`, unless its message was, or may have been, sent again since `entry` was read.
 pub fn forget(dir: &Path, entry: &Entry) -> io::Result<()> {
     change(dir, |s| s.entries.retain(|e| !e.is(entry)))
 }
@@ -206,7 +207,8 @@ pub fn try_kept(dir: &Path, id: &str) -> io::Result<Option<Entry>> {
     Ok(entries.into_iter().find(|e| e.id == id))
 }
 
-/// `entry` as it is kept now, unless its message was cancelled or sent again since it was read.
+/// `entry` as it is kept now, unless its message was cancelled, or was or may have been sent again,
+/// since it was read.
 pub fn current(dir: &Path, entry: &Entry) -> Option<Entry> {
     kept(dir, &entry.id).filter(|e| e.is(entry))
 }
@@ -336,6 +338,18 @@ mod tests {
             copy: Copied::No,
             maybe_sent: false,
         }
+    }
+
+    #[test]
+    fn a_message_that_may_have_gone_since_it_was_read_isnt_the_one_that_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = entry("a", 10);
+        keep(dir.path(), read.clone()).unwrap();
+        assert!(current(dir.path(), &read).is_some());
+        // Asked again while the poll was about to send it again.
+        may_have_gone(dir.path(), "a").unwrap();
+        assert!(current(dir.path(), &read).is_none());
+        assert!(current(dir.path(), &kept(dir.path(), "a").unwrap()).is_some());
     }
 
     #[test]
