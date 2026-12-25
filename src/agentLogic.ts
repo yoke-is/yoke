@@ -326,7 +326,7 @@ export type LightColor = "red" | "amber" | "green" | "gray";
 export interface TaskFacts {
   column?: Column | null;
   needsYou?: boolean;
-  /** A question it asked in the thread waits on the person's answer. */
+  /** A question it asked in the thread, or a prompt on its screen, waits on the person's answer. */
   asked?: boolean;
   /** Its only open prompt is an optional tip of its tool, which kitchen reports as blocked. */
   tip?: boolean;
