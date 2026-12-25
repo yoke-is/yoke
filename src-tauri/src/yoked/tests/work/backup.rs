@@ -579,6 +579,7 @@ fn a_read_of_the_project_ended_by_a_stop_doesnt_say_it_is_no_repository() {
     let mut a = r.worker("a1");
     let mut s = r.server(LEASE, json!([]));
     takes(&mut s, &mut a, "t-1", 1);
+    only_the_finish_looks(&r);
     // Stop comes as the project is read.
     let reading = r.at("reading");
     static SLOW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -589,6 +590,7 @@ fn a_read_of_the_project_ended_by_a_stop_doesnt_say_it_is_no_repository() {
         Ok(w)
     };
     commit(&a.folder, "one");
+    r.n.shared.lock().backup.told("a1");
     s.serve_until("the project to be read", &|| reading.exists());
     let stop = r.c.ask("x1", "stop", json!({"agents_only": true}));
     assert_eq!(body(&stop)["ok"], true, "{stop:?}");
@@ -724,6 +726,14 @@ fn a_finish_that_ran_out_of_time_doesnt_say_the_project_is_no_repository() {
     assert!(why.contains("didn't go through"), "{why}");
     s.answer(&finish, 200, json!({"task": "t-1"}));
     assert_eq!(s.hears(&a)["ok"], true);
+}
+
+/// From here on only a finish looks at what `a1` commits: a look under way is over once this returns.
+fn only_the_finish_looks(r: &Rig) {
+    r.n.shared.lock().backup.telling("a1");
+    wait_for("the look under way to end", &|| {
+        !r.n.shared.lock().backup.looking()
+    });
 }
 
 /// A path whose git never says where a project's repository is, and notes in `reading` that it was
@@ -1588,12 +1598,8 @@ fn a_row_of_a_push_that_outlasted_the_finish_goes_once_its_commit_is_saved() {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     takes(&mut s, &mut a, "t-1", 1);
-    {
-        // Only the finish looks.
-        let mut n = r.n.shared.lock();
-        n.backup.call = Duration::from_secs(3);
-        n.backup.telling("a1");
-    }
+    only_the_finish_looks(&r);
+    r.n.shared.lock().backup.call = Duration::from_secs(3);
     let one = commit(&a.folder, "one");
     a.ask("finish_task", json!({"task": "t-1"}));
     let finish = s.until("finish");
@@ -1820,4 +1826,89 @@ fn a_folder_in_another_repository_is_said_to_be() {
     s.sees_why(&mut r, "in another git repository than the project's");
     looks(&mut s);
     assert_eq!(r.on_remote("t-1"), "");
+}
+
+#[test]
+fn a_reason_stays_while_the_commit_it_is_of_waits_for_another_try() {
+    let mut r = project(private, NEVER_AGAIN);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    // Only as far as knowing who can read it.
+    r.n.shared.lock().backup.seen = unknown;
+    fs::rename(r.at("remote.git"), r.at("away")).unwrap();
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "couldn't be reached");
+    fs::rename(r.at("away"), r.at("remote.git")).unwrap();
+    r.n.shared.lock().backup.seen = private;
+    git(&a.folder, &["checkout", "-q", "--detach", "main"]);
+    let two = commit(&a.folder, "two");
+    s.sees(&r, "t-1", &two);
+    wait_for("the push to be noted", &|| r.log_count("work.saved") == 1);
+    looks(&mut s);
+    assert!(r.why().contains("couldn't be reached"), "{}", r.why());
+}
+
+/// A path whose git hangs the first time it lists commits, and notes in `reading` that it did.
+fn slow_to_list(r: &Rig) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let slow = r.at("slow");
+    fs::create_dir(&slow).unwrap();
+    let real = Command::new("which").arg("git").output().unwrap().stdout;
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *rev-list*) [ -e '{0}' ] || {{ touch '{0}'; exec sleep 60; }};; esac\nexec '{1}' \"$@\"\n",
+        r.at("reading").display(),
+        String::from_utf8(real).unwrap().trim()
+    );
+    fs::write(slow.join("git"), script).unwrap();
+    fs::set_permissions(slow.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:/usr/bin:/bin", slow.display())
+}
+
+#[test]
+fn a_finish_whose_last_look_a_stop_ended_shows_what_didnt_go() {
+    for waits in [true, false] {
+        let mut r = project(private, SOON);
+        let mut a = r.worker("a1");
+        let mut s = r.server(LEASE, json!([]));
+        takes(&mut s, &mut a, "t-1", 1);
+        only_the_finish_looks(&r);
+        commit(&a.folder, "one");
+        let shared = r.n.shared.clone();
+        let last = move || crate::yoked::backup::last(&shared, &an_agent("a1"), "t-1");
+        let stop = |r: &mut Rig| {
+            let stop = r.c.ask("x1", "stop", json!({"agents_only": true}));
+            assert_eq!(body(&stop)["ok"], true, "{stop:?}");
+        };
+        if waits {
+            // An earlier look at it isn't over yet.
+            {
+                let mut n = r.n.shared.lock();
+                let id = n.work.holding("a1", "t-1").unwrap();
+                n.backup.hold(&id);
+            }
+            // one-shot: ends with the last look.
+            let looking = std::thread::spawn(last);
+            // Long enough to be waiting; were it not, this would only show less.
+            std::thread::sleep(Duration::from_millis(300));
+            stop(&mut r);
+            looking.join().unwrap();
+        } else {
+            static SLOW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            SLOW.set(slow_to_list(&r)).unwrap();
+            r.n.shared.lock().backup.open = |dir, _| {
+                let mut w = Wip::open(dir, SLOW.get().unwrap())?;
+                w.protocols = "file";
+                Ok(w)
+            };
+            let reading = r.at("reading");
+            // one-shot: ends with the last look.
+            let looking = std::thread::spawn(last);
+            wait_for("the commits to be read", &|| reading.exists());
+            stop(&mut r);
+            looking.join().unwrap();
+        }
+        assert!(r.why().contains("Everything was stopped"), "{}", r.shown());
+        assert_eq!(r.on_remote("t-1"), "");
+    }
 }

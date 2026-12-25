@@ -186,7 +186,7 @@ struct Step {
     at: u64,
     /// Whether it left for another place, by `git checkout` or `git switch`.
     left: bool,
-    /// Whether git says it only went somewhere, which its time tells too, unless the commit there
+    /// Whether it stayed where it was or git says it only went somewhere, which its time tells too, unless the commit there
     /// was made in that same second.
     went: bool,
 }
@@ -217,15 +217,19 @@ fn steps(dir: &Path) -> Option<Vec<Step>> {
         let mut words = line.split(' ');
         let (from, to) = (words.next()?, words.next()?);
         let at = line.rsplit(' ').nth(1)?;
+        // What git did, before the commit's own words.
+        let (did, rest) = how.split_once(": ").unwrap_or((how, ""));
+        let forward = !did.starts_with("commit") && rest.eq_ignore_ascii_case("fast-forward");
         (an_id(from) && an_id(to)).then_some(Step {
             key: format!("{from} {to} {at} {how}"),
             from: from.into(),
             to: to.into(),
             at: at.parse().ok()?,
-            left: how.starts_with("checkout: "),
-            went: ["checkout: ", "reset: "].iter().any(|w| how.starts_with(w))
-                || how.contains(" (start): ")
-                || how.ends_with("ast-forward"),
+            left: did == "checkout",
+            went: from == to
+                || ["checkout", "reset"].contains(&did)
+                || did.ends_with(" (start)")
+                || forward,
         })
     };
     Some(log.lines().filter_map(step).collect())
@@ -961,7 +965,6 @@ mod tests {
         git(dir, &["rev-parse", "HEAD"])
     }
 
-    /// A project with its remote, and the agent's worktree of it.
     /// A commit made in `dir` a while ago: git's times are in seconds, and one made just now can have the
     /// time of an agent's next step.
     fn commit_before(dir: &Path, file: &str) {
@@ -977,6 +980,7 @@ mod tests {
         assert!(done.unwrap().success());
     }
 
+    /// A project with its remote, and the agent's worktree of it.
     struct Rig {
         d: tempfile::TempDir,
         wip: Wip,
@@ -1432,7 +1436,27 @@ mod tests {
             let run: Vec<&str> = to.split(' ').chain(["-q", "main"]).collect();
             git(&agent, &run);
             let made = r.wip.committed(&agent, mark.as_deref(), 0).unwrap();
-            assert_eq!(made.all, [""; 0], "{to}");
+            let log = fs::read_to_string(r.at("project/.git/worktrees/agent/logs/HEAD"));
+            assert_eq!(made.all, [""; 0], "{to}: {}", log.unwrap());
+        }
+    }
+
+    #[test]
+    fn a_commits_own_words_never_say_it_was_only_gone_to() {
+        let r = Rig::new();
+        let agent = r.at("agent");
+        let mark = r.wip.mark(&agent);
+        for title in [
+            "Fast-forward",
+            "Handle a fast-forward",
+            "Retry (start): wait longer",
+            "reset: all of it",
+            "checkout: moving from a to b",
+        ] {
+            git(&agent, &["commit", "-q", "--allow-empty", "-m", title]);
+            let one = git(&agent, &["rev-parse", "HEAD"]);
+            let made = r.wip.committed(&agent, mark.as_deref(), 0).unwrap();
+            assert_eq!(made.commits, [one], "{title}");
         }
     }
 

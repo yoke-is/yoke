@@ -299,6 +299,11 @@ impl Backup {
         self.busy.insert(id.into());
     }
 
+    #[cfg(test)]
+    pub(super) fn looking(&self) -> bool {
+        !self.busy.is_empty()
+    }
+
     pub(super) fn release(&mut self, id: &str) {
         self.busy.remove(id);
     }
@@ -677,7 +682,7 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
             let s = shared.lock();
             s.stopped() || !s.work.holds(id)
         };
-        if late() {
+        if late() || until.is_some() && shared.lock().stopped() {
             ran_out(shared, id);
         } else if !nothing && !ended {
             // Whatever it holds is looked at as soon as it reads again.
@@ -841,6 +846,8 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
     let mut s = shared.lock();
     let why = match done {
         Ok((commit, tip)) => {
+            let tried = s.backup.tried.get(id);
+            let waits = tried.is_some_and(|all| more.iter().any(|c| all.contains_key(c)));
             for (id, _) in landed {
                 s.backup.saved.takes.remove(&id);
             }
@@ -850,8 +857,8 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
             t.sent = Some(commit.clone());
             (t.sent_to, t.tip) = (Some(repo.remote.clone()), Some(tip));
             t.unheard = None;
-            // What is left is looked at now; that one didn't go before still holds.
-            if more.is_empty() || t.why.as_deref() != Some(FAILED) {
+            // What is left and wasn't tried yet is looked at now.
+            if !waits && (more.is_empty() || t.why.as_deref() != Some(FAILED)) {
                 t.why = None;
             }
             t.unsaved = more;
