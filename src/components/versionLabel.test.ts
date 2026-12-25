@@ -58,6 +58,17 @@ describe("what's new", () => {
     expect(call).toHaveBeenCalledWith("whats_new_seen", { version: "0.2.0" });
   });
 
+  it("credits the people who built Yoke under the notes, with a link to their page", async () => {
+    backend.whats_new = () => notes;
+    const { whatsNewModal } = await launch();
+    const credit = whatsNewModal()!.querySelector(".notes + .credit")!;
+    expect(credit.textContent).toBe("Crafted with ❤️ by these contributors");
+    const to = credit.querySelector<HTMLElement>('[role="link"]')!;
+    expect(to.textContent).toBe("these contributors");
+    to.click();
+    expect(call).toHaveBeenCalledWith("open_url", { url: "https://yoke.is/contributors" });
+  });
+
   it("keeps the reader's place in the notes when the window renders again", async () => {
     backend.whats_new = () => notes;
     const { whatsNewModal } = await launch();
