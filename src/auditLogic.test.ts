@@ -27,6 +27,21 @@ describe("audit log rows", () => {
     expect(row.who).toBe("By dragon · DROdio's agent");
   });
 
+  it("marks the agent that acted or was asked R, one Yoke told I and the Accountable person A", () => {
+    const roles = (over: Partial<AuditEntry>) => {
+      const { whoRuns } = auditRows({ broken_at: null, entries: [entry(over)] })[0];
+      return whoRuns.flatMap((r, i) => (r.letter ? [`${r.letter} ${whoRuns[i + 1].text}`] : []));
+    };
+    const dragon = { name: "dragon", kind: "agent" };
+    expect(roles({ agent: "dragon", accountable: "DROdio" })).toEqual(["R dragon", "A DROdio"]);
+    expect(roles({ kind: "reply", actor: dragon, agent: "dragon", accountable: "DROdio" })).toEqual(["R dragon", "A DROdio"]);
+    expect(roles({ kind: "bot", actor: dragon })).toEqual(["R dragon"]);
+    expect(roles({ kind: "prompt", actor: { name: "Concierge", kind: "agent" }, agent: "dragon" })).toEqual(["R dragon"]);
+    expect(roles({ kind: "notice", action: "Yoke told dragon in p", actor: { name: "Yoke", kind: "yoke" }, agent: "dragon", accountable: "DROdio" })).toEqual(["I dragon", "A DROdio"]);
+    expect(roles({ kind: "agent_message", action: "dragon wrote to vale", actor: dragon, agent: "dragon", requester: "dragon" })).toEqual(["R dragon"]);
+    expect(roles({ kind: "reaction" })).toEqual([]);
+  });
+
   it("says each approval in words, and nothing for a login type nobody recorded", () => {
     expect(approvalText({ mode: "yolo", by: "DROdio" })).toBe("Approved automatically: YOLO, turned on by DROdio");
     expect(approvalText({ mode: "rule", by: "DROdio", rule: "Dragon answering Megan" })).toBe("Approved automatically by DROdio's rule: Dragon answering Megan");

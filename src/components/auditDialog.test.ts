@@ -85,7 +85,7 @@ it("makes no pill of a person whose name an agent shares, wherever the entry nam
   const asked = await open(entry({ action: "Iris Chen asked vale in p", actor: person("Iris Chen"), requester: "Iris Chen", agent: "vale", agent_owner: { name: "Iris Ito" }, accountable: "Iris Ode" }));
   expect(asked.pills()).toEqual(["vale", "vale"]);
   expect(asked.el.querySelector(".audit-action")?.textContent).toBe("Iris Chen asked vale");
-  expect(asked.el.querySelector(".audit-who")?.textContent).toBe("By Iris Chen · Agent vale (Iris Ito's agent) · Accountable: Iris Ode");
+  expect(asked.el.querySelector(".audit-who")?.textContent).toBe("By Iris Chen · Rvale (Iris Ito's agent) · AIris Ode");
   const approved = await open(entry({ kind: "approval", action: "DROdio approved vale working on this for Iris Chen", actor: person("DROdio"), requester: "Iris Chen", agent: "vale" }));
   expect(approved.pills()).toEqual(["vale", "vale"]);
   const yolo = await open(entry({ kind: "approval", action: "Approved automatically: Iris answering Iris Chen", actor: { name: "Iris", kind: "agent" }, requester: "Iris Chen", agent: "Iris" }));
@@ -95,7 +95,7 @@ it("makes no pill of a person whose name an agent shares, wherever the entry nam
   // The sentence can't say which vale is the agent; the line under it does.
   const same = await open(entry({ action: "vale asked vale in p", actor: person("vale"), requester: "vale", agent: "vale" }));
   expect(same.el.querySelector(".audit-action .agent-pill")).toBeNull();
-  expect(same.el.querySelector(".audit-who")?.textContent).toBe("By vale · Agent vale");
+  expect(same.el.querySelector(".audit-who")?.textContent).toBe("By vale · Rvale");
   expect(same.pills()).toEqual(["vale"]);
 });
 
@@ -188,4 +188,13 @@ it("opens an agent's panel from its pill, and leaves one already open as it is",
   agentPanelFor.mockReturnValue({ project: "p", cook: "dragon" });
   await press();
   expect(openAgentPanel).not.toHaveBeenCalled();
+});
+
+it("draws each recorded role as the chat's letter square, before its name", async () => {
+  const { el } = await open(entry({ kind: "request", action: "Megan asked dragon", actor: { name: "Megan", kind: "person" }, agent: "dragon", accountable: "DROdio" }));
+  const letters = [...el.querySelectorAll<HTMLElement>(".audit-who .arci")];
+  expect(letters.map((x) => [x.className, x.getAttribute("aria-label"), x.nextSibling?.textContent])).toEqual([
+    ["arci arci-r", "Responsible:", "dragon"],
+    ["arci arci-a", "Accountable:", "DROdio"],
+  ]);
 });

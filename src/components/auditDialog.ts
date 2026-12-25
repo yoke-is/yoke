@@ -14,6 +14,7 @@ import { stripMarkers } from "../thread";
 import { openAgentChatLog } from "./agentChatLogPanel";
 import { agentPanelFor, openAgentPanel } from "./agentPanel";
 import { agentPill, agentReferences, repaintAgentPills } from "./agentReference";
+import { arciPill } from "./arciPill";
 import { showChannel } from "./channelsPanel";
 import { showInChat } from "./chatView";
 import { icon } from "./icons";
@@ -106,7 +107,8 @@ function channel(r: AuditRow, view: ChannelsView | null): { id: string; tag: str
 }
 
 function row(p: Project, r: AuditRow, channels: ChannelsView | null, names: Named[], close: () => void): HTMLElement {
-  const named = (runs: Run[]) => runs.map(({ text, agents }) => {
+  const named = (runs: Run[]) => runs.map(({ text, agents, letter }) => {
+    if (letter) return arciPill(letter);
     if (!agents || r.elsewhere) return text;
     const el = h("span", {}, text);
     names.push({ el, text, unsure: r.unsure, roster: "" });

@@ -1,5 +1,6 @@
 // A project's audit log as the window shows it: one row per entry, newest first, in words.
 // The entries come from src-tauri/src/audit.rs.
+import type { ArciLetter } from "./arciLogic";
 
 export type Approval =
   | { mode: "not_required" }
@@ -39,8 +40,9 @@ export interface AuditLog {
 }
 
 /** A stretch of an entry's words. `agents`: it may name agents; otherwise it is a person's name or
- *  plain words, even when an agent is called the same. */
-export interface Run { text: string; agents: boolean }
+ *  plain words, even when an agent is called the same. `letter`: the role of whoever is named next,
+ *  which the window draws as its square in place of `text`. */
+export interface Run { text: string; agents: boolean; letter?: ArciLetter }
 
 export interface AuditRow {
   id: string;
@@ -123,16 +125,20 @@ function actionRuns(e: AuditEntry, action: string): Run[] {
   return runs;
 }
 
-/** Who acted, whose agent, who asked and who is Accountable. */
+/** Who acted, whose agent, who asked and who is Accountable. An agent that acted or was asked is
+ *  Responsible; one Yoke only told something is Informed. No one is marked Consulted: the log keeps
+ *  that an agent wrote to another, not whether it was to consult it. */
 function whoRuns(e: AuditEntry): Run[] {
-  const words = (text: string): Run => ({ text, agents: false });
+  const words = (text: string, letter?: ArciLetter): Run => ({ text, agents: false, ...(letter ? { letter } : {}) });
+  const other = !!e.agent && (e.agent !== e.actor.name || e.actor.kind !== "agent");
+  const role = e.kind === "notice" ? "I" : "R";
   const owner = e.agent_owner?.name;
   const parts: Run[][] = [];
-  if (e.actor.name) parts.push([words("By "), { text: e.actor.name, agents: e.actor.kind === "agent" }]);
-  if (e.agent && (e.agent !== e.actor.name || e.actor.kind !== "agent")) parts.push([words("Agent "), { text: e.agent, agents: true }, ...(owner ? [words(` (${owner}'s agent)`)] : [])]);
+  if (e.actor.name) parts.push([words("By "), ...(e.actor.kind === "agent" && !other ? [words("", "R")] : []), { text: e.actor.name, agents: e.actor.kind === "agent" }]);
+  if (e.agent && other) parts.push([words("Agent ", role), { text: e.agent, agents: true }, ...(owner ? [words(` (${owner}'s agent)`)] : [])]);
   else if (e.agent && owner) parts.push([words(`${owner}'s agent`)]);
   if (e.requester && e.requester !== e.actor.name) parts.push([words(`Asked by ${e.requester}`)]);
-  if (e.accountable) parts.push([words(`Accountable: ${e.accountable}`)]);
+  if (e.accountable) parts.push([words("Accountable: ", "A"), words(e.accountable)]);
   return parts.flatMap((p, i) => (i ? [words(" · "), ...p] : p));
 }
 
