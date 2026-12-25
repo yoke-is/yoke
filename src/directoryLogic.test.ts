@@ -232,6 +232,47 @@ describe("directory for an invited person", () => {
     expect(people[1].mac).toBe("the owner's Mac");
   });
 
+  it("puts an agent under the member its owner's name is, as the host's app sends it without an account id, unless two have that name", () => {
+    const sent = [
+      { name: "moss", role: "eng", state: "idle", owner: { name: "kim ", user_id: null, this_mac: false } },
+      { name: "reviewer", role: "reviewer", state: "idle", owner: { name: "Kim", user_id: null, this_mac: true } },
+      { name: "gone", role: "eng", state: "idle", owner: { name: "Lee", user_id: null, this_mac: false } },
+      { name: "waits", role: "eng", state: "idle", owner: { name: "Pat", user_id: null, this_mac: false } },
+      { name: "nameless", role: "eng", state: "idle", owner: { name: "Someone with no name", user_id: null, this_mac: false } },
+    ];
+    const by = { member: "sam", hostId: "host-1", hostPhoto: null };
+    const [project] = joinedProject(sent);
+    project.members.push({ id: "x", name: "Someone with no name", admitted: true, role: "viewer" });
+    const rows = (people: ReturnType<typeof directory>) => people.map((p) => [p.name, p.mac, p.roles.map((r) => r.role).join(), p.agents.map((a) => a.key).join()]);
+    expect(rows(directory("DROdio", v("sam"), [project], by))).toEqual([
+      ["DROdio", null, "host", ""],
+      ["Kim", null, "collaborator", "moss"],
+      // A Mac's account only shares the name.
+      ["Kim", "the owner's Mac", "", "reviewer"],
+      ["Lee", null, "", "gone"],
+      ["Pat", null, "", "waits"],
+      ["Sam", null, "owner", ""],
+      ["Someone with no name", null, "viewer", ""],
+      ["Someone with no name", null, "", "nameless"],
+    ]);
+    project.members.push({ id: "kim2", name: "Kim", admitted: true, role: "viewer" });
+    expect(rows(directory("DROdio", v("sam"), [project], by)).filter(([name, mac]) => name!.toLowerCase() === "kim" && !mac)).toEqual([
+      ["kim", null, "", "moss"], ["Kim", null, "collaborator", ""], ["Kim", null, "viewer", ""],
+    ]);
+  });
+
+  it("lists an Admin's own agent under them, without saying what it's doing", () => {
+    const [project] = joinedProject([]);
+    const people = directory("DROdio", v("sam"), [{ ...project, ownAgents: [
+      { member: "kim", owner: "Kim", name: "scout", runtime: "claude" }, { member: "sam", owner: "Sam", name: "probe", runtime: "codex" },
+    ] }], { member: "sam", hostId: "host-1", hostPhoto: null });
+    expect(people.map((p) => [p.name, p.you, p.agents.map((a) => [a.name, a.status, a.does, a.own])])).toEqual([
+      ["DROdio", false, []],
+      ["Kim", false, [["scout", "", "On Kim's Mac. Yoke can't see what it's doing yet.", true]]],
+      ["Sam", true, [["probe", "", "On Sam's Mac. Yoke can't see what it's doing yet.", true]]],
+    ]);
+  });
+
   it("before the relay names the host, finds the host's agents by name and lists the host once", () => {
     const people = directory("DROdio", v("sam"), joinedProject(agents), { member: "sam", hostId: null, hostPhoto: null });
     expect(people.filter((p) => p.name === "DROdio")).toHaveLength(1);

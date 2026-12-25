@@ -18,7 +18,7 @@ import { inboxView } from "./inboxView";
 import { personDetails } from "./personPanel";
 import { authorOf } from "../personPanelLogic";
 import { shippingSection } from "./shippingStats";
-import { admittedOwner, callOwner, featuresIn, isGuestIn, shutOut } from "../role";
+import { admittedOwner, callOwner, featuresIn, guestHere, isGuestIn, shutOut } from "../role";
 import { waitsForAdmit } from "./waitingRoom";
 import type { Project, UiError } from "../logic";
 
@@ -27,15 +27,18 @@ const members = new Map<string, DirMember[]>();
 /** Why the host's app couldn't list a joined project's people, by project. */
 const failed = new Map<string, string>();
 let hostName: string | null = null;
-/** The project whose room was read last, so picking another reads that one's. */
+/** What was read last (`readKey`), so picking another project, or becoming an Admin here, reads again. */
 let readFor: string | null = null;
 let reading = false;
+
+/** The project whose people People shows, and whether they are the host's app's to ask for. */
+const readKey = (p: Project | null): string | null => p && `${p.id}${admittedOwner(p.id) ? " asked" : ""}`;
 
 async function readPeople() {
   if (reading) return;
   reading = true;
   const shown = shownProject();
-  readFor = shown?.id ?? null;
+  readFor = readKey(shown);
   try {
     if (shown && isGuestIn(shown.id)) {
       // Their name comes with the project (`currentDirectory`); this one is for projects on this Mac.
@@ -70,7 +73,7 @@ function shownProject(): Project | null {
   const p = selectedProject();
   if (!p || !featuresIn(p.id).people) return null;
   const v = state.joined;
-  return !isGuestIn(p.id) || (v && v.room === p.id && v.admitted && !shutOut(v)) ? p : null;
+  return !isGuestIn(p.id) || (v && v.room === p.id && v.admitted && !shutOut(v) && !v.other_account && !v.not_let_in) ? p : null;
 }
 
 /** The people of a joined project: for an Owner, as the host's app last answered; for anyone else,
@@ -107,7 +110,8 @@ export function currentDirectory(): Person[] {
         return { ...a, shown: agentName(p, a, agentsState.aliases[p.id]), on: bead ? beadTitle(p.id, bead) ?? null : null };
       });
       const local = p.kitchen.host === "local";
-      return { id: p.id, name: p.name, members: v ? joinedPeople(p.id) : members.get(p.id) ?? [], agents, remote: isRemoteAgent(p), mac: v ? "the project owner's Mac" : local ? "this Mac" : p.kitchen.host };
+      const ownAgents = v && st && typeof st === "object" && "agents" in st ? st.owner_agents : undefined;
+      return { id: p.id, name: p.name, ownAgents, members: v ? joinedPeople(p.id) : members.get(p.id) ?? [], agents, remote: isRemoteAgent(p), mac: v ? "the project owner's Mac" : local ? "this Mac" : p.kitchen.host };
     }),
     v ? { member: v.member, hostId: v.host_id ?? null, hostPhoto: v.host?.photo ?? null } : undefined,
   );
@@ -120,6 +124,7 @@ const NEEDS = new Set(["blocked", "not taking tickets"]);
 const said = (status: string) => status.charAt(0).toUpperCase() + status.slice(1);
 
 function agentLine(a: PersonAgent): HTMLElement {
+  if (a.own) return h("li", { class: "dir-own-agent" }, h("span", { class: "dir-agent-name" }, a.name), h("span", { class: "dir-does" }, a.does));
   const row = button([
     h("span", { class: `dir-status${a.status === "working" ? " dir-working" : NEEDS.has(a.status) ? " dir-needs" : ""}`, title: said(a.status) }, said(a.status)),
     h("span", { class: "dir-agent-name" }, a.name),
@@ -146,7 +151,7 @@ function personFacts(p: Person): HTMLElement[] {
   return [
     p.roles.length
       ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, roleName(r.role)), ` in ${r.projectName}: `, r.can)))
-      : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : "Not a member of this project; their agents are in it."),
+      : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : guestHere() ? "Their agents are in this project." : "Not a member of this project; their agents are in it."),
     p.agents.length
       ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents` }, ...p.agents.map(agentLine))
       : h("p", { class: "muted" }, "No agents."),
@@ -233,7 +238,7 @@ function unread(project: string): HTMLElement | null {
 /** Who to ask in the selected project and what they can do: each person, their role there, and
  *  their agents in it under them. */
 export function directoryView(): HTMLElement {
-  if (hostName === null || readFor !== (shownProject()?.id ?? null)) void readPeople();
+  if (hostName === null || readFor !== readKey(shownProject())) void readPeople();
   const p = selectedProject();
   if (!p) return h("main", { class: "form-view directory", "aria-label": "People" }, h("p", { class: "muted" }, "Add a project to see who's in it."));
   if (!shownProject()) {

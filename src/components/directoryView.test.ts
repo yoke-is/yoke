@@ -171,6 +171,10 @@ it.each(["collaborator", "lead", "viewer"])("lists a %s's joined project from th
   };
   leaveDirectory();
   app.call.mockClear();
+  const seeded = app.state.status.get("q");
+  // As the host's app sends them: no account id, and Ana's own agent apart.
+  app.state.status.set("q", { agents: [{ name: "sous", role: "sous", state: "idle" }, { name: "moss", role: "eng", state: "idle", owner: { name: "Kim", user_id: null, this_mac: false } }],
+    owner_agents: [{ member: "ana", owner: "Ana Lee", name: "scout", runtime: "claude" }] });
   try {
     app.state.joined = {
       room: "q", member: "u1", name: "Sam", access, admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: "host-id",
@@ -191,10 +195,39 @@ it.each(["collaborator", "lead", "viewer"])("lists a %s's joined project from th
       ["SNSomeone with no name", "Viewer in Site: can look, not act"],
       ["SNSomeone with no name", "Viewer in Site: can look, not act"],
     ]);
-    // Their agents too: the Concierge is the host's, and moss is Kim's.
-    expect([...el.querySelectorAll(".dir-agent-count")].map((n) => n.textContent)).toEqual(["1 agent", "No agents", "1 agent", "No agents", "No agents", "No agents"]);
+    // Their agents too: the Concierge is the host's, scout Ana's and moss Kim's.
+    expect([...el.querySelectorAll(".dir-agent-count")].map((n) => n.textContent)).toEqual(["1 agent", "1 agent", "1 agent", "No agents", "No agents", "No agents"]);
     expect(el.querySelector(".dir-failed, .dir-more")).toBeNull();
     expect(app.call.mock.calls.map(([c]) => c).filter((c) => ["guest_members", "room_view", "host_name"].includes(c))).toEqual([]);
+    // Ana's runs on her Mac: it says so, and there is nothing here to open.
+    app.state.mode = { kind: "people", person: "id:ana" };
+    const own = directoryView().querySelector(".dir-agents")!;
+    expect(own.textContent).toBe("scoutOn Ana Lee's Mac. Yoke can't see what it's doing yet.");
+    expect(own.querySelector("button")).toBeNull();
+  } finally {
+    app.state.mode = { kind: "people" };
+    app.state.status.set("q", seeded);
+    app.state.joined = null;
+    app.state.selected = "p";
+  }
+});
+
+it("asks the host's app for the people once this person becomes an Admin with People open", async () => {
+  const { directoryView, leaveDirectory } = await import("./directoryView");
+  leaveDirectory();
+  app.call.mockClear();
+  const asked = () => app.call.mock.calls.filter(([c]) => c === "guest_members").length;
+  const joined = { room: "q", member: "u1", name: "Sam", access: "collaborator", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: "host-id", roster: { more: 0, people: [] } };
+  try {
+    app.state.selected = "q";
+    app.state.joined = joined;
+    directoryView();
+    await new Promise((r) => setTimeout(r, 0));
+    directoryView();
+    expect(asked()).toBe(0);
+    app.state.joined = { ...joined, access: "owner" };
+    await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Sam"] .dir-roles')!.textContent).toContain("Admin in Site"));
+    expect(asked()).toBe(1);
   } finally {
     app.state.joined = null;
     app.state.selected = "p";
@@ -239,8 +272,10 @@ it("says when the host's app sent no one, and shows no one to a person waiting t
     expect(directoryView().textContent).toBe("You'll see who's in Site once you're let in.");
     app.state.joined = { ...joined, admitted: false, removed: true };
     expect(directoryView().textContent).toBe("You can't see who's in Site here.");
-    app.state.joined = { ...joined, removed: true };
-    expect(directoryView().textContent).toBe("You can't see who's in Site here.");
+    for (const shut of [{ removed: true }, { other_account: true }, { not_let_in: true }]) {
+      app.state.joined = { ...joined, ...shut, roster: null };
+      expect(directoryView().textContent, JSON.stringify(shut)).toBe("You can't see who's in Site here.");
+    }
   } finally {
     app.state.joined = null;
     app.state.selected = "p";

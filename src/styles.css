@@ -1813,6 +1813,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .directory .dir-inbox { font-weight: 600; }
 .directory span.dir-agent-count { cursor: default; text-decoration: none; }
 .directory .dir-agent { display: grid; grid-template-columns: 70px max-content minmax(0, max-content) minmax(0, 1fr); gap: 10px; align-items: baseline; width: 100%; padding: 5px 8px; border: 0; border-radius: var(--radius-control); background: none; text-align: left; cursor: pointer; }
+.directory .dir-own-agent { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 5px 8px; }
 .directory .dir-agent:hover, .directory .dir-agent:focus-visible { background: var(--side); }
 .directory .dir-status { font-size: 11px; color: var(--muted); }
 .directory .dir-status.dir-working { color: var(--ink); font-weight: 600; }
