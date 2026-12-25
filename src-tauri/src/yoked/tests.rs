@@ -6723,6 +6723,55 @@ fn a_stop_never_says_a_running_agent_ended_while_its_process_is_exiting() {
     assert!(super::tree::running(pid));
 }
 
+#[test]
+fn a_stop_ends_what_an_ended_agent_left_though_the_listing_skipped_it() {
+    use super::agents::{self, Agents, Life, Outcome};
+    for (life, outcome) in [
+        (Life::Running, Outcome::Cancelled),
+        (Life::Exited, Outcome::AlreadyFinished),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let id = "t-skipped-left";
+        let (pid, tag) = survivor_as(home.path(), id);
+        let mut left = tagged_sleep(home.path(), &tag);
+        let _end = EndSession(left.id() as i32);
+        let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
+        super::tree::end(pid, None, Duration::ZERO);
+        agents.set(id, life.clone(), None, None).unwrap();
+        let grace = Duration::from_millis(500);
+        let got = agents::stop_listing(agents.get(id), grace, listed_only_this);
+        let survived = left.try_wait().unwrap().is_none();
+        let _ = left.kill();
+        let _ = left.wait();
+        assert!(!survived, "{life:?}: Stop left it and answered {got:?}");
+        assert_eq!(got, Ok((outcome, true)), "{life:?}");
+    }
+}
+
+#[test]
+fn a_stop_that_cant_read_what_an_ended_agent_left_never_says_it_ended() {
+    use super::agents::{self, Agents};
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-unread-left";
+    let (pid, tag) = survivor_as(home.path(), id);
+    let mut left = tagged_sleep(home.path(), &tag);
+    let left_pid = left.id() as i32;
+    let _end = EndSession(left_pid);
+    let agents = Agents::open(&home.path().join("yoked")).unwrap();
+    super::tree::end(pid, None, Duration::ZERO);
+    let unread = |p| super::tree::info(p).filter(|_| p != left_pid);
+    let grace = Duration::from_millis(500);
+    let got = agents::stop_reading(agents.get(id), grace, listed_only_this, unread);
+    let survived = left.try_wait().unwrap().is_none();
+    let _ = left.kill();
+    let _ = left.wait();
+    assert!(survived);
+    assert_eq!(
+        got,
+        Err("Stop ended nothing: the node couldn't tell whether something the agent started is still running. Try Stop again.")
+    );
+}
+
 /// Save agent `id` as having no start time, so its pid alone can't tell its process from another's.
 fn without_a_start(home: &Path, id: &str) {
     let file = home.join("yoked/agents/agents.json");
