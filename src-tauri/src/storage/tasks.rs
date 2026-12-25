@@ -112,8 +112,11 @@ impl<'a> TaskStore<'a> {
                 } else {
                     Value::Null
                 };
-                if let Write::Close { reason } = w {
-                    task["close_reason"] = json!(reason.trim());
+                match w {
+                    Write::Close { reason } => task["close_reason"] = json!(reason.trim()),
+                    // As bd does: a task that isn't closed has no reason it was.
+                    _ if w.status() != Some("closed") => task["close_reason"] = Value::Null,
+                    _ => {}
                 }
                 if w.status() != Some("blocked") {
                     if let Some(labels) = task.get_mut("labels").and_then(Value::as_array_mut) {

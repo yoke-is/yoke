@@ -11,17 +11,21 @@ export interface FinishedAsk {
   text: string;
   /** Its tasks. Epics stand for their tasks. */
   tasks: string[];
-  /** The task finished last: the answer goes on it. */
+  /** The task that shipped last, not one closed without a pull request: the answer goes on it. */
   last: Bead;
-  /** When that was, in ms. */
+  /** When the last of all its tasks was done, in ms. */
   at: number;
   /** The close reasons, which name the pull requests. */
   reasons: string;
 }
 
-/** An unanswered ask leaves the Inbox this long after its last task was done: it is a question
- *  worth one look, not a chore that piles up. */
-export const ASK_FOR_MS = 7 * 24 * 60 * 60_000;
+const DAY = 24 * 60 * 60_000;
+/** An unanswered ask leaves the Inbox this long after it was first shown: it is a question worth
+ *  one look, not a chore that piles up. */
+export const ASK_FOR_MS = 7 * DAY;
+/** How long after its tasks were done an ask may still wait for its release. A project that never
+ *  releases stops being checked then. */
+export const RELEASE_WITHIN_MS = 30 * DAY;
 
 /** The same tasks finished at the same time are the same question; reopened and done again, a new one. */
 export const askKey = (a: Pick<FinishedAsk, "project" | "tasks" | "at">): string => JSON.stringify([a.project, a.tasks, a.at]);
@@ -47,22 +51,25 @@ export function finishedAsks(project: string, beads: readonly Bead[], said: (mes
     const seen = new Set<string>();
     const tasks = ids.flatMap((id) => leaves(byId.get(id)!, seen));
     if (!tasks.length || tasks.some((b) => b.status !== "closed")) continue;
-    const reasons = tasks.map((b) => b.close_reason ?? "").filter((r) => shippedIn(r).length);
-    if (!reasons.length) continue;
+    const shipped = tasks.filter((b) => shippedIn(b.close_reason).length);
+    if (!shipped.length) continue;
     const when = (b: Bead) => Date.parse(b.closed_at ?? "") || 0;
-    const last = tasks.reduce((a, b) => (when(b) > when(a) ? b : a));
-    const ask = { project, message, text: words.text, tasks: tasks.map((b) => b.id).sort(), last, at: when(last), reasons: reasons.join("\n"), said: words.at };
+    const last = shipped.reduce((a, b) => (when(b) > when(a) ? b : a));
+    const ask = { project, message, text: words.text, tasks: tasks.map((b) => b.id).sort(), last, at: Math.max(...tasks.map(when)), reasons: shipped.map((b) => b.close_reason).join("\n"), said: words.at };
     const key = askKey(ask);
     if ((found.get(key)?.said ?? -Infinity) < ask.said) found.set(key, ask);
   }
   return [...found.values()].map(({ said: _, ...ask }) => ask).sort((a, b) => b.at - a.at);
 }
 
-/** What this Mac keeps: when it began asking, and each answered ask with when its last task was done. */
+/** What this Mac keeps: when it began asking, and by ask, when each was answered and first shown. */
 interface Kept {
   since: number;
   answered: Record<string, number>;
+  shown: Record<string, number>;
 }
+/** An ask this old can't be asked again, so what is kept of it can go. */
+const FORGET_MS = RELEASE_WITHIN_MS + ASK_FOR_MS;
 
 const KEY = "yoke.inbox.shipped";
 type Store = Pick<Storage, "getItem" | "setItem">;
@@ -74,11 +81,11 @@ function read(now: number, store: Store | undefined): Kept {
   if (kept) return kept;
   try {
     const v = JSON.parse(store?.getItem(KEY) ?? "null") as Partial<Kept> | null;
-    if (v && typeof v.since === "number" && v.answered && typeof v.answered === "object") return (kept = { since: v.since, answered: v.answered });
+    if (v && typeof v.since === "number" && v.answered && typeof v.answered === "object") return (kept = { since: v.since, answered: v.answered, shown: v.shown ?? {} });
   } catch {
     // Unreadable: it starts over from now, so nothing answered before is asked again.
   }
-  kept = { since: now, answered: {} };
+  kept = { since: now, answered: {}, shown: {} };
   save(store);
   return kept;
 }
@@ -91,22 +98,39 @@ function save(store: Store | undefined) {
   }
 }
 
-/** Whether to ask about `a`: its last task was done since this Mac began asking, not too long ago,
- *  and it has no answer. Asks finished before that are history, not questions. */
+/** Begin asking, the first time Yoke runs with this: what is finished from now on is asked about. */
+export function startAsking(now: number, store: Store | undefined = globalThis.localStorage) {
+  read(now, store);
+}
+
+/** Whether to ask about `a`: its last task was done since this Mac began asking, it has no
+ *  answer, and it hasn't been on show, or waited for its release, too long. Asks finished before that are history, not questions. */
 export function toAsk(a: FinishedAsk, now: number, store: Store | undefined = globalThis.localStorage): boolean {
   const k = read(now, store);
-  return a.at >= k.since && now - a.at < ASK_FOR_MS && !(askKey(a) in k.answered);
+  const key = askKey(a);
+  const shown = k.shown[key];
+  return a.at >= k.since && !(key in k.answered) && (shown === undefined ? now - a.at < RELEASE_WITHIN_MS : now - shown < ASK_FOR_MS);
 }
 
 /** Keep that `a` was answered, or, with `on` false, take it back. */
 export function setAnswered(a: FinishedAsk, on: boolean, now: number, store: Store | undefined = globalThis.localStorage) {
   const k = read(now, store);
-  const answered = Object.fromEntries(Object.entries(k.answered).filter(([, at]) => now - at < ASK_FOR_MS));
-  if (on) answered[askKey(a)] = a.at;
+  const answered = recent(k.answered, now);
+  if (on) answered[askKey(a)] = now;
   else delete answered[askKey(a)];
   kept = { ...k, answered };
   save(store);
 }
+
+/** `a` is on screen: its time there starts now, unless it has. */
+export function noteShown(a: FinishedAsk, now: number, store: Store | undefined = globalThis.localStorage) {
+  const k = read(now, store);
+  if (askKey(a) in k.shown) return;
+  kept = { ...k, shown: { ...recent(k.shown, now), [askKey(a)]: now } };
+  save(store);
+}
+
+const recent = (all: Record<string, number>, now: number) => Object.fromEntries(Object.entries(all).filter(([, at]) => now - at < FORGET_MS));
 
 /** Read storage again, for tests. */
 export function forgetKept() {

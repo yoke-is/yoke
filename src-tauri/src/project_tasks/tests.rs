@@ -989,8 +989,17 @@ fn closing_with_a_reason_puts_back_what_a_reopen_cleared() {
     let server = Fake::default();
     server.change(
         "p-1",
-        json!({ "status": "open", "close_reason": null, "labels": ["bug", "needs-you"] }),
+        json!({ "status": "closed", "close_reason": "Merged in #12", "labels": ["bug", "needs-you"] }),
     );
+    let status = |s: &str| {
+        let w = crate::beads::Write::Status { status: s.into() };
+        board::write(&server, "p-1", &w).unwrap();
+        server.task("p-1")["close_reason"].clone()
+    };
+    // Closed again with no reason, it must not still name the pull request that didn't work.
+    assert_eq!(status("open"), Value::Null);
+    assert_eq!(status("closed"), Value::Null);
+    status("open");
     let close = crate::beads::Write::Close {
         reason: " Merged in #12 ".into(),
     };

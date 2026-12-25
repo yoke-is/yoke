@@ -1,6 +1,6 @@
 import { beforeEach, expect, it } from "vitest";
 import type { Bead } from "./boardLogic";
-import { ASK_FOR_MS, finishedAsks, forgetKept, setAnswered, toAsk } from "./shippedAskLogic";
+import { ASK_FOR_MS, RELEASE_WITHIN_MS, finishedAsks, forgetKept, noteShown, setAnswered, startAsking, toAsk } from "./shippedAskLogic";
 
 const A = "01MADK2QG7A1B2C3D4E5F6G7H8";
 const B = "01MADK2QG7A1B2C3D4E5F6G7H9";
@@ -39,6 +39,18 @@ it("asks nothing when no pull request was named, or the message isn't the host's
   expect(ids([task("t-1"), task("t-2", { close_reason: "Not needed" })])).toEqual([[A, ["t-1", "t-2"]]]);
 });
 
+it("puts the answer on the task that shipped, not one dropped after it", () => {
+  const [a] = finishedAsks("p", [task("t-1"), task("t-2", { close_reason: "Not needed", closed_at: "2026-12-20T12:00:00Z" })], said);
+  expect(a.last.id).toBe("t-1");
+  expect(a.at).toBe(Date.parse("2026-12-20T12:00:00Z"));
+});
+
+it("asks about the first ask to ship on a Mac that has just begun", () => {
+  const s = store();
+  startAsking(T0, s);
+  expect(toAsk(ask(T0 + 1000), T0 + 60_000, s)).toBe(true);
+});
+
 it("asks once for two messages with the same tasks, under the newer", () => {
   expect(ids([task("t-1", { description: `msg-${A} and msg-${B}` })])).toEqual([[B, ["t-1"]]]);
 });
@@ -50,7 +62,7 @@ const store = () => {
 const ask = (at: number) => finishedAsks("p", [task("t-1", { closed_at: new Date(at).toISOString() })], said)[0];
 beforeEach(forgetKept);
 
-it("doesn't ask about what was finished before this Mac began asking, or a week after", () => {
+it("doesn't ask about what was finished before this Mac began asking", () => {
   const s = store();
   expect(toAsk(ask(T0 - 1000), T0, s)).toBe(false);
   expect(toAsk(ask(T0 + 1000), T0 + 2000, s)).toBe(true);
@@ -58,7 +70,21 @@ it("doesn't ask about what was finished before this Mac began asking, or a week 
   forgetKept();
   expect(toAsk(ask(T0 + 1000), T0 + 5000, s)).toBe(true);
   expect(toAsk(ask(T0 - 1000), T0 + 5000, s)).toBe(false);
-  expect(toAsk(ask(T0 + 1000), T0 + 1000 + ASK_FOR_MS, s)).toBe(false);
+});
+
+it("asks for a week from when it is first shown, however long the release took", () => {
+  const s = store();
+  startAsking(T0, s);
+  const a = ask(T0 + 1000);
+  const late = T0 + 20 * 86_400_000;
+  expect(toAsk(a, late, s)).toBe(true);
+  noteShown(a, late, s);
+  noteShown(a, late + 5000, s);
+  forgetKept();
+  expect(toAsk(a, late + ASK_FOR_MS - 1, s)).toBe(true);
+  expect(toAsk(a, late + ASK_FOR_MS, s)).toBe(false);
+  // One never released stops being looked for.
+  expect(toAsk(ask(T0 + 2000), T0 + 2000 + RELEASE_WITHIN_MS, s)).toBe(false);
 });
 
 it("keeps an answer across a restart, until it is taken back or the work is done again", () => {

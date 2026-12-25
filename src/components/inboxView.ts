@@ -22,6 +22,7 @@ import { unreadDms, type DmInboxItem } from "../dmLogic";
 import { handledTaskIds, handsCount, handsSection, handsTaskIds, markTaskHandled } from "./hands";
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { blockedFor } from "../blockedFor";
+import { startAsking } from "../shippedAskLogic";
 import { SHIPPED_TITLE, endShippedAnswers, shippedAsks, shippedRow } from "./shippedAsks";
 import { needsYouTasks } from "./needsYouTasks";
 import { lightBesidesInbox, lightOf } from "../statusLights";
@@ -566,6 +567,7 @@ function shippedSection(f: InboxFilter, now: number): HTMLElement | null {
 export function noteInboxSeen() {
   // A search ends when the Inbox is left, so coming back never hides an item that needs you.
   const inInbox = inboxShown();
+  startAsking(Date.now());
   if (!inInbox && query) {
     query = "";
     if (field) field.value = "";

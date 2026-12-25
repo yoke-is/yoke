@@ -60,6 +60,8 @@ try {
   await row.screenshot({ path: `${out}/shipped-reopened.png` });
   await press('Undo');
   await says('Your ask is out. Did it work?');
+  await page.waitForTimeout(4500);
+  assert.match(await page.evaluate(() => document.activeElement?.className), /shipped-ask/, 'the keyboard stays on the row once its Undo is gone');
   t = await task();
   assert.deepEqual([t.bead.status, t.bead.close_reason], ['closed', 'Merged in #213 (c38c9287)']);
 

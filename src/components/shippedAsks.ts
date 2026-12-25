@@ -3,14 +3,15 @@
  *  the host's note. Both are comments and changes on the task, and both have an Undo. */
 import { call, render, state } from "../app";
 import { firstLine } from "../attention";
-import { commentTicket, type Bead } from "../boardLogic";
+import { commentTicket, type Bead, type BeadDetail } from "../boardLogic";
 import { loadBeadIds, notedBeads, savedThread, tellConcierge } from "../chat";
 import { button, focusKeyed, h } from "../dom";
-import { isRemoteAgent, isUnconfirmed, plainSentence } from "../logic";
+import { isRemoteAgent, isUnconfirmed, plainSentence, toUiError } from "../logic";
 import { SOON } from "../renderSoon";
 import { ownProjects } from "../role";
 import { taskShipping } from "../shipStage";
-import { finishedAsks, setAnswered, toAsk, askKey, type FinishedAsk } from "../shippedAskLogic";
+import type { Shipping } from "../shipStageLogic";
+import { finishedAsks, noteShown, setAnswered, toAsk, askKey, type FinishedAsk } from "../shippedAskLogic";
 import { HOST, stripMarkers, type ChatEvent } from "../thread";
 
 export const SHIPPED_TITLE = "Shipped for you";
@@ -19,13 +20,15 @@ const WORKS = "Works, now that it's out.";
 /** What the host is doing with an ask, from their first press to when they leave the Inbox. */
 interface Row {
   ask: FinishedAsk;
-  now: "asking" | "writing" | "worked" | "reopened";
+  now: "asking" | "writing" | "worked" | "reopened" | "closed";
   busy: boolean;
   problem: string;
   /** The note's field, kept across redraws so polling never takes a half-typed word. */
   box: HTMLTextAreaElement | null;
   /** The note already on the task, so trying again doesn't post it twice. */
   posted: string;
+  /** The comment that may or may not have been saved: looked for before it is written again. */
+  unsure: string;
   /** Why the task was closed, which reopening clears; null until this row found it closed, so Undo
    *  never closes a task someone else had reopened. */
   reason: string | null;
@@ -48,18 +51,38 @@ function asksIn(project: string): FinishedAsk[] {
   return asks;
 }
 
+/** An ask still waiting for its release is looked at again this often: a project that never releases
+ *  mustn't keep Yoke asking GitHub about each thing it finished. */
+const LOOK_MS = 60 * 60_000;
+const looks = new Map<string, { at: number; found: Shipping | null }>();
+
+/** Where `ask` is in production, or null while it isn't or that isn't known. */
+function releasedIn(ask: FinishedAsk, now: number): string | null {
+  const key = askKey(ask);
+  const last = looks.get(key);
+  // A read that failed is left to `taskShipping`, which waits longer after each failure.
+  if (last?.found && last.found.key !== "in_production" && now - last.at < LOOK_MS) return null;
+  const { now: known, next } = taskShipping(call, ask.project, ask.reasons);
+  looks.set(key, { at: now, found: next ? null : known });
+  void next?.then((found) => {
+    looks.set(key, { at: Date.now(), found });
+    if (found?.key === "in_production" && known?.key !== "in_production") render(SOON);
+  });
+  return known?.key === "in_production" ? known.title : null;
+}
+
 /** The asks to list: those in production with no answer, and those being answered or just answered. */
 export function shippedAsks(now = Date.now()): { ask: FinishedAsk; where: string }[] {
   if (state.role === "guest") return [];
   const own = ownProjects().filter((p) => !isRemoteAgent(p));
   const here = new Set(own.map((p) => p.id));
+  // Closed again by Undo: its row goes once the list has the task closed, which asks afresh.
+  for (const [key, r] of rows) if (r.now === "closed" && !r.busy && !r.problem && asksIn(r.ask.project).some((a) => a.message === r.ask.message && askKey(a) !== key)) rows.delete(key);
   const kept = [...rows.values()].filter((r) => here.has(r.ask.project) && (r.now !== "asking" || r.busy || r.problem));
-  const keys = new Set(kept.map((r) => askKey(r.ask)));
-  const waiting = own.flatMap((p) => asksIn(p.id)).filter((a) => !keys.has(askKey(a)) && toAsk(a, now)).flatMap((ask) => {
-    const { now: known, next } = taskShipping(call, ask.project, ask.reasons);
-    void next?.then((s) => { if (s?.key === "in_production" && known?.key !== "in_production") render(SOON); });
-    // Not read, not merged or not released yet: nothing to ask.
-    return known?.key === "in_production" ? [{ ask, where: known.title }] : [];
+  const showing = new Set(kept.map((r) => r.ask.message));
+  const waiting = own.flatMap((p) => asksIn(p.id)).filter((a) => !showing.has(a.message) && toAsk(a, now)).flatMap((ask) => {
+    const where = releasedIn(ask, now);
+    return where === null ? [] : [{ ask, where }];
   });
   return [...kept.map((r) => ({ ask: r.ask, where: "" })), ...waiting].sort((a, b) => b.ask.at - a.ask.at);
 }
@@ -72,20 +95,35 @@ export function endShippedAnswers() {
 
 function rowOf(ask: FinishedAsk): Row {
   const key = askKey(ask);
-  const r = rows.get(key) ?? { ask, now: "asking", busy: false, problem: "", box: null, posted: "", reason: null, seen: false };
+  const r = rows.get(key) ?? { ask, now: "asking", busy: false, problem: "", box: null, posted: "", unsure: "", reason: null, seen: false };
   rows.set(key, r);
   return r;
 }
 
 const write = (ask: FinishedAsk, w: Record<string, string>) => call<string>("bead_write", { id: ask.project, bead: ask.last.id, write: w });
-const taskNow = async (ask: FinishedAsk) => (await call<{ bead: Bead }>("bead_show", { id: ask.project, bead: ask.last.id })).bead;
+const detail = (ask: FinishedAsk) => call<BeadDetail>("bead_show", { id: ask.project, bead: ask.last.id });
+const taskNow = async (ask: FinishedAsk): Promise<Bead> => (await detail(ask)).bead;
+/** Whether a failed write may have been made all the same: bd can finish one it was too slow to answer. */
+const maybeMade = (e: unknown) => isUnconfirmed(e) || toUiError(e).kind === "timeout";
+
+/** Say `text` on the task, unless it is what an earlier try of this row turns out to have saved. */
+async function comment(r: Row, text: string) {
+  if (r.unsure === text && (await detail(r.ask)).comments.at(-1)?.text.trim() === text) return void (r.unsure = "");
+  try {
+    await write(r.ask, { kind: "comment", text });
+    r.unsure = "";
+  } catch (e) {
+    if (maybeMade(e)) r.unsure = text;
+    throw e;
+  }
+}
 
 /** Run one step at a time for `r`; `job` returns what to tell the host, or "". */
 function run(r: Row, job: () => Promise<string>) {
   if (r.busy) return;
   Object.assign(r, { busy: true, problem: "", seen: false });
   render();
-  void job().catch((e) => (isUnconfirmed(e) ? "Yoke can't tell whether that was saved. Look at the task before trying again." : `That wasn't saved. ${plainSentence(call, e)}`)).then((problem) => {
+  void job().catch((e) => (maybeMade(e) ? "Yoke can't tell whether that was saved. Try again: it looks at the task first." : `That wasn't saved. ${plainSentence(call, e)}`)).then((problem) => {
     Object.assign(r, { busy: false, problem });
     // The task list still shows the task as it was.
     void loadBeadIds(r.ask.project);
@@ -94,14 +132,14 @@ function run(r: Row, job: () => Promise<string>) {
 }
 
 const works = (r: Row) => run(r, async () => {
-  await write(r.ask, { kind: "comment", text: WORKS });
+  await comment(r, WORKS);
   setAnswered(r.ask, true, Date.now());
-  r.now = "worked";
+  Object.assign(r, { now: "worked", box: null });
   return "";
 });
 
 const undoWorks = (r: Row) => run(r, async () => {
-  await write(r.ask, { kind: "comment", text: "Took back “Works”." });
+  await comment(r, "Took back “Works”.");
   setAnswered(r.ask, false, Date.now());
   r.now = "asking";
   return "";
@@ -115,23 +153,24 @@ const notYet = (r: Row) => run(r, async () => {
   // Read now: someone may have reopened it since the list was read, and may be working on it.
   const task = await taskNow(ask);
   // The note goes first, so no agent picks the task up without it.
-  const by = r.posted === text ? null : await write(ask, { kind: "comment", text });
+  if (r.posted !== text) await comment(r, text);
   r.posted = text;
   if (task.status === "closed") {
     r.reason = task.close_reason ?? "";
     try {
       await write(ask, { kind: "status", status: "open" });
     } catch (e) {
-      return isUnconfirmed(e)
-        ? "Your note is on the task, but Yoke can't tell whether the task was reopened. Look at the task before trying again."
-        : `Your note is on the task, but the task wasn't reopened. ${plainSentence(call, e)}`;
+      if (maybeMade(e)) return "Your note is on the task, but Yoke can't tell whether the task was reopened. Try again: it looks at the task first.";
+      // It wasn't reopened, so whoever reopens it from here isn't this row.
+      r.reason = null;
+      return `Your note is on the task, but the task wasn't reopened. ${plainSentence(call, e)}`;
     }
   }
   setAnswered(ask, true, Date.now());
   Object.assign(r, { now: "reopened", box: null });
   if (r.reason === null) return "Someone had already reopened the task. Your note is on it.";
   const others = ask.tasks.filter((id) => id !== ask.last.id);
-  const ticket = `${commentTicket(task, by ?? "The host", text)}\n\n${task.id} is open again. It came from msg-${ask.message}${others.length ? `, as did ${others.join(", ")}: if the note is about one of those, reopen that one instead` : ""}.`;
+  const ticket = `${commentTicket(task, "The host", text)}\n\n${task.id} is open again. It came from msg-${ask.message}${others.length ? `, as did ${others.join(", ")}: if the note is about one of those, reopen that one instead` : ""}.`;
   const p = state.projects.find((x) => x.id === ask.project);
   const told = !!p && (await tellConcierge(p, ticket).catch(() => false));
   return told ? "" : "The task is open again with your note, but the Concierge wasn't told.";
@@ -140,22 +179,24 @@ const notYet = (r: Row) => run(r, async () => {
 const undoNotYet = (r: Row) => run(r, async () => {
   const task = await taskNow(r.ask);
   if (task.status !== "open") {
-    return task.status === "closed" ? "The task is already closed again." : "Work on the task has started again, so it wasn't closed. You can close it on the Board.";
+    return task.status === "closed" ? "The task is already closed again." : `${task.status === "in_progress" ? "Work on the task has started again" : "The task has changed since"}, so it wasn't closed. You can close it on the Board.`;
   }
   await write(r.ask, r.reason?.trim() ? { kind: "close", reason: r.reason } : { kind: "status", status: "closed" });
   setAnswered(r.ask, false, Date.now());
-  // The row goes; the task, closed again, asks afresh.
-  rows.delete(askKey(r.ask));
   const p = state.projects.find((x) => x.id === r.ask.project);
   const undone = "Took back “Not yet”. The task is closed again.";
   await write(r.ask, { kind: "comment", text: undone }).catch(() => "");
-  if (p) await tellConcierge(p, commentTicket(task, "The host", undone)).catch(() => false);
+  r.now = "closed";
+  if (!p || !(await tellConcierge(p, commentTicket(task, "The host", undone)).catch(() => false))) return "The Concierge wasn't told, so an agent may still start on it.";
   return "";
 });
 
+/** A control's place for the keyboard. By message, since closing a task again makes it a new ask. */
+const focusOf = (ask: FinishedAsk, control: string) => `shipped-${control}:${ask.project}:${ask.message}`;
+
 function noteBox(r: Row): HTMLTextAreaElement {
   if (r.box) return r.box;
-  const box = h("textarea", { class: "shipped-note", rows: "2", "aria-label": "What's still wrong?", placeholder: "What's still wrong?", "data-focus-key": `shipped-note:${askKey(r.ask)}`, "data-focus-fallback": `shipped-Undo:${askKey(r.ask)}` });
+  const box = h("textarea", { class: "shipped-note", rows: "2", "aria-label": "What's still wrong?", placeholder: "What's still wrong?", "data-focus-key": focusOf(r.ask, "note"), "data-focus-fallback": `${focusOf(r.ask, "Undo")}\n${focusOf(r.ask, "quote")}` });
   box.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -181,16 +222,18 @@ export function shippedRow({ ask, where }: { ask: FinishedAsk; where: string }, 
   const r = rows.get(askKey(ask));
   const at = r?.now ?? "asking";
   if (r && !r.busy) r.seen = true;
+  noteShown(ask, Date.now());
   // `next`: the button or field that takes the keyboard's place once this one goes.
   const act = (label: string, f: (r: Row) => void, next: string, cls = "shipped-answer") => {
     const b = button(label, () => f(rowOf(ask)), cls);
     // Not `disabled`: that would drop the keyboard's place while the change is saved.
     if (r?.busy) b.setAttribute("aria-disabled", "true");
-    focusKeyed(b, `shipped-${label}:${askKey(ask)}`, `shipped-${next}:${askKey(ask)}`);
+    focusKeyed(b, focusOf(ask, label), focusOf(ask, next), focusOf(ask, "quote"));
     return b;
   };
-  const words = at === "worked" ? "Marked as working." : at === "reopened" ? (r?.reason === null ? "Your note is added." : "Reopened with your note.") : "Your ask is out. Did it work?";
+  const words = at === "closed" ? "The task is closed again." : at === "worked" ? "Marked as working." : at === "reopened" ? (r?.reason === null ? "Your note is added." : "Reopened with your note.") : "Your ask is out. Did it work?";
   const quote = button(`“${firstLine(stripMarkers(ask.text), 120)}”`, open, "link shipped-ask");
+  focusKeyed(quote, focusOf(ask, "quote"));
   quote.title = where ? `${where}. Open your message in the chat` : "Open your message in the chat";
   const actions = at === "asking"
     ? [act("Works", works, "Undo"), act("Not yet", (row) => {
@@ -199,7 +242,7 @@ export function shippedRow({ ask, where }: { ask: FinishedAsk; where: string }, 
         render();
         noteBox(row).focus();
       }, "note")]
-    : at === "writing" || (at === "reopened" && r?.reason === null) ? [] : [act("Undo", at === "worked" ? undoWorks : undoNotYet, "Works", "link")];
+    : at === "writing" || at === "closed" || (at === "reopened" && r?.reason === null) ? [] : [act("Undo", at === "worked" ? undoWorks : undoNotYet, "Works", "link")];
   const note = r && at === "writing" ? noteBox(r) : null;
   if (note && r) note.readOnly = r.busy;
   return h("li", { class: "inbox-request shipped-row", "data-shipped": ask.message },
@@ -213,4 +256,5 @@ export function shippedRow({ ask, where }: { ask: FinishedAsk; where: string }, 
 /** Start with no rows, for tests. */
 export function forgetRows() {
   rows.clear();
+  looks.clear();
 }
