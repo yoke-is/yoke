@@ -11049,6 +11049,15 @@ mod tests {
         let answer = |yours| claim(store, "user_now", "user_other", yours).unwrap();
         answer(Some(false));
         assert!(!may("named"), "they said it isn't theirs");
+        // Their no stands though the same address is verified for that account later.
+        let file = store.dir().join("owners.json");
+        let before = crate::owners::load(store).unwrap();
+        let mut verified = before.clone();
+        let address = ("user_other".to_string(), "dro@example.com".to_string());
+        verified.accounts.extend([address]);
+        crate::store::write_json(&file, &verified).unwrap();
+        assert!(may("old") && !may("named"));
+        crate::store::write_json(&file, &before).unwrap();
         answer(None);
         assert!(!may("named"), "they took the answer back");
         answer(Some(true));
@@ -11073,6 +11082,20 @@ mod tests {
         });
         assert!(!may("now") && !may("old") && !may("named"));
         SIGNED_IN.with(|p| *p.borrow_mut() = None);
+
+        // With nobody signed in, only agents recorded so under this Mac's name.
+        for (cook, name) in [
+            ("this-mac", rig.bridge.host_author().name),
+            ("other-mac", "Someone else".into()),
+        ] {
+            let who = Who {
+                name,
+                user_id: None,
+            };
+            hired(store, "p", cook, Some(who)).unwrap();
+        }
+        assert!(may("this-mac") && !may("other-mac"));
+        assert!(!may("now") && !may("named"));
     }
 
     #[test]
