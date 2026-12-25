@@ -6,7 +6,7 @@ import { readingAnswers, readingCard as readingCardView } from "./readingCard";
 import { answersIn, readingsVersion } from "../readings";
 import { agentChatLog, agentChatMac, agentChatMacs, agentPreview, interleaveByTime, logRow, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
-import { agentPill, agentReferences, pillWords, repaintAgentPills } from "./agentReference";
+import { agentPill, agentReferences, pillWords, repaintAgentPills, spacedAgentAt } from "./agentReference";
 import { mentionedAgent, seenAgents, type MentionWorld } from "../agentMentionLogic";
 import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
@@ -1466,7 +1466,7 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
   let marker = "\uE000";
   for (let suffix = 0; body.includes(marker); suffix++) marker = `\uE000${suffix}\uE001`;
   const handles: string[] = [];
-  const marked = splitMentions(body, roster).map((run) => {
+  const marked = handleRuns(p, body, roster).map((run) => {
     if (!run.mention) return run.text;
     return `${marker}${handles.push(run.text) - 1}${marker}`;
   }).join("");
@@ -1941,13 +1941,33 @@ function channelRuns(p: Project, text: string): (Node | string)[] {
   });
 }
 
+/** The names of every agent `p` has had: its own and the one it was given, which are kept after it goes. */
+const namesHad = (p: Project) => [...seenAgents(p.id, chat.threads.get(p.id) ?? [])].flatMap((name) => [...new Set([name, displayName(name, agents.aliases[p.id])])]);
+
+/** `text` split around the @handles in it. One that is only the first word of an agent's whole name
+ *  ("@Fern Helper", with a Fern here too) stays text, for `agentRuns` to draw by that name. */
+function handleRuns(p: Project, text: string, known: Mentionable[]): { text: string; mention: boolean }[] {
+  const runs = splitMentions(text, known);
+  if (!runs.some((run) => run.mention)) return runs;
+  const spaced = spacedAgentAt(p, text, rosterOf(p), agents.aliases[p.id], namesHad(p));
+  const out: typeof runs = [];
+  let at = 0;
+  for (const run of runs) {
+    const mention = run.mention && !spaced(at);
+    at += run.text.length;
+    const last = out[out.length - 1];
+    if (mention || !last || last.mention) out.push({ text: run.text, mention });
+    else last.text += run.text;
+  }
+  return out;
+}
+
 /** Decorate only prose left over after task, memory and message references. An agent that has left
- *  is named by its own name or the one it was given, which are kept after it goes. */
+ *  is named by any name in `namesHad`. */
 function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
-  const status = state.status.get(p.id);
-  const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
+  const roster = rosterOf(p);
   let names: string[] | undefined;
-  const had = () => (names ??= [...seenAgents(p.id, chat.threads.get(p.id) ?? [])].flatMap((name) => [...new Set([name, displayName(name, agents.aliases[p.id])])]));
+  const had = () => (names ??= namesHad(p));
   return runs.flatMap((run) => (typeof run === "string" ? channelRuns(p, run) : [run]))
     .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openAgentPanel, run.includes("@") ? had() : []) : [run]);
 }
@@ -1961,7 +1981,7 @@ function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionab
     const people = known().filter(isPersonMention);
     return spacedNameRuns(run, people).flatMap((spaced) => {
       if (typeof spaced !== "string") return [personMentionPill(p, spaced.mention, spaced.text)];
-      return splitMentions(spaced, known()).map(({ text, mention }) => {
+      return handleRuns(p, spaced, known()).map(({ text, mention }) => {
         if (!mention) return text;
         const handle = text.slice(1);
         const person = people.find((k) => handleKey(k.handle) === handleKey(handle));

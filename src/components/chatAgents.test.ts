@@ -140,6 +140,39 @@ describe("an agent's @name", () => {
   expect(helper).toEqual({ all: ["@Fern Helper", "@Fern"], open: ["@Fern Helper"] });
  });
 
+ it("draws a whole name with a space as that agent's, when another's own name is its first word", async () => {
+  const { agents } = await import("../agents");
+  agents.aliases.p = { "cx-9": "Fern Helper" };
+  const left = [record("report", "cx-9", "AD"), record("report", "Fern", "AD")];
+  const asked = ask("Did @Fern Helper, **@fern helper** _or @Fern Helper_ finish? Ask @Fern, `@Fern Helper` or @Fern Helpers.");
+  // Each pill's words, in the agent's own spelling, and the agent it opens, or null for one that opens nothing.
+  const read = async (here: unknown[], events: unknown[]) => [...(await draw(here, events)).querySelectorAll<HTMLElement>(".agent-pill")].map((x) => [x.textContent, x.dataset.agent ?? null]);
+  const answered = answer("@Fern Helper did, not @Fern.");
+  const both = await read([agent("Fern"), agent("cx-9")], [asked, answered]);
+  const helperLeft = await read([agent("Fern")], [...left, asked, answered]);
+  const fernLeft = await read([agent("cx-9")], [...left, asked, answered]);
+  delete agents.aliases.p;
+  const drawn = (helper: string | null, fern: string | null) => [
+   ["@Fern Helper", helper], ["@Fern Helper", helper], ["@Fern Helper", helper], ["@Fern", fern], ["@Fern", fern],
+   ["@Fern Helper", helper], ["@Fern", fern],
+  ];
+  expect(both).toEqual(drawn("cx-9", "Fern"));
+  expect(helperLeft).toEqual(drawn(null, "Fern"));
+  expect(fernLeft).toEqual(drawn("cx-9", null));
+ });
+
+ it("is a pill with Chinese, Japanese or Korean written straight after it, and not inside a longer word", async () => {
+  const { agents } = await import("../agents");
+  agents.aliases.p = { "cx-9": "Fern Helper", "cx-8": "Hazel" };
+  const said = "@Hazel帮我看看, @Hazelさん, @Fern Helper에게, not @Hazelnut, @Hazel2 or Hazel帮";
+  const here = pills(await draw([agent("cx-8"), agent("cx-9")], [ask(said), answer(said)]));
+  const gone = pills(await draw([agent("wren")], [record("report", "cx-9", "AD"), record("report", "cx-8", "AD"), ask(said), answer(said)]));
+  delete agents.aliases.p;
+  const drawn = ["@Hazel", "@Hazel", "@Fern Helper"];
+  expect(here).toEqual([...drawn, ...drawn]);
+  expect(gone).toEqual([...drawn, ...drawn]);
+ });
+
  it("leaves words that only look like a name as text", async () => {
   const view = await draw([agent("hazel")], [record("ticket", "outside", "researcher-1"), ask("Ask @nobody or @outside, not researcher-1, about @types/node and me@researcher-1.com"), answer("`@researcher-1` is code; @nobody isn't here.")]);
   expect(pills(view)).toEqual([]);
