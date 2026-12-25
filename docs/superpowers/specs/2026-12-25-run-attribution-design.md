@@ -126,6 +126,7 @@ Each lands alone, in this order. 2 needs 1's result, 3 needs 2, and 4, 5 and 6 e
 4. **The task line.** Done when a task that two people directed shows both, and its runs add up to its amount.
 5. **Use by person.** Done when the people, From the Board and Not known add up to the project's total, with a self-claimed run counted once, under From the Board.
 6. **Agents on other Macs.** Done when the same made-up transcripts, counted over SSH and on the host's Mac, give the same records and the totals written out in the test; a second read adds nothing; and a Mac that can't be reached makes the total say "at least" until it is read.
+   Known limit: a steer's time comes from the host's clock and a call's from the other Mac's, so when the two differ, use within that difference of a steer can count on the wrong side of it.
 
 Slices 4 and 5 show dollars, so they need the price table from #3205, or one of their own if it doesn't land.
 
