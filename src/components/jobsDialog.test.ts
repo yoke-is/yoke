@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { onUsed } from "../called";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "../logic";
 import { jobsForm } from "./jobsDialog";
@@ -65,8 +66,12 @@ describe("the Jobs dialog", () => {
     words.value = "Only the Copywriter writes copy.";
     words.dispatchEvent(new Event("input"));
     const save = [...el.querySelectorAll<HTMLButtonElement>("[data-job=marketing] button")].find((b) => b.textContent === "Save")!;
+    const counted: string[] = [];
+    onUsed((f) => counted.push(f));
+    call.mockImplementation(async () => ({ ...structuredClone(saved), changes: { marketing: 2 } }));
     save.click();
     await settle();
+    expect(counted).toEqual(["job_changed"]);
     const [, args] = call.mock.calls.find(([cmd]) => cmd === "jobs_set")!;
     expect(args).toMatchObject({ id: "p", job: "marketing", expect: 1 });
     expect((args as { after: { rules: { text: string }[] } }).after.rules[0].text).toBe("Only the Copywriter writes copy.");
@@ -79,8 +84,11 @@ describe("the Jobs dialog", () => {
     call.mockImplementation(async () => structuredClone(saved));
     const el = jobsForm(project);
     await settle();
+    const counted: string[] = [];
+    onUsed((f) => counted.push(f));
     [...el.querySelectorAll<HTMLButtonElement>("[data-job=marketing] button")].find((b) => b.textContent === "Save")!.click();
     await settle();
+    expect(counted).toEqual([]);
     const job = el.querySelector("[data-job=marketing]")!;
     expect(job.textContent).toContain("Nothing changed.");
     expect([...job.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Undo");

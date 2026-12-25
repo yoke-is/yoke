@@ -12,6 +12,10 @@ interface UsageView { available: boolean; on: boolean; ask: boolean; sent: boole
 
 /** How often a window in front says it is in use. */
 const IN_USE_MS = 10 * 60_000;
+/** The note has to have been up this long, seen and with nothing over it, before the Mac sends anything
+ *  unanswered; looked at once every so often. */
+const READING_MS = 10 * 60_000;
+const READING_TICK_MS = 15_000;
 /** How long the first of those waits for every project's agents. */
 const LOADING_MS = 60_000;
 
@@ -20,6 +24,10 @@ let page: Page | null = null;
 let noted = false;
 /** The Mac knows the note is up; until then it counts nothing, so nothing is reported. */
 let seen = false;
+/** The last draw showed the note. */
+let showing = false;
+let readFor = 0;
+let reading: ReturnType<typeof setInterval> | undefined;
 /** The setup went to the Mac once since sharing was on. */
 let told = false;
 /** When this window began to count. */
@@ -55,6 +63,13 @@ export async function startUsage(): Promise<void> {
   onUsed(count);
   since = Date.now();
   timer = setInterval(inUse, IN_USE_MS);
+  reading = setInterval(() => {
+    if (!showing || document.visibilityState !== "visible") return;
+    readFor += READING_TICK_MS;
+    if (readFor < READING_MS) return;
+    clearInterval(reading);
+    quietly("usage_noted", { readable: true });
+  }, READING_TICK_MS);
   window.addEventListener("focus", inUse);
   inUse();
   render();
@@ -114,11 +129,12 @@ export const USAGE_NEVER = "It never sends messages, names, files, tasks, projec
 
 /** The note that asks, until it is answered. `covered`: another notice has the window. */
 export function usageNote(covered: boolean): HTMLElement | null {
-  if (covered || closed || !view?.available || !(view.ask || problem)) return null;
+  showing = !covered && !closed && !!view?.available && (view.ask || !!problem);
+  if (!showing || !view) return null;
   if (!noted && document.visibilityState === "visible") {
     noted = true;
     was = view.on;
-    void call("usage_noted").then(() => {
+    void call("usage_noted", { readable: false }).then(() => {
       seen = true;
       pageDrawn();
     }, () => {});
@@ -210,7 +226,10 @@ export function usageSection(): HTMLElement | null {
 /** For tests. */
 export function resetUsage(): void {
   clearInterval(timer);
+  clearInterval(reading);
   timer = undefined;
+  showing = false;
+  readFor = 0;
   window.removeEventListener("focus", inUse);
   onCalled(null);
   onUsed(null);

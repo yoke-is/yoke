@@ -40,10 +40,10 @@ describe("what a command counts as", () => {
       .map((n) => n.replace(/(?!^)[A-Z]/g, "_$&").toLowerCase());
     const map = readFileSync("src/usageLogic.ts", "utf8").match(/^ {2}([a-z_]+): "([a-z_]+)",$/gm)!.map((l) => l.trim().slice(0, -2).split(': "'));
     // Those counted where the person acts, by file.
-    const said = ["src/board.ts", "src/components/boardView.ts", "src/components/composer.ts", "src/components/inboxCard.ts", "src/drag/popover.ts", "src/voice/controller.ts"]
+    const said = ["src/board.ts", "src/components/autonomyDialog.ts", "src/components/jobsDialog.ts", "src/components/boardView.ts", "src/components/composer.ts", "src/components/inboxCard.ts", "src/drag/popover.ts", "src/voice/controller.ts"]
       .flatMap((f) => [...readFileSync(f, "utf8").matchAll(/\bused\("([a-z_]+)"\)/g)].map((m) => m[1]));
-    expect([...new Set(said)].sort()).toEqual(["message_sent", "task_changed", "task_moved", "voice_used"]);
-    expect(map.length).toBe(24);
+    expect([...new Set(said)].sort()).toEqual(["autonomy_changed", "job_changed", "message_sent", "task_changed", "task_moved", "voice_used"]);
+    expect(map.length).toBe(22);
     const mac = readFileSync("src-tauri/src/lib.rs", "utf8") + readFileSync("src-tauri/src/voice/mod.rs", "utf8");
     for (const [cmd, feature] of map) {
       expect(names, cmd).toContain(feature);

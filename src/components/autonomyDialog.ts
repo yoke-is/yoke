@@ -1,5 +1,6 @@
 // An agent's own autonomy, from its ⋯ menu or its live view: its level, and whose requests go
 // ahead without the owner's Approve. The core decides and logs every change (`agent_autonomy.rs`).
+import { used } from "../called";
 import { call, refreshProject, showNotice } from "../app";
 import { button, h } from "../dom";
 import { slideTo } from "../autonomyLogic";
@@ -68,7 +69,10 @@ export function autonomyForm(p: Project, cook: string, shown: string): HTMLEleme
   const act = async (run: () => Promise<AutonomyView>, done: string) => {
     save.disabled = undo.disabled = true;
     try {
+      const holds = () => JSON.stringify([view?.chosen, view?.approves]);
+      const before = holds();
       show(await run());
+      if (holds() !== before) used("autonomy_changed");
       out.textContent = done;
       showNotice(`${shown}: ${done}`);
     } catch (e) {

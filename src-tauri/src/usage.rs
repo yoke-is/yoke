@@ -38,7 +38,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const FIRST_WAIT: u64 = 5 * 60;
 const EVERY: u64 = 60 * 60;
 /// With no choice made, nothing leaves until the note has been up this long, so there is time to
-/// turn it off first.
+/// turn it off first. The window counts only the time it could be read; this counts all of it.
 const READING_TIME: i64 = 10 * 60;
 /// What couldn't be sent is dropped after this many seconds.
 const KEEP: i64 = 7 * 86_400;
@@ -218,6 +218,9 @@ struct Waiting {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Day {
+    /// Yoke's version when it was last counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<Version>,
     /// None until the window has loaded what it lists, and then nothing is said of the setup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     setup: Option<Setup>,
@@ -234,6 +237,9 @@ struct Saved {
     /// again after a restart, so an "off" that couldn't be saved never turns into sending.
     #[serde(skip)]
     noted_at: Option<i64>,
+    /// The window says it was up long enough to read, with nothing over it.
+    #[serde(skip)]
+    readable: bool,
     /// This Mac had no Yoke data before the version that first wrote this file.
     #[serde(default)]
     fresh: bool,
@@ -260,6 +266,7 @@ impl Saved {
             T::deserialize(v).ok()
         }
         let day = |v: &Value| Day {
+            version: part(&v["version"]),
             setup: part(&v["setup"]),
             features: (v["features"].as_object().into_iter().flatten())
                 .filter_map(|(f, n)| Some((part(&json!(f))?, part(n)?)))
@@ -272,6 +279,7 @@ impl Saved {
                 (_, choice) => Some(choice.as_bool().unwrap_or(false)),
             },
             noted_at: None,
+            readable: false,
             fresh: file["fresh"] == true,
             reset: file["reset"] == true,
             version: part(&file["version"]),
@@ -461,20 +469,25 @@ impl Usage {
     }
 
     fn add(&self, s: &mut Saved, at: i64, what: What) {
+        self.add_as(s, at, self.version.clone(), what);
+    }
+
+    fn add_as(&self, s: &mut Saved, at: i64, version: Version, what: What) {
         if let Some(uuid) = random_id() {
             s.waiting.push(Waiting {
                 uuid,
                 at: at - at.rem_euclid(3600),
-                version: self.version.clone(),
+                version,
                 tried: false,
                 what,
             });
         }
     }
 
-    /// The note is on screen.
-    pub fn noted(&self, now: &Now, stopped: bool) -> Result<(), String> {
+    /// The note is on screen; `readable` once it was there long enough to read.
+    pub fn noted(&self, readable: bool, now: &Now, stopped: bool) -> Result<(), String> {
         let mut s = self.saved();
+        s.readable |= readable;
         if self.url.is_none() || s.noted_at.is_some() {
             return Ok(());
         }
@@ -541,7 +554,9 @@ impl Usage {
         }
         self.begin(&mut s, now);
         self.roll(&mut s, now);
-        change(s.days.entry(now.day.clone()).or_default());
+        let day = s.days.entry(now.day.clone()).or_default();
+        day.version = Some(self.version.clone());
+        change(day);
         let _ = self.keep(&s);
     }
 
@@ -554,12 +569,18 @@ impl Usage {
                 continue;
             };
             let Some(noon) = noon(&day) else { continue };
+            let version = counted.version.unwrap_or_else(|| self.version.clone());
             if let Some(setup) = counted.setup {
-                self.add(s, noon, What::Day { setup });
+                self.add_as(s, noon, version.clone(), What::Day { setup });
             }
             for (feature, count) in counted.features {
                 let count = count.clamp(1, MOST);
-                self.add(s, noon, What::FeatureUsed { feature, count });
+                self.add_as(
+                    s,
+                    noon,
+                    version.clone(),
+                    What::FeatureUsed { feature, count },
+                );
             }
         }
         s.waiting
@@ -581,7 +602,8 @@ impl Usage {
             if stopped() || !self.on(&s) {
                 return None;
             }
-            if s.choice.is_none() && s.noted_at.is_none_or(|t| now.at - t < READING_TIME) {
+            let read = s.readable && s.noted_at.is_some_and(|t| now.at - t >= READING_TIME);
+            if s.choice.is_none() && !read {
                 return None;
             }
             self.roll(&mut s, now);
@@ -688,10 +710,10 @@ fn os_version() -> u32 {
 }
 
 fn main_version(line: &str) -> u32 {
-    line.split(|c: char| !c.is_ascii_digit())
-        .find(|n| !n.is_empty())
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(0)
+    // The chip comes next when there is no version, and has digits of its own.
+    let version = line.split(' ').nth(1).unwrap_or_default();
+    let main = version.split('.').next().unwrap_or_default();
+    main.parse().unwrap_or(0)
 }
 
 /// A random version 4 UUID; none when the system has no randomness to give.

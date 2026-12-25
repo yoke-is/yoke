@@ -5484,13 +5484,14 @@ async fn usage_view(u: State<'_, Arc<usage::Usage>>) -> R<usage::View> {
     Ok(u.view())
 }
 
-/// The note about anonymous usage is on screen.
+/// The note about anonymous usage is on screen; `readable` once it was there long enough to read.
 #[tauri::command]
 async fn usage_noted(
     u: State<'_, Arc<usage::Usage>>,
     s: State<'_, Arc<stop::Stop>>,
+    readable: bool,
 ) -> Result<(), String> {
-    u.noted(&usage::Now::read(), s.is_stopped())
+    u.noted(readable, &usage::Now::read(), s.is_stopped())
 }
 
 #[tauri::command]

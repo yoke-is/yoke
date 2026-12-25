@@ -67,7 +67,7 @@ import { startLights } from "./statusLights";
 import { toolbar, withBuildBar } from "./components/toolbar";
 import { installDragToChat } from "./drag/gesture";
 import { updateSafety } from "./updateSafety";
-import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
+import { startUpdates, updatePrompt, upgradeNoticeDue, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
 import { copyLogsModal } from "./components/copyLogs";
@@ -349,7 +349,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   const dialog = dialogOverlay(state.mode.kind === "settings");
   const autonomyCard = autonomyReviewCard(upgradeNoticeOpen());
   const afterDialog = [
-    allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyCard, usageNote(upgradeNoticeOpen() || !!autonomyCard),
+    allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyCard, usageNote(upgradeNoticeDue() || upgradeNoticeOpen() || !!autonomyCard),
     reportModal(), copyLogsModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   // What a redraw keeps stays mounted: detaching a native select closes its menu even if focus is

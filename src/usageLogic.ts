@@ -17,8 +17,6 @@ const FEATURES: Readonly<Record<string, string>> = {
   node_agent_start: "agent_added",
   guest_hire: "agent_added",
   agent_retire: "agent_retired",
-  agent_autonomy_set: "autonomy_changed",
-  jobs_set: "job_changed",
   bead_set_priority: "task_changed",
   accountable_set: "task_changed",
   library_add: "library_item_added",

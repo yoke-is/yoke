@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { onUsed } from "../called";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { BeadDetail } from "../boardLogic";
 
@@ -272,8 +273,11 @@ it("Discuss talks with the project lead inside the card, out of the main chat, u
 
   const box = el.querySelector<HTMLTextAreaElement>(".card-chat textarea")!;
   box.value = "Why now and not after the release?";
+  const counted: string[] = [];
+  onUsed((f) => counted.push(f));
   el.querySelector<HTMLFormElement>(".card-chat-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
   await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(counted).toEqual(["message_sent"]));
   const [p, text, context] = chat.sendToLead.mock.calls[0] as [{ id: string }, string, string];
   // To the lead, never through the main chat's routing, and marked as this card's.
   expect([p.id, text]).toEqual(["p", "Why now and not after the release?"]);

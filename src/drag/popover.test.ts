@@ -118,8 +118,11 @@ describe("selection popover", () => {
     expect(OPENING_QUESTION).toBe("Tell me about this.");
     vi.advanceTimersByTime(OPENING_GRACE_MS - 1);
     expect(sent).not.toHaveBeenCalled();
+    const counted: string[] = [];
+    (await import("../called")).onUsed((f) => counted.push(f));
     vi.advanceTimersByTime(1);
     vi.useRealTimers();
+    await vi.waitFor(() => expect(counted).toEqual(["message_sent"]));
     expect(sent).toHaveBeenCalledWith(p, "Tell me about this.", "[Selected] y", true, undefined, [], false);
     await new Promise((r) => setTimeout(r, 0));
     expect(pop.el.querySelector(".yk-pop-composer")!.children).toHaveLength(1);

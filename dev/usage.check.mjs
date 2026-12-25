@@ -49,9 +49,13 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
     // Right after an update, one notice at a time: What's new, the autonomy card, then this note.
     const updated = await open("ask&updated=1");
     const cards = updated.locator(".autonomy-review, .usage-note");
+    await updated.locator(".whats-new").waitFor();
+    const quiet = async (when) => assert.deepEqual([await told(updated, "usage_noted"), await told(updated, "usage_day"), await told(updated, "usage_count")], [[], [], []], `the note was never up ${when}`);
+    await quiet("before What's new");
     await updated.locator(".whats-new .dialog-x").click();
     await updated.locator(".autonomy-review").waitFor();
     assert.equal(await cards.count(), 1, "the note waits for the autonomy card");
+    await quiet("before the autonomy card");
     await updated.locator(".autonomy-review .dialog-x").click();
     await updated.locator(".usage-note").waitFor();
     assert.equal(await cards.count(), 1);

@@ -12,7 +12,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 
 import { call, onRender, state } from "./app";
 import { loadPerson } from "./signin";
-import { pageDrawn, resetUsage, startUsage, usageNote, usageSection } from "./usage";
+import { pageDrawn, resetUsage, setUsage, startUsage, usageNote, usageSection } from "./usage";
 
 const flush = () => new Promise((r) => setTimeout(r));
 let mac: { available: boolean; on: boolean; ask: boolean; sent: boolean };
@@ -130,6 +130,18 @@ describe("counting", () => {
     expect(sent("usage_day")).toHaveLength(1);
   });
 
+  it("tells the setup again when sharing is turned back on, which started from nothing", async () => {
+    mac = { ...mac, on: true, ask: false };
+    await loadPerson();
+    await startUsage();
+    pageDrawn();
+    await setUsage(false);
+    await setUsage(true);
+    expect(sent("usage_day")).toHaveLength(1);
+    pageDrawn();
+    expect(sent("usage_day")).toHaveLength(2);
+  });
+
   it("doesn't count what was refused", async () => {
     mac = { ...mac, on: true, ask: false };
     await startUsage();
@@ -202,6 +214,31 @@ describe("the note", () => {
     expect(sent("usage_day")).toHaveLength(1);
     pageDrawn();
     expect(sent("usage_count")).toHaveLength(1);
+  });
+
+  it("tells the Mac it could be read after ten minutes in sight, not counting time covered or hidden", async () => {
+    vi.useFakeTimers();
+    try {
+      mac = { ...mac, on: true };
+      await startUsage();
+      const min = (n: number) => vi.advanceTimersByTime(n * 60_000);
+      usageNote(false);
+      min(5);
+      usageNote(true);
+      min(60);
+      usageNote(false);
+      const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      min(60);
+      seen.mockReturnValue("visible");
+      min(4);
+      expect(sent("usage_noted")).toEqual([{ readable: false }]);
+      min(1);
+      expect(sent("usage_noted")).toEqual([{ readable: false }, { readable: true }]);
+      min(60);
+      expect(sent("usage_noted")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("isn't seen while the window is hidden, so nothing counts yet", async () => {
