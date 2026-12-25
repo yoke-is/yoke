@@ -16,8 +16,9 @@ const dir = realpathSync(mkdtempSync(join(tmpdir(), "no-armed-push-")));
 const repo = join(dir, "repo"), bin = join(dir, "bin"), noGh = join(dir, "no-gh");
 const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8", env }).trim();
 
-// The stand-in gh answers by branch: armed (#7), queued (#8), plain (an open PR with neither) and
-// anything else (no such branch on GitHub). `mode` makes it fail the ways the real one does.
+// The stand-in gh answers by branch: armed (#7), queued (#8), plain (an open PR with neither), looping
+// (#10, whose comments the test writes) and anything else (no such branch on GitHub). `mode` makes it
+// fail the ways the real one does.
 const gh = `#!/bin/sh
 echo "$*" | tr '\\n' ' ' >> "${dir}/asked"; echo >> "${dir}/asked"
 case "$(cat "${dir}/mode")" in
@@ -26,11 +27,12 @@ case "$(cat "${dir}/mode")" in
   garbage) echo "<html>"; exit 0 ;;
   slow) sleep 60; exit 0 ;;
 esac
-pr() { echo '{"data":{"repository":{"ref":{"associatedPullRequests":{"nodes":[{"number":'$1',"id":"PR_x'$1'","isInMergeQueue":'$2',"autoMergeRequest":'$3',"repository":{"nameWithOwner":"acme/app"}}]}}}}}'; }
+pr() { printf '%s\\n' '{"data":{"repository":{"ref":{"associatedPullRequests":{"nodes":[{"number":'$1',"id":"PR_x'$1'","isInMergeQueue":'$2',"autoMergeRequest":'$3',"repository":{"nameWithOwner":"acme/app"},"comments":{"nodes":'"\${4:-[]}"'}}]}}}}}'; }
 case "$*" in
   *ref=refs/heads/armed) pr 7 false '{"enabledAt":"2026-01-01T00:00:00Z"}' ;;
   *ref=refs/heads/queued) pr 8 true null ;;
   *ref=refs/heads/plain) pr 9 false null ;;
+  *ref=refs/heads/looping) pr 10 false null "$(cat "${dir}/reviews")" ;;
   *ref=refs/heads/no-pr) echo '{"data":{"repository":{"ref":{"associatedPullRequests":{"nodes":[]}}}}}' ;;
   *) echo '{"data":{"repository":{"ref":null}}}' ;;
 esac
@@ -84,6 +86,21 @@ describe("what GitHub says", () => {
     expect(r.stderr).toContain("new branch off main");
     expect(r.stderr).toContain('dequeuePullRequest(input:{id:"PR_x8"})');
     expect(r.stderr).not.toContain("--disable-auto");
+  });
+
+  it("refuses a push to a PR whose review failed the same place twice, until the lead settles it", () => {
+    const fail = (head: string) => ({ authorAssociation: "MEMBER", body: `Review by sable of acme/app#10 at ${head.repeat(40)}: FAIL\n\nsrc/chat.ts:5: lost.` });
+    const settled = { authorAssociation: "MEMBER", body: "Review loop on acme/app#10 settled by birch" };
+    const push = (...comments: object[]) => {
+      writeFileSync(join(dir, "reviews"), JSON.stringify(comments));
+      return hook("git push origin looping");
+    };
+    expect(push(fail("a")).verdict).toBe("clear");
+    const r = push(fail("a"), fail("b"));
+    expect(r.verdict).toBe("refused");
+    expect(r.stderr).toContain("Refused: looping's PR #10 is in a review loop: a finding at src/chat.ts:5 came back at bbbbbbbbb");
+    expect(r.stderr).toContain("Review loop on acme/app#10 settled by LEAD-NAME");
+    expect(push(fail("a"), fail("b"), settled).verdict).toBe("clear");
   });
 
   it.each(["plain", "no-pr", "never-pushed"])("says nothing about %s, which has nothing armed", (branch) => {
