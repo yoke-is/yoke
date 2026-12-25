@@ -186,6 +186,24 @@ describe("the note", () => {
     expect(sent("usage_set")).toEqual([{ on: true }, { on: false }]);
   });
 
+  it("counts nothing until the Mac knows it is up, then the page on screen and the day", async () => {
+    mac = { ...mac, on: true };
+    await loadPerson();
+    await startUsage();
+    pageDrawn();
+    await call("memory_save", {});
+    usageNote(true);
+    pageDrawn();
+    expect([sent("usage_count"), sent("usage_day")]).toEqual([[], []]);
+    usageNote(false);
+    expect(sent("usage_count")).toEqual([]);
+    await flush();
+    expect(sent("usage_count")).toHaveLength(1);
+    expect(sent("usage_day")).toHaveLength(1);
+    pageDrawn();
+    expect(sent("usage_count")).toHaveLength(1);
+  });
+
   it("isn't seen while the window is hidden, so nothing counts yet", async () => {
     mac = { ...mac, on: true };
     const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");

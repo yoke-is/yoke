@@ -18,6 +18,8 @@ const LOADING_MS = 60_000;
 let view: UsageView | null = null;
 let page: Page | null = null;
 let noted = false;
+/** The Mac knows the note is up; until then it counts nothing, so nothing is reported. */
+let seen = false;
 /** The setup went to the Mac once since sharing was on. */
 let told = false;
 /** When this window began to count. */
@@ -36,6 +38,8 @@ let timer: ReturnType<typeof setInterval> | undefined;
 
 const quietly = (cmd: string, args?: Record<string, unknown>) => void call(cmd, args).catch(() => {});
 
+const counting = () => !!view?.on && (!view.ask || seen);
+
 export async function startUsage(): Promise<void> {
   if (timer) return;
   try {
@@ -45,7 +49,7 @@ export async function startUsage(): Promise<void> {
   }
   if (!view?.available) return;
   const count = (feature: string | null) => {
-    if (feature && view?.on) quietly("usage_count", { feature });
+    if (feature && counting()) quietly("usage_count", { feature });
   };
   onCalled((cmd, result) => count(featureOf(cmd, result)));
   onUsed(count);
@@ -57,7 +61,7 @@ export async function startUsage(): Promise<void> {
 }
 
 function inUse() {
-  if (!view?.on || !document.hasFocus()) return;
+  if (!counting() || !document.hasFocus()) return;
   const signedIn = signedInYet();
   if (!state.loaded || signedIn === undefined) return;
   // Not while the agents are still being read, or the day would say none. A project nobody opened, or
@@ -71,7 +75,7 @@ function inUse() {
 export function pageDrawn(): void {
   if (!told) inUse();
   const now = pageOf(state.mode, state.view);
-  if (now === page || !view) return;
+  if (now === page || !view || (view.ask && !seen)) return;
   page = now;
   if (now && view.on) quietly("usage_count", { feature: now });
 }
@@ -114,7 +118,10 @@ export function usageNote(covered: boolean): HTMLElement | null {
   if (!noted && document.visibilityState === "visible") {
     noted = true;
     was = view.on;
-    quietly("usage_noted");
+    void call("usage_noted").then(() => {
+      seen = true;
+      pageDrawn();
+    }, () => {});
   }
   const on = noted ? was : view.on;
   // The same element until something in it changes, so a redraw keeps the keyboard's place.
@@ -209,7 +216,7 @@ export function resetUsage(): void {
   onUsed(null);
   view = null;
   page = null;
-  noted = told = saving = closed = was = false;
+  noted = seen = told = saving = closed = was = false;
   problem = null;
   built = null;
   redraw = null;

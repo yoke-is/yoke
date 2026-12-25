@@ -60,6 +60,7 @@ fn https(url: Option<&str>) -> Option<&str> {
 }
 
 /// What a person can do in Yoke that is counted. The window names one; nothing else is accepted.
+/// `TaskChanged` is a task's title, who has it, its priority or who is Accountable, not a comment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Feature {

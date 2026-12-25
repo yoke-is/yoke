@@ -45,6 +45,8 @@ const HAPPENED: Readonly<Record<string, (result: unknown) => boolean>> = {
   guest_hire: (r) => field(r, "state") === "added",
   site_deploy: (r) => field(r, "ok") === true,
   accountable_set: (r) => field(r, "changed") !== false,
+  // The link's address comes first, and the same command then sends the item behind it.
+  item_share_create: (r) => field(r, "sending") !== true,
 };
 
 export function featureOf(cmd: string, result: unknown): string | null {

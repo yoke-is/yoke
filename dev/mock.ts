@@ -3278,7 +3278,10 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem(MOVE_PAUSED_KEY, String(a.on));
       return a.on;
     case "usage_view": return { ...usageMock };
-    case "usage_noted": case "usage_count": case "usage_day": usageCalls.push({ cmd, ...a }); return null;
+    case "usage_noted": case "usage_count": case "usage_day":
+      // As the Mac does: nothing counts before the note is up.
+      if (cmd === "usage_noted" || !usageMock.ask || usageCalls.some((c) => c.cmd === "usage_noted")) usageCalls.push({ cmd, ...a });
+      return null;
     case "usage_set":
       Object.assign(usageMock, { on: a.on, ask: false });
       usageCalls.push({ cmd, ...a });

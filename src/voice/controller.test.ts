@@ -1570,6 +1570,7 @@ describe("Speak in the background", () => {
       const { c, fb } = await setup("send");
       c.pickMode("speak");
       await flush();
+      c.pickMode("speak");
       for (let i = 0; i < 3; i++) {
         c.setBackground(true);
         await flush();
