@@ -3,13 +3,13 @@
 // listed in the Inbox's Tasks that need you. The host answers it with a button or its key, takes that
 // back, and under Stop the card says agents are told after Resume.
 //   python3 scripts/check-ui.py -- node dev/oneReading.check.mjs OUT_DIR
+import { screenshotFolder } from './screenshotFolder.mjs';
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import { openReplies } from './threadFixture.mjs';
 
-const out = process.argv[2] ?? 'evidence/one-reading';
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
+
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });

@@ -1,7 +1,9 @@
+// python3 scripts/check-ui.py -- node dev/webPendingJoin.check.mjs [OUT_DIR]
+import { screenshotFolder } from './screenshotFolder.mjs';
 import { chromium, webkit } from 'playwright-core';
-import { mkdir } from 'node:fs/promises';
 import assert from 'node:assert/strict';
-await mkdir('evidence/web', { recursive: true });
+
+const out = await screenshotFolder(process.argv[2]);
 for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
   const browser = await engine.launch({ headless: true });
   try {
@@ -43,7 +45,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     });
     assert.deepEqual(result, { redeems: 1, member: 'member-A', hasSecret: false, keyKept: true });
     await page.getByText('Recovered after reloading the browser client', { exact: true }).waitFor();
-    await page.screenshot({ path: `evidence/web/pending-reload-${name}.png` });
+    await page.screenshot({ path: `${out}/pending-reload-${name}.png` });
     console.log(`${name}: whole-client reload recovers pending room, key and chat with no second redeem PASS`);
   } finally { await browser.close(); }
 }

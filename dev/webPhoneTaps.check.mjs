@@ -1,9 +1,10 @@
 // Every control a phone guest taps is a 44px target, on a touch screen only.
 // npm run build:web && python3 scripts/check-ui.py -- node dev/webPhoneTaps.check.mjs [OUT_DIR]
 // The mock (YOKE_MOCK_URL) covers a joined guest's window; dist-web covers the browser's signed-out page.
+import { screenshotFolder } from './screenshotFolder.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -12,8 +13,7 @@ import { webBuild } from './webBuild.mjs';
 
 const dist = webBuild();
 if (!process.env.YOKE_MOCK_URL) throw Error('Run through scripts/check-ui.py');
-const out = process.argv[2] ?? 'evidence/web/phone-taps';
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
 const phone = { viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true };
 
 /** Fails unless a tap 21px above, below, left and right of each visible match's centre lands on it,

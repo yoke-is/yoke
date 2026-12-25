@@ -1,11 +1,10 @@
-// python3 scripts/check-ui.py -- node dev/webGuestLayout.check.mjs [evidence/web]
+// python3 scripts/check-ui.py -- node dev/webGuestLayout.check.mjs [OUT_DIR]
+import { screenshotFolder } from './screenshotFolder.mjs';
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
 import { chromium, webkit } from 'playwright-core';
 import { openProjectMenu } from './projectMenu.mjs';
 
-const out = process.argv[2] ?? 'evidence/web';
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
 
 for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
   const browser = await engine.launch({ headless: true });

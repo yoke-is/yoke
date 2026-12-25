@@ -1,12 +1,12 @@
 // Headless check of the browser web app at phone width: chat, the Board and a task's panel each fit
 // the screen with no sideways scrolling, in Chromium and WebKit, for an invited person.
 //   python3 scripts/check-ui.py -- node dev/phoneWidth.check.mjs OUT_DIR
+import { screenshotFolder } from './screenshotFolder.mjs';
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
 import { chromium, webkit } from 'playwright-core';
 
-const out = process.argv[2] ?? 'evidence/phone';
-await mkdir(out, { recursive: true });
+const out = await screenshotFolder(process.argv[2]);
+
 const viewport = { width: 390, height: 844 };
 
 /** Visible elements whose box reaches past the screen's right edge, and how wide the page scrolls. */
