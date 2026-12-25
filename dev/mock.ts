@@ -30,6 +30,7 @@
 //   attach              the next message has a file and a screenshot attached
 //   attach=fail-once    the first drawing's attach fails, to show the retry
 //   audit=broken        the Audit log says its chain breaks at entry 4
+//   audit=long          the Audit log holds 250 older entries too, and its first message is in a channel, Launch
 //   autonomy-unreadable Settings can't read the saved autonomy instructions
 //   calm                HIDES every blocked agent from status, so a blocked agent looks gone
 //                       and can't be routed to or listed in @-menus
@@ -46,7 +47,7 @@
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
-//   doclinks            a Concierge post linking to two documents in the project's folder, one of them missing
+//   doclinks            a Concierge post linking to files in the project's folder: documents, one of them missing, and code by its line
 //   domains             a project on the project server: Share's Domain row lists ibm.com (4 joined), and
 //                       with members=N the People list shows Kim as having left ibm.com
 //   channelagents       with demochannels, a fourth channel, build, that holds only the agent mock
@@ -82,6 +83,7 @@
 //   instructions=old    app, mock and reviewer can't take changed instructions
 //   invite              the Join form starts with an invite link
 //   itemsapart          secret links go to a room apart from the members (first shared on the test server)
+//   joinchannel         with demochannels, a public channel, engineering, that the guest Sam hasn't joined
 //   joined              this Mac has already joined Sam's room
 //   joinerror=CODE      Join fails with the relay's redeem code (dev/mockJoinErrors.ts)
 //   knightwatch=unreadable  Knightwatch's settings can't be read
@@ -148,6 +150,8 @@
 //                       the host removed them
 //   orphans             Settings: a removed project left a preview up
 //   othermemory         Memory files from two other accounts are on this Mac
+//   ownerask            the first project has agents of another account with the signed-in person's name:
+//                       Yoke asks whether they are theirs
 //   ownphoto            the signed-in person has a photo
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
 //   pdf=fail            a dropped PDF isn't on this Mac
@@ -167,6 +171,7 @@
 //   prompt[=cut|multi|offer|two]  the Concierge waits at a prompt (cut: its options are missing;
 //                       offer: an optional tip, dismissed by its Not now; two: ops waits at one too,
 //                       which stays); __promptLeaves() clears the Concierge's
+//   prompt=lead|escalated  a blocked agent's prompt the lead has (never shown), or passed to the person
 //   prompts=N           the local thread starts with N answered prompts
 //   prs[=unavailable]   PR references in chat and tasks, in all three states (or unreadable)
 //   bareprs             an agent's reply names pull requests by bare number, in bold and in list items
@@ -191,6 +196,8 @@
 //   restart=starting|failed  the local project's kitchen went down on its own (a Mac restart) and
 //                       Yoke is starting its agents again, or couldn't; Try again then brings them back;
 //                       mac-starting|mac-failed: the same for the other Mac's agents
+//   restart=off|exited  the local project's kitchen isn't running, or only its Concierge has exited;
+//                       mac-off|mac-exited: the other Mac's
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
@@ -243,6 +250,7 @@
 //   worker-one-mac      Worker setup finds one other Mac
 //   worker-slow         Worker setup: sign-in answers take 3 s
 //   worker-tailnet-mac  Worker setup also finds a Mac over Tailscale
+import momentCatalog from "../src/memory/momentCatalog.json";
 import { availabilityMock } from "./mockAvailability";
 import { AUTONOMY_LEVELS } from "../src/autonomyLogic";
 import { rememberRemote } from "../src/remoteStatus";
@@ -535,6 +543,7 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
 // with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.
 const AUTO_KEY = "yoke-mock-auto-update";
 const BACKLOG_SWEEP_KEY = "yoke-mock-backlog-sweep";
+const LEAD_AUDIT_KEY = "yoke-mock-lead-audit";
 const VOICES_KEY = "yoke-mock-voices";
 type MockVoices = { voices: Record<string, { default?: string | null; agents: Record<string, string> }>; speed: { default?: number | null; agents: Record<string, number> } };
 function mockVoices(): MockVoices {
@@ -797,8 +806,10 @@ if (params.has("leads")) {
   jobStatus.set("engineering", { version: 1, blocked: 0, flag: "Ask a reviewer to take it", rules: [{ id: "r2", verdict: "exception", breaks: [{ bead: "yoke-7k2.7", title: "Merge the sample beads", assignee: "mock" }] }] });
 }
 const jobsView = () => ({ jobs: Object.fromEntries(jobs), changes: Object.fromEntries([...jobChanges].map(([k, v]) => [k, v.length])) });
+/** The message the Audit log's first entry is about: the first the host sent in `project`. */
+const auditedMessage = (project: string) => thread(project).find((e) => e.type === "sent")?.id ?? "01MOCKM1";
 /** Each project's channels, as `src-tauri/src/channels.rs` keeps them: the added ones and where each message was sent. */
-type MockChannel = { id: string; name: string; at: number; agents?: string[]; people?: string[] };
+type MockChannel = { id: string; name: string; at: number; agents?: string[]; people?: string[]; joined?: string[] };
 const channelStore = new Map<string, { channels: MockChannel[]; placed: Record<string, string> }>();
 const mockChannels = (project: string) => {
   let saved = channelStore.get(project);
@@ -812,7 +823,7 @@ const channelsView = (project: string) => {
 /** The channels the host's app shares with an invited person (`shared_with` in channels.rs): never one they aren't in. */
 const channelsForGuest = (project: string) => {
   const { channels, placed } = channelsView(project);
-  const open = channels.filter((c) => !(c as MockChannel).people || (c as MockChannel).people!.includes("user_sam"));
+  const open = (channels as MockChannel[]).filter((c) => !c.people || c.people.includes("user_sam")).map((c) => (c.joined ? { ...c, joined: c.joined.filter((m) => m === "user_sam") } : c));
   return { channels: open, placed: Object.fromEntries(Object.entries(placed).filter(([, c]) => open.some((o) => o.id === c))), names: { user_sam: "Sam", m2: "Bo Chen" } };
 };
 /** Takes the guest Sam out of a channel, or removes it when `people` is null, as the host does while Sam writes. */
@@ -1044,6 +1055,10 @@ const macsAgents: KitchenStatus["agents"] = [
   { name: "mark-1", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", owner: macsGuest },
   { name: "mark-2", role: "eng", state: "idle", active: null, backend: "codex", owner: macsGuest },
 ];
+/** `?ownerask`: agents only a matching name links to the person, until `agent_owner_claim` answers. */
+let ownerClaim: boolean | null = null;
+const askedOwner = () => ({ name: "Ana Lee", user_id: "user_before", this_mac: false, ...(ownerClaim === null ? { ask: "user_mock" } : ownerClaim ? { same_as: "user_mock" } : {}) });
+const askedAgents = (): KitchenStatus["agents"] => ["hazel", "maple", "otter", "willow"].map((name) => ({ name, role: "eng", state: "idle", active: null, backend: "claude", owner: askedOwner() }));
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
   { name: "sous", role: "sous", state: "busy", active: null, backend: "claude", owner: DROdio },
   { name: "ph-1", role: "eng", state: "busy", active: "remote-1", backend: "codex", owner: DROdio },
@@ -1122,6 +1137,13 @@ if (params.has("bigthread")) {
   heldThreads.set(seed[0].id, events);
 }
 const thread = (id: string): ChatEvent[] => heldThreads.get(id)?.slice() ?? JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
+/** As help_tickets.rs: the link of a ticket filed from Help's card, kept over a reload. */
+function keepHelpTicket(message: string | undefined) {
+  if (!message) return;
+  const all = JSON.parse(localStorage.getItem("yoke-mock-help-tickets") ?? "{}") as Record<string, string[]>;
+  (all[message] ??= []).push("https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef");
+  localStorage.setItem("yoke-mock-help-tickets", JSON.stringify(all));
+}
 const record = (id: string, e: ChatEvent) => {
   const held = heldThreads.get(id);
   if (held) held.push(e);
@@ -1139,6 +1161,11 @@ const record = (id: string, e: ChatEvent) => {
   record(project, { type: "reply", id, at: Date.now() + 1, file: `${id}.md`, seq: null, is_final: true, from: "Dragon", text });
   return id;
 };
+// ?audit=long: the message its log's first entry is about.
+if (params.get("audit") === "long" && !thread("01SEEDLOCAL").length) {
+  record("01SEEDLOCAL", { type: "sent", id: "01MSGAUDITED", at: Date.now() - 50 * 60_000, text: "Draft the **launch post** for Tuesday.", to: "01SEEDLOCAL", label: "Concierge" } as ChatEvent);
+  channelStore.set("01SEEDLOCAL", { channels: [{ id: "launch", name: "Launch", at: 1 }], placed: { "01MSGAUDITED": "launch" } });
+}
 // ?dms: Priya's line in the chat, so her name is a pill whose card offers Message.
 // Launch is everyone's, Design is for Sam and Bo, and Hiring for Bo alone, so Sam isn't told of it.
 if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) {
@@ -1147,6 +1174,7 @@ if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) 
     { id: "c-launch", name: "launch", at: 1 },
     { id: "c-design", name: "design", at: 2, people: [sam, bo] },
     { id: "c-hiring", name: "hiring", at: 3, people: [bo] },
+    ...(params.has("joinchannel") ? [{ id: "c-engineering", name: "engineering", at: 5, joined: [] }] : []),
     ...(params.has("channelagents") ? [{ id: "c-build", name: "build", at: 4, agents: ["mock"] }] : []),
   );
   const said = (id: string, text: string, channel: string, minutes: number, guest?: string) => {
@@ -1169,6 +1197,12 @@ if (params.has("personpanel") && !thread("01SEEDLOCAL").some((e) => e.id === "01
   record("01SEEDLOCAL", { type: "sent", id: "01MSGPANEL1", at: Date.now() - 20 * 60_000, text: "Draft the welcome email for new teams.", to: "AP", label: "AP", author: priya } as ChatEvent);
   record("01SEEDLOCAL", { type: "reply", id: "01MSGPANEL1", at: Date.now() - 15 * 60_000, file: "01MSGPANEL1.md", seq: null, is_final: true, text: `Should it go out from your address or the team's?\n${NEEDS_ANSWER_MARKER}` } as ChatEvent);
 }
+/** Post `text` in the project's chat unasked, as an outbox file does: it names no channel, so it is in General. */
+(window as unknown as { __agentPosts?: (project: string, text: string) => string }).__agentPosts = (project, text) => {
+  const id = `01POST${Date.now()}`;
+  record(project, { type: "posted", id, at: Date.now(), file: `${id}.md`, text, by_concierge: true } as ChatEvent);
+  return id;
+};
 /** `value` as it arrives over Tauri's IPC, as JSON, so its size costs what it would; each
  *  answer's size is kept in `window.__chatBytes` for benchmarks. */
 function wire<T>(cmd: string, value: T): T {
@@ -1518,9 +1552,9 @@ if (params.has("code") && !thread(seed[0].id).some((e) => e.id === "01CODE")) {
   record(seed[0].id, { type: "posted", id: "01CODE", at: Date.now(), file: "code.md", text });
 }
 
-// `?doclinks`: a Concierge post that links to documents by their paths, as agents write them.
+// `?doclinks`: a Concierge post that links to files by their paths, as agents write them.
 if (params.has("doclinks") && !thread(seed[0].id).some((e) => e.id === "01DOCLINKS")) {
-  const text = "The evaluation is written up in [autonomy-by-role-evaluation.md](/Users/ada/yoke/docs/autonomy-by-role-evaluation.md). An [older draft](docs/gone.md) and [the site](https://yoke.is) are there too, but not [this one](file:///etc/notes.md).";
+  const text = "The evaluation is written up in [autonomy-by-role-evaluation.md](/Users/ada/yoke/docs/autonomy-by-role-evaluation.md). An [older draft](docs/gone.md) and [the site](https://yoke.is) are there too, but not [this one](file:///etc/notes.md). The caps are set in [caps.ts:12](/Users/ada/yoke/src/caps.ts:12), and [step 3](docs/plan.md:40) of the plan uses them.";
   record(seed[0].id, { type: "posted", id: "01DOCLINKS", at: Date.now(), file: "doclinks.md", text });
 }
 
@@ -1714,6 +1748,10 @@ mockIPC(async (cmd, args) => {
     move_paused: localStorage.getItem(MOVE_PAUSED_KEY) === "true",
     kept: keptPaused(),
   };
+  if (cmd === "agent_owner_claim") {
+    ownerClaim = a.yours as unknown as boolean | null;
+    return null;
+  }
   if (cmd === "agent_keep_paused") {
     const rest = keptPaused().filter((k) => k.project !== a.project || k.cook !== a.cook);
     const next = a.keep ? [...rest, { project: a.project, cook: a.cook }] : rest;
@@ -2125,6 +2163,7 @@ mockIPC(async (cmd, args) => {
       }
       if (p && p.kitchen.host === "local" && mockRestart === "starting") throw { kind: "restarting", message: "This project's agents are starting again." };
       if (p && p.kitchen.host === "local" && mockRestart === "failed") throw { kind: "restart_failed", message: "command failed: kitchen open on local: Claude is not logged in. Run claude in Terminal to sign in." };
+      if (p && (p.kitchen.host === "local" ? mockRestart === "off" : p.id === "01SEEDREMOTE" && mockRestart === "mac-off")) throw { kind: "not_running", message: "command failed: kitchen status: ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" };
       if (p?.id === "01SEEDREMOTE" && mockRestart === "mac-starting") throw { kind: "restarting", message: "This project's agents are starting again." };
       if (p?.id === "01SEEDREMOTE" && mockRestart === "mac-failed") throw { kind: "restart_failed", message: "command failed: kitchen open on imac: Claude is not logged in. Run claude in Terminal to sign in." };
       if (p && p.kitchen.host !== "local" && unreachable) {
@@ -2140,7 +2179,8 @@ mockIPC(async (cmd, args) => {
       const atPrompt = (x: KitchenStatus["agents"][number]) => (x.role === "sous" && conciergeAtPrompt() ? { ...x, state: "busy", blocked: { reason: "Claude blocked, needs approval: Bash" } } : x);
       // As the core does: a kitchen the stop suspended has its agents read "stopped".
       const suspended = mockStop.stopped && !!p && mockStop.kitchens.some((k) => k.host === p.kitchen.host && k.name === p.kitchen.name && k.result === "suspended");
-      const resting = (x: KitchenStatus["agents"][number]) => (suspended ? { ...x, state: "stopped" } : x);
+      const exited = !!p && (p.kitchen.host === "local" ? mockRestart === "exited" : p.id === "01SEEDREMOTE" && mockRestart === "mac-exited");
+      const resting = (x: KitchenStatus["agents"][number]) => (suspended ? { ...x, state: "stopped" } : exited && x.role === "sous" ? { ...x, state: "exited", active: null } : x);
       // `?limitpause`: kitchen's pause on a spend limit, as the 2026-12 one read, for the red banner.
       const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && !limitMoved && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
       // `?busylead`: the lead in a turn of its own, each message sent to it a ticket behind that turn.
@@ -2151,7 +2191,7 @@ mockIPC(async (cmd, args) => {
         { name: "researcher-2", role: "researcher", state: "idle", active: null, backend: "codex", owner: DROdio },
       ] : [];
       const own = added(a.id) ? status.agents.filter((x) => x.role === "sous") : [...status.agents, ...researchers];
-      const listed = remoteSample(a.id) ? remoteStatus.agents : params.has("macs") && a.id === "01SEEDLOCAL" ? macsAgents : [...own, ...joined];
+      const listed = remoteSample(a.id) ? remoteStatus.agents : params.has("macs") && a.id === "01SEEDLOCAL" ? macsAgents : [...own, ...joined, ...(params.has("ownerask") && a.id === "01SEEDLOCAL" ? askedAgents() : [])];
       // A guest's agents come from the host's room, which names each ticket's task by its bead (room.rs task_beads).
       const shared = (x: KitchenStatus["agents"][number]) => {
         if (!guestIn(a.id)) return x;
@@ -2265,7 +2305,7 @@ mockIPC(async (cmd, args) => {
       const agents = (args as { agents?: string[] }).agents;
       if (agents && !agents.length) throw { kind: "invalid", message: "Choose at least one agent, or let every agent in." };
       const people = (args as { people?: string[] }).people;
-      const channel = { id: `01CHAN${Date.now()}${saved.channels.length}`, name, at: Date.now(), ...(agents ? { agents: [...new Set(agents)] } : {}), ...(people ? { people: [...new Set(people)] } : {}) };
+      const channel = { id: `01CHAN${Date.now()}${saved.channels.length}`, name, at: Date.now(), ...(agents ? { agents: [...new Set(agents)] } : {}), ...(people ? { people: [...new Set(people)] } : {}), joined: [] };
       saved.channels.push(channel);
       return { channel, view: channelsView(a.id) };
     }
@@ -2277,7 +2317,10 @@ mockIPC(async (cmd, args) => {
       if (!c) throw { kind: "invalid", message: "That channel is gone." };
       const before = c.people ?? null;
       if (people) c.people = [...new Set(people)];
-      else delete c.people;
+      else {
+        if (c.people && c.joined) c.joined = [...new Set([...c.joined, ...c.people])];
+        delete c.people;
+      }
       return { view: channelsView(a.id), before };
     }
     // As channels.rs's set_agents: the agents the channel holds, and those it held before (for Undo).
@@ -2641,14 +2684,25 @@ mockIPC(async (cmd, args) => {
       const now = Date.now();
       const base = { project: a.id, credential: "unknown", retention: "keep", prev: "", accountable: "DROdio" };
       const minutesAgo = [40, 35, 25, 20, 5];
+      const long = params.get("audit") === "long";
       return {
         broken_at: params.get("audit") === "broken" ? 3 : null,
         entries: [
-          { ...base, id: "a1", at: now - 50 * 60_000, kind: "message", action: "DROdio asked Concierge in Yoke", actor: { name: "DROdio", kind: "person" }, agent: "Concierge", agent_owner: { name: "DROdio" }, requester: "DROdio", approval: { mode: "not_required" }, link: "message:01MOCKM1" },
+          ...Array.from({ length: long ? 250 : 0 }, (_, i) => ({ ...base, id: `old${i}`, at: now - (400 - i) * 60_000, kind: "agent_message", action: "dragon wrote to Concierge", actor: { name: "dragon", kind: "agent" }, agent: "dragon", requester: "dragon", link: `agent:c${i}`, output: "sha256:0" })),
+          { ...base, id: "a1", at: now - 50 * 60_000, kind: "message", action: "DROdio asked Concierge in Yoke", actor: { name: "DROdio", kind: "person" }, agent: "Concierge", agent_owner: { name: "DROdio" }, requester: "DROdio", approval: { mode: "not_required" }, link: `message:${auditedMessage(a.id)}` },
           ...gateEntries.map((e, i) => ({ ...base, ...e, id: `a${i + 2}`, at: now - minutesAgo[i] * 60_000 })),
         ],
       };
     }
+    case "audit_message": {
+      const entry = (args as { entry: string }).entry;
+      // The denied request was never sent on, so the chat has no copy of it.
+      if (entry === "a4" || entry === "a5") return "missing";
+      const sent = thread(a.id).find((e) => e.type === "sent" && e.id === auditedMessage(a.id)) as { text?: string } | undefined;
+      return { text: entry === "a1" ? sent?.text ?? "" : entry.startsWith("old") ? "The build is **green**. Ready for review." : "Can dragon draft the launch post?" };
+    }
+    case "audit_download":
+      return `${(args as { name: string }).name}.md`;
     case "bead_field_changes":
       return fieldLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
     case "accountable_history":
@@ -2690,6 +2744,8 @@ mockIPC(async (cmd, args) => {
       return { check_ms: 3_600_000, e2e_restart_ms: null };
     case "app_version":
       return updated ? "0.2.0" : version;
+    case "help_tickets":
+      return JSON.parse(localStorage.getItem("yoke-mock-help-tickets") ?? "{}");
     case "report_preview":
       // The shape src-tauri/src/report.rs builds; the log lines are already redacted there.
       return {
@@ -2732,6 +2788,7 @@ mockIPC(async (cmd, args) => {
       mockLogLinks = mockLogLinks.filter((l) => l.url !== (args as { url: string }).url);
       return "deleted";
     case "report_send":
+      keepHelpTicket((args as { help?: string }).help);
       await new Promise((r) => setTimeout(r, 600));
       return "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
     // Support on yoke.is: a ticket's number, link and conversation, and the customer success group.
@@ -2997,6 +3054,16 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 300));
       // Shaped like the real single-use invite: the role is the host's record, not in the link.
       return `https://yoke.is/join/mock#i=invite-${a.role}&w=mock&n=${encodeURIComponent(a.name)}`;
+    // The mock host's app puts Sam in a public channel, or takes them out, as room.rs's set_joined.
+    case "guest_channel_join": {
+      const { channel: id, join } = args as { channel: string; join: boolean };
+      await new Promise((r) => setTimeout(r, 300));
+      if (cutOff) throw CUT_OFF;
+      const c = mockChannels(a.id).channels.find((x) => x.id === id && (!x.people || x.people.includes("user_sam")));
+      if (!c) throw { kind: "invalid", message: "That channel is gone. Choose another one." };
+      if (c.joined) c.joined = [...c.joined.filter((m) => m !== "user_sam"), ...(join ? ["user_sam"] : [])];
+      return null;
+    }
     // An Owner's new agent: the mock host's app starts it, as its own Add agents would.
     case "guest_hire": {
       await new Promise((r) => setTimeout(r, 600));
@@ -3188,6 +3255,9 @@ mockIPC(async (cmd, args) => {
     case "set_backlog_sweep":
       localStorage.setItem(BACKLOG_SWEEP_KEY, String(a.enabled));
       return a.enabled;
+    case "set_lead_audit":
+      localStorage.setItem(LEAD_AUDIT_KEY, String(a.on));
+      return a.on;
     case "account_rename": {
       const acc = savedAccounts.find((x) => x.id === a.id);
       if (acc) acc.label = a.label;
@@ -3391,8 +3461,9 @@ mockIPC(async (cmd, args) => {
       if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused this Memory allowance. Check your credits and try again." };
       // ?memory=sessions: the log of agents' terminal sessions can't be read, so none are kept.
       if (params.get("memory") === "sessions") return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, ask_transcripts: askTranscripts, sessions_unkept: true };
-      // ?memory=undefined: the organization has no live "memory" moment, so none are found.
-      if (params.get("memory") === "undefined") return { state: "ready", moments: moments.filter((m) => m.kind !== "memory"), feedback: dismissedFinds(a.id), missing: ["memory"], ask_agents: askAgents, ask_transcripts: askTranscripts };
+      // ?memory=undefined: the organization has none of the catalog's moments live, so none are found.
+      const catalog = momentCatalog.moments.filter((m) => m.enabled).map((m) => m.name);
+      if (params.get("memory") === "undefined") return { state: "ready", moments: moments.filter((m) => !catalog.includes(m.kind)), feedback: dismissedFinds(a.id), missing: catalog, ask_agents: askAgents, ask_transcripts: askTranscripts };
       // ?memory=reading: lines were just sent and Sparkle is still reading them.
       if (params.get("memory") === "reading") return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, ask_transcripts: askTranscripts, reading: true };
       return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, ask_transcripts: askTranscripts };
@@ -3501,7 +3572,7 @@ mockIPC(async (cmd, args) => {
         medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.",
         high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.",
         very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.",
-      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: switchAt(), move_paused: localStorage.getItem(MOVE_PAUSED_KEY) === "true", backlog_sweep: localStorage.getItem(BACKLOG_SWEEP_KEY) === "true", agent_sessions: localStorage.getItem(AGENT_SESSIONS_KEY) !== "off", ...builderIndexView(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: switchAt(), move_paused: localStorage.getItem(MOVE_PAUSED_KEY) === "true", backlog_sweep: localStorage.getItem(BACKLOG_SWEEP_KEY) === "true", lead_audit: localStorage.getItem(LEAD_AUDIT_KEY) === "true", agent_sessions: localStorage.getItem(AGENT_SESSIONS_KEY) !== "off", ...builderIndexView(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));
@@ -3786,9 +3857,18 @@ mockIPC(async (cmd, args) => {
       if (!found) throw { kind: "invalid", message: "That sketch's drawing isn't on this Mac." };
       return found.scene;
     }
-    case "drawing_save":
+    case "drawing_save": {
       drawn = String(a.png);
-      return `/tmp/yoke-shots/${a.scene ? "Sketch" : "Drawing"}-${++shots}.png`;
+      if (!a.scene) return `/tmp/yoke-shots/Drawing-${++shots}.png`;
+      const id = `01JF${String(++shots).padStart(22, "0")}`;
+      localStorage.setItem(`yoke-mock-scene-${id}`, String(a.scene));
+      return `/tmp/yoke-shots/Sketch-${id}.png`;
+    }
+    case "sketch_scene": {
+      const scene = localStorage.getItem(`yoke-mock-scene-${a.sketch}`);
+      if (!scene) throw { kind: "invalid", message: "its drawing isn't on this Mac." };
+      return scene;
+    }
     case "chat_attach": {
       const path = String(a.path);
       // ?attach=fail-once: the first drawing's attach fails as a project on another Mac can, to show the retry.
@@ -3806,6 +3886,7 @@ mockIPC(async (cmd, args) => {
     }
     case "document_read": {
       if (String(a.path).endsWith("gone.md")) throw { kind: "refused", message: "There is no such document in the project's folder." };
+      if (String(a.path).endsWith(".ts")) return { name: "caps.ts", text: "// Caps only ever lower a level: *never* raise one.\nexport const caps = {\n  Owner: \"YOLO\",\n  Guest: \"Intern\",\n};\n" };
       return { name: String(a.path).split("/").pop(), text: "# Autonomy by role\n\n**Verdict:** go ahead, one role at a time.\n\n| Role | Level |\n|---|---|\n| Owner | YOLO |\n| Guest | Intern |\n\n- Caps only ever lower a level.\n- An unknown role gets nothing.\n\nNext: [the plan](plan.md)." };
     }
     case "reveal_file": {

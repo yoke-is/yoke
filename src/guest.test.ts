@@ -391,6 +391,10 @@ describe("guest banner", () => {
     app.state.joined = view({ admitted: true, host_online: true });
     expect(guestBanner()).toBeNull();
   });
+  it("says who is offline once it knows the owner's name", () => {
+    app.state.joined = view({ admitted: true, host_online: false, host: { name: "Lena Ortiz" } });
+    expect(guestBanner()?.textContent).toContain("Lena Ortiz is offline. Messages you send wait");
+  });
   it("closes with its x until it says something else", () => {
     app.state.joined = view({ admitted: true, host_online: false });
     guestBanner()!.querySelector<HTMLButtonElement>('[aria-label="Close this notice"]')!.click();
@@ -445,6 +449,12 @@ describe("invites to an address that can't use one", () => {
 });
 
 describe("the browser's Yoke for Mac banner", () => {
+  it("is one element through redraws, so the window below it keeps its height", () => {
+    const banner = browserMacBanner();
+    expect(banner?.textContent).toContain("use Yoke for Mac");
+    expect(browserMacBanner()).toBe(banner);
+  });
+
   it("closes until its message changes, across a reload", () => {
     stored.clear(); resetClosedBanners();
     try {
@@ -989,6 +999,24 @@ describe("tasks that concern the guest", () => {
     window.dispatchEvent(new Event("focus"));
     await vi.advanceTimersByTimeAsync(2_000);
     expect(asked()).toHaveLength(1);
+  });
+
+  it("files a message that comes while the thread is read, by channels read after it", async () => {
+    const { chat } = await import("./chat");
+    const said = { type: "sent", id: "secret", at: 1, to: "r", label: "AD", text: "Let us settle the icon." };
+    const channels = { channels: [{ id: "general", name: "General" }, { id: "c-plans", name: "plans" }], placed: { secret: "c-plans" }, names: {} };
+    // The host's hand-out, which opens the message, lands between the two reads.
+    let landed = false;
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "guest_view") return view({ admitted: true, ...(landed ? { channels } : {}) });
+      if (cmd === "chat_history") { landed = true; return [said]; }
+      return [];
+    });
+    const drawn: unknown[] = [];
+    app.render.mockImplementation(() => void drawn.push([chat.threads.get("r")?.length, (app.state.joined as { channels?: unknown }).channels]));
+    frame();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drawn).toEqual([[1, channels]]);
   });
 
   it("ignores a guest view that resolves after another project was joined", async () => {
