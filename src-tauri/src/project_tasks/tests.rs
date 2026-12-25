@@ -674,6 +674,9 @@ fn after_the_import_bd_refuses_writes_and_follows_the_server() {
 #[test]
 fn a_task_made_ephemeral_moves_too_and_is_an_ordinary_one_from_then_on() {
     let Some((_dir, bd)) = tracker() else { return };
+    if too_old(&bd) {
+        return;
+    }
     for args in [
         &[
             "create",
@@ -754,36 +757,58 @@ fn a_task_made_ephemeral_moves_too_and_is_an_ordinary_one_from_then_on() {
     assert!(now["tt-4"].labels().is_empty());
 }
 
-#[test]
-fn an_id_an_ordinary_task_shares_with_an_ephemeral_record_moves_nothing() {
-    let ordinary = &["create", "Ordinary", "--id", "tt-4"][..];
-    let ephemeral = &["create", "Scratch", "--id", "tt-4", "--ephemeral"][..];
-    let message = &[
-        "create",
-        "Note",
-        "--id",
-        "tt-4",
-        "--ephemeral",
-        "-t",
-        "message",
-    ][..];
-    let hidden = &["comment", "tt-4", "Hidden words"][..];
-    for made in [
-        &[ordinary, ephemeral][..],
-        &[ephemeral, ordinary],
-        &[message, hidden, ordinary],
+/// A tracker whose bd answers the reads of a move with `plain`, `all`, `infra` and `listed`: what bd
+/// 1.2.2 printed for two records under one id. bd 1.4 makes no second one, but keeps those it finds
+/// when it upgrades a tracker.
+fn answering([plain, all, infra, listed]: [&str; 4]) -> Option<(tempfile::TempDir, Bd)> {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, mut bd) = tracker_with(&[])?;
+    let real = std::env::split_paths(&bd.path)
+        .map(|d| d.join("bd"))
+        .find(|f| f.is_file())
+        .unwrap();
+    let stub = dir.path().join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    for (name, said) in [
+        ("plain", plain),
+        ("all", all),
+        ("infra", infra),
+        ("listed", listed),
+        ("version", "bd version 1.2.2 (6c124203e: 6c124203e771)\n"),
     ] {
-        let Some((_dir, bd)) = tracker_with(made) else {
-            return;
-        };
-        moves_nothing_for_tt_4(&bd);
+        std::fs::write(stub.join(name), said).unwrap();
     }
+    let script = format!(
+        r#"#!/bin/sh
+case "$*" in
+"export --include-memories") cat '{0}/plain' ;;
+"export --all") cat '{0}/all' ;;
+"export --include-infra") cat '{0}/infra' ;;
+"list --include-templates --all --limit 0 --json") cat '{0}/listed' ;;
+version) cat '{0}/version' ;;
+*) exec '{1}' "$@" ;;
+esac
+"#,
+        stub.display(),
+        real.display()
+    );
+    let file = stub.join("bd");
+    std::fs::write(&file, script).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bd.path = format!("{}:{}", stub.display(), bd.path);
+    Some((dir, bd))
 }
 
-fn moves_nothing_for_tt_4(bd: &Bd) {
+const ORDINARY: &str = r#"{"_type":"issue","id":"tt-4","title":"Ordinary","status":"open","priority":2,"issue_type":"task","created_at":"2026-12-25T10:44:14Z","created_by":"fern","updated_at":"2026-12-25T10:44:14Z"}"#;
+const SCRATCH: &str = r#"{"_type":"issue","id":"tt-4","title":"Scratch","status":"open","priority":2,"issue_type":"task","created_at":"2026-12-25T10:44:28Z","created_by":"fern","updated_at":"2026-12-25T10:44:28Z","ephemeral":true}"#;
+
+fn moves_nothing_for_tt_4(said: [&str; 4]) {
+    let Some((_dir, bd)) = answering(said) else {
+        return;
+    };
     let server = Fake::default();
     assert_eq!(
-        import(bd, &server).unwrap_err(),
+        import(&bd, &server).unwrap_err(),
         "bd has both an ordinary and an ephemeral record under the same id: tt-4. Nothing was moved. Leave one under each id, then try again."
     );
     assert!(server.staged.borrow().is_empty(), "nothing was sent");
@@ -791,60 +816,79 @@ fn moves_nothing_for_tt_4(bd: &Bd) {
 }
 
 #[test]
+fn an_id_an_ordinary_task_shares_with_an_ephemeral_record_moves_nothing() {
+    let message = r#"{"_type":"issue","id":"tt-4","title":"Note","status":"open","priority":2,"issue_type":"message","created_at":"2026-12-25T10:44:09Z","created_by":"fern","updated_at":"2026-12-25T10:44:09Z","ephemeral":true}"#;
+    for ephemeral in [SCRATCH, message] {
+        moves_nothing_for_tt_4([ORDINARY, ephemeral, ORDINARY, "[]"]);
+    }
+}
+
+#[test]
 fn an_id_an_ephemeral_task_shares_with_a_hidden_ordinary_message_moves_nothing() {
-    let Some((_dir, bd)) = tracker_with(&[
-        &["create", "Original", "--id", "tt-4"],
-        &["update", "tt-4", "-t", "message"],
-        &["create", "Scratch", "--id", "tt-4", "--ephemeral"],
-        &["comment", "tt-4", "Hidden words"],
-    ]) else {
-        return;
-    };
-    moves_nothing_for_tt_4(&bd);
+    let hidden = r#"{"_type":"issue","id":"tt-4","title":"Original","status":"open","priority":2,"issue_type":"message","created_at":"2026-12-25T10:44:26Z","created_by":"fern","updated_at":"2026-12-25T10:44:27Z"}"#;
+    moves_nothing_for_tt_4(["", SCRATCH, hidden, "[]"]);
 }
 
 #[test]
 fn an_id_an_ephemeral_task_shares_with_a_template_moves_nothing() {
-    let Some((_dir, bd)) = tracker_with(&[]) else {
-        return;
-    };
-    let template = r#"{"_type":"issue","id":"tt-4","title":"Pattern","status":"open","priority":2,"issue_type":"task","is_template":true}"#;
-    bd.run(&["import", "-"], Some(template)).unwrap();
-    let scratch = ["create", "Scratch", "--id", "tt-4", "--ephemeral"];
-    bd.run(&scratch, None).unwrap();
-    moves_nothing_for_tt_4(&bd);
+    let template = r#"[{"id":"tt-4","title":"Pattern","status":"open","priority":2,"issue_type":"task","created_at":"2026-12-25T10:44:35Z","updated_at":"2026-12-25T10:44:35Z","is_template":true}]"#;
+    moves_nothing_for_tt_4(["", SCRATCH, "", template]);
 }
 
 #[test]
-fn a_repeat_move_takes_the_copies_the_last_one_left() {
+fn a_bd_that_cant_make_an_ephemeral_task_ordinary_moves_nothing() {
+    let Some((_dir, bd)) = answering(["", SCRATCH, "", "[]"]) else {
+        return;
+    };
+    let server = Fake::default();
+    assert_eq!(
+        import(&bd, &server).unwrap_err(),
+        "This bd can't make a task created with --ephemeral an ordinary one: tt-4. Nothing was moved. Update bd, then try again."
+    );
+    assert!(server.staged.borrow().is_empty(), "nothing was sent");
+    bd.run(&["create", "Still open"], None).unwrap();
+}
+
+/// Whether this machine's bd is too old for a move with ephemeral tasks. CI's never is.
+fn too_old(bd: &Bd) -> bool {
+    let old = !bd.keeps_ephemeral().unwrap();
+    assert!(
+        !old || std::env::var_os("CI").is_none(),
+        "CI's bd is too old"
+    );
+    if old {
+        eprintln!("skipped: this machine's bd is older than 1.4");
+    }
+    old
+}
+
+#[test]
+fn a_repeat_move_takes_what_the_last_one_left_of_an_ephemeral_task() {
     let Some((_dir, bd)) = tracker_with(&[
         &["create", "Scratch", "--id", "tt-4", "--ephemeral"],
         &["comment", "tt-4", "Said on it"],
     ]) else {
         return;
     };
+    if too_old(&bd) {
+        return;
+    }
     let server = Fake::default();
     let moved = import(&bd, &server).unwrap();
     server.change(
         "tt-4",
         json!({ "title": "Kept", "updated_at": "2099-01-01T00:00:00Z" }),
     );
-    mirror(&bd, &server, moved.seq).unwrap();
+    let mirrored = mirror(&bd, &server, moved.seq).unwrap();
+    assert!(mirrored.put_back.is_empty(), "{mirrored:?}");
+    let left = bd.ephemeral().unwrap().0;
+    assert!(left.is_empty(), "one record under the id: {left:?}");
 
     let again = Fake::default();
     let moved = import(&bd, &again).unwrap();
     assert_eq!((moved.tasks, moved.comments), (1, 1));
     assert_eq!(again.task("tt-4")["title"], "Kept");
     assert_eq!(again.comments("tt-4"), ["Said on it"]);
-
-    // One made since under a moved task's id is not its copy.
-    let made = ["create", "Other", "--id", "tt-5"];
-    bd.write(&made, None).unwrap();
-    std::thread::sleep(Duration::from_millis(1100));
-    bd.write(&[&made[..], &["--ephemeral"]].concat(), None)
-        .unwrap();
-    let why = import(&bd, &Fake::default()).unwrap_err();
-    assert!(why.contains("under the same id: tt-5."), "{why}");
 }
 
 /// Gets a task into a locked bd behind Yoke's back, as `bd dolt pull` or an older bd's plain

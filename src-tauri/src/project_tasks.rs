@@ -330,24 +330,18 @@ impl Bd {
             .collect())
     }
 
-    /// Everything that moves: what `export` gives, and the tasks it leaves out. bd takes an ordinary
-    /// task and an ephemeral record under one id, and gives each the other's comments, so that is
-    /// refused unless the ordinary one is the copy an earlier move left. `was_locked` is whether Yoke
-    /// had locked bd before this move. Known limit: if only a move cut short had, two tasks made
-    /// under one id by one person in the same second pass as a copy.
-    fn all(&self, was_locked: bool) -> Result<Held, String> {
+    /// Everything that moves: what `export` gives, and the tasks it leaves out. bd before 1.4 took an
+    /// ordinary and an ephemeral record under one id, gives each the other's comments, and an upgrade
+    /// keeps both, so that is refused.
+    fn all(&self) -> Result<Held, String> {
         let (tasks, memories) = self.export()?;
         let (mut all, others) = self.ephemeral()?;
-        let copy = |t: &Task, of: &Task| {
-            MADE.iter().all(|k| t.fields.get(*k) == of.fields.get(*k)) && (was_locked || t.same(of))
-        };
         let hidden = match all.is_empty() {
             true => BTreeSet::new(),
             false => self.hidden()?,
         };
-        let shared: Vec<&str> = (tasks.iter())
-            .filter(|(id, t)| others.contains(*id) || all.get(*id).is_some_and(|of| !copy(t, of)))
-            .map(|(id, _)| id)
+        let shared: Vec<&str> = (tasks.keys())
+            .filter(|id| others.contains(*id) || all.contains_key(*id))
             .chain(hidden.iter().filter(|id| all.contains_key(*id)))
             .map(String::as_str)
             .collect();
@@ -357,8 +351,25 @@ impl Bd {
                 few(&shared)
             ));
         }
+        if !all.is_empty() && !self.keeps_ephemeral()? {
+            let ids: Vec<&str> = all.keys().map(String::as_str).collect();
+            return Err(format!(
+                "This bd can't make a task created with --ephemeral an ordinary one: {}. Nothing was moved. Update bd, then try again.",
+                few(&ids)
+            ));
+        }
         all.extend(tasks);
         Ok((all, memories))
+    }
+
+    /// Whether `update --persistent` makes an ephemeral task an ordinary one. Before 1.4 bd keeps it
+    /// among the ephemeral ones, where no import reaches it any more.
+    fn keeps_ephemeral(&self) -> Result<bool, String> {
+        let said = self.run(&["version"], None)?;
+        let version = said.lines().find_map(|l| l.strip_prefix("bd version "));
+        let mut parts = version.unwrap_or_default().split(['.', ' ']);
+        let mut next = || parts.next().and_then(|n| n.parse::<u32>().ok());
+        Ok(next().zip(next()).is_some_and(|v| v >= (1, 4)))
     }
 
     /// Every status bd takes: its own and any the project configured.
@@ -381,17 +392,16 @@ impl Bd {
         Ok(Path::new(at).join("config.yaml"))
     }
 
-    /// Makes bd refuse writes, and checks that it does. Gives whether Yoke had locked it already.
-    fn lock(&self) -> Result<bool, String> {
+    /// Makes bd refuse writes, and checks that it does.
+    fn lock(&self) -> Result<(), String> {
         let config = self.config()?;
         let now = std::fs::read_to_string(&config).unwrap_or_default();
-        let was_locked = now.lines().any(|l| l.trim_end() == LOCK);
         if let Some(locked) = locked(&now)? {
             std::fs::write(&config, locked).map_err(|e| format!("{}: {e}", config.display()))?;
         }
         // No task has this id, so a bd that doesn't refuse still changes nothing.
         match self.run(&["update", "yoke-no-such-task", "--title", "x"], None) {
-            Err(e) if e.contains("read-only") => Ok(was_locked),
+            Err(e) if e.contains("read-only") => Ok(()),
             _ => Err("This bd can't be made read-only. Update bd, then try again.".into()),
         }
     }
@@ -654,7 +664,7 @@ pub struct Moved {
 pub fn import(bd: &Bd, server: &dyn Server) -> Result<Moved, String> {
     // Asked before bd is touched: it may have moved already, or the server be out of reach.
     server.ask("GET", "/import?after=0", None)?;
-    let held = match bd.lock().and_then(|was| bring(bd, server, was)) {
+    let held = match bd.lock().and_then(|()| bring(bd, server)) {
         Ok(held) => held,
         Err(e) => {
             return Err(match bd.unlock() {
@@ -694,9 +704,9 @@ pub(crate) fn finished(server: &dyn Server) -> Result<bool, String> {
 }
 
 /// Sends every task and memory to the server and compares what it holds with bd. Returns its counts of them.
-fn bring(bd: &Bd, server: &dyn Server, was_locked: bool) -> Result<Value, String> {
+fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
     let as_sent = |(key, text): (&String, &String)| json!({ "key": key, "text": text });
-    let (tasks, memories) = bd.all(was_locked)?;
+    let (tasks, memories) = bd.all()?;
     let tasks: Vec<Value> = tasks.values().map(Task::to_send).collect();
     let memories: Vec<Value> = memories.iter().map(as_sent).collect();
     let mut held = json!({});
@@ -728,7 +738,7 @@ fn bring(bd: &Bd, server: &dyn Server, was_locked: bool) -> Result<Value, String
         }
         after = page["next"].clone();
     }
-    let (here, memories) = bd.all(was_locked)?;
+    let (here, memories) = bd.all()?;
     let here: BTreeMap<String, Value> = here
         .iter()
         .map(|(id, t)| (id.clone(), t.to_send()))
@@ -906,7 +916,9 @@ pub fn mirror_while(
         .ok_or("The project server sent tasks Yoke can't read.")?;
     let (here, remembered) = bd.export()?;
     let statuses = bd.statuses()?;
-    let mut ephemeral = None;
+    // Read once a task isn't among bd's ordinary ones.
+    let mut ephemeral: Option<BTreeMap<String, Task>> = None;
+    let mut to_keep = Vec::new();
     let mut rows = String::new();
     let mut wanted = Vec::new();
     let mut known = BTreeSet::new();
@@ -925,7 +937,21 @@ pub fn mirror_while(
                 continue;
             }
         }
-        let held = here.get(&task.id);
+        let mut held = here.get(&task.id);
+        // One made with `--ephemeral`: bd takes no ordinary task beside it, so it becomes one.
+        let made_ephemeral = held.is_none() && {
+            if ephemeral.is_none() {
+                ephemeral = Some(match bd.keeps_ephemeral()? {
+                    true => bd.ephemeral()?.0,
+                    false => BTreeMap::new(),
+                });
+            }
+            held = ephemeral.as_ref().and_then(|e| e.get(&task.id));
+            held.is_some()
+        };
+        if made_ephemeral {
+            to_keep.push(task.id.clone());
+        }
         let differs = !held.is_some_and(|h| h.same(&task));
         let mut said = comments.remove(&task.id).unwrap_or_default();
         let has = |c: &Value| held.is_some_and(|h| h.comments.iter().any(|h| same_comment(h, c)));
@@ -948,20 +974,14 @@ pub fn mirror_while(
                 .filter(|c| !has(c))
                 .collect();
         }
-        if !differs && said.is_empty() {
+        // Making it ordinary may date it as changed, so it is written even when it is the same.
+        if !differs && said.is_empty() && !made_ephemeral {
             continue;
         }
         own_ids(&task.id, &mut said, &here);
         if differs {
             let forced = match held {
                 Some(held) if changed => !versions(&ask()?, &names)?.iter().any(|v| v.same(held)),
-                // One made with `--ephemeral` gets its ordinary copy here: nobody changed it in bd.
-                None if !changed => {
-                    if ephemeral.is_none() {
-                        ephemeral = Some(bd.ephemeral()?.0);
-                    }
-                    !(ephemeral.as_ref()).is_some_and(|e| e.contains_key(&task.id))
-                }
                 _ => !changed,
             };
             if forced {
@@ -1010,6 +1030,9 @@ pub fn mirror_while(
     }
     if !go_on() {
         return Err(NotMirrored::Stopped);
+    }
+    for id in &to_keep {
+        bd.write(&["update", "--persistent", "--", id], None)?;
     }
     for (held, task) in &prepared {
         prepare(bd, held, task)?;
