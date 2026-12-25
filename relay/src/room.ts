@@ -541,6 +541,9 @@ export class Room extends DurableObject<RoomEnv> {
     if (!m) return;
     Object.assign(m, this.joinedNameless(user, m.name));
     const { photo, ...rest } = m;
+    // The log keeps each name someone has had, for what a live stream must go on hiding.
+    const role = this.access(user);
+    if (role) this.openLog()?.member(user, role, personName(m.name));
     this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, ...rest, name: hostsName(m.name), ...(photo && { photo }), ...(this.isRemoved(user) && { returning: true }) });
     await this.schedule();
   }
