@@ -137,9 +137,10 @@ pub(super) struct Working {
 pub struct Backup {
     dir: PathBuf,
     saved: Saved,
-    /// The takes being looked at or pushed now, and those whose agent hasn't heard yet that it has
-    /// the task.
+    /// The takes being looked at or pushed now.
     busy: HashSet<String>,
+    /// The agents asking for a task, which haven't heard yet whether they have it.
+    telling: Vec<String>,
     /// When each take's commit was last tried; none since the node started, or since something
     /// changed that it waited for.
     tried: HashMap<String, Instant>,
@@ -173,6 +174,7 @@ impl Backup {
             dir: dir.to_path_buf(),
             saved,
             busy: HashSet::new(),
+            telling: Vec::new(),
             tried: HashMap::new(),
             late: HashSet::new(),
             call: CALL,
@@ -195,7 +197,7 @@ impl Backup {
 
     /// The app says where projects are: a room's id and the project's folder. One it doesn't name
     /// keeps what was said before.
-    pub(super) fn told(&mut self, folders: BTreeMap<String, String>) {
+    pub(super) fn named(&mut self, folders: BTreeMap<String, String>) {
         let was = self.saved.folders.clone();
         let good = |(p, f): &(String, String)| valid_id(p) && f.starts_with('/');
         self.saved.folders.extend(folders.into_iter().filter(good));
@@ -206,7 +208,19 @@ impl Backup {
         }
     }
 
-    /// Take `id` is about to be told to its agent: nothing is looked at until it has been.
+    /// Agent `id` is about to hear whether it has a task: nothing of its is looked at until it has
+    /// been [`Backup::told`], as often as it asked.
+    pub(super) fn telling(&mut self, id: &str) {
+        self.telling.push(id.into());
+    }
+
+    pub(super) fn told(&mut self, id: &str) {
+        if let Some(i) = self.telling.iter().position(|a| a == id) {
+            self.telling.swap_remove(i);
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn hold(&mut self, id: &str) {
         self.busy.insert(id.into());
     }
@@ -368,7 +382,9 @@ fn repo(shared: &Shared, wip: &Wip, project: &str) -> Result<(Repo, bool), &'sta
 
 /// Take `id` is told to its agent: note what its checkout holds, and what an earlier agent left on
 /// the task's branch, as the agent is told of it.
-pub(super) fn begin(shared: &Arc<Shared>, by: &Agent, id: &str, task: &str) -> Value {
+pub(super) fn begin(shared: &Arc<Shared>, by: &Agent, take: &Working) -> Value {
+    // The project as the server names it, which `by` may not.
+    let (id, task, project) = (&*take.id, &*take.task, &*take.project);
     let known = {
         let s = shared.lock();
         s.backup.saved.takes.get(id).cloned()
@@ -395,7 +411,7 @@ pub(super) fn begin(shared: &Arc<Shared>, by: &Agent, id: &str, task: &str) -> V
     {
         let mut s = shared.lock();
         let t = (s.backup.saved.takes.entry(id.into())).or_insert_with(|| Take {
-            project: by.project.clone(),
+            project: project.into(),
             task: task.into(),
             name: by.name.clone(),
             folder: by.folder.clone(),
@@ -413,7 +429,7 @@ pub(super) fn begin(shared: &Arc<Shared>, by: &Agent, id: &str, task: &str) -> V
         s.backup.keep();
     }
     let found = (|| {
-        let (repo, ask) = match repo(shared, &wip, &by.project) {
+        let (repo, ask) = match repo(shared, &wip, project) {
             Ok(r) => r,
             // Nothing was ever pushed from a project with nowhere to push to.
             Err(NO_REMOTE) => return Ok(None),
@@ -428,12 +444,12 @@ pub(super) fn begin(shared: &Arc<Shared>, by: &Agent, id: &str, task: &str) -> V
             t.sent.is_none().then(|| t.base.clone())
         };
         if first.is_some() {
-            wip.begin(&by.project, task)?;
+            wip.begin(project, task)?;
         }
         let dir = std::env::temp_dir().join(format!("yoke-earlier-{}", ulid::Ulid::new()));
         std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
         let work = wip::Work {
-            project: &by.project,
+            project,
             task,
             folder: Path::new(&by.folder),
             git_dir: &repo.git_dir,
@@ -777,7 +793,7 @@ fn round(shared: &Arc<Shared>, every: Every) {
     for w in working {
         let free = {
             let mut s = shared.lock();
-            if !s.backup.busy.insert(w.id.clone()) {
+            if s.backup.telling.contains(&w.agent.id) || !s.backup.busy.insert(w.id.clone()) {
                 continue;
             }
             // One whose agent was told before the node could note its take: all it has goes.

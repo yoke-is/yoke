@@ -493,7 +493,7 @@ const mockBackup: { ask?: unknown; refused?: unknown; public?: unknown; not_save
   params.get("nodebackup") === "ask"
     ? {
         ask: "https://github.com/example/garden.git",
-        not_saved: [{ task: "yoke-7k2.4", name: "Atlas", why: "The project's git remote may be public, and you haven't said yet whether agents' work may go there." }],
+        not_saved: [{ task: "yoke-7k2.4", name: "Atlas", why: "The project's git remote may be public, or not the one you set, and you haven't said yet whether agents' work may go there." }],
       }
     : { not_saved: [] };
 const mockModels = new Map<string, { model?: string; effort?: string }>();

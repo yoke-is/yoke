@@ -805,11 +805,18 @@ impl agents::Tools for NodeTools {
     }
 
     fn take(&self, by: &Agent, task: &str) -> Result<(), String> {
-        work::take(&self.0, by, task)
+        self.0.lock().backup.telling(&by.id);
+        let took = work::take(&self.0, by, task);
+        if took.is_err() {
+            self.0.lock().backup.told(&by.id);
+        }
+        took
     }
 
     fn earlier(&self, by: &Agent, task: &str) -> Value {
-        work::earlier(&self.0, by, task)
+        let earlier = work::earlier(&self.0, by, task);
+        self.0.lock().backup.told(&by.id);
+        earlier
     }
 
     fn finish(&self, by: &Agent, task: &str) -> Result<(), String> {

@@ -560,7 +560,7 @@ impl Server {
             "node.follow" => {
                 let folders = params.get("folders").cloned().unwrap_or_default();
                 if let Ok(folders) = serde_json::from_value(folders) {
-                    self.backup.told(folders);
+                    self.backup.named(folders);
                 }
                 let projects: Option<Vec<String>> = params
                     .get("projects")

@@ -126,7 +126,7 @@ impl Rig {
     }
 
     /// What the node logged of `kind`.
-    fn logged(&self, kind: &str) -> usize {
+    fn log_count(&self, kind: &str) -> usize {
         let all = self.n.shared.lock().events_after(0).unwrap();
         all.iter().filter(|m| body(m)["kind"] == kind).count()
     }
@@ -238,7 +238,7 @@ fn a_public_remote_is_asked_about_once_and_nothing_goes_before_a_confirmed_yes()
         s.next();
     }
     assert_eq!(
-        (r.on_remote("t-1"), r.logged("work.ask_public")),
+        (r.on_remote("t-1"), r.log_count("work.ask_public")),
         (String::new(), 1)
     );
     assert_eq!(
@@ -292,7 +292,7 @@ fn a_remote_that_cant_be_reached_is_a_failure_and_no_question() {
     fs::rename(r.at("remote.git"), r.at("away")).unwrap();
     commit(&a.folder, "one");
     s.sees_why(&mut r, "couldn't be reached");
-    assert_eq!(r.logged("work.ask_public"), 0);
+    assert_eq!(r.log_count("work.ask_public"), 0);
     fs::rename(r.at("away"), r.at("remote.git")).unwrap();
     s.sees_why(&mut r, "haven't said yet");
 }
@@ -410,7 +410,7 @@ fn an_agent_that_ended_by_itself_has_its_last_commit_sent() {
         unsafe { libc::kill(pid, libc::SIGKILL) };
     }
     s.sees_end(&a);
-    s.serve_until("the end of its work", &|| r.logged("work.ended") == 1);
+    s.serve_until("the end of its work", &|| r.log_count("work.ended") == 1);
     fs::rename(r.at("away"), r.at("remote.git")).unwrap();
     s.sees(&r, "t-1", &c);
 }
@@ -739,7 +739,7 @@ fn an_answer_given_while_a_push_is_looked_at_isnt_asked_for_again() {
         }
         let shown = r.shown();
         assert_eq!(
-            (&shown["ask"], r.logged("work.ask_public")),
+            (&shown["ask"], r.log_count("work.ask_public")),
             (&Value::Null, 1)
         );
         assert_eq!(shown["refused"].is_null(), allow);
@@ -775,7 +775,7 @@ fn an_earlier_push_that_lands_late_doesnt_hide_a_last_commit_that_didnt_go() {
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     }
     HELD.store(false, Ordering::SeqCst);
-    wait_for("the earlier push", &|| r.logged("work.saved") == 1);
+    wait_for("the earlier push", &|| r.log_count("work.saved") == 1);
     assert!(!r.why().is_empty(), "the last commit didn't go");
     s.answer(&finish, 200, json!({"task": "t-1"}));
     assert_eq!(s.hears(&a)["ok"], true);

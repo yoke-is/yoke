@@ -1016,28 +1016,22 @@ pub fn take(shared: &Shared, by: &super::Agent, task: &str) -> Result<(), String
         if !s.follow.projects.contains_key(&by.project) {
             return Err("This project's tasks aren't on the project server.".into());
         }
-        let id = s.work.take(&by.project, &by.id, &by.name, task)?;
-        s.backup.hold(&id);
-        id
+        s.work.take(&by.project, &by.id, &by.name, task)?
     };
     let late = "The project server hasn't answered yet, so this agent doesn't have the task. Don't start on it; ask again.";
-    if let Err(why) = wait(shared, by, &id, false, late) {
-        shared.lock().backup.release(&id);
-        return Err(why);
-    }
+    wait(shared, by, &id, false, late)?;
     let _ = shared.lock().record(json!({"kind": "work.taken", "agent": by.id, "name": by.name, "project": by.project, "task": task}));
     Ok(())
 }
 
-/// What `by` is told of earlier work on `task`, which it just took. Its own work on it is saved from
-/// here on.
+/// What `by` is told of earlier work on `task`, which it just took.
 pub fn earlier(shared: &Arc<Shared>, by: &super::Agent, task: &str) -> Value {
-    let Some(id) = shared.lock().work.holding(&by.id, task) else {
-        return Value::Null;
+    let held = {
+        let s = shared.lock();
+        let id = s.work.holding(&by.id, task);
+        id.and_then(|id| s.work.at_work().into_iter().find(|w| w.id == id))
     };
-    let told = super::backup::begin(shared, by, &id, task);
-    shared.lock().backup.release(&id);
-    told
+    held.map_or(Value::Null, |w| super::backup::begin(shared, by, &w))
 }
 
 /// `finish_task`: the server has `task` as done once this returns.
