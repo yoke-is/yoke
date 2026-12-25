@@ -199,7 +199,7 @@ describe("the web app's window once signed in", () => {
     const { finishCreate } = await import("./guest");
     app.call.mockImplementation(async (cmd: string) => cmd === "auth_person" ? { user_id: "u", name: "Sam Rivera", email: "", org: null, org_name: null } : null);
     await (await import("./signin")).loadPerson();
-    Object.assign(app.state, { role: "guest", joined: view({ room: "srv" }), projects: [onServer], selected: "srv" });
+    Object.assign(app.state, { role: "guest", joined: [view({ room: "srv" })], projects: [onServer], selected: "srv" });
     finishCreate();
     expect(app.setMode).not.toHaveBeenCalled();
     sessionStorage.setItem("yoke.web.createAfterSignIn", String(Date.now()));
