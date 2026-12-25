@@ -147,12 +147,22 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     ...(rail ? sections : []),
     accountMenu(),
   );
+  if (rail) for (const on of ["pointerover", "focusin", "scroll"]) nav.addEventListener(on, () => levelPills(nav), true);
   // Folded, each row's hidden label is its tooltip.
   if (rail) for (const b of nav.querySelectorAll<HTMLElement>("button")) {
     const label = b.querySelector(".label")?.textContent;
     if (label && !b.title) b.title = label;
   }
   return nav;
+}
+
+/** Folded, puts each shortcut pill on show level with its control: a pill fixed to the window, so the scrolling
+ *  list can't cut it off, doesn't move with that list by itself. */
+function levelPills(nav: HTMLElement): void {
+  for (const el of nav.querySelectorAll<HTMLElement>("[data-shortcut]:is(:hover, :focus-visible)")) {
+    const { top, height } = el.getBoundingClientRect();
+    el.style.setProperty("--pill-y", `${top + height / 2}px`);
+  }
 }
 
 /** Opens a project picked in the sidebar and closes the menu. */

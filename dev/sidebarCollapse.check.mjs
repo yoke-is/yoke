@@ -94,6 +94,43 @@ try {
   }
   await page.screenshot({ path: join(output, `sidebar-collapsed-shortcut${tag}.png`) });
   await page.mouse.move(640, 790);
+  // In a list too long for the window, a shortcut stays at its icon's row however far the list is scrolled: pointed
+  // at, still pointed at as the list scrolls on, drawn again under a still pointer, and reached with the keyboard.
+  await page.setViewportSize({ width: 1280, height: 600 });
+  const row = projects.nth(1);
+  const list = page.locator('nav.side .side-lists');
+  const scrollBy = (by) => list.evaluate((el, y) => { const was = el.scrollTop; el.scrollTop += y; return el.scrollTop - was; }, by);
+  // How far the shortcut's middle is from its icon's.
+  const off = () => row.evaluate((el) => {
+    const pill = getComputedStyle(el, '::after');
+    const icon = el.querySelector('.mono').getBoundingClientRect();
+    const moved = new DOMMatrix(pill.transform).f;
+    return pill.display === 'none' ? 'no shortcut' : Math.round(Math.abs(parseFloat(pill.top) + moved + parseFloat(pill.height) / 2 - icon.top - icon.height / 2));
+  });
+  const level = async (when) => {
+    await page.waitForTimeout(300);
+    const by = await off();
+    assert.ok(by <= 1, `${when}: the shortcut is at its icon's row (off by ${by})`);
+  };
+  const lengthen = await page.addStyleTag({ content: 'nav.side .projects { padding: 90px 0 600px; }' });
+  assert.equal(await scrollBy(60), 60, 'the project list scrolls');
+  await row.hover();
+  await level('scrolled');
+  await page.screenshot({ path: join(output, `sidebar-collapsed-scrolled${tag}.png`) });
+  assert.equal(await scrollBy(-10), -10);
+  await level('scrolled under the pointer');
+  await row.evaluate((el) => el.replaceWith(Object.assign(el.cloneNode(true), { style: '' })));
+  await level('drawn again');
+  await page.mouse.move(640, 400);
+  // Nothing left from the pointer, as for someone who only uses the keyboard.
+  await row.evaluate((el) => el.removeAttribute('style'));
+  await projects.first().focus();
+  await page.keyboard.press('Tab');
+  assert.ok(await row.evaluate((el) => el.matches(':focus-visible')), 'Tab reaches the project');
+  await level('focused');
+  await lengthen.evaluate((el) => el.remove());
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await row.blur();
   // The account menu opens whole beside the rail.
   await page.locator('nav.side :is(.account-row[aria-haspopup], .account-more)').first().click();
   const menu = page.locator('.account-menu');
