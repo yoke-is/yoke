@@ -1359,9 +1359,12 @@ describe("a guest the host shut out leaves on their own", () => {
   const hooli = { id: "r", name: "Hooli", path: "", remote: null };
   const toasts = () => [...document.querySelectorAll(".toast")].map((t) => t.textContent);
   const reload = vi.fn();
+  /** The toast has had its time on screen, so its notes are no longer kept. */
+  const toastOver = () => vi.advanceTimersByTimeAsync(4000);
 
   let changed!: () => void;
   beforeEach(async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const { listen } = await import("@tauri-apps/api/event");
     vi.mocked(listen).mockImplementation(async (event, handler) => {
       if (event === "guest-changed") changed = handler as never;
@@ -1391,7 +1394,9 @@ describe("a guest the host shut out leaves on their own", () => {
     expect(app.state.selected).toBe("own");
     expect(toasts()).toEqual(["DROdio removed you from Hooli."]);
     // Told once: the note isn't kept for the next start.
+    await toastOver();
     tellShutOut();
+    expect(toasts()).toEqual([]);
     expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
   });
 
@@ -1428,9 +1433,100 @@ describe("a guest the host shut out leaves on their own", () => {
     app.state.joined = [];
     tellShutOut();
     expect(toasts()).toEqual(["DROdio removed you from Hooli."]);
-    document.querySelector(".toast")!.remove();
+    await toastOver();
     tellShutOut();
     expect(toasts()).toEqual([]);
+  });
+
+  const arcanist = { id: "s", name: "Arcanist", path: "", remote: null };
+  const outOfTwo = () => [
+    view({ removed: true, revoked: true, host: { name: "DROdio" } }),
+    view({ room: "s", removed: true, deleted: true, host: { name: "Ada" } }),
+  ];
+  const BOTH = ["DROdio removed you from Hooli.\nAda stopped sharing Arcanist."];
+
+  it("out of two projects at start, a guest's own window tells of both once it has started over", async () => {
+    app.state.projects = [hooli, arcanist];
+    app.state.joined = outOfTwo();
+    watchGuest();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    await flush();
+    expect(toasts(), "nothing shown in the window that reloads").toEqual([]);
+    app.state.joined = [];
+    tellShutOut();
+    expect(toasts()).toEqual(BOTH);
+    await toastOver();
+    tellShutOut();
+    expect(toasts()).toEqual([]);
+  });
+
+  it("out of two projects at start, a Mac that also hosts tells of both together", async () => {
+    app.state.role = "host";
+    app.state.projects = [hooli, arcanist, { id: "own", name: "Mine" }];
+    app.state.joined = outOfTwo();
+    watchGuest();
+    await vi.waitFor(() => expect(app.state.joined).toEqual([]));
+    await vi.waitFor(() => expect(toasts()).toEqual(BOTH));
+    await toastOver();
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("tells of the project it left, and why the other one's leave failed, together", async () => {
+    app.state.role = "host";
+    app.state.projects = [hooli, arcanist, { id: "own", name: "Mine" }];
+    app.state.joined = outOfTwo();
+    app.call.mockImplementation(async (cmd: string, a?: { id: string }) => {
+      if (cmd === "guest_leave" && a?.id === "s") throw { kind: "failed", message: "You joined this project again, so Yoke didn't leave it." };
+      return null;
+    });
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toEqual(["DROdio removed you from Hooli.\nArcanist: You joined this project again, so Yoke didn't leave it."]));
+    await toastOver();
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("names each project when both leaves fail", async () => {
+    app.state.role = "host";
+    app.state.projects = [hooli, arcanist, { id: "own", name: "Mine" }];
+    app.state.joined = outOfTwo();
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "guest_leave") throw { kind: "stopped", message: "Everything is stopped. Resume to leave the project." };
+      return null;
+    });
+    watchGuest();
+    const why = "Everything is stopped. Resume to leave the project.";
+    await vi.waitFor(() => expect(toasts()).toEqual([`Hooli: ${why}\nArcanist: ${why}`]));
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("tells of both when the second removal arrives, and reloads the window, while the first note is up", async () => {
+    app.state.projects = [hooli, arcanist];
+    const [first, second] = outOfTwo();
+    app.state.joined = [first, view({ room: "s", admitted: true })];
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? second : null));
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toEqual(["DROdio removed you from Hooli."]));
+    changed();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    document.querySelector(".toast")!.remove();
+    app.state.joined = [];
+    tellShutOut();
+    expect(toasts()).toEqual(BOTH);
+    await toastOver();
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("holds a kept note while another project is still to be left, since that may reload the window", async () => {
+    stored.set("yoke.guest.shutOutNote", JSON.stringify([{ room: "r", note: "DROdio removed you from Hooli." }]));
+    app.state.projects = [arcanist];
+    app.state.joined = outOfTwo().slice(1);
+    tellShutOut();
+    expect(toasts()).toEqual([]);
+    watchGuest();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    app.state.joined = [];
+    tellShutOut();
+    expect(toasts()).toEqual(BOTH);
   });
 
   it("stays when the project no longer lets their account in: signing in to the right one fixes that", async () => {
@@ -1518,7 +1614,7 @@ describe("a guest the host shut out leaves on their own", () => {
   });
 
   it("at the next start, doesn't tell of a leave that never went through", () => {
-    stored.set("yoke.guest.shutOutNote", JSON.stringify({ room: "r", note: "DROdio removed you from Hooli." }));
+    stored.set("yoke.guest.shutOutNote", JSON.stringify([{ room: "r", note: "DROdio removed you from Hooli." }]));
     app.state.joined = [view({ removed: true, revoked: true })];
     tellShutOut();
     expect(toasts()).toEqual([]);
