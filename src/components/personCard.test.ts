@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ render: vi.fn(), setMode: vi.fn(), state: { role: "host", joined: null as unknown, projects: [] as unknown[], mode: { kind: "view" } } }));
+const app = vi.hoisted(() => ({ render: vi.fn(), setMode: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], mode: { kind: "view" } } }));
 vi.mock("../app", () => app);
 const room = vi.hoisted(() => ({ members: null as unknown, shared: true }));
 vi.mock("../room", () => ({ roomMembers: () => room.members, isShared: () => room.shared }));
 const dm = vi.hoisted(() => ({ lists: new Map<string, unknown>(), openDm: vi.fn() }));
 vi.mock("../dm", () => ({ dmLists: dm.lists, openDm: dm.openDm }));
-vi.mock("../role", () => ({ admittedOwner: () => null, isGuestIn: () => app.state.role === "guest", featuresIn: () => ({ library: false }) }));
+vi.mock("../role", () => ({ admittedOwner: () => null, joinedIn: (id: string) => (app.state.joined as { room: string }[]).find((v) => v.room === id), isGuestIn: () => app.state.role === "guest", featuresIn: () => ({ library: false }) }));
 vi.mock("../chat", () => ({ chat: { threads: new Map() }, threadTurns: () => [], writableAgents: () => new Set(), beadPriority: () => null }));
 vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), knownMentions: () => [] }));
 vi.mock("./hands", () => ({ handsIn: () => [], handsTaskIds: () => new Set() }));
@@ -74,7 +74,7 @@ beforeEach(() => {
   window.innerWidth = 1000;
   window.innerHeight = 700;
   app.state.role = "host";
-  app.state.joined = null;
+  app.state.joined = [];
   room.shared = true;
   room.members = [
     { id: "g1", name: "Sam Lee", admitted: true, role: "collaborator" },
@@ -269,7 +269,7 @@ describe("a person's card", () => {
 
   it("is an invited person's own picture too, never the picture's of whoever runs the project", () => {
     app.state.role = "guest";
-    app.state.joined = { member: "g1", host_id: "h1", access: "collaborator", host: { name: "Mo", photo: null } };
+    app.state.joined = [{ room: "p", member: "g1", host_id: "h1", access: "collaborator", host: { name: "Mo", photo: null } }];
     own.photo = "data:image/png;base64,AAAA";
     const mine = line(sam, 400);
     over(mine.pill);
@@ -282,6 +282,33 @@ describe("a person's card", () => {
     rest();
     expect(card()!.querySelector("img")).toBeNull();
     expect(card()!.querySelector("button")!.textContent).toBe("Message Mo");
+  });
+
+  it("goes by the project the name is in when this Mac joined several", () => {
+    app.state.role = "guest";
+    // Joined first, and neither the person nor the host of this one.
+    app.state.joined = [
+      { room: "q", member: "g2", host_id: "h2", access: "viewer", host: { name: "Kay", photo: null } },
+      { room: "p", member: "g1", host_id: "h1", access: "collaborator", host: { name: "Mo", photo: null } },
+    ];
+    own.photo = "data:image/png;base64,AAAA";
+    const mine = line(sam, 400);
+    over(mine.pill);
+    rest();
+    expect(card()!.querySelector("img")!.getAttribute("src")).toBe(own.photo);
+    expect(card()!.querySelector("button")).toBeNull();
+    leave();
+    const theirs = line(me, 300);
+    over(theirs.pill);
+    rest();
+    expect(card()!.querySelector("button")!.textContent).toBe("Message Mo");
+    leave();
+    // This person's id in the other project is someone else here.
+    const other = line(ana, 200);
+    over(other.pill);
+    rest();
+    expect(card()!.querySelector("img")).toBeNull();
+    expect(card()!.querySelector("button")!.textContent).toBe("Message Ana");
   });
 
   it("never covers the message box, and moves off it when it grows", () => {

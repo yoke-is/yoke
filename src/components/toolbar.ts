@@ -1,5 +1,4 @@
 import { availabilityControl } from "./availability";
-import { roleLabel } from "../directoryLogic";
 import { boardFilters } from "../board";
 import { lastBuildView, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, withContext } from "../context";
@@ -13,12 +12,14 @@ import { ChatIcon, DiscussIcon, icon, SketchIcon, type Icon } from "./icons";
 import { inlineSketch, keepInlineSketch } from "./inlineSketch";
 import { needsYouTasks } from "./needsYouTasks";
 import { withShortcut } from "../shortcuts";
+import { browserGuest } from "../platform";
 import { Hammer, PackageCheck, Plus, UserPlus, Rocket } from "lucide";
 import { inviteOffer } from "./inviteOffer";
 import { memberAvatars, type Member } from "../room";
 import { personPanelOpen, togglePersonPanel } from "./personPanel";
 import type { Author } from "../thread";
-import { admittedOwner, featuresIn, guestHere, guestShutOut } from "../role";
+import { admittedOwner, featuresIn, guestHere, guestShutOut, joinedIn } from "../role";
+import { roleName } from "../roleNames";
 import { shownPerson } from "./directoryView";
 
 /** A project's bar: the Discuss | Build | Ship | Use tabs in its middle, "Project › Section" before
@@ -33,9 +34,10 @@ export function toolbar(): HTMLElement {
   const availability = () => availabilityControl(owner);
   const crumbs = pageCrumbs();
   if (crumbs) return crumbBar(crumbs, availability());
-  if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"), h("span", { class: "spacer" }), availabilityControl());
+  if (!p || p.on_mac) return h("header", { class: "app-bar" }, h("h1", {}, p?.name ?? "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
   const guest = guestHere();
+  const room = joinedIn(p.id);
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
   const tab = (glyph: Icon, word: string, says: string, pressed: boolean, go: () => void, key?: string) => {
     // Each tab names itself: an icon alone is easy to miss.
@@ -66,7 +68,7 @@ export function toolbar(): HTMLElement {
         : h("h1", { class: "visually-hidden" }, p.name)),
     toggle,
     h("div", { class: "bar-side bar-end" },
-      guest && state.joined ? h("span", { class: "meta" }, h("span", { class: "meta-name" }, `You're ${state.joined.name}`), state.joined.access ? `, ${roleLabel(state.joined.access)}` : null) : null,
+      guest && room ? h("span", { class: "meta" }, h("span", { class: "meta-name" }, `You're ${room.name}`), room.access ? `, ${roleName(room.access)}` : null) : null,
       guest ? null : memberAvatars(p, {
         open: (m) => togglePersonPanel(p, memberAuthor(m)),
         pressed: (m) => personPanelOpen(p.id, memberAuthor(m)),
@@ -135,7 +137,7 @@ function pageCrumbs(): Crumb[] | null {
       return mode.inbox ? [...crumbs, { label: "Inbox", go: () => setMode(mode), says: `Show ${person}'s inbox` }] : crumbs;
     }
   }
-  if (!p) return null;
+  if (!p || p.on_mac) return null;
   if (state.view === "library") return of(p, "Library", () => setView("library"));
   if (state.view === "memory" && featuresIn(p.id).memory) return of(p, "Memory", () => setView("memory"));
   return null;
@@ -197,7 +199,8 @@ function projectView(): "chat" | "board" | null {
 export function buildBar(p: Project): HTMLElement {
   if (projectView() === "board") return h("div", { class: "sub-bar build-bar" }, boardFilters(p.id));
   // A Viewer can't attach a sketch, and someone shut out has no message box to draw over.
-  const canSketch = !viewing(p.id) && !guestShutOut(p.id);
+  // The web app can't either: sketches are kept by Yoke for Mac.
+  const canSketch = !browserGuest && !viewing(p.id) && !guestShutOut(p.id);
   const sketching = canSketch && !!inlineSketch(p.id);
   const tab = (glyph: Icon, word: string, says: string, pressed: boolean, go: () => void) => {
     const b = button([icon(glyph, 14), word], go, "");
