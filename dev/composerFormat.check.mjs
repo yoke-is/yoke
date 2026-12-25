@@ -285,6 +285,18 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.equal(await box.locator('.vc-mark').count(), pills);
       await shot('mention');
 
+      // Words picked back to a name, which takes in no "@": the format starts after it, and Return sends.
+      await clear();
+      await page.keyboard.type('@app');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('ship it');
+      await box.evaluate((el) => el.setSelectionRange(1, el.value.length));
+      await page.keyboard.press(`${mod}+b`);
+      assert.equal(await value(), '@app **ship it**');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => !document.querySelector('.composer-wrap .vc-text').value);
+      await page.locator('.msg.me').last().getByText('ship it').waitFor();
+
       await clear();
       await button('Code block').click();
       await page.keyboard.type('npm ci');

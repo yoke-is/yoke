@@ -64,6 +64,15 @@ it("keeps an agent's name a whole pill inside bold words", () => {
   expect(drawn("strong")).toEqual(["**", "ask ", " now", "**"]);
 });
 
+it("sends on Return after formatting words picked from inside a name, rather than picking another name", async () => {
+  write("@AD ship it", 1, 11);
+  button("Bold").click();
+  expect(box().value).toBe("@AD **ship it**");
+  key({ key: "Enter" });
+  await flush();
+  expect(call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ text: "@AD **ship it**" }));
+});
+
 it("never cuts a pill where a format starts or ends inside its name", async () => {
   const { formatted } = await import("./composer");
   const runs = formatted([{ text: "hi " }, { text: "@Al _Bo_", mark: "pill" }], [{ kind: "em", start: 7, end: 11, open: 1, close: 1 }]);

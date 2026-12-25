@@ -1176,7 +1176,8 @@ function build(): Built {
   /** `keep` is the row to highlight: its place, or what it is. */
   function suggest(keep?: number | string) {
     selected = typeof keep === "number" ? keep : 0;
-    const at = mentionAt(text.value, text.selectionStart ?? text.value.length);
+    // A name is typed at a caret: with words selected, Return sends instead of picking one over them.
+    const at = text.selectionStart === text.selectionEnd && mentionAt(text.value, text.selectionStart ?? text.value.length);
     if (!at || !current) {
       hide();
       return;

@@ -33,6 +33,15 @@ function joinsName(text: string, at: number): boolean {
 }
 
 type Line = { start: number; end: number };
+/** The @-word that a marker put at `at` would cut, changing who the draft mentions. */
+function cutName(text: string, at: number): Line | null {
+  let [start, end] = [at, at];
+  while (start && !/\s/.test(text[start - 1])) start--;
+  if (!text.slice(start, at).includes("@")) return null;
+  while (end < text.length && !/\s/.test(text[end])) end++;
+  return authoredMentions(`${text.slice(0, at)}**${text.slice(at)}`).join() === authoredMentions(text).join() ? null : { start, end };
+}
+
 /** The lines `start` to `end` touches. */
 function linesAt(text: string, start: number, end: number): Line[] {
   const out: Line[] = [];
@@ -101,6 +110,12 @@ function pieces(text: string, start: number, end: number, spans: readonly Format
     const first = line.start + lead + (BLOCK_START.exec(words.slice(lead))?.[0].length ?? 0);
     const p = { start: Math.max(start, first), end: Math.min(end, line.end) };
     while (p.start < p.end && /\s/.test(text[p.start])) p.start++;
+    // A selection in the format already takes it off, whatever it cuts.
+    if (p.start < p.end && !spans.some((s) => s.kind === f && covers(s, p))) {
+      p.start = cutName(text, p.start)?.end ?? p.start;
+      p.end = cutName(text, p.end)?.start ?? p.end;
+      while (p.start < p.end && /\s/.test(text[p.start])) p.start++;
+    }
     if (f !== "code" && (p.start === line.start || /\s/.test(text[p.start - 1]))) {
       for (let m; (m = NAMED.exec(text.slice(p.start, line.end))); ) p.start += m[0].length;
     }
@@ -566,7 +581,7 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
     const held = caret!.held.find((s) => s.kind === f);
     const on = holding(spans, f, sel, true) ?? held;
     if (on) return endAt(text, held ? caret!.held : spans, held ?? on, start) ?? withoutFormats(text, spans, [on], sel);
-    if (inCode) return null;
+    if (inCode || cutName(text, start)) return null;
     // Right after its words the format goes on.
     const before = spans.find((s) => s.kind === f && s.end === start);
     if (before) return { start, end, insert: "", from: before.end - before.close, to: before.end - before.close };
@@ -595,7 +610,13 @@ export function toggleFormat(text: string, start: number, end: number, f: Format
     for (let round = 0; round < 2 * markers.length; round++) {
       const changes = off.map((p, i) => put(text, spans, p, f, markers[pick[i]]));
       const { well, bad } = judge(text, was, changes, off, f);
-      if (well) return asEdit(text, changes.flat(), sel);
+      if (well) {
+        const edit = asEdit(text, changes.flat(), sel);
+        if (!edit) return null;
+        // Code widened over a format it cuts can take in a name that wasn't selected.
+        const kept = [...authoredMentions(text.slice(0, edit.start) + edit.insert + text.slice(edit.end)), ...authoredMentions(text.slice(start, end))];
+        return authoredMentions(text).every((m) => kept.includes(m)) ? edit : null;
+      }
       if (!bad.length || off.length < 2) break;
       for (const i of bad) pick[i] = (pick[i] + 1) % markers.length;
     }

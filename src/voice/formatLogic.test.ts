@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatSpans } from "../markdown";
+import { authoredMentions } from "../thread";
 import { endsAfter, followEnds, formatsAt, nextItem, press as pressIn, spaceAt, tidied, toggleFormat, toSend, typedOnFence, unpaired, type DraftEdit, type Ends, type Format } from "./formatLogic";
 
 /** A draft with its selection written in it: `|` at a caret, or `[` and `]` around the selected words. */
@@ -170,6 +171,31 @@ describe("inline formats", () => {
     expect(press("[@types/node]", "code")).toBe("`[@types/node]`");
     // An italic that takes the other marker would run on from the name.
     expect(press("[*~~**a** @app~~*]", "del")).toBe("[*__a__ @app*]");
+  });
+
+  it("keeps who a draft mentions, wherever a selection starts or ends", () => {
+    expect(press("@[app] ship it", "strong")).toBeNull();
+    expect(press("@[app ship it]", "strong")).toBe("@[app **ship it]**");
+    expect(press("@[app ship it]", "code")).toBe("@[app `ship it]`");
+    expect(press("[ship it @]app", "em")).toBe("*[ship it* @]app");
+    expect(press("@AP帮[我们看] go", "strong")).toBe("@AP帮**[我们看]** go");
+    expect(on("**ask @[app] now**")).toEqual(["strong"]);
+    expect(press("**ask @[app] now**", "strong")).toBe("ask @[app] now");
+    for (const s of ["@|app ship it", "@a|pp ship it", "ask @ap|p now"]) for (const f of ["strong", "em", "del", "code"] as const) expect(press(s, f)).toBeNull();
+    expect(press("@app| ship it", "strong")).toBe("@app**|** ship it");
+    const lost: string[] = [];
+    for (const text of ["@app ship it", "ask @app and @sam-2 now", "- @app, **do** it\n- see *that* @sam", "**Owner:** @app\n*ship @sam it* ok", "@app @sam go", "> hi\n@AP帮我 go", "~~a @app b~~ _c_ @sam", "(@app) look, @sam."])
+      for (let i = 0; i < text.length; i++)
+        for (let j = i + 1; j <= text.length; j++)
+          for (const f of ["strong", "em", "del", "code"] as const) {
+            const e = toggleFormat(text, i, j, f);
+            if (!e) continue;
+            const now = text.slice(0, e.start) + e.insert + text.slice(e.end);
+            // Code over a whole name shows it as written.
+            const whole = f === "code" && /(?<![\p{L}\p{N}_])@[\p{L}\p{N}_-]+(?![\p{L}\p{N}_-])/u.test(text.slice(i, j));
+            if (!whole && authoredMentions(now).join() !== authoredMentions(text).join()) lost.push(`${text.slice(0, i)}[${text.slice(i, j)}]${text.slice(j)} ${f}: ${now}`);
+          }
+    expect(lost).toEqual([]);
   });
 
   it("puts nothing inside a marker that formats words, nor takes it for an empty pair", () => {
