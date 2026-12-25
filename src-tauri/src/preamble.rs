@@ -3443,6 +3443,19 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
     }
 
     #[test]
+    fn agents_are_told_the_hosts_imessage_is_private() {
+        let t = render_with("01J", &scope("P"), &host("Pat"), "", "hi", 0);
+        let said = "The person's `<!-- yoke:imessage ... -->` messages are private, as marked.";
+        assert!(
+            t.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains(said),
+            "{t}"
+        );
+    }
+
+    #[test]
     fn agent_handoffs_use_yoke_outbox_and_never_offer_plow_commands() {
         let t = render_with("01J", &scope("P"), &host("Pat"), "", "hi", 0);
         assert!(t.contains("~/.yoke/outbox/P/"));
