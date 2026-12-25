@@ -450,8 +450,9 @@ describe("a Mac in two shared projects at once", TESTS, () => {
     asked.length = 0;
     listeners.get("guest-changed")!({ payload: OTHER });
     await waitFor(() => expect(chat.threads.get(OTHER)?.at(-1)).toMatchObject({ text: "The coast is mapped." }));
-    // The event names the project that changed: the others aren't read again for it.
-    expect(new Set(asked.filter((a) => a.cmd === "guest_view").map((a) => a.args.id))).toEqual(new Set([OTHER]));
+    // The event names the project that changed: the others' threads aren't read again for it. The
+    // chat's own poll reads each project's channels too, so `guest_view` can't tell.
+    expect(asked.filter((a) => a.cmd === "chat_history").map((a) => a.args.id)).toEqual([OTHER]);
   });
 
   it("leaves one and stays in the other, also after a restart", async () => {
