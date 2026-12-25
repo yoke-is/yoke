@@ -3,6 +3,7 @@ use crate::bots::{self, ChatKind, ChatList, SendFailure};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::chat::{Event, Role, Threads};
 use crate::presence_media::Media;
+use crate::shared_item_link::message_url;
 use crate::store;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -542,6 +543,9 @@ impl Presence {
                 1 => line.push_str(" (1 screenshot in Yoke)"),
                 n => line.push_str(&format!(" ({n} screenshots in Yoke)")),
             }
+            if let Some(link) = message_url(&job.project, item.message) {
+                line.push_str(&format!("\n{link}"));
+            }
             lines.push(line);
             included.push(job.id.clone());
         }
@@ -665,6 +669,7 @@ impl Presence {
                     ));
                 };
                 let media = Media::from_markdown(&self.dir, &copy_text(&item.text))?;
+                let link = message_url(&job.project, item.message);
                 let parts = media.files.len().div_ceil(4).max(1);
                 self.edit(now, |s| {
                     if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
@@ -697,6 +702,13 @@ impl Presence {
                             part + 1,
                             parts
                         )
+                    };
+                    // Last of all, after every screenshot, so it is what the person sees to tap.
+                    let text = match &link {
+                        Some(link) if part + 1 == parts => {
+                            format!("{}\n\n{link}", text.trim_end())
+                        }
+                        _ => text,
                     };
                     let result = plow.notify_files(&dest.id, &text, files, || {
                         self.edit(now, |s| {
@@ -775,6 +787,9 @@ fn clip(text: &str, max: usize) -> String {
 struct Feedback<'a> {
     key: String,
     at: u64,
+    /// The message to open to read this and answer it: the one a reply or a note is about, or a
+    /// post itself.
+    message: &'a str,
     text: Cow<'a, str>,
 }
 /// What the key of a note of Yoke's own starts with.
@@ -906,13 +921,13 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
     match e {
         // What an agent posts unasked is copied only when it needs the person, as `itemsIn` in
         // src/attention.ts decides for this Mac's banners.
-        Event::Posted { id, at, text, .. } if urgent || has_marker(text, NEEDS_ANSWER_MARKER) || needs_one_reading(text) || asks_unmarked(text) => Some(Feedback { key: format!("post:{id}"), at: *at, text: text.into() }),
-        Event::AgentChat { id, at, .. } => {
+        Event::Posted { id, at, text, .. } if urgent || has_marker(text, NEEDS_ANSWER_MARKER) || needs_one_reading(text) || asks_unmarked(text) => Some(Feedback { key: format!("post:{id}"), at: *at, message: id, text: text.into() }),
+        Event::AgentChat { id, at, reply_to, .. } => {
             let text = crate::chat::phone_text(project, events, e)?;
-            Some(Feedback { key: format!("{NOTE_KEY}{id}"), at: *at, text: text.into() })
+            Some(Feedback { key: format!("{NOTE_KEY}{id}"), at: *at, message: reply_to.as_deref().unwrap_or(id), text: text.into() })
         }
-        Event::Reply { id, file, at, text, .. } if host_request(id) && (urgent || has_marker(text, NEEDS_ANSWER_MARKER) || !has_marker(text, ROOM_MARKER)) => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text: text.into() }),
-        Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, text: text.into() }),
+        Event::Reply { id, file, at, text, .. } if host_request(id) && (urgent || has_marker(text, NEEDS_ANSWER_MARKER) || !has_marker(text, ROOM_MARKER)) => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, message: id, text: text.into() }),
+        Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, message: id, text: text.into() }),
         _ => None,
     }
 }
@@ -1159,7 +1174,11 @@ mod tests {
         for (asker, copied) in [("host", true), ("guest", false)] {
             let events = [line("me", asker), line("bot", "host")];
             let answer = feedback("p", &events, &events[1]);
-            assert_eq!(answer.is_some(), copied, "{asker}");
+            assert_eq!(
+                answer.map(|f| f.message),
+                copied.then_some("b1"),
+                "{asker}: its link opens the exchange"
+            );
         }
     }
 
@@ -2019,6 +2038,85 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             sent[0].1.starts_with("Yoke · Yoke\nSecond."),
             "{}",
             sent[0].1
+        );
+    }
+
+    const HOST_MSG: &str = "01MAJNVQCMBZ9X1Y1VVWKPGANS";
+    const POST: &str = "01MAJNWA2B3C4D5E6F7G8H9JKM";
+
+    fn agent_replies(s: &Setup, id: &str, at: u64, text: &str) {
+        let e = serde_json::json!({
+            "type": "reply", "id": id, "file": "a.md", "at": at, "text": text, "seq": null,
+            "is_final": true,
+        });
+        add(s, &serde_json::from_value(e).unwrap());
+    }
+
+    #[test]
+    fn each_away_text_ends_with_a_link_to_the_message_to_answer() {
+        let s = setup();
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        let at = |id: &str| format!("https://yoke.is/m/{}/{id}", s.project);
+
+        // A post that asks is its own message to answer.
+        post(&s, POST, 2_000, "Ship it?");
+        tick(&s, 2_100, true);
+        assert_eq!(
+            sends(&s.plow)[0].1,
+            format!("Yoke · Yoke\nShip it?\n\n{}", at(POST))
+        );
+
+        // A note of Yoke's opens the message it is about: the note's own id is no message.
+        let note = "<!-- yoke:needs-answer -->\nNot picked up: AP isn't working on it.";
+        let note = yokes_line(&s, "not-picked-up", HOST_MSG, 2_200, note);
+        add(&s, &serde_json::from_value(note).unwrap());
+        tick(&s, 2_300, true);
+        assert_eq!(
+            sends(&s.plow)[1].1,
+            format!(
+                "Yoke · Yoke\nNot picked up: AP isn't working on it.\n\n{}",
+                at(HOST_MSG)
+            )
+        );
+    }
+
+    #[test]
+    fn an_away_answer_links_to_the_hosts_message_after_its_last_screenshot() {
+        let s = setup();
+        let img = base64::engine::general_purpose::STANDARD.encode(PNG);
+        host_says(&s, HOST_MSG, 2_000);
+        let shots = format!("\n![a](data:image/png;base64,{img})").repeat(5);
+        agent_replies(&s, HOST_MSG, 2_100, &format!("It shipped.\n{shots}"));
+        // Read before Away starts: the host's own message would end it.
+        tick(&s, 2_200, true);
+        s.presence.set(Mode::Away, 2_300, false).unwrap();
+        tick(&s, 2_400, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(!sent[0].1.contains("yoke.is/m/"), "{}", sent[0].1);
+        assert_eq!(
+            sent[1].1,
+            format!(
+                "Yoke · Yoke — more screenshots (2/2)\n\nhttps://yoke.is/m/{}/{HOST_MSG}",
+                s.project
+            )
+        );
+    }
+
+    #[test]
+    fn a_digest_gives_each_update_its_own_link_and_none_to_an_id_the_page_refuses() {
+        let s = setup();
+        post(&s, POST, 2_000, "Ship it?");
+        post(&s, "o2", 2_100, "Which release?");
+        tick(&s, 3_000, true);
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        tick(&s, 5_000, true);
+        assert_eq!(
+            sends(&s.plow)[0].1,
+            format!(
+                "2 updates while you were away · Yoke\n• Yoke: Ship it?\nhttps://yoke.is/m/{}/{POST}\n• Yoke: Which release?",
+                s.project
+            )
         );
     }
 
