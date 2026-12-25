@@ -21,6 +21,8 @@ let noted = false;
 let told = false;
 /** When this window began to count. */
 let since = 0;
+/** Draws the open Settings section again. */
+let redraw: (() => void) | null = null;
 let saving = false;
 let problem: string | null = null;
 let built: { shows: string; el: HTMLElement } | null = null;
@@ -92,6 +94,7 @@ async function answer(on: boolean) {
   render();
   problem = await setUsage(on);
   saving = false;
+  redraw?.();
   render();
 }
 
@@ -161,6 +164,7 @@ export function usageSection(): HTMLElement | null {
     );
   };
   draw();
+  redraw = draw;
   // Something may have been sent since the window last asked.
   void call<UsageView>("usage_view").then((v) => {
     view = v;
@@ -180,4 +184,5 @@ export function resetUsage(): void {
   noted = told = saving = false;
   problem = null;
   built = null;
+  redraw = null;
 }

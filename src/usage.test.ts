@@ -176,6 +176,14 @@ describe("Settings", () => {
     expect(section.textContent).toContain("Show what was sent");
   });
 
+  it("shows the choice made in the note while it is open", async () => {
+    await startUsage();
+    const section = usageSection()!;
+    press(usageNote(false)!, "Share");
+    await flush();
+    expect(section.querySelector<HTMLInputElement>('input[name="anonymous_usage"]')!.checked).toBe(true);
+  });
+
   it("switches sharing off, and shows what the Mac holds when that fails", async () => {
     mac = { available: true, on: true, ask: false, sent: true };
     await startUsage();

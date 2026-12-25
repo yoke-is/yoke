@@ -245,12 +245,13 @@ impl Saved {
             noted_at: part(&file["noted_at"]),
             fresh: file["fresh"] == true,
             version: part(&file["version"]),
-            id: part(&file["id"]),
+            id: part(&file["id"]).filter(|id: &String| is_id(id)),
             days: (file["days"].as_object().into_iter().flatten())
                 .map(|(d, v)| (d.clone(), day(v)))
                 .collect(),
             waiting: (file["waiting"].as_array().into_iter().flatten())
                 .filter_map(part)
+                .filter(|w: &Waiting| is_id(&w.uuid))
                 .collect(),
         }
     }
@@ -377,7 +378,7 @@ impl Usage {
             available: self.key.is_some(),
             on: self.key.is_some() && s.choice.unwrap_or(self.default_on),
             ask: self.key.is_some() && s.choice.is_none(),
-            sent: self.dir.join(SENT).exists(),
+            sent: std::fs::metadata(self.dir.join(SENT)).is_ok_and(|m| m.len() > 0),
         }
     }
 
@@ -544,11 +545,17 @@ impl Usage {
             let sent: Vec<String> = s.waiting.iter().map(|w| w.uuid.clone()).collect();
             (key, sent, json!({ "batch": events }))
         };
+        // Nothing goes that the person couldn't read afterwards.
+        let record = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(SENT));
+        let Ok(mut record) = record else { return None };
         let mut request = body.clone();
         request["api_key"] = json!(key);
         let result = send(&request);
         if result != Sent::Unreachable {
-            self.log(now, &body["batch"], &result);
+            log(&mut record, now, &body["batch"], &result);
         }
         if result == Sent::Taken {
             let mut s = self.saved();
@@ -580,26 +587,20 @@ impl Usage {
         })
     }
 
-    /// Keep what left this Mac, or may have, for the person to read.
-    fn log(&self, now: &Now, events: &Value, result: &Sent) {
-        use std::io::Write;
-        let line = json!({
-            "at": utc(now.at),
-            "taken": *result == Sent::Taken,
-            "events": events,
-        });
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join(SENT))
-        {
-            let _ = writeln!(f, "{line}");
-        }
-    }
-
     pub fn sent_file(&self) -> PathBuf {
         self.dir.join(SENT)
     }
+}
+
+/// Keep what left this Mac, or may have, for the person to read.
+fn log(record: &mut std::fs::File, now: &Now, events: &Value, result: &Sent) {
+    use std::io::Write;
+    let line = json!({
+        "at": utc(now.at),
+        "taken": *result == Sent::Taken,
+        "events": events,
+    });
+    let _ = writeln!(record, "{line}");
 }
 
 const UNSAVED: &str = "That couldn't be saved. Try again.";
@@ -639,6 +640,15 @@ fn random_id() -> Option<String> {
         &hex[16..20],
         &hex[20..]
     ))
+}
+
+/// Shaped as `random_id` makes them, so a changed file can't put words in an id's place.
+fn is_id(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
 }
 
 /// Noon UTC of `day` (`YYYY-MM-DD`), Unix seconds.

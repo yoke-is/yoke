@@ -262,7 +262,7 @@ fn what_could_not_go_is_tried_again_for_a_week_and_only_what_left_is_logged() {
     u.set(true, &day, false).unwrap();
     let log = dir.path().join(SENT);
     u.send_once(&day, &|| false, &|_| Sent::Unreachable);
-    assert!(!log.exists());
+    assert!(!u.view().sent);
     u.send_once(&day, &|| false, &|_| {
         Sent::Refused("PostHog answered 500".into())
     });
@@ -410,4 +410,36 @@ fn the_record_of_what_was_sent_outlives_the_id() {
         (read(FILE).contains(&id), read(SENT).contains(&id)),
         (false, true)
     );
+}
+
+#[test]
+fn an_id_that_isnt_one_never_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let day = now(T, "2027-03-01");
+    let u = open(dir.path(), false, "0.1.36");
+    u.set(true, &day, false).unwrap();
+    let mut file: Value = read_json(&dir.path().join(FILE)).unwrap().unwrap();
+    file["id"] = json!("ada@example.com");
+    file["waiting"][0]["uuid"] = json!("Ada's note");
+    write_json(&dir.path().join(FILE), &file).unwrap();
+    let u = open(dir.path(), false, "0.1.36");
+    u.launch(&day, false);
+    u.send_once(&day, &|| false, &|body| {
+        let text = body.to_string();
+        assert!(!text.contains("ada@") && !text.contains("Ada's"), "{text}");
+        Sent::Taken
+    })
+    .unwrap();
+}
+
+#[test]
+fn nothing_goes_that_cannot_be_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let day = now(T, "2027-03-01");
+    let u = open(dir.path(), false, "0.1.36");
+    u.set(true, &day, false).unwrap();
+    std::fs::create_dir(dir.path().join(SENT)).unwrap();
+    assert_eq!(send(&u, &day), None);
+    std::fs::remove_dir(dir.path().join(SENT)).unwrap();
+    assert_eq!(send(&u, &day).unwrap(), ["mac_installed", "mac_launched"]);
 }
