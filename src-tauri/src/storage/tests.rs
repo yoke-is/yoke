@@ -451,6 +451,18 @@ fn bot_line(role: &str, text: &str) -> String {
     format!("{e}\n")
 }
 
+/// A line of a chat log holding one of the host's iMessages.
+fn imessage_line(text: &str) -> String {
+    let from = crate::chat::FromImessage {
+        chat: "cht_1".into(),
+        message: "msg_1".into(),
+        sent: None,
+    };
+    let text = crate::chat::imessage_text(&from, text);
+    let e = serde_json::json!({"type":"sent","id":"i","at":1,"to":"T","label":"AP","text":text});
+    format!("{e}\n")
+}
+
 type Files = std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>;
 /// A WebDAV folder that keeps what it is sent, and each request's first line. A PUT with
 /// `If-None-Match` never replaces a file; one with `If-Match` replaces only the version it names.
@@ -589,16 +601,9 @@ fn a_new_copy_never_carries_a_ticket_link() {
 #[test]
 fn a_new_copy_leaves_out_the_hosts_imessages_and_the_ticket_link_and_counts_the_whole_log() {
     let (url, files, _) = folder();
-    let from = crate::chat::FromImessage {
-        chat: "cht_1".into(),
-        message: "msg_1".into(),
-        sent: None,
-    };
-    let text = crate::chat::imessage_text(&from, "private words");
-    let private =
-        serde_json::json!({"type":"sent","id":"i","at":1,"to":"T","label":"AP","text":text});
+    let private = imessage_line("private words");
     let help = bot_line("bot", &format!("Open it: {LINK}"));
-    let log = format!("{private}\n{help}");
+    let log = format!("{private}{help}");
     let (tmp, store) = archived(url, &log, None);
     archive(&store, "T", &|| false).unwrap();
     let kept = files.lock().unwrap().clone();
@@ -608,6 +613,56 @@ fn a_new_copy_leaves_out_the_hosts_imessages_and_the_ticket_link_and_counts_the_
     let checkpoint = tmp.path().join("chat-archive/T.json");
     let copied = crate::store::read_json::<usize>(&checkpoint).unwrap();
     assert_eq!(copied, Some(log.len()));
+}
+
+#[test]
+fn ticket_links_are_taken_out_of_batches_saved_with_and_without_the_hosts_imessages() {
+    let (url, files, asked) = folder();
+    let private = imessage_line("private words");
+    let help = bot_line("bot", &format!("Open it: {LINK}"));
+    let both = format!("{private}{help}");
+    let log = both.repeat(3);
+    let (_tmp, store) = archived(url, &log, Some(log.len()));
+    // The first was saved whole by an earlier Yoke, the other two without the iMessage.
+    for (n, batch) in [&both, &help, &help].into_iter().enumerate() {
+        let name = at(n * both.len());
+        files.lock().unwrap().insert(name, batch.clone());
+    }
+    archive(&store, "T", &|| false).unwrap();
+    let kept = files.lock().unwrap().clone();
+    assert_eq!(kept.len(), 3);
+    for (name, now) in &kept {
+        assert!(!now.contains("yoke.is/support"), "{name}: {now}");
+        assert!(now.contains("Open it: a private link"), "{name}: {now}");
+    }
+    assert_eq!(kept[&at(0)].len(), both.len());
+    assert_eq!(kept[&at(both.len())].len(), help.len());
+    let count = asked.lock().unwrap().len();
+    archive(&store, "T", &|| false).unwrap();
+    assert_eq!(asked.lock().unwrap().len(), count, "read once only");
+}
+
+#[test]
+fn ticket_links_are_looked_for_past_a_gap_of_only_the_hosts_imessages() {
+    let (url, files, _) = folder();
+    let private = imessage_line("private words");
+    let help = bot_line("bot", &format!("Open it: {LINK}"));
+    // Nothing was saved for the first iMessage after `help`. The second went with the next batch.
+    let log = format!("{help}{private}{private}{help}{private}");
+    let (tmp, store) = archived(url, &log, Some(log.len()));
+    let names = [at(0), at(help.len() + private.len())];
+    for name in &names {
+        files.lock().unwrap().insert(name.clone(), help.clone());
+    }
+    archive(&store, "T", &|| false).unwrap();
+    let kept = files.lock().unwrap().clone();
+    assert_eq!(kept.keys().cloned().collect::<Vec<_>>(), names);
+    for (name, now) in &kept {
+        assert!(!now.contains("yoke.is/support"), "{name}: {now}");
+    }
+    let looked = tmp.path().join("chat-archive/T.ticket-links.json");
+    let looked: serde_json::Value = crate::store::read_json(&looked).unwrap().unwrap();
+    assert_eq!(looked["at"], log.len(), "the last iMessage is passed too");
 }
 
 #[test]

@@ -199,14 +199,30 @@ fn clean_archived(
     }
     let dir = store.dir();
     let c = credentials(dir, id)?;
-    let mut log = std::fs::File::open(log)?;
+    let log = std::fs::read(log)?;
+    let left = usize::try_from(looked.at)
+        .ok()
+        .zip(usize::try_from(looked.to).ok());
+    let left = left.and_then(|(at, to)| log.get(at..to));
+    let left = left.ok_or_else(|| refused(CONFLICT))?;
+    let events = thread_events(&log);
+    let lines = shareable_lines(left, &crate::chat::private_ids(&events));
+    let mut lines = lines.as_slice();
     for _ in 0..LOOKS {
         if looked.at >= looked.to || stopped() || store.storage(id)?.chat != provider {
             break;
         }
         let left = looked.to - looked.at;
         let Some((events, version)) = saved(dir, &c, provider, id, looked.at, left)? else {
-            // Only a batch's length says where the next one starts.
+            // Nothing is saved for a batch of only host-only lines. The next batch can start after
+            // any of them.
+            if let [(line, false), rest @ ..] = lines {
+                looked.at += line.len() as u64;
+                lines = rest;
+                crate::store::write_json(file, &looked)?;
+                continue;
+            }
+            // Only a batch's lines say where the next one starts.
             crate::applog::write(&format!(
                 "{id}'s chat archive has no batch at {}, so ticket links after it weren't looked for",
                 looked.at
@@ -215,18 +231,12 @@ fn clean_archived(
             crate::store::write_json(file, &looked)?;
             break;
         };
-        // A sign-in page or another project's batch doesn't end where a line of this log does.
-        let end = looked.at + events.len() as u64;
-        let mut last = [0];
-        if events.is_empty() || end > looked.to {
-            return Err(refused(CONFLICT));
-        }
-        log.seek(SeekFrom::Start(end - 1))?;
-        log.read_exact(&mut last)?;
-        if !events.ends_with(b"\n") || last != *b"\n" {
-            return Err(refused(CONFLICT));
-        }
         let clean = cleaned(&events);
+        // An earlier Yoke saved the host-only lines too. A sign-in page or another project's batch
+        // matches neither way.
+        let n = saved_lines(lines, &clean, true)
+            .or_else(|| saved_lines(lines, &clean, false))
+            .ok_or_else(|| refused(CONFLICT))?;
         if clean != events {
             if stopped() {
                 break;
@@ -245,7 +255,9 @@ fn clean_archived(
                 looked.at
             ));
         }
-        looked.at = end;
+        let (batch, rest) = lines.split_at(n);
+        looked.at += batch.iter().map(|(line, _)| line.len() as u64).sum::<u64>();
+        lines = rest;
         crate::store::write_json(file, &looked)?;
     }
     Ok(())
@@ -312,10 +324,7 @@ fn copy(store: &Store, id: &str, provider: Chat, stopped: &dyn Fn() -> bool) -> 
     let events: Vec<crate::chat::Event> =
         if (batch.split(|b| *b == b'\n')).any(|l| serde_json::from_slice(l).is_ok_and(about)) {
             let thread = std::fs::read(dir.join("threads").join(format!("{id}.jsonl")))?;
-            String::from_utf8_lossy(&thread)
-                .lines()
-                .filter_map(|l| serde_json::from_str(l).ok())
-                .collect()
+            thread_events(&thread)
         } else {
             Vec::new()
         };
@@ -335,6 +344,13 @@ fn copy(store: &Store, id: &str, provider: Chat, stopped: &dyn Fn() -> bool) -> 
     let n = put(dir, &c, provider, id, offset, &cleaned(&shared))?;
     crate::store::write_json(&checkpoint, &(offset + local_bytes(&lines, n)))?;
     Ok(())
+}
+
+fn thread_events(thread: &[u8]) -> Vec<crate::chat::Event> {
+    String::from_utf8_lossy(thread)
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
 }
 
 /// Each whole line of `batch`, and whether it may leave this Mac: not when it is host-only. One
@@ -371,6 +387,21 @@ fn local_bytes(lines: &[(&[u8], bool)], shared: u64) -> u64 {
         local += len;
     }
     local
+}
+
+/// How many of `lines` the cleaned batch `clean` was saved from, up to the last one it holds: every
+/// line when `whole`, else only the kept ones. None when it wasn't saved from them.
+fn saved_lines(lines: &[(&[u8], bool)], clean: &[u8], whole: bool) -> Option<usize> {
+    let mut left = clean;
+    for (n, (line, keep)) in lines.iter().enumerate() {
+        if whole || *keep {
+            left = left.strip_prefix(cleaned(line).as_slice())?;
+            if left.is_empty() {
+                return Some(n + 1);
+            }
+        }
+    }
+    None
 }
 
 #[test]
