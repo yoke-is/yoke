@@ -40,7 +40,7 @@ jobs:
           TMUX_KEY: tmux-macOS-ARM64-${{ hashFiles('scripts/build-tmux.sh') }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&per_page=100" > caches.json
-          changed=$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd -- src-tauri/Cargo.lock src-tauri/Cargo.toml)
+          changed=$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd -- src-tauri/Cargo.lock src-tauri/Cargo.toml .github/actions/rust)
           all=$(scripts/ci/cache-warm-plan.sh caches.json "${changed:-1970-01-01T00:00:00Z}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TMUX_KEY")
           echo "legs=$(jq -c 'map(select(.linux | not))' <<< "$all")" | tee -a "$GITHUB_OUTPUT"
           echo "linux=$(jq 'any(.linux)' <<< "$all")" | tee -a "$GITHUB_OUTPUT"
@@ -58,7 +58,7 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.legs) }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         if: matrix.rust
         with:
           components: clippy, rustfmt
@@ -111,7 +111,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/tauri-linux-deps
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2

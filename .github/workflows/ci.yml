@@ -54,6 +54,7 @@ jobs:
       - name: Classifier tests
         run: |
           bash scripts/tests/needs-macos.test.sh
+          bash scripts/tests/rust-pin.test.sh
           bash scripts/tests/ci-triggers.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh
@@ -211,7 +212,10 @@ jobs:
           restore-keys: npm-relay-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
       # relay/redact-wasm builds the Mac's redactor to WebAssembly (npm run build:redact).
-      - run: rustup target add wasm32-unknown-unknown
+      - uses: ./.github/actions/rust
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
       - name: Redactor crate's format and lint
         run: cargo fmt --check --manifest-path redact-wasm/Cargo.toml && cargo clippy --release --target wasm32-unknown-unknown --manifest-path redact-wasm/Cargo.toml -- -D warnings
       - name: Save the npm cache on main
@@ -377,7 +381,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           components: rustfmt
       - name: Rust format
@@ -394,7 +398,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/tauri-linux-deps
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
@@ -463,7 +467,7 @@ jobs:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
           restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
@@ -525,6 +529,7 @@ jobs:
         run: |
           export PATH="$RUNNER_TEMP/mac-bash:$PATH"
           bash scripts/tests/needs-macos.test.sh
+          bash scripts/tests/rust-pin.test.sh
           bash scripts/tests/ci-triggers.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh

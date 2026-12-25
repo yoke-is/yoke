@@ -64,7 +64,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           targets: aarch64-apple-ios
       - uses: Swatinem/rust-cache@v2
