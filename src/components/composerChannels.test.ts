@@ -1474,6 +1474,43 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     }
   });
 
+  it.each([["whose channel nobody knows", undefined], ["of its own", "c1"]])("a new version of a sketch %s leaves no old one in a box that waits for its message to go", async (_, channel) => {
+    const saved = ["01JF0000000000000000000001", "01JF0000000000000000000002"].map((id) => `/tmp/Sketch-${id}.png`);
+    const usual = call.getMockImplementation()!;
+    let saves = 0;
+    call.mockImplementation(async (cmd, a) => (cmd === "drawing_save" ? saved[saves++] : cmd === "sketch_scene" ? scene : usual(cmd, a)));
+    try {
+      keptSketch = { scene, note: "Logo", ...(channel ? { channel } : {}) };
+      await launch();
+      const { messageFor } = await import("./attachments");
+      const pictures = () => messageFor("p", "").sent.map((f) => f.path).filter((path) => path?.endsWith(".png"));
+      await go("c1");
+      type("first");
+      let take!: (e: unknown) => void;
+      answer = () => new Promise((yes) => (take = yes));
+      await enter();
+      await canvas();
+      await attach();
+      // The box stays with secret's message until it has gone.
+      await go("general");
+      expect(pictures()).toEqual([saved[0]]);
+      document.querySelector<HTMLButtonElement>(".attach-strip .attach-open")!.click();
+      document.querySelector<HTMLButtonElement>(".viewer-edit")!.click();
+      await flush();
+      document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
+      await vi.waitFor(() => expect(saves).toBe(2));
+      await flush();
+      take(null);
+      await settled();
+      expect(pictures()).toEqual([saved[1]]);
+      if (!channel) expect(asks()).toBe(unknown);
+      await go("c1");
+      expect(pictures()).toEqual([]);
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
   it("a past sketch in a thread's box can go only where the thread is", async () => {
     pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
     await launch();

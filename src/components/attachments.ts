@@ -298,6 +298,8 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
   canvasAdapter = a;
 }
 
+/** Where each of project `id`'s boxes, one per channel and thread, keeps what is attached. */
+const boxesOf = (id: string) => [...files.keys()].filter((key) => key.split("\0")[0] === id);
 /** Whether `f` is the picture or the drawing of sketch `sketch`. */
 const isSketch = (f: DraftAttachment, sketch: string) => !!f.path?.includes(`Sketch-${sketch}.`);
 
@@ -350,7 +352,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       if (kept) notes.set(heldFor(p, to), { kind: "error", text: `Attach the sketch you started first, or clear it and its note, then ${from ? "edit this one" : "annotate the image"}.` });
       else seed = { scene: start, note: from?.note ?? "" };
       // A new version of a sketch whose channel nobody knows is one too.
-      if (seed && from && attached(heldFor(p, to)).some((f) => isSketch(f, from.sketch) && unplaced.has(first(f)))) drewIn(p.id, UNPLACED);
+      if (seed && from && boxesOf(p.id).some((box) => attached(box).some((f) => isSketch(f, from.sketch) && unplaced.has(first(f))))) drewIn(p.id, UNPLACED);
     }
     /** The attached sketch the next Attach takes the place of: only the one this editor opened on. */
     let replaces = seed ? from?.sketch : undefined;
@@ -404,8 +406,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         const kept = attached(id).filter((f) => !old(f));
         files.set(id, at < 0 ? adding(adding(kept, image), editable) : [...kept.slice(0, at), image, editable, ...kept.slice(at)]);
         // The box on screen can be another channel's than the one the old version is in.
-        const opened = heldFor(p, to);
-        if (opened !== id && attached(opened).some(old)) files.set(opened, attached(opened).filter((f) => !old(f)));
+        for (const box of boxesOf(p.id)) if (box !== id && attached(box).some(old)) files.set(box, attached(box).filter((f) => !old(f)));
         attachedAgain(id, [image]);
         notes.delete(id);
         render();
