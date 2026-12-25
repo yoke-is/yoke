@@ -1,6 +1,8 @@
 // Messages with Yoke's customer success group in the window: read now and then from yoke.is, the
 // conversation open in the side panel, and Help's Send DM and an @mention of a member, which open it. The Rust side
 // (support_dm.rs) makes each request with the person's own sign-in.
+import { closeSelf, openSelf } from "./selfDm";
+import { sendDmAt, startSendDm, TO_SELF, toTeam } from "./sendDm";
 import { call, render } from "./app";
 import { toast } from "./components/toast";
 import { provideHelpOffer } from "./help";
@@ -16,6 +18,10 @@ let conversations: SupportConversation[] = [];
 let last = 0;
 /** This person's handle when they are in the group. */
 let member: string | null = null;
+/** Whether this account's messages were read at all: until then `member` isn't known. */
+let everRead = false;
+/** The group as last looked up for Send DM. */
+let team: SupportMember[] = [];
 /** The account all of the above belongs to: undefined before the first read, null signed out. */
 let owner: string | null | undefined;
 /** Who is signed in now, by user id. */
@@ -52,6 +58,13 @@ const reads = (): Record<string, number> => {
 
 export const supportReadError = (): string | null => readError;
 
+const onKnown = new Set<(account: string) => void>();
+/** Run `claim` when an account becomes known where none was: what was typed until then is its own,
+ *  and never a later account's. */
+export function whenKnown(claim: (account: string) => void): void {
+  onKnown.add(claim);
+}
+
 /** Forget everything read for another account (or none) the moment the signed-in one changes:
  *  nothing of one person's messages stays on screen for the next, and the next reads its own from
  *  the start. */
@@ -63,7 +76,10 @@ function sameAccount(): string | null {
     conversations = [];
     last = 0;
     member = null;
+    everRead = false;
+    team = [];
     readError = null;
+    if (who && !owner) for (const claim of onKnown) claim(who);
     owner = who;
     // A new account reads its messages now, not at the next tick, and a Send DM that couldn't find
     // the team while no one was known looks again.
@@ -136,6 +152,7 @@ export async function refreshSupport(): Promise<string | null> {
       if (!page || sameAccount() !== me) return null;
       const joined = member === null && page.member !== null && last > 0;
       member = page.member;
+      everRead = true;
       conversations = mergePage(conversations, page.conversations);
       if (!member) leaveGroup();
       // Back in the group: what was forgotten on leaving comes only with a read from the start.
@@ -204,31 +221,54 @@ export function startSupportPolling(account: () => string | null): void {
   setInterval(tick, POLL_MS);
 }
 
+/** The Yoke team as Send DM last found it, without this person. */
+export const supportTeammates = (): SupportMember[] => (sameAccount() ? team.filter((m) => m.handle !== member) : []);
+
+/** Whether this person is the founder, whose Send DM opens their own notes. */
+export const isFounder = (): boolean => !!sameAccount() && member !== null && founderOf(team)?.handle === member;
+
 /** Open conversation `id`; the panel marks it read once it is on screen. */
 export function openSupportConversation(id: number): void {
+  closeSelf();
+  sendDmAt(null);
   open = { conversation: id, to: null, prefill: "", error: null, sending: false };
 }
 
 /** Write to `to`: their conversation with this person, or a new one. */
-function openSupportTo(to: SupportMember, prefill: string): void {
+export function openSupportTo(to: SupportMember, prefill: string): void {
+  closeSelf();
+  sendDmAt(null);
   const had = conversations.find((c) => c.as === "user" && c.with.handle === to.handle);
   open = { conversation: had?.id ?? null, to, prefill, error: null, sending: false };
 }
 
 export function closeSupport(): void {
   open = null;
+  closeSelf();
+  // Every project conversation opens through here too (openDm).
+  sendDmAt(null);
+}
+
+/** The person's notes to themselves, in place of a Yoke team conversation. */
+export function writeToSelf(): void {
+  const me = sameAccount();
+  if (!me) return;
+  open = null;
+  openSelf(me);
 }
 
 // Also while the sign-in can't be checked yet (launch, offline): it doesn't say they are signed out.
 const SIGN_IN = "Yoke needs to know who is signed in to write to the Yoke team. Check that you're signed in, then try again.";
 
-/** Help's Send DM: the founder, found in the group's list. */
+/** Help's Send DM: the founder, found in the group's list, or for the founder their notes to themselves. */
 export async function writeToFounder(prefill: string): Promise<void> {
   const finding: SupportOpen = { conversation: null, to: null, prefill, error: null, sending: false };
   // Whose it is is settled first: a first look at the account must not see this panel as one
   // left from before the sign-in was known, and look for the team a second time.
   const me = sameAccount();
   open = finding;
+  closeSelf();
+  startSendDm(prefill);
   if (!me) {
     finding.error = SIGN_IN;
     render();
@@ -236,13 +276,29 @@ export async function writeToFounder(prefill: string): Promise<void> {
   }
   render();
   try {
-    const team = await call<{ members: SupportMember[] }>("support_dm_team", { expectedUser: me });
-    // Closed, or another conversation opened, while the list was on its way: that stays.
-    if (open !== finding) return;
-    const to = founderOf(team.members);
-    if (to && to.handle === member) finding.error = "You're the one on the Yoke team that Send DM writes to.";
-    else if (to) openSupportTo(to, prefill);
-    else finding.error = "No one on the Yoke team can take messages here yet. Create a ticket instead.";
+    const found = await call<{ members: SupportMember[] }>("support_dm_team", { expectedUser: me });
+    // Whether this person is on the team, the founder included, comes with their messages.
+    const unread = everRead ? null : await refreshSupport();
+    if (sameAccount() !== me) return;
+    team = found.members;
+    // Closed, or another conversation opened, while the list was on its way: that stays, and its To
+    // now lists the team.
+    if (open !== finding) return render();
+    if (unread && !everRead) {
+      finding.error = unread;
+      return render();
+    }
+    const to = founderOf(team);
+    if (to && to.handle === member) {
+      sendDmAt(TO_SELF);
+      writeToSelf();
+    } else if (to) {
+      // Why an earlier send failed, when its words came back while the team was looked up.
+      const why = finding.error;
+      openSupportTo(to, prefill);
+      if (open) open.error = why;
+      sendDmAt(toTeam(to.handle));
+    } else finding.error = "No one on the Yoke team can take messages here yet. Create a ticket instead.";
   } catch (e) {
     if (open === finding) finding.error = failed(e, "Yoke couldn't reach the Yoke team.");
   }
