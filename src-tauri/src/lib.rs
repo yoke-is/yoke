@@ -909,11 +909,11 @@ async fn ensure_project_swarms(
     .await
 }
 
-/// What this copy of Yoke is, and the room it joined, if any.
+/// What this copy of Yoke is, and the rooms it joined.
 #[derive(Serialize)]
 struct AppMode {
     mode: guest::Mode,
-    room: Option<guest::GuestView>,
+    rooms: Vec<guest::GuestView>,
 }
 
 /// ⌃⌥⌘. from anywhere, and Stop Everything in the app menu. Both only stop: pressing either
@@ -1504,7 +1504,7 @@ async fn person_photo(photo: String) -> Option<String> {
 fn app_mode(g: GuestState<'_>) -> AppMode {
     AppMode {
         mode: g.mode(),
-        room: g.view(),
+        rooms: g.views(),
     }
 }
 
@@ -1643,15 +1643,15 @@ fn keep_opened_links(app: &tauri::AppHandle, urls: &[tauri::Url]) {
 }
 
 #[tauri::command]
-fn guest_view(g: GuestState<'_>) -> Option<guest::GuestView> {
-    g.view()
+fn guest_view(g: GuestState<'_>, id: String) -> Option<guest::GuestView> {
+    g.view(&id)
 }
 
-/// Leave the room: this Mac forgets its key and token.
+/// Leave the room `id`: this Mac forgets its key and token.
 #[tauri::command]
-async fn guest_leave(b: State<'_, Bridge>, g: GuestState<'_>) -> R<()> {
+async fn guest_leave(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<()> {
     let g = Arc::clone(g.inner());
-    blocking(&b, move |_| from_room(g.leave())).await
+    blocking(&b, move |_| from_room(g.leave(&id))).await
 }
 
 /// Canvas parts from the host since the last call, and whether to sync again.
@@ -7109,18 +7109,19 @@ async fn on_rooms<T: Send + 'static>(
         })
 }
 
-/// This Mac's copy of project `id`'s direct messages, and the signed-in person's member id there
-/// once the relay has named it: the host's own room, or the project this Mac joined.
-fn dm_store(
+/// Run `f` on this Mac's copy of project `id`'s direct messages and the signed-in person's member
+/// id there once the relay has named it: the host's own room, or a project this Mac joined.
+fn with_dms<T>(
     g: &guest::Guest,
     r: &rooms::Rooms,
     id: &str,
-) -> Result<(dm::Store, Option<String>), String> {
+    f: impl FnOnce(&dm::Store, Option<&str>) -> T,
+) -> Result<T, String> {
     if g.hosts(id) {
-        r.dms(id)
-            .ok_or_else(|| "This project isn't shared with anyone.".into())
+        let (store, me) = r.dms(id).ok_or("This project isn't shared with anyone.")?;
+        Ok(f(&store, me.as_deref()))
     } else {
-        g.dms(id).map(|(s, me)| (s, Some(me)))
+        g.with_dms(id, |store, me| f(store, Some(me)))
     }
 }
 
@@ -7162,19 +7163,15 @@ struct DmThread {
 #[tauri::command]
 async fn dm_conversations(g: GuestState<'_>, r: RoomsState<'_>, id: String) -> R<DmList> {
     on_dms(g, r, move |g, r| {
-        let (store, me) = dm_store(g, r, &id)?;
-        Ok(match me {
-            Some(me) => store
-                .conversations(&me)
-                .map(|conversations| DmList {
-                    me: Some(me),
-                    conversations,
-                })
-                .map_err(|e| e.to_string()),
-            None => Ok(DmList {
-                me: None,
-                conversations: Vec::new(),
-            }),
+        with_dms(g, r, &id, |store, me| {
+            let conversations = match me {
+                Some(me) => store.conversations(me).map_err(|e| e.to_string())?,
+                None => Vec::new(),
+            };
+            Ok(DmList {
+                me: me.map(str::to_string),
+                conversations,
+            })
         })
     })
     .await?
@@ -7193,12 +7190,16 @@ async fn dm_conversation(
     with: String,
 ) -> R<DmThread> {
     on_dms(g, r, move |g, r| {
-        let (store, me) = dm_store(g, r, &id)?;
-        let messages = match &me {
-            Some(me) => store.conversation(me, &with).map_err(|e| e.to_string())?,
-            None => Vec::new(),
-        };
-        Ok(DmThread { me, messages })
+        with_dms(g, r, &id, |store, me| {
+            let messages = match me {
+                Some(me) => store.conversation(me, &with).map_err(|e| e.to_string())?,
+                None => Vec::new(),
+            };
+            Ok(DmThread {
+                me: me.map(str::to_string),
+                messages,
+            })
+        })?
     })
     .await
 }
@@ -7208,8 +7209,7 @@ async fn dm_conversation(
 #[tauri::command]
 async fn dm_read(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: String, at: u64) -> R<()> {
     on_dms(g, r, move |g, r| {
-        let (store, _) = dm_store(g, r, &id)?;
-        store.mark_read(&with, at).map_err(|e| e.to_string())
+        with_dms(g, r, &id, |store, _| store.mark_read(&with, at))?.map_err(|e| e.to_string())
     })
     .await
 }
@@ -7259,8 +7259,7 @@ async fn dm_resend(
 #[tauri::command]
 async fn dm_forget(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: String) -> R<()> {
     on_dms(g, r, move |g, r| {
-        let (store, _) = dm_store(g, r, &id)?;
-        match store.forget(&with, chat::now_ms()) {
+        match with_dms(g, r, &id, |store, _| store.forget(&with, chat::now_ms()))? {
             Ok(true) => Ok(()),
             Ok(false) => Err(dm::NOTHING_TO_DELETE.into()),
             Err(e) => Err(e.to_string()),
@@ -7274,9 +7273,7 @@ async fn dm_forget(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: Strin
 #[tauri::command]
 async fn dm_unforget(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: String) -> R<bool> {
     on_dms(g, r, move |g, r| {
-        let (store, _) = dm_store(g, r, &id)?;
-        store
-            .unforget(&with, chat::now_ms())
+        with_dms(g, r, &id, |store, _| store.unforget(&with, chat::now_ms()))?
             .map_err(|e| e.to_string())
     })
     .await
@@ -10470,7 +10467,7 @@ pub fn run() {
             let a = app.clone();
             let c = app.clone();
             joined.start(
-                Arc::new(move || drop(a.emit("guest-changed", ""))),
+                Arc::new(move |id| drop(a.emit("guest-changed", id))),
                 Arc::new(move || drop(c.emit("guest-canvas", ""))),
             );
             // Whatever the mode: a guest who leaves, or a first launch, may host in
