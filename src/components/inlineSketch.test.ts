@@ -217,6 +217,21 @@ const three:SketchHistoryItem[]=[{id:"d3",name:"Header",kind:"draft",at:3,thumb:
 const bin=(root:HTMLElement,name:string)=>root.querySelector<HTMLButtonElement>(`[aria-label="Remove sketch ${name}"]`)!;
 const ids=(root:HTMLElement)=>[...root.querySelectorAll<HTMLElement>("[data-entry]")].map(row=>row.dataset.entry);
 const removedLine=(root:HTMLElement)=>root.querySelector<HTMLElement>(".sketch-history-removed")!;
+it("measures where the drawing ends on expanding, and no more once the sketch is discarded",async()=>{
+ const stop=vi.spyOn(ResizeObserver.prototype,"disconnect");const r=rig();const root=await r.open();
+ vi.spyOn(root.querySelector(".inline-sketch-editor")!,"getBoundingClientRect").mockReturnValue({bottom:innerHeight-291} as DOMRect);
+ root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
+ expect(document.body.style.getPropertyValue("--sketch-floor")).toBe("291px");
+ expect(stop).not.toHaveBeenCalled();dropSketches(new Set());expect(stop).toHaveBeenCalledTimes(1);stop.mockRestore();
+});
+it("cuts a long name short in the line about a removed sketch, keeping why a Remove failed and the Undo",async()=>{
+ const r=rig();const name="🎨"+"n".repeat(999);const history=withHistory(r,[{...three[0],name}]);const root=await r.open();
+ const cut="🎨nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn…";
+ vi.mocked(history.remove).mockRejectedValueOnce({message:"The disk is full."});bin(root,name).click();await flush();
+ expect(removedLine(root).textContent).toBe(`Couldn't remove ${cut}: The disk is full.`);
+ bin(root,name).click();await flush();
+ expect(removedLine(root).textContent).toBe(`Removed ${cut}. You can undo this for a day. Undo`);
+});
 it("removes a past sketch, offers Undo for the last one removed, and Undo puts it back where it was",async()=>{
  const r=rig();const history=withHistory(r,[...three]);const root=await r.open();
  expect(removedLine(root).hidden).toBe(true);
@@ -366,6 +381,19 @@ it("a removed sketch reopened from its saved draft isn't brought back either, un
   expect(root.querySelector("input")!.value).toBe("Red button");
   expect(vi.mocked(history.keep).mock.calls.map(([k])=>k.scene)).toEqual(later?[scene("later")]:[]);
   expect(ids(root)).toEqual([...(later?["new-1"]:[]),"a2","d1"]);
+  dropSketches(new Set());
+ }
+});
+it("an attached sketch opened and removed after a restart isn't brought back as a draft, unless its drawing or note changed",async()=>{
+ for(const changed of ["","drawing","note"]){
+  // Opened from its thumbnail before the restart: an attached sketch's draft names no entry.
+  const r=rig({scene:changed==="drawing"?scene("later"):scene("kept-a2"),note:changed==="note"?"Blue button":"Red button"});
+  const history=withHistory(r,[...three]);const root=await r.open();
+  bin(root,"Red button").click();await flush();
+  openIt(root,"Open draft sketch Header");await flush();
+  expect(root.querySelector("input")!.value).toBe("Header");
+  expect(vi.mocked(history.keep).mock.calls.map(([k])=>[k.scene,k.name])).toEqual({"":[],drawing:[[scene("later"),"Red button"]],note:[[scene("kept-a2"),"Blue button"]]}[changed]);
+  expect(ids(root)).toEqual([...(changed?["new-1"]:[]),"d3","d1"]);
   dropSketches(new Set());
  }
 });

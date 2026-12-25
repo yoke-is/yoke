@@ -260,3 +260,25 @@ it("marks a message on its way as Sending…, then gives it its pill once it has
   expect(line().textContent).not.toContain("Sending…");
   expect(line().querySelector(".msg-pill")).not.toBeNull();
 });
+
+it("marks the lines of a discussion only the host sees", async () => {
+  const { chat } = await import("./chat");
+  chat.threads.set(room.id, [{ type: "sent", id: MSG, at: 1, to: room.id, label: "AD", text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nwhat goes first?' }]);
+  const { el, ready } = open({ discussion: () => [{ ...lines[0], mine: true }, ...lines.slice(1), { ...lines[0], key: "m2", turn: "m2" }] });
+  await ready;
+  expect([...el.querySelectorAll(".discussion-line")].map((li) => li.classList.contains("mine"))).toEqual([true, false, false]);
+  expect([...el.querySelectorAll<HTMLElement>(".discussion-line")].map((li) => li.dataset.hostOnly)).toEqual(["", "", undefined]);
+  chat.threads.delete(room.id);
+});
+
+it("marks a message on its way as the host's own when it quotes a line only the host sees", async () => {
+  const { chat } = await import("./chat");
+  chat.threads.set(room.id, [{ type: "sent", id: MSG, at: 1, to: room.id, label: "AD", text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nwhat goes first?' }]);
+  const on = (id: string, context?: string) => ({ id, at: 2, text: "And this?", channel: "", ...(context ? { context } : {}) });
+  chat.sending.set(room.id, [on("s1", `Quoting msg-${MSG}`), on("s2")]);
+  const { el, ready } = open({ discussion: () => ["s1", "s2"].map((id) => ({ ...lines[0], key: id, turn: id, sending: true as const })) });
+  await ready;
+  expect([...el.querySelectorAll<HTMLElement>(".discussion-line")].map((li) => li.dataset.hostOnly)).toEqual(["", undefined]);
+  chat.threads.delete(room.id);
+  chat.sending.delete(room.id);
+});
