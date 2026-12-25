@@ -38,7 +38,7 @@ import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
 import { leaveThread, threadPanel } from "./components/threadPanel";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
-import { onBoardTask, stopBoard } from "./board";
+import { leaveBoard, onBoardTask } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
 import { arrivalBar } from "./components/inboxArrival";
@@ -295,7 +295,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     if (thread) thread.dataset.askProject = p.id;
   }
   // The board polls bd only while it's on screen.
-  if ((waiting || !main.classList.contains("board")) && !taskPanel) stopBoard();
+  if ((waiting || !main.classList.contains("board")) && !taskPanel) leaveBoard();
   if (!main.classList.contains("memory")) leaveMemory();
   if (!main.classList.contains("library")) leaveLibrary();
   const ids = new Set(state.projects.map((x) => x.id));
