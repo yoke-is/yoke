@@ -370,6 +370,18 @@ fn a_message_above_the_level_the_person_confirmed_asks_them_first() {
 }
 
 #[test]
+fn a_message_that_asks_names_the_agent_it_wakes_and_where_that_works() {
+    let mut m = ended_intern();
+    assert_eq!(m.message("m1", "a1", "wake up")["ok"], true);
+    let folder = fs::canonicalize(&m.work).unwrap().display().to_string();
+    let folder = folder.replace(' ', "\u{2423}");
+    assert_eq!(
+        *m.n.confirm.said.lock().unwrap(),
+        [format!("let agents act at Teammate, with less asking you first, in project p1, folder “{folder}”, starting with finch")]
+    );
+}
+
+#[test]
 fn a_message_the_person_doesnt_confirm_wakes_nothing_and_is_asked_again() {
     let mut m = ended_intern();
     m.n.confirm.answer(false);
