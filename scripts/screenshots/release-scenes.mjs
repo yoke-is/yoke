@@ -7,8 +7,6 @@
 // `steps` are the notes that walk through the enlarged picture, in order: each is what to say and
 // the control it's about (`at`: a Playwright selector; the first match inside the picture counts).
 
-import { openSettings } from '../../dev/settings.mjs';
-
 /** Scroll `it` into view. Unlike hover or click, Playwright's scroll gives up when a redraw replaces
  *  the element meanwhile, as the chat's does a moment after a message arrives. */
 async function bring(it) {
@@ -1790,7 +1788,8 @@ export const SCENES = {
       await page.setViewportSize({ width: 1200, height: 675 });
       // From the account menu, not setMode: pictures saved earlier in a bundled run make Vite reload
       // the app's modules, and an import here can then be a second copy that isn't on screen.
-      await openSettings(page);
+      await page.locator('.account [aria-haspopup="menu"]').click();
+      await page.getByRole('menuitem', { name: /^Settings/ }).first().click();
       const themes = page.getByRole('radiogroup', { name: 'Theme' });
       await themes.waitFor();
       await themes.getByRole('radio', { name: 'Dark', exact: true }).click();
@@ -1891,7 +1890,7 @@ export const SCENES = {
     alt: 'Help at the foot of the sidebar, with its greeting in the chat',
     steps: [
       { text: 'Help is now at the foot of the sidebar.', at: 'nav.side button:has-text("Help")' },
-      { text: 'Click it and ask your question in the chat.', at: '.help-offers' },
+      { text: 'Click it and ask your question in the chat.', at: '.help-offers li:first-child' },
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
