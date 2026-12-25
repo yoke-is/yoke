@@ -26,9 +26,9 @@ async function check(name, engine) {
           const { state, render } = await import('/src/app.ts');
           const { chat } = await import('/src/chat.ts');
           (await import('/src/scrollStill.ts')).STILL.ms = 0;
-          Object.assign(state.joined, over);
-          chat.threads.set(state.joined.room, []);
-          state.status.delete(state.joined.room);
+          Object.assign(state.joined[0], over);
+          chat.threads.set(state.joined[0].room, []);
+          state.status.delete(state.joined[0].room);
           state.view = view;
           render();
           const main = document.querySelector('main:not(.sidebar)');
