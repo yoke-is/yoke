@@ -225,6 +225,16 @@ jobs:
         run: npm run test:workerd
       - name: Self-hosted server download, unpacked and run on workerd
         run: npm run test:selfhost
+      - name: Get the pinned call server
+        env:
+          LIVEKIT: 1.14.1
+          LIVEKIT_SHA256: 29343c0fec9fd0ef87e68fd339eb7aae4b8c9c22217db7b5695bb0290f91eb54
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/livekit.tgz" "https://github.com/livekit/livekit/releases/download/v$LIVEKIT/livekit_${LIVEKIT}_linux_amd64.tar.gz"
+          echo "$LIVEKIT_SHA256  $RUNNER_TEMP/livekit.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/livekit" && tar -xzf "$RUNNER_TEMP/livekit.tgz" -C "$RUNNER_TEMP/livekit"
+      - name: Calls against a real call server
+        run: LIVEKIT_BIN="$RUNNER_TEMP/livekit/livekit-server" npm run test:calls
       - name: Preview access in local Wrangler
         run: npm run test:preview-access
       - name: Hosting dispatcher through local service adapter

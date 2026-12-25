@@ -15,6 +15,9 @@ import { domainAt, invitedAt } from "./projects";
 import { DOMAINS_MAX, sharingDomain } from "./emailDomain";
 import { webAppForRelay } from "./join";
 import { changeStream, createStream, endAllStreams, endStream, listStreams, type StreamAnswer } from "./streams";
+import { readCallAsk } from "../../src/callFormats";
+import { CallServer, type CallServerEnv } from "./callServer";
+import { Calls, canOf } from "./calls";
 import { VIDEO_LINKS_TABLE, VIDEO_MAX, VideoLinks, chunkCount, chunkSize } from "./videoLinks";
 export { cleanName };
 import {
@@ -218,7 +221,7 @@ interface Attachment {
   log?: "behind" | "live";
 }
 
-interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv {
+interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv, CallServerEnv {
   AUTH_TIMEOUT_MS?: string;
   NODES?: DurableObjectNamespace<NodeHub>;
   DEPLOY_LOGIN_ORIGIN?: string;
@@ -328,6 +331,14 @@ export class Room extends DurableObject<RoomEnv> {
     () => this.meta("kind") === "project",
     this.ctx.id.toString(),
   );
+  private calls = new Calls(this.ctx.storage.kv, () => CallServer.from(this.env), {
+    tell: (text) => {
+      for (const ws of this.ctx.getWebSockets()) if (hearsCalls(ws.deserializeAttachment() as Attachment)) post(ws, text);
+    },
+    later: (work) => this.ctx.waitUntil(work),
+    schedule: () => this.schedule(),
+    relayKeys: () => !!this.meta("tasks_on_server"),
+  });
 
   constructor(ctx: DurableObjectState, env: RoomEnv) {
     super(ctx, env);
@@ -634,6 +645,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.sql.exec("DELETE FROM meta WHERE k = 'name'");
     });
     this.projectLog = undefined;
+    this.calls.end();
     for (const ws of this.ctx.getWebSockets()) {
       if ((ws.deserializeAttachment() as Attachment).log) shut(ws, CLOSE_DELETED, "room deleted");
     }
@@ -695,6 +707,9 @@ export class Room extends DurableObject<RoomEnv> {
     }
     // A refusal keeps its instance too, so the next preview check asks the same one.
     if (this.remember(user, p, asked)) await this.announce(user);
+    // Out of the team, or gone from Clerk: their membership here stays, but a pass they hold must not.
+    // Only the instance that knew them here can say so.
+    if (!p && row?.issuer === asked) this.calls.role(user, null);
     return p;
   }
 
@@ -1184,6 +1199,11 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/redeem" && method === "POST") return this.redeem(request);
     if (pathname === "/leave" && method === "POST") return this.leave(request);
+    if (pathname === "/call") {
+      const response = method === "POST" ? await this.call(request) : error("method_not_allowed", 405);
+      response.headers.set("cache-control", "no-store");
+      return response;
+    }
     if (pathname === "/profile-changed" && method === "POST") return this.profileChanged(request);
     if (pathname === "/keys" || pathname === "/chain" || pathname === "/epochs" || pathname.startsWith("/epochs/")) return this.keys(request, pathname);
 
@@ -1427,10 +1447,33 @@ export class Room extends DurableObject<RoomEnv> {
     return this.sql.exec<{ role: RoomRole }>("SELECT role FROM members WHERE id = ? AND admitted = 1", user).toArray()[0]?.role;
   }
 
-  /** Tells the log's clients when what `user` may do is no longer what it `was`. */
+  /** A member's request about the project's call. Who asks and as what come from their sign-in and
+   *  this room's records alone, checked again after each wait. */
+  private async call(request: Request): Promise<Response> {
+    if (this.meta("kind") !== "project" || !CallServer.from(this.env)) return error("calls_off", 404);
+    const actor = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
+    if (!actor) return error("unauthorized", 401);
+    const access = () => (!this.meta("shares_closed") && this.shareMember(actor) ? this.access(actor.user) : undefined);
+    if (!access()) return error("not_member", 403);
+    try {
+      if (!await this.person(actor.user, actor.issuer)) return error("not_member", 403);
+    } catch (e) {
+      if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
+      throw e;
+    }
+    const read = await jsonWithin<unknown>(request);
+    if (read instanceof Response) return read;
+    const ask = readCallAsk(read.body);
+    if (!ask) return error("bad_request", 400);
+    const { status, body } = await this.calls.ask(actor.user, ask, access);
+    return body ? json(body, status) : new Response(null, { status });
+  }
+
+  /** Tells the log's clients, and the call, when what `user` may do is no longer what it `was`. */
   private noteRole(user: string, was: RoomRole | undefined) {
     const role = this.access(user);
     if (role === was) return;
+    this.calls.role(user, role ? canOf(role) : null);
     const person = this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", user).toArray()[0];
     this.openLog()?.member(user, role ?? null, personName(person?.name ?? ""));
   }
@@ -2190,6 +2233,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (!await this.endVideos()) throw new Error("some videos are still to delete");
     // If this fails part way, the next call to the project puts the room back on its creator's list.
     this.sql.exec("DELETE FROM meta WHERE k = 'listed'");
+    this.calls.end();
     await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).releaseRoom(room);
     for (const ws of this.ctx.getWebSockets()) {
       shut(ws, CLOSE_DELETED, "room deleted");
@@ -2199,6 +2243,9 @@ export class Room extends DurableObject<RoomEnv> {
     this.made = false;
     this.projectLog = undefined;
     this.seq = 0;
+    // The call's room on the call server outlives this one until that server confirms it is gone.
+    this.calls.forget();
+    await this.schedule();
     // Their nodes read again and are told the project is gone.
     this.pokeNodes(followers, room);
   }
@@ -2423,6 +2470,7 @@ export class Room extends DurableObject<RoomEnv> {
       ws.serializeAttachment(att);
       this.hello(ws, att);
       this.replay(ws, att);
+      if (hearsCalls(att)) this.calls.greet((text) => post(ws, text));
     }
     this.noteRole(member, had);
     return new Response(null, { status: 204 });
@@ -2463,10 +2511,11 @@ export class Room extends DurableObject<RoomEnv> {
     return due + CLEANUP_SLACK_MS;
   }
 
-  /** Wakes for the earliest of: an auth deadline, a token's expiry, a membership due to be asked again, stored data to prune. */
+  /** Wakes for the earliest of: an auth deadline, a token's expiry, a membership due to be asked again, stored data to prune, the call's next step. */
   private async schedule() {
     const now = Date.now();
     let next = this.exists() ? Math.min(this.cleanupDue(), this.videos.due(), this.openLog()?.due() ?? Infinity) : Infinity;
+    next = Math.min(next, this.calls.due());
     for (const ws of this.ctx.getWebSockets()) {
       // A socket already closing needs no wake-up, and its passed deadline would loop the alarm.
       if (ws.readyState !== WebSocket.OPEN) continue;
@@ -2496,6 +2545,8 @@ export class Room extends DurableObject<RoomEnv> {
       // A socket that kept its issuer wins over one that didn't (undefined: not kept).
       } else if (att.exp && !recheck.get(att.member)) recheck.set(att.member, att.issuer);
     }
+    // Beside the rest: neither a slow directory nor a slow call server holds the other up.
+    const calls = this.calls.alarm().catch((e) => console.error(`calls: the alarm failed: ${e instanceof Error ? e.name : "error"}`));
     // After the sockets, so a slow directory never holds them up; before anything below can throw,
     // as a retried alarm finds the invites already gone.
     await this.unnote(ranOut);
@@ -2513,6 +2564,7 @@ export class Room extends DurableObject<RoomEnv> {
       }
       for (const ws of this.sockets(user)) shut(ws, ...end);
     }
+    await calls;
     await this.schedule();
   }
 
@@ -2609,6 +2661,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (att.role === "host" && !this.meta("host_seen")) this.setMeta("host_seen", "1");
       this.hello(ws, att);
       this.replay(ws, att);
+      if (hearsCalls(att)) this.calls.greet((text) => post(ws, text));
       await this.schedule();
       if (!owner) await this.listFor(token.user);
       return;
@@ -2758,6 +2811,9 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 }
+
+/** Whether a socket is told about the project's call: everyone let in, on a Mac or in a browser. */
+const hearsCalls = (to: Attachment) => !!to.member && !!to.admitted && to.role !== "remote";
 
 /** Closes a socket from the relay's side. Its identity goes with it, so a client that withholds its
  *  close reply can neither send nor receive in the meantime. */

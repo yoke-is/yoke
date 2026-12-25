@@ -63,6 +63,9 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 #   bucket_name = "..."
 # A deploy naming a bucket that doesn't exist fails, so make it first. Unbound, the relay answers
 # every video route but a revoke with 503 videos_unavailable.
+# Video calls (relay/README.md, "Calls") are off unless LIVEKIT_URL (a var, the call server's wss:// address),
+# LIVEKIT_API_KEY and LIVEKIT_API_SECRET (Worker secrets: `wrangler secret put ...`) are all set. That server
+# mustn't make a room for whoever joins one: the relay checks, and keeps calls off if it does.
 # The join page embeds joinPage's source; esbuild's name-keeping helper doesn't exist in the browser.
 keep_names = false
 

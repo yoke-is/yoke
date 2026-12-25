@@ -8,6 +8,8 @@
     "test": "node --test scripts/vitest-cache.node-test.mjs && vitest run",
     "pretest:workerd": "npm run build:redact",
     "test:workerd": "node scripts/workerd-local.mjs",
+    "pretest:calls": "npm run build:redact",
+    "test:calls": "node scripts/calls-local.mjs",
     "pretest:selfhost": "npm run build:redact",
     "test:selfhost": "node scripts/selfhost-local.mjs",
     "prepackage:selfhost": "npm run build:redact",
