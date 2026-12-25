@@ -629,6 +629,51 @@ describe("the format buttons", () => {
     box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
     await send();
     expect(sent.at(-1)).toBe("- one\n- \n**Owner:** Sam");
+    // Cleared words take the marks around them along, and one Undo brings all of it back.
+    const remove = (from: number, to: number, put = "") => {
+      box.focus();
+      box.setSelectionRange(from, to);
+      document.getSelection()!.getRangeAt(0).deleteContents();
+      document.getSelection()!.collapseToStart();
+      if (put) {
+        document.getSelection()!.getRangeAt(0).insertNode(document.createTextNode(put));
+        document.getSelection()!.collapseToEnd();
+      }
+      box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: put ? "insertText" : "deleteContentBackward" }));
+    };
+    bold.click();
+    type("ship it");
+    const full = box.value;
+    remove(0, 9);
+    expect(box.value).toBe("");
+    key("z");
+    expect(box.value).toBe(full);
+    while (box.selectionStart) remove(box.selectionStart - 1, box.selectionStart);
+    type("hello");
+    await send();
+    expect(sent.at(-1)).toBe("hello");
+    // A format ended after a space, or left and tidied by the next press, is still whole.
+    bold.click();
+    type("ok ");
+    bold.click();
+    expect(box.value).toBe("**ok** ");
+    remove(2, 7);
+    expect(box.value).toBe("");
+    bold.click();
+    type("ok ");
+    box.setSelectionRange(7, 7);
+    type("so ");
+    italic.click();
+    expect(box.value).toBe("**ok** so **");
+    remove(0, 3);
+    expect(box.value).toBe("k so **");
+    remove(0, 7);
+    // So do words typed over.
+    bold.click();
+    type("ship it");
+    remove(0, 6, "s");
+    expect(box.value).toBe("s it");
+    await send();
     // Marks typed inside one that is on are part of its words.
     bold.click();
     for (const c of "a *b* ") type(c);
@@ -695,12 +740,21 @@ describe("the format buttons", () => {
     };
     let seed = 41;
     const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const erase = (n: number) => {
+      const at = box.selectionStart;
+      if (!at) return;
+      box.focus();
+      box.setSelectionRange(Math.max(0, at - n), at);
+      document.getSelection()!.getRangeAt(0).deleteContents();
+      document.getSelection()!.collapseToStart();
+      box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }));
+    };
     const shown: string[] = [];
-    for (let i = 0; i < 150; i++) {
+    for (let i = 0; i < 250; i++) {
       let said = "";
       const did: string[] = [];
       for (let k = 0; k < 8; k++) {
-        const r = next(12);
+        const r = next(14);
         if (r < 5) {
           const word = `w${k} `;
           type(word);
@@ -721,9 +775,14 @@ describe("the format buttons", () => {
         } else if (r < 11) {
           box.setSelectionRange(box.value.length, box.value.length);
           did.push("end");
-        } else {
+        } else if (r < 12) {
           if (!key("Enter", { shiftKey: true })) type("\n");
           did.push("line");
+        } else {
+          const n = 1 + next(6);
+          erase(n);
+          did.push(`erase ${n}`);
+          said = box.value.replace(/[*_~\s]|^(- |\d+\. )/gm, "");
         }
       }
       type("last");

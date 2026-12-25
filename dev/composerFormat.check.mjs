@@ -197,6 +197,18 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.deepEqual(await back.locator('strong').allInnerTexts(), ['Deleted once']);
       assert.ok(!(await back.innerText()).includes('*'), await back.innerText());
 
+      // Clearing words takes the marks around them along.
+      await clear();
+      await page.keyboard.press(`${mod}+b`);
+      await page.keyboard.type('scrap');
+      for (let n = 0; n < 7; n++) await page.keyboard.press('Backspace');
+      await page.keyboard.type('Started over');
+      await page.keyboard.press('Enter');
+      const over = page.locator('.msg.me .bubble').filter({ hasText: 'Started over' }).last();
+      await over.waitFor();
+      assert.equal(await over.locator('strong').count(), 0);
+      assert.ok(!(await over.innerText()).includes('*'), await over.innerText());
+
       // A list turned on after a label.
       await clear();
       await page.keyboard.press(`${mod}+b`);

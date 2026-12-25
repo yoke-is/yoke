@@ -19,7 +19,7 @@ import { bindPushToTalk } from "./pushToTalk";
 import { dropVoice, hearsVoice, onVoiceHolder, takeVoice, whereToTell } from "./holder";
 import { withSettingsLinks } from "../settingsLink";
 import { bridgeFnKey, holdFnFor, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
-import { endsAfter, followEnds, formatsAt, nextItem, press, spaceAt, tidied, type DraftEdit, type Ends, type Format } from "./formatLogic";
+import { endsAfter, followEnds, formatsAt, nextItem, press, spaceAt, tidied, unpaired, type Ends, type Followed, type Format } from "./formatLogic";
 import { glyphs, sameKey } from "../shortcutsLogic";
 import { onMac, runNodes, textBox, type AgentIcon, type Run } from "./textBox";
 
@@ -275,15 +275,12 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     text.kept = ends;
     followed = text.value;
   };
-  const apply = (edit: DraftEdit, inline = true) => {
-    follow();
-    // The box tells of its change before this knows where the edit left them.
-    const before = ends;
+  const apply = ({ edit, ends: left }: Followed, join = false) => {
     // Moving the caret alone is no step of Undo.
     if (edit.start === edit.end && !edit.insert) text.setSelectionRange(edit.from, edit.to);
-    else text.put(edit);
+    else text.put(edit, join);
     followed = text.value;
-    ends = endsAfter(before, edit, followed, inline);
+    ends = left;
     text.kept = ends;
     showFormats();
   };
@@ -294,7 +291,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     text.focus();
     follow();
     const edit = press(text.value, text.selectionStart, text.selectionEnd, f, ends);
-    if (edit) apply(edit, f !== "ol" && f !== "ul" && f !== "fence");
+    if (edit) apply(edit);
   };
   /** Each button says whether its format is on where the caret is. */
   const showFormats = () => {
@@ -479,7 +476,14 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
 
   text.addEventListener("scroll", () => (ghost.scrollTop = text.scrollTop));
   text.addEventListener("input", (e) => {
+    const [was, before] = [followed, ends];
     follow(e);
+    const { inputType = "", isComposing } = e as InputEvent;
+    // Deleting into a mark takes the rest of its format's marks along, in the same step of Undo.
+    if (opts.format && before.length && !isComposing && /^(delete|insert(?!Replacement|Composition))/.test(inputType)) {
+      const rest = unpaired(before, was, text.value, text.selectionEnd);
+      if (rest) apply(rest, true);
+    }
     drawDraft();
     autosize();
     showFormats();
@@ -506,7 +510,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       const edit = nextItem(text.value, text.selectionStart, text.selectionEnd, ends);
       if (edit) {
         e.preventDefault();
-        apply(edit, false);
+        apply(edit);
         return;
       }
     }
@@ -515,7 +519,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       const edit = spaceAt(text.value, text.selectionStart, text.selectionEnd, ends);
       if (edit) {
         e.preventDefault();
-        apply(edit);
+        apply({ edit, ends: [...endsAfter(ends, edit, "", false), edit.to] });
         return;
       }
     }

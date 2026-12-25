@@ -28,8 +28,9 @@ export interface TextBox extends HTMLDivElement {
   setSelectionRange(start: number, end: number): void;
   setRangeText(words: string, start?: number, end?: number, select?: "select" | "start" | "end" | "preserve"): void;
   /** Put `insert` in place of characters `start` to `end` and select `from` to `to`, as one step
-   *  whose Undo brings back the selection there was, and whose Redo this one. */
-  put(edit: { start: number; end: number; insert: string; from: number; to: number }): void;
+   *  whose Undo brings back the selection there was, and whose Redo this one. `join`: as part of the
+   *  last step. */
+  put(edit: { start: number; end: number; insert: string; from: number; to: number }, join?: boolean): void;
   /** What the caller keeps with the words as they are now, which Undo and Redo bring back with
    *  them. Undefined for words nothing was kept with. */
   kept: unknown;
@@ -507,12 +508,13 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     syncSelection();
     edit(insert, start ?? sel.start, end ?? sel.end, "insertReplacementText", select === "preserve" ? "preserve" : select);
   };
-  box.put = ({ start, end, insert, from, to }) => {
+  box.put = ({ start, end, insert, from, to }, join = false) => {
     takeComposition();
     syncSelection();
     const last = undo[undo.length - 1];
     if (last.words === words) undo[undo.length - 1] = { ...last, ...sel };
     edit(insert, start, end, "insertReplacementText", { start: from, end: to });
+    if (join && undo.length > 2) undo.splice(-2, 1);
   };
   box.redraw = settle;
   draw();

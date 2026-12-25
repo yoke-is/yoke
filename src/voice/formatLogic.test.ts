@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatSpans } from "../markdown";
-import { endsAfter, followEnds, formatsAt, nextItem, press as pressIn, spaceAt, tidied, toggleFormat, type DraftEdit, type Ends, type Format } from "./formatLogic";
+import { endsAfter, followEnds, formatsAt, nextItem, press as pressIn, spaceAt, tidied, toggleFormat, unpaired, type DraftEdit, type Ends, type Format } from "./formatLogic";
 
 /** A draft with its selection written in it: `|` at a caret, or `[` and `]` around the selected words. */
 const read = (s: string) => {
@@ -350,7 +350,7 @@ describe("lists", () => {
     const enter = (s: string) => {
       const { text, start, end } = read(s);
       const e = nextItem(text, start, end, [start]);
-      return e && write(text, e);
+      return e && write(text, e.edit);
     };
     expect(enter("- one|")).toBe("- one\n- |");
     expect(enter("9. on|e")).toBe("9. on\n10. |e");
@@ -364,7 +364,7 @@ describe("lists", () => {
     const typed = (s: string) => {
       const { text, start, end } = read(s);
       const e = nextItem(text, start, end, []);
-      return e && write(text, e);
+      return e && write(text, e.edit);
     };
     expect(typed("delete *.js |*.ts")).toBeNull();
     expect(typed("- delete **/a **|/b")).toBe("- delete **/a **\n- |/b");
@@ -401,7 +401,7 @@ describe("lists", () => {
     ["`` a`b| c ``", "`` a`b ``\n`` |c ``"],
   ])("ends formats before a new line, and goes on with them after it: %s", (was, now) => {
     const { text, start, end } = read(was);
-    expect(write(text, nextItem(text, start, end, [start])!)).toBe(now);
+    expect(write(text, nextItem(text, start, end, [start])!.edit)).toBe(now);
   });
 });
 
@@ -436,6 +436,34 @@ describe("spaces beside a marker", () => {
     expect(sent("`a |`")).toBe("`a `");
   });
 
+  it("takes the rest of a format's marks with one that was deleted", () => {
+    /** `was` with its deleted part in brackets and `^` where followed formats end. */
+    const cut = (s: string, put = "") => {
+      const at = [...s.replace(/[[\]]/g, "")].flatMap((c, i, all) => (c === "^" ? [i - all.slice(0, i).filter((x) => x === "^").length] : []));
+      const plain = s.replaceAll("^", "");
+      const { text: was, start, end } = read(plain);
+      const now = was.slice(0, start) + put + was.slice(end);
+      const rest = unpaired(at, was, now, start + put.length);
+      if (!rest) return null;
+      const left = write(now, rest.edit).replace("|", "");
+      return rest.ends.reduceRight((t, n) => `${t.slice(0, n)}^${t.slice(n)}`, left);
+    };
+    expect(cut("hey *[*]^**")).toBe("hey ");
+    expect(cut("[**ship it]^**")).toBe("");
+    expect(cut("[`npm]^`")).toBe("");
+    expect(cut("- *[*]^**")).toBe("- ");
+    expect(cut("[**Ow]ner:^** Sam **now^**")).toBe("ner: Sam **now^**");
+    expect(cut("**Owner:^*[*] Sam")).toBe("Owner: Sam");
+    expect(cut("**Own[er:^** S]am")).toBe("Ownam");
+    expect(cut("*~~shi[p^~]~ it^*")).toBe("*shi it^*");
+    expect(cut("[**ship it]^**", "x")).toBe("x");
+    // Words, or marks no button made, take nothing with them.
+    expect(cut("**shi[p it]^**")).toBeNull();
+    expect(cut("[**ship it^**]")).toBeNull();
+    expect(cut("*[*]ship it**")).toBeNull();
+    expect(cut("**ship^** *[.]js")).toBeNull();
+  });
+
   it("follows where a format ends through typing, dictation and moves of the caret", () => {
     /** A draft as the box keeps it: `keys` are typed at the caret, a format's name presses it, and
      *  `{ at }`, `{ say }` move the caret and add spoken words at the end. */
@@ -452,9 +480,10 @@ describe("spaces beside a marker", () => {
         else if ("at" in d) [at, to] = [d.at, d.to ?? d.at];
         else if ("say" in d) now(`${text} ${d.say}`, text.length + d.say.length + 1);
         else {
-          const e = pressIn(text, at, to, d.press, ends)!;
+          const pressed = pressIn(text, at, to, d.press, ends)!;
+          const e = pressed.edit;
           text = text.slice(0, e.start) + e.insert + text.slice(e.end);
-          ends = endsAfter(ends, e, text, d.press !== "ul" && d.press !== "ol" && d.press !== "fence");
+          ends = pressed.ends;
           [at, to] = [e.from, e.to];
         }
       }
@@ -481,6 +510,7 @@ describe("spaces beside a marker", () => {
     expect(box("ok |", { press: "em" }, bold, { press: "em" })).toBe("ok ");
     expect(box("ok |", { press: "em" }, bold, { press: "em" }, "so ")).toBe("ok **so** ");
     expect(box("|", { press: "em" }, bold, "so ")).toBe("***so*** ");
+    expect(box("site |", { press: "em" }, { at: 7 }, bold, "docs ")).toBe("site **docs** ");
     expect(box("|", bold, "Owner: ", { press: "fence" })).toBe("```\n**Owner:** \n```");
     // Marks a person typed go as written, even with the caret by them.
     for (const as of ["rm *.ts *", "*.ts *.js", "f(**a, **b)", "delete **/a **/b", "**a **"]) {
@@ -505,7 +535,7 @@ describe("a message as a person writes it", () => {
       let ends: Ends = [];
       const take = (e: DraftEdit, pressed = false) => {
         const now = text.slice(0, e.start) + e.insert + text.slice(e.end);
-        ends = pressed ? endsAfter(ends, e, now) : followEnds(ends, text, now, e.from);
+        ends = pressed ? endsAfter(ends, e, now, true) : followEnds(ends, text, now, e.from);
         text = now;
         at = e.from;
       };
@@ -534,7 +564,8 @@ describe("a message as a person writes it", () => {
           }
         } else {
           const item = nextItem(text, at, at, ends);
-          take(item ?? { start: at, end: at, insert: "\n", from: at + 1, to: at + 1 }, !!item);
+          take(item?.edit ?? { start: at, end: at, insert: "\n", from: at + 1, to: at + 1 });
+          if (item) ends = item.ends;
           did.push("line");
         }
       }

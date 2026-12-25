@@ -165,9 +165,15 @@ export function spaceAt(text: string, start: number, end: number, ends: Ends): D
 /** Where the formats a person turned on end: the offsets of their closing markers. */
 export type Ends = readonly number[];
 
-/** How much of `was` is still as it was at the start and the end of `now`. */
-function unchanged(was: string, now: string): { same: number; after: number } {
+/** How much of `was` is still as it was at the start and the end of `now`. The `caret` typing left
+ *  says which of several like characters changed. */
+function unchanged(was: string, now: string, caret?: number): { same: number; after: number } {
   const short = Math.min(was.length, now.length);
+  if (caret !== undefined && was.endsWith(now.slice(caret))) {
+    const after = now.length - caret;
+    const same = short - after;
+    if (same >= 0 && was.slice(0, same) === now.slice(0, same)) return { same, after };
+  }
   let same = 0;
   while (same < short && was[same] === now[same]) same++;
   let after = 0;
@@ -175,25 +181,62 @@ function unchanged(was: string, now: string): { same: number; after: number } {
   return { same, after };
 }
 
-/** `ends` once the draft `was` reads `now`: one beside the change goes with the words after it. The
- *  `caret` typing left says which of several like characters is the new one. */
+/** `ends` once the draft `was` reads `now`: one beside the change goes with the words after it. */
 export function followEnds(ends: Ends, was: string, now: string, caret?: number): Ends {
   if (!ends.length || was === now) return ends;
-  let { same, after } = unchanged(was, now);
-  if (caret !== undefined && was.endsWith(now.slice(caret))) {
-    const rest = now.length - caret;
-    const kept = Math.min(was.length, now.length) - rest;
-    if (kept >= 0 && was.slice(0, kept) === now.slice(0, kept)) [same, after] = [kept, rest];
-  }
+  const { same, after } = unchanged(was, now, caret);
   return ends.flatMap((at) => (at >= was.length - after ? [at + now.length - was.length] : at <= same ? [at] : []));
 }
 
 /** `ends` once a button or key made `edit`, which leaves the draft reading `now`. `inline`: it can
  *  have turned on a format that ends at the caret, as a list, a code block or a new line can't. */
-export function endsAfter(ends: Ends, edit: DraftEdit, now: string, inline = true): Ends {
+export function endsAfter(ends: Ends, edit: DraftEdit, now: string, inline: boolean): Ends {
   const by = edit.insert.length - (edit.end - edit.start);
   const kept = ends.flatMap((at) => (at >= edit.end ? [at + by] : at < edit.start ? [at] : []));
   return inline && "*_~`".includes(now[edit.to] ?? " ") ? [...new Set([...kept, edit.to])] : kept;
+}
+
+/** A change to the draft, and where its formats end after it. */
+export type Followed = { edit: DraftEdit; ends: Ends };
+
+/** The format whose closing mark is at `at`, read with a word typed there. */
+function endingAt(text: string, at: number): FormatSpan | undefined {
+  const { pairs, held } = atCaret(text, at);
+  return [...pairs.map((p) => ({ ...p, end: p.end - 1 })), ...held].find((s) => s.end - s.close === at);
+}
+
+/** Where the formats of `was` that end at `ends` do in `now`, when only their closing marks moved. */
+function movedEnds(ends: Ends, was: string, now: string): Ends {
+  const spans = formatSpans(now);
+  return ends.flatMap((at) => {
+    const s = endingAt(was, at);
+    const t = s && spans.find((x) => x.kind === s.kind && x.start === s.start);
+    return t ? [t.end - t.close] : [];
+  });
+}
+
+/** What goes with words a person deleted or typed over, which left the draft `was`, with formats that
+ *  end at `ends`, reading `now`: the rest of the marks of each format that lost some of one. */
+export function unpaired(ends: Ends, was: string, now: string, caret: number): Followed | null {
+  const { same, after } = unchanged(was, now, caret);
+  const cut = { start: same, end: was.length - after };
+  if (cut.start >= cut.end) return null;
+  const by = now.length - was.length;
+  const gone: Line[] = [];
+  for (const at of ends) {
+    const s = endingAt(was, at);
+    if (!s) continue;
+    const marks = [{ start: s.start, end: s.start + s.open }, { start: at, end: s.end }];
+    if (!marks.some((m) => m.start < cut.end && cut.start < m.end)) continue;
+    for (const m of marks) {
+      if (m.start < cut.start) gone.push({ start: m.start, end: Math.min(m.end, cut.start) });
+      if (m.end > cut.end) gone.push({ start: Math.max(m.start, cut.end) + by, end: m.end + by });
+    }
+  }
+  const edit = asEdit(now, gone.map((g) => ({ at: g.start, remove: g.end - g.start, insert: "" })), { start: caret, end: caret });
+  if (!edit) return null;
+  const left = followEnds(ends, was, now, caret).filter((at) => !gone.some((g) => g.start <= at && at < g.end));
+  return { edit, ends: left.map((at) => at - gone.reduce((n, g) => n + (g.end <= at ? g.end - g.start : 0), 0)) };
 }
 
 /** The draft to send. At each of `ends`, the last spaces of the format's words go after its marker,
@@ -227,22 +270,25 @@ function tidiedAt(text: string, at: number): string {
  *  the same edit: a mark of theirs beside a space would be read with the new one's. So are those a
  *  selection or a code block takes in, whose ends can't be followed through all it changes. A list
  *  at a caret changes only the start of its line, so only a mark right there is tidied. */
-export function press(text: string, start: number, end: number, f: Format, ends: Ends): DraftEdit | null {
+export function press(text: string, start: number, end: number, f: Format, ends: Ends): Followed | null {
   const all = start !== end || f === "fence";
   const list = !all && (f === "ul" || f === "ol") ? text.lastIndexOf("\n", start - 1) + 1 : null;
-  let [left, from, to] = [text, start, end];
+  let [left, from, to, still] = [text, start, end, ends];
   for (const at of [...ends].sort((a, b) => b - a)) {
     if (list !== null ? at !== list : !all && at === start) continue;
     const next = tidied(left, [at]);
+    if (next === left) continue;
     const { same, after } = unchanged(left, next);
     const moved = (pos: number) => (pos <= same ? pos : next.length - Math.min(after, left.length - pos));
-    [left, from, to] = [next, moved(from), moved(to)];
+    [left, from, to, still] = [next, moved(from), moved(to), [...new Set([...followEnds(still, left, next), ...movedEnds([at], left, next)])]];
   }
   const e = toggleFormat(left, from, to, f);
-  if (!e || left === text) return e;
+  if (!e) return null;
   const now = left.slice(0, e.start) + e.insert + left.slice(e.end);
+  still = [...new Set([...endsAfter(still, e, now, f !== "ul" && f !== "ol" && f !== "fence"), ...movedEnds(still, left, now)])];
+  if (left === text) return { edit: e, ends: still };
   const { same, after } = unchanged(text, now);
-  return { start: same, end: text.length - after, insert: now.slice(same, now.length - after), from: e.from, to: e.to };
+  return { edit: { start: same, end: text.length - after, insert: now.slice(same, now.length - after), from: e.from, to: e.to }, ends: still };
 }
 
 /** The formats on at the selection: every word of it has each one. */
@@ -517,7 +563,7 @@ function toggleFence(text: string, start: number, end: number): DraftEdit | null
  *  break, and start again after it if words of theirs follow: their markers don't reach over a
  *  paragraph or a list item. Where a marker would change whom the draft names, the break is plain.
  *  Marks a person typed that format nothing yet stay as they are. */
-export function nextItem(text: string, start: number, end: number, ends: Ends): DraftEdit | null {
+export function nextItem(text: string, start: number, end: number, ends: Ends): Followed | null {
   if (start !== end) return null;
   const made = ends.includes(start);
   const real = made && atCaret(text, start).pairs.length ? [] : formatSpans(text);
@@ -538,6 +584,8 @@ export function nextItem(text: string, start: number, end: number, ends: Ends): 
   // Each line of a quote has its own `>`, which markers can't go around.
   if (held.some((s) => /\n {0,3}>/.test(text.slice(s.start, s.end)))) return null;
   let [from, to, close, open] = [a, b, "", ""];
+  // Where the formats that end before the break do, counted from there.
+  const closed: number[] = [];
   for (const s of [...held].reverse()) {
     // A marker formats nothing beside a space.
     while (from > s.start + s.open && /\s/.test(text[from - 1])) from--;
@@ -545,7 +593,10 @@ export function nextItem(text: string, start: number, end: number, ends: Ends): 
     const first = from <= s.start + s.open;
     const last = to >= s.end - s.close;
     const pad = s.kind === "code" && s.open > 1 ? " " : "";
-    if (!first) close += pad + text.slice(s.end - s.close, s.end);
+    if (!first) {
+      if (made) closed.push(close.length + pad.length);
+      close += pad + text.slice(s.end - s.close, s.end);
+    }
     if (!last) open = text.slice(s.start, s.start + s.open) + pad + open;
     if (first) from = s.start;
     if (last) to = s.end;
@@ -557,7 +608,10 @@ export function nextItem(text: string, start: number, end: number, ends: Ends): 
   const item = line.start + lead.length;
   const inItem = marker && from >= item + marker.length;
   if (!inItem && from === start && to === start && !close && !open) return null;
-  if (inItem && from === item + marker.length && to === line.end && !close && !open) return { start: item, end: line.end, insert: "", from: item, to: item };
+  if (inItem && from === item + marker.length && to === line.end && !close && !open) {
+    const edit = { start: item, end: line.end, insert: "", from: item, to: item };
+    return { edit, ends: endsAfter(ends, edit, "", false) };
+  }
   const next = `\n${inItem ? lead + marker.replace(/^\d+/, (n) => String(Number(n) + 1)) : ""}`;
   // Line breaks already there, before and after the caret, stay.
   const breaks = (part: string) => part.replace(/[^\n]/g, "");
@@ -565,5 +619,6 @@ export function nextItem(text: string, start: number, end: number, ends: Ends): 
   const below = to > b ? breaks(text.slice(b, to)) : "";
   if (held.length && authoredMentions(text.slice(0, from) + above + below + open + text.slice(to)).join() !== authoredMentions(text).join()) return null;
   const caret = from + above.length + (below ? 0 : open.length);
-  return { start: from, end: to, insert: above + below + open, from: caret, to: caret };
+  const edit = { start: from, end: to, insert: above + below + open, from: caret, to: caret };
+  return { edit, ends: [...endsAfter(ends, edit, "", false), ...closed.map((at) => from + at)] };
 }
