@@ -753,7 +753,7 @@ impl Presence {
                 // A "Responding here" is only its link; any other ends with its link.
                 let (words, link) = match link {
                     Some(link) if job.here => (format!("Responding here: {link}"), None),
-                    link => (copy_text(&item.text), link),
+                    link => (copy_text(&item.text).into_owned(), link),
                 };
                 let media = Media::from_markdown(&self.dir, &words)?;
                 let parts = media.files.len().div_ceil(4).max(1);
