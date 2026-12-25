@@ -462,7 +462,6 @@ function toChannel(p: Project): string {
 
 /** The one on its way from each project. */
 const going = new Map<string, Going>();
-trackSending((f) => [...going.values()].some((g) => g.sent.includes(f)));
 
 /** Whether project `id`'s next message carries something besides its words; what a message on its
  *  way carries isn't the next one's. */
@@ -1069,6 +1068,7 @@ export function quoted(runs: Run[], quotes: { start: number; end: number; kind: 
 }
 
 function build(): Built {
+  trackSending((f) => [...going.values()].some((g) => g.sent.includes(f)));
   // The project shown, not `current`: the drawer belongs to the chat on screen.
   const terminal = terminalIcon(() => shown);
   const attach = browserGuest ? [] : attachIcons(() => shown);

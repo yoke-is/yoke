@@ -1534,7 +1534,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     }
   });
 
-  it("a message that isn't sent comes back with its sketch, though a new version was made of it elsewhere meanwhile", async () => {
+  it.each([["elsewhere", "general"], ["there", "c1"]])("a message that isn't sent comes back with its sketch, though a new version was made of it %s meanwhile", async (_, at) => {
     const saved = ["01JF0000000000000000000001", "01JF0000000000000000000002"].map((id) => `/tmp/Sketch-${id}.png`);
     const usual = call.getMockImplementation()!;
     let saves = 0;
@@ -1551,7 +1551,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
       let fail!: (e: unknown) => void;
       answer = () => new Promise((_, no) => (fail = no));
       await enter();
-      await go("general");
+      await go(at);
       document.querySelector<HTMLButtonElement>(".attach-strip .attach-open")!.click();
       document.querySelector<HTMLButtonElement>(".viewer-edit")!.click();
       await flush();
@@ -1560,10 +1560,36 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
       await flush();
       fail({ kind: "send", message: "no" });
       await settled();
-      expect(pictures()).toEqual([saved[1]]);
+      if (at === "general") expect(pictures()).toEqual([saved[1]]);
       await go("c1");
       expect(box().value).toBe("the logo");
-      expect(pictures()).toEqual([saved[0]]);
+      expect(pictures()).toEqual(at === "general" ? [saved[0]] : saved);
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
+  it("a new version of secret's sketch, attached in General and edited into a third channel, still asks about secret", async () => {
+    const saved = ["01JF0000000000000000000001", "01JF0000000000000000000002"].map((id) => `/tmp/Sketch-${id}.png`);
+    const usual = call.getMockImplementation()!;
+    let saves = 0;
+    call.mockImplementation(async (cmd, a) => (cmd === "drawing_save" ? saved[saves++] : cmd === "sketch_scene" ? scene : usual(cmd, a)));
+    try {
+      hostChannels = [general, secret, other];
+      keptSketch = { scene, note: "Logo", channel: "c1" };
+      await launch();
+      await go("general");
+      await canvas();
+      await attach();
+      document.querySelector<HTMLButtonElement>(".attach-strip .attach-open")!.click();
+      document.querySelector<HTMLButtonElement>(".viewer-edit")!.click();
+      await flush();
+      await go(other.id);
+      expect(document.querySelector(".attach-strip")).toBeNull();
+      await attach();
+      expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+      await enter();
+      expect(went()).toEqual([]);
     } finally {
       call.mockImplementation(usual);
     }

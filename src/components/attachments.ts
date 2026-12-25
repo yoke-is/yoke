@@ -2,7 +2,7 @@
 // the message box, images as thumbnails), and the notes above the box about attaching. Each
 // project keeps its own, like its draft.
 import { open } from "@tauri-apps/plugin-dialog";
-import { heldIn, placeOf, spotOf } from "../threadOpen";
+import { heldIn, placeOf } from "../threadOpen";
 import { Paperclip, SquareDashed, X } from "lucide";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/adapter";
 import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type RemovedSketch, type SketchDraft, type SketchHistoryItem } from "./inlineSketch";
@@ -16,7 +16,7 @@ import { button, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
-import { UNPLACED, channelsWritten, currentChannel, trackUnplaced, wroteIn } from "./channelsPanel";
+import { UNPLACED, currentChannel, trackUnplaced, wroteIn } from "./channelsPanel";
 import { keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
@@ -40,11 +40,13 @@ const attached = (id: string) => files.get(id) ?? [];
  *  as, so a message sent before that paste still clears it. */
 const firstAttached = new WeakMap<DraftAttachment, DraftAttachment>();
 const first = (f: DraftAttachment) => firstAttached.get(f) ?? f;
-/** Attached sketches whose channel nobody knows: an older kept draft, or one from the history. */
-const unplaced = new WeakSet<DraftAttachment>();
+/** The channel each attached sketch was drawn in, or the one chosen for it since; `UNPLACED` when
+ *  nobody knows: an older kept draft, or one from the history. */
+const sketchChannels = new WeakMap<DraftAttachment, string>();
+const isUnplaced = (f: DraftAttachment) => sketchChannels.get(first(f)) === UNPLACED;
 const unplacedTracker = {
-  attached: (id: string) => attached(id).some((f) => unplaced.has(first(f))),
-  place: (id: string) => attached(id).forEach((f) => unplaced.delete(first(f))),
+  attached: (id: string) => attached(id).some(isUnplaced),
+  place: (id: string, channel: string) => attached(id).forEach((f) => sketchChannels.has(first(f)) && sketchChannels.set(first(f), channel)),
 };
 
 /** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
@@ -126,7 +128,7 @@ async function attach(p: Project, path: string, to: Spot, name?: string, onPaste
 async function keepInRoom(p: Project, a: Pick<Attachment, "image">, name: string, to: Spot, onPasteChain = false, unknownChannel = false) {
   if (!a.image) throw new Error("Only pictures can be attached in a project you joined.");
   const picture = { name, thumb: "", image: "", source: a.image };
-  if (unknownChannel) unplaced.add(picture);
+  if (unknownChannel) sketchChannels.set(picture, UNPLACED);
   const still = () => state.projects.some(({ id }) => id === p.id) && isGuestIn(p.id);
   // Pictures from a paste and from here are fitted one batch at a time, on the paste chain; a call
   // already running on it fits now, as waiting on the chain would wait on itself.
@@ -306,20 +308,10 @@ export const trackSending = (carried: typeof onItsWay) => void (onItsWay = carri
 /** Whether `f` is the picture or the drawing of sketch `sketch`. */
 const isSketch = (f: DraftAttachment, sketch: string) => !!f.path?.includes(`Sketch-${sketch}.`);
 
-/** The channel whose box, or whose thread's, attached sketch `sketch` waits in: the chat can be in
- *  another by now. */
-function channelOfSketch(p: Project, sketch: string): string | undefined {
-  const box = boxesOf(p.id).find((key) => attached(key).some((f) => isSketch(f, sketch)));
-  if (box === undefined) return undefined;
-  const spot = box === p.id ? spotOf(p.id) : box.slice(p.id.length + 1);
-  return spot.startsWith("#") ? spot.slice(1) : channelsWritten(box)[0];
-}
-
 /** Open the attached sketch `sketch` in the editor again, with its drawing and its note (`name`).
  *  Attaching the new version takes the place of the old one when that is still in the composer. */
 export async function editSketch(p: Project, sketch: string, name: string) {
-  const { thread } = here(p);
-  const channel = channelOfSketch(p, sketch) ?? currentChannel(p.id);
+  const { channel, thread } = here(p);
   try {
     const scene = await call<string>("sketch_scene", { id: p.id, sketch });
     await draw(p, scene, channel, { sketch, note: name === UNNAMED ? "" : name, thread });
@@ -364,8 +356,11 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       if (!kept) discardSketch(p.id);
       if (kept) notes.set(heldFor(p, to), { kind: "error", text: `Attach the sketch you started first, or clear it and its note, then ${from ? "edit this one" : "annotate the image"}.` });
       else seed = { scene: start, note: from?.note ?? "" };
-      // A new version of a sketch whose channel nobody knows is one too.
-      if (seed && from && boxesOf(p.id).some((box) => attached(box).some((f) => isSketch(f, from.sketch) && unplaced.has(first(f))))) drewIn(p.id, UNPLACED);
+      // A new version of an attached sketch is for the same channel, wherever the chat is now, or for
+      // one nobody knows.
+      const old = seed && from && boxesOf(p.id).flatMap(attached).find((f) => isSketch(f, from.sketch));
+      const was = old ? sketchChannels.get(first(old)) : undefined;
+      if (was !== undefined) drewIn(p.id, was);
     }
     /** The attached sketch the next Attach takes the place of: only the one this editor opened on. */
     let replaces = seed ? from?.sketch : undefined;
@@ -412,15 +407,14 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
         image.name = sketchName(draft);
         image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
-        if (unknown) [image, editable].forEach((f) => unplaced.add(f));
+        [image, editable].forEach((f) => sketchChannels.set(f, drawnIn.channel));
         const id = holding(p, { ...writtenIn(), thread: sketchPlace(p.id) });
-        const old = (f: DraftAttachment) => !!replaces && isSketch(f, replaces);
+        const old = (f: DraftAttachment) => !!replaces && isSketch(f, replaces) && !onItsWay(f);
         const at = attached(id).findIndex(old);
         const kept = attached(id).filter((f) => !old(f));
         files.set(id, at < 0 ? adding(adding(kept, image), editable) : [...kept.slice(0, at), image, editable, ...kept.slice(at)]);
         // The box on screen can be another channel's than the one the old version is in.
-        const left = (f: DraftAttachment) => old(f) && !onItsWay(f);
-        for (const box of boxesOf(p.id)) if (box !== id && attached(box).some(left)) files.set(box, attached(box).filter((f) => !left(f)));
+        for (const box of boxesOf(p.id)) if (box !== id && attached(box).some(old)) files.set(box, attached(box).filter((f) => !old(f)));
         attachedAgain(id, [image]);
         notes.delete(id);
         render();
