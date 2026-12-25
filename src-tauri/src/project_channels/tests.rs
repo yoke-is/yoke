@@ -984,6 +984,40 @@ fn a_message_sent_while_its_channel_is_removed_puts_the_channel_back() {
 }
 
 #[test]
+fn a_channel_put_back_keeps_who_joined_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let (c, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
+    channels::join(d, PROJECT, &c.id, "user_web", "Web").unwrap();
+    /// Someone joins, and the host sends a message, once the server has removed the channel.
+    struct Joins<'a>(&'a Log, &'a Path, &'a str);
+    impl Server for Joins<'_> {
+        fn ask(&self, m: &str, p: &str, b: Option<Value>) -> std::result::Result<Value, Refusal> {
+            let said = self.0.ask(m, p, b);
+            if m == "DELETE" {
+                channels::join(self.1, PROJECT, self.2, "user_eve", "Eve").unwrap();
+                channels::place(self.1, PROJECT, ASKED, self.2).unwrap();
+            }
+            said
+        }
+    }
+    let now = json!({ "name": "Launch" });
+    log.ask("PATCH", "/channels/c-0", Some(now)).unwrap();
+    remove(d, PROJECT, Some(&Joins(&log, d, &c.id)), &c.id, "Hana").unwrap_err();
+    let kept = &here(d)[0];
+    assert_eq!(kept.name, "Launch");
+    assert_eq!(kept.joined, some(&["user_web", "user_eve"]));
+
+    // The channel a removal answers with says who had joined too.
+    let (c, _) = add(d, PROJECT, Some(&log), "Quiet", None, None, "Hana").unwrap();
+    channels::join(d, PROJECT, &c.id, "user_web", "Web").unwrap();
+    let (_, was) = remove(d, PROJECT, Some(&log), &c.id, "Hana").unwrap();
+    assert_eq!(was.joined, some(&["user_web"]));
+}
+
+#[test]
 fn a_change_that_failed_tells_the_window_what_it_read_meanwhile() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();

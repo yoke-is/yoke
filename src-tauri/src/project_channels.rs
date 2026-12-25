@@ -231,7 +231,7 @@ fn refused(code: &str, why: String) -> BridgeError {
         "no_member" => "Someone chosen isn't in the project any more.".into(),
         "too_many_channels" => "The project has as many channels as it can hold.".into(),
         "bad_name" => "The project server doesn't take that name. Try a shorter one.".into(),
-        "owner_only" | "viewer" => "Only an Owner can change the project's channels.".into(),
+        "owner_only" | "viewer" => "Only an Admin can change the project's channels.".into(),
         _ => why,
     })
 }
@@ -337,7 +337,7 @@ pub fn add(
 }
 
 /// Channel `here` as it was before a change to it that the server `said` it made, which answers with
-/// the channel as it was there. It keeps its id here.
+/// the channel as it was there. It keeps its id here, and who joined it, which the server doesn't know.
 fn was_there(here: Option<Channel>, said: Option<Value>) -> Option<Was> {
     let here = here?;
     let there = said
@@ -345,6 +345,7 @@ fn was_there(here: Option<Channel>, said: Option<Value>) -> Option<Was> {
         .map(|c| Channel {
             id: here.id.clone(),
             at: here.at,
+            joined: here.joined.clone(),
             ..c
         });
     Some(Was { here, there })
