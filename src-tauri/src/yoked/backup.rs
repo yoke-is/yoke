@@ -183,9 +183,7 @@ impl Take {
     /// [`Take::pending`], without what is no news to an owner who chose not to save this work.
     fn news(&self, shared: &Shared, wip: &Wip) -> Result<Pending, String> {
         let mut pending = self.pending(wip)?;
-        let s = shared.lock();
-        let goes = s.backup.saved.goes.get(&self.project);
-        if goes.is_some_and(|r| s.backup.refused(&self.project, r)) {
+        if shared.lock().backup.declined(&self.project) {
             pending.0.elsewhere = None;
         }
         Ok(pending)
@@ -404,6 +402,11 @@ impl Backup {
     /// Whether the owner said no to `remote`.
     fn refused(&self, project: &str, remote: &str) -> bool {
         (self.saved.noes.get(project)).is_some_and(|all| all.contains(remote))
+    }
+
+    /// Whether `project`'s owner said no to the remote its work goes to now.
+    fn declined(&self, project: &str) -> bool {
+        (self.saved.goes.get(project)).is_some_and(|r| self.refused(project, r))
     }
 
     /// Work is to go to `remote` now. A question about another is over.
@@ -1147,7 +1150,9 @@ fn settle(shared: &Arc<Shared>, working: &[Working], since: Option<Instant>) {
         }
         let b = &mut s.backup;
         // What the owner chose not to save is no news to them.
-        let chosen = t.moved || t.why.as_deref().is_none_or(|w| w == REFUSED);
+        let chosen = t.moved
+            || (t.why.as_deref())
+                .is_none_or(|w| w == REFUSED || w == ELSEWHERE && b.declined(&t.project));
         if t.at < old || nothing || !left && chosen {
             b.saved.takes.remove(&id);
             b.tried.remove(&id);

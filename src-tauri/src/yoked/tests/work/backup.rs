@@ -2179,4 +2179,7 @@ fn a_changed_remote_doesnt_hide_commits_made_in_another_folder() {
     looks(&mut s);
     assert!(r.why().contains("weren't made there"), "{}", r.shown());
     assert_eq!(r.shown()["ask"], json!(other));
+    r.may_go("n", false);
+    looks(&mut s);
+    assert_eq!(r.shown()["not_saved"], json!([]), "its owner chose not to");
 }
