@@ -40,6 +40,8 @@ A replay **landed** when the review passed and those tests pass. It stands in fo
 
 Each line of the results file also holds the change, the last review and the tests that failed. Read them when a change passed review and failed the tests: the agent, the reviewer or the task's words may be at fault.
 
+Ctrl-C stops a run and records nothing for the task it was on. A command the agent started in a group of its own, such as a server left in the background, can outlive the replay, so check for leftovers after a run.
+
 ## What the numbers can't tell you
 
 - Five tasks run once is a small sample, and the same agent varies from run to run. Repeat both sides before believing a small difference.

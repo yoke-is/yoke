@@ -16,6 +16,9 @@ describe("what an agent's command printed", () => {
   it("counts Claude's subagents, and doesn't add up its running totals", () => {
     const result = (total_cost_usd: number, inputTokens: number) => JSON.stringify({ type: "result", result: "Done.", total_cost_usd, usage: { output_tokens: 1 }, modelUsage: { big: { inputTokens, outputTokens: 5 }, small: { cacheReadInputTokens: 4 } } });
     expect(readOutput(`${result(0.25, 1)}\n${result(0.75, 11)}`)).toEqual({ text: "Done.", cost: 0.75, tokens: 20 });
+    const crashed = JSON.stringify({ type: "result", result: "", total_cost_usd: 0, usage: { output_tokens: 0 }, modelUsage: {} });
+    expect(readOutput(`${result(3, 1)}\n${crashed}`)).toMatchObject({ cost: 3, tokens: 10 });
+    expect(readOutput(crashed)).toMatchObject({ cost: null, tokens: null });
   });
   it("reads Codex's tokens without counting cached ones twice, and says it gave no cost", () => {
     const out = [
@@ -32,7 +35,7 @@ describe("what an agent's command printed", () => {
 
 it("takes a review's verdict from its last line only, and only when it is one", () => {
   expect(["x\nPASS", "**PASS**\n", "FAIL then fixed\nVerdict: PASS.", "PASS\nFAIL"].map(verdictOf)).toEqual(["PASS", "PASS", "PASS", "FAIL"]);
-  expect(["PASS\nbut one more thing", "End with PASS or FAIL", ""].map(verdictOf)).toEqual([null, null, null]);
+  for (const said of ["PASS\nbut one more thing", "End with PASS or FAIL", "This does not PASS.", "PASS once finding 1 is fixed", ""]) expect(verdictOf(said), said).toBeNull();
 });
 
 describe("the report", () => {
@@ -80,7 +83,7 @@ describe("a replay", { timeout: 30_000 }, () => {
     const put = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, name), 0o755); return join(bin, name); };
     put("npm", "exit 0");
     put("npx", 'case "$(cat answer.txt)" in 42) echo " Tests  1 passed (1)";; broken) echo " Tests  no tests"; exit 1;; *) echo " FAIL  answer.test.ts > is 42" >&2; echo " Tests  1 failed (1)"; exit 1;; esac');
-    const env = { ...base, PATH: `${bin}:${process.env.PATH}`, TMPDIR: tmp, KITCHEN_AGENT: "cook", GH_TOKEN: "secret", CLAUDE_CODE_SESSION_ID: "session", CLAUDE_CODE_OAUTH_TOKEN: "sign-in" };
+    const env = { ...base, PATH: `${bin}:${process.env.PATH}`, TMPDIR: tmp, KITCHEN_AGENT: "cook", GH_TOKEN: "secret", CLAUDE_CODE_SESSION_ID: "session", GIT_WORK_TREE: "/elsewhere", CLAUDE_CODE_OAUTH_TOKEN: "sign-in" };
     const results = join(dir, "results.jsonl"), args = (agent: string, review: string) => [join(root, "scripts/agent-bench.mjs"), "run", "--label", "a", "--results", results, "--agent", agent, "--review", review];
     const run = (agent: string, review: string, ...more: string[]) => {
       const ran = spawnSync(process.execPath, [...args(agent, review), ...more], { env, encoding: "utf8", cwd: dir });
@@ -102,12 +105,12 @@ describe("a replay", { timeout: 30_000 }, () => {
 
   it("shows the agent today's rules and nothing of the answer, the swarm or GitHub", () => {
     const r = repo();
-    const agent = r.put("agent", `cat > ${r.dir}/prompt; { cat AGENTS.md; git log --all --format=%s; git remote; ls; echo "agent=[$KITCHEN_AGENT] token=[$GH_TOKEN] session=[$CLAUDE_CODE_SESSION_ID] signin=[$CLAUDE_CODE_OAUTH_TOKEN]"; } > ${r.dir}/seen; printf 42 > answer.txt`);
+    const agent = r.put("agent", `cat > ${r.dir}/prompt; { cat AGENTS.md; git log --all --format=%s; git remote; ls; echo "agent=[$KITCHEN_AGENT] token=[$GH_TOKEN] session=[$CLAUDE_CODE_SESSION_ID] signin=[$CLAUDE_CODE_OAUTH_TOKEN] tree=[$GIT_WORK_TREE]"; } > ${r.dir}/seen; printf 42 > answer.txt`);
     r.run(agent, "echo PASS");
     const seen = readFileSync(join(r.dir, "seen"), "utf8");
     expect(seen).toContain("new rules");
     expect(seen).toContain("Start");
-    expect(seen).toContain("agent=[] token=[] session=[] signin=[sign-in]");
+    expect(seen).toContain("agent=[] token=[] session=[] signin=[sign-in] tree=[]");
     expect(seen + readFileSync(join(r.dir, "prompt"), "utf8")).not.toMatch(/SECRET|answer\.test/);
   });
 
@@ -151,7 +154,7 @@ describe("a replay", { timeout: 30_000 }, () => {
   it("doesn't wait for a command that got away into a group of its own", () => {
     const r = repo();
     const started = Date.now();
-    const { rows } = r.run(`perl -e 'setpgrp; exec "sleep", "20"' & printf 42 > answer.txt`, "echo PASS");
+    const { rows } = r.run(`perl -e 'setpgrp; exec "sleep", "20"' & sleep 1; printf 42 > answer.txt`, "echo PASS");
     expect(rows[0]).toMatchObject({ landed: true, problem: null });
     expect(Date.now() - started).toBeLessThan(15_000);
   });
@@ -175,17 +178,30 @@ describe("a replay", { timeout: 30_000 }, () => {
     expect(git("log", "--format=%s")).toBe("mine\n");
   });
 
-  it("stopped with Ctrl-C, ends what the agent started and removes the copy", async () => {
+  it.each(["the agent", "the grading"])("stopped with Ctrl-C during %s, ends it, removes the copy and records nothing", async (during) => {
     const r = repo();
-    const child = spawn(process.execPath, r.args(`sh -c 'echo $$ > ${r.dir}/pid; sleep 60'`, "echo PASS"), { env: r.env });
+    const hang = `sh -c 'echo $$ > ${r.dir}/pid; sleep 60'`;
+    if (during === "the grading") r.put("npx", hang);
+    const child = spawn(process.execPath, r.args(during === "the agent" ? hang : "printf 42 > answer.txt", "echo PASS"), { env: r.env });
     const ended = new Promise((resolve) => child.on("close", resolve));
     await vi.waitFor(() => expect(existsSync(join(r.dir, "pid")) && readFileSync(join(r.dir, "pid"), "utf8")).toMatch(/\d+\n/), 10_000);
     const pid = Number(readFileSync(join(r.dir, "pid"), "utf8"));
     expect(() => process.kill(pid, 0)).not.toThrow();
     child.kill("SIGINT");
+    setTimeout(() => child.kill("SIGINT"), 200); // An impatient second press doesn't skip the cleanup.
     expect(await ended).toBe(130);
     await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), 5_000);
     expect(readdirSync(r.tmp)).toEqual([]);
+    expect(readFileSync(join(r.dir, "results.jsonl"), "utf8")).toBe("");
+  });
+
+  it("goes on to the next task when one can't be set up, and says so", () => {
+    const r = repo();
+    r.put("npm", "echo registry is down >&2; exit 1");
+    const { rows, stderr, status } = r.run("printf 42 > answer.txt", "echo PASS");
+    expect(rows).toEqual([]);
+    expect(stderr).toBe("skipped t1: npm ci failed: registry is down\n");
+    expect(status).toBe(1);
   });
 
   it("check proves a task's tests fail before its pull request and pass after", () => {

@@ -41,10 +41,11 @@ export function readOutput(out) {
     if (e?.type === "result") {
       text = e.result ?? "";
       // Claude's cost is a running total, and only its per-model usage counts its subagents.
-      cost = e.total_cost_usd ?? cost;
+      // A session that crashed can end with zeroes, which say nothing.
+      cost = e.total_cost_usd || cost;
       const models = Object.values(e.modelUsage ?? {});
-      if (models.length) tokens = models.reduce((n, m) => n + count(m, "inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"), 0);
-      else if (e.usage) tokens = count(e.usage, "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens");
+      tokens = models.reduce((n, m) => n + count(m, "inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"), 0)
+        || count(e.usage ?? {}, "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens") || tokens;
     }
     if (e?.type === "item.completed" && e.item?.type === "agent_message") text = e.item.text;
     // Codex reports each turn, with cached input already inside input_tokens.
@@ -53,11 +54,8 @@ export function readOutput(out) {
   return { text: text ?? out, cost, tokens };
 }
 
-/** What a review's last line says: "PASS", "FAIL", or null when it isn't a verdict. */
-export function verdictOf(review) {
-  const said = review.trim().split("\n").at(-1).match(/\b(PASS|FAIL)\b/g) ?? [];
-  return said.length === 1 ? said[0] : null;
-}
+/** What a review's last line says: "PASS", "FAIL", or null when it is anything else. */
+export const verdictOf = (review) => review.trim().split("\n").at(-1).replace(/[*_`#]/g, "").trim().match(/^(?:(?:final )?verdict: *)?(PASS|FAIL)\.?$/i)?.[1].toUpperCase() ?? null;
 
 /** One line per label. A replay "landed" when its review passed and the pull request's own tests pass. */
 export function report(rows) {
@@ -81,6 +79,7 @@ export function report(rows) {
 
 const GRACE_MS = 2_000;
 const children = new Set(), copies = new Set();
+let stopping = false;
 const stop = (child, signal) => { try { process.kill(-child.pid, signal); } catch { /* already gone */ } };
 
 /** Run a shell command in its own process group, and end the group when it exits or its time is up.
@@ -103,15 +102,19 @@ function sh(command, { cwd, input = "", minutes, env = process.env }) {
       child.stdout.destroy();
       child.stderr.destroy();
     });
-    child.on("close", (code) => { children.delete(child); resolve({ code, late, out, err }); });
+    child.on("close", (code) => { 
+      children.delete(child);
+      // After Ctrl-C nothing goes on from here: a run cut short isn't a result.
+      if (!stopping) resolve({ code, late, out, err });
+    });
   });
 }
 
 /** The agent gets this Mac's settings and sign-ins, but not what makes it part of a running swarm or
  *  session, nor GitHub's sign-in, since the answer is there. */
 function agentEnv(dir) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(KITCHEN_|PLOW_|BEADS_|CLAUDE_CODE_(?!OAUTH_TOKEN|USE_)|CLAUDECODE$|CLAUDE_PID$|CLAUDE_EFFORT$|GH_|GITHUB_)/.test(k)));
-  return { ...env, GH_CONFIG_DIR: join(dir, "no-gh"), GIT_TERMINAL_PROMPT: "0" };
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(KITCHEN_|PLOW_|BEADS_|CLAUDE_CODE_(?!OAUTH_TOKEN|USE_)|CLAUDECODE$|CLAUDE_PID$|CLAUDE_EFFORT$|GH_|GITHUB_|GIT_)/.test(k)));
+  return { ...env, GH_CONFIG_DIR: join(dir, "no-gh"), GIT_TERMINAL_PROMPT: "0", GIT_CEILING_DIRECTORIES: dir };
 }
 
 /** The repo as it was before the pull request, with no history or remote to read the answer from. */
@@ -129,7 +132,7 @@ async function copyBefore(task, dir, prompts) {
   git(work, "config", "core.hooksPath", "/dev/null");
   save(work, "Start");
   const { code, err } = await sh("npm ci --no-audit --no-fund --prefer-offline", { cwd: work, minutes: 10 });
-  if (code !== 0) throw new Error(`npm ci failed for ${task.id}: ${err.trim().split("\n").at(-1)}`);
+  if (code !== 0) throw new Error(`npm ci failed: ${err.trim().split("\n").at(-1)}`);
   return work;
 }
 function save(work, message) {
@@ -250,7 +253,7 @@ async function main() {
   if (command === "run") {
     need("label", "results", "agent", "review");
     // The agent runs in the copy, so a script named from here needs its whole path.
-    for (const k of ["agent", "review"]) o[k] = o[k].replace(/^\S+/, (w) => (w.includes("/") && existsSync(w) ? `'${resolve(w)}'` : w));
+    for (const k of ["agent", "review"]) o[k] = o[k].replace(/^\S+/, (w) => (w.includes("/") && existsSync(w) ? `'${resolve(w).replaceAll("'", "'\\''")}'` : w));
     o.prompts = git(ROOT, "rev-parse", "--verify", `${o.prompts}^{commit}`).trim();
     o.brief = o.brief ? `${readFileSync(o.brief, "utf8").trim()}\n\n` : "";
     appendFileSync(o.results, ""); // Find out now, not after the first replay is paid for.
@@ -263,11 +266,15 @@ async function main() {
       const row = await replay(task, o, dir);
       appendFileSync(o.results, `${JSON.stringify(row)}\n`);
       console.log(`${row.landed ? "landed" : "not landed"} ${task.id}: ${row.rounds} review rounds, ${row.cost === null ? "cost not reported" : `$${row.cost.toFixed(2)}`}${row.problem ? `, ${row.problem}` : ""}`);
+    } catch (e) {
+      // Only setting up can fail here, before any agent ran.
+      console.error(`skipped ${task.id}: ${e.message}`);
+      process.exitCode = 1;
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(signal, async () => { for (const c of children) stop(c, "SIGTERM"); if (children.size) await sleep(GRACE_MS); for (const c of children) stop(c, "SIGKILL"); for (const d of copies) rmSync(d, { recursive: true, force: true }); process.exit(130); });
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, async () => { if (stopping) return; stopping = true; for (const c of children) stop(c, "SIGTERM"); if (children.size) await sleep(GRACE_MS); for (const c of children) stop(c, "SIGKILL"); for (const d of copies) rmSync(d, { recursive: true, force: true }); process.exit(130); });
   main().catch((e) => { console.error(e.message); process.exitCode = 2; });
 }
