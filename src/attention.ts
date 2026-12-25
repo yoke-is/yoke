@@ -199,7 +199,7 @@ let badge = 0;
 
 /** Whether Yoke is the app in front, its window showing. */
 export const inFront = () => document.visibilityState === "visible" && document.hasFocus();
-const looking = (thread: string) => inFront() && state.mode.kind === "view" && state.view === "chat" && (state.role === "guest" || state.selected === thread);
+const looking = (thread: string) => inFront() && state.mode.kind === "view" && state.view === "chat" && state.selected === thread;
 
 function showBadge() {
   const n = attention.count();
@@ -366,7 +366,7 @@ export function noteSeen(threads: Iterable<string>) {
 
 /** What the chat on screen shows is read. */
 function readShown() {
-  const shown = state.role === "guest" ? state.joined?.room : state.selected;
+  const shown = state.selected;
   if (shown && looking(shown)) attention.read(shown, onScreen(shown));
   showBadge();
 }

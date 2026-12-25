@@ -14,7 +14,7 @@ const call = vi.fn(async (cmd: string, a: { item: string; change: { labels: stri
   shelf = shelf.map((i) => (i.id === a.item ? { ...i, labels } : i));
   return shelf.find((i) => i.id === a.item);
 });
-const app = { call, render: vi.fn(), setView: vi.fn(), state: { role: "host", joined: null as { access: string } | null, projects: [] } };
+const app = { call, render: vi.fn(), setView: vi.fn(), state: { role: "host", joined: [] as { room: string; access: string }[], projects: [] } };
 vi.mock("../app", () => app);
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 
@@ -31,7 +31,7 @@ beforeEach(async () => {
   call.mockClear();
   refused = new Set();
   app.state.role = "host";
-  app.state.joined = null;
+  app.state.joined = [];
   shelf = [file("a", "Plan", { labels: ["Launch"] }), file("b", "Shot", { mime: "image/png", file: "b.png", labels: ["Launch", "Q1"] }), file("c", "Page", { mime: "text/html", file: "c.html" })];
   app.render.mockReset();
   view = await import("./libraryView");
@@ -265,7 +265,7 @@ it("moves focus to the next item shown, not a filtered-out one, after Remove", a
 
 it("lets someone who can't change items filter by label only", () => {
   app.state.role = "guest";
-  app.state.joined = { access: "viewer" };
+  app.state.joined = [{ room: "p", access: "viewer" }];
   draw();
   named("Labels").click();
   expect(document.querySelectorAll(".lib-label-pick")).toHaveLength(4);
