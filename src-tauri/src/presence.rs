@@ -995,7 +995,7 @@ fn host_response(e: &Event) -> Option<u64> {
 const ROOM_MARKER: &str = "<!-- yoke:room-conversation -->";
 /// A message holding this asks the person something, wherever it stands, as `needsAnswer` in
 /// src/thread.ts decides.
-const NEEDS_ANSWER_MARKER: &str = "<!-- yoke:needs-answer -->";
+pub(crate) const NEEDS_ANSWER_MARKER: &str = "<!-- yoke:needs-answer -->";
 /// Whether a message holds two people's asks that need one reading, as `readingMarker` in
 /// src/readingLogic.ts decides.
 fn needs_one_reading(text: &str) -> bool {
@@ -1096,7 +1096,7 @@ fn agents_delivery_error(events: &[Event], e: &Event) -> bool {
 
 /// Whether `marker` stands on a line of its own outside code, as `hasMarker` in src/thread.ts
 /// decides: a review notice may come before it, and a marker quoted in code is only an example.
-fn has_marker(text: &str, marker: &str) -> bool {
+pub(crate) fn has_marker(text: &str, marker: &str) -> bool {
     prose(text).lines().any(|line| line.trim() == marker)
 }
 

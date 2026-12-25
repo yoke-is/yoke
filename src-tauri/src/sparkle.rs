@@ -382,7 +382,7 @@ pub(crate) fn words_said(text: &str) -> String {
 }
 
 /// The turn a reviewer's later edit replaces: the reply or post `event` names, when it is one.
-fn superseded(event: &Event) -> Option<String> {
+pub(crate) fn superseded(event: &Event) -> Option<String> {
     static EDIT: OnceLock<Regex> = OnceLock::new();
     let edit = EDIT.get_or_init(|| {
         Regex::new(r"(?s)\A(?:<!-- yoke:[^\n]*? -->\s*)*_Reviewer edit: .*\n\n(?:<!-- yoke:reviews (\S+) -->|Reply check for msg-(\S+)\.)\z").unwrap()
