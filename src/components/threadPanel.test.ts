@@ -339,7 +339,7 @@ describe("the thread panel", () => {
     };
     try {
       s.role = "guest";
-      s.joined = { ...joined, channels: { ...channels, placed: {} } };
+      s.joined = [{ ...joined, channels: { ...channels, placed: {} } }];
       expect(await said([])).toEqual(["AD", "Goes to AD", "the Concierge", "Goes to fern", "fern"]);
       vi.resetModules();
       const help = [["me", "@help"], ["bot", "How can I help?"]].map(([role, text], n) => ({ type: "bot", id: "h", at: 8 + n, alias: "help", role, from: role === "bot" ? "Help" : "", text }));
@@ -347,7 +347,7 @@ describe("the thread panel", () => {
       expect((await said(help, "@help Bigger")).slice(0, 3)).toEqual(["AD", "Goes to AD", "the Concierge"]);
       vi.resetModules();
       // In a channel that holds vale and not the Concierge, vale gets it.
-      s.joined = { ...joined, channels: { ...channels, placed: { a: "c1", b: "c1", c: "c1", z: "c1" } } };
+      s.joined = [{ ...joined, channels: { ...channels, placed: { a: "c1", b: "c1", c: "c1", z: "c1" } } }];
       const panel = await import("./channelsPanel");
       panel.choose("p", "c1");
       expect((await said([])).slice(0, 3)).toEqual(["vale", "Goes to vale", "vale"]);
@@ -367,8 +367,8 @@ describe("the thread panel", () => {
     app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }] });
     try {
       s.role = "guest";
-      s.joined = { room: "p", member: "sam", name: "Sam", access: "collaborator", admitted: true, connected: true, host_online: true, outbox: [], host: { name: "Dan" },
-        channels: { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "build", at: 1, agents: ["vale"] }], names: {}, placed: { c: "c1" } } };
+      s.joined = [{ room: "p", member: "sam", name: "Sam", access: "collaborator", admitted: true, connected: true, host_online: true, outbox: [], host: { name: "Dan" },
+        channels: { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "build", at: 1, agents: ["vale"] }], names: {}, placed: { c: "c1" } } }];
       (await import("./channelsPanel")).choose("p", "c1");
       const { chat, to } = await start();
       chat.threads.set("p", [sent("c", 6, "And you?", { cook: "vale", label: "vale" }), answer("c", 7, "From another agent.")] as never);
@@ -688,8 +688,8 @@ describe("the thread panel", () => {
 
   it("shows a joined person that their first reply in a thread didn't go", async () => {
     const context = encodeReply({ id: "z", source: "message|z", from: "Owner", text: "Something else" });
-    Object.assign(app.state, { role: "guest", joined: { room: "p", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0,
-      outbox: [{ id: "o", at: 9, text: "Hi", context, ack: { status: "refused", message: "No" } }] } });
+    Object.assign(app.state, { role: "guest", joined: [{ room: "elsewhere", outbox: [] }, { room: "p", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0,
+      outbox: [{ id: "o", at: 9, text: "Hi", context, ack: { status: "refused", message: "No" } }] }] });
     try {
       await start();
       const bar = document.querySelector<HTMLElement>(".thread .thread-bar[data-thread='z']")!;
@@ -699,7 +699,7 @@ describe("the thread panel", () => {
       await flush();
       expect(document.querySelector(".thread-panel .msg.pending")!.textContent).toContain("Hi");
     } finally {
-      Object.assign(app.state, { role: "host", joined: undefined });
+      Object.assign(app.state, { role: "host", joined: [] });
     }
   });
 
