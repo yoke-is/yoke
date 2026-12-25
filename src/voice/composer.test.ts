@@ -657,6 +657,12 @@ describe("the format buttons", () => {
     typed("Enter", { shiftKey: true });
     await send();
     expect(sent.at(-1)).toBe("delete *.js \n*.ts");
+    type("- delete *.ts *.js");
+    box.setSelectionRange(14, 14);
+    typed("Enter", { shiftKey: true });
+    for (const c of "also *.css ") typed(c);
+    await send();
+    expect(sent.at(-1)).toBe("- delete *.ts \n- also *.css *.js");
     // Another conversation's draft comes back with nothing left to follow.
     bold.click();
     type("Owner: ");

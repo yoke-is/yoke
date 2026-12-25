@@ -506,7 +506,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       const edit = nextItem(text.value, text.selectionStart, text.selectionEnd, ends);
       if (edit) {
         e.preventDefault();
-        apply(edit);
+        apply(edit, false);
         return;
       }
     }

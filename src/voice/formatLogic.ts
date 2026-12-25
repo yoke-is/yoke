@@ -189,7 +189,7 @@ export function followEnds(ends: Ends, was: string, now: string, caret?: number)
 }
 
 /** `ends` once a button or key made `edit`, which leaves the draft reading `now`. `inline`: it can
- *  have turned on a format that ends at the caret, as a list or a code block can't. */
+ *  have turned on a format that ends at the caret, as a list, a code block or a new line can't. */
 export function endsAfter(ends: Ends, edit: DraftEdit, now: string, inline = true): Ends {
   const by = edit.insert.length - (edit.end - edit.start);
   const kept = ends.flatMap((at) => (at >= edit.end ? [at + by] : at < edit.start ? [at] : []));
