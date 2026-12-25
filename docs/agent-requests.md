@@ -74,7 +74,7 @@ To take a message, the session moves its file into `inbox/read/` and works from 
 
 **Cancel request** takes back a request that is still in the inbox. If the session has already taken it, or Yoke couldn't confirm that it arrived, a file with the same `id` and the type `cancelled` tells the session to stop.
 
-When Yoke can't send a session's own request, the session gets a file with the type `refused`. This happens when the request names no one, isn't valid, finds eight requests already open, or can't be delivered. The chat also gets its note. The file carries `outbox_file` (the name of the file the session wrote), `request` (its words, when they could be read) and `text` (why). No answer will come, so submit a new request file if it still matters. While everything is stopped, no such file is written; the chat's note is still there.
+When Yoke can't send a session's own request, the session gets a file with the type `refused`. This happens when the request names no one, isn't valid, finds eight requests already open, or can't be delivered. The chat also gets its note. The session gets the same kind of file when Yoke couldn't confirm that its request arrived; then the chat gets no note, and the request's row says **Delivery unconfirmed**. The file carries `outbox_file` (the name of the file the session wrote), `request` (its words, when they could be read) and `text` (why). No answer will come to a request that wasn't sent or delivered, so submit a new request file if it still matters. One that may have arrived can still be answered: check with its recipient first. While everything is stopped, no such file is written; the chat's note is still there.
 
 While everything is stopped, requests and answers to a session wait, and go out after Resume.
 

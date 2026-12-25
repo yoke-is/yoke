@@ -301,7 +301,6 @@ fn agent_recovery_failure_is_definite_terminal_and_not_resent() {
     let first = t.outbox(&rig.bridge, &source.id).unwrap().events;
     let text = serde_json::to_string(&first).unwrap();
     assert!(text.contains("was not delivered"));
-    assert!(!text.contains("could not confirm delivery"));
     assert!(crate::chat::open_messages(&first, crate::chat::now_ms()).is_empty());
     // The sender is a Concierge, not a connected session: its outbox says why, the chat doesn't.
     let why = fs::read_to_string(outbox.join("sent/request.md.why")).unwrap();

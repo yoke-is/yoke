@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [], mode: { kind: "view" }, view: "chat" } }));
 
 import { itemsIn } from "./attention";
-import { inboxOf, seenAll } from "./inboxLogic";
+import { inboxOf, seenAll, unreadIn } from "./inboxLogic";
 import { asksByAsker, HOST, roomConversationKeys, settledAsks, talkIn, turns, waitingAsksAt, type ChatEvent } from "./thread";
 
 const ASK = "<!-- yoke:needs-answer -->";
@@ -81,4 +81,16 @@ it("works out what waits once for the chat and the Inbox", () => {
   looks = 0;
   expect(waitingAsksAt(talk, HOST, reachable).map((w) => w.at)).toEqual([0]);
   expect(looks).toBe(0);
+});
+
+it("a saved note that an agent's request may not have arrived is no post, question or news to anyone", () => {
+  const note = { type: "posted", id: "n", at: 2, file: "agent-uncertain-01REQUEST.md", text: "<!-- yoke:urgent -->\nYoke could not confirm delivery of this agent request." } as ChatEvent;
+  const { turns: drawn, items, waiting } = read([sent("a"), note]);
+  expect(drawn.map((t) => t.id)).toEqual(["a"]);
+  expect([items, waiting]).toEqual([[], []]);
+  expect(unreadIn([sent("a"), note], seenAll([sent("a")]), HOST, "chat")).toBe(0);
+  // Any other post still is one, whatever it says.
+  const post = { ...note, file: "note.md" } as ChatEvent;
+  expect(turns([post]).map((t) => t.id)).toEqual(["n"]);
+  expect(unreadIn([sent("a"), post], seenAll([sent("a")]), HOST, "chat")).toBe(1);
 });

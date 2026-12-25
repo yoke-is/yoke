@@ -894,6 +894,7 @@ fn prose(text: &str) -> String {
 
 fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
     let (quiet, urgent, _) = match e {
+        Event::Posted { file, .. } if crate::chat::is_uncertain_file(file) => (true, false, ""),
         Event::Reply { text, .. } | Event::Posted { text, .. } => feedback_markers(text),
         _ => (false, false, ""),
     };
@@ -2477,6 +2478,19 @@ mod hands_feedback_tests {
             by_concierge: false,
         };
         assert!(feedback("p", &[], &urgent).is_some());
+    }
+
+    #[test]
+    fn a_saved_note_that_an_agents_request_may_not_have_arrived_stays_in_yoke() {
+        let note = Event::Posted {
+            id: "n1".into(),
+            at: 1,
+            file: "agent-uncertain-01REQUEST.md".into(),
+            text: "<!-- yoke:urgent -->\nYoke could not confirm delivery of this agent request."
+                .into(),
+            by_concierge: false,
+        };
+        assert!(feedback("p", &[], &note).is_none());
     }
 }
 

@@ -37,9 +37,12 @@ function kept<T>(events: ChatEvent[], key: string, work: () => T): T {
 
 /** Per event, whether it only records what agents did among themselves: a ticket, a report, one
  *  added or stopped. Nearly all of a long thread is that. One that carries a mark of Yoke's (an ask,
- *  an urgent warning) can be the person's to act on, so it isn't. */
+ *  an urgent warning) can be the person's to act on, so it isn't. So is the note earlier versions
+ *  posted, marked urgent, that an agent's request may not have arrived (`is_uncertain_file` in
+ *  src-tauri/src/chat/agent.rs): its sender's to act on, and the request's own line says it. */
 const routine = new WeakMap<ChatEvent, boolean>();
-function isRoutine(e: ChatEvent): boolean {
+export function isRoutine(e: ChatEvent): boolean {
+  if (e.type === "posted") return /^agent-uncertain-/.test(e.file);
   if (e.type !== "agent_chat" || !e.activity) return false;
   let is = routine.get(e);
   if (is === undefined) routine.set(e, (is = !e.reply_to && !e.thread && !e.from.person && !e.text.includes("<!-- yoke:")));
