@@ -2039,6 +2039,11 @@ pub enum Write {
     Status {
         status: String,
     },
+    /// Closed again with the reason it had: reopening a task clears it, and with it the pull
+    /// requests it names.
+    Close {
+        reason: String,
+    },
     Label {
         label: String,
     },
@@ -2050,6 +2055,17 @@ pub enum Write {
     Assignee {
         assignee: String,
     },
+}
+
+impl Write {
+    /// The status this write gives the task, when it gives one.
+    pub fn status(&self) -> Option<&str> {
+        match self {
+            Write::Status { status } => Some(status),
+            Write::Close { .. } => Some("closed"),
+            _ => None,
+        }
+    }
 }
 
 /// Why `bead` may not go In progress: a task needs someone Responsible for it (its
@@ -2122,7 +2138,7 @@ fn write_with(
 
 fn write_commands(id: &str, w: &Write, actor: &str) -> Result<Vec<Vec<String>>> {
     let mut commands = vec![write_args(id, w, actor)?];
-    if matches!(w, Write::Status { status } if status == "closed") {
+    if w.status() == Some("closed") {
         commands.push(vec![
             "update".into(),
             id.into(),
@@ -2152,6 +2168,14 @@ fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
             s(&["comment", id, "--", text.trim()])
         }
         Write::Status { status } if status == "closed" => s(&["close", id]),
+        // `=` keeps a reason that starts with `-` the flag's value.
+        Write::Close { reason } if !reason.trim().is_empty() => {
+            vec![
+                "close".into(),
+                id.into(),
+                format!("--reason={}", reason.trim()),
+            ]
+        }
         Write::Status { status } if STATUSES.contains(&status.as_str()) => {
             if status == "blocked" {
                 s(&["update", id, "--status", status])
@@ -3751,6 +3775,24 @@ mod tests {
             .unwrap(),
             "update yoke-5si.6 --status open --remove-label needs-you --actor Pat"
         );
+        assert_eq!(
+            write_args(
+                "yoke-5si.6",
+                &Write::Close {
+                    reason: "Merged in #12".into()
+                },
+                "Pat"
+            )
+            .unwrap(),
+            [
+                "close",
+                "yoke-5si.6",
+                "--reason=Merged in #12",
+                "--actor",
+                "Pat"
+            ]
+        );
+        assert!(w(Write::Close { reason: " ".into() }).is_err());
         // A title may start with a dash: it rides in the same argument as its flag.
         assert_eq!(
             write_args("yoke-5si.6", &Write::Title { title: "-x".into() }, "Pat").unwrap(),

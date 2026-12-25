@@ -52,8 +52,11 @@ pub fn write(server: &dyn Server, id: &str, w: &Write) -> Result<(), BridgeError
             patch(server, id, json!({ "status": status }))
         }
         // Any other status settles whatever the task asked of a person, as bd's writes do.
-        Write::Status { status } => change(server, id, |task| {
-            let mut body = json!({ "status": status });
+        Write::Status { .. } | Write::Close { .. } => change(server, id, |task| {
+            let mut body = json!({ "status": w.status() });
+            if let Write::Close { reason } = w {
+                body["close_reason"] = json!(reason.trim());
+            }
             let labels = labels(task);
             if labels.iter().any(|l| l == "needs-you") {
                 body["labels"] = json!(labels

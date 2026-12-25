@@ -245,12 +245,14 @@ pub(super) fn write(dir: &Path, c: &Credentials, key: &str, change: Change<'_>) 
             json!({"addedLabelIds":[lookup(dir,c,"labels",|l| l["name"]==label.as_str())?]})
         }
         Change::Edit(Write::Rank { .. }) => return Err(refused("Order this epic in Linear.")),
-        Change::Edit(Write::Status { status }) => {
+        // Linear keeps no reason for closing.
+        Change::Edit(w @ (Write::Status { .. } | Write::Close { .. })) => {
+            let status = w.status().unwrap_or_default();
             let state = lookup(dir, c, "states", |v| {
                 let blocked = v["name"]
                     .as_str()
                     .is_some_and(|name| name.eq_ignore_ascii_case("blocked"));
-                match status.as_str() {
+                match status {
                     "blocked" => blocked,
                     "in_progress" => !blocked && v["type"] == "started",
                     "closed" => v["type"] == "completed",

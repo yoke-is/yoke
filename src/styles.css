@@ -1767,6 +1767,16 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .inbox .inbox-request .inbox-who { max-width: 220px; }
 .inbox .inbox-request-actions { display: flex; gap: 6px; align-items: baseline; }
 .inbox .inbox-request > .room-note { grid-column: 1 / -1; margin: 0; }
+/* An ask that is out: no "who" column, and the note's field under the row while it is written. */
+.inbox .shipped-row { grid-template-columns: max-content max-content max-content minmax(0, 1fr) auto; }
+.inbox .shipped-ask { text-align: left; overflow-wrap: anywhere; white-space: normal; }
+/* Outlined: a question worth a look, quieter than what waits on the person above it. */
+.inbox .shipped-answer { padding: 5px 12px; border: 1px solid var(--rule-mid); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font-weight: 600; }
+.inbox .shipped-answer:hover:not([aria-disabled="true"]) { background: var(--side); }
+.inbox .shipped-row [aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.inbox .shipped-reopen { grid-column: 1 / -1; display: flex; gap: 6px; align-items: flex-end; }
+.inbox .shipped-note { flex: 1; box-sizing: border-box; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--paper); font: inherit; resize: vertical; }
+@media (max-width: 700px) { .inbox .shipped-row { grid-template-columns: max-content max-content minmax(0, 1fr); } .inbox .shipped-reopen { flex-wrap: wrap; } .inbox .shipped-note { flex-basis: 100%; } }
 @media (max-width: 700px) { .inbox .inbox-request { grid-template-columns: max-content max-content minmax(0, 1fr) auto; } .inbox .inbox-request .inbox-who { grid-column: 4; max-width: 45vw; } .inbox .inbox-request-text, .inbox .inbox-request-actions { grid-column: 1 / -1; } }
 
 /* Unread counts in the sidebar: a project's chat. */

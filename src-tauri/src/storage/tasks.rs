@@ -105,14 +105,17 @@ impl<'a> TaskStore<'a> {
                 .as_array_mut()
                 .ok_or_else(invalid)?
                 .push(json!({"text":text.trim(),"author":by,"created_at":now})),
-            Change::Edit(Write::Status { status }) => {
-                task["status"] = json!(status);
-                task["closed_at"] = if status == "closed" {
+            Change::Edit(w @ (Write::Status { .. } | Write::Close { .. })) => {
+                task["status"] = json!(w.status());
+                task["closed_at"] = if w.status() == Some("closed") {
                     json!(now)
                 } else {
                     Value::Null
                 };
-                if status != "blocked" {
+                if let Write::Close { reason } = w {
+                    task["close_reason"] = json!(reason.trim());
+                }
+                if w.status() != Some("blocked") {
                     if let Some(labels) = task.get_mut("labels").and_then(Value::as_array_mut) {
                         labels.retain(|l| l != "needs-you");
                     }

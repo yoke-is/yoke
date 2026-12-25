@@ -1,0 +1,273 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it, vi } from "vitest";
+import type { Bead } from "../boardLogic";
+
+const MSG = "01MADK2QG7A1B2C3D4E5F6G7H8";
+const app = vi.hoisted(() => ({
+  state: { role: "host", projects: [{ id: "p", name: "Garden", kitchen: { host: "local" } }] },
+  call: vi.fn(),
+  render: vi.fn(),
+}));
+vi.mock("../app", () => app);
+const chat = vi.hoisted(() => ({ beads: [] as unknown[], events: [] as unknown[], tell: vi.fn(), load: vi.fn(async () => {}) }));
+vi.mock("../chat", () => ({ notedBeads: () => chat.beads, savedThread: () => chat.events, tellConcierge: chat.tell, loadBeadIds: chat.load }));
+vi.mock("../role", () => ({ ownProjects: () => app.state.projects }));
+
+import { forgetShipping } from "../shipStage";
+import { observeStop } from "../stopSignal";
+import { forgetKept } from "../shippedAskLogic";
+import { endShippedAnswers, forgetRows, shippedAsks, shippedRow } from "./shippedAsks";
+
+const NOW = Date.parse("2026-12-20T12:00:00Z");
+/** The task as the tracker has it, which the list the window holds can lag behind. */
+let task: Bead;
+let stage: { state: string | null; live: string | null };
+let writes: Record<string, string>[];
+let fail: (w: Record<string, string>) => unknown;
+
+const sent = (over = {}) => ({ type: "sent", id: MSG, at: 1, text: "Make the button blue", to: "p", label: "AD", ...over });
+const list = () => { chat.beads = [{ ...task }]; };
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+  localStorage.clear();
+  localStorage.setItem("yoke.inbox.shipped", JSON.stringify({ since: NOW - 3_600_000, answered: {} }));
+  forgetKept();
+  forgetRows();
+  forgetShipping();
+  observeStop(false);
+  task = { id: "t-1", title: "Blue button", description: `msg-${MSG}`, status: "closed", issue_type: "task", priority: 2, assignee: "ada", labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: "2026-12-20T11:50:00Z", close_reason: "Merged in #12" };
+  stage = { state: "merged", live: "release v1.2.0" };
+  writes = [];
+  fail = () => null;
+  chat.events = [sent()];
+  chat.tell.mockReset().mockResolvedValue(true);
+  app.call.mockReset().mockImplementation(async (cmd: string, a: { write: Record<string, string> }) => {
+    if (cmd === "pull_request_stage") return stage;
+    if (cmd === "bead_show") return { bead: { ...task } };
+    if (cmd !== "bead_write") return null;
+    const no = fail(a.write);
+    if (no) throw no;
+    writes.push(a.write);
+    if (a.write.kind === "status") Object.assign(task, { status: a.write.status, closed_at: null, close_reason: null });
+    if (a.write.kind === "close") Object.assign(task, { status: "closed", closed_at: new Date().toISOString(), close_reason: a.write.reason });
+    return "Dan";
+  });
+  list();
+});
+
+const settle = () => new Promise((r) => setTimeout(r));
+const row = () => {
+  const [item] = shippedAsks(Date.now());
+  if (!item) return null;
+  const el = shippedRow(item, [], () => {});
+  document.body.replaceChildren(el);
+  return el;
+};
+const press = async (label: string) => {
+  const b = [...row()!.querySelectorAll("button")].find((x) => x.textContent === label);
+  if (!b) throw new Error(`no ${label}`);
+  b.click();
+  await settle();
+};
+const text = () => row()?.textContent ?? null;
+const out = async () => { shippedAsks(); await settle(); await settle(); };
+const writeNote = async (words: string) => {
+  await press("Not yet");
+  row()!.querySelector("textarea")!.value = words;
+  await press("Reopen the task");
+};
+
+it("asks once the pull request is in a release, and not while it is only merged or can't be read", async () => {
+  expect(row()).toBeNull();
+  await out();
+  expect(text()).toBe("Your ask is out. Did it work? “Make the button blue”WorksNot yet");
+  expect(row()!.querySelector<HTMLElement>(".shipped-ask")!.title).toBe("#12 in release v1.2.0. Open your message in the chat");
+  for (const other of [{ state: "merged", live: null }, { state: "open", live: null }, { state: "closed", live: null }, { state: null, live: null }]) {
+    forgetShipping();
+    stage = other;
+    await out();
+    expect(row(), JSON.stringify(other)).toBeNull();
+  }
+});
+
+it("reads nothing from GitHub while everything is stopped", async () => {
+  observeStop(true);
+  await out();
+  expect(app.call).not.toHaveBeenCalled();
+  expect(row()).toBeNull();
+});
+
+it("asks only the person who asked", async () => {
+  for (const who of [{ author: { name: "Ana", role: "guest", id: "u1" } }, { author: { name: "Yoke", role: "notice" } }, { unwatched: true }]) {
+    chat.events = [sent(who)];
+    await out();
+    expect(row(), JSON.stringify(who)).toBeNull();
+  }
+  expect(app.call).not.toHaveBeenCalled();
+});
+
+it("Works is said on the task, and Undo takes it back and asks again", async () => {
+  await out();
+  await press("Works");
+  expect(writes).toEqual([{ kind: "comment", text: "Works, now that it's out." }]);
+  expect(chat.tell).not.toHaveBeenCalled();
+  expect(text()).toBe("Marked as working. “Make the button blue”Undo");
+  await press("Undo");
+  expect(writes[1]).toEqual({ kind: "comment", text: "Took back “Works”." });
+  expect(text()).toContain("Did it work?");
+});
+
+it("an answer goes when the Inbox is left, and stays gone after a restart", async () => {
+  await out();
+  await press("Works");
+  row();
+  endShippedAnswers();
+  expect(row()).toBeNull();
+  forgetRows();
+  forgetKept();
+  expect(row()).toBeNull();
+});
+
+it("an answer that lands while the Inbox is closed is still shown once", async () => {
+  await out();
+  await press("Works");
+  endShippedAnswers();
+  expect(text()).toContain("Marked as working.");
+});
+
+it("Not yet puts the note on the task before reopening it, then tells the Concierge", async () => {
+  await out();
+  await writeNote("It is still green");
+  expect(writes).toEqual([{ kind: "comment", text: "Not yet, now that it's out: It is still green" }, { kind: "status", status: "open" }]);
+  expect(chat.tell).toHaveBeenCalledTimes(1);
+  expect(chat.tell.mock.calls[0][1]).toContain("It is still green");
+  expect(chat.tell.mock.calls[0][1]).toContain(`t-1 is open again. It came from msg-${MSG}.`);
+  expect(text()).toBe("Reopened with your note. “Make the button blue”Undo");
+});
+
+it("Undo closes the task again with the reason reopening cleared, and asks afresh", async () => {
+  await out();
+  await writeNote("It is still green");
+  expect(task.close_reason).toBeNull();
+  await press("Undo");
+  expect(writes[2]).toEqual({ kind: "close", reason: "Merged in #12" });
+  expect(task).toMatchObject({ status: "closed", close_reason: "Merged in #12" });
+  expect(chat.tell).toHaveBeenCalledTimes(2);
+  list();
+  await out();
+  expect(text()).toContain("Did it work?");
+});
+
+it("Undo leaves a task alone once work on it has started again", async () => {
+  await out();
+  await writeNote("It is still green");
+  task.status = "in_progress";
+  await press("Undo");
+  expect(task.status).toBe("in_progress");
+  expect(writes).toHaveLength(2);
+  expect(text()).toContain("Work on the task has started again, so it wasn't closed.");
+});
+
+it("adds the note without touching a task someone already reopened, and offers no Undo of theirs", async () => {
+  await out();
+  task.status = "in_progress";
+  await writeNote("It is still green");
+  expect(writes.map((w) => w.kind)).toEqual(["comment"]);
+  expect(text()).toBe("Your note is added. “Make the button blue”Someone had already reopened the task. Your note is on it.");
+});
+
+it("an empty note sends nothing", async () => {
+  await out();
+  await writeNote("  ");
+  expect(writes).toEqual([]);
+  expect(text()).toContain("Say what's still wrong, so an agent can fix it.");
+});
+
+const refused = { kind: "failed", message: "the tracker is locked" };
+const unsure = { kind: "unconfirmed", message: "no answer" };
+
+it.each([["refused", refused, "That wasn't saved."], ["unconfirmed", unsure, "Yoke can't tell whether that was saved."]])("Works %s: says so and keeps asking", async (_n, e, words) => {
+  await out();
+  fail = () => e;
+  await press("Works");
+  expect(text()).toContain("Did it work?");
+  expect(text()).toContain(words);
+  fail = () => null;
+  await press("Works");
+  expect(text()).toContain("Marked as working.");
+});
+
+it("a note that isn't saved reopens nothing and keeps the words", async () => {
+  await out();
+  fail = (w) => (w.kind === "comment" ? refused : null);
+  await writeNote("It is still green");
+  expect(task.status).toBe("closed");
+  expect(row()!.querySelector("textarea")!.value).toBe("It is still green");
+  expect(text()).toContain("That wasn't saved.");
+});
+
+it.each([["refused", refused, "the task wasn't reopened"], ["unconfirmed", unsure, "Yoke can't tell whether the task was reopened"]])("a reopen %s after the note was saved says which half is done, and trying again posts no second note", async (_n, e, words) => {
+  await out();
+  fail = (w) => (w.kind === "status" ? e : null);
+  await writeNote("It is still green");
+  expect(text()).toContain(words);
+  fail = () => null;
+  await press("Reopen the task");
+  expect(writes.map((w) => w.kind)).toEqual(["comment", "status"]);
+  expect(text()).toContain("Reopened with your note.");
+});
+
+it("a reopen that went through though its answer was lost can still be undone with its reason", async () => {
+  await out();
+  fail = (w) => {
+    if (w.kind !== "status") return null;
+    Object.assign(task, { status: "open", close_reason: null });
+    return unsure;
+  };
+  await writeNote("It is still green");
+  fail = () => null;
+  await press("Reopen the task");
+  expect(writes.map((w) => w.kind)).toEqual(["comment"]);
+  await press("Undo");
+  expect(writes[1]).toEqual({ kind: "close", reason: "Merged in #12" });
+});
+
+it("says when the Concierge wasn't told", async () => {
+  await out();
+  chat.tell.mockResolvedValue(false);
+  await writeNote("It is still green");
+  expect(text()).toContain("The task is open again with your note, but the Concierge wasn't told.");
+});
+
+it.each(["Works", "Not yet"])("while %s is being saved, a second press or Cancel does nothing", async (answer) => {
+  await out();
+  let go!: () => void;
+  const held = new Promise<void>((r) => (go = r));
+  const real = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (cmd: string, a: unknown) => { if (cmd === "bead_write") await held; return real(cmd, a); });
+  if (answer === "Works") await press("Works");
+  else await writeNote("It is still green");
+  for (const label of answer === "Works" ? ["Works", "Not yet"] : ["Reopen the task", "Cancel"]) await press(label);
+  expect(row()!.querySelectorAll("[aria-disabled=true]")).toHaveLength(2);
+  // Leaving meanwhile doesn't lose it.
+  endShippedAnswers();
+  go();
+  await settle();
+  await settle();
+  expect(writes.filter((w) => w.kind === "comment")).toHaveLength(1);
+  expect(text()).toContain(answer === "Works" ? "Marked as working." : "Reopened with your note.");
+});
+
+it("Cancel and leaving the Inbox keep a half-written note", async () => {
+  await out();
+  await press("Not yet");
+  const box = row()!.querySelector("textarea")!;
+  box.value = "It is sti";
+  expect(row()!.querySelector("textarea")).toBe(box);
+  await press("Cancel");
+  expect(text()).toContain("Did it work?");
+  endShippedAnswers();
+  await press("Not yet");
+  expect(row()!.querySelector("textarea")!.value).toBe("It is sti");
+});

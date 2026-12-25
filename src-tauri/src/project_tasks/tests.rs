@@ -985,6 +985,23 @@ fn a_whole_tracker_moves_to_a_live_server() {
 }
 
 #[test]
+fn closing_with_a_reason_puts_back_what_a_reopen_cleared() {
+    let server = Fake::default();
+    server.change(
+        "p-1",
+        json!({ "status": "open", "close_reason": null, "labels": ["bug", "needs-you"] }),
+    );
+    let close = crate::beads::Write::Close {
+        reason: " Merged in #12 ".into(),
+    };
+    board::write(&server, "p-1", &close).unwrap();
+    let task = server.task("p-1");
+    assert_eq!(task["status"], "closed");
+    assert_eq!(task["close_reason"], "Merged in #12");
+    assert_eq!(task["labels"], json!(["bug"]));
+}
+
+#[test]
 fn an_answer_the_app_cant_read_is_said_in_its_own_words() {
     use crate::site_deploy::tests::{relay, token};
     for body in ["<html>not json</html>", ""] {
