@@ -464,7 +464,7 @@ shows only when that didn't happen, and asks the person to log in again.
    with 4001. A guest's `device` is ignored.
    The token's user must be the host or a member who redeemed an invite, and
    still in the room's org. Close codes: 4001 no auth in time, a bad token, or
-   not in this room; 4003 the host removed this member; 4004 not a member of the org; 4013 Clerk unreachable (retry); 4005 the host deleted the room (also sent at once, before auth, to a socket that connects after the delete).
+   not in this room; 1009 more than 16 KB sent before signing in; 4003 the host removed this member; 4004 not a member of the org; 4013 Clerk unreachable (retry); 4005 the host deleted the room (also sent at once, before auth, to a socket that connects after the delete).
    Final, so clients stop reconnecting and say why: 4003, 4004, 4005, and a 4001
    "unauthorized" (a removed member's token now names no member).
 2. The relay answers `{"v":1,"type":"hello","member","role","admitted","access"?,"host","seq"}`
@@ -848,7 +848,8 @@ A revoked key never pairs or connects again. Deleting the account revokes every 
 2. Within 5 s, send `{"type":"auth","node":"<id>","sig"}`, `sig` the node's signature over
    `yoke-node-connect/1\n<server>\n<user>\n<node>\n<nonce>`. `<server>` is the origin the node dialed
    (`https://yoke.is`), which must be this server's, so no server can pass on another's challenge and sign in there
-   as the node. 4001 for a key that isn't the node's or another server's name, 4003 for a revoked one.
+   as the node. 4001 for a key that isn't the node's or another server's name, 4003 for a revoked one,
+   1009 for more than 16 KB.
 3. The server answers `{"type":"hello","node","ping_ms","offline_ms","lease_ms"}`.
 4. Send `{"type":"ping"}` every `ping_ms` (default 15 s, `NODE_PING_SECONDS`); each is answered
    `{"type":"pong","at"}`. After `offline_ms` (default 45 s, `NODE_OFFLINE_SECONDS`, never under two pings) with
@@ -921,9 +922,9 @@ SHA-256(`sign_pub`) in hex. Every route takes a Clerk access token.
 Socket `GET /api/mail/macs/<id>/ws`: the relay sends `{"type":"challenge","nonce"}`;
 within 5 s the Mac sends `{"type":"auth","token","sig"}`, where `sig` signs
 `yoke-mail-auth-v1\0<id>\0<nonce>`. The token must be the Mac's owner's, and the
-signature the Mac's own key: either alone closes the socket with 4001. The relay
-answers `{"type":"hello","mac"}` and replays every unacked row in order. 4002
-closes it when the token expires.
+signature the Mac's own key: either alone closes the socket with 4001, and more
+than 16 KB with 1009. The relay answers `{"type":"hello","mac"}` and replays
+every unacked row in order. 4002 closes it when the token expires.
 
 - Send `{"type":"mail","to","id","body"}`: `id` a ULID, `body` at most 64 KiB.
   The answer is `{"type":"sent","id","to"}` or `{"type":"error","id","error"}`

@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { askedOf, ClerkUnavailable, countsForDomains, domainsSetUp, inviteAddress, membership, NotItsWord, profile, verifiedAt, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
-import { bytesExactly, jsonWithin } from "./body";
+import { bytesExactly, jsonWithin, pastSignIn } from "./body";
 import {
   DEVICE_CHAIN_TABLE, EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, chainRows, declineRevocation, forgetDomainChains, forgetMemberKeys, hasChain, isDevice, isEpoch, isMember, keyRows, noteChainDomain, putEpoch,
   readChainRows, readEpochs, readKeyRows, writeChainRows, writeKeyRows,
@@ -2559,6 +2559,7 @@ export class Room extends DurableObject<RoomEnv> {
     // Not readyState: a client's own close leaves the frames it sent before it still to be read.
     const att = ws.deserializeAttachment() as Attachment;
     if (att.closed) return;
+    if (!att.member && pastSignIn(message)) return shut(ws, 1009, "sign in first");
     let msg: Record<string, unknown>;
     try {
       if (typeof message !== "string") throw new Error("binary");

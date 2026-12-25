@@ -101,6 +101,18 @@ describe("a node's connection", () => {
     expect(await conn.closed).toBe(4009);
   });
 
+  it("signs in with up to 16 KB, and is closed for more", async () => {
+    const ana = await person("ana");
+    const k = await nodeKey();
+    const { body: { node } } = await pair(ana, k);
+    const fits = await connect(ana.user, node.id, k, ana.user, undefined, 16_384);
+    await fits.until("hello");
+    expect(await (await connect(ana.user, node.id, k, ana.user, undefined, 16_385)).closed).toBe(1009);
+    // Signed in, a frame may be longer.
+    fits.ws.send(JSON.stringify({ type: "ping" }).padEnd(20_000));
+    await fits.until("pong");
+  });
+
   it("refuses its challenge signed for another server, so no server can sign in here as the node", async () => {
     const ana = await person("ana"), k = await nodeKey();
     const { body: { node } } = await pair(ana, k);
