@@ -296,6 +296,18 @@ mod tests {
     }
 
     #[test]
+    fn what_another_mac_spent_on_the_task_is_unknown_here() {
+        let Some(t) = rig() else { return };
+        t.bd(&["update", "tt-1", "--set-metadata", "used_tries=1", "--json"]);
+        t.transcript(MAIN, &[said("m1", "claude-opus-5-6", 50_000)]);
+        let (_, out) = t.run(false, &["tt-1", "Second"]);
+        assert!(
+            out.contains("try 2 of 3, an unknown amount of $25"),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn a_task_it_cant_read_counts_nothing_and_isnt_called_out_of_budget() {
         let Some(t) = rig() else { return };
         let (code, out) = t.run(false, &["tt-9", "First"]);
