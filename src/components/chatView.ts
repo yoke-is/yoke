@@ -9,6 +9,7 @@ import { chatPreferencePerson } from "../agentChatPreference";
 import { agentPill, agentReferences, pillWords, repaintAgentPills } from "./agentReference";
 import { mentionedAgent, seenAgents, type MentionWorld } from "../agentMentionLogic";
 import { agents, autoRetire } from "../agents";
+import { readsSame, setClocks } from "../arrivalRedraw";
 import { openLive } from "./liveView";
 import { openAgentPanel } from "./agentPanel";
 import { messagePill, messageReferences } from "./messageReference";
@@ -899,9 +900,11 @@ function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Tu
         const after: Replay[] = [];
         const nodes = [...turn(p, t, known, after, group).childNodes];
         const was = drawn?.turns.get(t.id);
-        // Drawn the same as last time: the nodes on the page stay, so the message being read is never
-        // replaced, and with them the replays that point at them.
-        k = was && sameNodes(was.nodes, nodes) ? { key, nodes: was.nodes, after: was.after } : { key, nodes, after };
+        // Drawn the same as last time, but for its clocks: the nodes on the page stay, so the message
+        // being read is never replaced, and with them the replays that point at them.
+        const same = was && sameNodes(was.nodes, nodes);
+        if (same) was.nodes.forEach((n, i) => setClocks(n, nodes[i]));
+        k = same ? { key, nodes: was.nodes, after: was.after } : { key, nodes, after };
       }
       now.set(t.id, k);
       return k;
@@ -929,9 +932,9 @@ function sameAsBefore(col: HTMLElement, nodes: Child[]): Child[] {
   });
 }
 
-/** Whether two draws of a turn made the same nodes. */
+/** Whether two draws of a turn made the same nodes, but for how far its clocks have moved. */
 function sameNodes(was: Node[], now: Node[]): boolean {
-  return was.length === now.length && was.every((n, i) => n.isEqualNode(now[i]));
+  return was.length === now.length && was.every((n, i) => readsSame(n, now[i]));
 }
 
 const ids = new WeakMap<object, number>();

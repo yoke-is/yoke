@@ -117,6 +117,44 @@ async function run(engine) {
     assert.equal(lost, 0, `${engine.name()}: the message being read stayed drawn in every frame`);
     assert.ok(sameNode, `${engine.name()}: the arrivals redrew the thread without replacing the message being read`);
     assert.ok(Math.abs(end.top - (start.top + wheeled)) <= 1, `${engine.name()}: the message being read moved ${(end.top - start.top).toFixed(1)}px, the wheel ${wheeled}px`);
+
+    // A message waiting for its answer: redraws that each land on a new second of its clock move the
+    // clock alone, and a smooth scroll under way runs its full length.
+    const waits = await page.evaluate(async (id) => {
+      const { call, render } = await import('/src/app.ts');
+      const { chat } = await import('/src/chat.ts');
+      const until = async (f) => { for (const end = performance.now() + 15_000; !f() && performance.now() < end;) await new Promise((r) => setTimeout(r, 50)); return f(); };
+      const t = document.querySelector('.thread');
+      await call('chat_record', { id, event: { type: 'sent', id: 'waits', at: Date.now(), to: id, label: 'Concierge', text: 'Anyone there?' } });
+      const msg = () => t.querySelector('[data-msg="waits"]');
+      const clock = () => msg()?.parentElement.querySelector('[data-since]') ?? null;
+      // Its first reply poll can change what the wait line says, once.
+      if (!(await until(() => clock() && chat.stillAsking.has(id)))) return { ready: false };
+      await new Promise((r) => setTimeout(r, 500));
+      const [node, face, before] = [msg(), clock(), clock().textContent];
+      t.scrollTop = t.scrollHeight - t.clientHeight - 600;
+      await new Promise((r) => setTimeout(r, 500));
+      const from = t.scrollTop;
+      const frames = [];
+      let raf;
+      const tick = () => { frames.push(t.scrollTop); raf = requestAnimationFrame(tick); };
+      const now = Date.now;
+      let ahead = 0;
+      Date.now = () => now() + ahead;
+      t.scrollBy({ top: 300, behavior: 'smooth' });
+      tick();
+      for (let n = 0; n < 4; n++) { await new Promise((r) => setTimeout(r, 40)); ahead += 1000; render(); }
+      const after = clock()?.textContent;
+      await new Promise((r) => setTimeout(r, 1200));
+      cancelAnimationFrame(raf);
+      Date.now = now;
+      return { ready: true, sameMessage: node === msg(), sameClock: face === clock(), before, after, moved: Math.round(t.scrollTop - from), back: frames.some((y, i) => i > 0 && y < frames[i - 1] - 1) };
+    }, ID);
+    console.log(`${engine.name()}: a waiting message redrawn on new seconds, ${JSON.stringify(waits)}`);
+    assert.ok(waits.ready, `${engine.name()}: the waiting message shows its clock`);
+    assert.ok(waits.sameMessage && waits.sameClock, `${engine.name()}: a new second leaves the waiting message in place`);
+    assert.notEqual(waits.after, waits.before, `${engine.name()}: its clock moved on`);
+    assert.ok(Math.abs(waits.moved - 300) <= 1 && !waits.back, `${engine.name()}: the smooth scroll ran its full length (${waits.moved} of 300)`);
     assert.deepEqual(errors, [], `${engine.name()}: no page errors`);
   } finally {
     await browser.close();

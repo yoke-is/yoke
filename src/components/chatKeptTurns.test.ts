@@ -159,16 +159,30 @@ it("rebuilds every turn when something it is drawn from changes: task ids, the r
   expect(chatView(project).querySelector('[data-msg="a#0"]')).toBe(before);
 });
 
-it("never keeps a turn still waiting for its answer: its clock and wait line are redrawn", async () => {
-  const { msg } = await setup([asked("w", Date.now() - 1000, "Anyone?")]);
-  const first = msg("w")!;
-  const wait = (m: HTMLElement) => m.parentElement?.textContent ?? "";
-  const was = wait(first);
-  vi.setSystemTime(Date.now() + 10 * 60_000);
+it("moves only the clock of a waiting message when a redraw lands on a new second", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: 1_700_000_000_000 });
   try {
-    const now = msg("w")!;
-    expect(wait(now)).not.toBe(was);
-    expect(now).not.toBe(first);
+    const { msg } = await setup([asked("w", Date.now() - 1000, "Anyone?")]);
+    const first = msg("w")!;
+    const wait = () => first.parentElement!.querySelector<HTMLElement>(".working")!;
+    const line = wait();
+    const clock = line.querySelector("[data-since]")!;
+    expect(clock.textContent).toBe("1 s");
+    vi.setSystemTime(1_700_000_002_000);
+    expect(msg("w")).toBe(first);
+    expect(wait()).toBe(line);
+    expect(line.querySelector("[data-since]")).toBe(clock);
+    expect(clock.textContent).toBe("3 s");
+    // Words beside the clock that change still draw the message again.
+    const { chat } = await import("../chat");
+    chat.pollError.set("w", "offline");
+    try {
+      const again = msg("w")!;
+      expect(again).not.toBe(first);
+      expect(again.parentElement!.textContent).toContain("can't check for a reply right now (offline)");
+    } finally {
+      chat.pollError.delete("w");
+    }
   } finally {
     vi.useRealTimers();
   }
