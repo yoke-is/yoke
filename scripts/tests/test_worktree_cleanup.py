@@ -1633,7 +1633,7 @@ class ProjectTest(unittest.TestCase):
             report = self.look()
             self.assertEqual((report["items"], report["failed"]), ([], [f"acme/app: a swarm that isn't open has its folder in it: {place}"]))
         # And a Mac that doesn't list its swarms has nothing cleared.
-        for said in ("{}", '{"kitchens":[{"id":"k1"}]}', "[]", ""):
+        for said in ("{}", '{"kitchens":[{"id":"k1"}]}', '{"kitchens":[{"id":"k1","cwd":"/x","running":false}]}', "[]", ""):
             with patch.object(cleanup, "run", side_effect=lambda args, cwd: said if args == ["kitchen", "ls"] else self.fake_run(args, cwd)):
                 report = self.look()
             self.assertEqual((report["items"], len(report["failed"])), ([], 1), said)
@@ -1693,12 +1693,17 @@ class ProjectTest(unittest.TestCase):
         gone = self.home / "gone"
         for text, why in ((f"\n{gone}\n", f"the tracker swarm blue claims from can't be read: {gone}"),
                           ("\nprojects\n", "the tracker swarm blue claims from can't be told: projects"),
-                          ("\n~/projects\n", "the tracker swarm blue claims from can't be told: ~/projects")):
+                          ("\n~/projects\n", "the tracker swarm blue claims from can't be told: ~/projects"),
+                          # A shell goes back by name here, and a program through the link.
+                          (f"\n{gone}/../lib\n", f"the tracker swarm blue claims from can't be told: {gone}/../lib")):
             with self.subTest(text=text):
                 self.claims("blue", text)
                 report = self.look()
                 self.assertEqual((report["items"], report["failed"]), ([], [f"acme/app: {why}"]))
-        for text in (b"\n/a\0b\n", b"\n/\xff\n", f"\n{gone}\r\n".encode()):
+        # A return at a line's end is part of the name to the shell too.
+        here = self.home / "here"
+        self.trackers[str(here)] = [{"id": "x-1", "status": "closed", "issue_type": "task"}]
+        for text in (b"\n/a\0b\n", b"\n/\xff\n", f"\n{here}\r\n".encode()):
             with self.subTest(text=text):
                 self.claims("blue", text)
                 report = self.look()

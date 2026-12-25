@@ -303,7 +303,7 @@ def claims_from(name):
     except OSError:
         raise ValueError(f"what swarm {name} claims from can't be read") from None
     folder = os.fsdecode(lines[1]).strip(" \t") if len(lines) > 1 else ""
-    if folder and not folder.startswith("/"):
+    if folder and (not folder.startswith("/") or ".." in folder.split("/")):
         raise ValueError(f"the tracker swarm {name} claims from can't be told: {folder}")
     return Path(folder) if folder else None
 
