@@ -35,6 +35,11 @@ const MADE: &str = "made";
 /// How long one `hdiutil` run may take before it is ended.
 const HDIUTIL_LIMIT: Duration = Duration::from_secs(120);
 
+/// How many looks in a row at `hdiutil`'s list must miss an image before it counts as not attached,
+/// and how far apart they are.
+const LOOKS: usize = 3;
+const LOOK_GAP: Duration = Duration::from_millis(100);
+
 /// Where an image's keys are kept: the Keychain in the app, a stand-in in tests.
 pub trait Keys {
     fn get(&self, id: &str) -> Result<Option<Vec<u8>>, String>;
@@ -125,6 +130,12 @@ impl Hdiutil {
 impl Hdiutil {
     /// The device `bundle` is attached as, if it is.
     fn attached(bundle: &Path) -> Result<Option<String>, String> {
+        seen_attached(|| Self::listed(bundle), LOOK_GAP)
+    }
+
+    /// The device `bundle` has in one look at the list, which can miss an attached image
+    /// ([`seen_attached`]).
+    fn listed(bundle: &Path) -> Result<Option<String>, String> {
         let list = crate::exec::run(crate::exec::Spec {
             program: "/usr/bin/hdiutil",
             args: &["info".into(), "-plist".into()],
@@ -139,6 +150,25 @@ impl Hdiutil {
         }
         device_of(&list.stdout, bundle)
     }
+}
+
+/// What [`LOOKS`] looks say, `gap` apart. While any other image is being opened or closed,
+/// `hdiutil info` can leave out one that is open, and still succeed. The next look has it again. So
+/// one look that finds the image settles it, and only all of them missing it mean it isn't attached:
+/// taking an unlocked image for a locked one would leave it open without its key.
+fn seen_attached(
+    look: impl Fn() -> Result<Option<String>, String>,
+    gap: Duration,
+) -> Result<Option<String>, String> {
+    for n in 0..LOOKS {
+        if n > 0 {
+            std::thread::sleep(gap);
+        }
+        if let Some(device) = look()? {
+            return Ok(Some(device));
+        }
+    }
+    Ok(None)
 }
 
 /// The device `bundle` is attached as in `list`, which `hdiutil info -plist` wrote.
