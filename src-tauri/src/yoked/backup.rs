@@ -234,7 +234,7 @@ impl Backup {
     }
 
     /// The owner is to be asked whether work may go to `remote`, unless they were: what to log.
-    fn ask(&mut self, project: &str, remote: &str) -> Option<Value> {
+    pub(super) fn ask(&mut self, project: &str, remote: &str) -> Option<Value> {
         if self.saved.asks.get(project).is_some_and(|r| r == remote) {
             return None;
         }
@@ -249,7 +249,7 @@ impl Backup {
     }
 
     /// Work is to go to `remote` now. A question about another is over.
-    fn goes_to(&mut self, project: &str, remote: &str) {
+    pub(super) fn goes_to(&mut self, project: &str, remote: &str) {
         if self.saved.goes.get(project).is_some_and(|r| r == remote) {
             return;
         }
@@ -652,7 +652,8 @@ fn look(shared: &Arc<Shared>, id: &str, again: Duration, until: Option<Instant>)
         Ok(Pushed::Ask) if s.backup.refused(&take.project, &repo.remote) => Some(REFUSED),
         Ok(Pushed::Ask) if wip.public(&take.project).as_ref() == Some(&repo.remote) => {
             s.backup.tried.remove(id);
-            return;
+            drop(s);
+            return look(shared, id, again, until);
         }
         Ok(Pushed::Ask) => {
             if let Some(said) = s.backup.ask(&take.project, &repo.remote) {

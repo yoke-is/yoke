@@ -782,3 +782,36 @@ fn an_earlier_push_that_lands_late_doesnt_hide_a_last_commit_that_didnt_go() {
     assert_eq!(r.on_remote("t-1"), one);
     assert!(!r.why().is_empty(), "still so once finished");
 }
+
+#[test]
+fn a_yes_given_during_the_last_look_lets_that_last_commit_go() {
+    let _one = HOLDS.lock().unwrap_or_else(|e| e.into_inner());
+    // Only the finish looks.
+    let slow = Every {
+        look: Duration::from_secs(3600),
+        ..NEVER_AGAIN
+    };
+    let mut r = project(public, slow);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    HELD.store(true, Ordering::SeqCst);
+    CAME.store(false, Ordering::SeqCst);
+    let remote = r.at("remote.git").to_string_lossy().into_owned();
+    {
+        // Another task's work was asked about.
+        let mut n = r.n.shared.lock();
+        n.backup.goes_to(&r.room, &remote);
+        n.backup.ask(&r.room, &remote);
+        n.backup.seen = |_, _| held_until_let_go(Visibility::Public);
+    }
+    let c = commit(&a.folder, "one");
+    a.ask("finish_task", json!({"task": "t-1"}));
+    s.serve_until("the last look", &|| CAME.load(Ordering::SeqCst));
+    assert_eq!(r.may_go("w1", true)["ok"], true);
+    HELD.store(false, Ordering::SeqCst);
+    let finish = s.until("finish");
+    assert_eq!(r.on_remote("t-1"), c);
+    s.answer(&finish, 200, json!({"task": "t-1"}));
+    assert_eq!(s.hears(&a)["ok"], true);
+}
