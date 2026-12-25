@@ -334,7 +334,7 @@ export function offFence(text: string, at: number, words: string, gone = ""): (D
     const { quote } = fenceTail(lead);
     // In a quote, each line gets its marks unless it came with them. The first one's can have stayed.
     const marks = new RegExp(`^(?: {0,3}>(?: |$)){${quote.split(">").length - 1}}`);
-    const lines = words.replace(quote ? /\n[ >]*$/ : /\n$/, "").split("\n").map((l) => (quote ? l.replace(marks, "") : l));
+    const lines = (first ? words.replace(/^\n/, "") : words).replace(quote ? /\n[ >]*$/ : /\n$/, "").split("\n").map((l) => (quote ? l.replace(marks, "") : l));
     const code = lines.map((l, i) => (i || first || at === line.start ? quote + l : l)).join("\n");
     const to = at + first.length + code.length;
     return { start: at, end: at, insert: first + code + (broke || ""), from: to, to, beside: null };
@@ -361,7 +361,7 @@ export function typedOnFence(was: string, text: string, caret: number, ends: End
   const at = Math.max(0, Math.min(same, caret - 1));
   const words = text.slice(at, text.length - after);
   const off = offFence(text.slice(0, at) + text.slice(text.length - after), at, words, was.slice(at, was.length - after));
-  if (!off) return null;
+  if (!off || was === text || off.insert === text.slice(off.start, off.end + words.length)) return null;
   const edit = { start: off.start, end: off.end + words.length, insert: off.insert, from: off.from, to: off.to };
   return { edit, ends: endsAfter(ends, edit, "", false) };
 }

@@ -207,6 +207,8 @@ it("pastes words at the top of a code block above it, and a language or code whe
   expect(paste("> ```\n> ¦npm ci\n> ¦```", "> npm i\n> npm test\n> ")).toBe("> ```\n> npm i\n> npm test¦\n> ```");
   // So does a first line picked with the line break before it.
   expect(paste("```js¦\nnpm ci¦\n```", "yarn add x")).toBe("```js\nyarn add x¦\n```");
+  expect(paste("```js¦\nnpm ci¦\n```", "\nyarn add x")).toBe("```js\nyarn add x¦\n```");
+  expect(paste("> ```¦\n> npm ci¦\n> ```", "\n> yarn")).toBe("> ```\n> yarn¦\n> ```");
   expect(paste("> ```¦\n> npm ci¦\n> ```", "yarn add x\nyarn")).toBe("> ```\n> yarn add x\n> yarn¦\n> ```");
   // Over a selection, as with its words gone.
   expect(paste("```¦js¦\nnpm ci\n```", "Please run:\nthen tell me")).toBe("Please run:\nthen tell me¦\n```\nnpm ci\n```");

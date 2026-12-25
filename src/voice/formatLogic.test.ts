@@ -618,6 +618,10 @@ describe("a code block", () => {
   it("moves words put in, over a selection too", () => {
     expect(typedOnFence("```\na\n```", "```R t\na\n```", 6, [])?.edit).toEqual({ start: 0, end: 6, insert: "R t\n```", from: 3, to: 3 });
     expect(typedOnFence("```js\na\n```", "```R t\na\n```", 6, [])?.edit).toEqual({ start: 0, end: 6, insert: "R t\n```", from: 3, to: 3 });
+    // Nothing to change is no edit, which would cost a step of Undo.
+    expect(typedOnFence("```js\nnpm ci\n```", "```js\n\n```", 6, [])).toBeNull();
+    expect(typedOnFence("```\nnpm ci\n```", "```\n\n```", 5, [])).toBeNull();
+    expect(typedOnFence("```\n\n```", "```\n\n```", 4, [])).toBeNull();
     // The last line of code, picked with its line break, stays code: its first letter typed again too.
     for (const c of ["x", "n", " "]) {
       expect(typedOnFence("```\nnpm ci\n```", `\`\`\`\n${c}\`\`\``, 5, [])?.edit).toEqual({ start: 4, end: 5, insert: `${c}\n`, from: 5, to: 5 });
