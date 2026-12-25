@@ -6,6 +6,8 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 pub(super) const MARKER: &str = "<!-- yoke:agent-chat -->";
+/// The receipt of a request a Stop kept from going.
+const HELD: &str = "held";
 const MAX_IN_FLIGHT: usize = 8;
 /// How many earlier thread posts a thread post carries, and their most bytes.
 const THREAD_HISTORY_POSTS: usize = 20;
@@ -384,7 +386,12 @@ impl Threads {
                 reply_to: None,
                 thread: None,
                 ..
-            } if file == &post.file && old.as_ref().is_none_or(|old| old == &hash) => Some(id),
+            } if file == &post.file
+                && old.as_ref().is_none_or(|old| old == &hash)
+                && !self.held_by_stop(id) =>
+            {
+                Some(id)
+            }
             _ => None,
         }) {
             let result_id = format!("not-delivered-{id}");
@@ -482,7 +489,7 @@ impl Threads {
         )[..32]
             .to_string();
         let sent = |events: &[Event], to: &AgentPeer| {
-            events.iter().any(|e| matches!(e, Event::AgentChat { thread: Some(p), to: t, reply_to: None, .. } if p == &post_id && t == to))
+            events.iter().any(|e| matches!(e, Event::AgentChat { id, thread: Some(p), to: t, reply_to: None, .. } if p == &post_id && t == to && !self.held_by_stop(id)))
         };
         let routes: Vec<_> = routes
             .into_iter()
@@ -736,6 +743,21 @@ impl Threads {
             self.append(&source.id, &[event])?;
         }
         match transport.send(&route.project, &route.cook, &message) {
+            // It certainly didn't go, so the file stays queued and goes under a new id after Resume,
+            // as one a Stop met before it was recorded.
+            Err(BridgeError::NotDelivered(_))
+                if !message.from.person
+                    && resend_of.is_none()
+                    && crate::remote_recovery::running(bridge).is_err() =>
+            {
+                crate::store::write_json(&self.dispatch_path(&id), &HELD)?;
+                self.not_sent_note(
+                    &source.id,
+                    &id,
+                    "Agent message was not delivered: everything was stopped. Yoke sends it after Resume, so don't submit it again.",
+                )?;
+                return Ok(false);
+            }
             Err(error) => {
                 eprintln!("yoke: agent request {id}: {error}");
                 if matches!(error, BridgeError::NotDelivered(_)) {
@@ -959,6 +981,34 @@ impl Threads {
     }
 
     fn not_delivered_note(&self, thread: &str, request: &str, attention: bool) -> Result<()> {
+        let events = self.load(thread)?;
+        let recipient = events.iter().find_map(|event| match event {
+            Event::AgentChat {
+                id,
+                to,
+                reply_to: None,
+                ..
+            } if id == request => Some(to),
+            _ => None,
+        });
+        let recipient = recipient.ok_or_else(|| invalid("missing agent request"))?;
+        let check = if recipient.session {
+            format!(
+                "Yoke couldn't write to {}'s inbox. Check ~/.yoke/sessions on its Mac",
+                recipient.name
+            )
+        } else {
+            format!("Check {}'s live screen", recipient.name)
+        };
+        let mark = match attention {
+            true => "<!-- yoke:needs-answer -->\n",
+            false => "",
+        };
+        self.not_sent_note(thread, request, &format!("{mark}Agent message was not delivered. {check} before submitting a new request. It was not resent automatically."))
+    }
+
+    /// Closes `request` in `thread` with `text`, which says why it didn't go; once.
+    fn not_sent_note(&self, thread: &str, request: &str, text: &str) -> Result<()> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let events = self.load(thread)?;
         let id = format!("not-delivered-{request}");
@@ -968,37 +1018,53 @@ impl Threads {
         {
             return Ok(());
         }
-        let Some((to, recipient)) = events.iter().find_map(|event| match event {
+        let Some(to) = events.iter().find_map(|event| match event {
             Event::AgentChat {
                 id,
                 from,
-                to,
                 reply_to: None,
                 ..
-            } if id == request => Some((from.clone(), to)),
+            } if id == request => Some(from.clone()),
             _ => None,
         }) else {
             return Err(invalid("missing agent request"));
         };
-        let check = if recipient.session {
-            format!(
-                "Yoke couldn't write to {}'s inbox. Check ~/.yoke/sessions on its Mac",
-                recipient.name
-            )
-        } else {
-            format!("Check {}'s live screen", recipient.name)
-        };
-        self.append(thread, &[Event::AgentChat {
-            id, at: now_ms(), from: AgentPeer { name: "Yoke".into(), project: thread.into(), mac: None, session: false, person: false }, to,
-            text: format!("{}Agent message was not delivered. {check} before submitting a new request. It was not resent automatically.", if attention { "<!-- yoke:needs-answer -->\n" } else { "" }),
-            file: None, reply_to: Some(request.into()), is_final: true, request_hash: None, activity: None, observed: None, resend_of: None, thread: None,
-        }])?;
+        self.append(
+            thread,
+            &[Event::AgentChat {
+                id,
+                at: now_ms(),
+                from: AgentPeer {
+                    name: "Yoke".into(),
+                    project: thread.into(),
+                    mac: None,
+                    session: false,
+                    person: false,
+                },
+                to,
+                text: text.into(),
+                file: None,
+                reply_to: Some(request.into()),
+                is_final: true,
+                request_hash: None,
+                activity: None,
+                observed: None,
+                resend_of: None,
+                thread: None,
+            }],
+        )?;
         Ok(())
     }
 
-    /// A receipt is `true` or `{"ticket": …}` once kitchen took the request, `false` otherwise.
+    /// A receipt is `true` or `{"ticket": …}` once kitchen took the request, [`HELD`] when a Stop
+    /// kept it from going, `false` otherwise.
     fn receipt(&self, id: &str) -> Option<serde_json::Value> {
         serde_json::from_slice(&fs::read(self.dispatch_path(id)).ok()?).ok()
+    }
+
+    /// Whether a Stop held request `id` back, so its file still has to go.
+    fn held_by_stop(&self, id: &str) -> bool {
+        self.receipt(id).is_some_and(|receipt| receipt == HELD)
     }
 
     /// The ticket request `id` became in its recipient's swarm, when the receipt names one.
@@ -1306,6 +1372,98 @@ mod tests {
             .filter(|e| matches!(e, Event::Posted { text, .. } if text.starts_with("Held:")))
             .count();
         assert_eq!(notes, 2);
+    }
+
+    #[test]
+    fn a_stop_pressed_during_a_send_keeps_the_request_from_the_other_agent() {
+        use crate::agent_transport::{Message, Ssh, Transport};
+        /// Presses Stop once every check before the send has passed.
+        struct Stopping<'a>(&'a crate::bridge::tests::Rig);
+        impl Transport for Stopping<'_> {
+            fn send(&self, to: &Project, cook: &str, m: &Message) -> Result<Option<String>> {
+                fs::write(self.0.stop_file(), "").unwrap();
+                Ssh::new(&self.0.bridge).send(to, cook, m)
+            }
+        }
+        for (host, thread, note) in [
+            ("local", false, "Yoke sends it after Resume"),
+            ("local", true, "Yoke sends it after Resume"),
+            ("box", false, "could not confirm delivery"),
+        ] {
+            let rig = crate::bridge::tests::Rig::new();
+            let source = rig.project(host, "ad", "/");
+            let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
+            let target = rig.project(host, "ap", "/");
+            rig.bridge.store().set_chief(&target.id, "AP").unwrap();
+            let t = Threads::new(rig.bridge.store().dir());
+            let post = Outgoing {
+                file: "ask.md".into(),
+                text: format!(
+                    "{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP check the login page\",\"thread\":{thread}}}"
+                ),
+            };
+            let running = || !rig.stop_file().exists();
+            let send = |to: &dyn Transport| {
+                t.agent_outbox_with_transport(&rig.bridge, &source, &post, &running, to)
+                    .unwrap()
+            };
+            if host == "local" {
+                assert!(!send(&Stopping(&rig)), "the file stays queued");
+            } else {
+                rig.stop_while_connecting("check the login page");
+                assert!(send(&Ssh::new(&rig.bridge)));
+            }
+            assert!(rig.stop_file().exists(), "{host}: Stop was pressed");
+            assert_eq!(rig.tickets(), 0, "{host}");
+            let events = t.load(&source.id).unwrap();
+            assert!(
+                events.iter().any(|e| matches!(e,
+                    Event::AgentChat { text, .. } | Event::Posted { text, .. } if text.contains(note))),
+                "{host}: {events:?}"
+            );
+            // After Resume what certainly didn't go does, once; what may have gone doesn't.
+            fs::remove_file(rig.stop_file()).unwrap();
+            for _ in 0..2 {
+                assert!(send(&Ssh::new(&rig.bridge)), "{host}");
+                assert_eq!(rig.tickets(), usize::from(host == "local"), "{host}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_request_refused_while_handoffs_are_held_isnt_said_to_be_stopped_or_sent_again() {
+        use crate::agent_transport::{Message, Transport};
+        /// Handoffs are held as the recipient's swarm refuses the request.
+        struct Refused<'a>(&'a std::cell::Cell<bool>);
+        impl Transport for Refused<'_> {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                self.0.set(true);
+                Err(BridgeError::NotDelivered("refused".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let threads = Threads::new(rig.bridge.store().dir());
+        let post = Outgoing {
+            file: "ask.md".into(),
+            text: format!("{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP hello\"}}"),
+        };
+        let held = std::cell::Cell::new(false);
+        assert!(threads
+            .agent_outbox_with_transport(
+                &rig.bridge,
+                &source,
+                &post,
+                &|| !held.get(),
+                &Refused(&held)
+            )
+            .unwrap());
+        let events = threads.load(&source.id).unwrap();
+        assert!(
+            events.iter().any(|e| matches!(e,
+                Event::AgentChat { text, .. } if text.contains("It was not resent automatically"))),
+            "{events:?}"
+        );
     }
 
     #[test]

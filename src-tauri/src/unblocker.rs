@@ -430,10 +430,17 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
         port.save(state)?;
         return current.map(|_| ());
     }
-    *state = next;
+    let before = std::mem::replace(state, next);
     let sent = port.dispatch(p, &id, &prompt(&blocked, sweep, handoff));
-    if sent.is_ok() {
-        eprintln!("yoke: automatic review {id} queued for project {}", p.id);
+    match &sent {
+        Ok(()) => eprintln!("yoke: automatic review {id} queued for project {}", p.id),
+        // Held back by a Stop: nobody has it, so there is nothing to wait for or cancel after
+        // Resume.
+        Err(BridgeError::NotDelivered(_)) => {
+            port.save(&before)?;
+            *state = before;
+        }
+        Err(_) => {}
     }
     sent
 }
@@ -717,6 +724,7 @@ mod tests {
         sent: RefCell<Vec<(String, String)>>,
         saved: RefCell<Vec<State>>,
         fail_send: Cell<bool>,
+        hold_send: Cell<bool>,
         fail_cancel: Cell<bool>,
         done: Cell<bool>,
         flip_policy: Cell<bool>,
@@ -767,7 +775,9 @@ mod tests {
                 Some(id)
             );
             self.sent.borrow_mut().push((id.into(), text.into()));
-            if self.fail_send.get() {
+            if self.hold_send.get() {
+                Err(BridgeError::NotDelivered("stopped".into()))
+            } else if self.fail_send.get() {
                 Err(BridgeError::Timeout("unknown delivery".into()))
             } else {
                 Ok(())
@@ -827,6 +837,7 @@ mod tests {
             sent: RefCell::default(),
             saved: RefCell::default(),
             fail_send: Cell::new(false),
+            hold_send: Cell::new(false),
             fail_cancel: Cell::new(false),
             done: Cell::new(false),
             flip_policy: Cell::new(false),
@@ -1083,6 +1094,21 @@ mod tests {
         port.fail_send.set(false);
         step(&port, &mut restored, &project(), 200).unwrap();
         assert_eq!(port.sent.borrow().len(), 1);
+    }
+    #[test]
+    fn a_review_a_stop_held_back_goes_after_resume_with_nothing_to_cancel() {
+        let port = fake(vec![task("blocked", "open", &["needs-you"])]);
+        port.hold_send.set(true);
+        let mut state = State::default();
+        assert!(step(&port, &mut state, &project(), 100).is_err());
+        let saved = |s: &State| serde_json::to_value(s).unwrap();
+        assert_eq!(saved(&state), saved(&State::default()));
+        assert_eq!(saved(port.saved.borrow().last().unwrap()), saved(&state));
+        port.hold_send.set(false);
+        port.generation.set(1);
+        step(&port, &mut state, &project(), 200).unwrap();
+        assert_eq!(port.sent.borrow().len(), 2);
+        assert_eq!(port.cancels.get(), 0);
     }
     #[test]
     fn completed_reviews_wait_but_a_new_policy_cancels_stale_work() {
@@ -1863,6 +1889,36 @@ mod roundtrip_tests {
             .expires = 0;
         assert!(controller.may_hand_off("concierge"));
         stop::Halt::halt(&controller);
+    }
+
+    #[test]
+    fn a_stop_pressed_as_a_scheduled_review_goes_keeps_it_from_the_agent() {
+        for host in ["local", "box"] {
+            let rig = crate::bridge::tests::Rig::new();
+            let p = rig.project(host, "chef", "/work/chef");
+            if host == "local" {
+                std::fs::write(rig.stop_file(), "").unwrap();
+            } else {
+                rig.stop_while_connecting("Review blocked tasks");
+            }
+            let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+            let sent = rig.bridge.send_background_review(
+                &p,
+                &store::new_id(),
+                "Review blocked tasks",
+                &threads,
+            );
+            assert!(rig.stop_file().exists(), "{host}: Stop was pressed");
+            assert_eq!(rig.tickets(), 0, "{host}");
+            // Only one cut off on its way may have arrived.
+            assert!(
+                match host {
+                    "local" => matches!(sent, Err(BridgeError::NotDelivered(_))),
+                    _ => matches!(sent, Err(BridgeError::Unconfirmed(_))),
+                },
+                "{host}: {sent:?}"
+            );
+        }
     }
 
     #[test]
