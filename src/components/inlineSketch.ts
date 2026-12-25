@@ -32,6 +32,14 @@ export interface SketchIO {
   snapshot(draft: SketchDraft, png: () => Promise<Blob>): void;
   adapter(): Promise<CanvasAdapter>;
   changed(): void;
+  /** The sketch was attached and has closed: show where it went. */
+  attached?(): void;
+  /** The channel it will attach to, as people read it; null while nobody knows. */
+  place?(): string | null;
+  /** What the note above the message box says went wrong: over the whole window the sketch covers it. */
+  problem?(): string | null;
+  /** The sketch has closed and nothing has the keyboard: put it where the person writes. */
+  closed?(): void;
   running(): boolean;
   /** `load` gives a scene to start from (a picture to annotate), not a saved draft. */
   seeded?: boolean;
@@ -57,11 +65,13 @@ class Sketch {
   readonly attach = button("Attach sketch", () => void this.publish(), "btn primary") as HTMLButtonElement;
   readonly snapshot = iconButton(Library, "Add snapshot to library", () => this.addSnapshot(), "sketch-snapshot");
   readonly root: HTMLElement;
+  private readonly place = h("span", { class: "sketch-place" });
+  private readonly problem = h("p", { class: "sketch-problem", role: "alert" });
   readonly history = h("div", { class: "sketch-history", role: "list", "aria-label": "Your sketches" });
   /** What was removed from the history last, with its Undo, or why a Remove or an Undo failed. */
   readonly removed = h("p", { class: "sketch-history-removed", "aria-live": "polite" });
   open = true;
-  /** Drawn over the whole window instead of inline above the composer. */
+  /** Drawn over the whole window, as it opens, instead of inline above the composer. */
   expanded = false;
   disposed = false;
   busy = false;
@@ -120,7 +130,7 @@ class Sketch {
   private readonly expander = iconButton(Maximize2, "Expand sketch to the whole window", () => this.expand(!this.expanded), "btn sketch-expand");
 
   constructor(readonly id: string, readonly io: SketchIO) {
-    const keep = button("Keep draft", () => this.keep(), "btn");
+    const keep = button("Keep draft", () => { if (!this.discarding) { this.keep(); this.leave(); } }, "btn");
     const discard: HTMLButtonElement = iconButton(X, "Discard sketch", () => {
       if (this.busy) return;
       if (this.editor && this.empty && !this.note.value.trim()) { void this.discard(); return; }
@@ -130,7 +140,7 @@ class Sketch {
       confirmDialog({ title: "Discard this sketch?", detail, yes: "Discard sketch", from: discard, act: () => void this.discard() });
     }, "sketch-discard");
     this.root = h("section", { class: "inline-sketch", "aria-label": "Sketch feedback", "data-draft": "" },
-      h("header", {}, h("strong", {}, "Sketch a change"), h("span", { class: "inline-sketch-actions" }, this.expander, keep, discard)), this.host,
+      h("header", {}, h("span", { class: "sketch-title" }, h("strong", {}, "Sketch a change"), this.place), h("span", { class: "inline-sketch-actions" }, this.expander, keep, discard)), this.problem, this.host,
       h("label", {}, "Note ", this.note), h("footer", {}, this.status, h("span", { class: "sketch-actions" }, this.snapshot, this.attach)), this.history);
     this.history.hidden = true;
     this.root.append(this.removed);
@@ -169,6 +179,27 @@ class Sketch {
     this.io.changed();
   }
 
+  /** Say where Attach takes the sketch, and what went wrong outside it. On every draw: a channel can be renamed or go. */
+  refresh() {
+    const place = this.io.place?.();
+    // Only when it changed, so a screen reader doesn't read the same words again.
+    const put = (el: HTMLElement, text: string) => { if (el.textContent !== text) el.textContent = text; };
+    put(this.place, place ? `for ${place}` : "");
+    put(this.problem, this.io.problem?.() ?? "");
+  }
+
+  /** Closing took the focus with it, unless the person has moved it elsewhere. */
+  private leave() {
+    const at = document.activeElement;
+    if (!at || at === document.body || this.root.contains(at)) this.io.closed?.();
+  }
+
+  /** Over the whole window, the keyboard with it once it is drawn: opening it leaves the focus on what it covers. */
+  openFull() {
+    this.expand(true);
+    requestAnimationFrame(() => { if (this.expanded && this.root.isConnected) this.takeFocus(); });
+  }
+
   /** Same section and editor either way, so the drawing, note and draft carry over. */
   expand(on: boolean) {
     if (this.expanded === on) return;
@@ -195,6 +226,7 @@ class Sketch {
       const saved = await this.io.load();
       this.adapter = await this.io.adapter();
       if (this.disposed) return;
+      this.refresh();
       this.note.value = saved?.note ?? "";
       // A draft read from disk may hold edits newer than its history entry: it isn't counted as kept.
       this.entry = (!this.io.seeded && saved?.entry) || null;
@@ -340,6 +372,7 @@ class Sketch {
     this.attach.disabled = this.snapshot.disabled = this.empty;
     this.revision++;
     this.io.reopened?.();
+    this.refresh();
     this.persist(true, { scene, note: item.name, ...(this.entry ? { entry: this.entry } : {}) });
     void this.showHistory();
   }
@@ -462,6 +495,8 @@ class Sketch {
         this.destroy();
         sketches.delete(this.id);
         this.io.changed();
+        this.io.attached?.();
+        this.leave();
         return;
       }
       this.status.textContent = "Attached the revision you chose. Your later edits remain a draft.";
@@ -490,6 +525,7 @@ class Sketch {
       this.destroy();
       sketches.delete(this.id);
       this.io.changed();
+      this.leave();
     } catch {
       this.queue = this.queue.catch(() => {});
       this.status.textContent = "Couldn't delete this sketch's saved draft. It is still here; try again.";
@@ -558,9 +594,10 @@ export function openInlineSketch(id: string, io: SketchIO) {
   if (!sketch) { sketch = new Sketch(id, io); sketches.set(id, sketch); }
   sketch.open = true;
   io.changed();
+  sketch.openFull();
 }
+export function inlineSketch(id: string): HTMLElement | null { const sketch = sketches.get(id); if (!sketch?.open) return null; sketch.refresh(); return sketch.root; }
 /** Close `id`'s open sketch as its Keep draft button does. */
 export function keepInlineSketch(id: string) { const sketch = sketches.get(id); if (sketch?.open) sketch.keep(); }
-export function inlineSketch(id: string): HTMLElement | null { const sketch = sketches.get(id); return sketch?.open ? sketch.root : null; }
 export function hasSketchDrafts(): boolean { return [...sketches.values()].some(sketch => sketch.open || sketch.busy || !sketch.empty || !!sketch.note.value); }
 export function dropSketches(keep: Set<string>) { for (const [id, sketch] of sketches) if (!keep.has(id)) { sketch.destroy(); sketches.delete(id); } }

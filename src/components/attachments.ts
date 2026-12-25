@@ -20,6 +20,7 @@ import { UNPLACED, currentChannel, trackUnplaced, wroteIn } from "./channelsPane
 import { keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn, joinedIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
+import { channelGone, channelName, showChannel } from "./channelsPanel";
 
 const files = new Map<string, DraftAttachment[]>();
 /** What the strip says besides the files: why something failed, or the Screen Recording card. */
@@ -264,7 +265,11 @@ export const sketchPlace = (id: string) => sketchedIn.get(id)?.thread ?? "";
 const drewIn = (id: string, channel: string) => void sketchedIn.set(id, { channel, thread: sketchPlace(id) });
 export function moveSketch(id: string, thread: string) {
   const at = sketchedIn.get(id);
-  if (at) sketchedIn.set(id, { ...at, thread });
+  if (!at) return;
+  sketchedIn.set(id, { ...at, thread });
+  // An error already noted there isn't this sketch's, which would show it as its own.
+  const box = heldAt(id, thread);
+  if (notes.get(box)?.kind === "error") notes.delete(box);
 }
 /** What a sketch is called, attached or kept in the Library. */
 const sketchName = (draft: SketchDraft) => draft.note.trim() || UNNAMED;
@@ -304,6 +309,8 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
     return false;
   }
   if (document.querySelector(".composer-wrap")) {
+    // The sketch shows an error noted while it is open, not one from before it.
+    if (notes.get(p.id)?.kind === "error") notes.delete(p.id);
     // `image` is kept once attached, so a retry after the editable half failed attaches only that half.
     let frozen: { key: string; path: string; image?: Attachment } | null = null;
     // Told on the canvas's first use: only a sketch reopened here can be one whose channel nobody knows.
@@ -355,6 +362,23 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       snapshot: (draft, png) => keepSketchSnapshot(p.id, sketchName(draft), png),
       adapter: () => canvasAdapter(),
       changed: render,
+      // Back to where the sketch was started, though the chat may show another channel by now.
+      // Not from a thread: the picture is in its box, which another channel would close.
+      attached: () => {
+        const from = sketchedIn.get(p.id) ?? to;
+        if (!from.thread && from.channel !== currentChannel(p.id) && !channelGone(p.id, from.channel)) showChannel(p.id, from.channel);
+      },
+      place: () => {
+        const from = sketchedIn.get(p.id) ?? to;
+        // A thread's box is the channel's on screen, wherever the sketch was drawn.
+        const at = from.thread ? currentChannel(p.id) : from.channel;
+        return channelGone(p.id, at) ? null : `${from.thread ? "a thread in " : ""}#${channelName(p.id, at)}`;
+      },
+      problem: () => {
+        const note = notes.get(p.id);
+        return note?.kind === "error" ? note.text : null;
+      },
+      closed: () => document.querySelector<HTMLElement>(".composer-wrap .vc-text")?.focus(),
       running: () => connectionsRunning(),
       attach: async (draft, png) => {
         if (viewing(p.id)) throw new Error("Viewers can't attach sketches.");

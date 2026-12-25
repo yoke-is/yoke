@@ -1,6 +1,6 @@
 // Headless check: the header's Discuss | Build | Ship | Use tabs stay in the bar's middle with the open
 // one amber, in Chromium and WebKit, and Discuss's Chat | Sketch opens the drawing canvas over the
-// message box and goes back to the chat with the drawing kept.
+// whole window and, once it is collapsed, goes back to the chat with the drawing kept.
 //   python3 scripts/check-ui.py -- node dev/discussTabs.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
@@ -50,6 +50,9 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     assert.deepEqual(await pressed(), ['Sketch']);
     await sketch.getByLabel('Note').fill('Bigger button');
     await page.screenshot({ path: `${out}/sketch-${name}.png` });
+    // Sketch opens over the whole window, these tabs included, so it is collapsed to reach them.
+    assert.ok(await sketch.evaluate((el) => el.classList.contains('expanded')), 'Sketch opens over the whole window');
+    await sketch.getByRole('button', { name: 'Collapse sketch back above the message box' }).click();
     await seg.getByRole('button', { name: 'Chat' }).click();
     await sketch.waitFor({ state: 'detached' });
     assert.deepEqual(await pressed(), ['Chat']);
