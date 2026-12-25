@@ -95,6 +95,20 @@ describe("the thread panel", () => {
     expect(rows[1].querySelector(".threads-about")!.textContent).toBe("Book the clinic");
   });
 
+  it("keeps a Help thread's line drawn, however old, while its ticket waits to be filed", async () => {
+    const { chat, draw } = await start();
+    const asked = [sent("h", 6, "@help it says offline"), answer("h", 7, "Try Restart.")];
+    const newer = Array.from({ length: 300 }, (_, n) => sent(`n${n}`, 10 + n, "Next"));
+    const again = sent("i", 400, "@help still offline", { context: encodeReply({ id: "h", source: "message|h", from: "You", text: "x" }) });
+    const line = () => document.querySelector('.chat .thread-bar[data-thread="h"]');
+    chat.threads.set("p", [...asked, ...newer, again, answer("i", 401, "Restart it again.")] as never);
+    draw();
+    expect(line()).toBeNull();
+    chat.threads.set("p", [...asked, ...newer, again, answer("i", 401, "A bug.\n\n<!-- yoke:ticket\nsubject: Offline\nsummary: It says offline.\n-->")] as never);
+    draw();
+    expect(line()!.textContent).toContain("Needs your answer");
+  });
+
   it("leaves the email someone is typing for a Help ticket in place, with its focus, as messages come in", async () => {
     const { chat, to } = await start();
     const { keepingFocus } = await import("../dom");

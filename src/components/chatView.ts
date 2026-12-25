@@ -401,6 +401,8 @@ export function chatView(p: Project): HTMLElement {
   const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p));
   const wanted = asks.filter((e) => e.type !== "agent_chat").map((e) => threads.top(e.id));
   for (const key of answerIds) wanted.push(threads.top(key));
+  // So is the first message of a thread where Help has a ticket to file.
+  for (const t of turns) if (ticketToFile(p, t)) wanted.push(threads.top(t.id));
   // So is the first message of a thread where the viewer's own didn't go.
   if (isGuestIn(p.id)) for (const m of channelTurns(p.id, state.joined?.outbox ?? [])) {
     const root = notSent(m) ? threads.goesTo(m.context) : null;

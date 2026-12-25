@@ -135,7 +135,15 @@ describe("@help in chat", () => {
       "Copy Yoke logs to clipboard (great for troubleshooting with Claude Code or Codex) Copy Logs",
     ]);
     expect(offers.querySelector('[data-offer="dm"] .person-mention')!.textContent).toBe("@DROdio");
-    for (const b of offers.querySelectorAll<HTMLButtonElement>("button.help-offer")) b.click();
+    // A side panel opens in the thread's place, even one that was open under it. Copy Logs has none.
+    const { openThread, setThread } = await import("../threadOpen");
+    const stays: boolean[] = [];
+    for (const b of offers.querySelectorAll<HTMLButtonElement>("button.help-offer")) {
+      setThread("p", "h1");
+      b.click();
+      stays.push(!!openThread("p"));
+    }
+    expect(stays).toEqual([false, false, true]);
     expect(opened).toEqual([
       ["dm", "p", "Hey @DROdio, I wanted to share this with you..."],
       ["ticket", "p", "I need support for..."],
