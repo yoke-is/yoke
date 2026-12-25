@@ -29,3 +29,54 @@ it("says the draft is kept while its Send waits on a sign-in, then that the tick
   expect(ticketPanel(p)).toBe(panel);
   expect([note.hidden, note.textContent]).toEqual([false, "Ticket #42 is open here. To start another, copy its link, then close this panel."]);
 });
+
+it("offers neither to copy a link that stopped working nor says anyone can read by it, until it works again", async () => {
+  const { startTicket, sendTicket, refreshTicket, resetTicket } = await import("../supportTicket");
+  const { ticketPanel } = await import("./ticketPanel");
+  resetTicket();
+  const p = { id: "p1", name: "Site" } as never;
+  const made = { number: 42, subject: "My agents stopped", url: "https://yoke.is/support/t/#ab", status: "awaiting_support", messages: [{ role: "user", body: "My agents stopped", created_at: "" }] };
+  const dead = { kind: "support-link", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
+  const shown = () => {
+    const panel = ticketPanel(p)!;
+    return {
+      number: panel.querySelector(".ticket-number")?.textContent,
+      copy: !!panel.querySelector(".ticket-copy"),
+      link: panel.textContent!.includes("Anyone with the link can read and answer this ticket."),
+      error: panel.querySelector(".ticket-error")!.textContent,
+      lines: panel.querySelectorAll(".ticket-line").length,
+    };
+  };
+  const works = { number: "#42", copy: true, link: true, error: "", lines: 1 };
+  const gone = { number: "#42", copy: false, link: false, error: dead.message, lines: 1 };
+  startTicket(p, "");
+  app.call.mockResolvedValueOnce(made);
+  const sent = sendTicket("My agents stopped");
+  signin.then!();
+  await sent;
+  expect(shown()).toEqual(works);
+  app.call.mockRejectedValueOnce(dead);
+  await refreshTicket();
+  expect(shown()).toEqual(gone);
+  // Asked for again, the panel doesn't send the person to copy it either.
+  startTicket(p, "");
+  expect(ticketPanel(p)!.querySelector(".ticket-asked")!.textContent).toBe("Ticket #42 is open here. To start another, close this panel.");
+  app.call.mockResolvedValueOnce(made);
+  await refreshTicket();
+  expect(shown()).toEqual(works);
+  // An answer the link refuses says the same; another failure says nothing of the link.
+  app.call.mockRejectedValueOnce(dead);
+  expect(await sendTicket("Any news?")).toBe(false);
+  expect(shown()).toEqual(gone);
+  // The link works at the next read: the answer still didn't go, and nothing calls the link dead.
+  app.call.mockResolvedValueOnce(made);
+  await refreshTicket();
+  expect(shown()).toEqual({ ...works, error: "Yoke couldn't send that. Try again." });
+  app.call.mockResolvedValueOnce(made);
+  expect(await sendTicket("Any news?")).toBe(true);
+  expect(shown()).toEqual(works);
+  app.call.mockRejectedValueOnce({ kind: "support", message: "Too many messages. Wait a minute, then try again." });
+  await refreshTicket();
+  expect(shown()).toEqual({ ...works, error: "Too many messages. Wait a minute, then try again." });
+  resetTicket();
+});

@@ -34,16 +34,18 @@ function line(m: TicketMessage): HTMLElement {
     h("div", { class: "ticket-text" }, m.body));
 }
 
-function head(t: Ticket): HTMLElement {
+/** `linkDead`: the ticket's link no longer works, so it isn't offered to copy or said to open the
+ *  ticket. The number stays: the page it opens leads to Your tickets. */
+function head(t: Ticket, linkDead: boolean): HTMLElement {
   const pill = button(`#${t.number}`, () => void call("open_url", { url: t.url }).catch(() => {}), "ticket-number");
   pill.title = "Open this ticket on yoke.is";
   pill.setAttribute("aria-label", `Open ticket ${t.number} on yoke.is`);
-  const copy = copyButton(() => t.url, `Copy the link to ticket ${t.number}`);
-  copy.classList.add("ticket-copy");
+  const copy = linkDead ? null : copyButton(() => t.url, `Copy the link to ticket ${t.number}`);
+  copy?.classList.add("ticket-copy");
   return h("div", { class: "ticket-made" },
     h("p", { class: "ticket-created" }, "Created ticket ", pill, copy),
     h("p", { class: "ticket-status muted", role: "status" }, statusWords(t.status)),
-    h("p", { class: "note ticket-link-note" }, LINK_NOTE));
+    linkDead ? null : h("p", { class: "note ticket-link-note" }, LINK_NOTE));
 }
 
 interface Drawn {
@@ -134,7 +136,7 @@ export function ticketPanel(p: Project): HTMLElement | null {
   const t = o.ticket;
   const title = d.panel.querySelector<HTMLElement>(".side-panel-head h3");
   if (title) title.textContent = t ? t.subject : "New ticket";
-  d.top.replaceChildren(t ? head(t) : h("p", { class: "note ticket-who-reads" }, WHO_READS));
+  d.top.replaceChildren(t ? head(t, o.linkDead !== null) : h("p", { class: "note ticket-who-reads" }, WHO_READS));
   const messages = t?.messages ?? [];
   d.list.replaceChildren(...messages.map(line));
   d.box.placeholder = t ? "Answer support" : "";
@@ -142,7 +144,7 @@ export function ticketPanel(p: Project): HTMLElement | null {
   d.send.textContent = o.sending ? "Sending…" : t ? "Send" : "Create ticket";
   const error = ticketError(o);
   d.note.textContent = t
-    ? `Ticket #${t.number} is open here. To start another, copy its link, then close this panel.`
+    ? `Ticket #${t.number} is open here. To start another, ${o.linkDead ? "" : "copy its link, then "}close this panel.`
     : "Your draft is still here. To start over, close this panel.";
   d.error.textContent = error ?? "";
   d.error.hidden = !error;
