@@ -1595,6 +1595,36 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     }
   });
 
+  it("a new version of a sketch whose channel the person chose goes there with no question", async () => {
+    const saved = ["01JF0000000000000000000001", "01JF0000000000000000000002"].map((id) => `/tmp/Sketch-${id}.png`);
+    const usual = call.getMockImplementation()!;
+    let saves = 0;
+    call.mockImplementation(async (cmd, a) => (cmd === "drawing_save" ? saved[saves++] : cmd === "sketch_scene" ? scene : usual(cmd, a)));
+    try {
+      keptSketch = { scene, note: "Logo", channel: "c1" };
+      await launch();
+      await go("general");
+      await canvas();
+      await attach();
+      expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+      pick("general");
+      await settled();
+      expect(asks()).toBe("");
+      document.querySelector<HTMLButtonElement>(".attach-strip .attach-open")!.click();
+      document.querySelector<HTMLButtonElement>(".viewer-edit")!.click();
+      await flush();
+      await attach();
+      await vi.waitFor(() => expect(saves).toBe(2));
+      await flush();
+      expect(asks()).toBe("");
+      await enter();
+      expect(went()).toHaveLength(1);
+      expect(went()[0][1]).toBe("general");
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
   it.each([["whose channel nobody knows", undefined], ["of secret's", "c1"]])("a new version of a sketch %s, taken from a thread and edited in another channel by then, asks where it goes", async (_, channel) => {
     const saved = ["01JF0000000000000000000001", "01JF0000000000000000000002"].map((id) => `/tmp/Sketch-${id}.png`);
     const usual = call.getMockImplementation()!;
