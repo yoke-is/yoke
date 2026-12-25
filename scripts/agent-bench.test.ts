@@ -204,13 +204,15 @@ describe("a replay", { timeout: 30_000 }, () => {
     expect(rows).toEqual([]);
   });
 
-  it("stops when a result can't be saved, rather than paying for the next", () => {
+  it("prints a result it can't save and stops, rather than paying for the next", () => {
     const r = repo();
     const list = join(r.dir, "repo/scripts/agent-bench.json"), [task] = JSON.parse(readFileSync(list, "utf8"));
     writeFileSync(list, JSON.stringify([task, { ...task, id: "t2" }]));
     const agent = `echo x >> ${r.dir}/calls; printf 42 > answer.txt; mv ${r.dir}/results.jsonl ${r.dir}/moved; mkdir ${r.dir}/results.jsonl`;
     const ran = spawnSync(process.execPath, r.args(agent, "echo PASS"), { env: r.env, encoding: "utf8" });
     expect(ran.stdout).toContain("landed t1");
+    const row = ran.stderr.split("\n").find((l) => l.startsWith("{")) ?? "null";
+    expect(JSON.parse(row)).toMatchObject({ task: "t1", landed: true, change: expect.stringMatching(/^\+42$/m) });
     expect(ran.status).toBe(2);
     expect(readFileSync(join(r.dir, "calls"), "utf8")).toBe("x\n");
   });
@@ -230,5 +232,15 @@ describe("a replay", { timeout: 30_000 }, () => {
     const { stdout, status } = repo().check();
     expect(stdout).toBe("ok t1: fail before, pass after\n");
     expect(status).toBe(0);
+  });
+
+  it("check names a task that lists a test its pull request doesn't have, and goes on", () => {
+    const r = repo();
+    const list = join(r.dir, "repo/scripts/agent-bench.json"), [task] = JSON.parse(readFileSync(list, "utf8"));
+    writeFileSync(list, JSON.stringify([{ ...task, id: "t0", tests: ["gone.test.ts"] }, task]));
+    const { stdout, status } = r.check();
+    expect(stdout).toMatch(/^BROKEN t0: .*gone\.test\.ts/);
+    expect(stdout).toContain("\nok t1: fail before, pass after\n");
+    expect(status).toBe(1);
   });
 });

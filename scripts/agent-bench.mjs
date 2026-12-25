@@ -266,14 +266,21 @@ async function main() {
         process.exitCode = 1;
         continue;
       }
-      if (command === "check") { if (!(await check(task, work))) process.exitCode = 1; continue; }
+      if (command === "check") {
+        const ok = await check(task, work).catch((e) => console.log(`BROKEN ${task.id}: ${e.message.trim().replace(/\s*\n\s*/g, ": ")}`));
+        if (!ok) process.exitCode = 1;
+        continue;
+      }
       const row = await replay(task, o, dir, work);
       // Ctrl-C from a terminal can end a git command first; let its handler run before this counts.
       await sleep(50);
       if (stopping) return;
       console.log(`${row.landed ? "landed" : "not landed"} ${task.id}: ${row.rounds} review rounds, ${row.cost === null ? "cost not reported" : `$${row.cost.toFixed(2)}`}${row.problem ? `, ${row.problem}` : ""}`);
-      // Said first, so a result that can't be saved is still seen. That ends the run: the next would be lost too.
-      appendFileSync(o.results, `${JSON.stringify(row)}\n`);
+      try { appendFileSync(o.results, `${JSON.stringify(row)}\n`); } catch (e) {
+        // It was paid for, so it is printed whole. The run ends here: the next result would be lost too.
+        console.error(JSON.stringify(row));
+        throw e;
+      }
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 }
