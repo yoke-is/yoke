@@ -20,7 +20,7 @@ import { dropScrollers, showInChat, time } from "./components/chatView";
 import { ownSpeaker } from "./components/messageFace";
 import { dropComposers, editAgain } from "./components/composer";
 import { openJobs } from "./components/dialogs";
-import { callOwner, admittedOwner, isGuestIn, joinedIn, onServer, shutOut, viewerIn, viewerOf } from "./role";
+import { callOwner, admittedOwner, isGuestIn, joinedIn, onServer, shutOut, shutOutWhy, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
@@ -758,14 +758,9 @@ async function refreshGuest(room: string) {
 export function guestBanner(p: Project): HTMLElement | null {
   const v = joinedIn(p.id);
   if (!v || !isGuestIn(p.id)) return null;
-  const why = v.server && v.deleted
-    ? "This project was deleted. Leave it to close it here."
-    : v.deleted
-    ? "The owner stopped sharing this project. Leave it to take it off your projects."
-    : v.left_org
-    ? "This project no longer lets your Yoke account in. Ask the owner for a new link, or leave it."
-    : v.removed
-      ? "The owner removed you from this project. Leave it to take it off your projects."
+  const ended = shutOutWhy(v);
+  const why = ended
+    ? `${ended}. ${v.server && v.deleted ? "Leave it to close it here." : v.left_org && !v.deleted ? "Ask the owner for a new link, or leave it." : "Leave it to take it off your projects."}`
       : v.other_account
       ? "You joined this project as another Yoke account. Log in as that account, ask the owner for a new invite, or leave it."
       : v.not_let_in

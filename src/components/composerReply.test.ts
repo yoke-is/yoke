@@ -120,3 +120,42 @@ describe("a Viewer's composer", () => {
     }
   });
 });
+
+describe("the composer of someone a shared project no longer lets in", () => {
+  const joined = { room: p.id, name: "Sam", access: "collaborator", admitted: true, connected: true, host_online: true, host: { name: "Dan" } };
+  const own = { ...p, id: "own", name: "Mine" };
+  beforeEach(() => {
+    vi.resetModules();
+    document.body.replaceChildren();
+  });
+  it.each([
+    ["removed", { removed: true }, "Dan removed you from this project"],
+    ["out of the organization", { removed: true, left_org: true }, "This project no longer lets your Yoke account in"],
+    ["no longer shared", { removed: true, deleted: true }, "Dan stopped sharing this project"],
+    ["deleted on the server", { deleted: true, server: {} }, "This project was deleted"],
+    ["removed, as a Viewer", { removed: true, access: "viewer" }, "Dan removed you from this project"],
+    ["removed, before the owner's name is known", { removed: true, host: undefined }, "The owner removed you from this project"],
+  ])("is greyed and says why: %s", async (_, over, why) => {
+    const { composer } = await import("./composer");
+    const s = app.state as Record<string, unknown>;
+    try {
+      for (const role of ["guest", "host"]) {
+        s.role = role;
+        s.joined = [{ ...joined, ...over }];
+        // In a thread too.
+        for (const place of ["", "m1"]) {
+          document.body.replaceChildren(composer(p as never, place));
+          const box = document.querySelector<HTMLTextAreaElement>("textarea")!;
+          expect([box.disabled, box.placeholder, box.getAttribute("aria-label")]).toEqual([true, why, `Message: ${why}`]);
+          expect(document.querySelector("button, .vc-text")).toBeNull();
+        }
+      }
+      // This Mac's own project keeps its box.
+      document.body.replaceChildren(composer(own as never));
+      expect(document.querySelector<TextBox>(".vc-text")!.disabled).toBe(false);
+    } finally {
+      s.role = "host";
+      delete s.joined;
+    }
+  });
+});

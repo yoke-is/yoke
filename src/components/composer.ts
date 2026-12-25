@@ -49,7 +49,7 @@ import { emojiMenu } from "./emojiMenu";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
 import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
 import { pastedPill } from "./pastedPill";
-import { guestShutOut, isGuestIn, joinedIn, onServer, ownProjects, roleIn } from "../role";
+import { callOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, shutOutWhy } from "../role";
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 import { newMessageId } from "../messageIdLogic";
@@ -372,22 +372,20 @@ function whereFor(p: Project, words: boolean): HTMLElement | null {
   }, placeOf(p.id) ? currentChannel(p.id) : undefined);
 }
 
-/** A Viewer's composer: greyed, with nothing to type into or send. */
-function viewOnly(p: Project): HTMLElement {
-  const box = h("textarea", { class: "composer-view-only", rows: "1", placeholder: "You can view only", "aria-label": "Message: you can view only" }) as HTMLTextAreaElement;
+/** The composer of someone who can't write in the project: greyed, saying `why`, with nothing to type
+ *  into or send. */
+function greyed(why: string, name = why, above: HTMLElement | null = null): HTMLElement {
+  const box = h("textarea", { class: "composer-view-only", rows: "1", placeholder: why, "aria-label": `Message: ${name}` }) as HTMLTextAreaElement;
   box.disabled = true;
-  return h("div", { class: "composer-wrap view-only" }, h("div", { class: "col" }, whereFor(p, false), box));
-}
-
-/** In place of the composer once the guest is shut out of the project: nothing they send would reach it. */
-function shutOutNote(): HTMLElement {
-  return h("div", { class: "composer-wrap shut-out" }, h("div", { class: "col" }, h("p", { class: "note" }, "You can't send messages in this project any more.")));
+  return h("div", { class: "composer-wrap view-only" }, h("div", { class: "col" }, above, box));
 }
 
 /** `place`: the thread to write in. The one box moves to the open thread, so the channel says so. */
 export function composer(p: Project, place = ""): HTMLElement {
-  if (guestShutOut(p.id)) return shutOutNote();
-  if (isGuestIn(p.id) && joinedIn(p.id)?.access === "viewer") return viewOnly(p);
+  const joined = isGuestIn(p.id) ? joinedIn(p.id) : undefined;
+  const ended = joined && shutOutWhy(joined);
+  if (ended) return greyed(callOwner(ended, p.id));
+  if (joined?.access === "viewer") return greyed("You can view only", "you can view only", whereFor(p, false));
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   if (!place && openThread(p.id)) {
     const back = button(`Message ${channelName(p.id, currentChannel(p.id))} instead`, () => {
