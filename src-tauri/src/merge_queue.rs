@@ -441,7 +441,7 @@ impl Queues {
         let Some(jump) = jump else { return };
         let keep = || {
             save(at, &jump).and_then(|()| {
-                log(at, &jump, "asked for")
+                log(at, &jump, "asked for by")
                     .map_err(|e| eprintln!("yoke: logging a queue jump: {e}"))
             })
         };

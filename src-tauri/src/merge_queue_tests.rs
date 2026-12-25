@@ -379,7 +379,7 @@ fn a_jump_says_who_asked_then_takes_it_out_and_adds_it_at_the_front() {
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(k.saved(), Some(done));
     let log = std::fs::read_to_string(k.at.dir.join("audit/P.jsonl")).unwrap();
-    assert!(log.contains("Jump queue for #3 asked for Andi"), "{log}");
+    assert!(log.contains("Jump queue for #3 asked for by Andi"), "{log}");
     assert!(log.contains("Jump queue for #3 moved by Andi"), "{log}");
 }
 
