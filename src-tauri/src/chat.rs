@@ -986,7 +986,7 @@ pub struct Threads {
 
 /// What a sender is told of a post Stop or an automatic review holds back. Both can at once, and
 /// either can start while the outbox is read, so it names both.
-const HOLD: &str = "Yoke is holding this while everything is stopped or an automatic review of this project may still be running. It goes out after that, so don't post it again.";
+const HOLD: &str = "Yoke is holding this while everything is stopped or an automatic review of this project may still be running. Yoke takes it up after that, so don't post it again.";
 
 /// What a sender is told of a post that `error` kept from being finished.
 fn unfinished(error: &BridgeError) -> String {
@@ -2932,7 +2932,8 @@ impl Threads {
                                 agent::tell_session(bridge, project, from, request, &why, deliver);
                                 files.push(post.file);
                             } else {
-                                claimed.waits(&post.file, HOLD);
+                                // It won't go out as it stands, so waiting is no use.
+                                claimed.waits(&post.file, format!("Yoke can't post this as it stands: {why}. Post a corrected one under another file name."));
                             }
                             continue;
                         }

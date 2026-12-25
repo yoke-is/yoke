@@ -1329,7 +1329,14 @@ mod tests {
                 assert!(outbox.join(format!("claimed/{file}.md")).exists(), "{file}");
                 let held = fs::read_to_string(outbox.join(format!("claimed/{file}.md.held")))
                     .unwrap_or_else(|e| panic!("{file}, review {review}: {e}"));
-                assert_eq!(held.trim_end(), crate::chat::HOLD, "{file}");
+                if file == "channel" {
+                    assert!(
+                        held.contains("can't post this as it stands: there is no"),
+                        "{held}"
+                    );
+                } else {
+                    assert_eq!(held.trim_end(), crate::chat::HOLD, "{file}");
+                }
             }
         }
     }
@@ -1493,6 +1500,16 @@ mod tests {
         assert!(held_file(&rig, &source, "ask.md.held").exists());
         assert!(poll().unwrap().errors.is_empty());
         assert!(outbox.join("sent/stuck.md").exists());
+        // Nor does it keep the sessions from hearing who they can write to.
+        crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
+        fs::write(outbox.join("stuck.md"), "Good evening.").unwrap();
+        fs::set_permissions(&outbox, fs::Permissions::from_mode(0o555)).unwrap();
+        let polled = t.outbox(&rig.bridge, &source.id);
+        fs::set_permissions(&outbox, fs::Permissions::from_mode(0o755)).unwrap();
+        let errors = polled.unwrap().errors;
+        assert!(errors[0].1.contains("reading the outbox: "), "{errors:?}");
+        let sessions = rig.dir.path().join(".yoke/sessions").join(&source.id);
+        assert!(sessions.join("agents.json").exists());
     }
 
     #[test]

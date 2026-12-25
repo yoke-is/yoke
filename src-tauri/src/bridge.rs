@@ -3580,7 +3580,7 @@ const OUTBOX_POLL_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; c="$d/claimed"
 mkdir -p "$c" || exit 1
 # In any other locale A-Z can take in accented letters too.
 LC_ALL=C; export LC_ALL
-mark=$(printf '\036')
+mark=$(printf '\036YOKE-FILE ')
 bad=0
 for f in "$d"/*.md "$c"/*.md; do
   [ -f "$f" ] || continue
@@ -3590,18 +3590,21 @@ for f in "$d"/*.md "$c"/*.md; do
   if [ "$no" ]; then
     no="Yoke takes no file with this name. Use only letters, digits, '.', '-' and '_', at most 128 characters with the .md, and post it again."
   elif grep -q "$mark" "$f"; then
-    no="its text holds a control character (0x1E) that Yoke can't read past. Take it out and post it again."
+    no="its text holds the mark Yoke puts between files (the control character 0x1E, then YOKE-FILE). Take it out and post it again."
   fi
+  # Its name is taken by one still claimed: it waits until that has gone.
+  [ "$f" = "$c/$n" ] || [ ! -e "$c/$n" ] || continue
   # Another read may have moved it meanwhile.
   if [ "$no" ]; then
     if mkdir -p "$d/sent" && mv -f "$f" "$d/sent/"; then
+      rm -f "$d/sent/$n.msg"
       printf 'Not sent: %s\n' "$no" > "$d/sent/$n.why" || bad=1
     elif [ -f "$f" ]; then
       bad=1
     fi
     continue
   fi
-  [ -e "$c/$n" ] || mv "$f" "$c/" || [ ! -f "$f" ] || bad=1
+  [ "$f" = "$c/$n" ] || mv "$f" "$c/" || [ ! -f "$f" ] || bad=1
 done
 # A note goes with its file, however the file went.
 for f in "$c"/*.held; do [ -e "${f%.held}" ] || rm -f "$f"; done
@@ -4790,18 +4793,31 @@ pub(crate) mod tests {
             let why = fs::read_to_string(d.join("sent").join(format!("{name}.why"))).unwrap();
             assert!(why.starts_with("Not sent: "), "{why}");
         }
+        // A name used before: the refused file waits for the claimed one, and a sent one's message
+        // id isn't left beside it.
+        fs::write(d.join("sent/z.md.msg"), "m1").unwrap();
+        fs::write(d.join("z.md"), "one\x1eYOKE-FILE two").unwrap();
+        assert_eq!(files(), (vec!["z.md".into()], None));
+        assert!(d.join("z.md").exists() && !d.join("sent/z.md").exists());
+        fs::rename(d.join("claimed/z.md"), d.join("sent/z.md")).unwrap();
+        assert_eq!(files(), (vec![], None));
+        assert!(d.join("sent/z.md.why").exists() && !d.join("sent/z.md.msg").exists());
+        fs::write(d.join("claimed/z.md"), "claimed before").unwrap();
         // One that can't be moved: what was claimed is read all the same.
         let set = |mode| {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&d, fs::Permissions::from_mode(mode)).unwrap();
         };
-        fs::write(d.join("a.md"), "stays").unwrap();
+        // The control character alone breaks nothing up.
+        fs::write(d.join("a.md"), "stays \x1e whole").unwrap();
         set(0o555);
         let (read, unclaimed) = files();
         set(0o755);
         assert_eq!(read, ["z.md"]);
         assert!(unclaimed.unwrap().contains("reading the outbox: "));
-        assert_eq!(files(), (vec!["z.md".into(), "a.md".into()], None));
+        let (read, _) = rig.bridge.poll_outbox(&project).unwrap();
+        let a = read.iter().find(|o| o.file == "a.md").unwrap();
+        assert_eq!((read.len(), a.text.as_str()), (2, "stays \x1e whole"));
     }
 
     #[test]
