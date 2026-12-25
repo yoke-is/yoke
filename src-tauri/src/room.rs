@@ -14472,13 +14472,13 @@ pub(crate) mod tests {
         held: RefCell<Vec<RelayInvite>>,
         dropped: RefCell<Vec<String>>,
         people: RefCell<Vec<Joiner>>,
+        /// Its member list; none when that can't be read.
+        pub(crate) listed: RefCell<Option<Vec<Member>>>,
         pub(crate) now: RefCell<u64>,
         /// Set: it can't make a link that stops at a set time, as a relay from before `until`.
         pub(crate) no_until: std::cell::Cell<bool>,
         /// Each `set_lasts` asked: the link and its length.
         lasted: RefCell<Vec<(String, Option<u64>)>>,
-        /// Its member list; none can't be read.
-        pub(crate) listed: RefCell<Vec<Member>>,
     }
 
     impl FakeLinks {
@@ -14893,10 +14893,7 @@ pub(crate) mod tests {
 
     impl Members for FakeLinks {
         fn list(&self) -> Result<Vec<Member>, String> {
-            let listed = self.listed.borrow().clone();
-            (!listed.is_empty())
-                .then_some(listed)
-                .ok_or("not asked".into())
+            self.listed.borrow().clone().ok_or("not asked".into())
         }
         fn admit(&self, _: &str) -> Result<(), String> {
             Ok(())
@@ -15057,7 +15054,7 @@ pub(crate) mod tests {
             }))
             .unwrap()
         };
-        relay.listed.replace(sam().0);
+        relay.listed.replace(Some(sam().0));
         h.on_frame(joined(1, "m1", "collaborator"), &sous, &relay);
         // No live link for Owner: the relay's word alone admits no one.
         h.on_frame(joined(2, "m2", "owner"), &sous, &relay);
@@ -15142,7 +15139,7 @@ pub(crate) mod tests {
             }))
             .unwrap()
         };
-        relay.listed.replace(sam().0);
+        relay.listed.replace(Some(sam().0));
         h.on_frame(by_link(1), &sous, &relay);
         assert!(h.room.members[0].admitted);
         let token = link_token(&mut h);
