@@ -167,6 +167,48 @@ describe("@help in chat", () => {
     expect(m.report.reportModal()).not.toBeNull();
   });
 
+  it("a guest's Help offers Send DM to the people in the project, when there is someone to write to", async () => {
+    const m = await load();
+    const help = await import("../help");
+    app.state.role = "guest";
+    const send = vi.fn();
+    const find = vi.fn((_q: unknown): (() => void) | null => send);
+    help.provideGuestDm(find);
+    await m.sendMessage(p as never, "@help");
+    const line = m.report.reportModal()!.querySelector<HTMLElement>(".report-dm")!;
+    expect(line.textContent).toBe("Send a DM to someone in this project Send DM");
+    // A report being written isn't thrown away by leaving for a message.
+    const message = m.report.reportModal()!.querySelector<HTMLTextAreaElement>("[name=message]")!;
+    for (const [words, hidden] of [["It broke", true], ["", false]] as const) {
+      message.value = words;
+      message.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(line.hidden).toBe(hidden);
+    }
+    line.querySelector("button")!.click();
+    expect(find).toHaveBeenCalledWith(p);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(m.report.reportModal()).toBeNull();
+    find.mockReturnValue(null);
+    await m.sendMessage(p as never, "@help");
+    expect(m.report.reportModal()!.querySelector(".report-dm")).toBeNull();
+  });
+
+  it("a greeting the host asked for offers a guest the project's people, never the founder", async () => {
+    await load();
+    const help = await import("../help");
+    const [founder, send] = [vi.fn(), vi.fn()];
+    help.provideHelpOffer("dm", founder);
+    help.provideGuestDm(() => send);
+    app.state.role = "guest";
+    const { helpOffers } = await import("./helpCard");
+    const dm = helpOffers(p as never).querySelector('[data-offer="dm"]')!;
+    expect(dm.textContent).toBe("Send a DM to someone in this project Send DM");
+    dm.querySelector("button")!.click();
+    expect([founder.mock.calls.length, send.mock.calls.length]).toEqual([0, 1]);
+    help.provideGuestDm(() => null);
+    expect(helpOffers(p as never).querySelector('[data-offer="dm"]')).toBeNull();
+  });
+
   it("hides the ticket block and shows a card with the summary and the exact diagnostics", async () => {
     const { el } = await withTicket();
     const shown = el();
