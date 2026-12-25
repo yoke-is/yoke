@@ -7,6 +7,8 @@
 // `steps` are the notes that walk through the enlarged picture, in order: each is what to say and
 // the control it's about (`at`: a Playwright selector; the first match inside the picture counts).
 
+import { openSettings } from '../../dev/settings.mjs';
+
 /** Scroll `it` into view. Unlike hover or click, Playwright's scroll gives up when a redraw replaces
  *  the element meanwhile, as the chat's does a moment after a message arrives. */
 async function bring(it) {
@@ -1776,6 +1778,168 @@ export const SCENES = {
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
       await page.locator('.keep-improving-settings label', { hasText: 'Keep improving this project' }).waitFor();
       return { selector: '.keep-improving-settings', pad: 24 };
+    },
+  },
+  'dark-theme': {
+    alt: 'Settings in the dark theme, at Appearance, with System, Light and Dark',
+    steps: [
+      { text: 'Pick Dark or Light here.', at: '.theme-choices button:nth-of-type(3)' },
+      { text: 'System follows your Mac, and changes when it does.', at: '.theme-choices button:nth-of-type(1)' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      // From the account menu, not setMode: pictures saved earlier in a bundled run make Vite reload
+      // the app's modules, and an import here can then be a second copy that isn't on screen.
+      await openSettings(page);
+      const themes = page.getByRole('radiogroup', { name: 'Theme' });
+      await themes.waitFor();
+      await themes.getByRole('radio', { name: 'Dark', exact: true }).click();
+      await page.locator('html[data-theme="dark"]').waitFor({ state: 'attached' });
+      await themes.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'threads-list': {
+    alt: 'The Threads list, with threads from General and #launch, the newest reply first',
+    query: 'demochannels&calm&relay=up&members=3',
+    steps: [
+      { text: 'Threads sits above your channels.', at: '.threads-row' },
+      { text: 'Each row shows its channel, the first message and the newest reply. Click one to open it.', at: '.threads-list .threads-item' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      // A thread in General and a reply in the launch channel, so the list has more than one channel's.
+      await page.evaluate(async () => {
+        const { call, state } = await import('/src/app.ts');
+        const record = (event) => call('chat_record', { id: state.selected, event });
+        const reply = (id, minutes, text) => {
+          const at = Date.now() - minutes * 60_000;
+          return record({ type: 'reply', id, at, file: `${id}-${at}.md`, seq: null, is_final: true, text });
+        };
+        await record({ type: 'sent', id: '01MSGPRICING', at: Date.now() - 40 * 60_000, to: state.selected, label: 'AD', text: 'Can we ship the new pricing page this week?' });
+        await reply('01MSGPRICING', 35, 'Yes, two things are left.');
+        await reply('01MSGLAUNCH1', 10, 'The announcement is drafted.');
+      });
+      await page.locator('.threads-row').click();
+      await page.locator('.threads-item[data-thread="01MSGLAUNCH1"]').waitFor();
+      await page.locator('.threads-item[data-thread="01MSGPRICING"]').waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'emoji-picker': {
+    alt: 'The emoji picker open over the message box',
+    query: 'calm',
+    steps: [
+      { text: 'Press the smiley to pick an emoji.', at: '.vc-box button[aria-label="Emoji"]' },
+      { text: 'Search by name. In the message box, a colon and a name does the same.', at: '.emoji-picker input' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      const text = page.locator('.vc-box .vc-text');
+      await text.waitFor();
+      await page.waitForTimeout(1500);
+      await text.fill('The new search page is live ');
+      await page.getByRole('button', { name: 'Emoji', exact: true }).click();
+      await page.locator('.emoji-picker input').waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'camera-bubble': {
+    alt: 'A screen video recording part of the chat, with a round camera bubble in its corner',
+    steps: [
+      { text: 'Your camera shows in a round bubble in the video.', at: '.camera-bubble' },
+      { text: 'Turn Camera off or on while you record.', at: '.screen-video-bar .camera-toggle' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      // A drawn face stands in for the camera, which a headless browser doesn't have.
+      await page.evaluate(() => {
+        const canvas = Object.assign(document.createElement('canvas'), { width: 640, height: 640 }), c = canvas.getContext('2d');
+        const disc = (color, x, y, rx, ry) => { c.fillStyle = color; c.beginPath(); c.ellipse(x, y, rx, ry, 0, 0, 7); c.fill(); };
+        const draw = () => {
+          c.fillStyle = '#cfd8d3';
+          c.fillRect(0, 0, 640, 640);
+          disc('#3f6b5c', 320, 660, 230, 220);
+          disc('#e2b48f', 320, 300, 125, 150);
+          disc('#4a342a', 320, 200, 135, 85);
+          disc('#2c2420', 272, 300, 11, 14);
+          disc('#2c2420', 368, 300, 11, 14);
+          c.strokeStyle = '#2c2420';
+          c.lineWidth = 8;
+          c.beginPath();
+          c.arc(320, 350, 45, 0.3, Math.PI - 0.3);
+          c.stroke();
+        };
+        draw();
+        setInterval(draw, 100);
+        navigator.mediaDevices.getUserMedia = async () => canvas.captureStream(10);
+      });
+      await page.mouse.move(420, 130);
+      await page.mouse.down();
+      await page.mouse.move(860, 560, { steps: 6 });
+      await page.mouse.up();
+      await page.getByRole('dialog', { name: 'Selection' }).getByRole('button', { name: 'Video', exact: true }).click();
+      await page.locator('.screen-video-bar').getByRole('button', { name: 'Stop', exact: true }).waitFor();
+      await page.waitForFunction(() => document.querySelector('.camera-bubble-video')?.videoWidth > 0);
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'help-sidebar': {
+    alt: 'Help at the foot of the sidebar, with its greeting in the chat',
+    steps: [
+      { text: 'Help is now at the foot of the sidebar.', at: 'nav.side button:has-text("Help")' },
+      { text: 'Click it and ask your question in the chat.', at: '.help-offers' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.locator('nav.side').getByRole('button', { name: 'Help', exact: true }).click();
+      await page.locator('.help-offers').last().waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'own-agent-message': {
+    alt: 'A message to finch, an agent Sam added from their own Mac, waiting for Sam to approve it',
+    query: 'members=3&owneragent&relay=up&calm',
+    steps: [
+      { text: 'Type @ and the agent’s name. The box says whose agent it goes to.', at: ':text("Goes to finch")' },
+      { text: 'Under a message you sent, see whether it waits for approval.', at: ':text("to approve this for finch")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      await page.locator('.owner-agents-group').waitFor();
+      const text = page.locator('.vc-box .vc-text');
+      const draft = async (words) => {
+        await text.click();
+        await page.keyboard.type('@fin');
+        await page.locator('.mentions li', { hasText: '@finch' }).waitFor();
+        await page.keyboard.press('Enter');
+        await page.keyboard.type(words);
+        await page.getByText('Goes to finch').waitFor();
+      };
+      await draft('check the signup page');
+      await page.keyboard.press('Enter');
+      await page.getByText('to approve this for finch').waitFor();
+      await draft('and the pricing page');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'copy-logs': {
+    alt: 'The Copy logs dialog, showing the cleaned log',
+    steps: [
+      { text: 'Read exactly what gets copied. Private details read [hidden].', at: '.copy-logs-text' },
+      { text: 'Copy it, then paste it to your coding agent.', at: '.copy-logs-copy' },
+    ],
+    run: async ({ page }) => {
+      await page.keyboard.press('Meta+k');
+      await page.getByRole('combobox', { name: 'Search commands' }).fill('copy logs');
+      await page.getByRole('option', { name: /Copy logs/ }).waitFor();
+      await page.keyboard.press('Enter');
+      await page.locator('.copy-logs-copy:not(:disabled)').waitFor();
+      return { selector: '.copy-logs', pad: 24 };
     },
   },
 };
