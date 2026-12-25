@@ -56,6 +56,121 @@ describe("@ a cook", () => {
     document.body.replaceChildren();
   });
 
+  it.each(["paste", "file", "task", "mention"])("names nobody for the empty box while a %s is being sent", async (kind) => {
+    const m = await load();
+    const now = Date.now();
+    m.chat.threads.set("p", [
+      { type: "sent", id: "q1", at: now - 2, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1", author: { name: "", role: "host" } },
+      { type: "reply", id: "q1", at: now - 1, file: "q1.md", seq: null, is_final: true, text: "Which branch should I use?" },
+    ]);
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    const to = document.querySelector<HTMLElement>(".composer-to")!;
+    const usual = call.getMockImplementation()!;
+    let finish!: (value: unknown) => void;
+    call.mockImplementation(async (cmd, a) => {
+      if (cmd === "chat_send") return new Promise((resolve) => { finish = resolve; });
+      if (cmd === "chat_attach") return { path: a!.path, name: "notes.txt" };
+      return usual(cmd, a);
+    });
+    try {
+      if (kind === "paste") {
+        const paste = new Event("paste", { bubbles: true, cancelable: true });
+        const long = Array.from({ length: 30 }, (_, i) => `Log line ${i}: the test timed out.`).join("\n");
+        Object.defineProperty(paste, "clipboardData", { value: { getData: () => long } });
+        text.dispatchEvent(paste);
+        expect(paste.defaultPrevented).toBe(true);
+      } else if (kind === "file") {
+        openFiles.mockResolvedValue(["/tmp/notes.txt"]);
+        const { attachFile } = await import("./attachments");
+        await attachFile(p as never);
+      } else if (kind === "task") {
+        const { referTo } = await import("./composer");
+        referTo(p as never, "yoke-draft");
+      } else {
+        m.chat.beadIds.set("p", new Set(["yoke-draft"]));
+        m.chat.beadMarks.set("p", new Map([["yoke-draft", { epic: false, color: "gray", words: "Draft" }]]));
+        text.value = "@task-draft";
+        text.setSelectionRange(text.value.length, text.value.length);
+        text.dispatchEvent(new Event("input"));
+        expect(document.querySelectorAll('.mentions [role="option"]')).toHaveLength(1);
+        text.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+        expect(document.querySelector(".task-mentions .bead-pill")).not.toBeNull();
+      }
+      text.value = "claude-1, look at this";
+      text.dispatchEvent(new Event("input"));
+      expect(to.textContent).toBe("Goes to claude-1");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+      expect(call.mock.calls.filter(([c]) => c === "chat_send").at(-1)?.[1]).toEqual(expect.objectContaining({ cook: "claude-1", text: expect.stringContaining(kind === "paste" ? "Log line 0" : kind === "file" ? "/tmp/notes.txt" : "re: yoke-draft") }));
+      expect(text.value).toBe("");
+      expect(to.textContent).toBe("");
+      expect(to.hidden).toBe(true);
+      text.value = "@claude-1";
+      text.dispatchEvent(new Event("input"));
+      expect(to.textContent).toBe("");
+      expect(to.hidden).toBe(true);
+    } finally {
+      finish?.(null);
+      await new Promise((r) => setTimeout(r, 0));
+      call.mockImplementation(usual);
+      app.render.mockReset();
+    }
+  });
+
+  it.each([false, true])("previews the next reply while an earlier quote is being sent (new quote: %s)", async (chooseNext) => {
+    const m = await load();
+    const now = Date.now();
+    m.chat.threads.set("p", [
+      { type: "sent", id: "old", at: now - 4, text: "@codex-1 build it", to: "p", label: "Builder", cook: "codex-1" },
+      { type: "reply", id: "old", at: now - 3, file: "old.md", seq: null, is_final: true, text: "Finished the build." },
+      { type: "sent", id: "next", at: now - 2, text: "@claude-1 check it", to: "p", label: "claude-1", cook: "claude-1" },
+      { type: "reply", id: "next", at: now - 1, file: "next.md", seq: null, is_final: true, text: "Finished the checks." },
+    ]);
+    const { composer } = await import("./composer");
+    const { chooseReply } = await import("../replyDrafts");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    chooseReply(p.id, { id: "old", source: "reply|old|old.md", from: "codex-1", text: "Finished the build." });
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    const to = document.querySelector<HTMLElement>(".composer-to")!;
+    const usual = call.getMockImplementation()!;
+    let finish!: (value: unknown) => void;
+    call.mockImplementation(async (cmd, a) => {
+      if (cmd === "chat_send" && !finish) return new Promise((resolve) => { finish = resolve; });
+      return usual(cmd, a);
+    });
+    try {
+      const paste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(paste, "clipboardData", { value: { getData: () => Array.from({ length: 30 }, () => "Build output.").join("\n") } });
+      text.dispatchEvent(paste);
+      expect(paste.defaultPrevented).toBe(true);
+      text.value = "Please check this output.";
+      text.dispatchEvent(new Event("input"));
+      expect(to.textContent).toBe("Goes to Builder");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+      expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send").at(-1)?.[1]).toEqual(expect.objectContaining({ cook: "codex-1" }));
+      if (chooseNext) chooseReply(p.id, { id: "next", source: "reply|next|next.md", from: "claude-1", text: "Finished the checks." });
+      text.value = "Thanks for the update.";
+      text.dispatchEvent(new Event("input"));
+      expect(to.hidden ? null : to.textContent).toBe(chooseNext ? "Goes to claude-1" : null);
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      finish(null);
+      await vi.waitFor(() => expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(2));
+      expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send").at(-1)?.[1]?.cook).toBe(chooseNext ? "claude-1" : undefined);
+    } finally {
+      finish?.(null);
+      await new Promise((r) => setTimeout(r, 0));
+      call.mockImplementation(usual);
+      app.render.mockReset();
+    }
+  });
+
   it("sends to the named cook even when the mention is not at the start", async () => {
     const m = await load();
     m.chat.threads.set("p", []);
@@ -477,58 +592,6 @@ describe("@ a cook", () => {
     expect(draft("main")).toBe("Goes to Builder");
     // Help keeps the message, whoever it names.
     expect(draft("@help how do I add an agent?")).toBeNull();
-  });
-
-  it.each(["paste", "file"])("names nobody for the empty box while a %s is being sent", async (kind) => {
-    const m = await load();
-    const now = Date.now();
-    m.chat.threads.set("p", [
-      { type: "sent", id: "q1", at: now - 2, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1", author: { name: "", role: "host" } },
-      { type: "reply", id: "q1", at: now - 1, file: "q1.md", seq: null, is_final: true, text: "Which branch should I use?" },
-    ]);
-    const { composer } = await import("./composer");
-    const draw = () => document.body.replaceChildren(composer(p as never));
-    app.render.mockImplementation(draw);
-    draw();
-    const text = document.querySelector<TextBox>(".vc-text")!;
-    const to = document.querySelector<HTMLElement>(".composer-to")!;
-    const usual = call.getMockImplementation()!;
-    let finish!: (value: unknown) => void;
-    call.mockImplementation(async (cmd, a) => {
-      if (cmd === "chat_send") return new Promise((resolve) => { finish = resolve; });
-      if (cmd === "chat_attach") return { path: a!.path, name: "notes.txt" };
-      return usual(cmd, a);
-    });
-    try {
-      if (kind === "paste") {
-        const paste = new Event("paste", { bubbles: true, cancelable: true });
-        const long = Array.from({ length: 30 }, (_, i) => `Log line ${i}: the test timed out.`).join("\n");
-        Object.defineProperty(paste, "clipboardData", { value: { getData: () => long } });
-        text.dispatchEvent(paste);
-        expect(paste.defaultPrevented).toBe(true);
-      } else {
-        openFiles.mockResolvedValue(["/tmp/notes.txt"]);
-        const { attachFile } = await import("./attachments");
-        await attachFile(p as never);
-      }
-      text.value = "claude-1, look at this";
-      text.dispatchEvent(new Event("input"));
-      expect(to.textContent).toBe("Goes to claude-1");
-      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
-      await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
-      expect(call.mock.calls.filter(([c]) => c === "chat_send").at(-1)?.[1]).toEqual(expect.objectContaining({ cook: "claude-1", text: expect.stringContaining(kind === "paste" ? "Log line 0" : "/tmp/notes.txt") }));
-      expect(text.value).toBe("");
-      expect(to.textContent).toBe("");
-      expect(to.hidden).toBe(true);
-      text.value = "@claude-1";
-      text.dispatchEvent(new Event("input"));
-      expect(to.textContent).toBe("");
-      expect(to.hidden).toBe(true);
-    } finally {
-      finish?.(null);
-      await new Promise((r) => setTimeout(r, 0));
-      call.mockImplementation(usual);
-    }
   });
 
   it("lets the line go once the agent's question is too old to catch the draft", async () => {

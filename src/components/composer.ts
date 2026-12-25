@@ -574,8 +574,12 @@ function showTo(b: Built) {
   b.to.hidden = !said;
 }
 
-/** What the box's message answers: the one chosen, else the thread it is written in. */
-const answering = (p: Project): ReplyReference | null => replyFor(p.id) ?? (placeOf(p.id) ? threadReply(p, placeOf(p.id)) : null);
+/** What the next message answers: its chosen Reply, else the thread it is written in. */
+const answering = (p: Project): ReplyReference | null => {
+  const chosen = replyFor(p.id);
+  return (chosen !== going.get(p.id)?.reply ? chosen : null)
+    ?? (placeOf(p.id) ? threadReply(p, placeOf(p.id)) : null);
+};
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
 function withRef(id: string | undefined, text: string): string {
