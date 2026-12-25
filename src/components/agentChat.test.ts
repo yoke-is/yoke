@@ -178,7 +178,7 @@ it("renders lifecycle and ticket/report labels with both Mac names in the log wi
   expect(rows[1].querySelector('.agent-chat-direction')?.textContent).toBe("ADaddedAP");
   expect(rows[0].querySelector('.agent-chat-direction')?.textContent).toBe("ADstoppedAP");
   expect(rows[3].querySelector('.agent-chat-mac')?.getAttribute('title')).toBe("MacBook Pro → Pool House iMac");
-  expect(view.querySelector('[data-msg="person"]')?.className).toBe("msg me");
+  expect(view.querySelector('[data-msg="person"]')?.className).toBe("msg spoken me");
 });
 
 it("clears red needs-you state when the viewer answers, leaving the line collapsed in the log", async () => {

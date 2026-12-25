@@ -28,7 +28,7 @@ pub fn share(
         return Err(invalid("Stopped. Resume before sharing a preview."));
     }
     if store.get_project(project)?.kitchen.host != LOCAL {
-        return Err(invalid("Share this preview from its host Mac."));
+        return Err(invalid("Share this preview from its owner's Mac."));
     }
     if source.id.trim().is_empty()
         || source.id.len() > 4096
@@ -39,7 +39,7 @@ pub fn share(
             .is_some_and(|r| r.chars().count() > 80)
         || !page_preview::local_page(&source.url)
     {
-        return Err(invalid("This isn't a valid host-only preview reference."));
+        return Err(invalid("This isn't a valid owner-only preview reference."));
     }
     source.url = tauri::Url::parse(&source.url).unwrap().to_string();
     let url = site_deploy::live(store, project)
@@ -57,7 +57,7 @@ pub fn share(
     if let Some(revision) = source.revision {
         data["revision"] = revision.into();
     }
-    let text = format!("Host published a built preview. Newer changes need another deploy.\n\n```preview\n{data}\n```");
+    let text = format!("The owner published a built preview. Newer changes need another deploy.\n\n```preview\n{data}\n```");
     if stopped() {
         return Err(invalid("Stopped. Resume before sharing a preview."));
     }

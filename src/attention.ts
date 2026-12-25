@@ -8,6 +8,7 @@ import { GENERAL } from "./channelsLogic";
 import { toast } from "./components/toast";
 import { mentionsAny } from "./peopleMentionLogic";
 import type { Project } from "./logic";
+import { drawnPlaces } from "./thread";
 import { readingMarker } from "./readingLogic";
 import { readOnce } from "./readOnce";
 import { asksPerson, authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
@@ -48,6 +49,7 @@ const asksUnmarked = (text: string) =>
 export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concierge", me: readonly string[] = []): Item[] {
   const { talk } = talkIn(events);
   const quiet = (e: ChatEvent) => ["reply", "posted", "agent_chat"].includes(e.type) && "text" in e && readOnce(e, e.text, "quiet", isQuiet);
+  const whole = talk;
   // The same array when nothing in it is quiet: its turns are then the ones the chat draws.
   events = talk.some(quiet) ? talk.filter((e) => !quiet(e)) : talk;
   const all = turns(events);
@@ -56,29 +58,38 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
   // Kept per message, for these handles.
   const names = `names ${JSON.stringify(me)}`;
   const namesMe = (text: string) => mentionsAny(text, me);
-  const mention = (named: boolean, message: string) => (named ? { mentionsYou: true, message } : {});
-  /** Where an agent's answer sits in its turn, as `showInChat` names it. */
-  const replyAt = (t: (typeof all)[number], e: ChatEvent) => {
-    const n = t.replies.findIndex((r) => r.key === eventKey(e));
-    return n < 0 ? t.id : `${t.id}#${n}`;
+  const mention = (named: boolean, message: string) => ({ message, ...(named ? { mentionsYou: true } : {}) });
+  let spots: Map<string, string> | undefined;
+  /** Where the chat draws the reply with event key `key`, as `showInChat` names it. The chat draws
+   *  quiet replies too, so they count, and an edit in place of the reply it corrects. */
+  const spot = (key: string, missing: string) => {
+    if (!spots) {
+      const drawn = new Map(turns(whole).flatMap((t) => t.replies.map((r, n) => [r.key, `${t.id}#${n}`] as const)));
+      spots = new Map(drawn);
+      for (const [i, d] of drawnPlaces(whole).entries()) {
+        const own = eventKey(whole[i]);
+        if (!spots.has(own) && drawn.has(d.key)) spots.set(own, drawn.get(d.key)!);
+      }
+    }
+    return spots.get(key) ?? missing;
   };
   const out: Item[] = all
     .filter((t) => !isMine(t, viewer) && (!t.posted || (t.replies[0] && (readPart(t.replies[0], "forPerson", (s) => needsPerson(s) || asksUnmarked(s)) || readPart(t.replies[0], names, namesMe)))))
-    .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "", ...mention(!!t.replies[0] && readPart(t.replies[0], names, namesMe), `${t.id}#0`) } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...mention(readPart(t, names, namesMe), t.id) }));
+    .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "", ...mention(!!t.replies[0] && readPart(t.replies[0], names, namesMe), spot(t.replies[0]?.key ?? "", `${t.id}#0`)) } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...mention(readPart(t, names, namesMe), t.id) }));
   for (const e of events) {
-    if (e.type === "agent_chat" && (asksPerson(e) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text });
+    if (e.type === "agent_chat" && (asksPerson(e) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text, ...(asksPerson(e) ? { message: e.id } : {}) });
     const t = byId.get(e.id);
     if (!t || t.posted) continue;
     // An agent's answer counts when it answers the viewer, or when it @-mentions them whoever it
     // answers. A mention names the agent that wrote it; any other answer, the one it was sent to.
     const ours = mine.has(e.id);
     if (e.type === "reply" && e.is_final) {
-      const at = replyAt(t, e);
+      const at = spot(eventKey(e), t.id);
       const named = mention(readOnce(e, e.text, names, namesMe), at);
       if (named.mentionsYou || (ours && (isUrgent(e.text) || eventAsks(e, e.text) || !readOnce(e, e.text, "room", isRoomConversation)))) out.push({ key: `reply|${e.id}|${e.file}`, who: ours && !named.mentionsYou ? t.label : e.from || t.label, text: e.text, ...named });
     }
     if (e.type === "bot" && e.role === "bot") {
-      const named = mention(readOnce(e, e.text, names, namesMe), replyAt(t, e));
+      const named = mention(readOnce(e, e.text, names, namesMe), spot(eventKey(e), t.id));
       if (ours || named.mentionsYou) out.push({ key: `bot|${e.id}|${e.at}`, who: e.from || t.label, text: e.text, ...named });
     }
   }
@@ -157,7 +168,7 @@ export class Attention {
     this.bannerAt.set(thread, o.now);
     const last = ask ?? fresh[fresh.length - 1];
     const more = fresh.length > 1 ? ` (+${fresh.length - 1} more)` : "";
-    return { thread, title: `${last.who}${more}`, body: firstLine(last.text) };
+    return { thread, title: `${last.who}${more}`, body: firstLine(last.text), ...(last.message ? { message: last.message } : {}) };
   }
 
   /** The thread was looked at: what is new in it is read, but for a mention `onScreen` says is in
@@ -211,6 +222,9 @@ export interface Channels {
   of(project: string, id: string): string | undefined;
   /** The channel on screen; null when the chat shows the whole thread. */
   shown(project: string): string | null;
+  /** Where the list of threads is shown instead of a channel: whether message `id` is in the thread open
+   *  beside it. Null where a channel is shown. */
+  listed?(project: string): ((id: string) => boolean) | null;
   name(project: string, channel: string): string;
   /** Read the channels again. */
   refresh(project: string): Promise<void>;
@@ -235,7 +249,9 @@ const onScreen = (thread: string): OnScreen => (i) => {
   const shown = channels?.shown(thread) ?? null;
   if (shown === null) return true;
   const place = placeOf(thread, i);
-  return place === undefined ? undefined : place === shown;
+  if (place === undefined) return undefined;
+  const inOpen = channels?.listed?.(thread);
+  return inOpen ? inOpen(idOf(i)) : place === shown;
 };
 
 /** Each thread whose channels are being read: the messages that read is for, those that came since
@@ -315,8 +331,10 @@ export function bannerAboutTask(thread: string, title: string, body: string) {
  *  `admitted`: they're let in, without which Approve can't go. */
 export function tellAboutRequest(thread: string, news: string, admitted: boolean) {
   const name = state.projects.find((p) => p.id === thread)?.name;
-  const body = admitted ? "Approve or deny it in the Inbox." : "Admit them in Share first, or deny it in the Inbox.";
-  if (!inFront()) void call("notify", { thread, title: name ? `${news} · ${name}` : news, body, inbox: true }).catch(() => {});
+  // Someone who only joined projects has no Inbox: what waits for them is in the chat.
+  const inbox = state.role !== "guest";
+  const body = !inbox ? "Approve or deny it in the chat." : admitted ? "Approve or deny it in the Inbox." : "Admit them in Share first, or deny it in the Inbox.";
+  if (!inFront()) void call("notify", { thread, title: name ? `${news} · ${name}` : news, body, ...(inbox ? { inbox } : {}) }).catch(() => {});
   else if (!inboxShown()) toast(`${news}${name ? ` in ${name}` : ""}. ${body}`, { plain: true });
 }
 
@@ -358,6 +376,9 @@ let showMessage: (project: string, key: string) => void = () => {};
 export function showMessagesWith(f: (project: string, key: string) => void) {
   showMessage = f;
 }
+
+/** Bring message `key` into view in the chat, in its own channel. */
+export const bringIntoView = (project: string, key: string) => showMessage(project, key);
 
 let openTaskChat: (project: string, task: string) => void = () => {};
 /** How to open a task's chat on the Board, for a banner about the task. */

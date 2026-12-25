@@ -31,7 +31,7 @@ describe("validateNewProject", () => {
   });
   it("rejects relative folders and hosts with spaces", () => {
     expect(validateNewProject({ ...form, folder: "rel/p" })).toEqual(["The folder must be an absolute path."]);
-    expect(validateNewProject({ ...form, host: "my mac" })).toEqual(["A host name has no spaces."]);
+    expect(validateNewProject({ ...form, host: "my mac" })).toEqual(["A Mac's address has no spaces."]);
   });
 });
 
