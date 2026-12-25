@@ -411,6 +411,8 @@ pub fn remove(
     // One the server never took is only here.
     let shared = !channels::is_refused(dir, project, id)?;
     let (mut was, mut there) = (None, None);
+    // Kept until the channel is removed here too.
+    let _removing;
     if let Some(server) = server.filter(|_| shared) {
         // One sent here may not be on the server yet.
         if channels::view(dir, project)?
@@ -424,6 +426,7 @@ pub fn remove(
         let here = as_it_is(dir, project, id)?;
         let path = format!("/channels/{its}");
         let change = ("DELETE", path.as_str(), json!({}));
+        _removing = channels::Removing::new(dir, project, id);
         let said = ask_change(dir, project, server, change, &|all| {
             !all.iter().any(|c| c.id == id)
         })?;

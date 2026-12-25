@@ -991,7 +991,8 @@ fn a_channel_put_back_keeps_who_joined_it() {
     let log = Log::new();
     let (c, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
     channels::join(d, PROJECT, &c.id, "user_web", "Web").unwrap();
-    /// Someone joins, and the host sends a message, once the server has removed the channel.
+    /// Someone joins, the host sends a message and the pass runs, once the server has removed
+    /// the channel.
     struct Joins<'a>(&'a Log, &'a Path, &'a str);
     impl Server for Joins<'_> {
         fn ask(&self, m: &str, p: &str, b: Option<Value>) -> std::result::Result<Value, Refusal> {
@@ -999,6 +1000,7 @@ fn a_channel_put_back_keeps_who_joined_it() {
             if m == "DELETE" {
                 channels::join(self.1, PROJECT, self.2, "user_eve", "Eve").unwrap();
                 channels::place(self.1, PROJECT, ASKED, self.2).unwrap();
+                let _ = refresh(self.1, PROJECT, self.0, &always);
             }
             said
         }
@@ -1015,6 +1017,65 @@ fn a_channel_put_back_keeps_who_joined_it() {
     channels::join(d, PROJECT, &c.id, "user_web", "Web").unwrap();
     let (_, was) = remove(d, PROJECT, Some(&log), &c.id, "Hana").unwrap();
     assert_eq!(was.joined, some(&["user_web"]));
+}
+
+#[test]
+fn a_pass_during_a_removal_leaves_putting_the_channel_back_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let threads = Threads::new(d);
+    // The project's creator, whom the list tells that a private channel is gone.
+    let log = Log::new();
+    let (ada, web) = (some(&["ada"]), some(&["user_web"]));
+    let (c, _) = add(d, PROJECT, Some(&log), "Plans", ada, web, "Hana").unwrap();
+    /// Once the server has removed the channel, the host sends a message in it and the pass runs.
+    struct Passes<'a>(&'a Log, &'a Path, &'a str);
+    impl Server for Passes<'_> {
+        fn ask(&self, m: &str, p: &str, b: Option<Value>) -> std::result::Result<Value, Refusal> {
+            let said = self.0.ask(m, p, b);
+            if m == "DELETE" {
+                channels::place(self.1, PROJECT, ASKED, self.2).unwrap();
+                let _ = refresh(self.1, PROJECT, self.0, &always);
+            }
+            said
+        }
+    }
+    // Another Owner changed who is in it just before, which this Mac hasn't read.
+    let now = json!({ "agents": ["bo"], "people": ["user_eve"] });
+    log.ask("PATCH", "/channels/c-0", Some(now)).unwrap();
+    let why = remove(d, PROJECT, Some(&Passes(&log, d, &c.id)), &c.id, "Hana").unwrap_err();
+    assert!(why.to_string().contains("so it stays"), "{why}");
+    assert_eq!(*log.channels.borrow(), [] as [Value; 0]);
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "just in time", Some("bo"))])
+        .unwrap();
+    let place = sync(d, &threads, PROJECT, &log, &always).unwrap();
+    assert!(place.not_posted.is_empty());
+    let back = log.channels.borrow()[0].clone();
+    assert_eq!(
+        (&back["name"], &back["agents"], &back["people"]),
+        (&json!("Plans"), &json!(["bo"]), &json!(["user_eve"]))
+    );
+    assert_eq!(log.posted.borrow()[0]["channel"], back["id"]);
+    assert_eq!(here(d)[0].people, some(&["user_eve"]));
+    assert_eq!((log.channels.borrow().len(), here(d).len()), (1, 1));
+    assert_eq!(done(d), ["\"channel_add\"", "\"channel_add_again\""]);
+}
+
+#[test]
+fn a_removal_that_was_refused_doesnt_keep_the_pass_from_the_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    moved(d);
+    let log = Log::new();
+    let (c, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
+    // Another Owner removed it first.
+    log.ask("DELETE", "/channels/c-0", Some(json!({}))).unwrap();
+    remove(d, PROJECT, Some(&log), &c.id, "Hana").unwrap_err();
+    channels::place(d, PROJECT, ASKED, &c.id).unwrap();
+    refresh(d, PROJECT, &log, &always).unwrap();
+    assert_eq!(log.channels.borrow()[0]["name"], "Plans");
 }
 
 #[test]
@@ -1154,30 +1215,6 @@ fn an_open_channel_made_private_without_this_person_isnt_added_again_for_everyon
     assert!(log.channels.borrow().is_empty());
     assert_eq!(log.events.borrow().len(), added);
     assert_eq!(channels::on_server(d, PROJECT).unwrap()[&plans.id], "c-0");
-}
-
-#[test]
-fn a_channel_put_back_while_its_removal_is_finishing_isnt_put_back_twice() {
-    let dir = tempfile::tempdir().unwrap();
-    let d = dir.path();
-    moved(d);
-    let log = Log::new();
-    let (c, _) = add(d, PROJECT, Some(&log), "Plans", None, None, "Hana").unwrap();
-    /// A message goes into the channel, and the pass puts it back, before its removal ends here.
-    struct PutBack<'a>(&'a Log, &'a Path, &'a str);
-    impl Server for PutBack<'_> {
-        fn ask(&self, m: &str, p: &str, b: Option<Value>) -> std::result::Result<Value, Refusal> {
-            let said = self.0.ask(m, p, b);
-            if m == "DELETE" {
-                channels::place(self.1, PROJECT, ASKED, self.2).unwrap();
-                refresh(self.1, PROJECT, self.0, &always).unwrap();
-            }
-            said
-        }
-    }
-    remove(d, PROJECT, Some(&PutBack(&log, d, &c.id)), &c.id, "Hana").unwrap_err();
-    refresh(d, PROJECT, &log, &always).unwrap();
-    assert_eq!((log.channels.borrow().len(), here(d).len()), (1, 1));
 }
 
 /// Someone removes the channel once a change to it was made there, and the pass puts it back from
