@@ -9,7 +9,6 @@ import { button, h } from "../dom";
 import { ASK_ANYTHING, GREETING, HELP, readyHelpOffers, ticketIn, type Ticket } from "../help";
 import type { Project } from "../logic";
 import type { Turn } from "../thread";
-import { dropThread } from "../threadOpen";
 import { icon } from "./icons";
 import { link } from "./markdownView";
 import { EMAIL_KEY, errorText } from "./reportProblem";
@@ -39,11 +38,7 @@ const withPills = (line: string): (string | Node)[] =>
 /** Under Help's greeting: what to try, with a button for each offer whose piece works. */
 export function helpOffers(p: Project): HTMLElement {
   const offers = readyHelpOffers().map((o) =>
-    h("li", { "data-offer": o.key }, ...withPills(o.line), " ", button(o.button, () => {
-      // Its side panel takes the thread's place, also when that panel was already open under the thread.
-      if (o.key !== "logs") dropThread();
-      o.open(p, o.prefill);
-    }, "btn help-offer")),
+    h("li", { "data-offer": o.key }, ...withPills(o.line), " ", button(o.button, () => o.open(p, o.prefill), "btn help-offer")),
   );
   return h("div", { class: "help-offers" }, h("p", {}, "Try:"), h("ul", {}, h("li", {}, ASK_ANYTHING), ...offers));
 }
