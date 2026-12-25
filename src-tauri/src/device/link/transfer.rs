@@ -412,6 +412,11 @@ impl Link {
             self.end(c, Over::NotConfirmed, None);
             return false;
         }
+        // Another account signed in since the code was made: ends as signing out does.
+        if shown.unconfirmed().context != super::context(c.rooms.user()) {
+            self.end(c, Over::Cancelled, None);
+            return false;
+        }
         match shown.clone().confirmed(c.count, c.now) {
             Ok(compared) => {
                 self.step = Step::Confirmed(compared, c.now);

@@ -1101,6 +1101,80 @@ fn a_revocation_the_old_mac_already_holds_counts_too() {
 }
 
 #[test]
+fn a_removal_of_the_new_mac_counts_whatever_removal_of_its_signer_waits_too() {
+    /// The outcome with the new Mac and a third one trusted, and the statements `picks` waiting.
+    fn waiting(before: &[usize], picks: &[usize]) -> (State, bool) {
+        with_chain(|m, held, new| {
+            let third = DeviceKey::random();
+            let mut rows = Vec::new();
+            for device in [m.new_key.public(), third.public()] {
+                let add = Claim::Add {
+                    device: device.clone(),
+                    name: "Ann's".into(),
+                    added_at: START,
+                };
+                let h = m.hosted.get_mut("room000").unwrap();
+                let add = Statement::sign(&m.old_key, body(held, add));
+                let counted = match h.h.accept(&h.host, add).unwrap() {
+                    crate::device::Accepted::Countersigned(c) => c,
+                    _ => panic!("an addition by a trusted device is countersigned"),
+                };
+                rows.push(json!({
+                    "member": ANN, "device": device.id(),
+                    "statement": B64.encode(serde_json::to_vec(&counted.body).unwrap()),
+                    "signature": counted.sig, "signer": counted.body.host,
+                    "revoked": null, "pending": [], "host": true, "created": 1,
+                }));
+            }
+            let each = [
+                wired(&revoke(&m.new_key, held, &third.id())),
+                wired(&revoke(&third, held, new)),
+            ];
+            let with = |picks: &[usize]| {
+                let mut rows = rows.clone();
+                rows[0]["pending"] = picks.iter().map(|i| json!(each[*i])).collect();
+                json!(rows)
+            };
+            if !before.is_empty() {
+                let heard = m.old_rooms.heard(&name(0), &with(before), new).unwrap();
+                assert!(heard.unwrap().view.refuses(&third.id()));
+            }
+            with(picks)
+        })
+    }
+    let removed = (State::Removed, false);
+    assert_eq!(waiting(&[], &[0, 1]), removed);
+    assert_eq!(waiting(&[], &[1, 0]), removed);
+    // The old Mac learned of the signer's removal at an earlier read.
+    assert_eq!(waiting(&[0], &[0, 1]), removed);
+    // Only the other Mac is being removed.
+    assert_eq!(waiting(&[], &[0]), (State::Copied, true));
+}
+
+#[test]
+fn a_code_for_one_person_is_not_confirmed_or_kept_for_another() {
+    let bob =
+        |m: &Macs, side: &str| LinkedRooms::new(&m.dir.path().join(side), "user_bob").unwrap();
+    let relay = Relay::default();
+    let mut m = Macs::new(&relay, 1);
+    (m.old_rooms, m.new_rooms) = (bob(&m, "old"), bob(&m, "new"));
+    assert!(!m.on_old(|o, c| o.confirm(c, "Ann's iMac")));
+    assert!(!m.on_new(|n, c| n.confirm(c)));
+    let cancelled = Some(Over::Cancelled);
+    assert_eq!(m.overs(), (cancelled.clone(), cancelled));
+    m.run(MIN);
+    assert_eq!((m.sent("open"), m.sent("ask"), m.sent("end")), (0, 0, 2));
+
+    // The account changed once both had confirmed.
+    let relay = Relay::default();
+    let mut m = Macs::started(&relay, 1);
+    m.new_rooms = bob(&m, "new");
+    m.run(MIN);
+    assert_eq!(m.state(0), State::AskHost);
+    assert!(m.new_rooms.ids().unwrap().is_empty());
+}
+
+#[test]
 fn a_revocation_that_does_not_check_out_changes_nothing() {
     let copied = (State::Copied, true);
     let forged = with_chain(|_, held, new| {

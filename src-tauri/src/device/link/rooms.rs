@@ -5,7 +5,7 @@
 
 use super::Opened;
 use crate::device::epochs::DeviceKeys;
-use crate::device::{Countersign, MemberView, Statement, B64};
+use crate::device::{Claim, Countersign, MemberView, Statement, B64};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -31,7 +31,7 @@ pub struct LinkedRoom {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotKept {
     /// This Mac holds the room under another chain id or host key, or knows that either Mac was
-    /// removed from it.
+    /// removed from it, or the hand-over is another person's.
     Differs,
     /// The file couldn't be read or written.
     Disk,
@@ -40,7 +40,8 @@ pub enum NotKept {
 impl LinkedRoom {
     /// Takes the member's chain as the room's relay has it: each countersignature and waiting
     /// revocation that checks out. A row's `revoked` is one of those, signed, and nothing by itself.
-    pub fn heard(&mut self, rows: &Value) {
+    /// `to` is the device a hand-over is for.
+    pub fn heard(&mut self, rows: &Value, to: &str) {
         let mut counted = Vec::new();
         let mut waiting = Vec::new();
         for r in rows.as_array().into_iter().flatten() {
@@ -56,17 +57,24 @@ impl LinkedRoom {
             }
         }
         counted.sort_by_key(|c| (c.body.generation, c.body.number));
-        self.take(&counted, &waiting);
+        self.take(&counted, &waiting, to);
     }
 
-    fn take(&mut self, counted: &[Countersign], waiting: &[Statement]) {
+    /// A revocation of `to` by any device the chain trusts counts, whatever else waits (§12).
+    fn take(&mut self, counted: &[Countersign], waiting: &[Statement], to: &str) {
         for c in counted {
             if !self.chain.contains(c) && self.view.apply(c).is_ok() {
                 self.chain.push(c.clone());
             }
         }
         for s in waiting {
-            if self.view.note_revocation(s) && !self.waiting.contains(s) {
+            let of_to = matches!(&s.body.claim, Claim::Revoke { target, .. } if target == to);
+            let noted = if of_to {
+                self.view.note_chain_revocation(s)
+            } else {
+                self.view.note_revocation(s)
+            };
+            if noted && !self.waiting.contains(s) {
                 self.waiting.push(s.clone());
             }
         }
@@ -87,7 +95,7 @@ fn added(row: &Value) -> Option<Countersign> {
 
 /// A device's own statement adding another, as a row of the room's `/chain`.
 pub fn addition_row(s: &Statement) -> Option<Value> {
-    let crate::device::Claim::Add { device, .. } = &s.body.claim else {
+    let Claim::Add { device, .. } = &s.body.claim else {
         return None;
     };
     Some(serde_json::json!({
@@ -177,13 +185,13 @@ impl LinkedRooms {
     }
 
     /// The room once it has taken its chain as the relay has it ([`LinkedRoom::heard`]).
-    pub fn heard(&self, room: &str, rows: &Value) -> io::Result<Option<LinkedRoom>> {
+    pub fn heard(&self, room: &str, rows: &Value, to: &str) -> io::Result<Option<LinkedRoom>> {
         let _changing = changing();
         let Some(before) = self.load(room)? else {
             return Ok(None);
         };
         let mut held = before.clone();
-        held.heard(rows);
+        held.heard(rows, to);
         if held != before {
             // Not saved, it is read again before the next hand-over.
             let _ = self.write(&held);
@@ -226,6 +234,9 @@ impl LinkedRooms {
     /// Keeps a hand-over this Mac has checked, in one write. A room already held keeps its chain
     /// id, host key and keys, and gains only what it lacks (K2a).
     pub fn keep(&self, relay: &str, o: Opened, old: &str, me: &str) -> Result<(), NotKept> {
+        if o.view.member != self.user {
+            return Err(NotKept::Differs);
+        }
         let _changing = changing();
         let held = self.load(&o.view.room).map_err(|_| NotKept::Disk)?;
         let mut room = match held {
@@ -244,7 +255,7 @@ impl LinkedRooms {
                 {
                     return Err(NotKept::Differs);
                 }
-                held.take(&o.chain, &o.waiting);
+                held.take(&o.chain, &o.waiting, me);
                 if held.view.refuses(old) || held.view.refuses(me) {
                     return Err(NotKept::Differs);
                 }

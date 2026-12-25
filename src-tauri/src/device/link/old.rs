@@ -284,7 +284,7 @@ impl OldMac {
             NoChain::NotMember => Without::NotMember,
             NoChain::Later => Without::Unchecked,
         })?;
-        let held = match c.rooms.heard(&e.room, &rows) {
+        let held = match c.rooms.heard(&e.room, &rows, &to.new.id()) {
             Ok(Some(held)) => held,
             Ok(None) => return Err(Without::Host),
             Err(_) => return Err(Without::Unchecked),
