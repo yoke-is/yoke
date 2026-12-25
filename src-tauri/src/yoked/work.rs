@@ -530,6 +530,7 @@ impl Work {
                     project: h.project.clone(),
                     task: h.task.clone(),
                     agent: h.record.clone()?,
+                    at: h.at,
                 })
             })
             .collect()

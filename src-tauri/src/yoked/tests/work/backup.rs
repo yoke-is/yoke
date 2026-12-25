@@ -1945,3 +1945,94 @@ fn a_commit_another_macs_work_held_up_goes_once_that_is_off_the_branch() {
     looks(&mut s);
     assert_eq!(r.shown()["not_saved"], json!([]));
 }
+
+/// Work an agent did in a worktree of its own and then fast-forwarded to in the folder it was started in,
+/// at `HEAD` there.
+fn work_from_elsewhere(r: &Rig, a: &Asker) -> String {
+    let sub = r.at("sub");
+    let at = sub.to_string_lossy();
+    git(
+        &a.folder,
+        &["worktree", "add", "-q", "-b", "sub", &at, "main"],
+    );
+    let one = commit(&sub, "one");
+    git(&a.folder, &["merge", "-q", "sub"]);
+    assert_eq!(git(&a.folder, &["rev-parse", "HEAD"]), one);
+    one
+}
+
+#[test]
+fn new_commits_made_in_another_folder_arent_sent_and_are_shown() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let one = work_from_elsewhere(&r, &a);
+    s.sees_why(&mut r, "weren't made there");
+    looks(&mut s);
+    assert_eq!(r.on_remote("t-1"), "");
+    assert_eq!(r.log_count("work.not_saved"), 1);
+    // A commit of its own on top takes them along.
+    let two = commit(&a.folder, "two");
+    s.sees(&r, "t-1", &two);
+    comes_to_nothing_unsaved(&mut s, &mut r);
+    assert_ne!(one, two);
+}
+
+#[test]
+fn a_finish_at_commits_made_in_another_folder_says_they_arent_saved() {
+    for in_time in [true, false] {
+        let mut r = project(private, SOON);
+        let mut a = r.worker("a1");
+        let mut s = r.server(LEASE, json!([]));
+        takes(&mut s, &mut a, "t-1", 1);
+        only_the_finish_looks(&r);
+        work_from_elsewhere(&r, &a);
+        if !in_time {
+            let mut n = r.n.shared.lock();
+            n.backup.call = Duration::ZERO;
+            let id = n.work.holding("a1", "t-1").unwrap();
+            n.backup.hold(&id);
+        }
+        finishes(&mut s, &mut a, "t-1");
+        r.n.shared.lock().backup.told("a1");
+        looks(&mut s);
+        assert!(
+            r.why().contains("weren't made there"),
+            "{in_time}: {}",
+            r.shown()
+        );
+        assert_eq!(r.on_remote("t-1"), "");
+    }
+}
+
+#[test]
+fn new_commits_a_remote_has_already_are_no_news() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&r.at("project"), "theirs");
+    git(&r.at("project"), &["push", "-q", "origin", "main"]);
+    git(&a.folder, &["merge", "-q", "main"]);
+    looks(&mut s);
+    assert_eq!(r.on_remote("t-1"), "");
+    assert_eq!(r.shown()["not_saved"], json!([]));
+}
+
+#[test]
+fn an_owner_who_said_no_isnt_told_of_commits_made_in_another_folder() {
+    let mut r = project(public, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "own");
+    s.sees_why(&mut r, "haven't said yet");
+    r.may_go("n", false);
+    s.sees_why(&mut r, "chose not to save");
+    git(&a.folder, &["reset", "-q", "--hard", "main"]);
+    comes_to_nothing_unsaved(&mut s, &mut r);
+    work_from_elsewhere(&r, &a);
+    looks(&mut s);
+    assert_eq!(r.shown()["not_saved"], json!([]));
+}

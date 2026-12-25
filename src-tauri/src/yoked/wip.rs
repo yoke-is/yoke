@@ -256,6 +256,8 @@ pub struct Made {
     pub commits: Vec<String>,
     /// What a rebase that is under way has made so far, which may still change.
     pub midway: Option<String>,
+    /// What is checked out, when it is new and wasn't made there: whose it is can't be told.
+    pub elsewhere: Option<String>,
     /// Every commit made there, wanted or not, oldest first.
     pub all: Vec<String>,
 }
@@ -471,7 +473,7 @@ impl Wip {
     ///
     /// Git gives a commit and the step to it in the log one time, so a commit was made there when
     /// the two are the same: one that was only gone to has an earlier time. It is still wanted while
-    /// `HEAD` or a branch has it, or when it was left for another place, not replaced or dropped.
+    /// `HEAD`, a branch or a tag has it, or when it was left for another place, not replaced or dropped.
     pub fn committed(&self, folder: &Path, mark: Option<&str>, at: u64) -> Result<Made, String> {
         let dir = self.checkout(folder)?;
         let mut tries = 0;
@@ -530,19 +532,22 @@ impl Wip {
             all.retain(|c| *c != s.to);
             all.push(s.to.clone());
         }
+        let new = |id: &str| about.get(id).is_some_and(|c| c.at >= at);
         // What is checked out counts too where the log doesn't go back to the take, or isn't kept.
         if let Some(head) = place.head.as_ref().filter(|h| !all.contains(h)) {
-            let new = if logged {
-                mark.is_none() && log.iter().any(|s| s.to == **head && made(&s))
-            } else {
-                about.get(head).is_some_and(|c| c.at >= at)
-            };
-            if new {
+            let here = || mark.is_none() && log.iter().any(|s| s.to == **head && made(&s));
+            if new(head) && (!logged || here()) {
                 all.push(head.clone());
             }
         }
+        let elsewhere =
+            (place.head.clone()).filter(|h| place.rebase.is_none() && !all.contains(h) && new(h));
         if all.is_empty() {
-            return Ok((Made::default(), place));
+            let made = Made {
+                elsewhere,
+                ..Made::default()
+            };
+            return Ok((made, place));
         }
         // While a rebase is under way, the commit it began at is wanted, and not yet its own.
         let held = place
@@ -552,7 +557,7 @@ impl Wip {
             .or(place.head.as_ref());
         let mut args = vec!["rev-list", "--ignore-missing"];
         args.extend(all.iter().map(|c| &**c));
-        args.extend(["--not", "--branches"]);
+        args.extend(["--not", "--branches", "--tags"]);
         args.extend(held.map(|h| &**h));
         let gone = Self::ok(
             self.git(folder, &[], &args, LOCAL)?,
@@ -573,6 +578,7 @@ impl Wip {
         let made = Made {
             commits: commits.into_iter().filter(|c| !under.contains(c)).collect(),
             midway,
+            elsewhere,
             all,
         };
         Ok((made, place))
@@ -598,6 +604,16 @@ impl Wip {
             Some((id.to_string(), About { at, parents }))
         };
         Ok(said.lines().filter_map(of).collect())
+    }
+
+    /// Whether `folder`'s repository knows of a remote that has `commit`, as of its last fetch or push.
+    pub fn on_a_remote(&self, folder: &Path, commit: &str) -> Result<bool, String> {
+        let lacks = ["rev-list", "-n", "1", commit, "--not", "--remotes"];
+        let said = Self::ok(
+            self.git(folder, &[], &lacks, LOCAL)?,
+            "reading which commits a remote has",
+        )?;
+        Ok(said.is_empty())
     }
 
     /// Whether `last` already has `commit`, in the repository at `dir`; none when git can't tell.
@@ -1549,5 +1565,26 @@ mod tests {
         assert_eq!(made(), [before]);
         let old = r.wip.committed(&agent, mark.as_deref(), u64::MAX).unwrap();
         assert_eq!(old.commits, [""; 0]);
+    }
+
+    #[test]
+    fn with_no_mark_an_older_commit_made_there_isnt_the_agents() {
+        let r = Rig::new();
+        let agent = r.at("agent");
+        commit(&agent, "before");
+        let made = r.wip.committed(&agent, None, u64::MAX).unwrap();
+        assert_eq!(made.all, [""; 0]);
+    }
+
+    #[test]
+    fn a_tagged_commit_that_was_reset_away_is_still_wanted() {
+        let r = Rig::new();
+        let agent = r.at("agent");
+        let mark = r.wip.mark(&agent);
+        let one = commit(&agent, "one");
+        git(&agent, &["tag", "v1"]);
+        git(&agent, &["reset", "-q", "--hard", "HEAD~1"]);
+        let made = r.wip.committed(&agent, mark.as_deref(), 0).unwrap();
+        assert_eq!(made.commits, [one]);
     }
 }

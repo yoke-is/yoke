@@ -78,6 +78,8 @@ const MIDWAY: &str =
     "The agent's folder is in the middle of a rebase. Its commits are saved once that is done.";
 const OUTSIDE: &str =
     "The agent's folder is in another git repository than the project's, so its commits can't be saved.";
+const ELSEWHERE: &str =
+    "The agent's folder holds new commits that weren't made there, so whose they are can't be told and they aren't sent.";
 const PARTIAL: &str =
     "The project's folder doesn't hold its whole history (a shallow or partial clone), so commits made there can't be saved.";
 
@@ -158,6 +160,12 @@ impl Take {
         let mut made = wip.committed(folder, self.mark.as_deref(), self.at)?;
         made.commits.retain(|c| !self.older(wip, c));
         made.midway = made.midway.filter(|c| !self.older(wip, c));
+        made.elsewhere = made.elsewhere.filter(|c| !self.older(wip, c));
+        if let Some(c) = &made.elsewhere {
+            if wip.on_a_remote(folder, c)? {
+                made.elsewhere = None;
+            }
+        }
         Ok(Pending(made))
     }
 
@@ -173,9 +181,8 @@ impl Take {
     }
 
     /// Every commit made on the task that isn't on its branch, read with no deadline.
-    fn unsaved_now(&self, shared: &Arc<Shared>) -> Result<Vec<String>, String> {
-        let all = wip(shared, || false).and_then(|w| self.pending(&w))?;
-        Ok(all.all())
+    fn unsaved_now(&self, shared: &Arc<Shared>) -> Result<Pending, String> {
+        wip(shared, || false).and_then(|w| self.pending(&w))
     }
 }
 
@@ -184,7 +191,15 @@ struct Pending(wip::Made);
 impl Pending {
     fn all(&self) -> Vec<String> {
         let made = &self.0;
-        made.commits.iter().chain(&made.midway).cloned().collect()
+        let rest = made.midway.iter().chain(&made.elsewhere);
+        made.commits.iter().chain(rest).cloned().collect()
+    }
+
+    /// Why what waits for no push isn't on the branch.
+    fn rest(&self) -> Option<&'static str> {
+        let made = &self.0;
+        let elsewhere = made.elsewhere.as_ref().map(|_| ELSEWHERE);
+        made.midway.as_ref().map(|_| MIDWAY).or(elsewhere)
     }
 }
 
@@ -209,6 +224,8 @@ pub(super) struct Working {
     pub project: String,
     pub task: String,
     pub agent: Agent,
+    /// When the agent asked for it, in seconds.
+    pub at: u64,
 }
 
 pub struct Backup {
@@ -693,12 +710,14 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
         return false;
     };
     unsaved(pending.all());
-    let wip::Made {
-        commits,
-        midway,
-        all,
-    } = pending.0;
-    let rest = midway.map(|_| MIDWAY);
+    // What its owner chose not to save is no news to them.
+    let chosen = {
+        let s = shared.lock();
+        let goes = s.backup.saved.goes.get(&take.project);
+        goes.is_some_and(|r| s.backup.refused(&take.project, r))
+    };
+    let rest = pending.rest().filter(|w| *w != ELSEWHERE || !chosen);
+    let wip::Made { commits, all, .. } = pending.0;
     let saved = commits.is_empty();
     if saved && !take.moved {
         say(rest);
@@ -990,7 +1009,10 @@ fn ran_out(shared: &Arc<Shared>, id: &str) {
         let Some(take) = shared.lock().backup.saved.takes.get(id).cloned() else {
             return;
         };
-        let all = take.unsaved_now(shared);
+        let now = take.unsaved_now(shared);
+        let elsewhere =
+            (now.as_ref()).is_ok_and(|p| p.0.commits.is_empty() && p.rest() == Some(ELSEWHERE));
+        let all = now.map(|p| p.all());
         let mut s = shared.lock();
         // What is said once the hold ended stands.
         if !s.work.holds(id) {
@@ -1006,7 +1028,11 @@ fn ran_out(shared: &Arc<Shared>, id: &str) {
         if t.sent != take.sent || t.why != take.why {
             continue;
         }
-        let why = out_of_time(&all, take.why.as_deref(), refused, stopped);
+        let why = if elsewhere && !refused {
+            Some(ELSEWHERE)
+        } else {
+            out_of_time(&all, take.why.as_deref(), refused, stopped)
+        };
         t.unsaved = all.unwrap_or_default();
         if let Some(said) = s.backup.because(id, why, false) {
             let _ = s.record(said);
@@ -1101,13 +1127,13 @@ fn round(shared: &Arc<Shared>, every: Every) {
             if s.backup.telling.contains(&w.agent.id) || !s.backup.busy.insert(w.id.clone()) {
                 continue;
             }
-            // One whose agent was told before the node could note its take: all it has goes.
+            // One whose agent was told before the node could note its take: all it made since it asked goes.
             (s.backup.saved.takes.entry(w.id.clone())).or_insert_with(|| Take {
                 project: w.project,
                 task: w.task,
                 name: w.agent.name,
                 folder: w.agent.folder,
-                at: now_secs(),
+                at: w.at,
                 base: None,
                 mark: None,
                 looked: false,
