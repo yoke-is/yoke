@@ -4,8 +4,13 @@ import type { GuestView } from "../app";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+const heard = vi.hoisted(() => new Map<string, (event: { payload: unknown }) => void>());
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name: string, fn: never) => { heard.set(name, fn); return () => {}; }) }));
 vi.mock("../platform", () => ({ browserGuest: true }));
+
+/** What the web app does with a command it has no answer for. A window started by an earlier test
+ *  goes on asking for direct messages, so every test here answers that one so. */
+const notInBrowser = () => { throw { kind: "not_in_browser", message: "This is not available in the browser. Use Yoke for Mac." }; };
 
 it("opens the exact signed-in invitation over an existing room and offers a single retry", async () => {
   document.body.innerHTML = '<div id="app"></div>';
@@ -44,6 +49,7 @@ it("opens the exact signed-in invitation over an existing room and offers a sing
       case "chat_poll":
       case "chat_outbox": return { events: [], agent_requests: [], cursor: 1, full: true };
       case "beads_list": return { version: 1, beads: [] };
+      case "dm_conversations": return notInBrowser();
       default: return null;
     }
   });
@@ -87,6 +93,7 @@ it("puts an invite that fails in the Join form with its reason when no project i
       case "auth_available": return true;
       case "auth_person": return { user_id: "test-member", name: "Sam", email: "", org: null, org_name: null };
       case "guest_join": joins.push(args); throw { kind: "refused", message: "This invite was already used, or isn't valid. Ask the owner for a new link." };
+      case "dm_conversations": return notInBrowser();
       default: return null;
     }
   });
@@ -111,6 +118,7 @@ it("keeps the invite in the Join form when the person closes the question for th
       case "auth_available": return true;
       case "auth_person": return { user_id: "test-member", name: "", email: "sam@example.test", org: null, org_name: null };
       case "guest_join": joins.push(args); return null;
+      case "dm_conversations": return notInBrowser();
       default: return null;
     }
   });
@@ -149,7 +157,7 @@ it("waits on the join still finishing, but leaves someone on another project the
       case "chat_poll":
       case "chat_outbox": return { events: [], agent_requests: [], cursor: 1, full: true };
       case "beads_list": return { version: 1, beads: [] };
-      case "dm_conversations": throw { kind: "not_in_browser", message: "This is not available in the browser. Use Yoke for Mac." };
+      case "dm_conversations": return notInBrowser();
       default: return null;
     }
   });
@@ -176,4 +184,35 @@ it("waits on the join still finishing, but leaves someone on another project the
   await back();
   expect(state.projects.map((p) => p.name), "the joined project is listed").toContain("Garden");
   expect(main(), "once the join has finished").toContain("This project is still on Dana's Mac.");
+});
+
+it("says why an invite was refused when Add project is open by then", async () => {
+  vi.resetModules();
+  heard.clear();
+  document.body.innerHTML = '<div id="app"></div>';
+  const invited = "f".repeat(32), why = "This invite was already used, or isn't valid. Ask the owner for a new link.";
+  const joining = { room: invited, member: "", name: "Sam", connected: false, host_online: false, admitted: false, access: "viewer", removed: false, problem: null, omitted_beads: 0, outbox: [] };
+  invoke.mockImplementation(async (command: string) => {
+    switch (command) {
+      case "app_mode": return { mode: "guest", room: joining };
+      case "list_projects": return [];
+      case "web_invites": return { invites: [], failed: false };
+      case "guest_view": return joining;
+      case "auth_available": return true;
+      case "auth_person": return { user_id: "test-member", name: "Sam", email: "", org: null, org_name: null };
+      case "dm_conversations": return notInBrowser();
+      default: return null;
+    }
+  });
+  await import("../main");
+  const add = await vi.waitFor(() => {
+    const button = [...document.querySelectorAll<HTMLElement>("main.empty button")].find((b) => b.textContent === "Add project");
+    expect(button).toBeDefined();
+    return button!;
+  });
+  await vi.waitFor(() => expect(heard.has("guest-forgotten")).toBe(true));
+  add.click();
+  expect(document.querySelector(".web-start-choose")).not.toBeNull();
+  heard.get("guest-forgotten")!({ payload: { room: invited, why } });
+  await vi.waitFor(() => expect(document.querySelector(".web-start-join .error")?.textContent).toBe(why));
 });

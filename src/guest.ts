@@ -1003,6 +1003,8 @@ function forgetBrowserRoom(room: string, why?: string | null) {
   if (why && (active || !state.joined)) {
     joinError = why;
     webStep = "join";
+    // Add project closes here, but not to start over: the Join form is next.
+    inAdd = false;
   }
   void import("./components/libraryView").then((m) => m.forgetLibrary(room));
   forgetGuestRoom(room);
