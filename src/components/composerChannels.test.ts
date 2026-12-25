@@ -1636,6 +1636,47 @@ describe("a voice note's words", () => {
     }
   });
 
+  it.each(["before", "after"])("still wait for Send in a box left %s they came, once it is back", async (left) => {
+    const rest = call.getMockImplementation()!;
+    let heard!: (words: string) => void;
+    call.mockImplementation(async (cmd, a) => cmd === "library_add" ? { id: "NOTE" } : cmd === "voice_transcribe" ? new Promise((done) => (heard = done)) : rest(cmd, a));
+    const { VoiceController } = await import("../voice/controller");
+    const waits = vi.spyOn(VoiceController.prototype, "waitForSend");
+    const q = { ...p, id: "q", name: "Other" };
+    app.state.projects.push(q);
+    const show = async (to: object) => {
+      document.body.replaceChildren(composer.composer(to as never));
+      await flush();
+    };
+    try {
+      fakeMicrophone();
+      (await import("../stopSignal")).observeStop(false);
+      draw();
+      document.querySelector<HTMLButtonElement>(".voice-note-mic")!.click();
+      await flush();
+      document.querySelector<HTMLButtonElement>(".voice-note-stop")!.click();
+      await vi.waitFor(() => expect(heard).toBeTypeOf("function"));
+      if (left === "before") await show(q);
+      heard("our plan");
+      await flush();
+      if (left === "after") await show(q);
+      waits.mockClear();
+      await show(p);
+      expect(box().value).toBe("lib-NOTE our plan");
+      expect(waits).toHaveBeenCalledTimes(1);
+      // Sent, or emptied, it is an ordinary box again.
+      type("");
+      await show(q);
+      waits.mockClear();
+      await show(p);
+      expect(waits).not.toHaveBeenCalled();
+    } finally {
+      waits.mockRestore();
+      app.state.projects.pop();
+      call.mockImplementation(rest);
+    }
+  });
+
   it("are for that channel too when another project's box was open as they came", async () => {
     const rest = call.getMockImplementation()!;
     let heard!: (words: string) => void;

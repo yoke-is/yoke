@@ -945,6 +945,76 @@ describe("two composers on the page", () => {
   });
 });
 
+describe("a voice note beside a box in use", () => {
+  /** Speak hears a sentence, a note takes the mic at `when`, and gives it back; then a minute passes. */
+  const sentAfterNote = async (when: "counting" | "transcribing" | "never", words = "Ship the memo to everyone today.", after = "") => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { vc, sent, box, emit } = await mount();
+      const hear = () => {
+        emit({ type: "speaking", speaking: false });
+        emit({ type: "partial", text: words });
+        emit({ type: "speech-end" });
+      };
+      emit({ type: "speaking", speaking: true });
+      if (when !== "transcribing") hear();
+      if (when !== "never") noteHasMic(true);
+      if (when === "transcribing") hear();
+      await flush();
+      noteHasMic(false);
+      if (after) {
+        emit({ type: "speaking", speaking: true });
+        emit({ type: "speaking", speaking: false });
+        emit({ type: "partial", text: after });
+        emit({ type: "speech-end" });
+      }
+      for (let i = 0; i < 60; i++) {
+        vi.setSystemTime(Date.now() + 1000);
+        vc.controller.tick();
+        await flush();
+      }
+      return { sent, box: box() };
+    } finally {
+      noteHasMic(false);
+      vi.useRealTimers();
+    }
+  };
+  it("holds what was said before it, though its countdown ran", async () => {
+    expect((await sentAfterNote("never")).sent).toEqual(["Ship the memo to everyone today."]);
+    expect(await sentAfterNote("counting")).toEqual({ sent: [], box: "Ship the memo to everyone today." });
+  });
+  it("holds words still being transcribed as it starts, a spoken send it too", async () => {
+    expect(await sentAfterNote("transcribing")).toEqual({ sent: [], box: "Ship the memo to everyone today." });
+    expect((await sentAfterNote("transcribing", "Ship the memo to everyone today. Send it.")).sent).toEqual([]);
+  });
+
+  it("sends on a pause again once more is said after it", async () => {
+    const { sent } = await sentAfterNote("transcribing", undefined, "Then tell Ana it is ready.");
+    expect(sent).toEqual(["Ship the memo to everyone today. Then tell Ana it is ready."]);
+  });
+
+  it("keeps the Push to talk button from opening the mic, and says why, until it is over", async () => {
+    let starts = 0;
+    const { vc } = await mount("ptt", async () => (starts++, "Mic"));
+    const ptt = vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="ptt"]')!;
+    const press = () => ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, button: 0 }));
+    try {
+      noteHasMic(true);
+      press();
+      await flush();
+      expect(starts).toBe(0);
+      expect(vc.el.querySelector(".vc-state")!.textContent).toBe("Paused while a voice note records");
+    } finally {
+      noteHasMic(false);
+    }
+    expect(vc.el.querySelector(".vc-state")!.textContent).toBe("Fn to talk");
+    press();
+    await flush();
+    expect(starts).toBe(1);
+  });
+});
+
 describe("words that wait for Send", () => {
   const sentAfterNoise = async (wait: boolean) => {
     vi.spyOn(document, "hasFocus").mockReturnValue(true);

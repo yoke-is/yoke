@@ -247,6 +247,8 @@ let switching = false;
 /** The next send steers (⌥↩): typed into the agent mid-task instead of queued. */
 let steerNext = false;
 const drafts = new Map<string, string>();
+/** The kept drafts that wait for Send in the box too, as a voice note's words do. */
+const waitForSend = new Map<string, true>();
 /** The last failed send in each project: what it sent, when, and the id a retry of it sends under. */
 const retries = new Map<string, { same: string; at: number; id: string }>();
 /** How long a failed send's id waits for its retry: a send much later is a new message. */
@@ -297,7 +299,7 @@ function swapPlace(id: string, to: string) {
     if (was !== undefined) map.set(parked(id, from), was);
     if (now !== undefined) map.set(id, now);
   };
-  for (const map of [drafts, refs, taskMentions, pastes, retries] as Map<string, unknown>[]) swap(map);
+  for (const map of [drafts, waitForSend, refs, taskMentions, pastes, retries] as Map<string, unknown>[]) swap(map);
   swapReplies(swap);
   swapAttachments(swap);
   swapWritten(swap);
@@ -311,7 +313,10 @@ function toChannel(p: Project) {
   shownPlace = "";
   if (!placeOf(p.id) || going.has(p.id)) return;
   const live = built && current?.id === p.id ? built : null;
-  if (live) drafts.set(p.id, live.text.value);
+  if (live) {
+    drafts.set(p.id, live.text.value);
+    keepWait(p.id, live);
+  }
   swapPlace(p.id, "");
   if (live) take(live, p, "");
 }
@@ -443,6 +448,7 @@ function take(b: Built, p: Project, place: string) {
   puttingBack(() => setDraft(b, drafts.get(p.id) ?? ""));
   // The box has them now: what is kept from here on came back while it was letting go.
   drafts.delete(p.id);
+  if (waitForSend.delete(p.id)) b.vc.controller.waitForSend();
   label(b, p);
   showRef(b);
   showAttached(b, p);
@@ -618,6 +624,7 @@ async function switchTo(b: Built) {
       handedOff += 1;
       b.note.textContent = `Finishing what you said${old.id === to.id ? "" : ` to ${old.name}`}…`;
       b.note.hidden = false;
+      keepWait(old.id, b);
       const words = await b.vc.controller.handOff();
       keepDraft(old.id, words);
       take(b, to, place);
@@ -652,6 +659,7 @@ const mic = handover({
       // A redraw that fails still lets the words go to the drafts, and stops holding up updates.
       if (b) {
         try {
+          if (p) keepWait(p.id, b);
           const words = await b.vc.controller.release();
           if (p) keepDraft(p.id, words);
         } finally {
@@ -671,6 +679,11 @@ export function composerShown() {
   built?.vc.refreshFront();
 }
 
+/** What project `id`'s box holds goes on waiting for Send where it is kept. */
+function keepWait(id: string, b: Built) {
+  if (b.vc.controller.view().pauseWontSend && b.text.value.trim()) waitForSend.set(id, true);
+}
+
 /** Keep `words` as a project's draft, after any sent earlier that came back meanwhile. */
 function keepDraft(id: string, words: string) {
   if (state.projects.some((x) => x.id === id)) drafts.set(id, [drafts.get(id) ?? "", words].filter(Boolean).join(" "));
@@ -681,6 +694,7 @@ export function dropComposers(keep: Set<string>) {
   const gone = (id: string) => !keep.has(id.split("\0")[0]);
   for (const id of places.keys()) if (gone(id)) places.delete(id);
   for (const id of drafts.keys()) if (gone(id)) drafts.delete(id);
+  for (const id of waitForSend.keys()) if (gone(id)) waitForSend.delete(id);
   for (const id of refs.keys()) if (gone(id)) refs.delete(id);
   for (const id of taskMentions.keys()) if (gone(id)) taskMentions.delete(id);
   for (const id of pastes.keys()) if (gone(id)) pastes.delete(id);
@@ -833,7 +847,10 @@ function addToDraft(id: string, place: string, channel: string, words: string) {
     b.vc.refresh();
     // Focus also gives this box the voice, which the person may have taken to a card's by now.
     if (holdsVoice(b.vc.el)) b.text.focus();
-  } else drafts.set(held, join(drafts.get(held) ?? ""));
+  } else {
+    drafts.set(held, join(drafts.get(held) ?? ""));
+    waitForSend.set(held, true);
+  }
 }
 
 function setDraft(b: Built, text: string) {

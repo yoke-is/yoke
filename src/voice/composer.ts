@@ -301,8 +301,10 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     publishSpeakMode(v);
     const shownBar = barState(v, output.muted);
     // Yoke is in front, but a voice note has the mic or the person is using another message box.
-    const elsewhere = shownBar.caption === BACKGROUND && !document.hidden && document.hasFocus() && !hears() ? (noteRecording() ? NOTE_RECORDS : ELSEWHERE) : null;
-    const bar = elsewhere ? { ...shownBar, caption: elsewhere } : shownBar;
+    const talkWaits = noteRecording() && v.mode === "ptt" && shownBar.tone === "idle";
+    const elsewhere = talkWaits ? NOTE_RECORDS
+      : shownBar.caption === BACKGROUND && !document.hidden && document.hasFocus() && !hears() ? (noteRecording() ? NOTE_RECORDS : ELSEWHERE) : null;
+    const bar = elsewhere ? { ...shownBar, caption: elsewhere, captionKey: undefined } : shownBar;
     const muted = output.active ? output.muted : repliesMuted();
     muteBtn.hidden = v.mode !== "speak" || !v.available;
     // One toggle: its name stays and its pressed state says whether it's on. Muted replies are
@@ -420,7 +422,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   pttBtn.dataset.noPressHold = "";
   let pressedAt = 0;
   pttBtn.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0 || controller.view().mode !== "ptt" || disabled) return;
+    if (e.button !== 0 || controller.view().mode !== "ptt" || disabled || noteRecording()) return;
     e.preventDefault();
     pttBtn.setPointerCapture?.(e.pointerId);
     pressedAt = Date.now();
@@ -459,7 +461,12 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   window.addEventListener("blur", onBlur);
   document.addEventListener("visibilitychange", onVisibility);
   controller.setBackground(!inFront());
+  const forNote = () => {
+    if (noteRecording()) controller.noteTakesMic();
+  };
+  forNote();
   const refreshFront = () => {
+    forNote();
     if (!onScreen()) controller.pttAbandon();
     controller.setBackground(!inFront());
     render(controller.view());

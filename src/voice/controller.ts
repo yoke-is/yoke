@@ -565,6 +565,16 @@ export class VoiceController {
     this.changed();
   }
 
+  /** A voice note has the mic: what is in the box, and what was said before it but is still being
+   *  transcribed, waits for Send, since the note's words are to join it. */
+  noteTakesMic(): void {
+    if (this.forNote) return;
+    this.forNote = true;
+    this.waitForSend();
+  }
+  /** Until something new is said once the note is over. */
+  private forNote = false;
+
   /** "It was me": the latest held words go into the draft, where they wait for Send; a
    *  countdown already running for the draft stops. */
   claimHeld(): void {
@@ -766,6 +776,7 @@ export class VoiceController {
         this.s.speaking = e.speaking;
         this.log(e.speaking ? "speaking-on" : "speaking-off");
         if (e.speaking) {
+          if (!this.s.background) this.forNote = false;
           if (this.newSession) this.said = [];
           this.newSession = false;
           this.lastSaid = this.here();
@@ -797,7 +808,7 @@ export class VoiceController {
         this.command = null;
         this.s.draft = joinTranscript(this.s.draft, e.text);
         if (this.hold) this.hold.heard = joinTranscript(this.hold.heard, e.text);
-        this.s.pauseWontSend = false;
+        this.s.pauseWontSend = this.forNote;
         this.timer = noteTranscript(this.timer, this.s.draft, now);
         this.o.onDraftReplaced?.(this.s.draft);
         break;
@@ -820,7 +831,7 @@ export class VoiceController {
         }
         // Only words spoken in this utterance can carry the command, never typed ones.
         const command =
-          this.s.mode === "speak" && this.utteranceFrom !== null ? takeSendCommand(this.s.draft, this.utteranceFrom) : null;
+          this.s.mode === "speak" && !this.forNote && this.utteranceFrom !== null ? takeSendCommand(this.s.draft, this.utteranceFrom) : null;
         this.utteranceFrom = null;
         if (command !== null) {
           this.log("send-command");
