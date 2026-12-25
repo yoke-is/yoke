@@ -249,8 +249,8 @@ function place(o: Open) {
   const above = o.card.dataset.side === "above";
   style.top = above ? "" : `${at.bottom + GAP_PX}px`;
   style.bottom = above ? `${window.innerHeight - at.top + GAP_PX}px` : "";
-  // Under a message of the reader's own, at the right of the chat, it ends where the line does.
+  // Where the chat is too narrow for it, it ends at the chat's right edge.
   const width = o.card.offsetWidth;
-  const left = at.left + width > (o.line.closest(".thread")?.getBoundingClientRect().right ?? 0) ? at.right - width : at.left;
+  const left = Math.min(at.left, (o.line.closest(".thread")?.getBoundingClientRect().right ?? 0) - width);
   style.left = `${Math.max(EDGE_PX, Math.min(left, window.innerWidth - width - EDGE_PX))}px`;
 }

@@ -208,6 +208,22 @@ async function run(engine) {
     if (first.length) console.log(`${name}: a frame behind the line that rose (${first})`);
     await page.keyboard.press('Escape');
 
+    // Where the chat is a little narrower than the window needs, it moves left only that far.
+    await page.setViewportSize({ width: 920, height: 700 });
+    await put('many', 0.5);
+    await bar('many').hover();
+    await card.waitFor();
+    assert.deepEqual(await lies('many'), [], 'in a narrow chat');
+    const [line, right, chat] = await Promise.all([
+      bar('many').evaluate((e) => e.getBoundingClientRect().left),
+      card.evaluate((e) => e.getBoundingClientRect().right),
+      page.locator('.thread').first().evaluate((e) => e.getBoundingClientRect().right),
+    ]);
+    assert.ok(line + 440 > chat, 'the chat is too narrow for it here');
+    assert.ok(Math.abs(right - chat) < 1, `ends at the chat's right edge: ${right}, ${chat}`);
+    await shot('narrow');
+    await away();
+
     // In a narrow, short window.
     await page.setViewportSize({ width: 620, height: 420 });
     await put('many', 0.5);
