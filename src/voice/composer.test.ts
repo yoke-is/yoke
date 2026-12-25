@@ -668,6 +668,14 @@ describe("the format buttons", () => {
     remove(0, 3);
     expect(box.value).toBe("k so **");
     remove(0, 7);
+    // Two formats turned on with no words yet go together, whichever came first.
+    for (const [one, two] of [[bold, italic], [italic, bold]]) {
+      one.click();
+      two.click();
+      expect(box.value).toBe("******");
+      while (box.selectionStart) remove(box.selectionStart - 1, box.selectionStart);
+      expect(box.value).toBe("");
+    }
     // Turning a second format on right after a word keeps where the first one ends.
     bold.click();
     type("ok");
@@ -755,7 +763,11 @@ describe("the format buttons", () => {
     for (const [draft, want] of [
       ["- milk\n- ", "- milk"],
       ["1. milk\n2. ", "1. milk"],
-      ["milk\n- \n- ", "milk"],
+      ["1) milk\n2) ", "1) milk"],
+      ["* milk\n* ", "* milk"],
+      ["> - milk\n> - ", "> - milk"],
+      ["Which year?\n2024. ", "Which year?\n2024."],
+      ["1. How many?\n12. ", "1. How many?\n12."],
       ["- milk\n- eggs", "- milk\n- eggs"],
       ["1 -", "1 -"],
     ]) {
@@ -764,6 +776,9 @@ describe("the format buttons", () => {
       await flush();
       expect(sent.at(-1)).toBe(want);
     }
+    // Words kept for later stay as they were typed.
+    box.setRangeText("- milk\n- ", 0, box.value.length, "end");
+    expect(await vc.controller.handOff()).toBe("- milk\n- ");
     vc.el.remove();
   });
 
@@ -845,7 +860,8 @@ describe("the format buttons", () => {
       const draft = box.value;
       vc.controller.sendNow();
       await flush();
-      const got = sent.at(-1) ?? "";
+      // A list turned on with no words yet is only its marker.
+      const got = (sent.at(-1) ?? "").replace(/^ *(-|\d+\.)$/m, "");
       const words = parseMarkdown(got).map((b) => JSON.stringify(b)).join();
       if (/[*_~]/.test(words) || got.replace(/^ *(- |\d+\. )|[*_~\s]/gm, "") !== said) shown.push(`${did.join("|")}: ${draft} => ${got}`);
     }

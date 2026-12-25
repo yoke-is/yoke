@@ -19,7 +19,7 @@ import { bindPushToTalk } from "./pushToTalk";
 import { dropVoice, hearsVoice, onVoiceHolder, takeVoice, whereToTell } from "./holder";
 import { withSettingsLinks } from "../settingsLink";
 import { bridgeFnKey, holdFnFor, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
-import { followEnds, formatsAt, nextItem, press, spaceAt, toSend, unpaired, type Ends, type Followed, type Format } from "./formatLogic";
+import { followEnds, formatsAt, nextItem, press, spaceAt, tidied, toSend, unpaired, type Ends, type Followed, type Format } from "./formatLogic";
 import { glyphs, sameKey } from "../shortcutsLogic";
 import { onMac, runNodes, textBox, type AgentIcon, type Run } from "./textBox";
 
@@ -330,9 +330,10 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     inFront,
     backend: opts.backend ?? tauriVoiceBackend(),
     send: opts.send,
-    asSent: (draft) => {
+    asSent: (draft, to) => {
       follow();
-      return draft === text.value ? toSend(draft, ends) : draft;
+      if (draft !== text.value) return draft;
+      return opts.format && to === "send" ? toSend(draft, ends) : tidied(draft, ends);
     },
     thread: opts.thread,
     canSendEmpty: opts.canSendEmpty,

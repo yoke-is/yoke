@@ -223,6 +223,16 @@ function settled(ends: Ends, text: string): { at: number; span?: FormatSpan }[] 
   return out;
 }
 
+/** `ends` with those of the empty formats around the caret, one inside the other, where the draft has
+ *  them: turning one on inside another can put it outside (`***` opens the bold first). */
+function nested(ends: Ends, text: string, caret: number): Ends {
+  const { pairs } = atCaret(text, caret);
+  const outer = pairs[pairs.length - 1];
+  const inside = (at: number) => !!outer && at >= caret && at < outer.end - 1;
+  if (ends.filter(inside).length !== pairs.length) return ends;
+  return [...ends.filter((at) => !inside(at)), ...pairs.map((p) => p.end - 1 - p.close)];
+}
+
 /** Where the formats of `was` that end at `ends` do in `now`, when only their closing marks moved. */
 function movedEnds(ends: Ends, was: string, now: string): Ends {
   const spans = formatSpans(now);
@@ -256,10 +266,20 @@ export function unpaired(ends: Ends, was: string, now: string, caret: number): F
   return { edit, ends: left.map((at) => at - gone.reduce((n, g) => n + (g.end <= at ? g.end - g.start : 0), 0)) };
 }
 
-/** The draft to send: `tidied`, and without list items left empty at its end, whose markers would show
- *  as words once the space after them is trimmed. */
+/** The draft to send: `tidied`, and without the empty item a new line at the end of a list begins,
+ *  whose marker would show as words once the space after it is trimmed. */
 export function toSend(text: string, ends: Ends): string {
-  return tidied(text, ends).replace(/(?:\n *(?:-|\d+\.) +)+$/, "");
+  const now = tidied(text, ends);
+  const last = now.lastIndexOf("\n");
+  const next = last < 0 ? "" : nextMarker(now.slice(now.lastIndexOf("\n", last - 1) + 1, last));
+  return next && now.slice(last + 1) === next ? now.slice(0, last) : now;
+}
+
+/** What the item after the one on `line` begins with, or "" when `line` is no item. */
+function nextMarker(line: string): string {
+  const lead = LEAD.exec(line)![0];
+  const marker = ITEM.exec(line.slice(lead.length))?.[0];
+  return marker ? lead + marker.replace(/^\d+/, (n) => String(Number(n) + 1)) : "";
 }
 
 /** `text` with its formats closed up. At each of `ends`, the last spaces of the format's words go after its marker,
@@ -308,7 +328,7 @@ export function press(text: string, start: number, end: number, f: Format, ends:
   const e = toggleFormat(left, from, to, f);
   if (!e) return null;
   const now = left.slice(0, e.start) + e.insert + left.slice(e.end);
-  still = settled([...endsAfter(still, e, now, f !== "ul" && f !== "ol" && f !== "fence"), ...movedEnds(still.filter((x) => x >= e.start && x < e.end), left, now)], now).map((x) => x.at);
+  still = settled(nested([...endsAfter(still, e, now, f !== "ul" && f !== "ol" && f !== "fence"), ...movedEnds(still.filter((x) => x >= e.start && x < e.end), left, now)], now, e.to), now).map((x) => x.at);
   if (left === text) return { edit: e, ends: still };
   const { same, after } = unchanged(text, now);
   return { edit: { start: same, end: text.length - after, insert: now.slice(same, now.length - after), from: e.from, to: e.to }, ends: still };
@@ -635,7 +655,7 @@ export function nextItem(text: string, start: number, end: number, ends: Ends): 
     const edit = { start: item, end: line.end, insert: "", from: item, to: item };
     return { edit, ends: endsAfter(ends, edit, "", false) };
   }
-  const next = `\n${inItem ? lead + marker.replace(/^\d+/, (n) => String(Number(n) + 1)) : ""}`;
+  const next = `\n${inItem ? nextMarker(words) : ""}`;
   // Line breaks already there, before and after the caret, stay.
   const breaks = (part: string) => part.replace(/[^\n]/g, "");
   const above = close + (from < a ? breaks(text.slice(from, a)) : "") + next;

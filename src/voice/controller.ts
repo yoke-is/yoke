@@ -115,8 +115,8 @@ export interface ControllerOptions {
   /** The id of the thread a send goes to now, which the voice log names on the line of a
    *  countdown or push-to-talk release that sends, so the message can be found after. */
   thread?: () => string | undefined;
-  /** The draft as it is sent, when that isn't quite as it stands (spaces beside a format's marker). */
-  asSent?: (draft: string) => string;
+  /** The draft as it is sent, when that isn't quite as it stands (spaces beside a format's marker), or as it is kept for later when the person leaves it unsent. */
+  asSent?: (draft: string, to: "send" | "keep") => string;
 }
 
 const MODE_KEY = "yoke.voice.mode";
@@ -619,7 +619,7 @@ export class VoiceController {
     } finally {
       this.handingOff = false;
     }
-    const draft = this.o.asSent(this.s.draft);
+    const draft = this.o.asSent(this.s.draft, "keep");
     this.s.draft = "";
     // Held words were heard in the old conversation.
     this.clearHeld();
@@ -1028,7 +1028,7 @@ export class VoiceController {
       this.sendQueued = true;
       return;
     }
-    this.s.draft = this.o.asSent(this.s.draft);
+    this.s.draft = this.o.asSent(this.s.draft, "send");
     const text = this.s.draft.trim();
     if (!text && !this.o.canSendEmpty?.()) return;
     if (this.o.waits?.()) {
