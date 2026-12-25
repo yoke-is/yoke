@@ -1,11 +1,11 @@
 // The chat's Channels panel: General, which every project starts with, the channels the host
 // added, and + to add one. An invited person has the ones they can read, as the host's app shares
-// them (`state.joined.channels`), and can't change them.
+// them (`state.joined.channels`), and can't change them, only join and leave the public ones.
 import { listen } from "@tauri-apps/api/event";
 import { call, render, state, type GuestView } from "../app";
 import { button, focusKeyed, h } from "../dom";
 import { refusedWhilePreparing, type Project, type UiError } from "../logic";
-import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
+import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, joinedIn, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
 import { isGuestIn } from "../role";
 import type { ChatEvent } from "../thread";
 import { Settings, Lock, Hash } from "lucide";
@@ -333,6 +333,16 @@ export function channelTurns<T extends { id: string }>(project: string, turns: r
   return inChannel(turns, channelsOf(project), currentChannel(project));
 }
 
+/** The thread's messages the person may read. An invited person's thread can be older than their
+ *  channels: what was said in one they were since taken out of is left out, not taken as said in
+ *  General. */
+export function readableTurns<T extends { id: string }>(project: string, turns: readonly T[]): readonly T[] {
+  if (!isGuestIn(project)) return turns;
+  const { channels, placed } = channelsOf(project);
+  const readable = new Set(channels.map((c) => c.id));
+  return turns.filter((t) => !placed[t.id] || readable.has(placed[t.id]!));
+}
+
 /** The channel message `key` (a message id, or a reply's `id#n`) is in, reading the channels first
  *  when they weren't yet; null when they can't be read, or its channel is gone. */
 export async function channelOfMessage(project: string, key: string): Promise<string | null> {
@@ -528,11 +538,53 @@ async function undoChange(project: string, last: Change) {
   render();
 }
 
+/** The joins and leaves the host's app hasn't answered yet, as `project/channel`. */
+const joining = new Set<string>();
+
+/** Join a public channel of a joined project (`join`), or leave it, which undoes it. The host's app
+ *  does it; asked once at a time for a channel. */
+async function setJoined(project: string, c: Channel, join: boolean) {
+  const key = `${project}/${c.id}`;
+  if (joining.has(key)) return;
+  joining.add(key);
+  problems.delete(project);
+  render();
+  try {
+    await call("guest_channel_join", { id: project, channel: c.id, join });
+    // Done either way: a view that can't be read now comes with the next change.
+    const view = await call<GuestView | null>("guest_view").catch(() => null);
+    if (view?.room === project && state.joined?.room === project) state.joined = view;
+  } catch (e) {
+    problems.set(project, `${c.name}: ${(e as UiError | null)?.message ?? (join ? "Couldn't join the channel." : "Couldn't leave the channel.")}`);
+  } finally {
+    joining.delete(key);
+  }
+  render();
+}
+
+/** Join, by the name of a public channel an invited person isn't in. */
+function joinButton(project: string, c: Channel): HTMLElement {
+  const waiting = joining.has(`${project}/${c.id}`);
+  const b = button(waiting ? "Joining…" : "Join", () => void setJoined(project, c, true), "channel-join");
+  b.setAttribute("aria-label", waiting ? `Joining ${c.name}` : `Join ${c.name}`);
+  b.disabled = waiting;
+  return b;
+}
+
+function leaveButton(project: string, c: Channel): HTMLElement {
+  const waiting = joining.has(`${project}/${c.id}`);
+  const b = button(waiting ? "Leaving…" : "Leave", () => void setJoined(project, c, false), "link channel-leave");
+  b.setAttribute("aria-label", waiting ? `Leaving ${c.name}` : `Leave ${c.name}`);
+  b.disabled = waiting;
+  return b;
+}
+
 /** The panel, left of the thread. `turns` and `waiting` (ids of messages waiting on the person)
  *  mark each channel that holds one, so none of them is out of sight; `mentioned` (ids of
  *  messages that @-mention the person, not opened yet) gives each such channel a blue count. `cooks`
  *  are the agents a channel can hold, and `people` those admitted to the project's room, whom it
- *  can be for. `unreadThreads` counts the threads they are in with new replies. An invited person only reads it: adding a channel and changing one are the host's. */
+ *  can be for. `unreadThreads` counts the threads they are in with new replies. An invited person
+ *  joins and leaves the public ones: adding a channel and changing one are the host's. */
 export function channelsPanel(p: Project, turns: readonly { id: string }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set(), unreadThreads = 0): HTMLElement {
   const view = channelsOf(p.id);
   const invited = isGuestIn(p.id);
@@ -562,17 +614,21 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     const titles = [whom ? (invited ? `Only ${whom.full} can read what's said here.` : `Meant for ${whom.full}. ${ONLY_THEM}`) : "", only ? `Only ${only} can be asked here.` : ""].filter(Boolean);
     if (titles.length) row.title = titles.join(" ");
     if (c.id === current) row.setAttribute("aria-current", "true");
+    // The relay carries no ask of a Viewer's, who can read every public channel anyway.
+    const mine = invited && state.joined?.access !== "viewer" ? joinedIn(c, state.joined?.member ?? "") : null;
+    const leave = mine && c.id === current ? leaveButton(p.id, c) : null;
     const gear = !invited && c.id === current && c.id !== GENERAL ? button([icon(Settings)], () => openChannelSettings(p.id, c.id), "channel-settings") : null;
     if (gear) {
       gear.title = `${c.name} settings`;
       gear.setAttribute("aria-label", `${c.name} settings`);
       gear.setAttribute("aria-expanded", String(settings?.project === p.id && settings.channel === c.id));
     }
+    const beside = gear ?? (mine === false ? joinButton(p.id, c) : null);
     // Under the row, so they never squeeze its name.
     const old = channelOldLine(c, people);
     const gone = roster ? channelGoneLine(c, cooks) : null;
     // The host's rows all keep the gear's place at their end, so opening one moves nothing.
-    return h("li", {}, h("div", { class: invited ? "channel-row-line" : "channel-row-line with-gear" }, row, gear), gone ? h("p", { class: "channel-note channel-gone" }, gone) : null, old ? h("p", { class: "channel-note channel-old" }, old) : null);
+    return h("li", {}, h("div", { class: invited ? "channel-row-line" : "channel-row-line with-gear" }, row, beside), gone ? h("p", { class: "channel-note channel-gone" }, gone) : null, old ? h("p", { class: "channel-note channel-old" }, old) : null, leave ? h("div", { class: "channel-row-actions" }, leave) : null);
   });
   const open = adding?.project === p.id;
   const form = open ? addForm(p, cooks, people) : null;

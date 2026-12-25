@@ -697,6 +697,65 @@ it("starts the next stream at its own choice once one is stopped", async () => {
   expect(visibility(dialog).value).toBe("members");
 });
 
+it("starts the next stream at project members after a switch to them failed and it was stopped", async () => {
+  const first = open(stream, service());
+  choose(first, "anyone");
+  first.close();
+  const actions = service();
+  actions.setVisibility.mockRejectedValueOnce(new Error("Relay unavailable"));
+  const live = open({ ...stream, link: { url, visibility: "anyone", hide: true } }, actions);
+  choose(live, "members");
+  await vi.waitFor(() => expect(live.textContent).toContain("Who can watch is unconfirmed."));
+  button(live, "Stop live stream").click();
+  button(live, "Stop").click();
+  await vi.waitFor(() => expect(live.textContent).toContain("Live stream stopped."));
+  expect(visibility(live).value).toBe("members");
+  live.close();
+  expect(visibility(open(stream, service())).value).toBe("members");
+});
+
+it("starts the next stream at project members after a switch to them was refused while everything is stopped", async () => {
+  const first = open(stream, service());
+  choose(first, "anyone");
+  first.close();
+  const { observeStop } = await import("../stopSignal");
+  observeStop(true);
+  const actions = service();
+  const live = open({ ...stream, link: { url, visibility: "anyone", hide: true } }, actions);
+  choose(live, "members");
+  expect(actions.setVisibility).not.toHaveBeenCalled();
+  expect(visibility(live).value, "the running stream is still open to anyone").toBe("anyone");
+  button(live, "Stop live stream").click();
+  button(live, "Stop").click();
+  await vi.waitFor(() => expect(live.textContent).toContain("Live stream stopped."));
+  expect(visibility(live).value).toBe("members");
+});
+
+it("keeps the choice for the next stream when a switch to anyone, or an item's switch to members, fails", async () => {
+  const failing = () => {
+    const actions = service();
+    actions.setVisibility.mockRejectedValueOnce(new Error("Relay unavailable"));
+    return actions;
+  };
+  const live = open({ ...stream, link: { url, visibility: "members", hide: true } }, failing());
+  choose(live, "anyone");
+  await vi.waitFor(() => expect(live.textContent).toContain("Who can watch is unconfirmed."));
+  live.close();
+  expect(visibility(open(stream, service())).value).toBe("members");
+
+  for (const target of [stream, item]) {
+    const draft = open(target, service());
+    choose(draft, "anyone");
+    draft.close();
+  }
+  const message = open({ ...item, link: { url, visibility: "anyone" } }, failing());
+  choose(message, "members");
+  await vi.waitFor(() => expect(message.textContent).toContain("Link visibility is unconfirmed."));
+  message.close();
+  expect(visibility(open(item, service())).value).toBe("anyone");
+  expect(visibility(open(stream, service())).value, "an item's switch leaves the stream's choice").toBe("anyone");
+});
+
 it("keeps a stream's choice confirmed after a newer choice for an item's link", async () => {
   const actions = service();
   let confirm!: (link: Link) => void;
