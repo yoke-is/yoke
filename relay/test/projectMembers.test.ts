@@ -184,3 +184,34 @@ it("says a log erased with its creator's account apart from one the caller isn't
   expect((await live.rooms("DELETE", "?erase=project")).status).toBe(204);
   expect(await live.api(live.host, "GET", "/events")).toEqual({ status: 404, body: { error: "no_room" } });
 });
+
+it("keeps in the log each name someone redeems an invite under, at the role they already have", async () => {
+  const p = await project();
+  const lee = await person("lee");
+  const names = async () => (await p.api(p.host, "GET", "/events")).body.events
+    .filter((e: Msg) => e.kind === "member" && e.ref === lee.user).map((e: Msg) => [e.data.role, e.data.name]);
+  const redeem = async (first_name: string) => {
+    named.set(lee.user, { first_name });
+    await p.join(lee, "collaborator");
+  };
+  await redeem("Lee Alder");
+  await redeem("Lee Birch");
+  // Neither name nor role moved: nothing new to keep.
+  await redeem("Lee Birch");
+  await redeem("Lee Cedar");
+  expect(await names()).toEqual([["collaborator", "Lee Alder"], ["collaborator", "Lee Birch"], ["collaborator", "Lee Cedar"]]);
+});
+
+it("keeps no name of someone still waiting for Admit until they are let in", async () => {
+  const p = await project();
+  const lee = await person("lee");
+  const names = async () => (await p.api(p.host, "GET", "/events")).body.events
+    .filter((e: Msg) => e.kind === "member" && e.ref === lee.user).map((e: Msg) => [e.data.role, e.data.name]);
+  named.set(lee.user, { first_name: "Lee Alder" });
+  await p.join(lee, "collaborator", false);
+  named.set(lee.user, { first_name: "Lee Birch" });
+  await p.join(lee, "collaborator", false);
+  expect(await names()).toEqual([]);
+  expect((await p.rooms("POST", `/members/${lee.user}/admit`)).status).toBe(204);
+  expect(await names()).toEqual([["collaborator", "Lee Birch"]]);
+});
