@@ -26,13 +26,13 @@ export interface MeterEnv extends CreditEnv, DeployEnv {
   ROOMS: DurableObjectNamespace<Room>;
 }
 
+/** Counting must not keep anyone out, and an error leaving `blockConcurrencyWhile` resets the object. */
+const uncounted = (e: unknown): undefined => { console.error("visitor secret not made:", e instanceof Error ? e.name : "error"); };
+
 /** One object per hosted preview (its ydp- Worker name), with its own alarm for the monthly
  * renewal. Each period is a separate ledger receipt, `deploy:<name>:<period>`, so a retried
  * charge never debits twice. The lock is held across the ledger call (another Durable Object)
  * and the paused-page upload, which `pause` caps at 10 s, so it stays far under the 30 s limit. */
-/** Counting must not keep anyone out, and an error leaving `blockConcurrencyWhile` resets the object. */
-const uncounted = (e: unknown): undefined => { console.error("visitor secret not made:", e instanceof Error ? e.name : "error"); };
-
 export class DeployMeter extends DurableObject<MeterEnv> {
   async namespaceTarget(): Promise<{ script: string; tenant: string } | null> {
     return await this.ctx.storage.get<{ script: string; tenant: string }>("namespace_current") ?? null;
