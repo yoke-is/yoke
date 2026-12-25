@@ -119,7 +119,7 @@ it('tells the host it reads private channels: once admitted, every six hours, an
   expect(word).toMatchObject({ v: 1, to: host });
   const { id, plain } = open(key, 'guest', 'dm', room, word.body);
   expect(id).toMatch(/^dc-/);
-  expect(JSON.parse(new TextDecoder().decode(plain))).toEqual({ kind: 'reads', from: member, to: host });
+  expect(JSON.parse(new TextDecoder().decode(plain))).toEqual({ kind: 'reads', from: member, to: host, browser: true });
   // Each hello is followed by a message that has to arrive, so a second word would have been said by then.
   let n = 0;
   const after = async (count: number) => { g.hello(); g.frame('event', `e${++n}`, { type: 'sent', id: `s${n}` }); await g.settled(); expect(g.said()).toHaveLength(count); };
