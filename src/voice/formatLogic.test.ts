@@ -465,6 +465,7 @@ describe("spaces beside a marker", () => {
     expect(box("|", bold, "a ", { press: "ul" }, "b ")).toBe("- **a b** ");
     expect(box("|\nsecond line", bold, "Owner: ", { at: 9, to: 23 }, { press: "ul" })).toBe("- **Owner:** \n- second line");
     expect(box("|", bold, "a", { at: 5 }, " x ", bold, "b ", { at: 3 }, " ", { press: "ul" })).toBe("- **a**  x **b** ");
+    expect(box("|", bold, "one\n", { at: 8 }, "Sam", { press: "ul" })).toBe("**one**\n- Sam");
     expect(box("|", bold, "Owner: ", { press: "fence" })).toBe("```\n**Owner:** \n```");
     // Marks a person typed go as written, even with the caret by them.
     for (const as of ["rm *.ts *", "*.ts *.js", "f(**a, **b)", "delete **/a **/b", "**a **"]) {

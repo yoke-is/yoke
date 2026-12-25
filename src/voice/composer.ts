@@ -86,9 +86,6 @@ export interface VoiceComposer {
   destroy(): void;
 }
 
-/** How many drafts Undo and Redo can come back to with where their formats end. */
-const MAX_STEPS = 200;
-
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", attrs: Record<string, string> = {}): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -270,26 +267,21 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   // Where the formats turned on here end, followed through whatever changes the draft.
   let ends: Ends = [];
   let followed = "";
-  // Undo and Redo bring back words whose ends a comparison of the drafts can't find again.
-  const steps: { draft: string; ends: Ends }[] = [];
-  const remember = () => {
-    steps.push({ draft: followed, ends });
-    steps.splice(0, steps.length - MAX_STEPS);
-  };
+  // They are kept with the box's steps of Undo, which bring back words whose ends a comparison of
+  // the drafts can't find again.
   const follow = (stepped = false) => {
-    if (ends.length && followed !== text.value) remember();
-    ends = (stepped && steps.filter((s) => s.draft === text.value).pop()?.ends) || followEnds(ends, followed, text.value);
+    ends = (stepped && (text.kept as Ends | undefined)) || followEnds(ends, followed, text.value);
+    text.kept = ends;
     followed = text.value;
   };
   const apply = (edit: DraftEdit, inline = true) => {
     follow();
-    remember();
     // Moving the caret alone is no step of Undo.
     if (edit.start === edit.end && !edit.insert) text.setSelectionRange(edit.from, edit.to);
     else text.put(edit);
     followed = text.value;
     ends = endsAfter(ends, edit, followed, inline);
-    remember();
+    text.kept = ends;
     showFormats();
   };
   const format = (f: Format) => {

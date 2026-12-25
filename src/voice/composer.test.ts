@@ -550,30 +550,39 @@ describe("the format buttons", () => {
     box.setSelectionRange(8, 8);
     await send();
     expect(sent).toEqual(["**ship it**", "**Owner:** Sam", "rm **/a **/b"]);
-    // Undo of a press brings back where the format before it ends.
-    bold.click();
-    type("ship it ");
-    const [was, caret] = [box.value, box.selectionStart!];
-    vc.el.querySelectorAll<HTMLButtonElement>(".vc-format button")[1].click();
-    expect(box.value).not.toBe(was);
-    box.value = was;
-    box.setSelectionRange(caret, caret);
-    box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "historyUndo" }));
-    await send();
-    expect(sent.at(-1)).toBe("**ship it**");
-    // So does Undo of words deleted, typed over or cut back.
-    for (const left of ["", "x", "**"]) {
+    // Undo and Redo bring back where a format ends with the words, however they were changed.
+    const key = (k: string, shiftKey = false) => box.dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey, ctrlKey: true, bubbles: true, cancelable: true }));
+    const italic = vc.el.querySelectorAll<HTMLButtonElement>(".vc-format button")[1];
+    const changes: [string, () => void][] = [
+      ["a second format", () => italic.click()],
+      ["a second format and much typing", () => (italic.click(), Array.from({ length: 150 }, () => type("a ")))],
+      ["all deleted", () => (box.setSelectionRange(0, box.value.length), box.setRangeText("", 0, box.value.length, "end"))],
+      ["cut back", () => box.setRangeText("", 0, 9, "end")],
+    ];
+    for (const [change, make] of changes) {
       bold.click();
-      type(`mend ${left.length} `);
-      const [whole, at] = [box.value, box.selectionStart!];
-      for (const [value, inputType] of [[left, "deleteContentBackward"], [whole, "historyUndo"], [left, "historyRedo"], [whole, "historyUndo"]]) {
-        box.value = value;
-        box.setSelectionRange(Math.min(at, value.length), Math.min(at, value.length));
-        box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType }));
-      }
+      type("mend it ");
+      const whole = box.value;
+      make();
+      const after = box.value;
+      expect(after, change).not.toBe(whole);
+      for (let n = 0; box.value !== whole && n < 200; n++) key("z");
+      expect(box.value, change).toBe(whole);
+      key("z", true);
+      key("z");
       await send();
-      expect(sent.at(-1), left).toBe(`**mend ${left.length}**`);
+      expect(sent.at(-1), change).toBe("**mend it**");
     }
+    // So does the step a press made itself.
+    bold.click();
+    type("mend it ");
+    italic.click();
+    const pressed = box.value;
+    type("x");
+    key("z");
+    expect(box.value).toBe(pressed);
+    await send();
+    expect(sent.at(-1)).toBe("**mend it**");
     // A list turned on beside marks typed by hand leaves them as written.
     type("delete **/a **/b");
     box.setSelectionRange(12, 12);

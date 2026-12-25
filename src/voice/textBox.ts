@@ -30,6 +30,9 @@ export interface TextBox extends HTMLDivElement {
   /** Put `insert` in place of characters `start` to `end` and select `from` to `to`, as one step
    *  whose Undo brings back the selection there was, and whose Redo this one. */
   put(edit: { start: number; end: number; insert: string; from: number; to: number }): void;
+  /** What the caller keeps with the words as they are now, which Undo and Redo bring back with
+   *  them. Undefined for words nothing was kept with. */
+  kept: unknown;
   /** Draw the words again, after what `marks` returns for them changed. */
   redraw(): void;
 }
@@ -171,7 +174,7 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
   let sel = { start: 0, end: 0 };
   let off = false;
   let composing = false;
-  type Step = { words: string; start: number; end: number; at: number; typing: boolean };
+  type Step = { words: string; start: number; end: number; at: number; typing: boolean; kept?: unknown };
   let undo: Step[] = [{ words: "", start: 0, end: 0, at: 0, typing: false }];
   let redo: Step[] = [];
 
@@ -479,6 +482,10 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
         if (off) box.setAttribute("aria-disabled", "true");
         else box.removeAttribute("aria-disabled");
       },
+    },
+    kept: {
+      get: () => undo[undo.length - 1].kept,
+      set: (k: unknown) => (undo[undo.length - 1].kept = k),
     },
     placeholder: {
       get: () => box.dataset.placeholder ?? "",
