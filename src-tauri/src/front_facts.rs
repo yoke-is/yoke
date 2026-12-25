@@ -367,6 +367,9 @@ struct Chat {
     open: HashSet<String>,
     /// Who each message kept here went to.
     to: HashMap<String, String>,
+    /// The ids of the host's iMessages, whose answers stay with the host too
+    /// (`crate::chat::host_only`): one can be read long after its message was.
+    private: HashSet<String>,
 }
 
 impl Chat {
@@ -380,6 +383,14 @@ impl Chat {
             }
             return;
         }
+        if let Event::Sent { id, .. } = e {
+            if crate::chat::private_to_host(e) {
+                self.private.insert(id.clone());
+            }
+        }
+        if matches!(e, Event::Reply { id, .. } if self.private.contains(id)) {
+            return;
+        }
         let Some(key) = key_of(e) else { return };
         // As the room sends it: a note's diagnostics for the host are taken out there.
         let Some(e) = crate::room::fit_event(e.clone()) else {
@@ -387,7 +398,7 @@ impl Chat {
         };
         let person = |a: &Author| match display_name(&a.name) {
             name if !name.trim().is_empty() => name,
-            _ if a.role == Role::Host => "The host".into(),
+            _ if a.role == Role::Host => "The owner".into(),
             _ => "Someone".into(),
         };
         let who = |a: &Author| Some((a.role, a.id.clone()));
@@ -1450,7 +1461,7 @@ mod tests {
             "- Dragon (the lead)",
             "- ada: busy, on task-1 \"Fix the login page\"",
             "- task-2 \"Write the docs\": not started",
-            "The host to Dragon: Is the login page ready?",
+            "The owner to Dragon: Is the login page ready?",
             "Dragon: It ships today",
         ] {
             assert!(text.contains(shown), "no {shown:?} in {text}");
@@ -1582,6 +1593,40 @@ mod tests {
         assert!(note(&mine));
         facts.set_note("P", " ");
         assert!(!note(&mine));
+    }
+
+    #[test]
+    fn the_hosts_imessages_and_the_answers_to_them_are_never_facts() {
+        let d = tempfile::tempdir().unwrap();
+        let facts = facts_in(d.path());
+        let host = host();
+        kept(&facts, json!([]), json!([]), &[]);
+        let from = crate::chat::FromImessage {
+            chat: "c".into(),
+            message: "m".into(),
+            sent: None,
+        };
+        let theirs = crate::chat::imessage_text(&from, "Book the dentist");
+        record(
+            d.path(),
+            "P",
+            &[recent("i1", &theirs), recent("s1", "Ship the login page")],
+        );
+        facts.look_at_chat(&project(&facts)).unwrap();
+        // The answers come at a later look than their messages.
+        let answers = [
+            reply("i1", "Booked for Tuesday"),
+            reply("s1", "Login shipped"),
+        ];
+        record(d.path(), "P", &answers);
+        facts.look_at_chat(&project(&facts)).unwrap();
+        let text = whole(&facts.snapshot(&asked(GENERAL, &host, "hi")).unwrap());
+        for shown in ["Ship the login page", "Login shipped"] {
+            assert!(text.contains(shown), "{text}");
+        }
+        for kept_back in ["dentist", "Tuesday"] {
+            assert!(!text.contains(kept_back), "{text}");
+        }
     }
 
     #[test]
