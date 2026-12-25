@@ -6067,7 +6067,7 @@ impl HostRoom {
 
     /// Cancel `message` for `member`, who asked to: theirs still waiting for Approve is dropped
     /// unsent; any other is the thread's, which says who sent it.
-    fn cancel_send(
+    pub(crate) fn cancel_send(
         &mut self,
         member: &str,
         message: &str,

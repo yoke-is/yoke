@@ -3312,6 +3312,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         _ => Vec::new(),
     };
     preamble::Scope {
+        answers: None,
         id: me.id.clone(),
         name: me.name.clone(),
         folder: me.folder.clone(),

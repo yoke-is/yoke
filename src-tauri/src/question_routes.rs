@@ -640,7 +640,8 @@ pub fn read_as(events: &[Event], at: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accountable::Entry;
+    use crate::accountable::MemberNames;
+    use crate::arci_lists::Entry;
     use crate::channels::{view_from, Channel, View};
     use crate::room::Member;
     use serde_json::{json, Value};
@@ -749,7 +750,7 @@ mod tests {
 
         /// The app looks once; how many lines it added.
         fn look(&mut self) -> usize {
-            static NONE: crate::channels::MemberNames = crate::channels::MemberNames::new();
+            static NONE: MemberNames = MemberNames::new();
             let found = moves(&Now {
                 look: &Look {
                     events: &self.events,

@@ -13656,8 +13656,8 @@ pub(crate) mod tests {
         if let Event::Sent { author, .. } = &mut asked {
             *author = crate::chat::Author {
                 role: crate::chat::Role::Guest,
-                id: Some("m1".into()),
-                name: Some("Sam".into()),
+                id: "m1".into(),
+                name: "Sam".into(),
             };
         }
         let question = replied("s1", "<!-- yoke:needs-answer -->\nWhich?");

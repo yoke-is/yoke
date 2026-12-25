@@ -1136,7 +1136,7 @@ fn prose(text: &str) -> String {
     prose
 }
 
-fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
+fn feedback<'a>(project: &str, events: &'a [Event], e: &'a Event) -> Option<Feedback<'a>> {
     let (quiet, urgent, words) = match e {
         Event::Reply { text, .. } | Event::Posted { text, .. } => {
             let (quiet, urgent, _) = feedback_markers(text);
