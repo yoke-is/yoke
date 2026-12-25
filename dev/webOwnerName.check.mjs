@@ -61,7 +61,7 @@ async function run(engine, name, listed, notice) {
     await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'owner-name', verifier: 'v'.repeat(43) })));
     await page.goto(`${app}/oauth/callback?code=code&state=owner-name`);
-    await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
+    await page.locator('.app-bar').waitFor();
     await page.goto(`${app}/join/${room}#k=${key.toString('base64url')}&i=owner-name&r=owner&relay=${relay}`);
     await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     const read = async (when) => {

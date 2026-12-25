@@ -39,7 +39,7 @@ const clerk = `window.Clerk = {
 };`;
 
 /** A browser profile whose yoke.is sign-in is `uat` old (0 is signed out, null never visited). */
-async function profile(browser, viewport, uat, { refuse = false, projects = [], invites = [], decline = false } = {}) {
+async function profile(browser, viewport, uat, { refuse = false, projects = [], invites = [], decline = false, listed = 200 } = {}) {
   const context = await browser.newContext({ viewport });
   if (uat !== null) await context.addCookies([{ name: '__client_uat', value: String(uat), domain: '.yoke.is', path: '/', secure: true, sameSite: 'Lax' }]);
   const seen = { signIn: 0, authorize: 0, token: 0, unexpected: [], errors: [], sent: [], decline };
@@ -56,7 +56,7 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
       return send(route, signInPage({ CLERK_ISSUER: issuer, CLERK_AUDIENCE: 'arrival-client', CLERK_PUBLISHABLE_KEY: publishable }, { search: url.search, home: `${app}/`, webHome: true }));
     }
     if (url.origin === relay && url.pathname === '/auth-logo.svg') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
-    if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ headers: cors, json: { projects, invites } });
+    if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ status: listed, headers: cors, json: { projects, invites } });
     if (url.origin === relay && url.pathname === '/api/health') return route.fulfill({ headers: cors, json: { protocol: 2 } });
     if (url.origin === issuer && url.pathname.startsWith('/npm/')) return route.fulfill({ headers: { 'access-control-allow-origin': '*' }, contentType: 'text/javascript', body: clerk });
     if (url.origin === issuer && url.pathname === '/oauth/authorize') {
@@ -95,7 +95,15 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
 
 // WebKit on Linux reports a request that leaving the page cuts short as an access-control error.
 const settled = page => page.waitForLoadState('networkidle');
-const signedIn = page => page.getByRole('button', { name: 'Sign out', exact: true }).waitFor({ timeout: 15_000 });
+// Signed in, the page is the app's own window, whose bar the signed-out page has none of.
+const signedIn = page => page.locator('.app-bar').waitFor({ timeout: 15_000 });
+/** Opens the sidebar, which a phone keeps behind the bar's Projects button. */
+const openSidebar = async page => { if (page.viewportSize().width < 720) await page.getByRole('button', { name: 'Projects', exact: true }).click(); };
+const signOut = async page => {
+  await openSidebar(page);
+  await page.locator('.account button.account-row').click();
+  await page.getByRole('menuitem', { name: 'Sign out' }).click();
+};
 const signedOut = page => page.getByRole('button', { name: 'Sign up or log in', exact: true }).waitFor({ timeout: 15_000 });
 /** Someone else, Margo, has a project in this browser: signing in as Sam asks to remove it. */
 const margosProjects = page => page.evaluate(() => new Promise((resolve, reject) => {
@@ -108,6 +116,15 @@ const margosProjects = page => page.evaluate(() => new Promise((resolve, reject)
     tx.oncomplete = () => { opened.result.close(); resolve(); };
   };
 }));
+/** Where an element is. A redraw replaces it, and one asked about just then has no box, so ask again. */
+const boxOf = async (locator) => {
+  for (let i = 0; i < 50; i++) {
+    const box = await locator.boundingBox();
+    if (box) return box;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  return assert.fail('the element never stayed on the page');
+};
 const pressContinue = page => page.getByRole('button', { name: 'Continue', exact: true }).click({ timeout: 15_000 });
 
 async function check(name, browser, viewport) {
@@ -124,7 +141,7 @@ async function check(name, browser, viewport) {
     await note.waitFor();
     assert.match(await note.innerText(), /signed in as Sam Rivera/i);
     assert.match(await note.innerText(), /Coming: see and use the projects on your Mac right here\./);
-    const box = await note.boundingBox();
+    const box = await boxOf(note);
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the explanation fits the window');
     await page.screenshot({ path: `${out}/${name}-${size}-signed-in-no-projects.png` });
     await settled(page);
@@ -134,7 +151,7 @@ async function check(name, browser, viewport) {
 
     // Signing out stays signed out, here and in a new tab.
     await settled(page);
-    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await signOut(page);
     await signedOut(page);
     const later = await open();
     await later.goto(app);
@@ -159,22 +176,34 @@ async function check(name, browser, viewport) {
     await done();
   }
   {
-    // A project still on the person's Mac is listed, says when it opens here, and says why it doesn't yet.
+    // Someone whose only project is still on their Mac lands on it, in the app's own layout, told when it opens here.
     const kept = { project: 'b'.repeat(32), name: null, role: 'owner', admitted: true, host: 'Sam Rivera', onServer: false };
     const { open, done } = await profile(browser, viewport, 1797500000, { projects: [kept] });
     const page = await open();
     await page.goto(app);
     await pressContinue(page);
     await signedIn(page);
-    const row = page.locator('.web-room-list li');
-    await row.waitFor();
-    assert.equal(await page.locator('.web-no-projects').count(), 0, 'no empty-screen copy when something is listed');
-    assert.match(await row.innerText(), /Project on Sam Rivera's Mac[\s\S]*Opens fully here once it moves to Yoke's server/);
-    const box = await row.boundingBox();
-    assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the row fits the window');
+    const says = page.locator('main').getByText("This project is still on Sam Rivera's Mac. It opens fully here once it moves to Yoke's server.");
+    await says.waitFor();
+    assert.equal(await page.locator('.web-welcome').count(), 0, 'no start page when something is listed');
+    const box = await boxOf(says);
+    assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the line fits the window');
     await page.screenshot({ path: `${out}/${name}-${size}-signed-in-mac-project.png` });
-    await row.getByRole('button').click();
-    await page.getByText("This project is still on Sam Rivera's Mac. It opens fully here once it moves to Yoke's server.").waitFor();
+    await openSidebar(page);
+    await page.locator('nav.side .project-switch').getByText("Project on Sam Rivera's Mac").waitFor();
+    await done();
+  }
+  {
+    // A list that couldn't be read says so in the page and the sidebar, and never that there are none.
+    const { open, done } = await profile(browser, viewport, 1797500000, { listed: 503 });
+    const page = await open();
+    await page.goto(app);
+    await pressContinue(page);
+    await signedIn(page);
+    await page.locator('main').getByText("Couldn't load your projects").waitFor({ timeout: 20_000 });
+    await openSidebar(page);
+    await page.locator('nav.side .project-switch').getByText("Couldn't load your projects").waitFor();
+    assert.equal(await page.getByText('No projects yet').count(), 0);
     await done();
   }
   {
@@ -189,7 +218,7 @@ async function check(name, browser, viewport) {
     await offer.waitFor();
     assert.match(await offer.innerText(), /Hana Ito opened Garden to everyone at acme\.example\. Join as a Collaborator\./);
     await offer.getByRole('button', { name: 'Join Garden' }).waitFor();
-    const box = await offer.boundingBox();
+    const box = await boxOf(offer);
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the offer fits the window');
     await page.screenshot({ path: `${out}/${name}-${size}-signed-in-domain-offer.png` });
     await done();
@@ -227,7 +256,7 @@ async function check(name, browser, viewport) {
       const value = await box(page).inputValue();
       assert.ok(value.includes('/join/' + 'a'.repeat(32)) && value.includes(key) && value.includes(secret), `${when}: the link is in the box`);
       assert.ok(!page.url().includes(key) && !page.url().includes(secret), `${when}: the address bar has no secret`);
-      const bounds = await box(page).boundingBox();
+      const bounds = await boxOf(box(page));
       assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= viewport.width, `${when}: the box fits the window`);
     };
     // A picture may be shared, so it never shows a key or a secret, not even a made-up one.
@@ -245,7 +274,9 @@ async function check(name, browser, viewport) {
     const kept = (seen, when) => assert.ok(!seen.sent.some(text => text.includes(key) || text.includes(secret)), `${when}: the secret left the page`);
     for (const refuse of [false, true]) for (const pick of ['.web-invited button', '.web-welcome > button']) {
       const when = `invite, ${pick}${refuse ? ', refused' : ''}`;
-      const { open, seen, done } = await profile(browser, viewport, 1797500000, { refuse });
+      // With a project of their own listed too, the invite still comes first.
+      const mine = { project: 'b'.repeat(32), name: 'Garden', role: 'owner', admitted: true, host: 'Sam Rivera', onServer: false };
+      const { open, seen, done } = await profile(browser, viewport, 1797500000, { refuse, projects: [mine] });
       const page = await open();
       await page.goto(invite);
       await holds(page, `${when}, signed out`);
@@ -289,7 +320,7 @@ async function check(name, browser, viewport) {
       await page.waitForLoadState('networkidle');
       await holds(page, `${when}, back on the page`);
       await page.getByText("Sign-in didn't finish. Choose Use a different account on the sign-in page to log in as Margo, or use another browser profile.").waitFor();
-      assert.equal(await page.getByRole('button', { name: 'Sign out', exact: true }).count(), 0, `${when}: signed out`);
+      assert.equal(await page.locator('.app-bar').count(), 0, `${when}: signed out`);
       await shot(page, 'invite-switch-declined');
       kept(seen, when);
       await done();
@@ -399,7 +430,7 @@ async function check(name, browser, viewport) {
     // The sign-in page remembers the first Continue for a moment, and may carry on without another.
     const continued = async (page) => {
       const proceed = page.getByRole('button', { name: 'Continue', exact: true });
-      const finished = page.getByRole('button', { name: 'Sign out', exact: true });
+      const finished = page.locator('.app-bar');
       await proceed.or(finished).first().waitFor({ timeout: 15_000 });
       if (await proceed.isVisible()) await proceed.click();
       await signedIn(page);
