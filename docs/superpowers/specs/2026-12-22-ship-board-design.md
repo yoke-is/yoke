@@ -28,7 +28,7 @@ Three columns by default, named as DROdio did. A project can add one stage betwe
 - **PR heading:** the existing PR pill (`src/components/prPill.ts`) and the PR's title. The pill opens GitHub. The arrow folds the PR, which then shows its task count.
 - **Tasks:** the Board's task pill, title and status under the PR. A click opens the task's panel, as on the Board. Only status is shown, never "done" because a PR merged.
 - **Open by default**, so tasks are visible as they move. Collapse all and each fold are remembered per project on the Mac.
-- **A task in several PRs** shows under each, and says so: "1 of its 2 PRs is merged".
+- **A task in several PRs** shows under each, and says so: "1 of its 2 PRs is merged". When older merged PRs weren't read, it says only what the board shows: "in 2 PRs here, 1 merged".
 - **A PR that names no task** stays on the board and says "No task named in this PR".
 - **Closed without merging:** not shown.
 - **Merged into a branch other than the default:** not shown once merged. Its work reaches production through the PR that brings that branch in, once that PR is open. Until then, or when a release is cut straight from that branch, its tasks aren't on Ship; the Board still shows them.

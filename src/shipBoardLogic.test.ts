@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fixture from "../test-fixtures/ship-board.json";
 import {
-  columnCount, comparedLine, deliveredLine, limitLine, mergedLine, noRepoLine, prTasks, readLine, repoLines, sharedTasks,
+  allMerged, columnCount, comparedLine, deliveredLine, limitLine, mergedLine, noRepoLine, prTasks, readLine, repoLines, sharedTasks,
   sharedWords, shipColumns, unknownWhy, type ShipBoard, type ShipPr,
 } from "./shipBoardLogic";
 
@@ -83,6 +83,13 @@ describe("the columns", () => {
     expect(sharedWords({ of: 3, merged: 2 }, "merged")).toBe("2 of its 3 PRs are merged");
     expect(sharedWords({ of: 2, merged: 0 }, "open")).toBe("none of its 2 PRs is merged");
     expect(sharedWords({ of: 2, merged: 2 }, "delivered")).toBe("all 2 of its PRs are merged");
+    // Older merged ones may carry it too when they weren't read.
+    expect(sharedWords({ of: 2, merged: 0 }, "open", false)).toBe("in 2 PRs here, 0 merged");
+    expect(sharedWords({ of: 2, merged: 1 }, "merged", false)).toBe("in 2 PRs here, 1 merged");
+    expect(allMerged(board)).toBe(true);
+    expect(allMerged({ ...board, merged_limit: 500 })).toBe(false);
+    const delivered = (n: number) => Array.from({ length: n }, () => board.prs[3]);
+    expect([99, 100].map((n) => allMerged({ ...board, prs: delivered(n) }))).toEqual([true, false]);
   });
 });
 

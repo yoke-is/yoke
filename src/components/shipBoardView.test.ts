@@ -209,3 +209,15 @@ it("says under Merged, and under a Delivered it could tell, how far back the rea
   press("Refresh"); await flush();
   expect(text(".ship-lines p")).toEqual(["From the latest 100 merged PRs", "Can't tell what's in production"]);
 });
+
+it("says on each task's pill where it was named, and claims only the pull requests read", async () => {
+  chat.beads = [...chat.beads!, { ...bead("notes-c1", "Close me"), close_reason: "Merged in #412" }];
+  const twice = { ...board.prs[1], tasks: board.prs[0].tasks };
+  app.call.mockResolvedValueOnce({ ...board, merged_limit: 100, prs: [board.prs[0], twice, board.prs[2]] });
+  draw(); await flush();
+  expect([...document.querySelectorAll<HTMLElement>('[data-pr="412"] .task-id-pill')].map((p) => p.title.split(" · ").slice(-2))).toEqual([
+    ["named in a commit", "open this task"], ["named in the branch", "open this task"], ["named in its close reason", "open this task"],
+  ]);
+  expect(document.querySelector('[data-pr="395"] .pill-open')!.getAttribute("aria-label")).toContain("Named in the description");
+  expect(text('[data-pr="412"] .ship-task-status')[0]).toBe("Backlog · in 2 PRs here, 1 merged");
+});

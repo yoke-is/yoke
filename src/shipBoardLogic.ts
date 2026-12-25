@@ -123,9 +123,18 @@ export function sharedTasks(prs: readonly ShipPr[], carried: ReadonlyMap<number,
   return new Map([...all].filter(([, at]) => at.of > 1));
 }
 
+/** The most delivered pull requests an answer holds; older ones aren't in it. */
+const MOST_DELIVERED = 100;
+
+/** Whether the answer has every pull request merged into the default branch. */
+export const allMerged = (board: ShipBoard): boolean =>
+  board.merged_limit === null && board.prs.filter((pr) => pr.column === "delivered").length < MOST_DELIVERED;
+
 /** "1 of its 2 PRs is merged", on the card under the open one; under the merged one of two, "its
- *  other PR is open". */
-export function sharedWords({ of, merged }: { of: number; merged: number }, here: ShipPr["column"]): string {
+ *  other PR is open". When older merged ones weren't read, only what the board shows: "in 2 PRs
+ *  here, 1 merged". */
+export function sharedWords({ of, merged }: { of: number; merged: number }, here: ShipPr["column"], all = true): string {
+  if (!all) return `in ${of} PRs here, ${merged} merged`;
   if (merged === of) return `all ${of} of its PRs are merged`;
   if (merged === 0) return `none of its ${of} PRs is merged`;
   if (of === 2 && here !== "open") return "its other PR is open";
@@ -139,6 +148,12 @@ function followed(shipped: Shipped): string | null {
   const day = shipped.at === null ? "" : ` of ${new Date(shipped.at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
   return `the ${shipped.target.name ?? "production"} deployment${day}`;
 }
+
+const NAMED: Record<PrTask["from"], string> = {
+  commit: "Named in a commit", branch: "Named in the branch", description: "Named in the description", close_reason: "Named in its close reason",
+};
+/** Where a task and its pull request are tied together, for the task pill's hover. */
+export const namedIn = (from: PrTask["from"]): string => NAMED[from];
 
 const CANT_TELL = "Can't tell what's in production";
 

@@ -7,7 +7,7 @@ import { beadsNoted, loadBeadIds, notedBeads } from "../chat";
 import { button, focusKeyed, h, mount, type Child } from "../dom";
 import type { Project } from "../logic";
 import {
-  SHIP_COLUMNS, columnCount, comparedLine, deliveredLine, limitLine, mergedLine, noRepoLine, prTasks, readLine, repoLines,
+  SHIP_COLUMNS, allMerged, columnCount, comparedLine, deliveredLine, limitLine, mergedLine, namedIn, noRepoLine, prTasks, readLine, repoLines,
   sharedTasks, sharedWords, shipColumns, taskCount, unknownWhy, type PrTask, type ShipBoard, type ShipColumn, type ShipPr,
 } from "../shipBoardLogic";
 import { savedFolds, saveFolds } from "../shipTab";
@@ -124,13 +124,13 @@ function fold(s: Shown, numbers: number[], closed: boolean) {
 }
 
 /** One task under a pull request, as the Board shows it: its pill, title and status. */
-interface TaskRow { id: string; title: string; priority: number | null; size?: string; mark: ReturnType<typeof beadMark>; column: ReturnType<typeof statusColumn>; status: string }
+interface TaskRow { id: string; from: string; title: string; priority: number | null; size?: string; mark: ReturnType<typeof beadMark>; column: ReturnType<typeof statusColumn>; status: string }
 
 function taskCard(s: Shown, pr: number, t: TaskRow): HTMLElement {
   const key = `ship-task:${pr}:${t.id}`;
   const card = h("li", { class: "ship-task" });
   const open = () => openProjectTask(s.project.id, t.id, title);
-  const pill = taskIdPill({ id: t.id, mark: t.mark, column: t.column, priority: t.priority, size: t.size }, open, { stopPropagation: true, action: "Open this task" });
+  const pill = taskIdPill({ id: t.id, mark: t.mark, column: t.column, priority: t.priority, size: t.size }, open, { stopPropagation: true, action: `${t.from} · Open this task` });
   pill.dataset.beadId = t.id;
   focusKeyed(pill.querySelector<HTMLElement>(".pill-open")!, `${key}:pill`);
   const title = focusKeyed(button(t.title, () => {}, "ship-task-title"), key);
@@ -165,14 +165,15 @@ function row(s: Shown, r: Row): HTMLElement {
 function columns(s: Shown, board: ShipBoard, beads: readonly Bead[] | null): HTMLElement {
   const carried = beads && prTasks(board, beads);
   const shared = carried ? sharedTasks(board.prs, carried) : new Map<string, never>();
+  const everyPr = allMerged(board);
   const all = [...(beads ?? [])];
   const byId = new Map(all.map((b) => [b.id, b]));
-  const task = (pr: ShipPr, { id }: PrTask): TaskRow => {
+  const task = (pr: ShipPr, { id, from }: PrTask): TaskRow => {
     const b = byId.get(id)!;
     const column = statusColumn(b, all, byId);
     const status = COLUMNS.find((c) => c.key === column)!.title;
     const both = shared.get(id);
-    return { id, title: b.title || id, priority: b.priority, size: sizeOf(b)?.code, mark: beadMark(b, all, byId), column, status: both ? `${status} · ${sharedWords(both, pr.column)}` : status };
+    return { id, from: namedIn(from), title: b.title || id, priority: b.priority, size: sizeOf(b)?.code, mark: beadMark(b, all, byId), column, status: both ? `${status} · ${sharedWords(both, pr.column, everyPr)}` : status };
   };
   const by = shipColumns(board.prs);
   const kept: Shown["rows"] = new Map();
