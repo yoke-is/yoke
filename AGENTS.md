@@ -77,6 +77,9 @@ A task is not done until you have run the checks for what you touched and pasted
 - A change to which message a reply answers, or who it goes to, is tested by sending one from the box it is written in and checking who receives it (the `cook` in `chat_send`), not only which message it quotes. Cover the Concierge, an agent that has answered and one that hasn't, a message to several agents, a channel for chosen agents, and another agent's newer question elsewhere (`src/components/threadPanel.test.ts`).
 - Code that acts on a stored record (a frame, a row, a file) lists every statement that deletes or trims that record, found by grep across the repo and not only in the lines you changed, and has a test that the record survives each one it must.
 
+The macOS Rust legs also run when `scripts/private-image-tracker-probe.py` changes:
+the real-image tracker test executes that script.
+
 ## How we work
 - Brainstorm, plan, test first, implement, review.
 - A change that departs from a rule in this file or REVIEW.md edits that rule's text in the same PR: a reviewer judges against the rule as written, not against a reason in the PR body. When the host asked for the exception, cite their message id in the new text; when no one did, stop and ask (an agent reports NEEDS_CONTEXT) before building on it.
