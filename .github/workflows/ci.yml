@@ -80,7 +80,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # The web app's own files and the checks of its built page.
-          web_app='^(src/web/|src/guest\.ts$|web/|web\.html$|vite\.web\.config\.ts$|dev/(screenshotFolder|web(Build|(Arrival|MacBanner|PhoneTaps|Project|Shell|Start)\.check))\.mjs$)'
+          web_app='^(src/web/|src/guest\.ts$|web/|web\.html$|vite\.web\.config\.ts$|dev/(screenshotFolder|web(Build|(Arrival|Invite|MacBanner|PhoneTaps|Project|Shell|Start)\.check))\.mjs$)'
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             echo "macOS jobs wait for the merge queue"
             echo "macos=false" | tee -a "$GITHUB_OUTPUT"
@@ -316,10 +316,10 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # The built web app in a real browser: its first page, the Mac banner and touch sizes, then
-  # someone invited by email, end to end in the built web app against the real relay under
-  # `wrangler dev`, in Chromium and WebKit. Nothing else runs this check, so a relay contract
-  # change that strands it can't land.
+  # The built web app in a real browser: its first page, the Mac banner, touch sizes and an invite
+  # followed through sign-in, then someone invited by email, end to end in the built web app
+  # against the real relay under `wrangler dev`, in Chromium and WebKit. Nothing else runs that
+  # last check, so a relay contract change that strands it can't land.
   web-project:
     needs: changes
     if: needs.changes.outputs.web_project == 'true'
@@ -355,6 +355,7 @@ jobs:
           python3 scripts/check-ui.py --timeout 120 -- node dev/webPhoneTaps.check.mjs "$RUNNER_TEMP/web-app/phone" || failed="$failed webPhoneTaps"
           node dev/webArrival.check.mjs "$RUNNER_TEMP/web-app/arrival" || failed="$failed webArrival"
           node dev/webShell.check.mjs "$RUNNER_TEMP/web-app/shell" || failed="$failed webShell"
+          node dev/webInvite.check.mjs || failed="$failed webInvite"
           [ -z "$failed" ] || { echo "::error::Failed:$failed"; exit 1; }
       - name: Web project check
         if: github.event_name != 'pull_request'
@@ -602,7 +603,7 @@ jobs:
           set -o pipefail
           log="$RUNNER_TEMP/real-hdiutil.log"
           cargo test --locked ${{ matrix.features }} --lib private_image::tests::real -- --ignored 2>&1 | tee "$log"
-          grep -q '^test result: ok\. 3 passed; 0 failed' "$log" || { echo "expected all three real hdiutil tests to run"; exit 1; }
+          grep -q '^test result: ok\. 4 passed; 0 failed' "$log" || { echo "expected all four real hdiutil tests to run"; exit 1; }
       - name: Clippy
         if: matrix.rust
         working-directory: src-tauri
