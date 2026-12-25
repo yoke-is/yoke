@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { mentionedAgent, type MentionWorld } from "./agentMentionLogic";
+import { mentionedAgent, seenAgents, type MentionWorld } from "./agentMentionLogic";
 import type { AgentState, Project } from "./logic";
-import { recipientMentions } from "./thread";
+import { recipientMentions, type ChatEvent } from "./thread";
 
 const project = (id: string, chief: string, host = "local"): Project => ({ id, name: id, folder: `/${id}`, kitchen: { host, name: id }, chief }) as Project;
 const here = project("yoke", "AD");
@@ -67,5 +67,27 @@ describe("mentionedAgent", () => {
     const two: Record<string, AgentState[]> = { ...rosters, yoke: [agent("Kit", "claude"), agent("kit", "codex")] };
     const cooks = recipientMentions(here, [here, imac], (p) => (two[p.id] ?? []).map((a) => ({ name: a.name, label: a.name })));
     expect(mentionedAgent(here, "@KIT", world({ roster: (id) => two[id] ?? [], known: cooks }))).toBeNull();
+  });
+});
+
+describe("seenAgents", () => {
+  const talk = (activity: string | undefined, from: string, to: string, project = "yoke") => ({ type: "agent_chat", id: `${from}${to}`, at: 0, activity, from: { name: from, project }, to: { name: to, project }, text: "" });
+  const seen = (...events: unknown[]) => [...seenAgents("yoke", events as ChatEvent[])];
+
+  it("names the agents tickets went to, reports came from, and the roster gained or lost", () => {
+    expect(seen(talk("ticket", "outside", "wren"), talk("report", "otter", "Dragon"), talk("hired", "Yoke", "lark"), talk("clocked_out", "Yoke", "vale"))).toEqual(["wren", "otter", "lark", "vale"]);
+  });
+  it("names the agents people wrote to, steered and interrupted here", () => {
+    const to = (type: string, cook: string | undefined, project = "yoke") => ({ type, id: type, at: 0, text: "", to: project, label: "", cook });
+    expect(seen(to("sent", "wren"), to("steered", "otter"), to("interrupted", "lark"), to("sent", undefined), to("sent", "scout", "imac"))).toEqual(["wren", "otter", "lark"]);
+  });
+  it("names no one from another project, and no one who only wrote", () => {
+    expect(seen(talk("ticket", "AP", "scout", "imac"), talk(undefined, "Yoke", "you"), talk("ticket", "schedule:audit", "wren"))).toEqual(["wren"]);
+  });
+  it("reads a thread again once it has grown", () => {
+    const events = [talk("ticket", "AD", "wren")] as unknown as ChatEvent[];
+    expect([...seenAgents("yoke", events)]).toEqual(["wren"]);
+    events.push(talk("ticket", "AD", "otter") as unknown as ChatEvent);
+    expect([...seenAgents("yoke", events)]).toEqual(["wren", "otter"]);
   });
 });

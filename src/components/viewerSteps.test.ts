@@ -117,6 +117,25 @@ it("goes from a picture to a PDF beside it, and Tab reaches the arrows", () => {
   expect(stops).toEqual(["viewer-step previous", "viewer-pages", "btn viewer-close"]);
 });
 
+it("offers Edit sketch on a sketch beside a picture, and leaves the pictures when it is pressed", () => {
+  const edit = vi.fn(() => expect(dialog()).toBeNull());
+  const msg = message(shot(1), attachmentTile({ name: "Sketch.png", picture: png(2), pdf: false, edit }));
+  open(msg, 0);
+  const edits = () => dialog()!.querySelector<HTMLButtonElement>(".viewer-edit");
+  expect(edits()).toBeNull();
+  press("ArrowRight");
+  expect(now()).toEqual(["Sketch.png", "2 of 2"]);
+  edits()!.focus();
+  const order = [0, 1].map(() => { press("Tab"); return document.activeElement?.getAttribute("aria-label"); });
+  expect(order).toEqual(["Close image", "Previous"]);
+  edits()!.click();
+  expect(edit).toHaveBeenCalledOnce();
+  expect(press("ArrowLeft").defaultPrevented).toBe(false);
+  expect(dialog()).toBeNull();
+  open(msg, 0);
+  expect(now()).toEqual(["1.png", "1 of 2"]);
+});
+
 const ref = (n: number) => `yoke-image:p.${n}.0.10`;
 const arrive = async (n: number, data: string | null) => {
   await vi.waitFor(() => expect([...fetched.keys()].some((k) => k.includes(ref(n)))).toBe(true));
