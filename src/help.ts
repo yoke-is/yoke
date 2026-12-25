@@ -51,6 +51,18 @@ export const readyHelpOffers = (): (HelpOfferText & { open: HelpOfferAction })[]
     return open ? [{ ...o, open }] : [];
   });
 
+/** What someone invited to a project reads instead of the `dm` offer: they write only to people in it. */
+export const GUEST_DM = "Send a DM to someone in this project";
+let guestDm: ((p: Project) => (() => void) | null) | null = null;
+
+/** Called by the piece that lets someone invited to a project write to the people in it, once it works. */
+export function provideGuestDm(find: (p: Project) => (() => void) | null): void {
+  guestDm = find;
+}
+
+/** Opens Send DM for someone invited to `p`; null when they aren't, or have no one to write to there. */
+export const guestDmIn = (p: Project): (() => void) | null => guestDm?.(p) ?? null;
+
 /** Just "@help", which Help answers itself. */
 export const isBareHelp = (text: string) => LEADING.test(text) && !text.replace(LEADING, "").trim();
 

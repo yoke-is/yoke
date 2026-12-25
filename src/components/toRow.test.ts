@@ -447,6 +447,31 @@ describe("who Send DM can write to", () => {
     expect(people()).toEqual(["Mo · Theirs"]);
   });
 
+  it("someone invited to a project writes from its Help to the people in it alone, not those of another or the Yoke team", async () => {
+    const { draw } = await load();
+    const { guestDm } = await import("./toRow");
+    const [mine, theirs] = [{ id: "p", name: "Demo" }, { id: "g", name: "Theirs" }];
+    app.state.projects = [mine, theirs];
+    app.state.selected = "g";
+    role.guest = ["g"];
+    app.state.joined = { room: "g", member: "user_me", host_id: "user_host", host: { name: "Mo" }, admitted: true, removed: false };
+    chat.turns = [{ author: { role: "guest", id: "user_kim", name: "Kim" } }];
+    expect(guestDm(mine as never), "their own project's Help keeps the full list").toBeNull();
+    guestDm(theirs as never)!();
+    expect(chosen(draw())).toBe("Mo · Theirs");
+    expect(offered(draw())).toEqual([["People in this project", ["Kim · Theirs", "Mo · Theirs"]]]);
+    draw().querySelector("textarea")!.value = "Hi Mo";
+    draw().querySelector<HTMLButtonElement>(".dm-send")!.click();
+    await settle();
+    expect(app.call).toHaveBeenCalledWith("dm_send", { id: "g", to: "user_host", text: "Hi Mo" });
+    // Send DM from their own project's Help afterwards isn't held to the other one.
+    const { writeToFounder } = await import("../supportDm");
+    await writeToFounder(HEY);
+    expect(offered(draw()).map(([l]) => l)).toEqual(["Yoke team", "People in your projects", "Only on this Mac"]);
+    (app.state.joined as { access?: string }).access = "viewer";
+    expect(guestDm(theirs as never), "a Viewer no one has written to").toBeNull();
+  });
+
   it("To names whose conversation is open after going from yourself to someone and back", async () => {
     const { s, draw, pick } = await load();
     await s.writeToFounder(HEY);

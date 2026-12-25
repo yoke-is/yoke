@@ -15,7 +15,7 @@ import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readB
 import { ONE_READING } from "./readingLogic";
 import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
-import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
+import { conciergeUp, continueHelp, GREETING, guestDmIn, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
 import { noteThread } from "./attention";
 import { inlineImages } from "./chatImages";
@@ -631,10 +631,10 @@ export async function goOn(p: Project, to: string, cook: string): Promise<boolea
 
 /**
  * "@help" in `p`'s thread, as the user, and Help's greeting. With no Concierge to answer (a fresh install,
- * a guest, a kitchen that's down), the "Report a problem" dialog opens instead.
+ * a guest, a kitchen that's down), the "Report a problem" dialog opens instead, with Send DM for a guest.
  */
 export async function startHelp(p: Project | undefined): Promise<boolean> {
-  if (!p || !conciergeUp(p, roleIn(p.id), state.status.get(p.id))) return (openReport(), true);
+  if (!p || !conciergeUp(p, roleIn(p.id), state.status.get(p.id))) return (openReport(p && guestDmIn(p)), true);
   const id = `help${Date.now()}`;
   if (!(await record(p, { type: "bot", id, at: Date.now(), alias: "help", role: "me", from: "me", text: "@help" }))) return false;
   return record(p, helpLine(id, GREETING));

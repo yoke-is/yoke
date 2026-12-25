@@ -814,7 +814,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         {},
         h("h2", {}, "Help"),
         settingsHelp("Something wrong? Send a report to the Yoke team. You see exactly what's sent first."),
-        btn("Report a problem", openReport),
+        btn("Report a problem", () => openReport()),
       ),
       h(
         "section",

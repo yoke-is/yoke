@@ -43,6 +43,8 @@ import { inboxCardOverlay } from "./components/inboxCard";
 import { dmPanel } from "./components/dmPanel";
 import { clearForSupport, supportDmPanel } from "./components/supportDmPanel";
 import { offerSupportDm, startSupportPolling } from "./supportDm";
+import { provideGuestDm } from "./help";
+import { guestDm } from "./components/toRow";
 import { ticketPanel } from "./components/ticketPanel";
 import { roomForTicket } from "./components/ticketRoom";
 import { provideTicket } from "./supportTicket";
@@ -401,6 +403,7 @@ function start() {
   // The browser's web app can't reach these commands (src/web/tauri.ts), so it offers none.
   if (!browserGuest) {
     offerSupportDm(clearForSupport);
+    provideGuestDm(guestDm);
     startSupportPolling(() => signedInPerson()?.user_id ?? null);
   }
   startHandsPolling();
