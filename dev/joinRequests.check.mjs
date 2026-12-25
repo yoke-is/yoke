@@ -20,7 +20,8 @@ try {
   await card.waitFor();
   assert.match(await card.textContent(), /lena@example\.com\. Asked from task-7k2\.4\./);
   assert.equal(await page.locator('[aria-label="Omar Haddad asked to join"]').count(), 0, 'an invited request has no card');
-  await card.screenshot({ path: `${out}/${tag}-request-card.png` });
+  // Of the page, not the card: the chat may redraw the card while an element's screenshot waits on it.
+  await page.screenshot({ path: `${out}/${tag}-request-card.png`, clip: await card.boundingBox() });
 
   await page.locator('.side button.people-invite').click();
   const dialog = page.getByRole('dialog', { name: /^Share the .+ project$/ });
@@ -35,7 +36,8 @@ try {
   await lena.getByRole('button', { name: 'Dismiss' }).click();
   await dialog.getByText("Dismissed Lena Fischer's request to join.").waitFor();
   assert.equal(await lena.count(), 0);
-  assert.equal(await card.count(), 0, 'the card goes too');
+  // The chat draws a moment after the dialog.
+  await card.waitFor({ state: 'detached', timeout: 5000 });
   await dialog.locator('.room-note', { hasText: 'Dismissed Lena' }).getByRole('button', { name: 'Undo' }).click();
   await lena.getByRole('button', { name: 'Admit Lena Fischer' }).waitFor();
 
