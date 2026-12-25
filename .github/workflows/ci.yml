@@ -509,6 +509,7 @@ jobs:
           bash scripts/tests/no-app-window.test.sh
           bash scripts/tests/no-linked-npm-install.test.sh
           bash scripts/tests/no-piped-commit.test.sh
+          bash scripts/tests/no-loud-roborev-review.test.sh
           bash scripts/tests/stop-cargo-check.test.sh
           bash scripts/tests/pre-commit-fmt.test.sh
           bash scripts/tests/no-push-protected-keys.test.sh
@@ -601,7 +602,7 @@ jobs:
           set -o pipefail
           log="$RUNNER_TEMP/real-hdiutil.log"
           cargo test --locked ${{ matrix.features }} --lib private_image::tests::real -- --ignored --show-output 2>&1 | tee "$log"
-          grep -q '^test result: ok\. 4 passed; 0 failed' "$log" || { echo "expected all four real hdiutil tests to run"; exit 1; }
+          grep -q '^test result: ok\. 5 passed; 0 failed' "$log" || { echo "expected all five real hdiutil tests to run"; exit 1; }
       - name: Clippy
         if: matrix.rust
         working-directory: src-tauri
