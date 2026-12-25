@@ -2,6 +2,7 @@
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
 import { scrollToShow } from "./settingsNavLogic";
+import { keepSettingsDraft, keptBox, keptEntry, settingsDraft, unsavedNote } from "./settingsDrafts";
 import { fleetSection } from "./fleet";
 import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
@@ -87,6 +88,16 @@ interface SettingsData {
   sparkle?: { projects: string[]; agent_projects?: string[]; transcript_projects?: string[]; has_key: boolean };
 }
 
+/** The replacement rows left unsaved, if any. */
+function keptReplacements(): Replacement[] | null {
+  try {
+    const rows: unknown = JSON.parse(settingsDraft("replacements") ?? "null");
+    return Array.isArray(rows) && rows.every((r) => typeof r?.heard === "string" && typeof r?.write === "string") ? rows.map(({ heard, write }) => ({ heard, write })) : null;
+  } catch {
+    return null;
+  }
+}
+
 const TOOLS = ["kitchen", "bd", "plow", "ssh"] as const;
 
 function h<K extends keyof HTMLElementTagNameMap>(
@@ -116,6 +127,12 @@ let disposeAi: (() => void) | null = null;
 let cancelTry: (() => void) | null = null;
 let stopMacs: (() => void) | null = null;
 let stopRoomList: (() => void) | null = null;
+
+/** Saves not yet read back, one begun in a Settings left since included. */
+let saves = 0;
+const saving = () => saves > 0;
+/** Reads the open Settings again. */
+let reload: (() => void) | null = null;
 
 let requestedSection: string | null = null;
 let revealSection: (() => void) | null = null;
@@ -234,40 +251,67 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let pendingLeadAudit: boolean | null = null;
   const leadAuditSlot = h("div", { class: "lead-audit" });
   let pendingSessions: boolean | null = null;
+  let opened = false;
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
 
+  let reads = 0;
+  // Once left, Settings keeps nothing more: its words were kept as they were typed, and one opened
+  // since may hold newer ones.
+  const left = () => view !== el;
+  /** Whether it read what is saved now. */
   const load = async (beforeDraw?: () => void) => {
+    let fresh = false;
+    if (left()) return fresh;
+    const read = ++reads;
     try {
-      data = await call<SettingsData>("get_settings");
+      const now = await call<SettingsData>("get_settings");
+      if (left()) return fresh;
+      // An older read may come back last.
+      fresh = read === reads;
+      if (fresh) {
+        data = now;
+        instructionsSaved = data.instructions;
+        for (const box of boxes) box.loaded();
+        if (data.autonomy_instructions?.length) setInstructionDrafts(instructionDrafts);
+      }
     } catch (e) {
       status = `Can't load settings: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`;
     }
     settingsLoaded = true;
     beforeDraw?.();
     draw();
+    return fresh;
   };
 
   const save = async (fn: () => Promise<unknown>, done: string, beforeDraw?: () => void) => {
+    saves++;
     try {
       await fn();
       status = done;
     } catch (e) {
       status = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't save that." });
     }
-    await load(beforeDraw);
+    const fresh = await load(beforeDraw);
+    saves--;
+    if (left()) reload?.();
+    // The save is over for the boxes only once they have seen what it saved.
+    else if (fresh && !saving()) for (const box of boxes) box.loaded();
   };
 
   // Inputs that keep their text across redraws.
   const builderUser = h("input", { name: "builder_index_username", "aria-label": "Builder Index username", autocomplete: "off", spellcheck: "false" });
   const builderKey = h("input", { type: "password", name: "builder_index_key", "aria-label": "Builder Index API key", autocomplete: "off", spellcheck: "false" });
-  let builderLoaded = false;
+  const builderUserKept = keptBox("builder-username", builderUser, () => data ? data.builder_index_username ?? "" : undefined, saving);
   const home = h("input", { name: "plow_home", placeholder: "default (~/.plow)", "aria-label": "Plow home", spellcheck: "false" });
   const toolInputs = Object.fromEntries(TOOLS.map((t) => [t, h("input", { name: t, "aria-label": `${t} path`, spellcheck: "false" })])) as Record<
     (typeof TOOLS)[number],
     HTMLInputElement
   >;
+  const homeKept = keptBox("plow-home", home, () => data ? data.bots.plow_home ?? "" : undefined, saving);
+  const toolsKept = Object.fromEntries(TOOLS.map((t) => [t, keptBox(`tool-${t}`, toolInputs[t], () => data ? data.tools[t] ?? "" : undefined, saving)])) as Record<(typeof TOOLS)[number], ReturnType<typeof keptBox>>;
   const trySelect = h("select", { "aria-label": "Bot" });
   const tryText = h("input", { placeholder: "Say hello", "aria-label": "Message to the bot" });
+  const tryKept = keptEntry("try-bot", tryText);
   const ai = aiSettings(call);
   const readAloud = readAloudSection(call);
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
@@ -289,10 +333,15 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const pushToTalk = talkKeySection(call);
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
   const instructions = h("textarea", { name: "instructions", rows: "8", "aria-label": "Instructions for new agents", spellcheck: "false" });
+  const guidelinesKept = keptBox("guidelines", guidelines, () => data?.guidelines, saving);
+  // What new agents start with as last read: an accepted update changes it without a full read.
+  let instructionsSaved: string | undefined;
+  const instructionsKept = keptBox("instructions", instructions, () => instructionsSaved, saving);
   const riskNames = { low: "Low", medium: "Medium", high: "High", very_high: "Very high" } as const;
-  const riskInputs = Object.entries(riskNames).map(([key, name]) => ({ key: key as keyof typeof riskNames, name, input: h("textarea", { name: `risk-${key}`, rows: "3", maxlength: "8000", "aria-label": `${name} risk definition` }) }));
+  const riskInputs = Object.entries(riskNames).map(([key, name]) => ({ key: key as keyof typeof riskNames, name, input: h("textarea", { name: `risk-${key}`, rows: "3", maxlength: "8000", "aria-label": `${name} risk definition` }) }))
+    .map((r) => ({ ...r, kept: keptBox(`risk-${r.key}`, r.input, () => data?.risk_levels?.[r.key], saving) }));
+  const boxes = [builderUserKept, homeKept, ...Object.values(toolsKept), guidelinesKept, instructionsKept, ...riskInputs.map((r) => r.kept)];
   const mergeThreshold = h("select", { "aria-label": "Ask before merging at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
-  let risksLoaded = false;
   let risksSaving = false;
   let switchSaving = false;
   const autonomySlider = h("input", { type: "range", class: "autonomy-slider", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?", "aria-describedby": "autonomy-level-help" });
@@ -308,7 +357,29 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const levelInstructionsLabel = h("span", {});
   const levelInstructionsNote = h("p", { class: "help" });
   // Unsaved edits per level, so moving the slider away and back keeps them.
-  let instructionDrafts: InstructionDrafts = {};
+  let instructionDrafts: InstructionDrafts = Object.fromEntries(AUTONOMY_LEVELS.flatMap(({ code }) => {
+    const words = settingsDraft(`autonomy-${code}`);
+    return words === undefined ? [] : [[code, words]];
+  }));
+  /** The levels whose wording differs from what is saved. */
+  const unsavedLevels = () => AUTONOMY_LEVELS.filter(({ code }) => instructionsToSave(data?.autonomy_instructions ?? [], instructionDrafts, code) !== null);
+  const levelsNote = unsavedNote(() => {
+    setInstructionDrafts({});
+    drawInstructions();
+    levelInstructions.focus();
+  });
+  // The note names each level: the slider may be on another one.
+  const drawLevelsNote = () => {
+    const names = unsavedLevels().map((l) => l.name);
+    levelsNote.show(names.length ? `Agent instructions not saved yet at ${names.join(", ")}.` : null);
+  };
+  const setInstructionDrafts = (to: InstructionDrafts) => {
+    if (left()) return;
+    instructionDrafts = to;
+    const levels = data?.autonomy_instructions ?? [];
+    for (const { code } of AUTONOMY_LEVELS) keepSettingsDraft(`autonomy-${code}`, instructionsToSave(levels, to, code) === null ? null : to[code] ?? null);
+    drawLevelsNote();
+  };
   const shownLevel = () => AUTONOMY_LEVELS[Number(autonomySlider.value)];
   // The shown level's instructions as loaded; none when they couldn't be read.
   const shownSaved = () => data?.autonomy_instructions?.find(l => l.level === shownLevel().code);
@@ -322,16 +393,17 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     useDefault.disabled = !saved || levelInstructions.value.trim() === saved.default.trim();
     levelInstructionsNote.textContent = data?.autonomy_instructions_error
       ?? (saved?.custom ? "Your wording. It opens every message to an agent while this level is saved." : "Yoke's wording for this level, from its thresholds; it follows a changed threshold once you save. It opens every message to an agent while this level is saved; edit it to use your own.");
+    drawLevelsNote();
   };
   levelInstructions.addEventListener("input", () => {
-    instructionDrafts = { ...instructionDrafts, [shownLevel().code]: levelInstructions.value };
+    setInstructionDrafts({ ...instructionDrafts, [shownLevel().code]: levelInstructions.value });
     const saved = data?.autonomy_instructions?.find(l => l.level === shownLevel().code);
     useDefault.disabled = !saved || levelInstructions.value.trim() === saved.default.trim();
   });
   const useDefault = btn("Use Yoke's wording", () => {
     const saved = data?.autonomy_instructions?.find(l => l.level === shownLevel().code);
     if (!saved) return;
-    instructionDrafts = { ...instructionDrafts, [saved.level]: saved.default };
+    setInstructionDrafts({ ...instructionDrafts, [saved.level]: saved.default });
     drawInstructions();
   }, "autonomy-instructions-default");
   let autonomyLoaded = false;
@@ -382,9 +454,10 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         for (const one of pending) {
           await call("set_autonomy_instructions", one);
           const { [one.level]: _, ...rest } = instructionDrafts;
-          instructionDrafts = rest;
+          setInstructionDrafts(rest);
         }
-        instructionDrafts = {};
+        // Levels that couldn't be read weren't saved either: what is kept for them stays.
+        if (data?.autonomy_instructions?.length) setInstructionDrafts({});
       }, "Saved autonomy.", drawInstructions);
     }
     finally { setRiskSaving(false); }
@@ -403,6 +476,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     autonomyDescription, overrides,
     h("label", { class: "field autonomy-instructions" }, levelInstructionsLabel, levelInstructions),
     levelInstructionsNote,
+    levelsNote.el,
     h("div", { class: "row" }, useDefault),
     h("details", {}, h("summary", {}, "Fine-tune this level"),
       h("label", { class: "field" }, "Ask before merging at", mergeThreshold),
@@ -418,13 +492,28 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
     h("p", { class: "help" }, "YOLO stays off until you save it, and saving another level turns it off. At YOLO, requests from people in your projects go to your agents without your Approve, including ones already waiting, except agents you set to another level. PRs an Admin asked for merge below your merge threshold without asking you; Fine-tune this level turns that off. You answer for what your agents do, whoever asked. ", docsLink, docsNote),
     h("div", { class: "row" }, autonomySave));
-  let guidelinesLoaded = false;
   autonomySection.append(limits.element);
   // The replacements table as edited; saved whole on each change.
   let replacements: Replacement[] | null = null;
   const replacementRows = h("tbody");
   const replacementTable = h("table", { class: "replacements" }, h("thead", {}, h("tr", {}, h("th", {}, "Heard"), h("th", {}, "Write"), h("th", {}))), replacementRows);
   replacementTable.hidden = true;
+  // Compared as saved: trimmed, without the rows that say nothing to listen for.
+  const rowsText = (rows: Replacement[]) => JSON.stringify(rows.map((r) => [r.heard.trim(), r.write.trim()]));
+  const replacementsNote = unsavedNote(() => {
+    replacements = (data?.replacements ?? []).map((r) => ({ ...r }));
+    checkReplacements();
+    drawReplacements();
+  });
+  const replacementsSave = btn("Save", () => saveReplacements());
+  replacementsNote.el.append(" ", replacementsSave);
+  const checkReplacements = () => {
+    // A row added and still blank is nothing to keep.
+    const rows = (replacements ?? []).filter((r) => r.heard.trim() || r.write.trim());
+    const unsaved = rowsText(rows) !== rowsText(data?.replacements ?? []);
+    keepSettingsDraft("replacements", unsaved ? JSON.stringify(rows) : null);
+    replacementsNote.show(!unsaved ? null : rows.some((r) => !r.heard.trim()) ? "Not saved yet: a row needs its Heard words." : "Not saved yet.");
+  };
   // One save at a time, in order, so a quick edit then removal can't land out of order.
   let replacementSaves: Promise<void> = Promise.resolve();
   const saveReplacements = () => {
@@ -438,7 +527,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         const cell = (key: keyof Replacement, label: string) => {
           const input = h("input", { "aria-label": `${label}, row ${i + 1}`, spellcheck: "false" });
           input.value = r[key];
-          input.addEventListener("input", () => (r[key] = input.value));
+          input.addEventListener("input", () => { r[key] = input.value; checkReplacements(); });
           input.addEventListener("change", saveReplacements);
           return h("td", {}, input);
         };
@@ -457,23 +546,20 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     drawReplacements();
     replacementRows.querySelector<HTMLInputElement>("tr:last-child input")?.focus();
   };
-  let instructionsLoaded = false;
-  // The default as last loaded, so an accepted update shows in the editor unless it holds unsaved edits.
-  let instructionsShown = "";
   const instructionUpdates = instructionUpdatesSection(call, () => {
+    if (left()) return reload?.();
     void call<SettingsData>("get_settings")
       .then((s) => {
-        if (instructions.value !== instructionsShown) {
+        if (left()) return reload?.();
+        instructionsSaved = s.instructions;
+        instructionsKept.loaded();
+        if (!instructionsKept.note.hidden) {
           status = "The instructions above have unsaved edits, so they don't show that update yet. Save writes over it.";
           draw();
-          return;
         }
-        instructions.value = instructionsShown = s.instructions;
       })
       .catch(() => {});
   });
-  let homeLoaded = false;
-  let toolsLoaded = false;
 
   const addEvent = (e: BotEvent) => {
     const li =
@@ -491,7 +577,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     let cancelled = false;
     cancelTry = () => (cancelled = true);
     tryLog.replaceChildren(h("li", { class: "me" }, h("b", {}, "You"), ` @${a} ${text}`));
-    tryText.value = "";
+    tryKept.sent();
     runBotExchange(
       a,
       text,
@@ -505,18 +591,16 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   });
 
   function draw() {
+    if (left()) return;
     const d = data;
     limits.refresh();
     const aliases = d ? Object.entries(d.bots.aliases) : [];
     if (d && replacements === null) {
-      replacements = (d.replacements ?? []).map((r) => ({ ...r }));
+      replacements = keptReplacements() ?? (d.replacements ?? []).map((r) => ({ ...r }));
       drawReplacements();
       if (d.replacements_moved) status = `Couldn't read your text replacements, so Yoke set the file aside: ${d.replacements_moved}`;
     }
-    if (d?.risk_levels && !risksLoaded) {
-      for (const { key, input } of riskInputs) input.value = d.risk_levels[key];
-      risksLoaded = true;
-    }
+    if (d) checkReplacements();
     if (d?.risk_levels && !autonomyLoaded) {
       const saved = autonomyState(d.risk_levels);
       slideTo(autonomySlider, saved.index);
@@ -528,27 +612,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       autonomyLoaded = true;
       updateAutonomy();
     }
-    if (d && !guidelinesLoaded) {
-      guidelines.value = d.guidelines;
-      guidelinesLoaded = true;
-    }
-    if (d && !instructionsLoaded) {
-      instructions.value = instructionsShown = d.instructions;
-      instructionsLoaded = true;
-    }
-    if (d && !builderLoaded) {
-      builderUser.value = d.builder_index_username ?? "";
-      builderLoaded = true;
-    }
     builderKey.placeholder = d?.builder_index_has_key ? "Saved in the Keychain" : "Paste your API key";
-    if (d && !homeLoaded) {
-      home.value = d.bots.plow_home ?? "";
-      homeLoaded = true;
-    }
-    if (d && !toolsLoaded) {
-      for (const t of TOOLS) toolInputs[t].value = d.tools[t] ?? "";
-      toolsLoaded = true;
-    }
     const keep = trySelect.value;
     trySelect.replaceChildren(...aliases.map(([a]) => h("option", { value: a }, `@${a}`)));
     if (aliases.some(([a]) => a === keep)) trySelect.value = keep;
@@ -661,21 +725,20 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       void save(() => call("set_builder_index", { on }), on ? "Saved. Yoke reports this Mac's token use about every two hours while this is on." : "Saved. Yoke won't report this Mac's token use.");
     });
 
-    const builderReload = () => { builderLoaded = false; };
     const builderSave = btn("Save account", () => {
       const username = builderUser.value;
       const key = builderKey.value;
       void save(async () => {
         await call("set_builder_index_account", { username, key });
         builderKey.value = "";
-      }, "Saved your Builder Index account.", builderReload);
+      }, "Saved your Builder Index account.");
     }, "builder-index-save");
     builderSave.disabled = typeof d?.builder_index !== "boolean";
     const builderKnown = !!(d?.builder_index || d?.builder_index_username || d?.builder_index_has_key);
     const builderForget = builderKnown
       ? btn("Turn off and forget", () => {
           builderKey.value = "";
-          void save(() => call("forget_builder_index"), "Turned off. Your Builder Index username and API key are gone from this Mac. Reports already sent stay on the Builder Index.", builderReload);
+          void save(() => call("forget_builder_index").then(() => (builderUser.value = "")), "Turned off. Your Builder Index username and API key are gone from this Mac. Reports already sent stay on the Builder Index.");
         }, "builder-index-forget danger")
       : null;
     const builderWaiting = d?.builder_index_waiting ? h("p", { class: "notice builder-index-waiting", role: "status" }, d.builder_index_waiting) : null;
@@ -718,13 +781,14 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("h2", {}, "Guidelines"),
         settingsHelp("How you like your Concierges to work and reply. Yoke adds these to every message you send from this Mac."),
         guidelines,
+        guidelinesKept.note,
         h("div", { class: "row" }, btn("Save", () => save(() => call("set_guidelines", { text: guidelines.value }), "Saved guidelines."))),
       ),
       h("section", {},
         h("h2", {}, "Risk levels"),
         settingsHelp("Your Concierges use these definitions to rate every task they file. Changes apply to their next message."),
         d?.risk_levels_error ? h("p", { class: "notice" }, d.risk_levels_error) : null,
-        settingsDetails("Definitions", ...riskInputs.map(({ name, input }) => h("label", {}, name, input)),
+        settingsDetails("Definitions", ...riskInputs.flatMap(({ name, input, kept }) => [h("label", {}, name, input), kept.note]),
         h("div", { class: "row" }, btn("Save risk levels", async () => {
           if (risksSaving) return;
           setRiskSaving(true);
@@ -745,6 +809,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("h2", {}, "Text replacements"),
         settingsHelp("Words the dictation keeps getting wrong, such as a name. Yoke writes them your way in everything you dictate, as you speak. Matches whole words in any capitalization: Heard \u201cDrodeo\u201d, Write \u201cDROdio\u201d."),
         replacementTable,
+        replacementsNote.el,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
       fleetSection(call),
@@ -756,10 +821,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         {},
         h("h2", {}, "Agents"),
         settingsHelp("Every agent you add from now on starts with these. Agents you already have keep theirs: to change one, use the ⋯ beside it in the Agents panel."),
-        settingsDetails("Instructions", instructions,
+        settingsDetails("Instructions", instructions, instructionsKept.note,
         h("div", { class: "row" }, btn("Save", () => {
-          const text = instructions.value;
-          void save(() => call("set_default_instructions", { text }).then(() => (instructionsShown = text)), "Saved the instructions for new agents.");
+          void save(() => call("set_default_instructions", { text: instructions.value }), "Saved the instructions for new agents.");
         }))),
         instructionUpdates,
       ),
@@ -783,6 +847,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("label", { class: "check" }, builderBox, "Report this Mac's token use to the Builder Index"),
         builderWaiting,
         h("label", { class: "field" }, "Username", builderUser),
+        builderUserKept.note,
         h("label", { class: "field" }, "API key", builderKey),
         h("p", { class: "help" }, "Reporting needs your Builder Index username and API key. The key is kept in this Mac's Keychain, never in Yoke's files, and Yoke never shows it again."),
         h("div", { class: "row" }, builderSave, builderForget),
@@ -811,6 +876,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
           "Plow home (the folder holding agent.env)",
           h("span", { class: "row" }, home, btn("Save", () => save(() => call("set_plow_home", { path: home.value.trim() || null }), "Saved Plow home."))),
         ),
+        homeKept.note,
       ),
       aliases.length
         ? h(
@@ -868,7 +934,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         {},
         h("h2", {}, "Tool paths on this Mac"),
         settingsHelp("Found at startup. Clear one to look it up again."),
-        settingsDetails("Paths", ...TOOLS.map((t) =>
+        settingsDetails("Paths", ...TOOLS.flatMap((t) => [
           h(
             "label",
             { class: "field" },
@@ -880,15 +946,25 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
               btn("Save", () => save(() => call("set_tool_path", { tool: t, path: toolInputs[t].value.trim() || null }), `Saved ${t} path.`)),
             ),
           ),
-        )),
+          toolsKept[t].note,
+        ])),
       ),
     ];
     content.replaceChildren(...parts.filter((x): x is Node => x !== null));
+    if (d && !opened) {
+      opened = true;
+      // Words kept from last time aren't left folded away.
+      for (const note of content.querySelectorAll(".unsaved:not([hidden])")) {
+        const fold = note.closest("details");
+        if (fold) fold.open = true;
+      }
+    }
     setRiskSaving(risksSaving);
     updateNav();
   }
 
   draw();
+  reload = () => void load();
   load();
   return el;
 }
@@ -908,5 +984,6 @@ export function closeSettings() {
   removeScrollListener?.();
   removeScrollListener = null;
   view = null;
+  reload = null;
   bindSettingsDetails(null);
 }

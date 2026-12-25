@@ -33,9 +33,13 @@ const COMPOSER_ROOM = 84;
 /** How long the opening question waits, so Esc right after the drag still sends nothing. */
 export const OPENING_GRACE_MS = 1500;
 
+/** The words left unsent when a window closed, by project, channel and what it was about. They come back when
+ *  it is opened on the same thing again, until Yoke quits. */
+const unsent = new Map<string, string>();
+
 export interface Popover {
   el: HTMLElement;
-  /** Cancel: drop what's unsent and give the mic back to the main composer. */
+  /** Cancel: send nothing more, keep the unsent words for the next time, and give the mic back to the main composer. */
   close(): Promise<void>;
 }
 
@@ -44,6 +48,13 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   const label = chiefLabel(p);
   // Opened over the chat, it asks in the channel on screen then, whose words the selection may hold.
   let channel: string | false = state.view === "chat" ? currentChannel(p.id) : false;
+  // Filed by the channel they were for: a private one's words mustn't come back over another.
+  const about = (to: string | false) => JSON.stringify([p.id, block, to]);
+  const keep = (words: string[], to: string | false) => {
+    const all = words.filter((w) => w.trim()).join(" ");
+    if (all) unsent.set(about(to), all);
+  };
+  const kept = (to: string | false) => unsent.get(about(to)) ?? "";
   const gone = () => (channel && channelGone(p.id, channel) ? channel : null);
   const thread = h("div", { class: "yk-pop-thread" });
   const where = h("div", { class: "words-for-slot" });
@@ -180,8 +191,13 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       send: async (text) => {
         const to = channel;
         await openingQuestion();
-        // Text a closing flushes (Esc, ×) is dropped on purpose: closing means send nothing.
-        if (!closed) return ask(text, to);
+        if (!closed) return ask(text, to).catch((e) => {
+          // Closed meanwhile: no box is left to put the unsent words back in.
+          if (closed) keep([text, kept(to)], to);
+          throw e;
+        });
+        // Closing (Esc, ×) means send nothing: what it flushes is kept, ahead of what was typed after it.
+        keep([text, kept(to)], to);
       },
     });
     // While this composer has the mic, the project's marked answers are counted here.
@@ -191,6 +207,9 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     };
     composerRoom = 0;
     slot.replaceChildren(vc.el);
+    const words = kept(channel);
+    unsent.delete(about(channel));
+    if (words) vc.controller.handBack(words);
     vc.focus();
   })();
 
@@ -209,7 +228,8 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     await unparkComposer(token, async () => {
       if (!vc) return;
       try {
-        await vc.controller.release();
+        const words = await vc.controller.release();
+        keep([kept(channel), words], channel);
       } finally {
         vc.destroy();
       }

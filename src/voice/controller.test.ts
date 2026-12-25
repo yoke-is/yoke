@@ -853,6 +853,18 @@ describe("only the owner's voice (speaker check)", () => {
     expect(c.view().held).toBeNull();
   });
 
+  it("words put back into the box wait for Send, ahead of what was said since", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "and the logs." });
+    c.handBack("Check the relay");
+    expect(c.view().draft).toBe("Check the relay and the logs.");
+    fb.emit({ type: "speech-end" });
+    advance(20_000);
+    expect(sent).toEqual([]);
+    c.sendNow();
+    await vi.waitFor(() => expect(sent).toEqual(["Check the relay and the logs."]));
+  });
+
   it("It was me moves the latest held words into the box, where they wait for Send", async () => {
     const { c, fb, sent, advance } = await setup("speak");
     fb.emit({ type: "partial", text: "Bye, see you at five then.", voice: other });
