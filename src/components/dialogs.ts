@@ -11,11 +11,11 @@ import { stopBoard } from "../board";
 import { loadBots, resetTracker } from "../chat";
 import { button, focusAgain, h } from "../dom";
 import { isRemote, isRemoteAgent, type KitchenStatus, type Project, type UiError } from "../logic";
-import { admittedOwner, isGuestIn, ownProjects } from "../role";
+import { callOwner, admittedOwner, isGuestIn, ownProjects } from "../role";
 import { ownerLinks, ownerPeople } from "../guestOwner";
 import { browserGuest } from "../platform";
 import { prepareInvite, roomFacts } from "../room";
-import { AGENT_TYPES, guestHireText, heldHireText, ownAgentHelp, ownAgentStarted, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
+import { AGENT_TYPES, guestHireText, heldHireText, ownAgentHelp, ownAgentStarted, signinText, type CodexAccounts, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { stopOutcome } from "../nodeAgentsLogic";
 import { closeX } from "./closeX";
@@ -32,7 +32,7 @@ import { Laptop, Plus, SquareTerminal } from "lucide";
 import { icon } from "./icons";
 import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers";
 import { jobsForm } from "./jobsDialog";
-import { auditForm } from "./auditDialog";
+import { auditForm, refreshAudit } from "./auditDialog";
 import { autonomyForm } from "./autonomyDialog";
 import { macOverChat } from "./macOverChat";
 
@@ -240,7 +240,10 @@ export function dialogOverlay(inSettings = false): HTMLElement | null {
     })));
   }
   if (open.kind === "jobs") return (jobsEl ??= modal(`Jobs in ${p.name}`, jobsForm(p)));
-  if (open.kind === "audit") return (auditEl ??= modal(`Audit log for ${p.name}`, auditForm(p)));
+  if (open.kind === "audit") {
+    if (auditEl) refreshAudit();
+    return (auditEl ??= modal(`Audit log for ${p.name}`, auditForm(p, closeDialog)));
+  }
   if (open.kind === "autonomy") return (autonomyEl ??= modal(`${open.shown}'s autonomy`, autonomyForm(p, open.cook, open.shown)));
   if (open.kind === "mac-agents") return (botsEl ??= modal(isRemoteAgent(p) ? `Add agents on ${p.name}` : `Add agents to ${p.name} on ${p.kitchen.host}`, addAgentForm(p, open.part)));
   if (open.kind === "session") return (sessionEl ??= modal(`Set up ${open.name}`, sessionSetup(p, open.name)));
@@ -406,12 +409,12 @@ function askForAgentForm(p: Project): HTMLElement {
     const n = name.value.trim();
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(n)) return say("A name is letters, digits, - or _, with no spaces.");
     busy = add.disabled = true;
-    out.replaceChildren(h("p", { class: "muted" }, `Asking the host's Yoke to add ${n}…`));
+    out.replaceChildren(h("p", { class: "muted" }, `${callOwner("Asking the owner's Yoke to add", p.id)} ${n}…`));
     try {
       const r = await call<GuestHire>("guest_hire", { id: p.id, name: n, backend });
       taken.add(r.name);
       name.value = nextCookName(taken);
-      say(guestHireText(r));
+      say(callOwner(guestHireText(r), p.id));
       // The request the host keeps is listed below at once, not only at the room's next change.
       if (r.state === "waiting") {
         const v = await call<GuestView | null>("guest_view").catch(() => null);
@@ -426,13 +429,13 @@ function askForAgentForm(p: Project): HTMLElement {
   });
   // The new agents the host kept for their Approve, kept current while the dialog is open: the
   // host may answer at any time.
-  const held = h("ul", { class: "held-agents", "aria-label": "Waiting for the host" });
+  const held = h("ul", { class: "held-agents", "aria-label": callOwner("Waiting for the owner", p.id) });
   const drawHeld = () => {
     const hires = (state.joined?.room === p.id ? state.joined.hires : null) ?? [];
     held.replaceChildren(...hires.map((x) => h(
       "li",
       {},
-      heldHireText(x),
+      callOwner(heldHireText(x), p.id),
       ...(x.state === "waiting" ? [] : [" ", button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: x.id }).then(() => {
         if (state.joined?.room === p.id) state.joined.hires = (state.joined.hires ?? []).filter((y) => y.id !== x.id);
         drawHeld();
@@ -450,7 +453,7 @@ function askForAgentForm(p: Project): HTMLElement {
   return h(
     "div",
     { class: "add-agent" },
-    h("p", { class: "help" }, `The host's Yoke starts it on their Mac and their agent login, and notes that you asked. While the host approves requests to their agents first, it waits for their approval.`),
+    h("p", { class: "help" }, callOwner("The owner's Yoke starts it on their Mac and their agent login, and notes that you asked. While the owner approves requests to their agents first, it waits for their approval.", p.id)),
     h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...tiles.map((t) => h("li", {}, t))),
     form,
     held,
@@ -675,7 +678,7 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
     return row;
   };
   // Saved accounts live in this Mac's Keychain and folders: a cook on another Mac runs on its own login.
-  const account = p.kitchen.host === "local" ? accountPicker(backend) : null;
+  const account = p.kitchen.host === "local" ? accountPicker(p, backend) : null;
   const model = modelPicker(p, backend);
   // A Claude agent in a project on this Mac can run under this Mac's own node.
   const onNode = backend === "claude" && p.kitchen.host === "local" ? h("input", { type: "checkbox", name: "node" }) : null;
@@ -797,15 +800,16 @@ function busyOnThisMac(): Record<string, number> {
 /** Add agent's "Account" row: which subscription the new cook runs on, and an in-app sign-in
  * to add one. Nothing is chosen for the person: the picker starts on the account with the most
  * headroom, and Add confirms it. */
-function accountPicker(backend: HireBackend): { el: HTMLElement; start: () => void; chosen: () => { id: string; text: string } } {
+function accountPicker(p: Project, backend: HireBackend): { el: HTMLElement; start: () => void; chosen: () => { id: string; text: string } } {
   const select = h("select", { name: "account", "aria-label": "Account" });
   const nowSec = () => Math.floor(Date.now() / 1000);
   // A pick the person made stays picked when the list refreshes.
   let touched = false;
   select.addEventListener("change", () => (touched = true));
+  let codex: CodexAccounts | undefined;
   const show = (accounts: PickableAccount[], pick?: string) => {
     const keep = touched ? select.value : undefined;
-    const choices = accountChoices(accounts, backend, nowSec());
+    const choices = accountChoices(accounts, backend, nowSec(), codex);
     select.replaceChildren(
       ...choices.map((c) => {
         const o = h("option", { value: c.id }, c.disabled ? `${c.text} (${c.disabled})` : c.text);
@@ -818,12 +822,15 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; start: () => vo
   };
   const fill = async (pick?: string) => {
     let accounts: PickableAccount[] = [];
+    // A swarm that can't be asked is taken as one that can't run them.
+    const asked = backend === "codex" ? call<CodexAccounts | null>("codex_accounts", { id: p.id }).catch(() => null) : null;
     try {
       const listed = await call<PickableAccount[] | null>("accounts_list");
       if (Array.isArray(listed)) accounts = listed;
     } catch {
       // This Mac's own login is still offered.
     }
+    codex = (await asked) ?? undefined;
     show(accounts, pick);
   };
   // This Mac's login until the saved accounts load.
@@ -833,6 +840,7 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; start: () => vo
   const signin = signinPanel({
     call,
     backend,
+    text: (s) => signinText(s, codex?.supported),
     onActive: (on) => (signIn.disabled = on),
     onSaved: (s) => void fill(s.account.id),
   });

@@ -1138,6 +1138,23 @@ impl Rooms {
         })
     }
 
+    /// Send the host's `text` to the invited Owner's own agent `to`, in `channel` of `project`.
+    pub fn ask_owner_agent(
+        &self,
+        project: &str,
+        to: &crate::room::OwnerAgentRef,
+        text: &str,
+        channel: Option<&str>,
+    ) -> Result<(), String> {
+        let author = self.bridge.host_author();
+        self.with(project, |h, sous, _| {
+            match h.ask_owner_agent(&author, None, to, text, None, channel, sous) {
+                Ok((_, frames)) => (Ok(()), frames),
+                Err(e) => (Err(e), Vec::new()),
+            }
+        })
+    }
+
     /// The project's direct messages on this Mac, and the host's member id once the relay said it.
     pub fn dms(&self, project: &str) -> Option<(crate::dm::Store, Option<String>)> {
         let (room, _, _) = self.live(project)?;
@@ -2074,6 +2091,7 @@ mod tests {
             user_id: "user_1".into(),
             name: "Ada".into(),
             email: "ada@example.com".into(),
+            email_verified: false,
             photo: None,
             org: org.map(String::from),
             org_name: None,
