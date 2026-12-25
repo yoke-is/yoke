@@ -601,6 +601,13 @@ struct Offer {
     ask: Option<OfferAsk>,
 }
 
+impl Offer {
+    /// Whether messages can reach it: its person added it, and this Mac kept which agent it is.
+    fn added(&self) -> bool {
+        self.chosen && self.node.is_some()
+    }
+}
+
 /// An offer's or a Withdraw's ask, as sent: sent again as it is after a restart, so the host
 /// answers it from its own record of that ask rather than taking it as a new one.
 #[derive(Clone, Serialize, Deserialize)]
@@ -645,12 +652,21 @@ pub enum OfferState {
 pub struct OfferView {
     pub name: String,
     pub runtime: String,
+    /// The person added it from this Mac. Not so for one known only from the host's list, or added
+    /// before Yoke kept which agent it is: it takes no messages here until they add it.
+    pub chosen: bool,
     #[serde(flatten)]
     pub state: OfferState,
 }
 
 /// Why Withdraw and Offer again don't go while everything is stopped.
 pub const OFFERS_STOPPED: &str = "Everything is stopped. Resume, then try again.";
+
+/// Why an Add doesn't go for an agent this Mac's node doesn't have.
+const NOT_RUNNING_HERE: &str = "That agent isn't running on this Mac.";
+
+/// Why an Add or Offer again doesn't go from anyone else.
+const ONLY_OWNERS_OFFER: &str = "Only an Admin who has been let in can bring their own agents.";
 
 /// Each offer, Withdraw and Offer again, beside the joined room's file.
 const OFFER_LOG: &str = "agent-offers.jsonl";
@@ -1246,6 +1262,7 @@ impl GuestRoom {
             .map(|o| OfferView {
                 name: o.name.clone(),
                 runtime: o.runtime.clone(),
+                chosen: o.added(),
                 state: o.state.clone(),
             })
             .collect()
@@ -1271,8 +1288,8 @@ impl GuestRoom {
             let o = &self.j.offers[at];
             let there = matches!(o.state, OfferState::Approved | OfferState::Waiting);
             let here = (mine.iter()).find(|(n, _)| n.eq_ignore_ascii_case(name));
-            // Known here only from the host's list: from this Add on it is the one on this Mac.
-            if let Some((_, runtime)) = here.filter(|_| !o.chosen && self.may_offer()) {
+            // Not known to be one on this Mac: from this Add on it is.
+            if let Some((_, runtime)) = here.filter(|_| !o.added() && self.may_offer()) {
                 self.j.offers[at].runtime = runtime.clone();
                 // In any other state it is offered afresh, below, which marks and logs it.
                 if there {
@@ -1280,15 +1297,22 @@ impl GuestRoom {
                     self.log_offer("offer", name, runtime);
                 }
                 self.persist();
+            } else if there && !o.added() {
+                // Nothing came of this Add, so it can't look as if it had.
+                return Err(match self.may_offer() {
+                    true => NOT_RUNNING_HERE,
+                    false => ONLY_OWNERS_OFFER,
+                }
+                .into());
             }
             return self.offer_again(name);
         }
         if !self.may_offer() {
-            return Err("Only an Admin who has been let in can bring their own agents.".into());
+            return Err(ONLY_OWNERS_OFFER.into());
         }
         let (name, runtime) = (mine.iter())
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
-            .ok_or("That agent isn't running on this Mac.")?;
+            .ok_or(NOT_RUNNING_HERE)?;
         self.j.offers.push(Offer {
             name: name.clone(),
             runtime: runtime.clone(),
@@ -1379,7 +1403,7 @@ impl GuestRoom {
             return Ok(self.offers());
         }
         if !self.may_offer() {
-            return Err("Only an Admin who has been let in can bring their own agents.".into());
+            return Err(ONLY_OWNERS_OFFER.into());
         }
         if let Some(a) = self.j.offers[at].ask.take() {
             self.forget_ask(&a.id);
@@ -2033,6 +2057,8 @@ impl GuestRoom {
             }
             // Said to the host's app alone.
             Ok(dm::Sealed::Reads { .. } | dm::Sealed::Stands { .. }) => {}
+            // This app can't join a call yet.
+            Ok(dm::Sealed::CallKey(_)) => {}
             Ok(dm::Sealed::Channels { .. }) => {
                 eprintln!("yoke: channel keys from {from:?}, who isn't the host, were refused")
             }
@@ -3797,7 +3823,7 @@ impl Guest {
         id: impl FnOnce() -> Result<Option<String>, String>,
     ) -> Result<Vec<OfferView>, String> {
         // Read before the room is held: the node can take a while to answer.
-        let added = |r: &mut GuestRoom| r.offer_at(name).is_ok_and(|at| r.j.offers[at].chosen);
+        let added = |r: &mut GuestRoom| r.offer_at(name).is_ok_and(|at| r.j.offers[at].added());
         let mine = if self.with(room, added)? {
             Vec::new()
         } else {
@@ -3808,11 +3834,15 @@ impl Guest {
             let pinned = (r.offer_at(name)).is_ok_and(|at| r.j.offers[at].node.is_some());
             // No message could reach it.
             if node.is_none() && !pinned {
-                return Err("That agent isn't running on this Mac.".into());
+                return Err(match r.may_offer() {
+                    true => NOT_RUNNING_HERE,
+                    false => ONLY_OWNERS_OFFER,
+                }
+                .into());
             }
-            let offers = r.offer(name, &mine)?;
+            r.offer(name, &mine)?;
             r.pin_offer(name, node);
-            Ok(offers)
+            Ok(r.offers())
         })?
     }
 
@@ -5139,6 +5169,43 @@ pub(crate) mod tests {
         g.on_frame(frames[0].clone(), Instant::now());
         assert_eq!(g.j.last_seq, 1);
         assert_eq!(dms_out(&mut g).len(), 1);
+    }
+
+    #[test]
+    fn an_app_that_cant_join_calls_ignores_what_it_hears_of_one() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = dm_pair(d.path(), RoomRole::Collaborator);
+        let f: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/calls.json")).unwrap();
+        let members = role(RoomRole::Collaborator);
+        let sous = FakeSous::default();
+        let kept = |g: &GuestRoom, h: &HostRoom| serde_json::json!([g.j, h.room]);
+        let before = kept(&g, &h);
+        for name in ["on", "changing", "off", "ended"] {
+            let frame: Frame = serde_json::from_value(f[name].clone()).unwrap();
+            assert!(h.on_frame(frame.clone(), &sous, &members).is_empty());
+            g.on_frame(frame, Instant::now());
+        }
+        assert_eq!(kept(&g, &h), before);
+        // Nor does a call's key show as a direct message, or get a receipt.
+        let key = |from: &str, to: &str| {
+            let mut k = f["key"].clone();
+            k["from"] = from.into();
+            k["to"] = to.into();
+            serde_json::from_value::<crate::dm::Sealed>(k).unwrap()
+        };
+        let mut seq = 0;
+        let to_guest = crate::dm::seal(&g.key, Sender::Guest, ROOM, &key("m2", "m1"));
+        for f in relayed(vec![to_guest], "m2", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let to_host = crate::dm::seal(&g.key, Sender::Guest, ROOM, &key("m1", "host-1"));
+        for f in relayed(vec![to_host], "m1", &mut seq) {
+            assert!(h.on_frame(f, &sous, &members).is_empty());
+        }
+        assert!(dms_out(&mut g).is_empty());
+        assert!(g.dms().conversations("m1").unwrap().is_empty());
+        assert!(h.dms().conversations("host-1").unwrap().is_empty());
     }
 
     #[test]
@@ -9760,6 +9827,16 @@ pub(crate) mod tests {
         let mut g = GuestRoom::load(&d.path().join("guest")).unwrap().unwrap();
         g.hello(true, None, Some(Owner));
         assert_eq!(g.view(Instant::now()).offers[0].name, "scout");
+        // The window is told this Mac hasn't added it, and an Add that finds no such agent here says so.
+        let said = |o: &[OfferView]| serde_json::to_value(o).unwrap()[0]["chosen"].clone();
+        assert_eq!(said(&g.view(Instant::now()).offers), false);
+        let none = g.offer("scout", &[]).unwrap_err();
+        assert_eq!(none, "That agent isn't running on this Mac.");
+        assert_eq!(said(&g.view(Instant::now()).offers), false);
+        let mine = [("scout".to_string(), "claude".to_string())];
+        g.offer("scout", &mine).unwrap();
+        g.pin_offer("scout", Some("node-1".into()));
+        assert_eq!(said(&g.view(Instant::now()).offers), true);
         g.withdraw_offer("scout").unwrap();
         trade(&mut h, &mut g, &relay, &mut seq, &sous);
         assert!(h.owner_agents().is_empty());

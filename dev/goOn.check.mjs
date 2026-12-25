@@ -39,7 +39,7 @@ try {
     if (offered !== (who === 'host' || who === 'owner')) failures.push(`${who}: the way back is ${offered ? '' : 'not '}offered`);
     if (offered && who === 'owner') {
       await waiting.getByRole('button', { name: 'Tell it to go on' }).click();
-      await page.getByText('The owner approves each request to their agents first').waitFor();
+      await page.getByText('DROdio approves each request to their agents first').waitFor();
       if (await page.locator('.working.steered').count()) failures.push('owner: steered an agent that asks the owner first');
       await page.locator('.chat-main, main').first().screenshot({ path: `${out}/go-on-owner-refused-${tag}.png` });
       await page.evaluate(async () => {
