@@ -8,13 +8,13 @@
   {
     "id": "board-press-redraw",
     "merged": "f3d2c0d243",
-    "ask": "On the Board, pressing a control in an open card sometimes does nothing. It happens when the card redraws between the press and the release, because a read of the task landed: the pressed button is replaced and its click goes nowhere. A press on a control in the open card must reach that control even if a redraw arrives during it, and the redraw must still be drawn once the press ends.",
+    "ask": "On the Board, pressing a control in an open card sometimes does nothing. It happens when the card redraws between the press and the release, because a read of the task landed: the pressed button is replaced and its click goes nowhere. A press on a control in the open card must reach that control even if a redraw arrives during it, and the redraw must still be drawn once the press ends. Go by an event's type and button only: tests send plain MouseEvents named pointerdown and pointerup, with no isPrimary, pointerId or pointerType.",
     "tests": ["src/boardPressRedraw.test.ts"]
   },
   {
     "id": "memory-late-refresh",
     "merged": "777b81dc30",
-    "ask": "Opening Memory reads the saved list in the background. If you save a change while that read is running, the new text shows, then the older read lands and puts the old text back, on the page and in the chat's memory pills. A list read that started before a save, or before a later read that has landed, must not replace what is newer. If no other list has been read, still show the older one, with the existing 'Saved, but couldn't reload the list' note when the reload after the save failed. That note must not show once a later read has brought the saved text.",
+    "ask": "Opening Memory reads the saved list in the background. If you save a change while that read is running, the new text shows, then the older read lands and puts the old text back, on the page and in the chat's memory pills. A list read that started before a save, or before a later read that has landed, must not replace what is newer. Of two lists, the one whose read started later is the newer, even if both started before the save. If the page shows a failed read's error when any older read lands, show the newest list read so far. A list from before the save that has to be shown keeps the existing 'Saved, but couldn't reload the list' note when the reload after the save failed; that note must not show once a later read has brought the saved text.",
     "tests": ["src/components/memoryView.test.ts"]
   },
   {
@@ -26,7 +26,7 @@
   {
     "id": "affected-tests-stacked",
     "merged": "f7b067a994",
-    "ask": "npm run test:affected -- --base BRANCH, on a branch stacked on BRANCH, runs nearly every test once main has been merged into it, because everything main brought counts as changed. Leave out the files that changed only by merging main. A file that BRANCH and main conflict in counts as changed, whichever way the merge settled it. When files are left out, print this line: \"Left out N files that only changed by merging main in since this branch left BRANCH.\" (\"1 file\" for one).",
+    "ask": "npm run test:affected -- --base BRANCH, on a branch stacked on BRANCH, runs nearly every test once main has been merged into it, because everything main brought counts as changed. Leave out the files that changed only by merging main. A file that BRANCH and main conflict in counts as changed, whichever way the merge settled it. When BRANCH is only an older commit of main, nothing is left out. When files are left out, print this line: \"Left out N files that only changed by merging main in since this branch left BRANCH.\" (\"1 file\" for one).",
     "tests": ["scripts/test-affected.test.ts"]
   }
 ]

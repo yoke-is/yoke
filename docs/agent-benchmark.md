@@ -16,7 +16,7 @@ exec claude -p --output-format json --model opus --max-budget-usd 6 \
   --allowedTools "Bash(npx vitest *)" "Bash(npx tsc *)" "Bash(npm run build*)" "Bash(git diff *)" "Bash(git status *)" "Bash(ls *)" "Bash(grep *)"
 ```
 
-The reviewer's is the same without `--permission-mode acceptEdits`. Any agent that takes its prompt this way works, such as `codex exec --json -`. Then:
+The reviewer's is the same without `--permission-mode acceptEdits`. Any agent that takes its prompt this way works, such as `codex exec --json --sandbox workspace-write -`, which is untried. Then:
 
 ```sh
 node scripts/agent-bench.mjs run --label NAME --results FILE --agent ./agent.sh --review ./review.sh
@@ -36,7 +36,7 @@ Change one thing at a time, and keep the reviewer the same: a stricter reviewer 
 2. The agent gets the task in words, as a person would have asked it. The reviewer reads the change against `REVIEW.md`. After a FAIL a new agent gets the review, for up to three rounds.
 3. The pull request's own tests, which neither was shown, are run on the result.
 
-A replay **landed** when the review passed and those tests pass. It stands in for a merged pull request. Cost, tokens and minutes per landed count the replays that didn't land too.
+A replay **landed** when the review passed and those tests pass. It stands in for a merged pull request. Cost, tokens and minutes per landed count the replays that didn't land too. Review rounds don't, so read them beside how many landed: an agent that lands only the easy tasks shows fewer rounds.
 
 Each line of the results file also holds the change, the last review and the tests that failed. Read them when a change passed review and failed the tests: the agent, the reviewer or the task's words may be at fault.
 
