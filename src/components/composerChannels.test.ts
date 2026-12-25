@@ -587,6 +587,21 @@ describe("words when the chat moves to another channel by itself", () => {
     expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
   });
 
+  it("formatted words pasted over all of them are new words, for where the chat is now", async () => {
+    type("our secret");
+    panel.revealChannel("p", "m9", {});
+    draw();
+    box().setSelectionRange(0, box().value.length);
+    const data: Record<string, string> = { "text/plain": "Hi all", "text/html": "<p><b>Hi</b> all</p>" };
+    const e = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(e, "clipboardData", { value: { getData: (type: string) => data[type] ?? "" } });
+    box().dispatchEvent(e);
+    expect(box().value).toBe("**Hi** all");
+    expect(asks()).toBe("");
+    await enter();
+    expect(went()).toEqual([["**Hi** all", "general"]]);
+  });
+
   it("a channel the person chooses takes them, as before", async () => {
     type("Hello");
     panel.choose("p", "c2");

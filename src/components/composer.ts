@@ -1271,6 +1271,16 @@ function build(): Built {
     text.focus();
   }
 
+  /** While a paste this puts in itself is going in: new words, though the box calls it a replacement. */
+  let pasting = false;
+  const putIn = (put: () => void) => {
+    pasting = true;
+    try {
+      put();
+    } finally {
+      pasting = false;
+    }
+  };
   text.addEventListener("input", () => suggest());
   text.addEventListener("input", (e) => {
     const now = text.value;
@@ -1280,7 +1290,7 @@ function build(): Built {
       const back = kind.startsWith("history") ? wroteAs.get(now) : undefined;
       const kept = keptOf(before, now);
       // An emoji for its name, or a tool's rewrite: made from what was there, whatever letters stay.
-      const rewritten = kind === "insertReplacementText" && !!before.trim() && !!now.trim();
+      const rewritten = kind === "insertReplacementText" && !pasting && !!before.trim() && !!now.trim();
       wroteAs.set(before, channelsWritten(p.id));
       // Nothing of what was there is left.
       if ((back || !(kept || rewritten)) && !carries(p.id)) boxEmptied(p.id);
@@ -1332,14 +1342,14 @@ function build(): Built {
       const put = off && offFence(rest, from, words, gone);
       if (put) {
         e.preventDefault();
-        text.setRangeText(put.insert, put.start, put.end + to - from, "end");
+        putIn(() => text.setRangeText(put.insert, put.start, put.end + to - from, "end"));
         text.setSelectionRange(put.from, put.to);
         return;
       }
       // The box puts plain words in itself.
       if (words === plain) return;
       e.preventDefault();
-      text.setRangeText(pastedAt(words, text.value, from, to), from, to, "end");
+      putIn(() => text.setRangeText(pastedAt(words, text.value, from, to), from, to, "end"));
       return;
     }
     e.preventDefault();
