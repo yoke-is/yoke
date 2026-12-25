@@ -227,6 +227,7 @@
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
 //   supportdm           one unread message from the Yoke team (DROdio) in the Inbox: Yoke team messages
 //   streamwho=lost      the answer to a live stream's first change of who can watch never arrives
+//   streamelsewhere     a live stream is on a server this Yoke doesn't use: Stop only forgets it
 //   syncfail            GitHub sync on the Board stops with bd's reason (a missing token)
 //   tasknews            the Inbox has news that task-7k2.7, a needs-you task you're Accountable for, is blocked
 //   tokens              (with accounts) a folder login on a one-year token that ends in 9 days
@@ -278,6 +279,7 @@ import { streamMock } from "./mockStreams";
 import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { Moment, SavedMemory } from "../src/memoryLogic";
+import { putStreamsElsewhere } from "./mockStreams";
 import type { KitchenStatus, Project } from "../src/logic";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
 import { REACTIONS } from "../src/reactionLogic";
@@ -288,6 +290,7 @@ const KEY = "yoke-mock-projects";
 /** The project's deployment note once one is saved in the Deploy tab. */
 let mockDeployNote: string | null = null;
 const params = new URLSearchParams(location.search);
+if (params.has("streamelsewhere")) putStreamsElsewhere();
 /** Settings → Macs' pairings, by host, once the page has read or changed one. */
 let mockMachines: Map<string, Record<string, unknown>> | null = null;
 /** This Mac's node's pairing (`?nodepaired=`): true, false, or null when it can't be read. */
@@ -327,7 +330,7 @@ function supportAsked(a: Record<string, unknown> | undefined) {
   if (!a?.expectedUser) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
 }
 
-/** Messages with the Yoke team (support_dm_*): DROdio is the one member. */
+/** Messages with the Yoke team (support_dm_*): DROdio is the first member. */
 const mockSupport: {
   ids: number;
   members: { handle: string; name: string }[];
@@ -340,6 +343,8 @@ if (params.has("supportdm")) {
     { id: 2, from: "them", body: "Thanks! Glad it helps. What would you change first?", created_at: new Date(Date.now() - 600e3).toISOString() },
   ] });
 }
+// Two more members, whom the @ menu offers too.
+mockSupport.members.push({ handle: "cs_0011223344556677", name: "Ada Park" }, { handle: "cs_8899aabbccddeeff", name: "Sam Ortiz" });
 const photoOf = (i: number) => (params.has("photos") && i % 2 === 0 ? { photo: `https://img.clerk.com/mock-${i}` } : {});
 if (params.has("members")) {
   const names = ["Sam Ortiz", params.has("namesakes") ? "Sam Ortiz" : "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
@@ -2843,7 +2848,7 @@ mockIPC(async (cmd, args) => {
       mockTicket.status = "awaiting_support";
       return mockTicket;
     case "support_team":
-      return [{ handle: "cs_0011223344556677", name: "Ada Park" }, { handle: "cs_8899aabbccddeeff", name: "Sam Ortiz" }];
+      return mockSupport.members;
     case "whats_new":
       if (params.get("release") === releasedNotes.version) {
         const seen = localStorage.getItem("yoke-mock-release-seen");

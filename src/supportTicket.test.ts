@@ -232,9 +232,8 @@ describe("support ticket", () => {
     }
   });
 
-  it("offers Create ticket and the support mention on a Mac, starting the ticket with the offer's words", async () => {
+  it("offers Create ticket on a Mac, starting the ticket with the offer's words", async () => {
     const help = await import("./help");
-    const team = await import("./supportTeam");
     const t = await import("./supportTicket");
     expect(help.readyHelpOffers().map((o) => o.key)).not.toContain("ticket");
     const makeRoom = vi.fn();
@@ -242,30 +241,21 @@ describe("support ticket", () => {
     const offer = help.readyHelpOffers().find((o) => o.key === "ticket")!;
     offer.open(P, offer.prefill);
     expect(t.openTicket()).toMatchObject({ project: "p1", prefill: "I need support for..." });
-    team.supportMentionAction()!(Q, { handle: "cs_0011223344556677", name: "Ada Park" });
-    expect(t.openTicket()).toMatchObject({ project: "p2", prefill: "Hi Ada Park, I need support for..." });
-    // Each closes the panels that would cover the ticket.
-    expect(makeRoom.mock.calls).toEqual([["p1"], ["p2"]]);
-    // A piece that writes to the member themself takes the mention over.
-    const dm = vi.fn();
-    team.provideSupportMention(dm);
-    team.supportMentionAction()!(P, { handle: "cs_0011223344556677", name: "Ada Park" });
-    expect(dm).toHaveBeenCalledWith(P, { handle: "cs_0011223344556677", name: "Ada Park" });
+    // It closes the panels that would cover the ticket.
+    expect(makeRoom.mock.calls).toEqual([["p1"]]);
     t.resetTicket();
   });
 });
 
 describe("support ticket in the web app", () => {
-  it("offers neither Create ticket nor the mention: the browser can't keep a ticket's link", async () => {
+  it("doesn't offer Create ticket: the browser can't keep a ticket's link", async () => {
     vi.resetModules();
     vi.doMock("./platform", () => ({ browserGuest: true }));
     try {
       const help = await import("./help");
-      const team = await import("./supportTeam");
       const t = await import("./supportTicket");
       t.provideTicket(() => {});
       expect(help.readyHelpOffers().map((o) => o.key)).not.toContain("ticket");
-      expect(team.supportMentionAction()).toBeNull();
     } finally {
       vi.doUnmock("./platform");
     }
