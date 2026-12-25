@@ -25,7 +25,7 @@ it("opens the exact signed-in invitation over an existing room and offers a sing
   let current = old;
   invoke.mockImplementation(async (command: string, args: unknown) => {
     switch (command) {
-      case "app_mode": return { mode: "guest", room: view(old) };
+      case "app_mode": return { mode: "guest", rooms: [view(old)] };
       case "list_projects": return current === old ? [project(old, "Old project")] : [project(old, "Old project"), project(invited, "Invited project")];
       case "guest_view": return view(current);
       case "guest_open": return new Promise(resolve => { finishOld = resolve; });

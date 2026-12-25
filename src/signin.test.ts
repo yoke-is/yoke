@@ -1,20 +1,20 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), showNotice: vi.fn(), state: { role: "fresh", joined: null as unknown, status: new Map(), relayUp: true } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), showNotice: vi.fn(), state: { role: "fresh", joined: [] as unknown[], status: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-vi.mock("./chat", () => ({ agentGroupsFrom: vi.fn(), replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));
+vi.mock("./chat", () => ({ agentGroupsFrom: vi.fn(), ownerAgentsFrom: vi.fn(), replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 vi.mock("./setup", () => ({ startSetup: vi.fn(), SETUP_PENDING: "yoke.setupPending" }));
 vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
 const board = vi.hoisted(() => ({ landOn: vi.fn() }));
 vi.mock("./board", () => board);
 
-vi.mock("./components/helpCard", () => ({ openHelp: vi.fn() }));
 vi.mock("./components/versionLabel", () => ({ updateMenuItems: () => [], updateReady: () => false }));
 
-const { loadPerson, resetSignIn, signedIn, signedInPerson, signInOverlay } = await import("./signin");
+const { awaitsSignIn, dropSignIn, loadPerson, resetSignIn, signedIn, signedInPerson, signInOverlay } = await import("./signin");
+const { focusKeyed, keepingFocus } = await import("./dom");
 const { accountMenu, resetAccountMenu } = await import("./components/accountMenu");
 /** The sidebar's account row, or null while signed out. */
 const personChip = () => (signedInPerson() ? accountMenu() : null);
@@ -42,6 +42,7 @@ function backend(room: unknown = null, as: typeof ANA = ANA) {
     if (cmd === "auth_person") return who;
     if (cmd === "auth_sign_in") return (who = as);
     if (cmd === "auth_sign_out") return (who = null);
+    if (cmd === "node_paired") return false;
     if (cmd === "room_view") return room;
     if (cmd === "room_create") return { online: true, members: [], held: [] };
     if (cmd === "room_link") return { id: "l1", role: "collaborator", url: "https://yoke.is/join/r#k=x&i=s", created: 1, joined: 0 };
@@ -67,13 +68,178 @@ beforeEach(async () => {
 });
 
 describe("sign-in", () => {
-  it("never asks while hosting: Host on this Mac and the sidebar work signed out", async () => {
-    click(welcome(() => {}), "Host on this Mac");
+  it("never asks while hosting: Set up this Mac and the sidebar work signed out", async () => {
+    click(welcome(() => {}), "Set up this Mac");
     await settle();
     expect(calls()).toContain("choose_host");
     expect(signInOverlay()).toBeNull();
     expect(personChip()).toBeNull();
     expect(calls()).not.toContain("auth_sign_in");
+  });
+
+  it("is modal: focus moves in and stays through redraws, Escape cancels only it, and focus goes back", async () => {
+    const draw = () => {
+      const o = signInOverlay();
+      if (o && !o.isConnected) document.body.append(o);
+      else if (!o) document.querySelector(".whats-new-scrim")?.remove();
+    };
+    app.render.mockImplementation(() => keepingFocus(draw));
+    const opener = document.body.appendChild(document.createElement("button"));
+    opener.focus();
+    const then = vi.fn();
+    signedIn("make a thing", then);
+    await settle();
+    expect(document.activeElement?.textContent).toBe("Sign up");
+    app.render();
+    expect(document.activeElement?.textContent).toBe("Sign up");
+    const under = vi.fn();
+    window.addEventListener("keydown", under);
+    const key = (k: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+    for (let i = 0; i < 4; i++) {
+      key("Tab");
+      expect(document.activeElement?.closest(".signin")).not.toBeNull();
+    }
+    under.mockClear();
+    key("Escape");
+    window.removeEventListener("keydown", under);
+    expect(under).not.toHaveBeenCalled();
+    expect(document.querySelector(".signin")).toBeNull();
+    await settle();
+    expect(document.activeElement).toBe(opener);
+    expect(then).not.toHaveBeenCalled();
+
+    // Waiting for the browser, the button keeps focus and another press does nothing.
+    signedIn("make a thing", then);
+    await settle();
+    let fail = (_: unknown) => {};
+    app.call.mockImplementation((cmd: string) => (cmd === "auth_sign_in" ? new Promise((_, no) => (fail = no)) : Promise.resolve(null)));
+    const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+    document.activeElement!.dispatchEvent(held);
+    expect(held.defaultPrevented).toBe(true);
+    (document.activeElement as HTMLElement).click();
+    expect(document.activeElement?.textContent).toBe("Waiting for your browser…");
+    (document.activeElement as HTMLElement).click();
+    expect(calls().filter((c) => c === "auth_sign_in")).toHaveLength(1);
+    fail({ kind: "auth", message: "It didn't work." });
+    await settle();
+    expect(document.activeElement?.textContent).toBe("Sign up");
+
+    // Off the page through a key press and back, it is still modal.
+    document.querySelector(".whats-new-scrim")!.remove();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    app.render();
+    await settle();
+    expect(document.activeElement?.textContent).toBe("Sign up");
+    key("Escape");
+    expect(document.querySelector(".signin")).toBeNull();
+    opener.remove();
+    app.render.mockReset();
+  });
+
+  it("after a failed Log in, focus is on Log in, and the reason is one alert that redraws leave in place", async () => {
+    app.render.mockImplementation(() => keepingFocus(() => {
+      const o = signInOverlay();
+      if (o && !o.isConnected) document.body.append(o);
+      else if (!o) document.querySelector(".whats-new-scrim")?.remove();
+    }));
+    const alerts = () => [...document.querySelectorAll('.signin [role="alert"]')];
+    const focused = () => document.activeElement as HTMLElement;
+    let fail = (_: unknown) => {};
+    signedIn("make a thing", () => {});
+    await settle();
+    app.call.mockImplementation((cmd: string) => (cmd === "auth_sign_in" ? new Promise((_, no) => (fail = no)) : Promise.resolve(null)));
+    for (const pressed of ["Log in", "Sign up"]) {
+      const b = [...document.querySelectorAll<HTMLButtonElement>(".signin button")].find((x) => x.textContent === pressed)!;
+      b.focus();
+      b.click();
+      expect(focused().textContent).toBe("Waiting for your browser…");
+      expect(alerts()).toEqual([]);
+      fail({ kind: "auth", message: "It didn't work." });
+      await settle();
+      expect(focused().textContent).toBe(pressed);
+      expect(alerts().map((a) => a.textContent)).toEqual(["It didn't work."]);
+      // Put in again, it would be read out again on every redraw.
+      const said = alerts()[0];
+      const moved = new MutationObserver(() => {});
+      moved.observe(said.parentElement!, { childList: true });
+      app.render();
+      expect(alerts()[0]).toBe(said);
+      expect(moved.takeRecords().flatMap((r) => [...r.addedNodes, ...r.removedNodes])).not.toContain(said);
+      moved.disconnect();
+    }
+    dropSignIn("make a thing");
+    app.render.mockReset();
+  });
+
+  it("closing the step gives focus back to the sidebar's Sign up or log in, redrawn meanwhile", async () => {
+    const side = document.body.appendChild(document.createElement("div"));
+    app.render.mockImplementation(() => keepingFocus(() => {
+      side.replaceChildren(accountMenu());
+      const o = signInOverlay();
+      if (o && !o.isConnected) document.body.append(o);
+      else if (!o) document.querySelector(".whats-new-scrim")?.remove();
+    }));
+    app.render();
+    const row = side.querySelector<HTMLButtonElement>("button.sign-in")!;
+    row.focus();
+    row.click();
+    await settle();
+    expect(document.activeElement?.textContent).toBe("Sign up");
+    dropSignIn("sign up or log in");
+    await settle();
+    expect(document.activeElement).toBe(side.querySelector("button.sign-in"));
+    expect(document.activeElement).not.toBe(row);
+
+    // Signed in, the person's own row has taken the button's place.
+    (document.activeElement as HTMLElement).click();
+    await settle();
+    (document.activeElement as HTMLElement).click();
+    await settle();
+    expect(document.querySelector(".signin")).toBeNull();
+    expect(document.activeElement?.className).toBe("account-row");
+    expect(document.activeElement?.textContent).toContain("Ana Lee");
+    side.remove();
+    app.render.mockReset();
+  });
+
+  it("gives focus to what a redraw put in place of the control that had it", async () => {
+    let bar = document.body.appendChild(document.createElement("button"));
+    app.render.mockImplementation(() => keepingFocus(() => {
+      const o = signInOverlay();
+      const next = focusKeyed(document.createElement("button"), "bar");
+      bar.replaceWith(next);
+      bar = next;
+      if (o && !o.isConnected) document.body.append(o);
+      else if (!o) document.querySelector(".whats-new-scrim")?.remove();
+    }));
+    app.render();
+    bar.focus();
+    signedIn("make a thing", () => {});
+    await settle();
+    expect(document.activeElement?.closest(".signin")).not.toBeNull();
+    dropSignIn("make a thing");
+    await settle();
+    expect(document.activeElement).toBe(bar);
+    bar.remove();
+    app.render.mockReset();
+  });
+
+  it("forgets what was dropped, whether it waits on the step or on a look at the saved session", async () => {
+    const then = vi.fn();
+    signedIn("make a thing", then);
+    dropSignIn("something else");
+    expect(signInOverlay()).not.toBeNull();
+    dropSignIn("make a thing");
+    expect(signInOverlay()).toBeNull();
+    resetSignIn();
+    void loadPerson();
+    signedIn("make a thing", then);
+    expect(awaitsSignIn("make a thing")).toBe(true);
+    dropSignIn("make a thing");
+    expect(awaitsSignIn("make a thing")).toBe(false);
+    await settle();
+    expect(signInOverlay()).toBeNull();
+    expect(then).not.toHaveBeenCalled();
   });
 
   it("puts Sign in before Create room, then creates it", async () => {
@@ -337,7 +503,7 @@ describe("sign-in", () => {
     expect(chip.textContent).toBe("Welcome, AnaAAna Lee");
     openMenu();
     // Project access lives in the Invite dialog; the org page no longer controls project rooms.
-    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["AAna LeeHooli hackathon", "Edit profile", "Settings", "Help", "Sign out", "AAna Lee"]);
+    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["AAna LeeHooli hackathon", "Edit profile", "Settings", "Sign out", "AAna Lee"]);
     click(personChip()!, "Sign out");
     await settle();
     expect(calls()).toContain("auth_sign_out");
@@ -518,6 +684,10 @@ describe("Remove this Mac and Delete account", () => {
   let who: typeof ANA | null;
   let fail: unknown;
   let projects: () => unknown;
+  /** What `node_paired` answers; a function to throw. */
+  let paired: boolean | null | (() => never);
+  /** What `node_unpair` throws, if anything. */
+  let unpairFail: unknown;
   const garden = { project: "a".repeat(32), name: "Garden", people: 3 };
   const parts: Record<string, unknown> = { events: { events: [], seq: 0, more: false }, tasks: { tasks: [{ id: "t-1", title: "Plant" }] }, channels: { channels: [] }, members: { members: [] }, memories: { memories: [{ key: "water", seq: 3, text: "Water on Mondays" }], seq: 3 } };
 
@@ -527,6 +697,17 @@ describe("Remove this Mac and Delete account", () => {
     projects ??= () => [];
     app.call.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "auth_person") return who;
+      if (cmd === "node_paired") return typeof paired === "function" ? paired() : paired;
+      if (cmd === "node_unpair") {
+        if (unpairFail) throw unpairFail;
+        paired = false;
+        return null;
+      }
+      if (cmd === "auth_sign_out") {
+        if (fail) throw fail;
+        if (args?.expectedUser && args.expectedUser !== who?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
+        return (who = null);
+      }
       if (cmd === "auth_projects") return projects();
       if (cmd === "auth_project_read") return parts[String(args!.part)];
       if (cmd === "auth_save_export") return `${args!.name}.json`;
@@ -544,6 +725,7 @@ describe("Remove this Mac and Delete account", () => {
     return personChip()!;
   }
   const dialog = () => signInOverlay()!;
+  const buttons = () => [...dialog().querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent);
   const confirmButton = (text: string) => [...dialog().querySelectorAll("button")].find((b) => b.textContent === text)!;
   function agree() {
     const box = dialog().querySelector<HTMLInputElement>("input[type=checkbox]")!;
@@ -551,7 +733,11 @@ describe("Remove this Mac and Delete account", () => {
     box.dispatchEvent(new Event("change"));
   }
 
-  beforeEach(() => void (projects = () => []));
+  beforeEach(() => {
+    projects = () => [];
+    paired = false;
+    unpairFail = null;
+  });
 
   it("names each project that goes and how many lose it, and deletes only those shown", async () => {
     projects = () => [garden, { project: "b".repeat(32), name: null, people: 0 }];
@@ -663,6 +849,7 @@ describe("Remove this Mac and Delete account", () => {
 
   it("says so when the person is signed out some other way while it is open", async () => {
     click(await menu(), "Remove this Mac");
+    await settle();
     expect(dialog().textContent).not.toContain("signed out");
     who = null;
     await loadPerson();
@@ -719,7 +906,11 @@ describe("Remove this Mac and Delete account", () => {
 
   it("removes this Mac without touching the account, and says other Macs stay signed in", async () => {
     click(await menu(), "Remove this Mac");
+    await settle();
     expect(dialog().querySelector("h2")!.textContent).toBe("Remove this Mac?");
+    // Not paired: nothing about pairing, and no Unpair.
+    expect(dialog().textContent).not.toContain("paired");
+    expect(buttons()).toEqual(["Close", "Cancel", "Remove this Mac"]);
     expect(dialog().textContent).toContain("other Macs you're signed in on stay signed in");
     expect(dialog().textContent).not.toContain("key");
     click(dialog(), "Remove this Mac");
@@ -727,6 +918,183 @@ describe("Remove this Mac and Delete account", () => {
     expect(app.call).toHaveBeenCalledWith("auth_remove_mac", { expectedUser: "user_1" });
     expect(calls()).not.toContain("auth_delete_account");
     expect(personChip()).toBeNull();
+  });
+
+  it("Delete account says it disconnects the Macs paired with the server", async () => {
+    click(await menu(), "Delete account");
+    expect(dialog().textContent).toContain("disconnects every Mac you paired with Yoke's server");
+  });
+
+  it("signs out at once when this Mac isn't paired", async () => {
+    click(await menu(), "Sign out");
+    await settle();
+    expect(signInOverlay()).toBeNull();
+    expect(calls()).toContain("node_paired");
+    expect(app.call).toHaveBeenCalledWith("auth_sign_out", { expectedUser: "user_1" });
+    expect(personChip()).toBeNull();
+  });
+
+  it("on a paired Mac, Sign out says it stays paired and unpairs first when asked", async () => {
+    paired = true;
+    click(await menu(), "Sign out");
+    await settle();
+    expect(dialog().querySelector("h2")!.textContent).toBe("Sign out?");
+    expect(dialog().querySelector(".pairing")!.textContent).toBe("This Mac stays paired with Yoke's server after you sign out: its node stays connected whenever it runs and keeps receiving the projects it follows. Unpairing it later needs you signed in, so unpair it now if you don't want that.");
+    expect(buttons()).toEqual(["Close", "Cancel", "Sign out", "Unpair and sign out"]);
+    expect(calls()).not.toContain("auth_sign_out");
+    click(dialog(), "Unpair and sign out");
+    await settle();
+    await settle();
+    expect(calls().filter((c) => c === "node_unpair" || c === "auth_sign_out")).toEqual(["node_unpair", "auth_sign_out"]);
+    expect(app.call).toHaveBeenCalledWith("auth_sign_out", { expectedUser: "user_1" });
+    expect(signInOverlay()).toBeNull();
+    expect(personChip()).toBeNull();
+  });
+
+  it("on a paired Mac, plain Sign out leaves it paired", async () => {
+    paired = true;
+    click(await menu(), "Sign out");
+    await settle();
+    click(dialog(), "Sign out");
+    await settle();
+    expect(calls()).toContain("auth_sign_out");
+    expect(calls()).not.toContain("node_unpair");
+    expect(personChip()).toBeNull();
+  });
+
+  it("Cancel does neither", async () => {
+    paired = true;
+    click(await menu(), "Sign out");
+    await settle();
+    click(dialog(), "Cancel");
+    expect(signInOverlay()).toBeNull();
+    expect(calls()).not.toContain("node_unpair");
+    expect(calls()).not.toContain("auth_sign_out");
+    expect(personChip()).not.toBeNull();
+  });
+
+  it("an unpair that fails leaves the person signed in and says why", async () => {
+    paired = true;
+    unpairFail = { kind: "refused", message: "This Mac's Yoke node isn't running." };
+    click(await menu(), "Sign out");
+    await settle();
+    click(dialog(), "Unpair and sign out");
+    await settle();
+    await settle();
+    expect(dialog().querySelector("[role=alert]")!.textContent).toBe("Couldn't unpair this Mac, so Yoke didn't sign you out. This Mac's Yoke node isn't running.");
+    // The server may have unpaired it before the node failed, so it no longer says it's connected.
+    expect(dialog().querySelector(".pairing")!.textContent).toBe("Yoke couldn't tell whether this Mac is paired with Yoke's server. If it is, it stays paired and connected after you sign out, and unpairing it later needs you signed in.");
+    expect(calls()).not.toContain("auth_sign_out");
+    expect(personChip()).not.toBeNull();
+    expect(buttons()).toEqual(["Close", "Cancel", "Sign out", "Unpair and sign out"]);
+    // Words that weren't written to be shown aren't.
+    unpairFail = { kind: "failed", message: "command failed: os error 13" };
+    click(dialog(), "Unpair and sign out");
+    await settle();
+    await settle();
+    expect(dialog().querySelector("[role=alert]")!.textContent).toBe("Couldn't unpair this Mac, so Yoke didn't sign you out. Try again.");
+  });
+
+  it("an unpair that fails because the session ended says so, and offers nothing more", async () => {
+    paired = true;
+    unpairFail = { kind: "invalid", message: "Sign up or log in to Yoke first, then try again." };
+    click(await menu(), "Sign out");
+    await settle();
+    who = null;
+    click(dialog(), "Unpair and sign out");
+    await settle();
+    await settle();
+    expect(personChip()).toBeNull();
+    expect(confirmButton("Sign out").disabled).toBe(true);
+    expect(confirmButton("Unpair and sign out").disabled).toBe(true);
+  });
+
+  it("never signs out someone who signed in while it unpaired", async () => {
+    paired = true;
+    click(await menu(), "Sign out");
+    await settle();
+    who = BO;
+    click(dialog(), "Unpair and sign out");
+    await settle();
+    await settle();
+    expect(calls()).toContain("node_unpair");
+    expect(calls()).not.toContain("auth_sign_out");
+    expect(signedInPerson()?.user_id).toBe("user_2");
+    expect(dialog().textContent).toContain("A different account is signed in now. Close this and try again.");
+    expect(dialog().querySelector(".pairing")!.textContent).toBe("This Mac is unpaired now.");
+  });
+
+  it("signs out only the person it opened for, even when who is signed in can't be read again", async () => {
+    paired = true;
+    click(await menu(), "Sign out");
+    await settle();
+    // Bo signs in while it unpairs, and the window can't read who is signed in.
+    const answer = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string, ...rest: unknown[]) => {
+      if (cmd === "node_unpair") who = BO;
+      if (cmd === "auth_person") throw { kind: "unchecked", message: "Couldn't reach sign-in." };
+      return answer(cmd, ...rest);
+    });
+    click(dialog(), "Unpair and sign out");
+    await settle();
+    await settle();
+    expect(who?.user_id).toBe("user_2");
+    expect(dialog().querySelector("[role=alert]")!.textContent).toBe("A different account is signed in now. Close this and try again.");
+  });
+
+  it("an unpair that went through but a sign-out that didn't says both", async () => {
+    paired = true;
+    click(await menu(), "Sign out");
+    await settle();
+    fail = { kind: "account", message: "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Sign out again." };
+    click(dialog(), "Unpair and sign out");
+    await settle();
+    await settle();
+    expect(dialog().querySelector(".pairing")!.textContent).toBe("This Mac is unpaired now.");
+    expect(dialog().querySelector("[role=alert]")!.textContent).toBe("The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Sign out again.");
+    expect(buttons()).toEqual(["Close", "Cancel", "Sign out"]);
+    expect(personChip()).not.toBeNull();
+  });
+
+  it("when pairing can't be read, says only that it might be paired", async () => {
+    paired = () => { throw { kind: "failed", message: "boom" }; };
+    click(await menu(), "Sign out");
+    await settle();
+    expect(dialog().querySelector(".pairing")!.textContent).toBe("Yoke couldn't tell whether this Mac is paired with Yoke's server. If it is, it stays paired and connected after you sign out, and unpairing it later needs you signed in.");
+    expect(buttons()).toEqual(["Close", "Cancel", "Sign out", "Unpair and sign out"]);
+    paired = null;
+    click(await menu(), "Remove this Mac");
+    await settle();
+    expect(dialog().querySelector(".pairing")!.textContent).toBe("Yoke couldn't tell whether this Mac is paired with Yoke's server. If it is, it stays paired and connected after you remove it, and unpairing it later needs you signed in.");
+  });
+
+  it("on a paired Mac, Remove this Mac says it stays paired and can unpair first", async () => {
+    paired = true;
+    click(await menu(), "Remove this Mac");
+    // Nothing goes until it knows what to say.
+    expect(dialog().querySelector(".pairing")!.textContent).toBe("Checking whether this Mac is paired with Yoke's server…");
+    expect(confirmButton("Remove this Mac").disabled).toBe(true);
+    await settle();
+    expect(dialog().querySelector(".pairing")!.textContent).toContain("stays paired with Yoke's server after you remove it");
+    expect(buttons()).toEqual(["Close", "Cancel", "Remove this Mac", "Unpair and remove"]);
+    click(dialog(), "Unpair and remove");
+    await settle();
+    await settle();
+    expect(calls().filter((c) => c === "node_unpair" || c === "auth_remove_mac")).toEqual(["node_unpair", "auth_remove_mac"]);
+    expect(personChip()).toBeNull();
+  });
+
+  it("an unpair that fails keeps this Mac signed in on Remove too", async () => {
+    paired = true;
+    unpairFail = { kind: "stopped", message: "Everything is stopped. Resume to unpair this Mac." };
+    click(await menu(), "Remove this Mac");
+    await settle();
+    click(dialog(), "Unpair and remove");
+    await settle();
+    await settle();
+    expect(dialog().querySelector("[role=alert]")!.textContent).toBe("Couldn't unpair this Mac, so Yoke didn't remove it. Everything is stopped. Resume to unpair this Mac.");
+    expect(calls()).not.toContain("auth_remove_mac");
+    expect(personChip()).not.toBeNull();
   });
 });
 

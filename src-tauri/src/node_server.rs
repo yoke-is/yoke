@@ -172,7 +172,7 @@ pub fn hosted_rooms(app_dir: &std::path::Path, server: &str) -> Vec<String> {
 /// Which of the app's projects each of `rooms` is, by the id its agents are started under. Only
 /// those on the app's list: while it can't be read, [`hosted_rooms`] keeps every room, but none
 /// of them is matched to a project, so no agent's output goes to one.
-fn project_ids(app_dir: &std::path::Path, rooms: &[String]) -> BTreeMap<String, String> {
+pub(crate) fn project_ids(app_dir: &std::path::Path, rooms: &[String]) -> BTreeMap<String, String> {
     let projects = crate::store::Store::new(app_dir.to_path_buf()).load_projects();
     (projects.ok().flatten().unwrap_or_default().into_iter())
         .filter_map(|p| {
@@ -236,7 +236,7 @@ static OWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 /// Every `every` until `quit`, call `tell` for a node in `dir` that wasn't told yet: one whose
 /// socket is new (each node binds its own), the first one seen, or any while `owed`. One `tell`
 /// didn't reach is asked again at the next look.
-fn tell_each_node(
+pub(crate) fn tell_each_node(
     dir: &std::path::Path,
     every: std::time::Duration,
     quit: &std::sync::atomic::AtomicBool,
@@ -269,6 +269,16 @@ pub fn told(app_dir: &std::path::Path) -> usize {
 /// never arrives after a newer one. Only the installed app's own folder counts: a dev build, or a
 /// copy with its own `YOKE_DATA_DIR`, shares the node, and its set would replace the app's.
 pub fn follow(app_dir: &std::path::Path, home: &std::path::Path) -> Result<(), String> {
+    follow_owing(app_dir, home, &OWED)
+}
+
+/// [`follow`], noting in `owed` whether the node is still to be told: a test passes its own, so
+/// tests that run beside it don't change it.
+pub(crate) fn follow_owing(
+    app_dir: &std::path::Path,
+    home: &std::path::Path,
+    owed: &std::sync::atomic::AtomicBool,
+) -> Result<(), String> {
     if app_dir != crate::store::installed_dir(home) {
         return Ok(());
     }
@@ -276,7 +286,7 @@ pub fn follow(app_dir: &std::path::Path, home: &std::path::Path) -> Result<(), S
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = crate::yoked::contract::dir(home);
     let Some(paired) = crate::yoked::pairing::Paired::unverified(&dir) else {
-        OWED.store(false, std::sync::atomic::Ordering::SeqCst);
+        owed.store(false, std::sync::atomic::Ordering::SeqCst);
         return Ok(());
     };
     let projects = hosted_rooms(app_dir, &paired.server);
@@ -287,7 +297,7 @@ pub fn follow(app_dir: &std::path::Path, home: &std::path::Path) -> Result<(), S
         json!({ "projects": projects, "project_ids": ids }),
     )
     .map(|_| ());
-    OWED.store(told.is_err(), std::sync::atomic::Ordering::SeqCst);
+    owed.store(told.is_err(), std::sync::atomic::Ordering::SeqCst);
     told
 }
 

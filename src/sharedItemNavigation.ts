@@ -1,8 +1,9 @@
 import { listen } from "@tauri-apps/api/event";
 import { call, select, setView, state } from "./app";
 import { openSharedBead } from "./board";
-import { isGuestIn } from "./role";
+import { isGuestIn, joinedIn } from "./role";
 import { showInChat } from "./components/chatView";
+import { threadLinked } from "./threadLogic";
 import { toast } from "./components/toast";
 
 export type SharedItemDestination = { project: string; kind: "message" | "task" | "epic"; id: string };
@@ -10,10 +11,14 @@ export type SharedItemDestination = { project: string; kind: "message" | "task" 
 /** Navigate inside a project the current account already has open or available. */
 export function openSharedItem({ project, kind, id }: SharedItemDestination): boolean {
   if (state.role === "fresh" || state.setup || !state.projects.some((p) => p.id === project)) return false;
-  if (isGuestIn(project) && (!state.joined?.admitted || state.joined.removed || state.joined.deleted || state.joined.left_org)) return false;
+  const room = joinedIn(project);
+  if (isGuestIn(project) && (!room?.admitted || room.removed || room.deleted || room.left_org)) return false;
   select(project);
   const missing = () => toast("This item isn't available in the project.");
-  if (kind === "message") showInChat(project, id, missing);
+  if (kind === "message") {
+    const root = threadLinked(id);
+    showInChat(project, root ?? id, missing, root !== null);
+  }
   else {
     setView("board");
     openSharedBead(project, id, kind, missing);
