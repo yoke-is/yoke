@@ -20,6 +20,25 @@ use std::time::Duration;
 const LOCAL: Duration = Duration::from_secs(60);
 const NETWORK: Duration = Duration::from_secs(300);
 
+/// Git's settings when it reads a remote as someone with no sign-in would.
+const NOBODY: [&str; 5] = [
+    "GIT_CONFIG_GLOBAL=/dev/null",
+    "GIT_CONFIG_SYSTEM=/dev/null",
+    // Apple's git has settings of its own beside those, which name the keychain.
+    "GIT_CONFIG_NOSYSTEM=1",
+    // Where `.netrc` would be.
+    "HOME=/var/empty",
+    "GIT_ALLOW_PROTOCOL=https",
+];
+
+/// Holds the end that reads the project's repository to that repository's own objects (`GIT`), and
+/// the node's (`NODE`), whatever a link in it points to by then. Sandbox rules see a file's real path.
+const OWN_OBJECTS: &str = r##"(version 1)
+(allow default)
+(deny file-read* (regex #"/objects/"))
+(allow file-read* (subpath (param "GIT")) (subpath (param "NODE")))
+"##;
+
 /// What to push, from what the node saved of the project: nothing here is an agent's word.
 pub struct Work<'a> {
     pub project: &'a str,
@@ -30,6 +49,8 @@ pub struct Work<'a> {
     pub git_dir: &'a Path,
     /// The project's remote, an https or ssh address.
     pub remote: &'a str,
+    /// What this same agent's last push left on the task's branch there.
+    pub last: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +73,12 @@ pub enum Pushed {
     Behind,
     /// This Mac no longer holds the task.
     Lost,
+    /// The checkout is in the middle of a rebase or a bisect, so its commit isn't the agent's work yet.
+    Midway,
+    /// The commit doesn't follow the last one pushed, which one of the agent's branches still holds.
+    Parted,
+    /// The project's repository lacks part of its history, so it can't be pushed anywhere.
+    Partial,
 }
 
 /// The branch a task's work goes to, or `None` for an id that can't name one.
@@ -130,6 +157,13 @@ fn borrows(git_dir: &Path) -> bool {
         || link(&objects)
         || holds_link(objects.join("pack"))
         || holds_link(objects)
+}
+
+/// Whether the git directory lacks some of its history: a clone made with `--depth` or `--filter`.
+fn partial(git_dir: &Path) -> bool {
+    let promised = |e: fs::DirEntry| e.path().extension().is_some_and(|x| x == "promisor");
+    git_dir.join("shallow").exists()
+        || fs::read_dir(git_dir.join("objects/pack")).is_ok_and(|all| all.flatten().any(promised))
 }
 
 /// Held while a project's repository is made, so two agents' first pushes don't make it at once.
@@ -213,7 +247,7 @@ impl Wip {
             stdin: None,
             timeout,
         };
-        exec::run_until(spec, &*self.give_up)
+        exec::run_whole_until(spec, &*self.give_up)
             .map_err(|e| format!("git {}: {e}", args[0]))?
             .ok_or_else(|| format!("git {} was ended before it was done", args[0]))
     }
@@ -231,14 +265,9 @@ impl Wip {
         let Some(url) = https(remote).filter(|u| good_remote(u)) else {
             return Visibility::Unknown;
         };
-        let nobody = [
-            "GIT_CONFIG_GLOBAL=/dev/null",
-            "GIT_CONFIG_SYSTEM=/dev/null",
-            "GIT_ALLOW_PROTOCOL=https",
-        ];
         self.git(
             &self.dir,
-            &nobody,
+            &NOBODY,
             &["ls-remote", "--", &url, "HEAD"],
             NETWORK,
         )
@@ -266,12 +295,13 @@ impl Wip {
         fs::rename(tmp, self.dir.join("public.json"))
     }
 
-    /// The owner took their yes back, so nothing more goes there while anyone may read it.
-    pub fn forbid_public(&mut self, project: &str) -> io::Result<()> {
+    /// The owner took their yes to `remote` back, so nothing more goes there while anyone may read it.
+    pub fn forbid_public(&mut self, project: &str, remote: &str) -> io::Result<()> {
         let mut all = self.allowed();
-        if all.remove(project).is_none() {
+        if all.get(project).is_none_or(|r| r != remote) {
             return Ok(());
         }
+        all.remove(project);
         self.save_allowed(&all)
     }
 
@@ -299,6 +329,44 @@ impl Wip {
             "finding the agent's checkout",
         )?;
         fs::canonicalize(dir).map_err(|e| e.to_string())
+    }
+
+    /// Whether `folder` has no commit checked out because there is none: it is in no repository, or
+    /// in one whose branch has no commit yet.
+    pub fn bare_of_commits(&self, folder: &Path) -> bool {
+        let Ok(real) = fs::canonicalize(folder) else {
+            return false;
+        };
+        if !real
+            .ancestors()
+            .any(|d| d.join(".git").symlink_metadata().is_ok())
+        {
+            return true;
+        }
+        let says = |args: &[&str]| {
+            self.git(folder, &[], args, LOCAL)
+                .ok()
+                .and_then(|out| out.code)
+        };
+        says(&["symbolic-ref", "-q", "HEAD"]) == Some(0)
+            && says(&["rev-parse", "-q", "--verify", "HEAD"]) == Some(1)
+    }
+
+    /// Whether `folder`'s checkout is in the middle of a rebase or a bisect.
+    fn midway(&self, folder: &Path) -> Result<bool, String> {
+        let dir = self.checkout(folder)?;
+        let steps = ["rebase-merge", "rebase-apply", "BISECT_LOG"];
+        Ok(steps.iter().any(|s| dir.join(s).exists()))
+    }
+
+    /// Whether what was pushed at `last` already has `commit`; none when git can't tell.
+    pub fn within(&self, project: &str, commit: &str, last: &str) -> Option<bool> {
+        let has = ["merge-base", "--is-ancestor", commit, last];
+        match self.git(&self.repo(project), &[], &has, LOCAL).ok()?.code {
+            Some(0) => Some(true),
+            Some(1) => Some(false),
+            _ => None,
+        }
     }
 
     /// The commit `folder` has checked out.
@@ -338,7 +406,7 @@ impl Wip {
         )?;
         let remote = out.stdout.trim().to_string();
         Ok((
-            PathBuf::from(dir),
+            fs::canonicalize(dir).map_err(|e| e.to_string())?,
             Some(remote).filter(|r| out.success() && self.takes(r)),
         ))
     }
@@ -364,6 +432,17 @@ impl Wip {
         Ok(repo)
     }
 
+    /// Whether a branch of the repository `folder` is in still holds `commit`.
+    fn kept(&self, folder: &Path, commit: &str) -> Result<bool, String> {
+        let with = format!("--contains={commit}");
+        let find = ["for-each-ref", "--count=1", &with, "refs/heads"];
+        let found = Self::ok(
+            self.git(folder, &[], &find, LOCAL)?,
+            "looking for the last push on the agent's branches",
+        )?;
+        Ok(!found.is_empty())
+    }
+
     /// Bring `commit` from the project's repository into the node's.
     fn bring(&self, repo: &Path, git_dir: &Path, commit: &str) -> Result<(), String> {
         let borrowed =
@@ -372,10 +451,24 @@ impl Wip {
             return Err(borrowed.into());
         }
         let from = git_dir.to_string_lossy();
+        let node = fs::canonicalize(repo).map_err(|e| e.to_string())?;
+        let held = [
+            format!("GIT={from}"),
+            format!("NODE={}", node.to_string_lossy()),
+        ];
         Self::ok(
             self.git(
                 repo,
-                &["GIT_ALLOW_PROTOCOL=file"],
+                &[
+                    "GIT_ALLOW_PROTOCOL=file",
+                    "/usr/bin/sandbox-exec",
+                    "-D",
+                    &held[0],
+                    "-D",
+                    &held[1],
+                    "-p",
+                    OWN_OBJECTS,
+                ],
                 &[
                     "fetch",
                     "-q",
@@ -394,21 +487,6 @@ impl Wip {
             return Err(borrowed.into());
         }
         Ok(())
-    }
-
-    /// An agent takes `task`. What an earlier one pushed from here is no longer this Mac's to
-    /// replace.
-    pub fn begin(&self, project: &str, task: &str) -> Result<(), String> {
-        let repo = self.repo(project);
-        if !repo.exists() {
-            return Ok(());
-        }
-        let sent = format!("refs/sent/{task}");
-        Self::ok(
-            self.git(&repo, &[], &["update-ref", "-d", &sent], LOCAL)?,
-            "forgetting an earlier push",
-        )
-        .map(|_| ())
     }
 
     /// The work on `task`'s branch at `remote`, if there is any. What a checkout at `base` lacks of
@@ -493,24 +571,45 @@ impl Wip {
         if !self.takes(work.remote) {
             return Err("the project's remote isn't an https or ssh address".into());
         }
+        let before = self.midway(work.folder)?;
         let commit = self.head(work.folder)?;
-        let repo = self.repo(work.project);
-        let sent = format!("refs/sent/{}", work.task);
-        let mut last = None;
-        if repo.exists() {
-            let out = self.git(&repo, &[], &["rev-parse", "-q", "--verify", &sent], LOCAL)?;
-            last = out.success().then(|| out.stdout.trim().to_string());
-            if last.as_deref() == Some(&commit) {
-                return Ok(Pushed::Nothing);
-            }
+        if work.last == Some(&commit) {
+            return Ok(Pushed::Nothing);
         }
+        if before || self.midway(work.folder)? {
+            return Ok(Pushed::Midway);
+        }
+        let repo = self.repo(work.project);
         if self.allowed().get(work.project).map(String::as_str) != Some(work.remote)
             && visibility(work.remote) != Visibility::Private
         {
             return Ok(Pushed::Ask);
         }
         self.made(work.project)?;
-        self.bring(&repo, work.git_dir, &commit)?;
+        if let Err(e) = self.bring(&repo, work.git_dir, &commit) {
+            return if partial(work.git_dir) {
+                Ok(Pushed::Partial)
+            } else {
+                Err(e)
+            };
+        }
+        // Set only for a commit that isn't on top of the last one pushed.
+        let mut replaces = None;
+        if let Some(last) = work.last {
+            let within = |a: &str, b: &str| {
+                self.within(work.project, a, b)
+                    .ok_or("comparing it with the last push failed")
+            };
+            if within(&commit, last)? {
+                return Ok(Pushed::Nothing);
+            }
+            if !within(last, &commit)? {
+                if self.kept(work.folder, last)? {
+                    return Ok(Pushed::Parted);
+                }
+                replaces = Some(last);
+            }
+        }
         if !holds() {
             return Ok(Pushed::Lost);
         }
@@ -536,18 +635,25 @@ impl Wip {
         let refused = |out: &Output| !out.success() && out.stdout.lines().any(behind);
         let mut out = send(None)?;
         // An agent may amend what was already pushed. That replaces the branch only while it is
-        // exactly where this Mac left it.
-        if let Some(c) = last.filter(|_| refused(&out)) {
+        // exactly where this agent's last push left it.
+        if let Some(c) = replaces.filter(|_| refused(&out)) {
             out = send(Some(&format!("--force-with-lease=refs/heads/{branch}:{c}")))?;
         }
         if refused(&out) {
             return Ok(Pushed::Behind);
         }
+        if !out.success() && partial(work.git_dir) {
+            return Ok(Pushed::Partial);
+        }
         Self::ok(out, "pushing the work")?;
-        Self::ok(
-            self.git(&repo, &[], &["update-ref", &sent, &commit], LOCAL)?,
-            "saving what was pushed",
-        )?;
+        // Keeps git from clearing out what the next push is compared with.
+        let sent = format!("refs/sent/{}", work.task);
+        if let Err(e) = self
+            .git(&repo, &[], &["update-ref", &sent, &commit], LOCAL)
+            .and_then(|out| Self::ok(out, "keeping what was pushed"))
+        {
+            eprintln!("yoked: {e}");
+        }
         Ok(Pushed::Commit(commit))
     }
 }
@@ -593,12 +699,15 @@ mod tests {
         d: tempfile::TempDir,
         wip: Wip,
         remote: String,
+        /// What the last push left there.
+        last: std::cell::RefCell<Option<String>>,
     }
 
     impl Rig {
         fn new() -> Rig {
             let d = tempfile::tempdir().unwrap();
-            let at = |n: &str| d.path().join(n);
+            let root = fs::canonicalize(d.path()).unwrap();
+            let at = |n: &str| root.join(n);
             for n in ["project", "remote.git", "node"] {
                 fs::create_dir(at(n)).unwrap();
             }
@@ -609,20 +718,32 @@ mod tests {
             let mut wip = Wip::open(&at("node"), PATH).unwrap();
             wip.protocols = "file";
             let remote = at("remote.git").to_string_lossy().into_owned();
-            Rig { d, wip, remote }
+            let last = Default::default();
+            Rig {
+                d,
+                wip,
+                remote,
+                last,
+            }
         }
         fn at(&self, n: &str) -> PathBuf {
-            self.d.path().join(n)
+            fs::canonicalize(self.d.path()).unwrap().join(n)
         }
         fn push_as(&self, seen: Visibility, holds: bool) -> Result<Pushed, String> {
+            let last = self.last.borrow().clone();
             let work = Work {
                 project: "p",
                 task: "t-1",
                 folder: &self.at("agent"),
                 git_dir: &self.at("project/.git"),
                 remote: &self.remote,
+                last: last.as_deref(),
             };
-            self.wip.push(&work, &|_| seen, &|| holds)
+            let done = self.wip.push(&work, &|_| seen, &|| holds);
+            if let Ok(Pushed::Commit(c)) = &done {
+                *self.last.borrow_mut() = Some(c.clone());
+            }
+            done
         }
         fn push(&self) -> Result<Pushed, String> {
             self.push_as(Visibility::Private, true)
@@ -822,6 +943,7 @@ mod tests {
             folder: &r.at("agent"),
             git_dir: &r.at("project/.git"),
             remote: &r.remote,
+            last: None,
         };
         let see = |_: &str| {
             asked.set(true);
@@ -892,5 +1014,99 @@ mod tests {
             .output()
             .unwrap();
         assert!(!out.status.success() && ran.exists());
+    }
+
+    fn private_other(r: &Rig) -> (PathBuf, String) {
+        let other = r.at("other");
+        fs::create_dir(&other).unwrap();
+        git(&other, &["init", "-q"]);
+        let c = commit(&other, "private");
+        (other, c)
+    }
+
+    #[test]
+    fn a_git_dir_swapped_for_a_link_sends_no_other_repositorys_commits() {
+        let r = Rig::new();
+        let (other, _) = private_other(&r);
+        let theirs = format!("gitdir: {}/.git\n", other.display());
+        fs::write(r.at("agent/.git"), theirs).unwrap();
+        let (dot, aside) = (r.at("project/.git"), r.at("project/.git-aside"));
+        let work = Work {
+            project: "p",
+            task: "t-1",
+            folder: &r.at("agent"),
+            git_dir: &dot,
+            remote: &r.remote,
+            last: None,
+        };
+        // Swapped once everything was looked at.
+        let look = |_: &str| {
+            fs::rename(&dot, &aside).unwrap();
+            std::os::unix::fs::symlink(other.join(".git"), &dot).unwrap();
+            Visibility::Private
+        };
+        assert!(r.wip.push(&work, &look, &|| true).is_err());
+        assert_eq!(r.branches(), "");
+    }
+
+    #[test]
+    fn objects_linked_one_by_one_send_no_other_repositorys_commits() {
+        let r = Rig::new();
+        let (other, theirs) = private_other(&r);
+        let mine = r.at("project/.git/objects");
+        for dir in fs::read_dir(other.join(".git/objects")).unwrap().flatten() {
+            let name = dir.file_name();
+            if name.len() != 2 {
+                continue;
+            }
+            fs::create_dir_all(mine.join(&name)).unwrap();
+            for o in fs::read_dir(dir.path()).unwrap().flatten() {
+                let to = mine.join(&name).join(o.file_name());
+                let _ = std::os::unix::fs::symlink(o.path(), to);
+            }
+        }
+        let head = r.at("project/.git/worktrees/agent/HEAD");
+        fs::write(head, format!("{theirs}\n")).unwrap();
+        assert!(r.push().is_err());
+        assert_eq!(r.branches(), "");
+    }
+
+    #[test]
+    fn reading_a_remote_signed_out_uses_none_of_this_macs_sign_ins() {
+        let mut r = Rig::new();
+        // Apple's git, whose own settings name the keychain.
+        r.wip.path = "/usr/bin:/bin".into();
+        let show = |name: &str| {
+            let ask = ["config", "--get-all", name];
+            r.wip.git(r.d.path(), &NOBODY, &ask, LOCAL).unwrap().stdout
+        };
+        assert_eq!(show("credential.helper"), "");
+        assert!(NOBODY.contains(&"HOME=/var/empty"), "~/.netrc is read");
+    }
+
+    #[test]
+    fn what_git_started_ends_with_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (bin, ran, up) = (
+            d.path().join("bin"),
+            d.path().join("ran"),
+            d.path().join("up"),
+        );
+        fs::create_dir(&bin).unwrap();
+        let fake = format!(
+            "#!/bin/sh\n(touch '{}'; sleep 1; touch '{}') &\nwait\n",
+            up.display(),
+            ran.display()
+        );
+        fs::write(bin.join("git"), fake).unwrap();
+        fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let wip = Wip::open(d.path(), &path)
+            .unwrap()
+            .until(move || up.exists());
+        assert!(wip.git(d.path(), &[], &["push"], LOCAL).is_err());
+        std::thread::sleep(Duration::from_millis(2000));
+        assert!(!ran.exists(), "the helper went on");
     }
 }

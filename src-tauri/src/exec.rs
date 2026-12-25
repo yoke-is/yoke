@@ -1,6 +1,7 @@
 //! Child-process runner: scrubbed environment, explicit PATH, hard timeout.
 
 use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -107,6 +108,23 @@ const CANCEL_POLL: Duration = Duration::from_millis(50);
 /// `run`, but `cancelled` is asked while the child runs, and once it says yes the child is
 /// killed and the answer is `Ok(None)`.
 pub fn run_until(spec: Spec, cancelled: &dyn Fn() -> bool) -> Result<Option<Output>, ExecError> {
+    run_ending(spec, cancelled, false)
+}
+
+/// [`run_until`], but what the child started is killed with it, such as the helper git sends a push
+/// through.
+pub fn run_whole_until(
+    spec: Spec,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<Output>, ExecError> {
+    run_ending(spec, cancelled, true)
+}
+
+fn run_ending(
+    spec: Spec,
+    cancelled: &dyn Fn() -> bool,
+    whole: bool,
+) -> Result<Option<Output>, ExecError> {
     let mut cmd = Command::new(spec.program);
     cmd.args(spec.args)
         .current_dir(spec.cwd)
@@ -119,6 +137,17 @@ pub fn run_until(spec: Spec, cancelled: &dyn Fn() -> bool) -> Result<Option<Outp
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if whole {
+        cmd.process_group(0);
+    }
+    let end = |child: &mut std::process::Child| {
+        if whole {
+            // SAFETY: the child leads its own group, and isn't waited for yet, so its id is still its.
+            unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    };
     let mut child = cmd
         .spawn()
         .map_err(|e| ExecError::Spawn(format!("{}: {e}", spec.program)))?;
@@ -138,8 +167,7 @@ pub fn run_until(spec: Spec, cancelled: &dyn Fn() -> bool) -> Result<Option<Outp
     let deadline = std::time::Instant::now() + spec.timeout;
     let status = loop {
         if cancelled() {
-            let _ = child.kill();
-            let _ = child.wait();
+            end(&mut child);
             return Ok(None);
         }
         let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -147,8 +175,7 @@ pub fn run_until(spec: Spec, cancelled: &dyn Fn() -> bool) -> Result<Option<Outp
             Ok(Some(status)) => break status,
             Ok(None) if left > CANCEL_POLL => continue,
             Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                end(&mut child);
                 settle(&[&err_buf]);
                 return Err(ExecError::Timeout {
                     after: spec.timeout,
@@ -156,8 +183,7 @@ pub fn run_until(spec: Spec, cancelled: &dyn Fn() -> bool) -> Result<Option<Outp
                 });
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                end(&mut child);
                 return Err(ExecError::Spawn(e.to_string()));
             }
         }
