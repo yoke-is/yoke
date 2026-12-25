@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { boardView, openBead, POLL_MS, stopBoard } from "./board";
 import { optionTexts, peopleBox, removePerson, selectPerson, selectedPeople, selectedPerson } from "./boardPeopleTestHelpers";
 
-const app = vi.hoisted(() => ({ state: { relayUp: true, joined: { access: "collaborator" } as { access: string } } }));
+const app = vi.hoisted(() => ({ state: { relayUp: true, joined: [{ room: "room", access: "collaborator" }] } }));
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
 vi.mock("./app", () => app);
 
@@ -16,7 +16,7 @@ let others: Record<string, unknown>[] = [];
 afterEach(() => { stopBoard(); document.body.replaceChildren(); vi.useRealTimers(); others = []; delete task.parent; delete task.description; task.created_by = "fern"; });
 
 async function setup(access: string, sent: () => unknown) {
-  app.state.joined = { access };
+  app.state.joined = [{ room: "room", access }];
   const call = vi.fn(async (cmd: string) => {
     if (cmd === "beads_list") return [{ ...task }, ...others];
     if (cmd === "room_accountable") return sent();

@@ -4,7 +4,7 @@
 import { call, refreshProject, render, showNotice, state, statusWriter } from "./app";
 import { SOON } from "./renderSoon";
 import { agentName, unknownTickets } from "./agentLogic";
-import { clockKey, loadAutoRetire, observe, optIn, retires, saveAutoRetire, shortTime, standBy } from "./autoRetire";
+import { clockKey, keptUnsent, loadAutoRetire, observe, optIn, retires, saveAutoRetire, setKeptUnsent, shortTime, standBy } from "./autoRetire";
 import type { AgentState, KitchenStatus, Project, UiError } from "./logic";
 import { shownStatus } from "./statusLights";
 import { ownProjects } from "./role";
@@ -142,8 +142,26 @@ export function keepAgent(project: string, cook: string, keep: boolean) {
   if (keep) autoRetire.kept.add(clockKey(project, cook));
   else autoRetire.kept.delete(clockKey(project, cook));
   saveAutoRetire(autoRetire);
-  void Promise.resolve(call("autoscale_kept", { kept: [...autoRetire.kept] })).catch(() => showNotice("Keep was saved here, but automatic staffing could not be updated. Use Stop until staffing settings are available again."));
+  setKeptUnsent(true);
+  void sendKept().catch(() => showNotice(keep
+    ? "Keep is on here but couldn't be saved, so automatic staffing may still retire this agent. Yoke tries again every minute. Press Stop if it must stay."
+    : "Keep is off here but couldn't be saved, so auto-retire and automatic staffing may still keep this agent. Yoke tries again every minute."));
   render();
+}
+
+let sendingKept: Promise<void> | null = null;
+/** Give the host app the Keep list, which its own last look before retiring reads. One send at a
+ *  time, so an older list never lands after a newer one. */
+function sendKept(): Promise<void> {
+  const send = async () => {
+    let kept: string[];
+    do {
+      kept = [...autoRetire.kept];
+      await call("autoscale_kept", { kept });
+    } while (kept.join() !== [...autoRetire.kept].join());
+    setKeptUnsent(false);
+  };
+  return sendingKept ??= send().finally(() => { sendingKept = null; });
 }
 
 let sweeping = false;
@@ -153,6 +171,8 @@ export async function sweepIdle(now = Date.now()) {
   sweeping = true;
   // A list that failed to load would record that no project opted in.
   if (state.loaded && !state.loadError) optIn(autoRetire, ownProjects());
+  // The person was told when it failed.
+  if (keptUnsent()) await sendKept().catch(() => {});
   const said: string[] = [];
   // When each idle clock started is on screen (the retire countdown); when it was last seen isn't.
   const onScreen = () => JSON.stringify([ownProjects().map(shownStatus), [...autoRetire.idleSince].map(([k, c]) => [k, c.since]), [...(autoRetire.staffed ?? [])]]);

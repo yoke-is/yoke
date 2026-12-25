@@ -27,9 +27,6 @@ pub struct Scope {
     pub plow: Option<PlowAgents>,
     /// Keep improving is on: tickets end with a retro whose lessons become retro beads.
     pub improving: bool,
-    /// This project's part of the person's split of agents across projects. None with
-    /// fewer than two projects or before the window saved a split.
-    pub share: Option<Share>,
     /// What the Library holds for the project's agents ([`crate::library::Library::agents_brief`])
     /// when they run on the Mac that keeps it.
     pub library: Option<String>,
@@ -115,49 +112,6 @@ pub fn lead_brief(
         return None;
     }
     Some(format!("{LEAD}{}\n", lines.join("\n")))
-}
-
-/// A project's share of the agents, from the split the person set in the sidebar.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Share {
-    /// Whole percent; 0 pauses the project.
-    pub percent: u32,
-    /// The agent total the person typed; 0 when they typed none (only for a paused project).
-    pub total: u32,
-    /// Percentage points borrowed from projects that have nothing for their agents to do.
-    pub lent: u32,
-}
-
-impl Share {
-    pub fn preamble(&self) -> String {
-        if self.percent == 0 {
-            return "- The person set this project's share of agents to 0%, which pauses it: start
-  no agents for it and hand out none of its work until they raise it. An agent
-  already on one of its tasks may finish that task.
-"
-            .into();
-        }
-        let percent = (self.percent + self.lent).min(100);
-        let n = ((u64::from(self.total) * u64::from(percent) + 50) / 100).max(1);
-        let lent = if self.lent == 0 {
-            String::new()
-        } else {
-            format!(
-                "
-  Projects with nothing for their agents to do lend it {} points more for now, {percent}% in all.",
-                self.lent
-            )
-        };
-        format!(
-            "- Agent share: the person gives this project {}% of the {} agents their Macs
-  run at once.{lent} That is about {n}: when starting agents or handing out work, keep
-  at most about {n} agent{} working on this project.
-",
-            self.percent,
-            self.total,
-            if n == 1 { "" } else { "s" }
-        )
-    }
 }
 
 /// The agents a sous reaches through `plow`, and the shell command that runs it.
@@ -830,7 +784,6 @@ fn scope(id: &str) -> Scope {
         peers: Vec::new(),
         plow: None,
         improving: false,
-        share: None,
         library: None,
         jobs: None,
         storage: Default::default(),
@@ -991,11 +944,6 @@ pub fn render_with_risks(
             agents.push('\n');
         }
     }
-    let share = project
-        .share
-        .as_ref()
-        .map(Share::preamble)
-        .unwrap_or_default();
     // A guest's message goes without it, as it goes without the Library items it names.
     let library = match (&project.library, author.role == Role::Guest) {
         (Some(items), false) => fill(LIBRARY, &[("items", items)]),
@@ -1121,7 +1069,6 @@ pub fn render_with_risks(
                 "keep_busy",
                 &crate::keep_busy::keep_line(&project.folder, crate::bridge::CHIEF_OF_STAFF, None),
             ),
-            ("share", &share),
             ("library", &library),
             ("jobs", project.jobs.as_deref().unwrap_or_default()),
             ("waiting", project.waiting.as_deref().unwrap_or_default()),
@@ -1155,55 +1102,6 @@ pub fn with_context(context: Option<&str>, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_sous_learns_its_share_of_agents_or_that_it_is_paused() {
-        let preamble = |share: Option<Share>| {
-            let project = Scope {
-                share,
-                ..scope("P")
-            };
-            let t = render_with("01J", &project, &host("Pat"), "", "hello", 0);
-            t.split_once("[End of Yoke preamble").unwrap().0.to_string()
-        };
-        assert!(!preamble(None).contains("share of agents"));
-        assert!(!preamble(None).contains("Agent share"));
-        let t = preamble(Some(Share {
-            percent: 70,
-            total: 9,
-            lent: 0,
-        }));
-        assert!(t.contains("this project 70% of the 9 agents"), "{t}");
-        assert!(t.contains("keep\n  at most about 6 agents working"), "{t}");
-        assert!(!t.contains("lend"), "{t}");
-        let t = preamble(Some(Share {
-            percent: 30,
-            total: 10,
-            lent: 20,
-        }));
-        assert!(t.contains("this project 30% of the 10 agents"), "{t}");
-        assert!(
-            t.contains("lend it 20 points more for now, 50% in all"),
-            "{t}"
-        );
-        assert!(t.contains("at most about 5 agents working"), "{t}");
-        let t = preamble(Some(Share {
-            percent: 3,
-            total: 10,
-            lent: 0,
-        }));
-        assert!(
-            t.contains("about 1 agent working"),
-            "a share above 0 is never 0 agents: {t}"
-        );
-        let t = preamble(Some(Share {
-            percent: 0,
-            total: 0,
-            lent: 0,
-        }));
-        assert!(t.contains("share of agents to 0%, which pauses it"));
-        assert!(!t.contains("Agent share:"));
-    }
 
     #[test]
     fn current_risk_definitions_are_included_without_expanding_their_text() {
@@ -3324,11 +3222,6 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
             command: "plow".into(),
             agents: vec![("ap".into(), "u1".into()), ("dragon".into(), "u2".into())],
         });
-        s.share = Some(Share {
-            percent: 40,
-            total: 10,
-            lent: 10,
-        });
         s.jobs = jobs_brief(&marketing(true), "ash");
         assert!(s.jobs.is_some(), "the lead's jobs section is on");
         s.library = Some("\n  - lib-01A: pasted text \"Brief\", file \"01A.txt\"".into());
@@ -3525,6 +3418,19 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         );
         assert!(t.contains("\"here\": only Yoke reaches them"), "{t}");
         assert!(!t.contains("{{presence_read}}"), "{t}");
+    }
+
+    #[test]
+    fn agents_are_told_the_hosts_imessage_is_private() {
+        let t = render_with("01J", &scope("P"), &host("Pat"), "", "hi", 0);
+        let said = "The person's `<!-- yoke:imessage ... -->` messages are private, as marked.";
+        assert!(
+            t.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains(said),
+            "{t}"
+        );
     }
 
     #[test]

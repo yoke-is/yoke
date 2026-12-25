@@ -108,6 +108,8 @@ export interface ControllerOptions {
   onDraftReplaced?: (draft: string) => void;
   now?: () => number;
   prefs?: Prefs;
+  /** When answers were marked as room conversation, shared by every box the person may be using. */
+  roomReplies?: { at: number[] };
   /** Whether Yoke's window is in front, checked when the Mac wakes or unlocks. */
   inFront?: () => boolean;
   /** The id of the thread a send goes to now, which the voice log names on the line of a
@@ -241,7 +243,7 @@ export function joinTranscript(draft: string, text: string): string {
 }
 
 export class VoiceController {
-  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread">> &
+  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread" | "roomReplies">> &
     Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread">;
   private s: VoiceView;
   private timer: AutoSendState = initialState();
@@ -276,6 +278,7 @@ export class VoiceController {
 
   constructor(opts: ControllerOptions) {
     this.o = { now: () => Date.now(), ...opts, inFront: opts.inFront ?? (() => true) };
+    this.roomReplies = opts.roomReplies ?? { at: [] };
     const mode = (opts.prefs?.get(MODE_KEY) as Mode | null) ?? "send";
     this.s = {
       mode: MODES.includes(mode) ? mode : "send",
@@ -407,20 +410,20 @@ export class VoiceController {
   noteRoomConversation(): void {
     if (this.s.mode !== "speak") return;
     const now = this.o.now();
-    this.roomReplies = [...this.roomReplies, now].filter((t) => now - t <= ROOM_WINDOW_MS);
-    if (this.roomReplies.length < 2) return;
+    this.roomReplies.at = [...this.roomReplies.at, now].filter((t) => now - t <= ROOM_WINDOW_MS);
+    if (this.roomReplies.at.length < 2) return;
     this.setMode("ptt");
     this.s.notice = ROOM_NOTICE;
     this.changed();
   }
-  private roomReplies: number[] = [];
+  private roomReplies: { at: number[] };
 
   setMode(mode: Mode): void {
     if (mode !== "send" && !this.s.available) return;
     if (mode === this.s.mode) return;
     this.s.notice = null;
     this.clearHeld();
-    this.roomReplies = [];
+    this.roomReplies.at = [];
     this.s.mode = mode;
     this.command = null;
     this.s.pttHeld = false;
@@ -447,6 +450,13 @@ export class VoiceController {
     this.s.autoSend = on;
     this.armTimer();
     this.changed();
+  }
+
+  /** Another message box changed the saved mode or Auto-send: this one follows. */
+  reloadPrefs(): void {
+    const mode = (this.o.prefs?.get(MODE_KEY) as Mode | null) ?? "send";
+    if (MODES.includes(mode)) this.setMode(mode);
+    this.reloadAutoSend();
   }
 
   /** "Try again" after an error: reopen the mic (and reload the model in Push to talk). */
@@ -529,6 +539,21 @@ export class VoiceController {
     }
     void this.syncMic();
     this.updateCountdown();
+    this.changed();
+  }
+
+  /** Words written here before, such as a post that failed, go ahead of the draft (or, with `last`,
+   *  after it) and wait for Send, as a failed send's do. */
+  handBack(text: string, last = false): void {
+    if (!text.trim()) return;
+    const draft = last ? joinTranscript(this.s.draft, text) : joinTranscript(text, this.s.draft);
+    if (this.utteranceFrom !== null) this.utteranceFrom += draft.length - this.s.draft.length;
+    this.s.draft = draft;
+    this.command = null;
+    this.s.pauseWontSend = true;
+    this.timer = noteSpeechResumed(this.timer);
+    this.updateCountdown();
+    this.o.onDraftReplaced?.(this.s.draft);
     this.changed();
   }
 
