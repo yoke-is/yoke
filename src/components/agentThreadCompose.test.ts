@@ -2,13 +2,13 @@
 import {beforeEach,afterEach,expect,it,vi} from "vitest";
 import type {GuestView} from "../app";
 const p={id:"p",name:"Yoke",folder:"/y",kitchen:{host:"local",name:"yoke"}};
-const app={call:vi.fn(async(..._args:unknown[])=>null as unknown),render:vi.fn(),refreshProject:vi.fn(),setView:vi.fn(),selectedProject:()=>p,state:{role:"host",projects:[p],selected:"p",view:"chat",joined:null as GuestView|null,mode:{kind:"view"},status:new Map(),beads:new Map(),rooms:new Map()}};
+const app={call:vi.fn(async(..._args:unknown[])=>null as unknown),render:vi.fn(),refreshProject:vi.fn(),setView:vi.fn(),selectedProject:()=>p,state:{role:"host",projects:[p],selected:"p",view:"chat",joined:[] as GuestView[],mode:{kind:"view"},status:new Map(),beads:new Map(),rooms:new Map()}};
 vi.mock("../app",()=>app);
 vi.mock("../signin",()=>({signedInPerson:()=>null}));
 vi.mock("./team",()=>({teamLine:()=>null}));
 const event={type:"agent_chat" as const,id:"line",at:Date.now(),from:{name:"AD",project:"p"},to:{name:"AP",project:"p"},text:"Check delivery"};
 const guest={name:"Sam",member:"guest",room:"p",connected:true,host_online:true,admitted:true,removed:false,problem:null,omitted_beads:0,outbox:[]} as GuestView;
-beforeEach(()=>{vi.resetModules();vi.clearAllMocks();app.state.role="host";app.state.joined=null;document.body.replaceChildren();const saved=new Map<string,string>();vi.stubGlobal("localStorage",{getItem:(key:string)=>saved.get(key)??null,setItem:(key:string,value:string)=>saved.set(key,value),removeItem:(key:string)=>saved.delete(key),clear:()=>saved.clear()})});
+beforeEach(()=>{vi.resetModules();vi.clearAllMocks();app.state.role="host";app.state.joined=[];document.body.replaceChildren();const saved=new Map<string,string>();vi.stubGlobal("localStorage",{getItem:(key:string)=>saved.get(key)??null,setItem:(key:string,value:string)=>saved.set(key,value),removeItem:(key:string)=>saved.delete(key),clear:()=>saved.clear()})});
 afterEach(()=>{vi.unstubAllGlobals()});
 async function open(){
   const {chat}=await import("../chat");
@@ -42,7 +42,7 @@ it("keeps a refused post in the box and says why",async()=>{
 });
 
 it("gives an invited person no box to post from",async()=>{
-  app.state.role="guest";app.state.joined=guest;
+  app.state.role="guest";app.state.joined=[guest];
   const compose=await open();
   expect(compose.hidden).toBe(true);
   expect(document.querySelector('.agent-thread-compose:not([hidden])')).toBeNull();

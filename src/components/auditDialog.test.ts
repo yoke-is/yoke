@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
+import { chat } from "../chat";
 import type { Project } from "../logic";
 import { auditForm, refreshAudit } from "./auditDialog";
 
@@ -18,7 +19,8 @@ const swarm = { ...project, id: "01M9HVYV5NYG2WAZ2W2D2HCSFW", name: "Dragon Swar
 const agent = (name: string, state: string, role = "eng") => ({ name, role, state, backend: "claude", queue: 0 });
 const entry = (over: object) => ({ id: "e1", at: 1, project: "p", kind: "message", action: "DROdio asked Concierge in p", actor: { name: "DROdio", kind: "person" }, credential: "not_recorded", retention: "keep", prev: "", link: "message:m1", ...over });
 let entries: object[] = [];
-let words: unknown = { text: "Hello" };
+const text = (words: string, host_only = false) => ({ text: { words, host_only } });
+let words: unknown = text("Hello");
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const open = async (...log: object[]) => {
   entries = log;
@@ -42,11 +44,32 @@ beforeEach(() => {
 });
 
 it("shows an agent's words without the marks and tickets agents add for Yoke", async () => {
-  words = { text: "<!-- yoke:needs-answer -->\nShipped." };
+  words = text("<!-- yoke:needs-answer -->\nShipped.");
   const { el } = await open(entry({ kind: "reply", action: "dragon answered a message", output: "sha256:1" }));
   el.querySelector<HTMLElement>(".audit-show")!.click();
   await settle();
   expect(el.querySelector(".audit-message")?.textContent).toBe("Shipped.");
+});
+
+it("marks a message and its answer as the host's own by what the read says, whatever the chat has loaded", async () => {
+  const said = '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook it';
+  const shown = async (read: unknown, over: object) => {
+    words = read;
+    const { el } = await open(entry(over));
+    el.querySelector<HTMLElement>(".audit-show")!.click();
+    await settle();
+    const row = el.querySelector<HTMLElement>(".audit-message")!;
+    return [row.textContent, row.dataset.hostOnly];
+  };
+  const reply = { kind: "reply", action: "Concierge answered a message", output: "sha256:1" };
+  expect(chat.threads.get("p")).toBeUndefined();
+  expect(await shown(text(said, true), {})).toEqual(["Book it", ""]);
+  expect(await shown(text("Done", true), reply)).toEqual(["Done", ""]);
+  expect(await shown(text("Hello"), { link: "message:m2" })).toEqual(["Hello", undefined]);
+  // A copy of the thread that doesn't have the message yet.
+  chat.threads.set("p", [{ type: "sent", id: "m0", at: 1, to: "p", label: "AD", text: "Earlier" }]);
+  expect(await shown(text("Done", true), reply)).toEqual(["Done", ""]);
+  chat.threads.delete("p");
 });
 
 it("makes no pill of another project's agent, or of a project's name", async () => {
@@ -80,7 +103,7 @@ it("makes no pill of another project's agent in a reply, a steer or an interrupt
 });
 
 it("shows a Plow agent's words without its marks too", async () => {
-  words = { text: "<!-- yoke:needs-answer -->\nOn it." };
+  words = text("<!-- yoke:needs-answer -->\nOn it.");
   const { el } = await open(entry({ kind: "bot", action: "@ap replied", actor: { name: "ap", kind: "agent" }, link: "bot:b1", output: "sha256:1" }));
   el.querySelector<HTMLElement>(".audit-show")!.click();
   await settle();
