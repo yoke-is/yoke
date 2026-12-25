@@ -12,7 +12,7 @@ import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
 import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome, invitations, loadInvitations } from "./guest";
 import { waitingRoom } from "./components/waitingRoom";
-import { admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
+import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
 import { browserGuest } from "./platform";
 import { startTheme } from "./theme";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
@@ -42,6 +42,7 @@ import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chat
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
+import { arrivalBar } from "./components/inboxArrival";
 import { dmPanel } from "./components/dmPanel";
 import { clearForSupport, supportDmPanel } from "./components/supportDmPanel";
 import { offerSupportDm, startSupportPolling } from "./supportDm";
@@ -243,8 +244,8 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   else if (admittedOwner(p.id) && (state.view === "deploy" || state.view === "shipped")) {
     const deploy = state.view === "deploy";
     main = h("main", { class: "form-view" }, h("h2", {}, deploy ? "Ship" : "Use"), h("p", { class: "note" }, deploy
-      ? "Deploy settings for this project are on the owner’s Mac."
-      : "Shipped products for this project are listed on the owner’s Mac."));
+      ? callOwner("Deploy settings for this project are on the owner’s Mac.", p.id)
+      : callOwner("Shipped products for this project are listed on the owner’s Mac.", p.id)));
   }
   else if (waiting && state.view === "board") main = h("main", { class: "board waiting-room" }, waiting);
   else if (waiting) main = h("main", { class: "form-view waiting-room" }, waiting);
@@ -338,7 +339,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   }
   const className = `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}`;
   const beforeDialog = [
-    compact ? bar : nav, compact ? nav : bar, main, panel, thread, taskPanel,
+    compact ? bar : nav, compact ? nav : bar, arrivalBar(p), main, panel, thread, taskPanel,
     settled(parts, "side handle", came, compact || sideCollapsed() ? null : paneHandle("side")), settled(parts, "panel handle", came, !compact && panel && !side ? paneHandle("panel") : null), liveOverlay(),
   ];
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available,
