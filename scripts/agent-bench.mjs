@@ -271,7 +271,7 @@ async function main() {
         continue;
       }
       if (command === "check") {
-        const ok = await check(task, work).catch((e) => console.log(`BROKEN ${task.id}: ${e.message.trim().replace(/\s*\n\s*/g, ": ")}`));
+        const ok = await check(task, work).catch(async (e) => { await settle(); console.log(`BROKEN ${task.id}: ${e.message.trim().replace(/\s*\n\s*/g, ": ")}`); });
         if (!ok) process.exitCode = 1;
         continue;
       }
@@ -283,7 +283,10 @@ async function main() {
         console.error(JSON.stringify(row));
         throw e;
       }
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    } finally {
+      // Something the agent left running can still be writing there; the other tasks don't depend on it.
+      try { rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); } catch (e) { console.error(`couldn't remove ${dir}: ${e.message}`); }
+    }
   }
 }
 

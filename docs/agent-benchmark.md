@@ -23,6 +23,7 @@ node scripts/agent-bench.mjs run --label NAME --results FILE --agent ./agent.sh 
 node scripts/agent-bench.mjs report --results FILE
 ```
 
+- A script that isn't the command's first word, as in `sh ./agent.sh`, needs its whole path.
 - `--label` names what you are comparing, such as the model. Runs add to `FILE`, so use one file for all of them; the same label twice adds up.
 - `--prompts REF` takes `AGENTS.md`, `CLAUDE.md` and `REVIEW.md` from that commit. The default is this checkout's last commit, so commit a change to them first.
 - `--brief FILE` puts a brief's text before the builder's prompt.
@@ -40,7 +41,7 @@ A replay **landed** when the review passed and those tests pass. It stands in fo
 
 Each line of the results file also holds the change, the last review and the tests that failed. Read them when a change passed review and failed the tests: the agent, the reviewer or the task's words may be at fault.
 
-Ctrl-C stops a run and records nothing for the task it was on. A command the agent started in a group of its own, such as a server left in the background, can outlive the replay, so check for leftovers after a run.
+Ctrl-C stops a run and records nothing for the task it was on. A command the agent started in a group of its own, such as a server left in the background, can outlive the replay, so check for leftovers after a run. If the copy can't be removed, the run says where it is and goes on.
 
 ## What the numbers can't tell you
 
@@ -63,4 +64,4 @@ It passes when the task's tests fail before its pull request and pass after it. 
 node scripts/agent-bench.mjs run --only ID --label words --results words.jsonl --agent ./agent.sh --review ./review.sh
 ```
 
-This uses the account like any run. If `tests` in the result isn't `pass`, read `failed` and `change`. When the change does what the words ask, the words lack a rule: correct them, not the solution, and try again with another fresh agent. Four of the first five tasks needed this; the fifth, `support-left-team`, hasn't had a second solution yet. Until a second solution has passed, don't blame an agent or a model for failing the task.
+This uses the account like any run. If `problem` in the result is empty and `tests` isn't `pass`, read `failed` and `change`. When the change does what the words ask, the words lack a rule: correct them, not the solution, and try again with another fresh agent. Four of the first five tasks needed this; the fifth, `support-left-team`, hasn't had a second solution yet. Until a second solution has passed, don't blame an agent or a model for failing the task.

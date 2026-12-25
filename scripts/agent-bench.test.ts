@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -203,6 +203,28 @@ describe("a replay", { timeout: 30_000 }, () => {
     expect(status).toBe(130);
     expect(stderr).toBe("");
     expect(rows).toEqual([]);
+  });
+
+  it("doesn't call a task broken when Ctrl-C reaches git during check", () => {
+    const r = repo();
+    const git = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    r.put("git", `[ "$1" = show ] && { kill -INT $PPID; kill -INT $$; }; exec ${git} "$@"`);
+    const { stdout, status } = r.check();
+    expect(status).toBe(130);
+    expect(stdout).toBe("");
+  });
+
+  it("goes on to the next task when a copy can't be removed, and says where it is", () => {
+    const r = repo();
+    const list = join(r.dir, "repo/scripts/agent-bench.json"), [task] = JSON.parse(readFileSync(list, "utf8"));
+    writeFileSync(list, JSON.stringify([task, { ...task, id: "t2" }]));
+    const { rows, stderr, status } = r.run("mkdir locked; touch locked/file; chmod 500 locked; printf 42 > answer.txt", "echo PASS");
+    const left = readdirSync(r.tmp).map((d) => join(r.tmp, d));
+    for (const d of left) chmodSync(join(d, "work/locked"), 0o755); // So the test's own cleanup can remove it.
+    expect(rows.map((x: { task: string }) => x.task)).toEqual(["t1", "t2"]);
+    expect(left).toHaveLength(2);
+    for (const d of left) expect(stderr).toContain(`couldn't remove ${realpathSync(d)}: `);
+    expect(status).toBe(0);
   });
 
   it("prints a result it can't save and stops, rather than paying for the next", () => {
