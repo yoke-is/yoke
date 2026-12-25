@@ -2873,6 +2873,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_joined_message_that_may_have_gone_again_keeps_its_file_until_the_ticket_it_joined_ends() {
+        let s = Swarm::on("box");
+        two_sent(&s);
+        s.message("m2", "t1");
+        // The Mac's connection drops for the read and the ticket.
+        s.unreadable(true);
+        s.rig.kitchen_cases(LOST);
+        (s.threads)
+            .ask_again(&s.rig.bridge, &s.project.id, "m2", "second", None)
+            .unwrap_err();
+        assert_eq!(tickets_sent(&s).len(), 2);
+        s.unreadable(false);
+        let now = now_ms();
+        for (minutes, status, there) in [
+            (0, "queued", true),
+            (2, "delivered", true),
+            (4, "paused", true),
+            (6, "completed", true),
+            (8, "completed", false),
+        ] {
+            s.says(&[("sous", idle())], &[("t1", "sous", status)]);
+            settle(&s, now + minutes * MINUTE);
+            assert_eq!(waiting_file(&s).exists(), there, "{status} at {minutes}");
+        }
+        assert!(!kept(&s).contains(&"m2".to_string()));
+        assert_eq!(tickets_sent(&s).len(), 2);
+    }
+
+    #[test]
     fn a_copy_that_landed_though_its_write_failed_goes_with_a_message_sent_again_before() {
         let s = Swarm::on("box");
         let at = about_to_go_again(&s);

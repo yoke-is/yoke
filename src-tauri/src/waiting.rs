@@ -57,6 +57,11 @@ pub struct Entry {
     /// Its copy in the folder, while its own ticket waits.
     #[serde(default)]
     pub copy: Copied,
+    /// It may have gone as a ticket of its own that Yoke has no id for. One that joined another
+    /// still waits for that one's turn, but isn't sent again from here after it: that could ask
+    /// twice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub maybe_sent: bool,
 }
 
 /// Whether a message that is a ticket of its own has a copy in the folder.
@@ -180,13 +185,11 @@ pub fn set_copied(dir: &Path, entry: &Entry, copy: Copied) -> io::Result<bool> {
     })
 }
 
-/// Message `id` may have gone as a ticket of its own that Yoke has no id for. One that joined
-/// another is no longer sent again from here, which could ask twice; its file still goes once the
-/// ticket it joined is over.
+/// Message `id` may have gone as a ticket of its own that Yoke has no id for.
 pub fn may_have_gone(dir: &Path, id: &str) -> io::Result<()> {
     change(dir, |s| {
-        if let Some(e) = s.entries.iter_mut().find(|e| e.id == id && !e.first) {
-            (e.resent, e.copy) = (true, Copied::Maybe);
+        if let Some(e) = s.entries.iter_mut().find(|e| e.id == id) {
+            e.maybe_sent = true;
         }
     })
 }
@@ -267,8 +270,8 @@ pub fn ahead_in_script() -> String {
 /// What to do with a kept message, now that its ticket's state is known.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Next {
-    /// It was answered or cancelled, or is a first message whose own ticket started: forget it
-    /// and delete its file.
+    /// It was answered or cancelled, is a first message whose own ticket started, or may have gone
+    /// again and the ticket it joined is over: forget it and delete its file.
     Done,
     /// Its ticket is still queued or running: leave it.
     Wait,
@@ -289,6 +292,8 @@ pub fn next(entry: &Entry, answered: bool, live: bool, over_for_ms: u64) -> Next
         Next::Wait
     } else if entry.resent {
         Next::Release
+    } else if entry.maybe_sent {
+        Next::Done
     } else {
         Next::Resend
     }
@@ -329,6 +334,7 @@ mod tests {
             resent: false,
             first: false,
             copy: Copied::No,
+            maybe_sent: false,
         }
     }
 
