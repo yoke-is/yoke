@@ -1146,7 +1146,10 @@ class Board {
     this.returningTo = card;
     this.labelFilter = label;
     this.render();
-    if (this.beads?.some((b) => b.id === card)) this.reopen(this.beads);
+    // Once this Board is on the page: opening the card notes the place, with the scroll there.
+    queueMicrotask(() => {
+      if (!this.stopped && this.beads?.some((b) => b.id === this.returningTo)) this.reopen(this.beads);
+    });
   }
 
   private reopen(beads: Bead[]) {
@@ -3594,6 +3597,12 @@ export function leaveBoard() {
 /** The next Board drawn for `project` shows what it is told to, not what it had when it was left. */
 export function forgetLeftBoard(project: string) {
   leftOpen.delete(project);
+}
+
+/** The next Board drawn for `project` opens the card it is told to, not the one open when it was left. */
+export function forgetLeftCard(project: string) {
+  const left = leftOpen.get(project);
+  if (left) left.card = null;
 }
 
 export function stopBoard() {

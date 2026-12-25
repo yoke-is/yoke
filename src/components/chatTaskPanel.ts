@@ -1,6 +1,6 @@
 // Project views outside the Board mount its task editor as a separate overlay.
 import { render, select, setView, state } from "../app";
-import { filterBoardLabel, openBead } from "../board";
+import { filterBoardLabel, forgetLeftCard, openBead } from "../board";
 import type { Project } from "../logic";
 import { taskDetailsView } from "./boardView";
 import { macOverChat } from "./macOverChat";
@@ -26,6 +26,8 @@ export function openProjectTask(project: string, id: string, back: HTMLElement |
     return;
   }
   const wasHere = state.selected === project && state.mode.kind === "view";
+  // Its Board opens for this task: the card it was left on would be a step on the way.
+  if (!wasHere) forgetLeftCard(project);
   beforeOpen?.();
   const isHere = state.selected === project && state.mode.kind === "view";
   if (wasHere && isHere && state.view !== "board") {

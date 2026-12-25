@@ -4,10 +4,10 @@ const app = vi.hoisted(() => ({
   state: { role: "host", setup: false, relayUp: true, selected: "local", view: "chat", mode: { kind: "view" }, projects: [] as any[], status: new Map() },
   call: vi.fn(), render: vi.fn(), select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), selectedProject: vi.fn(),
 }));
-const routes = vi.hoisted(() => ({ showInChat: vi.fn(), openBead: vi.fn(), openLive: vi.fn(), openDialog: vi.fn(), openReport: vi.fn(), focusSettingsSection: vi.fn() }));
+const routes = vi.hoisted(() => ({ showInChat: vi.fn(), openBead: vi.fn(), forgetLeftCard: vi.fn(), openLive: vi.fn(), openDialog: vi.fn(), openReport: vi.fn(), focusSettingsSection: vi.fn() }));
 vi.mock("./app", () => app);
 vi.mock("./agents", () => ({ agents: { aliases: {} } }));
-vi.mock("./board", () => ({ openBead: routes.openBead }));
+vi.mock("./board", () => ({ openBead: routes.openBead, forgetLeftCard: routes.forgetLeftCard }));
 vi.mock("./components/liveView", () => ({ openLive: routes.openLive }));
 vi.mock("./components/dialogs", () => ({ openDialog: routes.openDialog }));
 vi.mock("./components/reportProblem", () => ({ openReport: routes.openReport }));
@@ -56,6 +56,9 @@ it("searches both projects' task titles and opens the task after switching proje
   openCommandPalette(); await vi.waitFor(() => expect(document.body.textContent).toContain("Remote repair"));
   search("remote repair"); let selectedAtOpen = ""; routes.openBead.mockImplementation(() => { selectedAtOpen = app.state.selected; });
   key("Enter"); expect(selectedAtOpen).toBe("remote"); expect(routes.openBead).toHaveBeenCalledWith("yoke-abc"); expect(app.setView).toHaveBeenCalledWith("board");
+  // Before its Board is drawn, or that would show the card it was left on first.
+  expect(routes.forgetLeftCard).toHaveBeenCalledWith("remote");
+  expect(routes.forgetLeftCard.mock.invocationCallOrder[0]).toBeLessThan(app.select.mock.invocationCallOrder[0]);
 });
 it("opens a task from the current project over its existing view", async () => {
   app.state.view = "memory";
