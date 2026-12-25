@@ -59,11 +59,14 @@ try {
     name: row.dataset.person,
     days: row.querySelectorAll(".ship-days > .ship-day").length,
     shipped: [...row.querySelectorAll("[data-count]")].reduce((n, d) => n + Number(d.dataset.count), 0),
+    // What the squares say of each day, to hold the line's other totals to.
+    ...Object.fromEntries([['closed', /(\d+) closed without naming a merge/], ['sessions', /(\d+) agent sessions?/]].map(([key, said]) =>
+      [key, [...row.querySelectorAll(".ship-days > .ship-day")].reduce((n, d) => n + Number(d.title.match(said)?.[1] ?? 0), 0)])),
     line: row.querySelector(".ship-person span").textContent,
   })));
   for (const p of people) {
     assert.equal(p.days, 53 * 7, p.name);
-    assert.equal(p.line, `${p.shipped} shipped in the last year`, p.name);
+    assert.equal(p.line, `${p.shipped} shipped in the last year${p.closed ? `, and ${p.closed} more closed without naming a merge` : ""}${p.sessions ? `; ${p.sessions} agent session${p.sessions === 1 ? "" : "s"} from this Mac` : ""}`, p.name);
   }
   assert.ok(people.some((p) => p.shipped > 0), "someone shipped something");
   console.log(JSON.stringify(people.map(({ name, shipped }) => ({ name, shipped }))));
