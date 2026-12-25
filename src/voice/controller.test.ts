@@ -1578,6 +1578,12 @@ describe("Speak in the background", () => {
         await flush();
       }
       expect([starts(fb.calls), counted]).toEqual([4, ["voice_used"]]);
+      c.setBackground(true);
+      await flush();
+      c.pickMode("speak");
+      c.setBackground(false);
+      await flush();
+      expect([starts(fb.calls), counted], "picked again while the mic is closed").toEqual([5, ["voice_used"]]);
       c.pickMode("ptt");
       await flush();
       expect(counted).toHaveLength(1);

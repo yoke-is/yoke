@@ -421,8 +421,8 @@ export class VoiceController {
 
   /** The person chose `mode` here. */
   pickMode(mode: Mode): void {
-    // Speak picked again while it listens opens nothing.
-    this.asked = mode === "speak" && !(this.s.mode === "speak" && this.s.listening);
+    // Speak picked again opens nothing.
+    if (mode !== this.s.mode) this.asked = mode === "speak";
     this.setMode(mode);
   }
   /** The person asked for the mic and it hasn't opened since: Yoke also opens it by itself, as after
