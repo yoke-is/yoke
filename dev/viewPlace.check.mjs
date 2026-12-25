@@ -158,6 +158,32 @@ async function run(engine) {
     await view('chat');
     await settle();
     if (await page.locator('.thread-panel').count()) bad.push('a thread they closed came back');
+
+    // Opened from the list of threads, it comes back with the list behind it, laid out for its width.
+    const listed = async () => ({ list: await page.locator('.threads-list').count(), thread: await page.locator('.thread-panel').count(),
+      narrow: await page.evaluate(() => document.querySelector('main.chat').classList.contains('narrow')) });
+    await page.locator('.threads-row').click();
+    await page.locator('.threads-item[data-thread="ask"]').click();
+    await page.locator(LIST).waitFor();
+    for (const [size, narrow] of [[WIDE, false], [SMALL, true]]) {
+      await page.setViewportSize(size);
+      await settle();
+      const was = await listed();
+      assert.deepEqual(was, { list: 1, thread: 1, narrow }, `${engine.name()}: the list and its thread are open`);
+      await view('board');
+      await settle();
+      await view('chat');
+      await twoFrames();
+      const now = await listed();
+      if (JSON.stringify(now) !== JSON.stringify(was)) bad.push(`the list and its thread, ${narrow ? 'narrow' : 'wide'}, came back as ${JSON.stringify(now)}`);
+    }
+    // With no thread open, going back to the chat shows its channel.
+    await page.setViewportSize(WIDE);
+    await page.locator('.thread-panel .side-panel-close').click();
+    await view('board');
+    await view('chat');
+    await settle();
+    if (await page.locator('.threads-list').count()) bad.push('the list of threads, with no thread open, covers the channel');
   } finally {
     await browser.close();
   }

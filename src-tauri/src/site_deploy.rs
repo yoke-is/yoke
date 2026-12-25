@@ -205,7 +205,7 @@ const SECRET_WORDS: [&str; 4] = ["secret", "secrets", "credential", "credentials
 /// is media, a page or a stylesheet; `env` files other than page assets; and separate source maps
 /// (`app.js.map`, `types.d.ts.map`), though a numbered data map (`level.1.map`) is sent. Folders
 /// are judged only by the files in them, so `credentials/index.html` is sent.
-fn secret(name: &str) -> bool {
+pub(crate) fn secret(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     // "types.d.ts.map": stem "types", ext "map", inner "ts". "credentials": no ext, no inner.
     let parts: Vec<&str> = lower.split('.').collect();
@@ -601,6 +601,10 @@ pub enum Plan {
 const UNCHECKED: &str =
     "Yoke couldn't check whether its server can host this project's Worker. Check that you're signed in and online, then try again.";
 
+/// The same, while everything is stopped: the relay isn't asked then.
+const UNCHECKED_STOPPED: &str =
+    "Everything is stopped. Resume to check whether Yoke's server can host this project's Worker.";
+
 /// What a deploy of `folder` sends (`Plan`). A project whose wrangler config names a Worker
 /// (`main`) deploys as that Worker only when `hosts_workers` says the relay hosts one; when the
 /// relay says it can't, it deploys as a static site, as every other project does; when the relay
@@ -608,6 +612,16 @@ const UNCHECKED: &str =
 /// refused, not taken for one with no Worker: deploying its static files alone would say Deployed
 /// for a site without its Worker. `hosts_workers` is asked only for a Worker project.
 pub fn plan(id: &str, folder: &Path, hosts_workers: &dyn Fn() -> Option<bool>) -> Plan {
+    plan_or(id, folder, hosts_workers, UNCHECKED)
+}
+
+/// `plan`, saying `unchecked` when `hosts_workers` has no answer for a Worker project.
+fn plan_or(
+    id: &str,
+    folder: &Path,
+    hosts_workers: &dyn Fn() -> Option<bool>,
+    unchecked: &str,
+) -> Plan {
     use crate::worker_deploy as wd;
     let settings = match wd::config_of(folder).map(|c| (wd::read_settings(&c), c)) {
         Some((Err(e), _)) => return Plan::WorkerRefused(e),
@@ -624,7 +638,7 @@ pub fn plan(id: &str, folder: &Path, hosts_workers: &dyn Fn() -> Option<bool>) -
         let assets = settings.assets.as_ref().and_then(|a| a.directory.clone());
         // Without the relay's word either way, neither the Worker nor its static files alone go.
         if hosted.is_none() {
-            return Plan::WorkerRefused(UNCHECKED.into());
+            return Plan::WorkerRefused(unchecked.into());
         }
         return Plan::Worker {
             config,
@@ -717,6 +731,24 @@ pub fn shown(plan: Plan, source: &Path, project: &Path) -> Shown {
         },
         Plan::Refused(_) => Shown::default(),
     }
+}
+
+/// What the Deploy tab shows for `source`, with `hosts` the relay's word on whether it hosts
+/// Workers (None when it wasn't read). While everything is stopped that word isn't asked for, so a
+/// Worker project says it is stopped rather than to check the sign-in and connection.
+pub fn tab_shown(
+    id: &str,
+    source: &Path,
+    project: &Path,
+    hosts: Option<bool>,
+    stopped: bool,
+) -> Shown {
+    let unchecked = if stopped {
+        UNCHECKED_STOPPED
+    } else {
+        UNCHECKED
+    };
+    shown(plan_or(id, source, &|| hosts, unchecked), source, project)
 }
 
 /// What adding the folder `picked` as a product of `project` would send, said before the product
@@ -2874,6 +2906,47 @@ pub(crate) mod tests {
                 refused(words)
             );
         }
+    }
+
+    #[test]
+    fn a_stopped_deploy_tab_says_so_for_a_worker_project() {
+        let d = site(&[
+            (
+                "wrangler.jsonc",
+                "{ \"main\": \"src/index.ts\", \"compatibility_date\": \"2026-10-01\" }",
+            ),
+            ("src/index.ts", "export default {}"),
+        ]);
+        assert_eq!(
+            tab_shown("01P", d.path(), d.path(), None, true),
+            Shown {
+                refused: Some(
+                    "Everything is stopped. Resume to check whether Yoke's server can host this project's Worker.".into()
+                ),
+                ..Shown::default()
+            }
+        );
+        // Not stopped, the relay's word just couldn't be read: check and try again.
+        let unread = tab_shown("01P", d.path(), d.path(), None, false)
+            .refused
+            .unwrap();
+        assert!(
+            unread.starts_with("Yoke couldn't check whether its "),
+            "{unread}"
+        );
+        assert!(
+            unread.ends_with("Check that you're signed in and online, then try again."),
+            "{unread}"
+        );
+        // A word read before the stop still counts.
+        assert_eq!(
+            tab_shown("01P", d.path(), d.path(), Some(true), true),
+            Shown {
+                site: Some(String::new()),
+                worker: Some("wrangler.jsonc".into()),
+                ..Shown::default()
+            }
+        );
     }
 
     #[test]

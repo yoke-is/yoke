@@ -20,7 +20,20 @@ export const setThreadLeft = (is: boolean) => { left = is; };
  *  open on screen stays. Going back to the chat by itself, or to its message box, brings the thread
  *  back, with the box in it. */
 export function closeThreadLeft() {
-  if (left) dropThread();
+  if (!left) return;
+  dropThread();
+  closeThreadList();
+}
+
+/** The project whose list of threads is shown in place of its channel. */
+let listed: string | null = null;
+export const threadsListed = (project: string) => listed === project;
+export function listThreads(project: string) {
+  open = null;
+  listed = project;
+}
+export function closeThreadList() {
+  listed = null;
 }
 
 /** The thread each project's message box writes in: absent for the channel itself. What the box holds
@@ -73,6 +86,7 @@ export function markThreadRead(project: string, root: string, last: number) {
 export function resetThreads() {
   open = null;
   left = false;
+  listed = null;
   places.clear();
   cache.clear();
 }

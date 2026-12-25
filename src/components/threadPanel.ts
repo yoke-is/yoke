@@ -1,13 +1,13 @@
 // A reply thread, laid over the right of the chat where a task's details go: the message it hangs
 // from, what answers it, and the message box, which writes in the thread while it is open.
-import { render } from "../app";
+import { render, state } from "../app";
 import { onReaderScroll, READER_MS, whenStill } from "../scrollStill";
 import { h, mount } from "../dom";
 import type { Project } from "../logic";
 import { repliesLabel } from "../threadLogic";
-import { dropThread, markThreadRead, openThread, setThreadLeft } from "../threadOpen";
+import { closeThreadList, dropThread, markThreadRead, openThread, setThreadLeft } from "../threadOpen";
 import { channelName, currentChannel } from "./channelsPanel";
-import { ThreadIcon } from "./chatReply";
+import { ThreadIcon } from "./icons";
 import { type Anchor, holdAnchor, SHOWN_MS, threadMessages, threadSecretLink, topVisible, watchMentions } from "./chatView";
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
@@ -56,7 +56,7 @@ function close() {
   dropThread();
   render();
   // Back to the line that opened it.
-  if (root) document.querySelector<HTMLElement>(`.thread [data-focus-key="${CSS.escape(`thread:${root}`)}"]`)?.focus({ preventScroll: true });
+  if (root) document.querySelector<HTMLElement>(`:is(.thread, .threads-list) [data-focus-key="${CSS.escape(`thread:${root}`)}"]`)?.focus({ preventScroll: true });
 }
 
 function make(key: string, beside: string): Drawn {
@@ -140,9 +140,11 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
 }
 
 /** The chat's thread stays open while another view is shown, and comes back where the reader left it.
+ *  The list of threads stays behind it, and closes when no thread is open.
  *  Called before that view takes the thread off the page, and on each draw until it is back. */
 export function leaveThread() {
   setThreadLeft(true);
+  if (state.mode.kind === "view" && !(state.selected && openThread(state.selected))) closeThreadList();
   if (!drawn?.list.isConnected || drawn.left) return;
   const { list } = drawn;
   drawn.left = { atEnd: nearEnd(list), top: list.scrollTop, anchor: topVisible(list) };
