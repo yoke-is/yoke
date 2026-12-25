@@ -478,6 +478,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   }
 
   text.addEventListener("scroll", () => (ghost.scrollTop = text.scrollTop));
+  let composedOn = "";
+  text.addEventListener("compositionstart", () => (composedOn = followed));
   text.addEventListener("input", (e) => {
     const [was, before] = [followed, ends];
     follow(e);
@@ -488,8 +490,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       if (rest) apply(rest, true);
     }
     // The chat draws no words on a code block's fences, so they get a line of their own.
-    if (opts.format && !isComposing && /^insert(?!Replacement|Composition)/.test(inputType) && text.selectionStart === text.selectionEnd) {
-      const off = typedOnFence(was, text.value, text.selectionEnd, ends);
+    // An input method's words are judged once it is done, as put in at once.
+    if (opts.format && !isComposing && /^insert(?!Replacement)/.test(inputType) && text.selectionStart === text.selectionEnd) {
+      const off = typedOnFence(inputType === "insertCompositionText" ? composedOn : was, text.value, text.selectionEnd, ends);
       if (off) apply(off, true);
     }
     drawDraft();

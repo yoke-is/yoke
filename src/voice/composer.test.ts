@@ -907,6 +907,37 @@ describe("the format buttons", () => {
     vc.el.remove();
   });
 
+  it("gives words an input method puts on a code block's fences a line of their own", async () => {
+    const backend = { status: async () => ({ available: false }), onEvent: async () => () => {} } as unknown as VoiceBackend;
+    const vc = createVoiceComposer({ send: () => {}, backend, format: true, prefs: { get: () => null, set: () => {} } });
+    document.body.append(vc.el);
+    await flush();
+    const box = vc.el.querySelector<TextBox>(".vc-text")!;
+    for (const [draft, words, now] of [
+      ["¦```\nnpm ci\n```", "É", "É¦\n```\nnpm ci\n```"],
+      ["``¦`\nls\n```", "É", "É¦\n```\nls\n```"],
+      ["```\nnpm ci\n\n¦```", "これを", "```\nnpm ci\n\n```\nこれを¦"],
+      ["```\nn¦pm ci\n```", "é", "```\nné¦pm ci\n```"],
+    ]) {
+      const [text, at] = [draft.replace("¦", ""), draft.indexOf("¦")];
+      box.setRangeText(text, 0, box.value.length, "end");
+      box.focus();
+      box.setSelectionRange(at, at);
+      box.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+      const node = document.createTextNode("´");
+      document.getSelection()!.getRangeAt(0).insertNode(node);
+      box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertCompositionText", isComposing: true }));
+      node.data = words;
+      document.getSelection()!.collapse(node, words.length);
+      box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromComposition", isComposing: true }));
+      box.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: words }));
+      expect(`${box.value.slice(0, box.selectionStart)}¦${box.value.slice(box.selectionEnd)}`).toBe(now);
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }));
+      expect(box.value).toBe(text);
+    }
+    vc.el.remove();
+  });
+
   it("leaves an empty last list item out of what is sent", async () => {
     const sent: string[] = [];
     const backend = { status: async () => ({ available: false }), onEvent: async () => () => {} } as unknown as VoiceBackend;

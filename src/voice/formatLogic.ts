@@ -316,7 +316,7 @@ const isForeign = (after: string) => /^\s*[!-~]*[^\0-\x7f]/.test(after) && !/[={
  *  stays whole and the words get a line of their own, for the chat to draw them. They go above the
  *  opening fence, where one word can be the language, and below the closing one. Null where they can go
  *  in as they are. `gone`: what they replaced, which `text` no longer has; when it took the line break
- *  ahead of the closing fence, they are code and only get that back. `beside`: a place next to that
+ *  ahead of the closing fence, or after the opening one, they are code and only get that back. `beside`: a place next to that
  *  line, on the side the words go, or null where they are code. */
 export function offFence(text: string, at: number, words: string, gone = ""): (DraftEdit & { beside: number | null }) | null {
   const line = linesAt(text, at, at)[0];
@@ -329,13 +329,15 @@ export function offFence(text: string, at: number, words: string, gone = ""): (D
   const from = line.start + lead.length;
   const past = at - from - fence.length;
   const broke = !opens && at <= from && words && /\n[ >]*$/.exec(gone)?.[0];
-  if (broke) {
+  const first = opens && at === line.end && words && gone.startsWith("\n") ? "\n" : "";
+  if (broke || first) {
     const { quote } = fenceTail(lead);
     // In a quote, each line gets its marks unless it came with them. The first one's can have stayed.
     const marks = new RegExp(`^(?: {0,3}>(?: |$)){${quote.split(">").length - 1}}`);
     const lines = words.replace(quote ? /\n[ >]*$/ : /\n$/, "").split("\n").map((l) => (quote ? l.replace(marks, "") : l));
-    const code = lines.map((l, i) => (i || at === line.start ? quote + l : l)).join("\n");
-    return { start: at, end: at, insert: code + broke, from: at + code.length, to: at + code.length, beside: null };
+    const code = lines.map((l, i) => (i || first || at === line.start ? quote + l : l)).join("\n");
+    const to = at + first.length + code.length;
+    return { start: at, end: at, insert: first + code + (broke || ""), from: to, to, beside: null };
   }
   // Ahead of the fence, a space, a quote mark and a whole line of its own leave it a fence.
   if (!words || (at <= from && (/^>?\s*$/.test(words) || ((!lead || at === line.start) && words.endsWith("\n"))))) return null;
