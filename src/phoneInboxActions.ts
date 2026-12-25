@@ -7,6 +7,7 @@ import { askCard, approvalMessage, mergePrs, taskCard } from "./inboxCardLogic";
 import type { InboxItem } from "./inboxLogic";
 import { phoneInboxText, type PhoneInboxEntry } from "./phoneInboxLogic";
 import { approveTaskDetail } from "./components/inboxCard";
+import { hostOnlyIds } from "./imessageLogic";
 import { eventKey, stripMarkers } from "./thread";
 import { encodeReply } from "./replyLogic";
 import { sourceOf } from "./replySources";
@@ -143,16 +144,22 @@ export function phoneTask(project: string, id: string, title: string, section: s
   };
 }
 
-export function phoneChat(item: InboxItem, section: string, discussion: CardChat | null = null): PhoneInboxEntry {
+export function phoneChat(item: InboxItem, section: string, discussion: CardChat | null = null): PhoneInboxEntry | null {
+  const privateIds = () => hostOnlyIds(savedThread(item.project) ?? []);
+  const isPrivate = () => privateIds().has(item.key.split("#")[0]!);
+  if (isPrivate()) return null;
+  const hidden = privateIds();
   const { text: _text, ...metadata } = item;
   const card = askCard(item.text);
   const conversation = discussion ?? { card: `ask:${item.project}:${item.key}`, about: `${item.who} asks: ${stripMarkers(item.text).slice(0, 400)}` };
   const origin = [...(savedThread(item.project) ?? [])].reverse().find((e) => "id" in e && e.id === item.key && "text" in e && e.text === item.text);
-  const history = (section === "Needs you" || origin?.type === "agent_chat") ? cardLines(cardTurns(threadTurns(item.project), conversation.card)).map((line) => `${line.who}: ${line.text}`).join("\n\n") : "";
+  const history = (section === "Needs you" || origin?.type === "agent_chat") ? cardLines(cardTurns(threadTurns(item.project), conversation.card)).filter((line) => !hidden.has(line.key.split("#")[0]!)).map((line) => `${line.who}: ${line.text}`).join("\n\n") : "";
   const send = async (text: string, approve = false) => {
+    if (isPrivate()) throw new Error("This item is available only on the Mac.");
     const p = state.projects.find((p) => p.id === item.project);
     if (!p) throw new Error("This project is no longer on the Mac.");
     const channel = await channelOfMessage(p.id, item.key);
+    if (isPrivate()) throw new Error("This item is available only on the Mac.");
     if (channel === null) throw new Error("The message's channel couldn't be read. Nothing was sent.");
     let ok: boolean;
     // Agent-log lines have no chat quote row; keep their comments in the source discussion.

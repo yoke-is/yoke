@@ -64,7 +64,7 @@ it("keeps the card conversation visible after a comment and an agent's answer", 
     replies: [{ key: "answer1", at: 3, from: "Fern", text: "Use Tuesday.", isFinal: true }],
   } as unknown as import("./thread").Turn]);
   const { phoneChat } = await import("./phoneInboxActions");
-  const entry = phoneChat(item, "Needs you");
+  const entry = phoneChat(item, "Needs you")!;
   expect(entry.title).toContain("May I release this?");
   expect(entry.body).toContain("Please explain");
   expect(entry.body).toContain("Use Tuesday.");
@@ -72,7 +72,7 @@ it("keeps the card conversation visible after a comment and an agent's answer", 
 
 it("uses the Mac's channel and card conversation for a comment, and the same approval words", async () => {
   const { phoneChat } = await import("./phoneInboxActions");
-  const entry = phoneChat(item, "Needs you");
+  const entry = phoneChat(item, "Needs you")!;
   await entry.actions.find((a) => a.id === "comment")!.run("Please explain");
   expect(chat.sendToLead.mock.calls[0][3]).toBe("private");
   expect(decodeCardChat(chat.sendToLead.mock.calls[0][2] as string)?.card).toBe("ask:p:q1");
@@ -87,7 +87,7 @@ it("uses the Mac's channel and card conversation for a comment, and the same app
 it("a mention comment quotes the real event in its reply thread", async () => {
   chat.savedThread.mockReturnValue([{ type: "posted", id: "q1", at: 1, text: item.text, file: "q.md" }]);
   const { phoneChat } = await import("./phoneInboxActions");
-  await phoneChat(item, "Mentions").actions[0].run("My reply");
+  await phoneChat(item, "Mentions")!.actions[0].run("My reply");
   expect(decodeReply(chat.sendMessage.mock.calls[0][2] as string)).toMatchObject({ id: "q1", source: "posted|q1", text: item.text });
 });
 
@@ -100,7 +100,7 @@ it.each(["sent", "bot"] as const)("a phone comment on a %s mention uses the chat
   const { sourceAt, sourceAnchor } = await import("./replySources");
   const expected = sourceAt(events, kind === "sent" ? "q1" : "q1#0")!;
   const { phoneChat } = await import("./phoneInboxActions");
-  await phoneChat({ ...item, at: source.at, text: "text" in source ? source.text : "" }, "Mentions").actions.find((a) => a.id === "comment")!.run("My reply");
+  await phoneChat({ ...item, at: source.at, text: "text" in source ? source.text : "" }, "Mentions")!.actions.find((a) => a.id === "comment")!.run("My reply");
   const quoted = decodeReply(chat.sendMessage.mock.calls[0][2] as string)!;
   expect(quoted, "the phone must use the chat's source identity and quote").toEqual(expected);
   expect(sourceAnchor(events, quoted)).toBe(kind === "sent" ? "q1" : "q1#0");
@@ -110,7 +110,7 @@ it("comments on an agent-log mention through its source Inbox discussion", async
   const source: import("./thread").ChatEvent = { type: "agent_chat", id: "q1", at: 1, from: { name: "Fern", project: "p" }, to: { name: "AP", project: "p" }, text: "@Sam: which planting date?" };
   chat.savedThread.mockReturnValue([source]);
   const { phoneChat } = await import("./phoneInboxActions");
-  await phoneChat({ ...item, text: source.text, agent: true }, "Mentions").actions.find((a) => a.id === "comment")!.run("Use Tuesday.");
+  await phoneChat({ ...item, text: source.text, agent: true }, "Mentions")!.actions.find((a) => a.id === "comment")!.run("Use Tuesday.");
   expect(chat.sendToLead).toHaveBeenCalledWith(app.state.projects[0], "Use Tuesday.", expect.any(String), "private");
   expect(decodeCardChat(chat.sendToLead.mock.calls[0][2] as string)).toEqual({ card: "ask:p:q1", about: "Fern asks: @Sam: which planting date?" });
   expect(chat.sendMessage).not.toHaveBeenCalled();
@@ -119,7 +119,7 @@ it("comments on an agent-log mention through its source Inbox discussion", async
     context: chat.sendToLead.mock.calls[0][2],
     replies: [{ key: "answer1", at: 3, from: "Fern", text: "Tuesday is booked.", isFinal: true }],
   } as unknown as import("./thread").Turn]);
-  const updated = phoneChat({ ...item, text: source.text, agent: true }, "Mentions");
+  const updated = phoneChat({ ...item, text: source.text, agent: true }, "Mentions")!;
   expect(updated.body, "the mention must show its sent comment").toContain("Use Tuesday.");
   expect(updated.body).toContain("Tuesday is booked.");
 });
@@ -127,7 +127,7 @@ it("comments on an agent-log mention through its source Inbox discussion", async
 it("names embedded images before shortening message and DM preview titles", async () => {
   const { phoneChat, phoneDm } = await import("./phoneInboxActions");
   const text = `![The plan](data:image/png;base64,${"AQID".repeat(100)})`;
-  expect(phoneChat({ ...item, text }, "Mentions").title).toBe("Fern: [Image: The plan]");
+  expect(phoneChat({ ...item, text }, "Mentions")!.title).toBe("Fern: [Image: The plan]");
   expect(phoneDm({ project: "p", projectName: "Project", with: "sam", who: "Sam", text, at: 1, unread: 1 }).title).toBe("Sam: [Image: The plan]");
 });
 
@@ -136,7 +136,7 @@ it("remembers only source metadata and rereads a known item after the Mac window
   const store = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); }, removeItem: (key: string) => { data.delete(key); } };
   const { phoneChat, rememberPhoneInbox, restorePhoneInbox, forgetPhoneInbox } = await import("./phoneInboxActions");
   chat.savedThread.mockReturnValue([{ type: "posted", id: item.key, at: item.at, text: item.text, file: "message.md" }]);
-  const entry = phoneChat(item, "Mentions");
+  const entry = phoneChat(item, "Mentions")!;
   rememberPhoneInbox(entry, store);
   expect([...data.values()].join("")).not.toContain(item.text);
   chat.savedThread.mockReturnValue([{ type: "posted", id: item.key, at: item.at, text: "Fresh full message", file: "message.md" }]);
@@ -236,7 +236,7 @@ it("reads a whole direct conversation only when opened, then marks exactly that 
 
 it("a question inside an existing card continues that discussion without a blanket Approve", async () => {
   const { phoneChat } = await import("./phoneInboxActions");
-  const entry = phoneChat(item, "Needs you", { card: "task:p:t1", about: "The task" });
+  const entry = phoneChat(item, "Needs you", { card: "task:p:t1", about: "The task" })!;
   expect(entry.actions.some((a) => a.id === "approve")).toBe(false);
   await entry.actions.find((a) => a.id === "comment")!.run("My answer");
   expect(decodeCardChat(chat.sendToLead.mock.calls[0][2] as string)?.card).toBe("task:p:t1");
@@ -347,4 +347,52 @@ it("keeps a same-copy DM read action stable across repeated heartbeat refreshes"
       finally { finish({ me: "me", messages: [old] }); await Promise.resolve(); }
     }
   } finally { vi.restoreAllMocks(); }
+});
+
+it("drops reopened Mac-only sources and rejects a pending action after classification", async () => {
+  const { phoneChat, rememberPhoneInbox, restorePhoneInbox } = await import("./phoneInboxActions");
+  const source = { type: "posted", id: item.key, at: item.at, text: item.text, file: "message.md" };
+  chat.savedThread.mockReturnValue([source]);
+  const entry = phoneChat(item, "Mentions")!;
+  const data = new Map<string, string>();
+  const store = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); }, removeItem: (key: string) => { data.delete(key); } };
+  rememberPhoneInbox(entry, store);
+  let finish!: (channel: string) => void;
+  channel.channelOfMessage.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  const pending = entry.actions.find((a) => a.id === "comment")!.run("An ordinary reply");
+  chat.savedThread.mockReturnValue([{ type: "sent", id: item.key, at: 1, text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nMac-only words', to: "p", label: "AD" }]);
+  expect(phoneChat(item, "Mentions")).toBeNull();
+  expect(entry.refresh?.()).toBeNull();
+  expect(restorePhoneInbox(entry.id, store)).toBeNull();
+  finish("private");
+  await expect(pending).rejects.toThrow("only on the Mac");
+  await expect(entry.actions.find((a) => a.id === "comment")!.run("Another reply")).rejects.toThrow("only on the Mac");
+  expect(chat.sendMessage).not.toHaveBeenCalled();
+  expect(chat.sendToLead).not.toHaveBeenCalled();
+});
+
+it("omits Mac-only discussion lines from an ordinary phone card", async () => {
+  const { phoneChat } = await import("./phoneInboxActions");
+  chat.savedThread.mockReturnValue([{ type: "sent", id: "private-line", at: 2, text: '<!-- yoke:imessage quoted {} -->\nMac-only discussion', to: "p", label: "AD" }]);
+  chat.threadTurns.mockReturnValue([
+    { id: "private-line", at: 2, text: "Mac-only discussion", author: { role: "host", name: "Sam" }, context: encodeCardChat({ card: "ask:p:q1", about: "Question" }), replies: [{ key: "private-line#1", at: 3, from: "Fern", text: "Mac-only answer", isFinal: true }] },
+    { id: "ordinary-line", at: 4, text: "Ordinary discussion", author: { role: "host", name: "Sam" }, context: encodeCardChat({ card: "ask:p:q1", about: "Question" }), replies: [] },
+  ] as unknown as import("./thread").Turn[]);
+  const entry = phoneChat(item, "Needs you")!;
+  expect(entry.body).toContain("Ordinary discussion");
+  expect(entry.body).not.toContain("Mac-only");
+});
+
+it("releases an open phone view when its source becomes Mac-only", async () => {
+  const { phoneChat } = await import("./phoneInboxActions");
+  const { phoneInbox } = await import("./phoneInboxLogic");
+  chat.savedThread.mockReturnValue([{ type: "posted", id: item.key, at: item.at, text: item.text, file: "message.md" }]);
+  const inbox = phoneInbox(() => { const entry = phoneChat(item, "Mentions"); return entry ? [entry] : []; });
+  const copy = inbox.items()[0];
+  await inbox.act({ item: copy.id, revision: copy.revision, action: "open", view: "phone" });
+  expect(inbox.items()[0].views).toEqual(["phone"]);
+  chat.savedThread.mockReturnValue([{ type: "sent", id: item.key, at: 1, text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nMac-only words', to: "p", label: "AD" }]);
+  expect(inbox.items()).toEqual([]);
+  await expect(inbox.act({ item: copy.id, revision: copy.revision, action: "comment", text: "Reply" })).rejects.toThrow("changed on the Mac");
+  expect(chat.sendMessage).not.toHaveBeenCalled();
 });

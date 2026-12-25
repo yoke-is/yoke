@@ -10,8 +10,11 @@ import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedL
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
 import { channelOfMessage, forChosenPeople, showChannel } from "./channelsPanel";
 import { GENERAL } from "../channelsLogic";
-import { isGuestIn } from "../role";
-import { chiefLabel } from "../thread";
+import { callOwner, isGuestIn } from "../role";
+import { sourceAt } from "../replySources";
+import { chiefLabel, turns } from "../thread";
+import { hostOnlyIds, hostOnlyMark } from "../imessageLogic";
+import { encodeReply } from "../replyLogic";
 import { button, h } from "../dom";
 import { withSettingsLinks } from "../settingsLink";
 import { askCard, approvalMessage, mergePrs, taskCard, type InboxCard } from "../inboxCardLogic";
@@ -156,7 +159,7 @@ function mergeLines(checks: MergeCheck[] | "many" | null): { lines: HTMLElement[
         return one && c.state !== "open" ? { text: `${named} · ${c.state}, so there's nothing to merge`, ok: false } : { text: `${named} · ${c.state}`, ok: true };
       // An invited person's Yoke can't read GitHub, so whether it is still open isn't known there either.
       case "unchecked":
-        return { text: `${named} · only the owner's Mac reads GitHub, so it isn't checked here`, ok: true };
+        return { text: `${named} · ${callOwner("only the owner's Mac reads GitHub, so it isn't checked here")}`, ok: true };
       case "stopped":
         return { text: `${named} · not checked on GitHub while everything is stopped`, ok: false };
       case "missing":
@@ -200,6 +203,10 @@ async function cardChannel(p: Project, source: CardSource, toLead = false): Prom
   return toLead && channel && !forChosenPeople(p.id, channel) ? false : channel;
 }
 
+/** Whether what the card asks is from a line only the host sees. */
+const isHostOnly = (source: CardSource): boolean =>
+  source.kind === "ask" && hostOnlyIds(chat.threads.get(source.item.project) ?? []).has(source.item.key.split("#")[0]!);
+
 /** Record once on the task; if telling its lead fails, a retry only delivers that
  * saved approval. Both the Mac card and the paired phone use this receipt. */
 export async function approveTaskDetail(p: Project, detail: BeadDetail): Promise<TaskApproval> {
@@ -236,7 +243,15 @@ export async function approve(source: CardSource): Promise<boolean> {
   try {
     if (source.kind === "ask") {
       const channel = await cardChannel(p, source);
-      reached = ok = channel !== null && await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), undefined, false, undefined, [], channel);
+      // It repeats the recommendation: one in an answer to the host's iMessage goes with what it
+      // quotes, so it stays with the host too.
+      const { key, who, text } = source.item;
+      const id = key.split("#")[0]!;
+      const events = chat.threads.get(p.id) ?? [];
+      const said = turns(events).find((t) => t.id === id)?.replies.findIndex((r) => r.text === text) ?? -1;
+      const ref = said >= 0 && sourceAt(events, `${id}#${said}`);
+      const quote = isHostOnly(source) ? encodeReply(ref || { id, source: `message|${id}`, from: who, text: firstLine(text, 400) }) : undefined;
+      reached = ok = channel !== null && await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), quote, false, undefined, [], channel);
       if (!ok) note = "The approval wasn't sent. Try again, or Discuss it in the chat.";
     } else if (bead) {
       const receipt = await approveTaskDetail(p, { bead, comments: task && typeof task !== "string" ? task.detail.comments : [] });
@@ -362,7 +377,7 @@ function drawTalk(source: CardSource) {
   const list = talk.el.querySelector(".card-chat-lines")!;
   list.replaceChildren(
     ...(lines.length ? [] : [h("p", { class: "muted" }, `These go to ${lead}. They stay in this card, not the main chat, until you take them there.`)]),
-    ...lines.map((l) => h("div", { class: l.reply ? "card-chat-line reply" : "card-chat-line", "data-msg": l.key }, h("b", {}, l.who), h("p", {}, l.text))),
+    ...lines.map((l) => h("div", { class: l.reply ? "card-chat-line reply" : "card-chat-line", "data-msg": l.key, ...hostOnlyMark(p && chat.threads.get(p.id), l.key) }, h("b", {}, l.who), h("p", {}, l.text))),
     ...(waiting ? [h("p", { class: "muted", role: "status" }, `Waiting for ${lead}…`)] : []),
   );
   list.scrollTop = list.scrollHeight;
@@ -370,7 +385,7 @@ function drawTalk(source: CardSource) {
   const move = Object.assign(button("Take it to the main chat", () => void takeToChat(source)), {
     // An answer still to come goes with the next move.
     disabled: !unmoved || talk.sending || inFlight,
-    title: moved && !unmoved ? "Everything said here is in the main chat already" : "Posts what was said here to the project's chat, where everyone in it can read it",
+    title: moved && !unmoved ? "Everything said here is in the main chat already" : isHostOnly(source) ? "Posts what was said here to the project's chat, where only you see it" : "Posts what was said here to the project's chat, where everyone in it can read it",
   });
   foot.replaceChildren(
     ...(talk.problem ? [h("p", { class: "notice", role: "status" }, ...withSettingsLinks(talk.problem))] : []),
@@ -399,7 +414,7 @@ export function inboxCardOverlay(): HTMLElement | null {
   if (!open) return null;
   const source = open;
   if (!shown) {
-    const dialog = h("div", { class: "whats-new dialog hands inbox-card", role: "dialog", "aria-modal": "true", "aria-label": "What this needs from you" }, closeX(closeInboxCard), h("div", { class: "inbox-card-body" }), h("div", { class: "inbox-card-talk" }));
+    const dialog = h("div", { class: "whats-new dialog hands inbox-card", role: "dialog", "aria-modal": "true", "aria-label": "What this needs from you", ...(source.kind === "ask" ? hostOnlyMark(chat.threads.get(source.item.project), source.item.key) : {}) }, closeX(closeInboxCard), h("div", { class: "inbox-card-body" }), h("div", { class: "inbox-card-talk" }));
     shown = h("div", { class: "whats-new-scrim" }, dialog);
     shown.addEventListener("click", (e) => e.target === shown && closeInboxCard());
     // Handled here, so the window's Escape doesn't also leave the Inbox.
