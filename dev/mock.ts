@@ -2716,7 +2716,8 @@ mockIPC(async (cmd, args) => {
       // The denied request was never sent on, so the chat has no copy of it.
       if (entry === "a4" || entry === "a5") return "missing";
       const sent = thread(a.id).find((e) => e.type === "sent" && e.id === auditedMessage(a.id)) as { text?: string } | undefined;
-      return { text: entry === "a1" ? sent?.text ?? "" : entry.startsWith("old") ? "The build is **green**. Ready for review." : "Can dragon draft the launch post?" };
+      const words = entry === "a1" ? sent?.text ?? "" : entry.startsWith("old") ? "The build is **green**. Ready for review." : "Can dragon draft the launch post?";
+      return { text: { words, host_only: words.includes("<!-- yoke:imessage ") } };
     }
     case "audit_download":
       return `${(args as { name: string }).name}.md`;

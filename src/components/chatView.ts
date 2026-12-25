@@ -25,6 +25,7 @@ import { inCardOnly } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
 import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
+import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
@@ -633,6 +634,8 @@ function threadRow(p: Project, t: MyThread, answerIds: ReadonlySet<string>): HTM
       waiting ? h("span", { class: "thread-waiting" }, "Needs your answer") : null),
   ], () => openListed(p.id, channel, root.id), `threads-item${unread ? " unread" : ""}${open ? " current" : ""}`), `thread:${p.id}|${root.id}`);
   row.dataset.thread = root.id;
+  const hostOnly = hostOnlyIds(chat.threads.get(p.id) ?? []);
+  if (t.turns.some((x) => hostOnly.has(x.id))) row.setAttribute(HOST_ONLY, "");
   if (open) row.setAttribute("aria-current", "true");
   return row;
 }
@@ -1017,10 +1020,20 @@ function rowText(runs: Child[], lead: Element | null): Child[] {
  *  pull request states: a kept row has those brought up to date in place. */
 export const agentLogWorld = (p: Project): string => `${state.view} ${worldKey(p, [], rosterOf(p))}`;
 
+/** Above the host's message from iMessage: where it came from and when it was sent, since it can
+ *  reach Yoke late. Seen only by the host: such messages never leave this Mac. */
+function imessageNote({ text, quotesImessage }: Turn): HTMLElement | null {
+  if (quotesImessage) return h("div", { class: "imessage-origin" }, "Only you see this: it quotes your iMessage");
+  const from = imessageOrigin(text);
+  if (!from) return null;
+  return h("div", { class: "imessage-origin" }, from.sent === null ? "From iMessage" : `From iMessage · sent ${time(from.sent)}`);
+}
+
 /** One agent line. `cache` keeps each collapsed row's element, so its open state, focus and pills
  *  survive redraws; `fresh` draws a kept row again, because what it was drawn from changed. */
 export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache = new Map<string, HTMLDetailsElement>(), fresh = true): HTMLElement {
   const text = stripMarkers(e.text);
+  const only: Record<string, string> = e.reply_to && hostOnlyIds(chat.threads.get(p.id) ?? []).has(e.reply_to) ? { [HOST_ONLY]: "" } : {};
   const context = { kind: "chat-message" as const, project: p.name, id: e.id, from: e.from.name, to: e.to.name, text };
   const pill = (agent: AgentChat["from"]): Node => {
     // An agent in this swarm is the pill that opens its live screen, as anywhere else in the chat.
@@ -1036,7 +1049,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   const copyText = () => withImages(p.id, text);
   const tools = () => [copyButton(copyText, "Copy message"), msgMenu(copyText, undefined, keepMessageAction(p.id, e.id, () => text, "Message"))];
   if (needsYou) {
-    return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
+    return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id, ...only },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()),
       h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
   }
@@ -1044,7 +1057,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   const key = JSON.stringify([chatPreferencePerson(), e.id]);
   let row = cache.get(key);
   if (!row) {
-    row = h("details", { class: "msg agent-chat", "data-msg": e.id }, h("summary"), h("div", { class: "agent-chat-body" }));
+    row = h("details", { class: "msg agent-chat", "data-msg": e.id, ...only }, h("summary"), h("div", { class: "agent-chat-body" }));
     // A pill opens what it names; the rest of the line opens the line.
     row.querySelector("summary")!.addEventListener("click", (ev) => { if ((ev.target as Element).closest("button, .chip")) ev.preventDefault(); }, true);
     cache.set(key, row);
@@ -1529,13 +1542,15 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // Help's greeting is a bot line with no project, but it answers here.
   const elsewhere = !t.posted && t.to !== p.id && t.bot !== "help";
   const mine = isMine(t, viewerIn(p.id));
+  const only: Record<string, string> = hostOnlyIds(chat.threads.get(p.id) ?? []).has(t.id) ? { [HOST_ONLY]: "" } : {};
   // Drag context names someone else with their role, so a guest called "me" isn't read as the viewer.
   const author = mine ? "me" : `${authorName(t.author)} (${authorPlace(t.author)})`;
   const grouped = group.length > 1;
   if (!t.posted && t === group[0]) {
     // What the message carries shows as thumbnails under its words, not as its list of paths.
     const files = sentAttachments(t.text);
-    const body = files ? files.body : t.text;
+    // The words the host wrote, without the mark of one that came from iMessage.
+    const body = withoutImessageMark(files ? files.body : t.text);
     const roster = t.author.role === "guest" ? knownMentions(p, "guest") : known;
     // The host's own window, for a file the host attached: a guest can name any path.
     const hostFiles = roleIn(p.id) === "host" && t.author.role === "host";
@@ -1547,8 +1562,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     };
     // Each other person's message carries their photo, or their initials.
     const face = mine ? null : factsIn(p, t.author);
-    const copySent = () => withImages(p.id, t.text);
-    const sentText = () => sentWithFiles(t.text);
+    const copySent = () => withImages(p.id, withoutImessageMark(t.text));
+    const sentText = () => sentWithFiles(withoutImessageMark(t.text));
     // The message as the thread has it now: a kept row outlives the turns it was drawn from.
     const sends = () => {
       const ids = new Set(group.map((x) => x.id));
@@ -1564,12 +1579,13 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     })];
     const sent = h(
       "div",
-      { class: `msg spoken ${mine ? "me" : "them"}`, "data-msg": t.id },
+      { class: `msg spoken ${mine ? "me" : "them"}`, "data-msg": t.id, ...only },
       mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null)) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
       t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
         "div",
         { class: "bubble" },
+        imessageNote(t),
         ...sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id)),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(
@@ -1611,7 +1627,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const agent = agentFor(target ?? p, t, r.from);
     const msg = h(
       "div",
-      { class: `msg spoken${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key },
+      { class: `msg spoken${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
       h("div", { class: "who" },
         help ? asFace(helpFace())
           // A Plow chat can answer with a person's words, and nothing here says which it was.

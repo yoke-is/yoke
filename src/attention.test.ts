@@ -232,6 +232,19 @@ describe("a mention in a channel that isn't on screen", () => {
     expect(badge()).toEqual({ count: null });
   });
 
+  it("is said, and stays unread, while a project the web app can only name is on screen", async () => {
+    const { id, note, see } = await open("guest");
+    Object.assign(state, { projects: [{ id, name: "Site" }, { id: "mac", name: "Flower shop", on_mac: true }], selected: "mac" });
+    placed.a = "general";
+    note([said("a", "@Mark can you look?")]);
+    see();
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(badge()).toEqual({ count: 1 });
+    state.selected = id;
+    see();
+    expect(badge()).toEqual({ count: null });
+  });
+
   it("waits while the list of threads is shown, but for one in the thread open beside it", async () => {
     const { note, see } = await open("host");
     Object.assign(placed, { a: "general", b: "general" });
