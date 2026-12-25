@@ -1,9 +1,9 @@
 import { SELF, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { BASE, call, mockClerk, person, type Msg, type Someone } from "./projectFixture";
-import { connect, machine, nodeKey, pair, upgrade } from "./nodeFixture";
+import { connect, holdVerify, kept, SIGN_IN_MS, machine, nodeKey, pair, upgrade } from "./nodeFixture";
 import worker, { type Env } from "../src/index";
-import { connecting, pairing, serverOrigin, timing } from "../src/nodes";
+import { connecting, NodeHub, pairing, serverOrigin, timing } from "../src/nodes";
 
 beforeEach(mockClerk);
 
@@ -68,6 +68,25 @@ describe("pairing", () => {
     const respelled = k.key.slice(0, -1) + alphabet[alphabet.indexOf(k.key.at(-1)!) + 1];
     expect(await pair(ana, { ...k, key: respelled })).toEqual({ status: 400, body: { error: "bad_key" } });
     expect(await listed(ana)).toHaveLength(1);
+  });
+
+  it("refuses a key already paired to another Mac, and leaves that pairing as it was", async () => {
+    const ana = await person("ana"), k = await nodeKey();
+    const { body: { node } } = await pair(ana, k);
+    expect(await pair(ana, k)).toEqual({ status: 409, body: { error: "key_on_another_machine" } });
+    expect(await listed(ana)).toEqual([node]);
+  });
+
+  it("holds a person to 50 paired nodes, not counting revoked ones", async () => {
+    const ana = await person("ana");
+    const { body: { node } } = await pair(ana, await nodeKey());
+    await runInDurableObject(hub(ana.user), (_, state) => {
+      for (let i = 1; i < 50; i++) state.storage.sql.exec("INSERT INTO nodes (id, key, machine, name, paired) VALUES (?1, ?1, ?1, 'x', 1)", `filler-${i}`);
+    });
+    expect(await pair(ana, await nodeKey())).toEqual({ status: 409, body: { error: "too_many_nodes" } });
+    await call(ana, "DELETE", `/api/nodes/${node.id}`);
+    expect((await pair(ana, await nodeKey())).status).toBe(201);
+    expect((await pair(ana, await nodeKey())).body.error).toBe("too_many_nodes");
   });
 
   it("is revoked by its person, which ends its connection", async () => {
@@ -158,11 +177,63 @@ describe("a node's connection", () => {
     const ws = res.webSocket!;
     ws.accept();
     const closed = new Promise<number>((r) => ws.addEventListener("close", (e) => r(e.code)));
-    await runInDurableObject(hub("user_nobody"), (_, state) => {
-      for (const s of state.getWebSockets()) s.serializeAttachment({ ...s.deserializeAttachment(), deadline: 0 });
-    });
-    await runDurableObjectAlarm(hub("user_nobody"));
     expect(await closed).toBe(4001);
+  });
+
+  it("stays open past the sign-in deadline once signed in", async () => {
+    const ana = await person("ana"), k = await nodeKey();
+    const { body: { node } } = await pair(ana, k);
+    const conn = await connect(ana.user, node.id, k);
+    await conn.until("hello");
+    await scheduler.wait(SIGN_IN_MS + 200);
+    conn.send({ type: "ping" });
+    await conn.until("pong");
+  });
+
+  it("stores nothing for a person until they, signed in, ask for a challenge", async () => {
+    const ana = await person("ana"), k = await nodeKey(), none = { tables: [], alarm: null };
+    const waiting = await SELF.fetch(`${BASE}/api/nodes/connect?user=${ana.user}`, { headers: upgrade() });
+    waiting.webSocket!.accept();
+    expect(await kept(hub(ana.user))).toEqual(none);
+    expect(await (await connect(ana.user, "n-0123456789abcdef", k)).closed).toBe(4001);
+    expect(await kept(hub(ana.user))).toEqual(none);
+    // What reads or ends their nodes finds none, and stores nothing either.
+    expect(await listed(ana)).toEqual([]);
+    expect((await call(ana, "GET", "/api/nodes/changes")).body).toEqual({ changes: [] });
+    expect((await call(ana, "DELETE", "/api/nodes/n-0123456789abcdef")).body.error).toBe("no_node");
+    expect(await hub(ana.user).poke("0".repeat(32))).toBe(false);
+    await hub(ana.user).revokeAll();
+    expect(await kept(hub(ana.user))).toEqual(none);
+    // Pairing with no challenge asked for is refused as any unknown one is.
+    const mac = machine(), nonce = "A".repeat(43);
+    expect((await call(ana, "POST", "/api/nodes", { key: k.key, machine: mac, name: "x", nonce, sig: await k.sign(pairing(ana.user, nonce, mac, k.key)) })).body.error).toBe("bad_nonce");
+    expect((await pair(ana, k)).status).toBe(201);
+  });
+
+  it("gives a person's nodes, kept since before a table was added, that table", async () => {
+    const ana = await person("ana"), k = await nodeKey();
+    const { body: { node } } = await pair(ana, k);
+    await runInDurableObject(hub(ana.user), (_, state) => {
+      state.storage.sql.exec("DROP TABLE work");
+      new NodeHub(state, env as unknown as ConstructorParameters<typeof NodeHub>[1]);
+    });
+    await (await connect(ana.user, node.id, k)).until("hello");
+  });
+
+  it("refuses a key revoked while its signature was being checked", async () => {
+    const ana = await person("ana"), k = await nodeKey();
+    const { body: { node } } = await pair(ana, k);
+    const held = holdVerify();
+    try {
+      const conn = await connect(ana.user, node.id, k);
+      await held.asked();
+      expect((await call(ana, "DELETE", `/api/nodes/${node.id}`)).status).toBe(200);
+      held.release();
+      expect(await conn.closed).toBe(4003);
+      expect(conn.got.map((m) => m.type)).toEqual(["challenge"]);
+    } finally {
+      held.release();
+    }
   });
 });
 

@@ -32,6 +32,9 @@ describe("leases", () => {
     // Another Mac can't renew it, with the right number or not.
     expect(leases.renew(ben, [{ task: "t-1", fence }]).lost).toEqual(["t-1"]);
     expect(leases.renew({ ...ana, node: "ana-other" }, [{ task: "t-1", fence }]).lost).toEqual(["t-1"]);
+    // Nor can another person, whatever Mac they name.
+    expect(leases.renew({ ...ana, user: "ben" }, [{ task: "t-1", fence }]).lost).toEqual(["t-1"]);
+    expect(leases.renew(ana, [{ task: "t-1", fence }]).lost).toEqual([]);
   }));
 
   it("goes back to the board after 10 minutes, or as set but no sooner than 3, and not before", async () => {

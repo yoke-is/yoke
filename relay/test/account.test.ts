@@ -72,6 +72,7 @@ describe("DELETE /api/account", () => {
 
   it("revokes the person's node keys before deleting their Clerk user", async () => {
     const hub = env.NODES.get(env.NODES.idFromName("user_me"));
+    await hub.challenge();
     await runInDurableObject(hub, (_, state) => void state.storage.sql.exec("INSERT INTO nodes (id, key, machine, name, paired) VALUES ('n-0000000000000001', 'k', 'mac-000000000001', 'Mac', 1)"));
     expect((await call()).status).toBe(204);
     expect((await hub.list()).map((n) => n.revoked?.reason)).toEqual(["account_deleted"]);
@@ -143,7 +144,10 @@ describe("DELETE /api/account", () => {
       await credits.open(true);
       return { token, credits, nodes: env.NODES.get(env.NODES.idFromName(user)) };
     };
-    const pair = (nodes: ReturnType<typeof env.NODES.get>) => runInDurableObject(nodes, (_, state) => void state.storage.sql.exec("INSERT INTO nodes (id, key, machine, name, paired) VALUES ('n-0000000000000001', 'k', 'mac-000000000001', 'Mac', 1)"));
+    const pair = async (nodes: ReturnType<typeof env.NODES.get>) => {
+      await nodes.challenge();
+      await runInDurableObject(nodes, (_, state) => void state.storage.sql.exec("INSERT INTO nodes (id, key, machine, name, paired) VALUES ('n-0000000000000001', 'k', 'mac-000000000001', 'Mac', 1)"));
+    };
     beforeEach(() => { settings.SPARKLE_PARTNER_KEY = undefined; });
 
     it("deletes a person whose Memory was never funded, and asks Sparkle nothing", async () => {

@@ -274,7 +274,7 @@ const handler = {
       }
       // Each new video link can bring hundreds of writes to the bucket.
       if (env.ROOMS_RL && request.method === "POST" && /^\/videos\/[0-9a-f]{32}$/.test(m[2])) {
-        const key = `video:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
+        const key = `video:${senderAddress(request)}`;
         if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
       }
       // Each one asks Clerk, so each address gets a budget of them too.
