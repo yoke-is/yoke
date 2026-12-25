@@ -1207,6 +1207,7 @@ pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
         | Event::Interrupted { id, .. }
         | Event::Cancelled { id, .. }
         | Event::AskedAgain { id, .. }
+        | Event::Delivery { id, .. }
         | Event::AgentChat { id, .. }
         | Event::Posted { id, .. } => Some(id),
         // A reaction is in its message's channel; its own id is placed nowhere.
