@@ -929,16 +929,24 @@ fn ran_out(shared: &Arc<Shared>, id: &str) {
         };
         let all = take.unsaved_now(shared);
         let mut s = shared.lock();
+        // What is said once the hold or everything ended stands.
+        if s.stopped() || !s.work.holds(id) {
+            return;
+        }
         let Some(t) = s.backup.saved.takes.get_mut(id) else {
             return;
         };
-        // A push landed meanwhile.
-        if t.sent != take.sent {
+        // A push landed or was refused meanwhile.
+        if t.sent != take.sent || t.why != take.why {
             continue;
         }
         let nothing = matches!(&all, Ok(all) if all.is_empty());
         t.unsaved = all.unwrap_or_default();
-        let why = (!nothing).then_some(FAILED);
+        let why = match &t.why {
+            _ if nothing => None,
+            Some(why) if why == REFUSED => return,
+            _ => Some(FAILED),
+        };
         if let Some(said) = s.backup.because(id, why, false) {
             let _ = s.record(said);
         }
