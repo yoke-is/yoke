@@ -309,6 +309,59 @@ describe("the thread panel", () => {
     expect(decodeReply(sends()[0].context)).toMatchObject({ id: "a", source: "reply|a|a.md" });
   });
 
+  it("names who gets an invited person's reply to an agent, as the send does; the host's still goes to that agent", async () => {
+    const s = app.state as Record<string, unknown>;
+    const channels = { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "build", at: 1, agents: ["vale"] }], names: {} };
+    const context = encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one." });
+    const joined = { room: "p", member: "sam", name: "Sam", access: "collaborator", admitted: true, connected: true, host_online: true, outbox: [], host: { name: "Dan" } };
+    app.state.status.set("p", { kitchen_id: "k", agents: ["sous", "vale", "fern"].map((name) => ({ name, role: name === "sous" ? "sous" : "eng", state: "idle", active: null })) });
+    call.mockImplementation(async (cmd, a) => (cmd === "chat_send" ? { type: "sent", id: `new${next++}`, at: Date.now(), text: a!.text, context: a!.context, to: "p", label: "AD" } : null));
+    /** The box, the line under it, and the agent the message is sent to, for "Bigger" and for words that name fern. */
+    const said = async (more: object[], bigger = "Bigger") => {
+      const { chat, to } = await start();
+      chat.threads.set("p", [...events, sent("c", 6, "And you?", { cook: "vale", label: "vale", context }), answer("c", 7, "From another agent."), ...more] as never);
+      await to("a");
+      const out: unknown[] = [/^Reply to (\w+)…/.exec(box().placeholder)?.[1]];
+      for (const words of ["Bigger", "@fern bigger"]) {
+        const before = sends().length;
+        write(words);
+        out.push(document.querySelector<HTMLElement>(".composer-to")!.textContent);
+        document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+        const went = await vi.waitFor(() => {
+          const hit = sends().slice(before).find((x) => x.text === (words === "Bigger" ? bigger : words)) as { cook?: string } | undefined;
+          expect(hit).toBeDefined();
+          return hit!;
+        });
+        out.push(went.cook ?? "the Concierge");
+        await vi.waitFor(() => expect(box().value).toBe(""));
+      }
+      return out;
+    };
+    try {
+      s.role = "guest";
+      s.joined = { ...joined, channels: { ...channels, placed: {} } };
+      expect(await said([])).toEqual(["AD", "Goes to AD", "the Concierge", "Goes to fern", "fern"]);
+      vi.resetModules();
+      const help = [["me", "@help"], ["bot", "How can I help?"]].map(([role, text], n) => ({ type: "bot", id: "h", at: 8 + n, alias: "help", role, from: role === "bot" ? "Help" : "", text }));
+      // Help is the Concierge's, so words that go on with it go there too.
+      expect((await said(help, "@help Bigger")).slice(0, 3)).toEqual(["AD", "Goes to AD", "the Concierge"]);
+      vi.resetModules();
+      // In a channel that holds vale and not the Concierge, vale gets it.
+      s.joined = { ...joined, channels: { ...channels, placed: { a: "c1", b: "c1", c: "c1", z: "c1" } } };
+      const panel = await import("./channelsPanel");
+      panel.choose("p", "c1");
+      expect((await said([])).slice(0, 3)).toEqual(["vale", "Goes to vale", "vale"]);
+      vi.resetModules();
+      s.role = "host";
+      delete s.joined;
+      expect(await said([])).toEqual(["vale", "Goes to vale", "vale", "Goes to fern", "fern"]);
+    } finally {
+      s.role = "host";
+      delete s.joined;
+      app.state.status.clear();
+    }
+  });
+
   it("answers whichever message was picked last, and the newest again once that is taken back", async () => {
     const { draw, to } = await start();
     const pick = async (key: string) => {

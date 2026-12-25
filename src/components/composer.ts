@@ -590,7 +590,8 @@ function label(b: Built, p: Project) {
   // With no agent named, a message in a project on the server is to its people: it has no Concierge.
   const to = composerAgent(p)?.label ?? (onServer(p.id) ? p.name : conciergeName(p));
   const answered = placeOf(p.id) ? answering(p) : null;
-  const whom = answered?.source.startsWith("reply|") ? ` to ${answered.from}` : "";
+  // An invited person's words that name no agent can go to the Concierge, whoever they answer.
+  const whom = answered?.source.startsWith("reply|") ? ` to ${(guest && draftRecipients(p, "Hi", encodeReply(answered))[0]) || answered.from}` : "";
   b.text.placeholder = placeOf(p.id) ? `Reply${whom}… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
 }
