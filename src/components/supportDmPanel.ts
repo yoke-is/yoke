@@ -198,7 +198,8 @@ export function supportDmPanel(): HTMLElement | null {
   // On screen and in front is read; a window in the background leaves it unread.
   const visible = typeof document === "undefined" || (document.visibilityState === "visible" && document.hasFocus());
   if (c && visible) markSupportRead(c.id);
-  if (messages.length !== d.count) {
+  // As in dmPanel.ts: a new message scrolls to the newest, and so does coming back to the page.
+  if (messages.length !== d.count || !d.panel.isConnected) {
     d.count = messages.length;
     queueMicrotask(() => {
       const body = d.list.parentElement;

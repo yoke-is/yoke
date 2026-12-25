@@ -59,6 +59,7 @@ import { OPEN_SETTINGS_EVENT } from "./settingsLink";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
 import { madeBeforeBar } from "./components/madeBeforeHide";
+import { markOnlyShown } from "./components/channelsPanel";
 import { closesOnEscape } from "./components/sidePanel";
 import { liveOverlay } from "./components/liveView";
 import { loadAliases, loadFrontDesks, startAutoRetire } from "./agents";
@@ -281,6 +282,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   if (p) keepAgentPanelFor(p.id);
   // A conversation with the Yoke team belongs to no project, so it shows with none on screen too.
   const side = state.mode.kind !== "view" ? null : !p ? supportDmPanel() : agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? supportDmPanel() ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) ?? ticketPanel(p);
+  markOnlyShown(main, side?.dataset.panel);
   // A narrow guest window opens and closes its Agents pane from the bar already, so it has no fold.
   const compact = guestWindow() && compactWidth?.matches === true;
   // Folded away, the panel the chat would show gives its place to a button in the bar.
