@@ -32,13 +32,13 @@ An agent is a delegate: it is named as who did the work, and never as who asked.
 
 **Who asked**, first match wins:
 
-1. The ticket is one Yoke sent for a person's message (`ticket` on `Sent`, or on `AskedAgain`): that message's author.
-2. Another agent sent it: whoever that agent's own run was for when it sent the ticket, followed back up to 10 steps.
+1. The ticket is one Yoke sent for a person's message (`ticket` on `Sent`, or on `AskedAgain`): that message's author. One ticket can carry several people's messages: a message sent while an earlier one is queued joins its ticket (`join_waiting` in `bridge.rs`), and one with a ticket of its own can be answered early, from the waiting folder. So the run was asked by everyone whose message has this ticket, or got its reply during the run. If that is more than one person, all of them are credited, and the use, which can't be split between them, goes under **Not known**.
+2. Another agent sent it: whoever that agent's own run was for when it sent the ticket, followed back up to 10 steps. A run for several people, or From the Board, passes that on.
 3. It is a report coming back to the lead: whoever the reported run was for.
-4. The agent claimed the task itself from the work order: no one asked just then. The run shows as **From the Board** and counts toward the task's Accountable person, labelled so.
+4. The agent claimed the task itself from the work order: no one asked just then. The use goes under **From the Board**, and to no person. The task's Accountable person is shown beside it as context only.
 5. Anything else, such as a schedule, a ticket typed in a terminal or a chain that breaks: **Not known**.
 
-Not known is never turned into the host. It is shown with its amount, so the parts always add up to the whole.
+Each token goes in exactly one place: one person, From the Board or Not known. So the parts always add up to the whole. Not known is never turned into the host, and is shown with its amount.
 
 **Who a steer counts for.** A steer that was entered moves the use after it to the person who steered, until the agent's next ticket. A line typed but not entered moves nothing, nor does an interrupt. Everyone who asked or steered is listed in credit, whatever they used.
 
@@ -46,7 +46,7 @@ Not known is never turned into the host. It is shown with its amount, so the par
 
 The alternative is to leave all of it with whoever asked. That is simpler, but then a person can redirect an agent for hours on someone else's count. The cost of this rule is that a one-word steer moves what follows; credit still names both people.
 
-**People are matched by room member id**, or as the host, the way `person_key` does it. Two people with one name stay two. A person who leaves keeps the runs that were theirs.
+**People are matched by room member id**, or as the host when the saved line itself says `host`. Anything else is Not known: never a match by name, as `person_key` falls back to, and never the host because a line has no author, as `Role` defaults to. Two people with one name stay two. A person who leaves keeps the runs that were theirs.
 
 ## 4. Where the numbers come from
 
@@ -80,8 +80,24 @@ Other limits:
 
 ## 5. What is kept
 
-One file per project on the host's Mac, `runs/<project>.jsonl`, one line per finished run: the ticket, the agent and its owner, the tasks it names, and for each stretch who it was for, which rule said so, and tokens by model. Never a prompt, a reply or a path.
+One file per project on the host's Mac, `runs/<project>.jsonl`, one line per finished run. Never a prompt, a reply or a path. This run was asked by two people, then steered by one of them (spread over lines here; times are Unix milliseconds, as in the thread):
 
+```json
+{
+  "v": 1, "ticket": "17c2e0aa", "agent": "finch", "agent_owner": "Dana", "cli": "claude",
+  "start": 1798225200000, "end": 1798226100000, "tasks": ["yoke-ab12.1"],
+  "asked_by": [{"member": "m1", "name": "Priya"}, {"host": true, "name": "Dana"}],
+  "steered_by": [{"host": true, "name": "Dana"}],
+  "stretches": [
+    {"start": 1798225200000, "end": 1798225800000, "for": "not_known", "why": "several_people",
+     "tokens": {"claude-opus-5-6": {"input": 900, "output": 4100, "cache_read": 210000, "cache_write": 12000}}},
+    {"start": 1798225800000, "end": 1798226100000, "for": {"host": true}, "why": "steered", "steer": "01MB2Q",
+     "tokens": {"claude-opus-5-6": {"input": 300, "output": 1700, "cache_read": 95000, "cache_write": 3000}}}
+  ]
+}
+```
+
+- `for` is a person (`member` or `host`), `"board"` or `"not_known"`. `why` is `message`, `agent`, `report`, `steered`, `board`, `several_people` or `no_match`, or `null` when nobody has worked it out yet, which shows as Not known. Names are only for showing.
 - Tokens are kept, not dollars. Dollars are worked out when shown, from one price table shared with task budgets.
 - A message Claude Code writes twice as it streams counts once, as `read_file` does it today. A torn last line is left for the next read.
 - For an agent on another Mac, the count runs there over the existing SSH connection, and only ids and numbers come back.
@@ -94,7 +110,7 @@ Nothing leaves the Mac.
 
 **On a task or epic**, one line under Accountable: "Asked by Priya · steered by Dana · about $4.20". Pressing it lists the runs, each with its agent, who it was for and its amount. An epic adds up its tasks. A run that names several tasks shows on each, marked "shared by 3 tasks", and an epic counts it once.
 
-**In Project details**, *Use by person*: each person's amount for this week and this month, then From the Board and Not known. It adds up to the project's total.
+**In Project details**, *Use by person*: each person's amount for this week and this month, then From the Board and Not known. It adds up to the project's total. From the Board opens to its tasks, each naming its Accountable person, whose own amount doesn't include it.
 
 - Amounts say "about", or "at least" when something couldn't be counted. The heading says "at API list prices. A subscription doesn't bill these."
 - No limits, no ranking and no alerts. A limit on other people's requests already exists (`request_cap.rs`), and task budgets are in #3205.
@@ -102,19 +118,21 @@ Nothing leaves the Mac.
 
 ## 7. Slices
 
-Each lands alone, in this order.
+Each lands alone, in this order. 2 needs 1's result, 3 needs 2, and 4, 5 and 6 each need 3 but not one another.
 
-1. **Measure the join.** A read-only dev tool runs on the host's Mac over one real project and prints counts for each rule in §3. Done when its result is added here. **If more than a fifth of the use is Not known, stop** and come back to this design.
-2. **Runs.** Split transcripts into runs, and write `runs/<project>.jsonl`. Done when tests on made-up transcripts cover a quoted ticket line, a torn line, a message streamed twice, a steer entered and not entered, and both CLIs.
-3. **Who asked.** Rules 1 to 5. Done when a test follows person → lead → agent → agent back to the person, and a broken chain says Not known.
+1. **Measure the join.** A read-only dev tool runs on the host's Mac over one real project and prints counts for each rule in §3, and how many runs, with how much of the use, carry several people's messages. Done when its result is added here. **If more than a fifth of the use is Not known, stop** and come back to this design.
+2. **Runs.** Split transcripts into runs, and write `runs/<project>.jsonl` as in §5, with every `for` as `not_known` and every `why` as `null`. Done when tests on made-up transcripts cover a quoted ticket line, a torn line, a message streamed twice, a steer entered and not entered, and both CLIs.
+3. **Who asked.** Rules 1 to 5. Done when a test follows person → lead → agent → agent back to the person, a broken chain says Not known, and so do a ticket with two people's messages (crediting both) and an author with only a name. Lines slice 2 wrote are worked out once, by the same rules, from the thread and the swarm's tickets, and the file is replaced whole. What those records no longer show becomes `no_match`; tokens never change.
 4. **The task line.** Done when a task that two people directed shows both, and its runs add up to its amount.
-5. **Use by person.** Done when the people, From the Board and Not known add up to the project's total.
-6. **Agents on other Macs.**
+5. **Use by person.** Done when the people, From the Board and Not known add up to the project's total, with a self-claimed run counted once, under From the Board.
+6. **Agents on other Macs.** Done when the same made-up transcripts, counted over SSH and on the host's Mac, give the same records and the totals written out in the test; a second read adds nothing; and a Mac that can't be reached makes the total say "at least" until it is read.
 
-Slices 2 and 5 need the price table from #3205, or one of their own if it doesn't land.
+Slices 4 and 5 show dollars, so they need the price table from #3205, or one of their own if it doesn't land.
 
-## 8. To decide
+## 8. Proposed defaults, awaiting DROdio
 
-1. **After a steer, whose use is it?** Recommended: the person who steered, from that point (§3). Or: whoever asked, throughout.
-2. **May invited people see their own amount?** Recommended: not yet. It would send a new kind of data to the room, which needs a person's approval first.
-3. **Should work an agent claimed itself count toward the Accountable person?** Recommended: yes, kept apart as From the Board, since they answer for it but didn't start that run.
+None of these is approved yet.
+
+1. **After a steer, whose use is it?** Proposed: later use goes to the person who steered, and earlier use stays where it was (§3). Or: whoever asked, throughout.
+2. **May invited people see their own amount?** Proposed: no, amounts stay with the host until DROdio approves otherwise. Showing them would send a new kind of data to the room.
+3. **Where does work an agent claimed itself go?** Proposed: under From the Board, with the Accountable person as context and nothing added to their amount.
