@@ -18,7 +18,7 @@ try {
   const slider = page.getByRole('slider', { name: 'How autonomous should Yoke be?' });
   await slider.waitFor();
   const level = (i) => slider.evaluate((el, v) => { el.value = String(v); el.dispatchEvent(new Event('input', { bubbles: true })); }, i);
-  const box = page.getByRole('checkbox', { name: 'Merge what Owners ask for without asking me' });
+  const box = page.getByRole('checkbox', { name: 'Merge what Admins ask for without asking me' });
   const section = page.locator('section.autonomy');
   await level(3);
   await page.getByText('Fine-tune this level', { exact: true }).click();
@@ -28,7 +28,7 @@ try {
   assert.deepEqual([await box.isChecked(), await box.isDisabled()], [true, false], 'on by default at YOLO');
   await section.screenshot({ path: `${out}/owner-merges-yolo-after.png` });
   await box.uncheck();
-  await page.getByText('Merges Owners ask for: wait for you').waitFor();
+  await page.getByText('Merges Admins ask for: wait for you').waitFor();
   await page.getByRole('button', { name: 'Save autonomy' }).click();
   await page.getByText('Saved autonomy.').waitFor();
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('yoke-mock-risk-levels')).owner_merges), false);
@@ -36,7 +36,7 @@ try {
   await page.reload();
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await openSettings(page);
-  await page.getByText('Merges Owners ask for: wait for you').waitFor();
+  await page.getByText('Merges Admins ask for: wait for you').waitFor();
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

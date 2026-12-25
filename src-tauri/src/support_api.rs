@@ -22,6 +22,7 @@ const SIGN_IN_AGAIN: &str =
 const UNREACHABLE: &str = "Yoke couldn't reach yoke.is. Check your connection and try again.";
 const UNAVAILABLE: &str =
     "Support on yoke.is can't be reached right now. Try again in a few minutes.";
+const FULL: &str = "yoke.is can't take reports right now. Email hello@yoke.is instead.";
 const TOO_MANY: &str = "Too many messages. Wait a minute, then try again.";
 const TOO_LONG: &str = "That message is too long. Shorten it and try again.";
 const EMPTY: &str = "Write a message first.";
@@ -91,18 +92,32 @@ pub fn answer(r: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Valu
                 .map_err(|_| FAILED.into())
         }
         Ok(_) => Err(FAILED.into()),
-        // What the server said is never read: only its status picks the words.
-        Err(ureq::Error::Status(status, _)) => Err(match status {
+        // What the server said is never shown: its status picks the words, and for a 503 whether it
+        // gave the one code known here.
+        Err(ureq::Error::Status(status, res)) => Err(match status {
             401 => SIGN_IN_AGAIN,
             404 => NOT_FOUND,
             413 => TOO_LONG,
             429 => TOO_MANY,
-            503 => UNAVAILABLE,
+            503 => {
+                if says_full(res) {
+                    FULL
+                } else {
+                    UNAVAILABLE
+                }
+            }
             _ => FAILED,
         }
         .into()),
         Err(ureq::Error::Transport(_)) => Err(UNREACHABLE.into()),
     }
+}
+
+/// Whether yoke.is refused a message because it has no room for more tickets, which trying again
+/// doesn't change.
+fn says_full(res: ureq::Response) -> bool {
+    serde_json::from_reader(std::io::Read::take(res.into_reader(), READ_MAX_BYTES))
+        .is_ok_and(|v: serde_json::Value| v["error"] == "tickets_full")
 }
 
 /// The ticket's subject: its first line, cut short.
@@ -549,6 +564,26 @@ mod tests {
             team("http://127.0.0.1:9", Some("t")).unwrap_err(),
             "Yoke couldn't reach yoke.is. Check your connection and try again."
         );
+    }
+
+    #[test]
+    fn full_ticket_storage_gives_the_email_address_for_a_new_ticket_and_a_reply() {
+        const FULL_ANSWER: &str =
+            r#"{"ok":false,"error":"tickets_full","email":"someone@else.test"}"#;
+        let want = "yoke.is can't take reports right now. Email hello@yoke.is instead.";
+        let dir = tempfile::tempdir().unwrap();
+        let (base, asked) = site(vec![
+            (503, FULL_ANSWER),
+            (200, MADE),
+            (200, THREAD),
+            (503, FULL_ANSWER),
+        ]);
+        let make = || create(&base, dir.path(), Some("t"), "help", "0.1.30", 1);
+        assert_eq!(make().unwrap_err(), want);
+        assert!(kept(dir.path()).unwrap().is_empty());
+        make().unwrap();
+        assert_eq!(send(&base, dir.path(), 7, "Thanks").unwrap_err(), want);
+        assert_eq!(asked.iter().count(), 4);
     }
 
     #[test]
