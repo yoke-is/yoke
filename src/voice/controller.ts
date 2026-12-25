@@ -93,7 +93,7 @@ export interface ControllerOptions {
   /** Rejecting hands the words back to the draft, unless `handOff()` ran meanwhile:
    *  then the draft is another conversation's and the words are the caller's to keep. */
   send: (text: string) => void | Promise<void>;
-  /** Whether Send may go with no words, because the message carries something else (an attachment). */
+  /** Whether the next Send can go without words; excludes items already being sent. */
   canSendEmpty?: () => boolean;
   /** Whether Send has to wait for the person to say where the words go: they stay in the draft,
    *  and neither Send, a pause nor a push to talk moves them until this is false. */
@@ -256,8 +256,8 @@ export class VoiceController {
   private hold: { heard: string; downAt: number; upAt: number | null } | null = null;
   /** The words of each segment held as not the owner's voice, oldest first. */
   private heldTexts: { text: string; unchecked?: Unchecked; places: string[] }[] = [];
-  /** A send is in flight. Another one asked for meanwhile runs when it settles (if it
-   *  succeeded), sending the draft as it stands then, as pressing Send would. */
+  /** A send is in flight. A later Send with new words or attachments waits for it to
+   *  succeed, then sends the current draft. */
   private sending = false;
   private sendQueued = false;
   /** `handOff()` is waiting for the last words: nothing is sent from this draft. */
@@ -1024,7 +1024,7 @@ export class VoiceController {
   private async doSend(): Promise<void> {
     if (this.handingOff) return;
     if (this.sending) {
-      this.sendQueued = true;
+      if (this.s.draft.trim() || this.o.canSendEmpty?.()) this.sendQueued = true;
       return;
     }
     const text = this.s.draft.trim();
