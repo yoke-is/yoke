@@ -243,8 +243,6 @@ const settled = new Set<string>();
 
 /** Which channel an item is in; undefined when that isn't known yet. */
 function placeOf(thread: string, i: Item): string | undefined {
-  // Something posted unasked is always in General.
-  if (i.key.startsWith("posted|")) return GENERAL;
   return channels?.of(thread, idOf(i)) ?? (settled.has(`${thread}|${idOf(i)}`) ? GENERAL : undefined);
 }
 const onScreen = (thread: string): OnScreen => (i) => {
