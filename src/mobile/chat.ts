@@ -115,6 +115,7 @@ export function createChat(deps: ChatDeps): Chat {
     const line = talkLine(v);
     heard.classList.toggle("problem", !!v.problem);
     if (heard.textContent !== line) heard.textContent = line;
+    fit();
   }
 
   /** Read an agent's messages that came since the last look. */
@@ -140,6 +141,8 @@ export function createChat(deps: ChatDeps): Chat {
     const can = !!s && canStop(s.link);
     sendButton.disabled = !can || !box.value.trim();
     holdButton.disabled = speakButton.disabled = !can;
+    // What is typed now would go with the words on their way, without a tap on Send.
+    box.readOnly = !!s && talk.sending() === s.project.id;
   }
 
   function send() {

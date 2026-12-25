@@ -179,7 +179,7 @@ describe("talking in the phone's chat", () => {
 
   it("what was let go to be sent goes to the project it was said in, once another is open", async () => {
     const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
-    const { chat, deps, type } = mount();
+    const { chat, deps, box, type } = mount();
     type("@eng1");
     const hold = [...chat.el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Push to Talk")!;
     hold.setPointerCapture = () => {};
@@ -189,14 +189,22 @@ describe("talking in the phone's chat", () => {
     now.mockReturnValue(2_000);
     let words = (_: { text: string; interrupted: boolean }) => {};
     deps.voice.stop.mockReturnValueOnce(new Promise((r) => (words = r)));
+    expect(box.readOnly).toBe(false);
     hold.dispatchEvent(new PointerEvent("pointerup", { button: 0 }));
+    // Typed now, it would go with what was said, unsent by the person.
+    expect(box.readOnly).toBe(true);
+    chat.update(base({ project: { id: "p2", name: "site" } }));
+    expect(box.readOnly).toBe(false);
+    chat.update(base());
+    expect(box.readOnly).toBe(true);
     chat.update(base({ project: { id: "p2", name: "site" } }));
     words({ text: "ship it", interrupted: false });
     await flush();
     now.mockRestore();
     expect(deps.send.mock.calls).toEqual([["p1", "@eng1 ship it"]]);
     chat.update(base());
-    expect(chat.el.querySelector("textarea")!.value).toBe("");
+    expect(box.value).toBe("");
+    expect(box.readOnly).toBe(false);
   });
 
   it("leaving the chat turns it off", async () => {

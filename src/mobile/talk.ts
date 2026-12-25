@@ -34,6 +34,8 @@ export interface TalkView {
 
 export interface Talk {
   view(): TalkView;
+  /** The chat whose words were let go but not sent yet: what is typed there goes with them. */
+  sending(): string | null;
   holdStart(): void;
   /** Let go: send what was said. */
   holdEnd(): void;
@@ -91,6 +93,7 @@ export function createTalk(d: TalkDeps): Talk {
   let quickEnds = 0;
   /** A recording being read to its end. A new start, or a reply read aloud, would cut it short, so they wait. */
   let stopping: Promise<unknown> | null = null;
+  let sending: string | null = null;
   /** The mic was asked for, so it has to be closed. */
   let asked = false;
 
@@ -152,6 +155,7 @@ export function createTalk(d: TalkDeps): Talk {
     const place = d.place();
     quiet();
     const seen = v.words;
+    sending = place;
     set({ phase: "finishing" });
     asked = false;
     const stop = d.voice.stop().catch(() => ({ text: seen, interrupted: false }));
@@ -159,7 +163,9 @@ export function createTalk(d: TalkDeps): Talk {
     const { text, interrupted } = await stop;
     if (stopping === stop) stopping = null;
     const words = text.trim() || seen.trim();
+    sending = null;
     if (words) d.send(place, words);
+    d.changed();
     // Whatever waited for this message mustn't open the mic or read aloud now.
     if (interrupted && (v.speak || heldAt !== null)) {
       cutOff("Something else took the sound, so talking stopped.");
@@ -214,6 +220,7 @@ export function createTalk(d: TalkDeps): Talk {
 
   return {
     view: () => v,
+    sending: () => sending,
     holdStart() {
       if (heldAt !== null) return;
       setAside();
