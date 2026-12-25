@@ -410,7 +410,7 @@ it('gives the changes the host sent only while the person is at the tab, which h
   } finally { vi.unstubAllGlobals(); bridge.dispose(); }
 });
 
-it.each([false, true])('leaves a stored browser room when admitted is %s', async (admitted) => {
+it.each([false, true])('leaves a stored browser room and tells its relay, when admitted is %s', async (admitted) => {
   const store = await BrowserStore.open(new IDBFactory());
   const sub = 'A', room = 'a'.repeat(32), relay = 'https://yoke.is';
   await store.signIn({ sub, name: sub, signedIn: true });
@@ -423,8 +423,8 @@ it.each([false, true])('leaves a stored browser room when admitted is %s', async
     token.mockClear();
     await bridge.invoke('guest_leave');
     expect(await store.rooms(sub)).toEqual([]);
-    if (admitted) expect(token).not.toHaveBeenCalled();
-    else await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: 'Bearer test' }, keepalive: true }));
+    // Someone let in may be leaving a project that has moved to the server since: only the relay knows.
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: 'Bearer test' }, keepalive: true }));
   } finally { bridge.dispose(); }
 });
 
