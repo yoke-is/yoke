@@ -241,6 +241,10 @@ describe("the note", () => {
     const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     min(60);
     seen.mockReturnValue("visible");
+    // Another app in front.
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    min(60);
+    vi.mocked(document.hasFocus).mockReturnValue(true);
     min(4);
     expect(sent("usage_noted")).toEqual([{ readable: false }]);
     min(1);

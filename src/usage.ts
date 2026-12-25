@@ -67,13 +67,15 @@ export async function startUsage(): Promise<void> {
   render();
 }
 
-/** Whether the note can be read now: asked of the page, since much else can come over it. */
+/** Whether the note can be read now, all of it: asked of the page, since much else can come over it.
+ *  Another app's window can too, and the page can't tell, so Yoke has to be in front. */
 function inSight(note: HTMLElement): boolean {
-  if (!note.isConnected || document.visibilityState !== "visible") return false;
-  const { left, right, top, bottom } = note.getBoundingClientRect();
-  const inset = 12;
-  return [[left + inset, top + inset], [right - inset, bottom - inset], [(left + right) / 2, (top + bottom) / 2]]
-    .every(([x, y]) => note.contains(document.elementFromPoint(x, y)));
+  if (!note.isConnected || document.visibilityState !== "visible" || !document.hasFocus()) return false;
+  return [...note.children].every((part) => {
+    const { left, right, top, bottom } = part.getBoundingClientRect();
+    return [left + 1, (left + right) / 2, right - 1].every((x) =>
+      [top + 1, (top + bottom) / 2, bottom - 1].every((y) => note.contains(document.elementFromPoint(x, y))));
+  });
 }
 
 function look() {

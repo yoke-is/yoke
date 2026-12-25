@@ -60,18 +60,27 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
     await updated.locator(".autonomy-review .dialog-x").click();
     await updated.locator(".usage-note").waitFor();
     assert.equal(await cards.count(), 1);
-    // Drawn under a dialog, the note isn't seen until the dialog is gone.
-    const under = await open("ask", 1180, () => addEventListener("DOMContentLoaded", () => {
+    // Drawn under a dialog, or with a small card over one paragraph, the note isn't seen until that is gone.
+    const dialog = () => addEventListener("DOMContentLoaded", () => {
       const d = document.createElement("dialog");
       d.id = "over";
       document.body.append(d);
       d.showModal();
-    }));
-    await under.locator(".usage-note").waitFor();
-    await under.waitForTimeout(2500);
-    assert.deepEqual(await told(under, "usage_noted"), [], "a note under a dialog isn't seen");
-    await under.evaluate(() => document.getElementById("over").remove());
-    await under.waitForFunction(() => globalThis.__usageCalls.some((c) => c.cmd === "usage_noted"));
+    });
+    const card = () => addEventListener("DOMContentLoaded", () => {
+      const d = document.createElement("div");
+      d.id = "over";
+      d.style.cssText = "position:fixed;right:0;width:200px;height:30px;top:170px;z-index:50;background:#fff";
+      document.body.append(d);
+    });
+    for (const [what, over] of Object.entries({ dialog, card })) {
+      const under = await open("ask", 1180, over);
+      await under.locator(".usage-note").waitFor();
+      await under.waitForTimeout(2500);
+      assert.deepEqual(await told(under, "usage_noted"), [], `a note under a ${what} isn't seen`);
+      await under.evaluate(() => document.getElementById("over").remove());
+      await under.waitForFunction(() => globalThis.__usageCalls.some((c) => c.cmd === "usage_noted"));
+    }
     // A "Turn off" that couldn't be saved stays on screen with its reason.
     const stuck = await open("stuck");
     await stuck.locator(".usage-note").getByRole("button", { name: "Turn off" }).click();
