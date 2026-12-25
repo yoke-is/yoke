@@ -152,8 +152,24 @@ pub struct Agent {
     pub boot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
+    /// The model and effort it was started with, for a message that wakes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Its conversation, as its runtime names it, which a message that wakes it goes on with.
+    /// One started before this was kept, or that never began its first turn, has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The ids its earlier runs had, oldest first: a message starts it again under a new id
+    /// ([`Agents::wake`]), in place of the run before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub was: Vec<String>,
     pub at: u64,
 }
+
+/// How many of an agent's earlier ids are kept, after its first.
+pub const WAS_KEPT: usize = 100;
 
 impl Agent {
     /// Whether it is starting or may still run, in `procs` (a [`tree::listed`]). `running`
@@ -230,6 +246,33 @@ fn claude() -> String {
     "claude".into()
 }
 
+/// What `agent.message` asks for: the agent's next turn.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Wake {
+    /// The agent, by its id now or any earlier run's.
+    pub agent: String,
+    pub text: String,
+    /// The level its person has it at now: it wakes at this one, not the one it last ran at.
+    pub autonomy: Option<Autonomy>,
+}
+
+impl Wake {
+    /// The start that wakes `a`: `a` as it was started, with the message as what it does next.
+    pub fn start(self, a: &Agent) -> Start {
+        Start {
+            name: a.name.clone(),
+            project: a.project.clone(),
+            folder: a.folder.clone(),
+            runtime: a.runtime.clone(),
+            prompt: self.text,
+            model: a.model.clone(),
+            effort: a.effort.clone(),
+            role: a.role,
+            autonomy: self.autonomy,
+        }
+    }
+}
+
 impl Start {
     pub fn check(&self) -> Result<(), String> {
         // Each of these goes on the runtime's command line: none may start like a flag.
@@ -270,15 +313,16 @@ impl Start {
         Ok(())
     }
 
-    /// What the runtime's adapter is asked to start, as agent `id`.
-    pub fn want<'a>(&'a self, id: &'a str) -> adapters::Want<'a> {
+    /// What the runtime's adapter is asked to start, as agent `id`, going on with the
+    /// conversation `resume` when there is one.
+    pub fn want<'a>(&'a self, id: &'a str, resume: Option<&'a str>) -> adapters::Want<'a> {
         adapters::Want {
             id,
             name: &self.name,
             folder: Path::new(&self.folder),
             model: self.model.as_deref(),
             effort: self.effort.as_deref(),
-            resume: None,
+            resume,
             access: access(self.autonomy),
             tools: tools_for(self.role),
         }
@@ -401,12 +445,19 @@ impl Agents {
         self.by_id.get(id)
     }
 
+    /// The id agent `id` has now: its own, or its latest run's when `id` is an earlier run's.
+    pub fn now(&self, id: &str) -> Option<&str> {
+        let own = self.by_id.get(id);
+        own.or_else(|| self.by_id.values().find(|a| a.was.iter().any(|w| w == id)))
+            .map(|a| a.id.as_str())
+    }
+
     /// Every agent as it is saved, without looking at what runs.
     pub fn saved(&self) -> impl Iterator<Item = &Agent> {
         self.by_id.values()
     }
 
-    /// Every agent, one `running` shown as `exited` once nothing of it runs. One still
+    /// Every agent, one `running` shown as `exited` once nothing of it may run. One still
     /// running from before the node restarted stays `running`, with Stop, until it ends: the node
     /// can't talk to it, but global Stop and the socket's agent check still count it.
     /// When this Mac's processes can't be listed, each agent is shown as it was saved.
@@ -434,7 +485,7 @@ impl Agents {
             .cloned()
             .map(|mut a| {
                 if let Some(procs) = &procs {
-                    if a.life == Life::Running && !a.runs(procs) {
+                    if a.life == Life::Running && !a.may_run(procs) {
                         a.life = Life::Exited;
                     }
                 }
@@ -472,8 +523,9 @@ impl Agents {
     }
 
     /// Whether anything agent `id` started may still run, whatever its saved life: its session, a
-    /// process carrying its tag wherever it went, or a spawn not yet confirmed. When this Mac's
-    /// processes can't be listed, it may.
+    /// process carrying its tag wherever it went, or a spawn not yet confirmed; for one saved as
+    /// running, its own pid too, which a listing can skip. When this Mac's processes can't be
+    /// listed, it may.
     pub fn may_still_run(&self, id: &str) -> bool {
         let Some(a) = self.by_id.get(id) else {
             return false;
@@ -484,7 +536,9 @@ impl Agents {
         let Some(procs) = (self.listed)().filter(|p| !p.is_empty()) else {
             return true;
         };
-        a.session_runs(&procs) || a.tag.is_some() && tree::tagged_runs(&procs, a.tag())
+        a.session_runs(&procs)
+            || a.tag.is_some() && tree::tagged_runs(&procs, a.tag())
+            || a.life == Life::Running && a.leader_may_run()
     }
 
     /// Read this Mac's processes from `listed` from now on.
@@ -578,6 +632,21 @@ impl Agents {
     /// is started with, which this returns. Output an earlier agent left under this id goes: it
     /// may be of another project, and would be taken for this agent's.
     pub fn begin(&mut self, id: &str, s: &Start) -> io::Result<String> {
+        self.put(id, s, None)
+    }
+
+    /// [`Agents::begin`] for an agent that ended, `from`, started again as `id` to go on with its
+    /// conversation: it takes `from`'s place, so the agent is listed once. The files of a run that
+    /// a message started go with it; its first run's stay.
+    pub fn wake(&mut self, id: &str, s: &Start, from: &Agent) -> io::Result<String> {
+        let tag = self.put(id, s, Some(from))?;
+        if !from.was.is_empty() {
+            let _ = fs::remove_dir_all(self.dir.join(&from.id));
+        }
+        Ok(tag)
+    }
+
+    fn put(&mut self, id: &str, s: &Start, from: Option<&Agent>) -> io::Result<String> {
         match fs::remove_file(self.output(id)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -586,6 +655,15 @@ impl Agents {
         getrandom::getrandom(&mut b).map_err(io::Error::other)?;
         let token: String = b.iter().map(|x| format!("{x:02x}")).collect();
         let tag = format!("{id}.{token}");
+        let mut was = Vec::new();
+        if let Some(from) = from {
+            was.extend(from.was.iter().cloned());
+            was.push(from.id.clone());
+            if was.len() > WAS_KEPT + 1 {
+                was.drain(1..was.len() - WAS_KEPT);
+            }
+        }
+        let before = from.and_then(|from| self.by_id.remove(&from.id));
         self.by_id.insert(
             id.into(),
             Agent {
@@ -602,10 +680,21 @@ impl Agents {
                 started: None,
                 boot: None,
                 code: None,
+                model: s.model.clone(),
+                effort: s.effort.clone(),
+                session: from.and_then(|from| from.session.clone()),
+                was,
                 at: now_secs(),
             },
         );
-        self.save()?;
+        if let Err(e) = self.save() {
+            // Nothing is started then, so the run before keeps its place.
+            if let Some(before) = before {
+                self.by_id.remove(id);
+                self.by_id.insert(before.id.clone(), before);
+            }
+            return Err(e);
+        }
         Ok(tag)
     }
 
@@ -619,6 +708,15 @@ impl Agents {
             a.started = Some(leader.start);
             a.boot = tree::boot_id().map(str::to_owned);
             a.at = now_secs();
+        }
+        self.save()
+    }
+
+    /// Keep the name agent `id`'s runtime gives its conversation.
+    pub fn set_session(&mut self, id: &str, session: &str) -> io::Result<()> {
+        match self.by_id.get_mut(id) {
+            Some(a) if a.session.as_deref() != Some(session) => a.session = Some(session.into()),
+            _ => return Ok(()),
         }
         self.save()
     }
@@ -703,13 +801,16 @@ impl Agent {
     }
 
     /// Whether its own pid may still be its leader, asked of the kernel directly: a listing skips a
-    /// process it can't read. A pid whose start can't be read, or that has no start saved to
-    /// compare, may be.
+    /// process it can't read. It leads its own session, as every agent's does, so a pid that
+    /// another program has now and that leads none isn't. One that can't be read may be, and so may
+    /// one that leads a session when no start was saved to compare.
     fn leader_may_run(&self) -> bool {
         !self.earlier_boot()
             && self.pid.is_some_and(|pid| {
                 tree::running(pid)
-                    && tree::started(pid).is_none_or(|now| self.started.is_none_or(|s| s == now))
+                    && tree::info(pid).is_none_or(|now| {
+                        now.sid == pid && self.started.is_none_or(|s| s == now.start)
+                    })
             })
     }
 }
@@ -1187,6 +1288,10 @@ fn send(out: &Mutex<UnixStream>, reply: &Message) -> io::Result<()> {
 pub const UNLISTED: &str =
     "Stop ended nothing: this Mac's processes couldn't be listed, so the node can't tell what of the agent runs. Try Stop again.";
 
+/// Why a Stop fails when the listing skipped the agent's own process and it can't be read alone.
+pub const UNREAD: &str =
+    "Stop ended nothing: the node couldn't read the agent's own process, which may still be running. Try Stop again.";
+
 /// End `a`'s whole process tree: its four-way outcome, and whether nothing of it runs after.
 /// An agent that already exited may have left processes in its session; those end too.
 /// Errs, ending nothing, when this Mac's processes can't be listed.
@@ -1199,7 +1304,19 @@ pub fn stop(a: Option<&Agent>, grace: Duration) -> Result<(Outcome, bool), &'sta
 pub(super) fn stop_listing(
     a: Option<&Agent>,
     grace: Duration,
+    listed: impl FnMut() -> Option<Vec<tree::Proc>>,
+) -> Result<(Outcome, bool), &'static str> {
+    stop_reading(a, grace, listed, tree::info)
+}
+
+/// [`stop_listing`], with the agent's own process read from `info` when the listing skipped it.
+/// Errs too, ending nothing, when nothing of a running agent is found but its own pid, which can't
+/// be read, still runs.
+pub(super) fn stop_reading(
+    a: Option<&Agent>,
+    grace: Duration,
     mut listed: impl FnMut() -> Option<Vec<tree::Proc>>,
+    info: impl Fn(i32) -> Option<tree::Proc>,
 ) -> Result<(Outcome, bool), &'static str> {
     let Some(a) = a else {
         return Ok((Outcome::NotFound, true));
@@ -1215,7 +1332,16 @@ pub(super) fn stop_listing(
     // With no listing every check below reads "nothing runs", which would answer
     // already_finished while the agent still runs. A real listing holds the node itself, so an
     // empty one failed too.
-    let procs = listed().filter(|p| !p.is_empty()).ok_or(UNLISTED)?;
+    let mut procs = listed().filter(|p| !p.is_empty()).ok_or(UNLISTED)?;
+    // A listing skips a process it couldn't read just then, so the agent's own is read again. With
+    // no start saved, nothing would tell it from another program given the same pid since.
+    let mut skipped = !procs.iter().any(|p| p.pid == pid);
+    if skipped {
+        if let Some(p) = info(pid).filter(|_| a.started.is_some()) {
+            procs.push(p);
+            skipped = false;
+        }
+    }
     if a.life == Life::Running && a.leads(&procs) {
         return Ok((Outcome::Cancelled, tree::end(pid, Some(a.tag()), grace)));
     }
@@ -1228,8 +1354,15 @@ pub(super) fn stop_listing(
     } else {
         tagged_root(&procs, a.tag()).map(|p| p.pid)
     };
+    // Its own process may run, yet nothing shows that the pid is still this agent's, so it isn't
+    // signalled, and the agent isn't said to have ended.
+    let unsure = skipped && a.life == Life::Running && root != Some(pid) && a.leader_may_run();
     let Some(root) = root else {
-        return Ok((Outcome::AlreadyFinished, true));
+        return if unsure {
+            Err(UNREAD)
+        } else {
+            Ok((Outcome::AlreadyFinished, true))
+        };
     };
     // One still listed as running is by what it left, though its own process has ended.
     let outcome = if a.life == Life::Running {
@@ -1237,7 +1370,9 @@ pub(super) fn stop_listing(
     } else {
         Outcome::AlreadyFinished
     };
-    Ok((outcome, tree::end(root, Some(a.tag()), grace)))
+    let ended = tree::end(root, Some(a.tag()), grace);
+    // Ending the rest may have found its own process by its tag, or it may have ended meanwhile.
+    Ok((outcome, ended && !(unsure && a.leader_may_run())))
 }
 
 /// The process that shows the unconfirmed agent `a` did start, in `procs`: it carries `a`'s own

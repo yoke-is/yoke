@@ -39,7 +39,7 @@ async function load() {
   const chat = await import("../chat");
   const { agents } = await import("../agents");
   agents.aliases = { p: { "codex-1": "Builder" } };
-  const view = await import("./chatView");
+  const view = await import("./threadTestHelpers");
   return { ...chat, draw: () => view.chatView(p as never) };
 }
 
@@ -104,7 +104,7 @@ describe("@ a cook", () => {
     }
     expect(pills(asCollaborator, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asCollaborator, "g1")).toEqual(["@codex-1", "@AD"]);
-    const { knownMentions } = await import("./chatView");
+    const { knownMentions } = await import("./threadTestHelpers");
     // Then the groups, and the room's people, here only the guest themself.
     expect(knownMentions(p as never).map((x) => x.handle)).toEqual(["AD", "yoke", "codex-1", "claude-1", "all", "all-people", "all-agents", "Sam"]);
   });
@@ -160,13 +160,13 @@ describe("@ a cook", () => {
     Object.assign(app.state, { role: "guest", joined: { access: "collaborator" } });
     let m = await load();
     expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(false);
-    expect(m.chat.sendError.get("p")).toMatch(/^Only an Owner can steer/);
+    expect(m.chat.sendError.get("p")).toMatch(/^Only an Admin can steer/);
     expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
     Object.assign(app.state, { joined: { access: "owner" } });
     vi.resetModules();
     m = await load();
     expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(false);
-    expect(m.chat.sendError.get("p")).toMatch(/^The host approves each request to their agents first/);
+    expect(m.chat.sendError.get("p")).toMatch(/^The owner approves each request to their agents first/);
     expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
   });
 
@@ -274,11 +274,11 @@ describe("@ a cook", () => {
 
   // "Go on" is a steer: it shows to the host and an admitted Owner, and to no one else.
   it.each([
-    ["the host", null, {}, true],
-    ["an Owner", "owner", {}, true],
-    ["an Owner not let in yet", "owner", { admitted: false }, false],
+    ["the owner", null, {}, true],
+    ["an Admin", "owner", {}, true],
+    ["an Admin not let in yet", "owner", { admitted: false }, false],
     ["a removed Owner", "owner", { removed: true }, false],
-    ["an Owner in a browser", "owner", {}, false, true],
+    ["an Admin in a browser", "owner", {}, false, true],
     ["a Collaborator", "collaborator", {}, false],
     ["a Viewer", "viewer", {}, false],
   ] as [string, string | null, object, boolean, boolean?][])("offers the way back after an interrupt to %s only if they may steer", async (_, access, room, steers, browser = false) => {

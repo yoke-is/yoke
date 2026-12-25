@@ -8,7 +8,7 @@ export interface Attachment {
   thumb?: string;
   /** A readable image persisted with the message, independent of the source file. */
   image?: string;
-  /** The id of the sketch this is the picture of, which the Library keeps once it is sent. */
+  /** The id of the sketch this is the picture of, which the Library keeps once. */
   sketch?: string;
 }
 
@@ -60,6 +60,11 @@ export function isCapturedScreenshot(file: SentFile): boolean {
   const name = path.slice(path.lastIndexOf("/") + 1);
   if (/\/yoke-shots\/Screenshot-[0-9A-HJKMNP-TV-Z]+\.png$/.test(path)) return true;
   return REMOTE_COPY.test(name) && /^Screenshot-[0-9A-HJKMNP-TV-Z]{26}\.png$/.test(fileName(path));
+}
+
+/** The id of the sketch whose picture is at `path`, also when copied to another Mac. */
+export function sketchId(path = ""): string | undefined {
+  return /(?:\/|-)Sketch-([0-9A-HJKMNP-TV-Z]{26})\.png$/.exec(path)?.[1];
 }
 
 /** Whether `alt`, a picture's caption, names the file at `path` (whose copy on another Mac

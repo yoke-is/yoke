@@ -6,7 +6,7 @@ import { render, state } from "../app";
 import { agents } from "../agents";
 import { ago } from "../agoLogic";
 import { agentName, heldDetails, heldLine, stateWord } from "../agentLogic";
-import { atTip } from "../agentPrompts";
+import { atTip, leadAgents } from "../agentPrompts";
 import { recentActivity } from "../agentPanelLogic";
 import { firstLine } from "../attention";
 import { chat } from "../chat";
@@ -37,14 +37,22 @@ export function openAgentPanel(p: Project, cook: string): void {
   const view = state.selected ?? p.id;
   const shown = agentPanelFor(view);
   const same = shown?.project === p.id && shown.cook === cook;
-  openFor = same ? null : { view, project: p.id, cook, over: chatTaskRequest(view) };
-  if (openFor) {
-    putSettingsBehind(view);
-    hideAgentChatLog();
-    if (dmOpen(view)) closeDm();
-    if (personPanelShown(view)) closePersonPanel();
+  if (same) openFor = null;
+  else {
+    closeSidePanels(view);
+    openFor = { view, project: p.id, cook, over: chatTaskRequest(view) };
   }
   render();
+}
+
+/** Closes the agents' log, a conversation, and an agent's or a person's panel beside `view`, and puts a
+ *  channel's settings behind, for a panel that takes the column in their place. */
+export function closeSidePanels(view: string): void {
+  putSettingsBehind(view);
+  openFor = null;
+  hideAgentChatLog();
+  if (dmOpen(view)) closeDm();
+  if (personPanelShown(view)) closePersonPanel();
 }
 
 /** Closes the panel when `selected` isn't the project it opened beside, so coming back to that
@@ -91,7 +99,7 @@ function details(p: Project, a: AgentState, shown: string, view: string): HTMLEl
   const { bead, beadProject, first, named, doing } = agentWork(p, a, p.id !== view, view);
   // An agent held only at an optional tip reads as it does in the Agents panel, not as needing you.
   const tip = atTip(p, a.name);
-  const held = heldLine(a, tip);
+  const held = heldLine(a, tip, leadAgents(p).includes(a.name));
   const why = heldDetails(a, tip);
   const facts = [stateWord(a), a.role, modelText(a.model, a.effort)].filter(Boolean).join(" · ");
   const work = h("section", { class: "agent-panel-work" },
