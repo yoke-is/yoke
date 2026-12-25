@@ -101,5 +101,5 @@ html.scanning, html.scanning body { background: transparent; }
 .chat-send { min-height: 44px; padding: 0 16px; border-radius: 6px; background: var(--ink); color: var(--white); font-weight: 600; }
 .chat-send:disabled { background: var(--rule); color: var(--muted); }
 /* The keyboard covers the page rather than shrinking it: main.ts says how much is left to see. */
-.phone.chat { height: var(--seen, 100%); }
+.phone { height: var(--seen, 100%); }
 html.keyboard .chat-composer { padding-bottom: 8px; }

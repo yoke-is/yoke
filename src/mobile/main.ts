@@ -421,7 +421,7 @@ document.addEventListener("visibilitychange", () => {
   refreshInbox();
   chat.refresh();
 });
-// The keyboard covers the page: the chat takes the height left above it, so its text box stays in sight.
+// The keyboard covers the page: leave the visible height to the phone and keep its editor in sight.
 const seen = window.visualViewport;
 seen?.addEventListener("resize", () => {
   const covered = window.innerHeight - seen.height > 100;
@@ -430,6 +430,9 @@ seen?.addEventListener("resize", () => {
   else document.documentElement.style.removeProperty("--seen");
   // iOS scrolls the page to the text box itself, which would push the header off the top.
   window.scrollTo(0, 0);
+  if (covered && document.activeElement?.closest(".inbox-detail")) {
+    document.activeElement.closest(".inbox-detail")?.querySelector(".inbox-actions")?.scrollIntoView({ block: "nearest" });
+  }
 });
 const launchTurn = accountTurn;
 invoke<Account>("account_state").then(

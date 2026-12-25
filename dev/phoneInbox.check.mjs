@@ -155,13 +155,31 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.getByRole('button', { name: 'Garden plan' }).tap();
     await page.getByRole('textbox', { name: 'Message', exact: true }).waitFor();
     await page.getByRole('button', { name: 'Projects', exact: true }).tap();
+    await page.evaluate(async () => {
+      window.core.mirror.projects = [{ id: 'garden-again', name: 'Garden plan', agents: [] }];
+      await window.core.pulse();
+    });
+    await page.getByRole('button', { name: 'Garden plan' }).tap();
+    await page.getByRole('textbox', { name: 'Message', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Projects', exact: true }).tap();
     await page.getByRole('button', { name: 'Inbox', exact: true }).tap();
     assert.equal(await box.inputValue(), 'Keep this draft across Projects', 'Projects chat and Inbox keep their own editors');
     assert.deepEqual(errors, []);
-    if (process.env.YOKE_PHONE_NAV_ONLY) {
-      console.log(`${name}: Projects chat round trip preserves the Inbox draft`);
-      continue;
+    await box.tap();
+    await page.evaluate(() => {
+      Object.defineProperty(window.visualViewport, 'height', { configurable: true, get: () => window.innerHeight - 336 });
+      window.visualViewport.dispatchEvent(new Event('resize'));
+    });
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    for (const field of [box, page.getByRole('button', { name: 'Comment', exact: true })]) {
+      const bounds = await field.boundingBox();
+      assert.ok(bounds.y + bounds.height <= 844 - 336, `${name}: Inbox comment controls stay above the keyboard`);
     }
+    await shot('keyboard');
+    await page.evaluate(() => {
+      Object.defineProperty(window.visualViewport, 'height', { configurable: true, get: () => window.innerHeight });
+      window.visualViewport.dispatchEvent(new Event('resize'));
+    });
     await box.fill('');
 
     const scrolling = await page.evaluate(async () => {

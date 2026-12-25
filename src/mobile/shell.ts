@@ -125,7 +125,7 @@ function page(s: ShellState, act: ShellActions): HTMLElement {
       ...(s.control?.projects ?? []).map((p) => {
         const l = projectLine(p);
         const row = [h("span", { class: "row-title" }, l.name), h("span", { class: "row-detail" }, l.detail)];
-        return h("li", {}, button(row, () => act.open(p.id), "row-open"));
+        return h("li", { "data-project": p.id }, button(row, () => act.open(p.id), "row-open"));
       }),
     );
   }
