@@ -109,6 +109,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'server_withdraw': await p.call('DELETE', `/invites/${args.invite}`); return undefined;
       case 'server_admit': await p.admit(args.member); return undefined;
       case 'server_remove': await p.remove(args.member); return undefined;
+      case 'server_stop_task': return p.lease(args.bead, 'stop');
+      case 'server_allow_task': await p.lease(args.bead, 'allow'); return undefined;
       case 'room_task_changes': return null;
       case 'guest_leave':
         if (!p.view().removed) await p.write('POST', '/leave', {});
@@ -229,12 +231,12 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     if (server && !global.includes(cmd) && (args.id == null || args.id === server.id)) return await onServer(server, cmd, args) as T;
     switch (cmd) {
       case 'app_mode': {
-        // As the Mac app does, open on a project: the one this tab had open, else the first. An invite waiting shows first.
+        // As the Mac app does, open on a project: the one this tab had open, else the first. An invite waiting shows above it.
         if (!room && !server && !args.stay) {
-          const { projects, invites } = await listMine(person);
+          const { projects } = await listMine(person);
           const last = typeof sessionStorage === 'undefined' ? null : sessionStorage.getItem(LAST);
           const here = projects.filter(p => p.onServer !== false);
-          const first = here.find(p => p.project === last) ?? (invites.length ? undefined : here.find(p => p.admitted));
+          const first = here.find(p => p.project === last) ?? here.find(p => p.admitted);
           if (first) await openServer(first, person).catch(() => {});
         }
         result = { mode: 'guest', room: server?.view() ?? room?.view() ?? null }; break;
