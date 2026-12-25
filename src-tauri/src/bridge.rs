@@ -2016,6 +2016,8 @@ impl KitchenBridge {
             }
             _ => body,
         };
+        // Looked at before the last check of the global stop. What is kept to go again stays whole.
+        let dressed = self.dress(&k, agent, &body);
         if project.kitchen.host != LOCAL {
             crate::remote_recovery::running(self).map_err(|e| {
                 if author.role == Role::Guest {
@@ -2026,12 +2028,12 @@ impl KitchenBridge {
             })?;
         }
         let joined = person
-            .then(|| self.join_waiting(&k, project, agent, id, &body, thread))
+            .then(|| self.join_waiting(&k, project, agent, id, (&body, &dressed), thread))
             .flatten();
         let sent = match joined {
             Some(sent) => sent,
             None => {
-                let sent = self.queue_message(&k, agent, id, &body)?;
+                let sent = self.queue_message(&k, agent, id, &dressed)?;
                 if let Some(ticket) = sent.ticket_id().filter(|_| person) {
                     if let Err(e) = crate::waiting::set_last_ticket(
                         self.store.dir(),
@@ -2147,6 +2149,35 @@ impl KitchenBridge {
             })
     }
 
+    /// `body` without its standing instructions when `agent`'s conversation has them already, else
+    /// whole ([`crate::standing`]). Best effort: a look that fails sends them again.
+    fn dress(&self, k: &KitchenRef, agent: &str, body: &str) -> String {
+        let Some(parts) = crate::standing::parts(body) else {
+            return body.to_string();
+        };
+        let root = (k.host == LOCAL).then(|| self.local_kitchen_root());
+        let script = crate::standing::look_script(root.as_deref(), &k.name, agent, &parts);
+        match self.run_script(&k.host, &script) {
+            Ok(out) => crate::standing::dress(body, &crate::standing::Look::read(&out.stdout)),
+            Err(e) => {
+                crate::report::record(&format!(
+                    "standing instructions sent again: {agent}'s conversation couldn't be read: {e}"
+                ));
+                body.to_string()
+            }
+        }
+    }
+
+    fn local_kitchen_root(&self) -> String {
+        #[cfg(test)]
+        if let Some(home) = &self.local_home {
+            return home.join(".kitchen").to_string_lossy().into_owned();
+        }
+        crate::account_launch::kitchen_root()
+            .to_string_lossy()
+            .into_owned()
+    }
+
     fn queue_message(
         &self,
         kitchen: &KitchenRef,
@@ -2171,13 +2202,14 @@ impl KitchenBridge {
     /// A person's message that joins their last one to `agent`, while that is still a queued
     /// ticket, in the agent's waiting folder ([`crate::waiting`]): kept here first, then written
     /// there. `None` when there is no such ticket, or anything fails: it goes as its own ticket.
+    /// `body` is kept whole; the folder gets it `dressed` for the agent ([`Self::dress`]).
     fn join_waiting(
         &self,
         k: &KitchenRef,
         project: &Project,
         agent: &str,
         id: &str,
-        body: &str,
+        (body, dressed): (&str, &str),
         thread: &str,
     ) -> Option<Sent> {
         let dir = self.store.dir();
@@ -2199,7 +2231,7 @@ impl KitchenBridge {
         };
         let at = entry.at;
         crate::waiting::keep(dir, entry).ok()?;
-        if let Err(e) = self.write_waiting(k, &project.id, agent, at, id, body) {
+        if let Err(e) = self.write_waiting(k, &project.id, agent, at, id, dressed) {
             crate::report::record(&format!(
                 "waiting messages: {id} went as its own ticket: {e}"
             ));
@@ -2257,7 +2289,8 @@ impl KitchenBridge {
         if !matches!(crate::waiting::set_copied(dir, e, Copied::Maybe), Ok(true)) {
             return;
         }
-        let written = self.write_waiting(k, &e.project, &e.agent, e.at, &e.id, &e.body);
+        let body = self.dress(k, &e.agent, &e.body);
+        let written = self.write_waiting(k, &e.project, &e.agent, e.at, &e.id, &body);
         // Cancelled, or sent again, while it was being written. One that joined another ticket
         // meanwhile has its own file under this name.
         let stale = !crate::waiting::is_kept(dir, e)
@@ -2367,9 +2400,10 @@ impl KitchenBridge {
         e: &crate::waiting::Entry,
     ) -> Result<Option<String>> {
         let k = self.kitchen_of(project)?;
+        let body = self.dress(&k, &e.agent, &e.body);
         crate::remote_recovery::running(self)
             .map_err(|err| BridgeError::NotDelivered(err.to_string()))?;
-        let sent = self.queue_message(&k, &e.agent, &e.id, &e.body)?;
+        let sent = self.queue_message(&k, &e.agent, &e.id, &body)?;
         let ticket = sent.ticket_id();
         if let Some(t) = &ticket {
             let _ = crate::waiting::set_last_ticket(self.store.dir(), &project.id, &e.agent, t);
