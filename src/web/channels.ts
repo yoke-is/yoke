@@ -123,9 +123,10 @@ export function channelRefusal(record: RoomRecord, channel?: string, cook?: stri
 export const readsDue = (record: RoomRecord, now: number) =>
   record.reads_said === undefined || Math.abs(now - record.reads_said) >= READS_EVERY;
 
-/** The frame that tells the host's app this one can read private channels. */
+/** The frame that tells the host's app this one can read private channels. `browser`: the person's
+ *  Mac speaks under the same member id, and this must not pass for its word. */
 export function readsFrame(record: RoomRecord, host: string) {
   const id = `dc-${encode(crypto.getRandomValues(new Uint8Array(12)))}`;
-  const said = new TextEncoder().encode(JSON.stringify({ kind: 'reads', from: record.member, to: host }));
+  const said = new TextEncoder().encode(JSON.stringify({ kind: 'reads', from: record.member, to: host, browser: true }));
   return { v: 1, type: 'dm', to: host, body: seal(parseKey(record.key)!, 'guest', 'dm', record.room, id, said) };
 }

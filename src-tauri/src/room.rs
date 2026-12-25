@@ -4511,17 +4511,19 @@ impl HostRoom {
                 }
                 Vec::new()
             }
-            Ok(dm::Sealed::Reads { asks, .. }) => {
+            Ok(dm::Sealed::Reads { asks, browser, .. }) => {
                 let reads = self.room.channel_readers.insert(from.into());
-                // One who went back to an older Yoke doesn't take them any more.
-                let changed = match asks {
-                    true => self.room.ask_refusers.remove(from),
-                    false => self.room.ask_refusers.insert(from.into()),
+                // One who went back to an older Yoke doesn't take them any more. A browser is signed
+                // in as the same member, beside their Mac, and changes nothing here.
+                let changed = match (browser, asks) {
+                    (true, _) => false,
+                    (false, true) => self.room.ask_refusers.remove(from),
+                    (false, false) => self.room.ask_refusers.insert(from.into()),
                 };
                 if reads || changed {
                     self.persist();
                 }
-                if asks {
+                if asks && !browser {
                     self.resend_unheard(from);
                 }
                 Vec::new()

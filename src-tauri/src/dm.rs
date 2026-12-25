@@ -71,6 +71,9 @@ pub enum Sealed {
         /// It also takes messages for that person's own agents (`Ask`).
         #[serde(default)]
         asks: bool,
+        /// It is a browser, which runs no agents: its `asks` says nothing of that person's Mac.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        browser: bool,
     },
     /// From the host's app, to the person whose own agent it names: a message for that agent.
     Ask(Ask),

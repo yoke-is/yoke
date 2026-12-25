@@ -918,6 +918,7 @@ fn sam_says_reads(t: &mut Two, asks: bool) {
         from: "m1".into(),
         to: "host-1".into(),
         asks,
+        browser: false,
     };
     let frame = crate::dm::seal(&t.g.lock().unwrap().key, Sender::Guest, ROOM, &said);
     for f in relayed(vec![frame], "m1", &mut t.seq) {
@@ -969,6 +970,48 @@ fn a_host_that_updates_first_sends_again_once_the_owner_updates_and_not_to_a_yok
     t.trade();
     sam_says_reads(&mut t, true);
     assert!(t.h.settle_asked(now_ms(), &t.sous).0.is_empty());
+}
+
+/// Sam opens the project in a browser: what `readsFrame` in `src/web/channels.ts` says, under the
+/// same member id as Sam's Mac.
+fn sams_browser_says_it_reads(t: &mut Two) {
+    let said = serde_json::json!({"kind": "reads", "from": "m1", "to": "host-1", "browser": true});
+    let body = t.g.lock().unwrap().key.seal(
+        Sender::Guest,
+        "dm",
+        ROOM,
+        "dc-1",
+        said.to_string().as_bytes(),
+    );
+    let frame = Frame {
+        kind: "dm".into(),
+        body: Some(body),
+        ..Default::default()
+    };
+    for f in relayed(vec![frame], "m1", &mut t.seq) {
+        t.h.on_frame(f, &t.sous, &t.relay);
+    }
+}
+
+#[test]
+fn an_owner_who_opens_the_project_in_a_browser_still_gets_messages_for_their_agent() {
+    let mut t = Two::new();
+    sams_browser_says_it_reads(&mut t);
+    let node = FakeNode::new(true);
+    t.kim_asks("how is the build?", None).unwrap();
+    t.step(&node);
+    assert_eq!(node.words(), ["how is the build?"]);
+}
+
+#[test]
+fn a_browser_doesnt_make_an_older_yoke_take_messages() {
+    let mut t = Two::new();
+    sam_says_reads(&mut t, false);
+    sams_browser_says_it_reads(&mut t);
+    assert_eq!(
+        t.kim_asks("hi", None).unwrap_err(),
+        "Sam's agent can't take messages until Sam opens the newest Yoke."
+    );
 }
 
 #[test]

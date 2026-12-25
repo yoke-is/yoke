@@ -348,7 +348,7 @@ async function checkChannels(browser, name, dir, viewport) {
     await thread.getByText('The pricing page is ready to check.').waitFor({ state: 'detached' });
     assert.equal(await page.getByText('support role').count(), 0, 'a channel they are not in never shows');
     const reads = calls.sent.filter(f => f.type === 'dm').map(f => ({ to: f.to, ...guestSaid(f) }));
-    assert.deepEqual(reads, [{ to: 'smoke-host', kind: 'reads', from: member }]);
+    assert.deepEqual(reads, [{ to: 'smoke-host', kind: 'reads', from: member, browser: true }]);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing runs off the window');
     assert.deepEqual(errors, []);
     assert.deepEqual(unexpected, []);
