@@ -290,6 +290,21 @@ describe("a mention in a channel that isn't on screen", () => {
     expect(badge()).toBeUndefined();
   });
 
+  it.each(["general", "design"])("keeps an agent's posts in their recorded channels while %s is open", async (shown) => {
+    const { note, see } = await open("host");
+    channels.shown.mockReturnValue(shown);
+    placed.g = "general";
+    placed.d = "design";
+    note([posted("g", "@Mark general"), posted("d", "@Mark design")]);
+    const elsewhere = shown === "general" ? "Design review: @Mark design" : "General: @Mark general";
+    expect(toast.mock.calls).toEqual([[`Concierge mentioned you in #${elsewhere}`, { plain: true }]]);
+    see();
+    expect(badge()).toEqual({ count: 1 });
+    channels.shown.mockReturnValue(shown === "general" ? "design" : "general");
+    see();
+    expect(badge()).toEqual({ count: null });
+  });
+
   it("reads the channels again for a message with none recorded, and tells it once", async () => {
     const { note } = await open("host");
     let read = () => {};
@@ -362,7 +377,7 @@ describe("a mention in a channel that isn't on screen", () => {
     expect(toast).not.toHaveBeenCalled();
     channels.shown.mockReturnValue("design");
     note([said("a", "@Mark one"), said("b", "@Mark two"), posted("p", "@Mark three")]);
-    expect(toast.mock.calls).toEqual([["Concierge mentioned you in #General: @Mark three", { plain: true }]]);
+    await vi.waitFor(() => expect(toast.mock.calls).toEqual([["Concierge mentioned you in #General: @Mark three", { plain: true }]]));
   });
 });
 
