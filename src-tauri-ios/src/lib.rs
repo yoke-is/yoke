@@ -419,6 +419,7 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_yoke_web_auth::init())
         .plugin(tauri_plugin_yoke_push::init())
+        .plugin(tauri_plugin_yoke_voice::init())
         .manage(push)
         .manage(session.clone())
         .manage(pairing.clone())

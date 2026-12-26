@@ -106,6 +106,10 @@ jobs:
           xcodebuild -list
           # A package with several products gets one scheme per product; only <package>-Package runs the test targets.
           xcodebuild -scheme tauri-plugin-yoke-push-Package -destination "platform=iOS Simulator,id=$udid" -resultBundlePath "$GITHUB_WORKSPACE/evidence/ios/apns-unit-tests.xcresult" test CODE_SIGNING_ALLOWED=NO
+      - name: Voice unit tests on the simulator
+        run: |
+          cd src-tauri-ios/plugins/voice/ios
+          xcodebuild -scheme tauri-plugin-yoke-voice-Package -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" -resultBundlePath "$GITHUB_WORKSPACE/evidence/ios/voice-unit-tests.xcresult" test CODE_SIGNING_ALLOWED=NO
       - name: Phone Rust unit tests
         working-directory: src-tauri-ios
         run: cargo test --locked
