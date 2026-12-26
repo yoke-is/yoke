@@ -24,7 +24,8 @@ import { controlContext, factsContext, withContext } from "../context";
 import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
 import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
-import { splitChannelTags } from "../channelsLogic";
+import { channelTag, splitChannelTags } from "../channelsLogic";
+import { filedPosts } from "../filedPostLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
@@ -972,7 +973,7 @@ const kept = new Map<string, { world: string; turns: Map<string, Kept> }>();
 function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Turn, group: TurnGroup) => Kept; done: () => void } {
   const roster = rosterOf(p);
   // Image reactions and replies are events elsewhere in the thread. Each change sets a new array.
-  const world = `${identity(chat.threads.get(p.id))} ${worldKey(p, known, roster)}`;
+  const world = `${identity(chat.threads.get(p.id))} ${worldKey(p, known, roster)} ${JSON.stringify(channelsOf(p.id).placed)}`;
   // Anything else changed: every turn is drawn anew, and one that comes out as it was keeps its nodes.
   const drawn = kept.get(place);
   const last = drawn?.world === world ? drawn.turns : undefined;
@@ -1777,7 +1778,20 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   const named = new Set(filed.length ? t.replies.flatMap((r) => beadIdsIn(r.text, filed)) : []);
   const unnamed = filed.filter((id) => !named.has(id));
   if (t.answered && unnamed.length) {
-    f.append(h("div", { class: "working note filed" }, grouped ? `For ${name}, filed as ` : "Filed as ", ...unnamed.flatMap((id, i) => [i ? " " : "", beadChip(id, t.to)])));
+    const line = h("div", { class: "working note filed" }, grouped ? `For ${name}, filed as ` : "Filed as ", ...unnamed.flatMap((id, i) => [i ? " " : "", beadChip(id, t.to)]));
+    const explanations = () => t.to === p.id ? filedPosts(t, unnamed, chatTurns(p), channelsOf(p.id)) : [];
+    for (const post of explanations()) {
+      const tag = channelTag(post.channel.name);
+      const link = messagePill(`${post.id}#0`, key => {
+        if (!explanations().some(now => now.id === post.id)) { render(); return; }
+        showInChat(p.id, key);
+      });
+      link.classList.add("filed-post-link");
+      link.title = `${link.textContent}. Read the follow-up in ${tag}`;
+      link.setAttribute("aria-label", link.title);
+      line.append(` · Follow-up in ${tag} `, link);
+    }
+    f.append(line);
   }
   // How far the ask has got, from the tasks filed for it; a reply alone never says done.
   const marks = chat.beadMarks.get(t.to);
