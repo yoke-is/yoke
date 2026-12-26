@@ -1252,16 +1252,17 @@ function step(s: Scroller) {
   else if (s.fromBottom !== null) readEarlier(s);
   const place = placeNow(s);
   let target: string | null = null;
-  const room = s.win.atBottom && s.fromBottom === null ? makeRoom(s) : 0;
+  const room = s.fromBottom === null ? makeRoom(s) : 0;
   keepingFocus(() => { target = next.show(); });
   s.restore = { ...place, target, refocus: next.refocus };
   if (target !== null) dropRoom(s);
   putBack(s, target === null ? room : 0);
 }
 
-/** Room below the thread for a step taken at the end, and how much; `pin` drops it. A thread that gets shorter
- *  (older turns leave the window as new ones come in) would otherwise be moved up by the browser,
- *  to a position: that undoes a scroll the page hasn't heard of, as a written one does. */
+/** Room below the thread for a step taken at the end or near it, and how much; `putBack` drops it. A
+ *  thread that gets shorter (older turns leave the window as new ones come in, or a waiting line
+ *  becomes a shorter bar) would otherwise be moved up by the browser, to a position: that undoes a
+ *  scroll the page hasn't heard of, as a written one does, and reads as the reader's own move. */
 function makeRoom({ el, col }: Scroller): number {
   if (!col) return 0;
   const before = el.scrollHeight;
@@ -1318,6 +1319,10 @@ function putBack(s: Scroller, room = 0) {
     s.anchor = restore.anchor && { ...restore.anchor, offset: restore.anchor.offset - moved };
     s.pinned = null;
     hold(s);
+    if (room) {
+      dropRoom(s);
+      s.top = s.el.scrollTop;
+    }
     // The redraw took that message away: keep the place by another from here on.
     if (s.anchor && !anchorIn(s.el, s.anchor)) s.anchor = topVisible(s.el);
   }
