@@ -1,4 +1,5 @@
-import { secretFor, verifyToken } from "./clerk";
+import { secretFor, verifiedAddresses, verifyToken } from "./clerk";
+import { markSignupSpent } from "./creditAccount";
 import { CloudflareError, takeDownAll } from "./deploy";
 import { jsonWithin } from "./body";
 import type { Env } from "./index";
@@ -35,7 +36,8 @@ export async function accountProjects(request: Request, env: Env): Promise<Respo
  * funded and there is no partner key), then their live previews and what
  * the relay kept for their deploys, then their place in projects others made, then the item links
  * shared from their rooms, then their Macs'
- * node keys, then their Clerk user. A failed step leaves the Clerk identity in place, so the same person can retry. */
+ * node keys, then, when their ledger had a sign-up grant, a claim on each of their verified
+ * mailboxes, then their Clerk user. A failed step leaves the Clerk identity in place, so the same person can retry. */
 export async function deleteAccount(request: Request, env: Env): Promise<Response> {
   if (request.method !== "DELETE") return answer("method_not_allowed", 405);
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
@@ -100,13 +102,18 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   }
   try {
     // Out of the projects they joined, read from the list each room adds them to (rooms from before
-    // that list, which they haven't opened since, aren't in it). Before the marker below clears the
-    // list, so a failed room stays on it for the retry.
+    // that list, which they haven't opened since, aren't in it), and out of those they left that keep
+    // their device chain or asked to join. A failed room stays on the list for the retry.
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user));
-    for (const { room } of await directory.notedProjects()) {
-      await env.ROOMS.get(env.ROOMS.idFromName(room)).forgetJoined(person.user);
-      // Off the list once done, so a retry after a failure goes on from there.
-      await directory.forgetProject(room);
+    // Again while the marker is refused: a room can note itself after it was cleared, or after the list was read.
+    for (let tries = 0; ; tries++) {
+      for (const { room, at, left } of await directory.notedRooms()) {
+        await env.ROOMS.get(env.ROOMS.idFromName(room)).forgetJoined(person.user, person.issuer);
+        // Off the list once done, so a retry after a failure goes on from there.
+        await directory.clearedRoom(room, at, left);
+      }
+      if (await directory.tryMarkDeleted()) break;
+      if (tries === 4) return answer("joined_projects_failed", 502);
     }
   } catch {
     return answer("joined_projects_failed", 502);
@@ -115,7 +122,6 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
     // Their shared item links go too: once the account is gone, no one could revoke them. The
     // marker covers rooms the directory doesn't list; the rooms it lists are cleared now.
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user));
-    await directory.markDeleted();
     const rooms = (await directory.rooms()).map(({ room }) => env.ROOMS.idFromName(room).toString());
     // Their videos are deleted now even in a room the directory doesn't list: no one may ask there again.
     for (const room of new Set([...rooms, ...await directory.videoRooms()])) {
@@ -129,6 +135,18 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
     await env.NODES.get(env.NODES.idFromName(person.user)).revokeAll();
   } catch {
     return answer("nodes_revoke_failed", 502);
+  }
+  try {
+    // A ledger granted before grants were claimed per mailbox claims its mailboxes now, so a new
+    // account at one of them starts without one. None to read once Clerk has deleted them (a retry).
+    // Without the key that names their records the deletion still goes on, unmarked.
+    if (!env.SIGNUP_MAILBOX_KEY) {
+      console.error("account deletion: SIGNUP_MAILBOX_KEY is not set, so no sign-up mark is kept for its mailboxes");
+    } else if (await env.CREDITS.get(env.CREDITS.idFromName(person.user)).hadSignupGrant()) {
+      await markSignupSpent(env, person.user, await verifiedAddresses(env, person.user, person.issuer));
+    }
+  } catch {
+    return answer("account_deletion_failed", 502);
   }
   try {
     const removed = await fetch(new URL(`/v1/users/${encodeURIComponent(person.user)}`, clerk), {

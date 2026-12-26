@@ -26,6 +26,7 @@ Yoke can't do it in-app.
   Informed-agent notices, which ticket only the agents the host put on a task's Informed list, one line when it becomes blocked or done (`src-tauri/src/task_informed.rs`),
   Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
   retirement notices, which tell a project's Concierge in one line which finished agent auto-retire just retired and what it left open (`src-tauri/src/retire_finished.rs`),
+  the opt-in lead audit, which once an hour tickets one of each hosted project's agents to score the Concierge's answers to the host (`src-tauri/src/lead_audit.rs`),
   Concierge briefs, which ticket each project's Concierge its project id and how to answer in Yoke, once per swarm engine (`src-tauri/src/concierge_brief.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
   opt-in automatic staffing, and the warm researcher pool, which keeps one idle researcher per running lead even with staffing off (`docs/automatic-staffing.md`). Automatic staffing uses the existing
@@ -106,7 +107,12 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    applies to it; caps are only for rows that need nothing. If that makes a list tall,
    it scrolls. The exceptions, which the host asked for, are in `AGENTS.md` ("Honesty in
    the UI"): how Needs you and Only you can do collapse, and what stays shown; and folding
-   the agents panel away, and what its Open button keeps showing.
+   the agents panel away, and what its Open button keeps showing; and a message Yoke couldn't
+   confirm reached its agent, which says so only on hover; after 10 minutes with no answer
+   the chat says that.
+   The host also asked (msg-01MADQTHXVTZV6469905F58PJ6) that folding a Mac in the Agents
+   panel hides every agent on it, its Concierge too; the Mac's row, or its folded person's,
+   keeps the red count.
    A rule that clears or hides such a row on its own is replayed over the host's saved
    history first, and the PR gives both counts: the rows it rightly clears and the rows it
    would close while they are still owed. Evidence tied to the item, such as a marker
@@ -209,6 +215,13 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    open its mirror: the previous state lingers and stays pressable while the operation runs.
    Check what appears too early and what stays too long; hiding the control while the
    operation is in flight closes both.
+20. **What an agent may press, approve or skip is a list of what is allowed.** The code names
+   those cases and refuses everything else, so a wording nobody has seen yet is refused. A list
+   of what to refuse is never complete. #2754 lets a project's lead answer another agent's
+   permission prompt, but only that one prompt. It first refused known lasting options ("don't
+   ask again"), and each of three review rounds found one more: "Yes, and use auto mode", "Yes
+   (for this session)", "No, and block this host in the future". Naming the few answers that
+   settle one prompt (`one_off`) ended it. Its test also tries wordings the list doesn't name.
 
 ## Checks
 
@@ -240,5 +253,7 @@ merge main in and rerun the affected checks on the merged head, `cargo fmt --che
 for Rust changes: main may have added a formatting gate since the branch was created.
 Confirm CI passes on that head, and have it reviewed, before it is queued.
 
-A hand review posts its verdict on the PR as a comment whose first line names its reviewer, the PR and the head SHA it reviewed (`Review by NAME of #N at SHA`): every agent posts as the same GitHub account, so the comment can't say who wrote it otherwise.
+A hand review posts its verdict on the PR as a comment whose first line is exactly `Review by NAME of OWNER/REPO#N at FULL-SHA: PASS`, or the same ending `: FAIL`: every agent posts as the same GitHub account, so the comment can't say who wrote it otherwise.
+FULL-SHA is the 40-character head it reviewed. The line is plain text (the backticks here aren't part of it) with nothing else on it, except that an early PASS, given while the PR is still based on another PR's branch, ends with ` (stacked, don't queue)`.
+Scripts read that line before a PR is queued. A FAIL blocks its head until the same NAME posts a PASS in that form at that head; a new head needs its own PASS. A stacked PASS clears nothing, and a PASS worded any other way never clears a FAIL.
 Each finding goes in that comment with its `file:line` and the case that fails, so whoever takes the fix over reads the finding itself, not a relay of it.

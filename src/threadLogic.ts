@@ -1,14 +1,18 @@
 // Reply threads, worked out from what each message answers. One a person sends carries a quote of
 // what it answers (replyLogic.ts), so an older quoted reply is in a thread too; one an agent posts
 // unasked names it.
+import { lineAbout } from "./imessageLogic";
 import { decodeReply } from "./replyLogic";
+import { channelOf, type ChannelsView } from "./channelsLogic";
 import { isHelpTurn } from "./help";
-import type { Author, ChatEvent, Turn } from "./thread";
+import { mentionsAny } from "./peopleMentionLogic";
+import { isMine, type Author, type ChatEvent, type Turn } from "./thread";
 
 /** One message with every delivery of it. */
 export type TurnGroup = [Turn, ...Turn[]];
 
-/** Page and draw one authored message at a time, while every recipient keeps its own turn. */
+/** Page and draw one authored message at a time, while every recipient keeps its own turn. `firstId`
+ *  also places what answers Yoke's note that a send may not have arrived: with that message. */
 export function groupTurns(turns: Turn[]) {
   const groups: TurnGroup[] = [];
   const byGroup = new Map<string, TurnGroup>();
@@ -23,6 +27,7 @@ export function groupTurns(turns: Turn[]) {
       if (t.group_id) byGroup.set(t.group_id, next);
       groups.push(next);
     }
+    if (t.unconfirmed) firstId.set(t.unconfirmed, (group ?? [t])[0].id);
   }
   return { groups, firstId };
 }
@@ -95,15 +100,17 @@ export interface ThreadSummary {
   /** When the newest came, and the newest that `mine` didn't write. */
   last: number;
   lastOther: number;
+  /** The newest message under the first, and who wrote it. */
+  newest: { by: Participant; text: string; own: boolean } | null;
 }
 
 /** `project` is the one the thread is in, whose Concierge posts there. */
 export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: (t: Turn) => boolean, project: string): ThreadSummary | null {
-  const sum: ThreadSummary = { count: 0, progress: false, who: [], last: 0, lastOther: 0 };
-  const said: { at: number; key: string; by: Participant; own: boolean }[] = [];
+  const sum: ThreadSummary = { count: 0, progress: false, who: [], last: 0, lastOther: 0, newest: null };
+  const said: { at: number; key: string; by: Participant; own: boolean; text: string }[] = [];
   for (const group of [root, ...replies]) {
     const [first] = group;
-    if (group !== root && !first.posted) said.push({ at: first.at, key: `p|${first.author.role}|${first.author.id ?? first.author.name}`, by: { person: first.author }, own: mine(first) });
+    if (group !== root && !first.posted) said.push({ at: first.at, key: `p|${first.author.role}|${first.author.id ?? first.author.name}`, by: { person: first.author }, own: mine(first), text: first.text });
     for (const t of group) for (const r of underRoot(t, root[0].id) ? t.replies : []) {
       if (r.note) continue;
       if (!r.isFinal) {
@@ -111,7 +118,7 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
         continue;
       }
       const agent = r.from || t.cook || "";
-      said.push({ at: r.at, key: `a|${t.posted ? project : t.to}|${agent || t.bot || ""}`, by: { agent, turn: t }, own: false });
+      said.push({ at: r.at, key: `a|${t.posted ? project : t.to}|${agent || t.bot || ""}`, by: { agent, turn: t }, own: false, text: r.text });
     }
   }
   if (!said.length && !sum.progress) return null;
@@ -121,11 +128,47 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
     if (!seen.has(s.key)) sum.who.push(s.by);
     seen.add(s.key);
     sum.last = s.at;
+    sum.newest = { by: s.by, text: s.text, own: s.own };
     if (!s.own) sum.lastOther = s.at;
   }
   sum.count = said.length;
   return sum;
 }
+
+/** One thread the viewer is in, for the list of them all. */
+export interface MyThread { root: Turn; turns: Turn[]; channel: string; sum: ThreadSummary }
+
+/** The threads with replies that `viewer` started, wrote in or was @-mentioned in (by one of the
+ *  handles `me`), in every channel of `view`, the one with the newest reply first. `project` is the
+ *  one they are in. */
+export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Author, me: readonly string[], project: string): MyThread[] {
+  const byChannel = new Map<string, Turn[]>();
+  for (const t of turns) {
+    const channel = channelOf(t, view);
+    const there = byChannel.get(channel);
+    if (there) there.push(t);
+    else byChannel.set(channel, [t]);
+  }
+  const mine = (t: Turn) => isMine(t, viewer);
+  const names = (t: Turn) => mentionsAny(t.text, me) || t.replies.some((r) => r.isFinal && !r.note && mentionsAny(r.text, me));
+  const out: MyThread[] = [];
+  for (const [channel, there] of byChannel) {
+    const { groups, firstId } = groupTurns(there);
+    const { top, under } = threadsIn(groups, firstId);
+    for (const group of groups) {
+      const [root] = group;
+      if (top(root.id) !== root.id || isHelpTurn(root)) continue;
+      const replies = under.get(root.id) ?? [];
+      const sum = summarize(group, replies, mine, project);
+      const turns = [group, ...replies].flat();
+      if (sum?.count && turns.some((t) => mine(t) || names(t))) out.push({ root, turns, channel, sum });
+    }
+  }
+  return out.sort((a, b) => b.sum.last - a.sum.last);
+}
+
+/** The rows of a list that shows `count` at first: every later one that `keep` says matters shows too. */
+export const pageOf = <T>(all: readonly T[], count: number, keep: (x: T) => boolean): T[] => all.filter((x, i) => i < count || keep(x));
 
 /** A whole thread's secret link is a message's, under its first message's id with this before it. */
 const THREAD_LINK = "thread-";
@@ -135,14 +178,14 @@ export const threadLinked = (id: string): string | null => (id.startsWith(THREAD
 
 const privates = new WeakMap<readonly ChatEvent[], Set<string>>();
 /** The messages only the host may see, by id, which no secret link may hold: their iMessages, and
- *  what quotes or answers one. Yoke marks the first two in their text; an answer has its message's id. */
+ *  what quotes or answers one, and the lines about either. Yoke marks the first two in their text; an answer has its message's id. */
 export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
   let ids = privates.get(events);
   if (ids) return ids;
   privates.set(events, (ids = new Set()));
   for (const e of events) {
-    if (e.type === "sent" && (e.text.includes("<!-- yoke:imessage") || ids.has(decodeReply(e.context)?.id ?? ""))) ids.add(e.id);
-    else if (e.type === "posted" && e.answers && ids.has(e.answers)) ids.add(e.id);
+    const is = (id: string | undefined) => ids!.has(id ?? "");
+    if (e.type === "sent" ? e.text.includes("<!-- yoke:imessage") || is(decodeReply(e.context)?.id) : is(lineAbout(e)) || (e.type === "posted" && is(e.answers))) ids.add(e.id);
   }
   return ids;
 }

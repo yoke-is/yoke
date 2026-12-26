@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountView } from "./accounts";
 import limitPauseCases from "./limitPauseCases.json";
-import { announcement, handoffLines, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, pausedStillClosed, planLines, type PlannedAgent, signedOutBanner, worstWindow } from "./limitBannerLogic";
+import { announcement, handoffLines, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, pausedStillClosed, planLines, type PlannedAgent, signedOutBanner, worstWindow, withPlanStep } from "./limitBannerLogic";
 
 const NOW = 1_000_000;
 const HOUR = 3600;
@@ -65,7 +65,7 @@ describe("limitBanner", () => {
     expect(limitBanner([acct("a", "Main", [["5h", 85]], spend(50))], NOW)!.text).toContain("of its 5-hour limit");
     // A full cap leaves no room to move agents to.
     const full = limitBanner([acct("a", "Main", [["5h", 96]]), acct("w", "Work", [["5h", 5]], spend(99))], NOW)!;
-    expect(full.action).toBe("Add another Claude account.");
+    expect(full.action).toBe("Add another Claude account in Settings → Accounts, or wait for this account’s limit to reset.");
   });
 
   it("counts accounts near their limits and asks for another Claude account when none can take the work", () => {
@@ -81,7 +81,7 @@ describe("limitBanner", () => {
       reset: "Resets in 2h",
       room: "All 3 Claude accounts are near their limits",
       plan: "Keep agents on their current accounts.",
-      action: "Add another Claude account.",
+      action: "Add another Claude account in Settings → Accounts, or wait for this account’s limit to reset.",
     });
   });
 
@@ -95,7 +95,6 @@ describe("limitBanner", () => {
     const b = limitBanner(accounts, NOW)!;
     expect(b).toMatchObject({ level: "info", count: "2 of 5 accounts near limit", room: "2 accounts have room",
       plan: "At 90%, move eligible agents to Spare one at a time." });
-    expect(b.action).toBeUndefined();
     expect(announcement(b)).toContain(`What Yoke will do. ${b.plan}`);
     expect(announcement(b)).toBe(announcement(limitBanner(accounts, NOW + 120)));
     expect(announcement(b)).not.toContain("Resets in");
@@ -107,7 +106,7 @@ describe("limitBanner", () => {
     expect(unread.room).toBeUndefined();
     const codex = acct("c", "Codex Pro", [["5h", 5]], { provider: "codex" });
     const out = acct("d", "Old", [["5h", 5]], { logged_in: false });
-    expect(limitBanner([acct("a", "Main", [["5h", 91]]), codex, out], NOW)!.action).toBe("Add another Claude account.");
+    expect(limitBanner([acct("a", "Main", [["5h", 91]]), codex, out], NOW)!.action).toBe("Add another Claude account in Settings → Accounts, or wait for this account’s limit to reset.");
   });
 
   it("names each signed-out account, and not one whose sign-in couldn't be checked", () => {
@@ -149,16 +148,44 @@ describe("limitBanner", () => {
     const accounts = [acct("a", "Main", [["5h", 91]]), acct("b", "Work", [["5h", 75]])];
     expect(limitBanner(accounts, NOW, 70)).toMatchObject({
       room: "No other Claude account has room",
-      action: "Add another Claude account.",
+      action: "Add another Claude account in Settings → Accounts, or wait for this account’s limit to reset.",
     });
     expect(limitBanner(accounts, NOW, 85)!.plan).toBe("Move eligible agents to Work one at a time.");
     expect(limitBanner(accounts, NOW, 95)!.plan).toBe("At 95%, move eligible agents to Work one at a time.");
     expect(limitBanner(accounts, NOW, 0)!.plan).toBe("Move eligible agents to Work if they pause on a limit.");
     const unknown = limitBanner(accounts, NOW, null)!;
+    // Moves are off, or the settings aren't read yet: no plan is made up, but there is still a step.
     expect(unknown.plan).toBeUndefined();
-    expect(unknown.action).toBeUndefined();
-    expect(announcement(unknown)).toBe(unknown.text);
+    expect(announcement(unknown)).toBe(`${unknown.text} What you can do. Choose when Yoke moves agents in Settings → Usage limits, or wait for this account’s limit to reset.`);
+    expect(unknown.resets).toBe("This account’s 5-hour limit resets in 2h.");
+    // With nowhere to move them, those settings would change nothing.
+    expect(limitBanner([accounts[0]], NOW, null)!.action).toBe("Add another Claude account in Settings → Accounts, or wait for this account’s limit to reset.");
     expect(limitBanner(accounts, NOW, 90, true)!.plan).toBe("Wait until Yoke resumes.");
+  });
+
+  it("names a step the person can take in every case, and when that limit resets if that is known", () => {
+    const main = (percent: number) => acct("a", "Main", [["5h", percent]]);
+    const work = acct("b", "Work", [["5h", 20]]);
+    const codex = acct("c", "Codex", [["7d", 91]], { provider: "codex" });
+    const steps = (accounts: AccountView[], switchAt = 90, stopped = false) => {
+      const b = withPlanStep(limitBanner(accounts, NOW, switchAt, stopped), [])!;
+      return [b.action, b.resets];
+    };
+    const sooner = "You don’t need to do anything. To move agents sooner, choose 80% in Settings → Usage limits.";
+    const resets = "This account’s 5-hour limit resets in 2h.";
+    expect(steps([main(85), work])).toEqual([sooner, resets]);
+    expect(steps([main(85), acct("b", "Spare", null)])).toEqual([sooner, resets]);
+    // Already moving: a lower percentage would change nothing.
+    expect(steps([main(91), work])).toEqual(["You don’t need to do anything. To give agents more room, add another Claude account in Settings → Accounts.", resets]);
+    expect(steps([main(91), work], 0)).toEqual(["You don’t need to do anything. To move agents before they pause, choose 80% in Settings → Usage limits.", resets]);
+    expect(steps([main(91)])).toEqual(["Add another Claude account in Settings → Accounts, or wait for this account’s limit to reset.", resets]);
+    expect(steps([codex, main(10)])).toEqual(["Add a Claude agent to keep work going, or wait for this account’s limit to reset.", "This account’s weekly limit resets in 2h."]);
+    expect(steps([codex])).toEqual(["Add a Claude account in Settings → Accounts to keep work going, or wait for this account’s limit to reset.", "This account’s weekly limit resets in 2h."]);
+    expect(steps([main(91), work], 90, true)).toEqual(["Resume when you’re ready.", undefined]);
+    // The Codex account is nearer its limit, but the step is about the Claude one.
+    expect(steps([{ ...codex, meter: { ...codex.meter!, windows: [{ name: "7d", used_percent: 96, resets_at: NOW + 9 * HOUR }] } }, main(91)])[1]).toBe("This Claude account’s 5-hour limit resets in 2h.");
+    // Monthly spend has no known reset.
+    expect(steps([acct("a", "Main", [["5h", 10]], { spend: { used_percent: 91, as_of: NOW } })])).toEqual(["Add another Claude account in Settings → Accounts, or wait for this account’s limit to reset.", undefined]);
   });
 
   it("does not round into the next threshold or promise automatic Codex moves", () => {
@@ -171,7 +198,7 @@ describe("limitBanner", () => {
     const codex = acct("c", "Codex Pro", [["5h", 96]], { provider: "codex" });
     const claude = acct("a", "Main", [["5h", 91]]);
     const b = limitBanner([codex, claude], NOW)!;
-    expect(b).toMatchObject({ level: "danger", count: "2 of 2 accounts near limit", action: "Add another Claude account.",
+    expect(b).toMatchObject({ level: "danger", count: "2 of 2 accounts near limit", action: "Add another Claude account in Settings → Accounts, or wait for this Claude account’s limit to reset.",
       plan: "Keep Claude agents on their current accounts." });
     expect(b.text).toBe("Codex account “Codex Pro” is at 96% of its 5-hour limit. Claude account “Main” is at 91% of its 5-hour limit.");
     expect(b.reset).toBeUndefined();
@@ -200,40 +227,36 @@ describe("planLines", () => {
     expect(limitBanner([acct("a", "Main", [["5h", 91]]), acct("b", "Work", [["5h", 20]])], NOW, 90, true)!.moveFrom).toBeUndefined();
   });
 
-  it("says which agents on that account switch in place, are replaced, wait for the person, or stay and why", () => {
+  it("says which agents on that account are replaced, wait for the person, or stay and why", () => {
     const plan = [
-      agent("app", "in_place"), agent("qa", "in_place"), agent("api", "replaced"), agent("back", "held"),
+      agent("app", "replaced"), agent("qa", "replaced"), agent("api", "replaced"), agent("back", "held"),
       agent("lead", "concierge"), agent("cx", "codex", "a"), agent("sam", "not_yours"), agent("old", "not_running"),
-      agent("elsewhere", "in_place", "b"),
+      agent("elsewhere", "replaced", "b"),
     ];
     expect(planLines(plan, "a")).toEqual([
-      "Switch in place, same conversation: 2 agents.",
-      "Replaced by a new agent with the same tickets: an agent.",
+      "Replaced by a new agent with the same tickets: 3 agents.",
       "Wait for you after a Move back or a failed move: an agent.",
-      "Stay: the Concierge, an agent (Codex), an agent (someone else’s), an agent (not running).",
+      "Stay: the Concierge, an agent (Codex), an agent (not confirmed as yours), an agent (not running).",
     ]);
     expect(planLines(plan, "z")).toEqual([]);
   });
 
-  it("says a lead that can switch but isn't ready waits, rather than calling it one that never moves", () => {
-    expect(planLines([agent("sous", "lead_not_ready"), agent("cx", "codex")], "a")).toEqual([
-      "Stay: the lead agent (until it’s ready to switch), an agent (Codex).",
-    ]);
-    expect(planLines([agent("sous", "lead_not_ready"), agent("sous", "lead_not_ready", "a", "q")], "a")).toEqual([
-      "Stay: 2 lead agents (until they’re ready to switch).",
-    ]);
+  // The core sends not_yours for another person's agent and for one whose owner matches the person
+  // only by name (limit_move.rs), so the words have to be true of both.
+  it("never says an agent is someone else's when its owner may be the person", () => {
+    expect(planLines([agent("qa", "not_yours")], "a")).toEqual(["Stay: an agent (not confirmed as yours)."]);
   });
 
   it("names an agent only by the name the person gave it, and counts the rest by project", () => {
-    const plan = [agent("Dragon", "in_place"), agent("qa", "in_place"), agent("ops", "in_place", "a", "q"), agent("eng", "replaced", "a", "q")];
+    const plan = [agent("Dragon", "replaced"), agent("qa", "replaced"), agent("ops", "replaced", "a", "q"), agent("eng", "held", "a", "q")];
     const names = {
       given: (p: { cook: string }) => (p.cook === "qa" ? "Ada" : null),
       project: (id: string) => ({ p: "Yoke", q: "Site" })[id] ?? null,
     };
     const lines = planLines(plan, "a", names);
     expect(lines).toEqual([
-      "Switch in place, same conversation: Ada, an agent in Yoke, an agent in Site.",
-      "Replaced by a new agent with the same tickets: an agent in Site.",
+      "Replaced by a new agent with the same tickets: Ada, an agent in Yoke, an agent in Site.",
+      "Wait for you after a Move back or a failed move: an agent in Site.",
     ]);
     expect(lines.join(" ")).not.toMatch(/Dragon|ops|eng/);
   });
@@ -245,7 +268,7 @@ describe("planLines", () => {
       project: (id: string) => ({ p: "Yoke", q: "Site", r: "Site" })[id] ?? null,
     };
     expect(planLines(plan, "a", names)).toEqual([
-      "Stay: Ada (Codex), an agent in Site (Codex), an agent in Site (Codex), an agent in Yoke (someone else’s).",
+      "Stay: Ada (Codex), an agent in Site (Codex), an agent in Site (Codex), an agent in Yoke (not confirmed as yours).",
     ]);
   });
 });

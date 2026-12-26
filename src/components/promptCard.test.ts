@@ -48,6 +48,76 @@ describe("an agent waiting at a prompt", () => {
     expect([...card.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["1. Yes", "2. Yes, and don't ask again", "3. No"]);
   });
 
+  it("never shows a prompt the lead has, nor that it ended, and shows one the lead escalates in the lead's words", async () => {
+    const { leadAgents, prompts, readPrompts, realPrompts, waitingNames } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    const st = { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }, { name: "willow", role: "eng", state: "busy", active: "t1", blocked: { reason: "Claude blocked, needs approval: Bash" } }] };
+    app.state.status.set("p", st);
+    const willows = { ...ask, agent: "willow", subject: "Bash command\ncat notes.txt | sort\nClaude Code can't be sure it read this command" };
+    let up: unknown[] = [{ ...willows, route: { at: "lead" } }];
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? up : null));
+    await readPrompts(p as never, st as never);
+    expect(promptCards(p as never)).toEqual([]);
+    expect(realPrompts("p")).toEqual([]);
+    expect(waitingNames(p as never)).toEqual([]);
+    expect(leadAgents(p as never)).toEqual(["willow"]);
+    // Its agent goes on, so no screen needs reading, and the app is still asked until it is over.
+    up = [];
+    const on = { ...st, agents: [st.agents[0]] };
+    app.call.mockClear();
+    await readPrompts(p as never, on as never);
+    await readPrompts(p as never, on as never);
+    await readPrompts(p as never, on as never);
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "agent_prompts")).toHaveLength(2);
+    expect(prompts.open.has("p")).toBe(false);
+    expect(promptCards(p as never)).toEqual([]);
+
+    up = [{ ...willows, route: { at: "lead" } }];
+    await readPrompts(p as never, st as never);
+    up = [{ ...willows, route: { at: "escalated", doing: "Buy garden.example.", why: "It costs $12.", recommendation: "Say yes." } }];
+    app.render.mockClear();
+    await readPrompts(p as never, st as never);
+    expect(app.render).toHaveBeenCalled();
+    const [card] = promptCards(p as never);
+    expect([...card.querySelectorAll(":scope > h3, :scope > p")].map((x) => x.textContent)).toEqual([
+      "willow is waiting on you", "Buy garden.example.", "Why it needs you: It costs $12.", "Concierge recommends: Say yes.",
+    ]);
+    expect(card.querySelector("details")!.open).toBe(false);
+    expect(card.querySelector("details .about")!.textContent).toContain("cat notes.txt | sort");
+    expect(card.querySelectorAll(".options button")).toHaveLength(3);
+    expect(waitingNames(p as never)).toEqual(["willow"]);
+  });
+
+  it("leaves no closed card for a prompt the lead had, and one the lead has moves none", async () => {
+    const { listsPrompts, prompts, readPrompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    const st = { kitchen_id: "k", agents: ["sous", "willow", "ops"].map((name) => ({ name, role: name === "sous" ? "sous" : "eng", state: "busy", active: null, blocked: { reason: "Claude blocked, needs approval: Bash" } })) };
+    const willows = (id: string, at: string) => ({ ...ask, id, agent: "willow", route: { at, doing: "Buy it.", why: "Money.", recommendation: "Yes." } });
+    const ops = { ...ask, id: "pops", agent: "ops" };
+    const placed = () => promptCards(p as never).map((c) => [c.dataset.ask, c.querySelectorAll("button").length]);
+    let up: unknown[] = [willows("p1", "lead")];
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? up : null));
+    const read = async (screens: unknown[], times = 1) => {
+      up = screens;
+      for (let i = 0; i < times; i++) await readPrompts(p as never, st as never);
+    };
+    await read([willows("p1", "lead")]);
+    await read([], 2);
+    expect(prompts.closed.has("p")).toBe(false);
+    expect(listsPrompts("p")).toBe(false);
+    // Read first, but shown last: it goes under the card that is already there.
+    await read([willows("p2", "lead"), ops]);
+    await read([willows("p2", "escalated"), ops]);
+    expect(placed()).toEqual([["pops", 3], ["p2", 3]]);
+    // Closed with no answer, its card holds its place while the lead has willow's next one, and gives it up when that one comes to the person.
+    await read([ops], 2);
+    expect(placed()).toEqual([["pops", 3], ["p2", 0]]);
+    await read([ops, willows("p3", "lead")]);
+    expect(placed()).toEqual([["pops", 3], ["p2", 0]]);
+    await read([ops, willows("p3", "escalated")]);
+    expect(placed()).toEqual([["pops", 3], ["p3", 3]]);
+  });
+
   it("presses the chosen number for that prompt once, then drops the card", async () => {
     const { prompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");

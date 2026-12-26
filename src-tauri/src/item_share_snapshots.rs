@@ -13,11 +13,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub(crate) fn shared_text(text: &str) -> String {
-    static MARKERS: OnceLock<Regex> = OnceLock::new();
     static ATTACHMENTS: OnceLock<Regex> = OnceLock::new();
     static MEDIA: OnceLock<Regex> = OnceLock::new();
 
-    let markers = MARKERS.get_or_init(|| Regex::new(r"(?s)<!--\s*yoke:.*?(?:-->|\z)").unwrap());
     let attachments = ATTACHMENTS.get_or_init(|| {
         Regex::new(r"(?m)(?:\A|\r?\n\r?\n)Attached:\r?\n(?:- /[^\r\n]+\s*)+(?:!\[[^\r\n]*\]\((?:data:image/|yoke-image:)[^\r\n]*\)\s*)*\z").unwrap()
     });
@@ -25,10 +23,30 @@ pub(crate) fn shared_text(text: &str) -> String {
         Regex::new(r"(?i)!\[[^\]\r\n]*\]\((?:yoke-image:|data:)[^()\s]+\)|\b(?:yoke-image:|data:[^,\s]*;base64,)[^\s)]+")
             .unwrap()
     });
-    let text = markers.replace_all(text, "");
+    let text = without_markers(text);
     let text = attachments.replace(&text, "\n\n[Attachment omitted]");
     let text = crate::chat::text_with_image_notice(&text, "[Image omitted]");
     media.replace_all(&text, "[Image omitted]").trim().into()
+}
+
+/// `text` as it was written, but for Yoke's own markers.
+pub(crate) fn without_markers(text: &str) -> String {
+    static MARKERS: OnceLock<Regex> = OnceLock::new();
+    let markers = MARKERS.get_or_init(|| Regex::new(r"(?s)<!--\s*yoke:.*?(?:-->|\z)").unwrap());
+    // Taking a marker out can join the text around it into another (`<!-- <!-- yoke:a -->yoke:b -->`),
+    // so look again a few times, then cut the text at one still there, which keeps it linear.
+    let mut text = markers.replace_all(text, "").into_owned();
+    for _ in 0..3 {
+        let next = markers.replace_all(&text, "");
+        if next == text {
+            break;
+        }
+        text = next.into_owned();
+    }
+    if let Some(m) = markers.find(&text) {
+        text.truncate(m.start());
+    }
+    text
 }
 
 /// The clicked row already resolved which turn or reply was displayed. Freeze just that text.
@@ -120,6 +138,35 @@ pub fn task_snapshot(
     Ok(snapshot)
 }
 
+/// The task or epic of `project` an agent names by its tracker id or as `task-…` or `epic-…`: from
+/// the list Yoke holds, or read again when that lacks it.
+pub fn find_item(
+    bridge: &KitchenBridge,
+    project: &str,
+    kind: Kind,
+    named: &str,
+) -> Result<Target, String> {
+    let (word, epic) = match kind {
+        Kind::Epic => ("epic", true),
+        _ => ("task", false),
+    };
+    let find = |beads: &[Bead]| {
+        let mut found = (beads.iter())
+            .filter(|b| is_epic(b) == epic && spellings(b).iter().any(|s| s == named));
+        match (found.next(), found.next()) {
+            (Some(b), None) => Some(b.id.clone()),
+            _ => None,
+        }
+    };
+    let held = held_beads(bridge, project).ok();
+    let id = match held.and_then(|(_, beads, _)| find(&beads)) {
+        Some(id) => id,
+        None => find(&project_beads(bridge, project)?.1)
+            .ok_or_else(|| format!("there is no {word} {named:?} in this project"))?,
+    };
+    Ok(Target { kind, id })
+}
+
 /// As the Board reads them (`BLOCK_LABELS` in src/boardLogic.ts).
 const BLOCK_LABELS: [&str; 2] = ["blocked", "stalled"];
 /// The most task and epic pills one item carries; the rest show as plain words.
@@ -134,7 +181,7 @@ fn needs_you(bead: &Bead) -> bool {
 }
 
 /// A task's Board column, as `columnOf` in src/boardLogic.ts works it out.
-fn column(bead: &Bead, by_id: &BTreeMap<&str, &Bead>) -> &'static str {
+pub(crate) fn column(bead: &Bead, by_id: &BTreeMap<&str, &Bead>) -> &'static str {
     if bead.status == "closed" {
         return "done";
     }
@@ -286,8 +333,16 @@ fn message_from_beads(mut snapshot: Snapshot, beads: &[Bead]) -> Snapshot {
     snapshot
 }
 
+/// Why no link is made to a message only the host sees.
+const MESSAGE_PRIVATE: &str = "Only you see this message, so it can't be shared by link.";
+
+/// Said when the thread that would tell whether a message is private can't be read.
+const MESSAGE_UNREAD: &str =
+    "Yoke couldn't read this chat to share the message. Try again in a moment.";
+
 /// The displayed message, frozen with its project's name and the pills of the tasks and epics it
 /// names. A project whose tracker can't be read in time still shares the message, with plain words.
+/// Refused for a message only the host sees.
 pub fn shared_message(
     bridge: &KitchenBridge,
     project: &str,
@@ -296,6 +351,16 @@ pub fn shared_message(
     text: String,
 ) -> Result<Snapshot, String> {
     let mut snapshot = message_snapshot(target, title, text)?;
+    // Asked of the thread: the words the window sends no longer say so.
+    let private = crate::chat::Threads::new(bridge.store().dir())
+        .stays_with_host(project, &target.id)
+        .map_err(|e| {
+            eprintln!("yoke: couldn't read the thread to share a message ({e})");
+            MESSAGE_UNREAD
+        })?;
+    if private {
+        return Err(MESSAGE_PRIVATE.into());
+    }
     match held_beads(bridge, project) {
         Ok((name, beads, current)) => {
             snapshot.more.project = shown_name(&name);
@@ -556,6 +621,79 @@ impl Halt for Refresh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_that_stays_with_the_host_is_never_shared_by_link() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}"#,
+        );
+        let p = rig.project("box", "chef", "/");
+        let dir = rig.bridge.store().dir();
+        let sent = |id: &str, text: &str| serde_json::json!({"type": "sent", "id": id, "at": 1, "to": p.id, "label": "sous", "text": text});
+        let reply = |id: &str| {
+            serde_json::json!({"type": "reply", "id": id, "at": 2, "file": format!("{id}.md"),
+                "seq": null, "is_final": true, "text": "Booked."})
+        };
+        let peer = |name: &str| serde_json::json!({"name": name, "project": p.id});
+        let note = |id: &str, about: &str| {
+            serde_json::json!({"type": "agent_chat", "id": id, "at": 3, "from": peer("Yoke"),
+                "to": peer("you"), "text": "It waits.", "reply_to": about})
+        };
+        let from = crate::chat::FromImessage {
+            chat: "c1".into(),
+            message: "m1".into(),
+            sent: None,
+        };
+        let quoting = format!("{} Private. -->\nThanks", crate::chat::IMESSAGE_QUOTED);
+        let events = [
+            sent("own", &crate::chat::imessage_text(&from, "Book the clinic")),
+            reply("own"),
+            sent("quoting", &quoting),
+            reply("quoting"),
+            note("about-own", "own"),
+            sent("plain", "Ship it"),
+            reply("plain"),
+            note("about-plain", "plain"),
+        ]
+        .map(|e| format!("{e}\n"));
+        let file = dir.join("threads").join(format!("{}.jsonl", p.id));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, events.concat()).unwrap();
+        let read = crate::chat::Threads::new(dir).load(&p.id).unwrap();
+        assert_eq!(read.len(), events.len());
+        let share = |id: &str| {
+            let target = Target {
+                kind: Kind::Message,
+                id: id.into(),
+            };
+            // The words the window sends no longer hold the mark.
+            shared_message(
+                &rig.bridge,
+                &p.id,
+                &target,
+                "Message".into(),
+                "Thanks".into(),
+            )
+        };
+        for id in [
+            "own",
+            "own#0",
+            "quoting",
+            "quoting#0",
+            "about-own",
+            "thread-own",
+            "thread-quoting",
+        ] {
+            assert_eq!(share(id).err().as_deref(), Some(MESSAGE_PRIVATE), "{id}");
+        }
+        for id in ["plain", "plain#0", "about-plain", "thread-plain"] {
+            assert_eq!(share(id).unwrap().text, "Thanks", "{id}");
+        }
+        // A thread that can't be read may hold a private one.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(share("plain").err().as_deref(), Some(MESSAGE_UNREAD));
+    }
 
     #[test]
     fn a_failed_task_read_says_so_in_words_for_people_not_the_commands_output() {
@@ -878,5 +1016,21 @@ mod tests {
             shared_text(text),
             "Read https://example.test/guide and /tmp/private.txt."
         );
+    }
+
+    #[test]
+    fn a_marker_that_taking_another_out_makes_goes_too() {
+        assert_eq!(
+            shared_text("Hi <!-- <!-- yoke:a -->yoke:secret --> there"),
+            "Hi  there"
+        );
+        // Nested deeper than it looks again for: cut at the marker still there, so only the
+        // openings before it are left.
+        let deep = format!(
+            "Hi {}<!-- yoke:a -->{} there",
+            "<!-- ".repeat(6),
+            "yoke:b -->".repeat(6)
+        );
+        assert_eq!(shared_text(&deep), "Hi <!-- <!--");
     }
 }
