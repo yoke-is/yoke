@@ -103,12 +103,17 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   try {
     // Out of the projects they joined, read from the list each room adds them to (rooms from before
     // that list, which they haven't opened since, aren't in it), and out of those they left that keep
-    // their device chain. Before the marker below clears the list, so a failed room stays on it for the retry.
+    // their device chain or asked to join. A failed room stays on the list for the retry.
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user));
-    for (const room of await directory.joinedRooms()) {
-      await env.ROOMS.get(env.ROOMS.idFromName(room)).forgetJoined(person.user);
-      // Off the list once done, so a retry after a failure goes on from there.
-      await directory.forgetProject(room);
+    // Again while the marker is refused: a room can note itself after it was cleared, or after the list was read.
+    for (let tries = 0; ; tries++) {
+      for (const { room, at, left } of await directory.notedRooms()) {
+        await env.ROOMS.get(env.ROOMS.idFromName(room)).forgetJoined(person.user, person.issuer);
+        // Off the list once done, so a retry after a failure goes on from there.
+        await directory.clearedRoom(room, at, left);
+      }
+      if (await directory.tryMarkDeleted()) break;
+      if (tries === 4) return answer("joined_projects_failed", 502);
     }
   } catch {
     return answer("joined_projects_failed", 502);
@@ -117,7 +122,6 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
     // Their shared item links go too: once the account is gone, no one could revoke them. The
     // marker covers rooms the directory doesn't list; the rooms it lists are cleared now.
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user));
-    await directory.markDeleted();
     const rooms = (await directory.rooms()).map(({ room }) => env.ROOMS.idFromName(room).toString());
     // Their videos are deleted now even in a room the directory doesn't list: no one may ask there again.
     for (const room of new Set([...rooms, ...await directory.videoRooms()])) {
