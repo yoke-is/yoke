@@ -1323,8 +1323,9 @@ describe("item share card previews", () => {
     expect((await publish(r)).status).toBe(201);
     expect(JSON.parse((await stored(r))!)).toEqual(preview);
     const shown = await head(r);
-    expect(shown).toContain('<meta property="og:title" content="Message from Dragon">');
-    expect(shown).toContain(`<meta property="og:description" content="${preview.text}">`);
+    // Both in the title, the only words iMessage draws.
+    expect(shown).toContain('<meta property="og:title" content="Dragon: Ship the release notes before the demo, and keep [hidden] out of them.">');
+    expect(shown).toContain('<meta property="og:description" content="A message shared from Yoke.">');
     expect(shown).not.toContain("encrypted");
     // The item itself stays sealed, and the preview is read nowhere else.
     expect(await (await call(path(r), { method: "GET" })).json()).toEqual({ sealed });
@@ -1363,8 +1364,7 @@ describe("item share card previews", () => {
     expect((await publish(r, { visibility: "anyone", level: "floor", sealed, preview: odd })).status).toBe(201);
     const shown = await head(r);
     expect(shown).not.toContain("<script>alert");
-    expect(shown).toContain('content="Message from Al &quot;x&quot; &lt;b&gt;"');
-    expect(shown).toContain('content="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt; &amp; &#39;"');
+    expect(shown).toContain('content="Al &quot;x&quot; &lt;b&gt;: &quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt; &amp; &#39;"');
   });
 
   it("gives a room made before previews its column, keeping its links", async () => {

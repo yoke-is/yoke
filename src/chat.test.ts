@@ -532,6 +532,15 @@ describe("sendMessage", () => {
       await typed("Go on.", quote("reply|q1|q1.md"));
       await typed("Go on.", quote("message|q1"));
       expect(calls.map(({ cook }) => cook ?? null)).toEqual([null, "dragon"]);
+      // Under a message to the channel's second agent, before it has answered, it stays with that one.
+      const both = ["dragon", "otter"];
+      const held = { ...channels, channels: [channels.channels[0], { ...channels.channels[1], agents: both }] };
+      Object.assign(app.state, { status: new Map([[fanHome.id, { agents: both.map((name) => ({ name, role: "eng" })) }]]), joined: [{ ...joined, channels: held }] });
+      chat.threads.set(fanHome.id, [{ type: "sent", id: "q1", at: 1, text: "Plan?", to: fanHome.id, label: "Otter", cook: "otter" }]);
+      calls.length = 0;
+      await typed("Go on.", quote("message|q1"));
+      await sendMessage(p, "Go on.", quote("message|q1"), true, "Go on.", [], true, undefined, true);
+      expect(calls.map(({ cook }) => cook ?? null)).toEqual(["dragon", "otter"]);
     } finally {
       choose(fanHome.id, "general");
       chat.threads.delete(fanHome.id);

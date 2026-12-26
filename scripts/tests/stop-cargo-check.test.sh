@@ -9,6 +9,7 @@ export YOKE_CARGO_WARM_DIR="" YOKE_CARGO_MAX_GIB=0 # Only the hook's own cargo c
 hook="$(cd "$(dirname "$0")/../.." && pwd)/scripts/stop-cargo-check.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export YOKE_CARGO_SLOT_DIR="$tmp/slots" # The stub needs none of this Mac's build slots.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 # Or a person's global hooks run on the throwaway commits.
 mkdir -p "$tmp/bin" "$tmp/repo/src-tauri/src"
 printf '#!/bin/sh\necho "$PWD $*" >> "%s/calls"\n[ -e "%s/fail" ] && { echo "error[E0425]: boom"; exit 101; }\nexit 0\n' "$tmp" "$tmp" > "$tmp/bin/cargo"
 chmod +x "$tmp/bin/cargo"
