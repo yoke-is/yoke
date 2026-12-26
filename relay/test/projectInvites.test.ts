@@ -263,6 +263,8 @@ it("deleting an account ends the device chain kept in a room the person left, on
   }
   for (const who of [ada, cy]) {
     expect((await p.api(who, "POST", "/leave")).status).toBe(204);
+    // As if they came in with no name: the log keeps none, so Ada's chain alone is left of them.
+    await runInDurableObject(p.stub, (_, state) => void state.storage.sql.exec("UPDATE events SET data = json_remove(data, '$.name') WHERE kind = 'member' AND ref = ?", who.user));
     expect((await list(who)).projects).toEqual([]);
     expect(await directory(who).notedProjects(), "off the list, so it isn't asked again").toEqual([]);
   }
@@ -274,6 +276,21 @@ it("deleting an account ends the device chain kept in a room the person left, on
   expect(await held("device_chain")).toEqual([bo.user]);
   expect(await held("chain_revocations")).toEqual([bo.user]);
   expect(await directory(ada).joinedRooms()).toEqual([]);
+});
+
+it.each(["left", "were removed from"])("deleting an account clears someone's name from the log of a project they %s, once their list has dropped it", async (how) => {
+  const p = await project();
+  const ada = await p.member("ada"), bo = await p.member("bo");
+  const named = () => runInDurableObject(p.stub, (_, state) =>
+    state.storage.sql.exec<{ ref: string }>("SELECT DISTINCT ref FROM events WHERE kind = 'member' AND json_extract(data, '$.name') IS NOT NULL").toArray().map((r) => r.ref).filter((id) => id === ada.user || id === bo.user).sort());
+  for (const who of [ada, bo]) expect((how === "left" ? await p.api(who, "POST", "/leave") : await p.rooms("DELETE", `/members/${who.user}`)).status).toBe(204);
+  for (const time of ["first", "second"]) expect((await list(ada)).projects, time).toEqual([]);
+  expect(await named()).toEqual([ada.user, bo.user]);
+  const gone = await worker.fetch(new Request(`${BASE}/api/account`, {
+    method: "DELETE", headers: { authorization: `Bearer ${ada.token}`, "content-type": "application/json" }, body: JSON.stringify({ erases: [] }),
+  }), { ...env, SPARKLE_PARTNER_KEY: undefined } as Env);
+  expect(gone.status).toBe(204);
+  expect(await named(), "nobody else's").toEqual([bo.user]);
 });
 
 it("lets a member leave, and the creator not", async () => {
