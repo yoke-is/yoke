@@ -8,7 +8,7 @@ import { room, beads } from "./boardTestFixtures";
 afterEach(() => stopBoard());
 
 describe("a task card", () => {
-  const working = { ...beads[0], id: "demo-2", title: "Wire the relay", status: "in_progress", assignee: "DROdio" };
+  const working = { ...beads[0], id: "demo-2", title: "Wire the relay", status: "in_progress", assignee: "Marlow" };
   const draw = async () => {
     const call = vi.fn(async () => [working]);
     const el = boardView(room, call as never, true);

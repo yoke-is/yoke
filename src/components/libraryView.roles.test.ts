@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const item = { id: "01ITEM", kind: "text", title: "Meeting notes", mime: "text/plain", size: 13, excerpt: "meeting notes", file: "01ITEM.txt", added_by: "DROdio", added_at: 1 };
+const item = { id: "01ITEM", kind: "text", title: "Meeting notes", mime: "text/plain", size: 13, excerpt: "meeting notes", file: "01ITEM.txt", added_by: "Marlow", added_at: 1 };
 /** The host's answers unless a test swaps in its own. */
 const answer = async (cmd: string) => (cmd === "library_list" ? [item] : null) as unknown;
 const call = vi.fn(answer);

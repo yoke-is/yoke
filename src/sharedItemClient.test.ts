@@ -679,10 +679,10 @@ it("names who is signed in on the banner once sign-in comes back", async () => {
   await vi.waitFor(() => expect(link("Sign up or log in")).toBeDefined());
   const account = document.querySelector<HTMLElement>(".banner .account")!;
   expect(account.hidden).toBe(true);
-  signIn(link("Sign up or log in")!, "DROdio");
+  signIn(link("Sign up or log in")!, "Marlow");
   await vi.waitFor(() => expect(account.hidden).toBe(false));
-  expect(account.textContent).toBe("DDROdio");
-  expect(account.title).toBe("Signed in as DROdio");
+  expect(account.textContent).toBe("MMarlow");
+  expect(account.title).toBe("Signed in as Marlow");
 });
 
 it("shows no Description heading over no words, and forgets the project when the item becomes unavailable", async () => {

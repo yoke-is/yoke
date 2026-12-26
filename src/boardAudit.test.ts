@@ -24,18 +24,18 @@ describe("a task's comments and audit log", () => {
   });
 
   it("files a comment marked Log: in the audit log, without the mark", () => {
-    const { comments, notes } = splitComments([c("finch", "Log: Tests pass at 78a7916a."), c("DROdio", "log : Handoff to iris.\n\nBranch pushed.")]);
+    const { comments, notes } = splitComments([c("finch", "Log: Tests pass at 78a7916a."), c("Marlow", "log : Handoff to iris.\n\nBranch pushed.")]);
     expect(comments).toEqual([]);
-    expect(notes.map((n) => `${n.author}: ${n.text}`)).toEqual(["finch: Tests pass at 78a7916a.", "DROdio: Handoff to iris.\n\nBranch pushed."]);
+    expect(notes.map((n) => `${n.author}: ${n.text}`)).toEqual(["finch: Tests pass at 78a7916a.", "Marlow: Handoff to iris.\n\nBranch pushed."]);
   });
 
   it("lists notes and Accountable changes together, oldest first, saying what it was before", () => {
     const log = auditLog([c("finch", "Tests pass.", "2026-12-16T05:00:00Z")], [
-      { at: Date.parse("2026-12-16T04:00:00Z"), by: "DROdio", before: null, after: "Ana" },
+      { at: Date.parse("2026-12-16T04:00:00Z"), by: "Marlow", before: null, after: "Ana" },
       { at: Date.parse("2026-12-16T06:00:00Z"), by: "Ben", before: "Ana", after: null },
     ]);
     expect(log.map((e) => `${e.who}: ${e.text}`)).toEqual([
-      "DROdio: Made Ana Accountable",
+      "Marlow: Made Ana Accountable",
       "finch: Tests pass.",
       "Ben: Put Accountable back to the default (was Ana)",
     ]);
@@ -43,26 +43,26 @@ describe("a task's comments and audit log", () => {
 
   it("starts with how the epic or task was made, from the message it cites", () => {
     const msg = "01MA2CSVRDAWBZXA3Z73HBXX4N";
-    const epic = { issue_type: "epic", created_at: "2026-12-17T16:20:47Z", created_by: "sous", description: `msg-${msg}. DROdio's feedback; also msg-01MA2B1W7XKQMK27T5J2BZ54S2.` };
+    const epic = { issue_type: "epic", created_at: "2026-12-17T16:20:47Z", created_by: "sous", description: `msg-${msg}. Marlow's feedback; also msg-01MA2B1W7XKQMK27T5J2BZ54S2.` };
     const created = createdEntry(epic);
     expect(created).toEqual({ at: Date.parse(epic.created_at), who: "sous", text: `Epic created from msg-${msg}`, created: true });
-    const log = auditLog([c("finch", "Tests pass.", "2026-12-17T16:30:00Z")], [{ at: Date.parse("2026-12-17T16:25:00Z"), by: "DROdio", before: null, after: "Ana" }], undefined, created);
-    expect(log.map((e) => `${e.who}: ${e.text}`)).toEqual([`sous: Epic created from msg-${msg}`, "DROdio: Made Ana Accountable", "finch: Tests pass."]);
+    const log = auditLog([c("finch", "Tests pass.", "2026-12-17T16:30:00Z")], [{ at: Date.parse("2026-12-17T16:25:00Z"), by: "Marlow", before: null, after: "Ana" }], undefined, created);
+    expect(log.map((e) => `${e.who}: ${e.text}`)).toEqual([`sous: Epic created from msg-${msg}`, "Marlow: Made Ana Accountable", "finch: Tests pass."]);
     expect(createdEntry({ ...epic, issue_type: "bug", description: "No message." })!.text).toBe("Task created");
     expect(createdEntry({ ...epic, issue_type: "task", description: `Ana (Yoke msg ${msg}): stop recording.` })!.text).toBe(`Task created from msg-${msg}`);
     expect(createdEntry({ issue_type: "task", created_at: null, created_by: null, description: `msg-${msg}` })).toBeNull();
   });
 
   it("keeps a note whose time is unknown at the end, not before the dated ones", () => {
-    const log = auditLog([{ author: "finch", text: "Undated.", created_at: null }, c("iris", "Dated."), { author: "finch", text: "Also undated.", created_at: "" }], [{ at: Date.parse("2026-12-16T04:00:00Z"), by: "DROdio", before: null, after: "Ana" }]);
+    const log = auditLog([{ author: "finch", text: "Undated.", created_at: null }, c("iris", "Dated."), { author: "finch", text: "Also undated.", created_at: "" }], [{ at: Date.parse("2026-12-16T04:00:00Z"), by: "Marlow", before: null, after: "Ana" }]);
     expect(log.map((e) => e.text)).toEqual(["Made Ana Accountable", "Dated.", "Undated.", "Also undated."]);
   });
 
   it("lists the changes bd recorded to status, priority and assignee among the rest, with who made each", () => {
     const f = (at: string, by: string, field: string, before: string | null, after: string | null, reason?: string): FieldChange => ({ at, by, field, before, after, ...(reason ? { reason } : {}) });
-    const log = auditLog([c("finch", "Tests pass.", "2026-12-16T05:00:00Z")], [{ at: Date.parse("2026-12-16T04:00:00Z"), by: "DROdio", before: null, after: "Ana" }], undefined, null, [
+    const log = auditLog([c("finch", "Tests pass.", "2026-12-16T05:00:00Z")], [{ at: Date.parse("2026-12-16T04:00:00Z"), by: "Marlow", before: null, after: "Ana" }], undefined, null, [
       f("2026-12-16T04:30:00Z", "otter", "status", "open", "in_progress"),
-      f("2026-12-16T04:40:00Z", "DROdio", "priority", "2", "1"),
+      f("2026-12-16T04:40:00Z", "Marlow", "priority", "2", "1"),
       f("2026-12-16T04:45:00Z", "otter", "assignee", null, "otter"),
       f("2026-12-16T06:00:00Z", "sous", "assignee", "otter", null),
       // A field the log doesn't show, and a status with no value, are left out.
@@ -72,9 +72,9 @@ describe("a task's comments and audit log", () => {
       f("2026-12-16T08:00:00Z", "sous", "status", "closed", "deferred"),
     ]);
     expect(log.map((e) => `${e.who}: ${e.text}`)).toEqual([
-      "DROdio: Made Ana Accountable",
+      "Marlow: Made Ana Accountable",
       "otter: Status set to In progress (was Backlog)",
-      "DROdio: Priority set to P1 (was P2)",
+      "Marlow: Priority set to P1 (was P2)",
       "otter: Assigned to otter",
       "finch: Tests pass.",
       "sous: Unassigned (was otter)",
@@ -91,7 +91,7 @@ describe("a task's comments and audit log", () => {
       f("2026-12-17T14:23:26-08:00", "jasper", "label", null, "size:S"),
       f("2026-12-17T23:00:00Z", "robin", "label", "size:S", null),
       f("2026-12-17T23:05:00Z", "robin", "label", "size:S", "size:M"),
-      f("2026-12-17T23:10:00Z", "DROdio", "label", null, "needs-you"),
+      f("2026-12-17T23:10:00Z", "Marlow", "label", null, "needs-you"),
       // Neither a label nor who claimed it: nothing to say.
       f("2026-12-17T23:20:00Z", "x", "label", null, null),
       f("2026-12-17T23:21:00Z", "x", "claim", null, null),
@@ -101,7 +101,7 @@ describe("a task's comments and audit log", () => {
       "otter: Claimed by otter: In progress",
       "robin: Label size:S removed",
       "robin: Label size:S renamed to size:M",
-      "DROdio: Label needs-you added",
+      "Marlow: Label needs-you added",
     ]);
     expect(log.every((e) => e.change)).toBe(true);
   });
@@ -109,17 +109,17 @@ describe("a task's comments and audit log", () => {
   it("says when the Accountable person only changed their name, not that another took over", () => {
     const at = Date.parse("2026-12-16T04:00:00Z");
     const log = auditLog([], [
-      { at, by: "DROdio", before: null, after: "Sam" },
+      { at, by: "Marlow", before: null, after: "Sam" },
       { at: at + 1, by: "Samantha", before: "Sam", after: "Samantha", renamed: true },
     ]);
-    expect(log.map((e) => `${e.who}: ${e.text}`)).toEqual(["DROdio: Made Sam Accountable", "Samantha: Changed their name from Sam"]);
+    expect(log.map((e) => `${e.who}: ${e.text}`)).toEqual(["Marlow: Made Sam Accountable", "Samantha: Changed their name from Sam"]);
   });
 
   it("tells apart two people who share a name when Accountable moves from one to the other", () => {
     const at = Date.parse("2026-12-16T04:00:00Z");
     const changes = [
-      { at, by: "DROdio", before: "Sam", after: "Sam", before_id: "user_2a1111", after_id: "user_2b2222" },
-      { at: at + 1, by: "DROdio", before: "Sam", after: null, before_id: "user_2b2222" },
+      { at, by: "Marlow", before: "Sam", after: "Sam", before_id: "user_2a1111", after_id: "user_2b2222" },
+      { at: at + 1, by: "Marlow", before: "Sam", after: null, before_id: "user_2b2222" },
     ];
     expect(auditLog([], changes).map((e) => e.text)).toEqual([
       "Made Sam (…2222) Accountable (was Sam (…1111))",
@@ -133,14 +133,14 @@ describe("a task's comments and audit log", () => {
 describe("the task page's audit log", () => {
   afterEach(() => { stopBoard(); vi.useRealTimers(); document.body.replaceChildren(); });
 
-  const made = (after: string) => ({ at: Date.parse("2026-12-16T06:00:00Z"), by: "DROdio", before: null, after });
+  const made = (after: string) => ({ at: Date.parse("2026-12-16T06:00:00Z"), by: "Marlow", before: null, after });
   const audit = () => document.querySelector<HTMLDetailsElement>(".drawer .task-audit")!;
   const title = () => audit().querySelector("summary")!.textContent;
   async function openTask(comments: ReturnType<typeof c>[], history: () => Promise<unknown[]>, show = vi.fn(), room = false, bead: object = {}, fields: () => Promise<unknown[]> = async () => [], members: object[] = []) {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "beads_list") return [{ ...hostTask, ...bead }];
       if (cmd === "bead_show") return { bead: { ...hostTask, ...bead }, comments };
-      if (cmd === "host_name" || cmd === "accountable_set") return "DROdio";
+      if (cmd === "host_name" || cmd === "accountable_set") return "Marlow";
       if (cmd === "accountable_history") return history();
       if (cmd === "bead_field_changes") return fields();
       if (cmd === "room_view" && members.length) return { online: true, members, held: [] };
@@ -153,7 +153,7 @@ describe("the task page's audit log", () => {
 
   it("sits closed above the chat, holding log notes and each Accountable change", async () => {
     const changes: unknown[] = [];
-    await openTask([c("DROdio", "Make it blue."), c("finch", "Log: Tests pass at 78a7916a."), c("finch", "Unblock: approve the colour?")], async () => changes.slice());
+    await openTask([c("Marlow", "Make it blue."), c("finch", "Log: Tests pass at 78a7916a."), c("finch", "Unblock: approve the colour?")], async () => changes.slice());
     await vi.waitFor(() => expect(title()).toBe("Audit log (1)"));
     const drawer = document.querySelector<HTMLElement>(".drawer")!;
     expect([...drawer.querySelectorAll("[data-task-section]")].map((n) => n.getAttribute("data-task-section")).slice(-2)).toEqual(["audit log", "discussion"]);
@@ -161,15 +161,15 @@ describe("the task page's audit log", () => {
     expect([...drawer.querySelectorAll(".card-comment .text")].map((n) => n.textContent)).toEqual(["Make it blue.", "Unblock: approve the colour?"]);
     expect(audit().querySelector(".audit-list .text")!.textContent).toBe("Tests pass at 78a7916a.");
     const pick = () => document.querySelector<HTMLElement>(".drawer .arci-row-a");
-    await vi.waitFor(() => expect(choicesBehindX(pick)).toContain("DROdio"));
-    changes.push(made("DROdio"));
-    pickBehindX(pick, "DROdio");
+    await vi.waitFor(() => expect(choicesBehindX(pick)).toContain("Marlow"));
+    changes.push(made("Marlow"));
+    pickBehindX(pick, "Marlow");
     await vi.waitFor(() => expect(title()).toBe("Audit log (2)"));
-    expect(audit().querySelector(".audit-list li:last-child")!.textContent).toContain("Made DROdio Accountable");
+    expect(audit().querySelector(".audit-list li:last-child")!.textContent).toContain("Made Marlow Accountable");
   });
 
   it("names a Team lead's role in full where it tells two people apart", async () => {
-    const change = { at: Date.parse("2026-12-16T06:00:00Z"), by: "DROdio", before: "Sam", after: "Sam", before_id: "user_2x2222", after_id: "user_2x1111" };
+    const change = { at: Date.parse("2026-12-16T06:00:00Z"), by: "Marlow", before: "Sam", after: "Sam", before_id: "user_2x2222", after_id: "user_2x1111" };
     await openTask([], async () => [change], undefined, false, {}, undefined, [
       { id: "user_2x1111", name: "Sam", admitted: true, role: "lead" }, { id: "user_2x2222", name: "Sam", admitted: true, role: "viewer" },
     ]);
@@ -202,14 +202,14 @@ describe("the task page's audit log", () => {
   it("shows a status change and a priority change with who made each and when", async () => {
     const fields = [
       { at: "2026-12-16T05:00:00Z", by: "otter", field: "status", before: "open", after: "in_progress" },
-      { at: "2026-12-16T05:30:00Z", by: "DROdio", field: "priority", before: "2", after: "0" },
+      { at: "2026-12-16T05:30:00Z", by: "Marlow", field: "priority", before: "2", after: "0" },
     ];
     const call = await openTask([], async () => [], undefined, false, {}, async () => fields);
     await vi.waitFor(() => expect(title()).toBe("Audit log (2)"));
     const rows = [...audit().querySelectorAll(".audit-list li")];
     expect(rows.map((r) => [r.querySelector(".who b")!.textContent, r.querySelector(".text")!.textContent])).toEqual([
       ["otter", "Status set to In progress (was Backlog)"],
-      ["DROdio", "Priority set to P0 (was P2)"],
+      ["Marlow", "Priority set to P0 (was P2)"],
     ]);
     // When, beside who.
     for (const r of rows) expect(r.querySelector(".who")!.textContent!.length).toBeGreaterThan(r.querySelector(".who b")!.textContent!.length);

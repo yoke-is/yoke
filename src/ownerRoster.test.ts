@@ -19,7 +19,7 @@ const kim = { id: "kim", name: "Kim Lee", role: "guest" as const };
 const zoe = { id: "zoe", name: "Zoe", role: "guest" as const };
 const PHOTO = "https://img.clerk.com/kim";
 const list = [{ id: "me", name: "Sam", admitted: true, role: "owner" }, { id: "kim", name: "Kim Lee", admitted: false, role: "viewer", photo: PHOTO }];
-const joined = (over: object = {}) => ({ room: "r", member: "me", name: "Sam", connected: true, host_online: true, admitted: true, access: "owner", removed: false, host: { name: "DROdio" }, ...over });
+const joined = (over: object = {}) => ({ room: "r", member: "me", name: "Sam", connected: true, host_online: true, admitted: true, access: "owner", removed: false, host: { name: "Marlow" }, ...over });
 const settle = () => vi.advanceTimersByTimeAsync(0);
 const asks = () => app.call.mock.calls.filter(([cmd]) => cmd === "guest_members").length;
 

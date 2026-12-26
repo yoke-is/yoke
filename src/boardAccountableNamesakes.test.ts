@@ -17,7 +17,7 @@ async function open(guest: boolean, answer: (cmd: string, args: Record<string, u
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "beads_list") return [{ ...task }];
     if (cmd === "bead_show") return { bead: { ...task }, comments: [] };
-    if (cmd === "host_name") return "DROdio";
+    if (cmd === "host_name") return "Marlow";
     return answer(cmd, args ?? {});
   });
   const el = boardView(project as never, call as never, guest);
@@ -43,7 +43,7 @@ it("the host's board offers each of two people named alike, and saves the one pi
     }
     return null;
   });
-  await vi.waitFor(() => expect(choicesBehindX(acc)).toEqual(["DROdio", "Sam (Admin)", "Sam (Collaborator)"]));
+  await vi.waitFor(() => expect(choicesBehindX(acc)).toEqual(["Marlow", "Sam (Admin)", "Sam (Collaborator)"]));
   pickBehindX(acc, "Sam (Collaborator)", "Sam");
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "Sam", member: "user_2222", expect: "" }));
   await vi.waitFor(() => expect(el.textContent).toContain("Sam is Accountable now."));
@@ -52,9 +52,9 @@ it("the host's board offers each of two people named alike, and saves the one pi
 
 it("a guest's board offers each of them too, and asks the host for the one picked by id", async () => {
   const sent = {
-    host: "DROdio",
-    people: ["DROdio", "Sam"],
-    choices: ["DROdio", { id: "user_1111", name: "Sam" }, { id: "user_2222", name: "Sam" }],
+    host: "Marlow",
+    people: ["Marlow", "Sam"],
+    choices: ["Marlow", { id: "user_1111", name: "Sam" }, { id: "user_2222", name: "Sam" }],
     chosen: { "demo-1": "Sam" },
     chosen_ids: { "demo-1": "user_2222" },
   };
@@ -64,7 +64,7 @@ it("a guest's board offers each of them too, and asks the host for the one picke
     return null;
   });
   await vi.waitFor(() => expect(selectedPerson(acc())).toBe("Sam (…2222)"));
-  expect(choicesBehindX(acc)).toEqual(["DROdio (project owner)", "DROdio", "Sam (…1111)", "Sam (…2222)"]);
+  expect(choicesBehindX(acc)).toEqual(["Marlow (project owner)", "Marlow", "Sam (…1111)", "Sam (…2222)"]);
   pickBehindX(acc, "Sam (…1111)", "Sam");
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", {
     id: "p", bead: "demo-1", name: "Sam", member: "user_1111", expect: "Sam", expect_member: "user_2222",
@@ -78,5 +78,5 @@ it("names a Team lead's role in full where it tells two people apart", async () 
     { id: "user_3333", name: "Sam", admitted: true, role: "collaborator" },
   ];
   const { acc } = await open(false, (cmd) => (cmd === "room_view" ? { online: true, members, held: [] } : cmd === "accountable_list" ? {} : null));
-  await vi.waitFor(() => expect(choicesBehindX(acc)).toEqual(["DROdio", "Sam (Team lead)", "Sam (Collaborator)"]));
+  await vi.waitFor(() => expect(choicesBehindX(acc)).toEqual(["Marlow", "Sam (Team lead)", "Sam (Collaborator)"]));
 });

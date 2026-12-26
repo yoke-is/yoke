@@ -72,7 +72,7 @@ try {
   await text.waitFor();
   await page.waitForTimeout(1500);
   await text.click();
-  await text.fill('See epic-7k2 and task-7k2.6, msg-01M9MAJBPEPKKS6V7RJBGMYF47, mem:deploy-notes and yoke-is/yoke#12 with @AD, @Mark and @all.');
+  await text.fill('See epic-7k2 and task-7k2.6, msg-01M9MAJBPEPKKS6V7RJBGMYF47, mem:deploy-notes and yoke-is/yoke#12 with @AD, @Noor and @all.');
   await page.keyboard.press('Enter');
   const bubble = page.locator('.msg .bubble').last();
   await bubble.locator('.mem-pill').waitFor();

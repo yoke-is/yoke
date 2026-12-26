@@ -54,17 +54,17 @@ try {
   const agents = { allTextContents: () => page.locator("aside.panel .agent .caret").evaluateAll((els) => els.map((el) => el.getAttribute("aria-label").replace(/^Details for /, ""))) };
   const all = await agents.allTextContents();
   await panel.getByRole("button", { name: "Add a channel" }).click();
-  await name.fill("Mark's room");
+  await name.fill("Noor's room");
   await panel.locator(".channel-every").uncheck();
   const pick = panel.locator(".channel-pick", { has: page.locator(".channel-agent") }).first();
   const label = (await pick.textContent()).trim();
   await pick.locator(".channel-agent").check();
   if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/channel-agents-choice.png` });
   await panel.getByRole("button", { name: "Add", exact: true }).click();
-  const marks = panel.locator(".channel-row.current");
-  await marks.locator(".channel-agents").filter({ hasText: label }).waitFor();
-  assert.equal(await marks.locator(".channel-name").textContent(), "Mark's room");
-  await page.getByRole("heading", { name: "Agents in #Mark's room" }).waitFor();
+  const noors = panel.locator(".channel-row.current");
+  await noors.locator(".channel-agents").filter({ hasText: label }).waitFor();
+  assert.equal(await noors.locator(".channel-name").textContent(), "Noor's room");
+  await page.getByRole("heading", { name: "Agents in #Noor's room" }).waitFor();
   assert.deepEqual(await agents.allTextContents(), [label]);
   assert.match(await composer.getAttribute("data-placeholder"), new RegExp(`^Message ${label} `));
   await composer.fill("Who's on this?");
@@ -73,7 +73,7 @@ try {
   await page.locator(".thread .msg", { hasText: "Who's on this?" }).first().waitFor();
   await composer.fill("@AD who's on this?");
   await composer.press("Enter");
-  await page.getByText(/can be asked in Mark's room\. Write to one of them, or send this in General\./).first().waitFor();
+  await page.getByText(/can be asked in Noor's room\. Write to one of them, or send this in General\./).first().waitFor();
   await composer.fill(`@${label} take the room's first task`);
   await composer.press("Enter");
   await page.locator(".thread .msg", { hasText: "take the room's first task" }).first().waitFor();
@@ -95,7 +95,7 @@ try {
   await panel.locator(".channel-row", { hasText: "General" }).click();
   await page.getByRole("heading", { name: "Agents in Yoke" }).waitFor();
   assert.deepEqual(await agents.allTextContents(), all);
-  console.log(`Channels: General to start, + added launch, and its message showed only in launch; Mark's room holds only ${label}, listed it alone on the right, took a message naming no one and refused one to the Concierge; Reviews listed only ${other}.`);
+  console.log(`Channels: General to start, + added launch, and its message showed only in launch; Noor's room holds only ${label}, listed it alone on the right, took a message naming no one and refused one to the Concierge; Reviews listed only ${other}.`);
 } finally {
   await browser.close();
 }

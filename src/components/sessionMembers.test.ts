@@ -88,7 +88,7 @@ describe("connected sessions", () => {
   });
 
   it.each([
-    ["a Mac", { name: "Pool House iMac", remote_agent: true }, "Connected Dragon. Agents on Pool House iMac can address it as @Dragon. To find it again, choose Open its chat in the ⋯ menu beside Pool House iMac in the Agents panel. That chat’s Agents panel lists it under Sessions. Undo"],
+    ["a Mac", { name: "Sunroom iMac", remote_agent: true }, "Connected Dragon. Agents on Sunroom iMac can address it as @Dragon. To find it again, choose Open its chat in the ⋯ menu beside Sunroom iMac in the Agents panel. That chat’s Agents panel lists it under Sessions. Undo"],
     ["a project kept there", { name: "Shop", remote_agent: false }, "Connected Dragon. Agents in Shop can address it as @Dragon. To find it again, open Shop from the sidebar. Its Agents panel lists it under Sessions. Undo"],
   ])("says where a session on another Mac is listed: %s", async (_, project, said) => {
     const { connectSessionForm } = await load();

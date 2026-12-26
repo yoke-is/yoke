@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 const stored = new Map<string, string>();
 const storage = { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); } };
 vi.stubGlobal("localStorage", storage);
-const p = { id: "p", name: "Pool House iMac", remote_agent: true, folder: "/p", kitchen: { host: "imac", name: "pool" } };
+const p = { id: "p", name: "Sunroom iMac", remote_agent: true, folder: "/p", kitchen: { host: "imac", name: "sunroom" } };
 beforeEach(() => { vi.resetModules(); vi.restoreAllMocks(); stored.clear(); });
 
 it("keeps confirmed last-seen history across failures and reloads without losing other Macs", async () => {

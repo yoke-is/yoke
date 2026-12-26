@@ -6,7 +6,7 @@ const action = {
   at: 1,
   project: "d",
   kind: "own_team",
-  summary: "Gave DROdio its own Concierge, started in /d. Before, it shared Yoke's.",
+  summary: "Gave Orchard its own Concierge, started in /d. Before, it shared Yoke's.",
   before: { host: "local", name: "yoke" },
   after: { host: "local", name: "d" },
   undone: false,
@@ -21,7 +21,7 @@ const app = {
 vi.mock("../app", () => app);
 
 const yoke = { id: "y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
-const d = { id: "d", name: "DROdio", folder: "/d", kitchen: { host: "local", name: "d" } };
+const d = { id: "d", name: "Orchard", folder: "/d", kitchen: { host: "local", name: "d" } };
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
 // Each test uses its own project id, since the line keeps per-project state for the session.

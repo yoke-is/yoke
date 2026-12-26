@@ -503,7 +503,7 @@ mod tests {
     fn a_save_raises_the_version_logs_it_and_undo_puts_it_back() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
-        let v = set(d, "p", "marketing", marketing(), "DROdio", 0).unwrap();
+        let v = set(d, "p", "marketing", marketing(), "Marlow", 0).unwrap();
         let m = &v.jobs["marketing"];
         assert_eq!((m.version, m.rules[0].id.as_str()), (1, "r1"));
         assert_eq!(v.changes["marketing"], 1);
@@ -516,7 +516,7 @@ mod tests {
 
         let mut reworded = v.jobs["marketing"].clone();
         reworded.rules[0].text = "Only the Copywriter writes copy.".into();
-        let v = set(d, "p", "marketing", reworded, "DROdio", 2).unwrap();
+        let v = set(d, "p", "marketing", reworded, "Marlow", 2).unwrap();
         assert_eq!(
             (v.jobs["marketing"].version, v.changes["marketing"]),
             (2, 3)
@@ -531,7 +531,7 @@ mod tests {
         );
 
         // Undo brings the old words back, under a new version: what applied stays told apart.
-        let v = undo(d, "p", "marketing", "DROdio", 3).unwrap();
+        let v = undo(d, "p", "marketing", "Marlow", 3).unwrap();
         let m = &v.jobs["marketing"];
         assert_eq!(m.rules[0].text, copy_rule(true).text);
         assert_eq!((m.version, v.changes["marketing"]), (3, 4));
@@ -543,8 +543,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         assert_eq!(shared(d, "p").unwrap(), None);
-        set(d, "p", "marketing", marketing(), "DROdio", 0).unwrap();
-        undo(d, "p", "marketing", "DROdio", 1).unwrap();
+        set(d, "p", "marketing", marketing(), "Marlow", 0).unwrap();
+        undo(d, "p", "marketing", "Marlow", 1).unwrap();
         let sent = shared(d, "p").unwrap().expect("sent though no job is left");
         assert!(sent.jobs.is_empty());
         // So an Owner's window expects the count the host has, and its save goes through.
@@ -556,7 +556,7 @@ mod tests {
     fn a_save_from_a_stale_view_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
-        set(d, "p", "marketing", marketing(), "DROdio", 0).unwrap();
+        set(d, "p", "marketing", marketing(), "Marlow", 0).unwrap();
         let e = set(d, "p", "marketing", Job::default(), "Mary", 0).unwrap_err();
         assert!(e.to_string().contains(CHANGED_SINCE), "{e}");
         let e = undo(d, "p", "marketing", "Mary", 0).unwrap_err();
@@ -572,7 +572,7 @@ mod tests {
         std::fs::write(d.join(FILE), "{ not json").unwrap();
         let e = view(d, "p").unwrap_err();
         assert!(e.to_string().contains(UNREADABLE), "{e}");
-        assert!(set(d, "p", "marketing", marketing(), "DROdio", 0).is_err());
+        assert!(set(d, "p", "marketing", marketing(), "Marlow", 0).is_err());
         assert_eq!(std::fs::read_to_string(d.join(FILE)).unwrap(), "{ not json");
 
         start_over(d).unwrap();
@@ -594,7 +594,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let refused = |job: Job| {
-            set(d, "p", "marketing", job, "DROdio", 0)
+            set(d, "p", "marketing", job, "Marlow", 0)
                 .unwrap_err()
                 .to_string()
         };
@@ -627,16 +627,16 @@ mod tests {
         j.workers.push("x".repeat(65));
         assert!(refused(j).contains("64 characters"));
 
-        assert!(set(d, "p", "design", marketing(), "DROdio", 0).is_err());
+        assert!(set(d, "p", "design", marketing(), "Marlow", 0).is_err());
 
         // An agent is in one job at most.
-        set(d, "p", "marketing", marketing(), "DROdio", 0).unwrap();
+        set(d, "p", "marketing", marketing(), "Marlow", 0).unwrap();
         let eng = Job {
             on: true,
             lead: Some("fern".into()),
             ..Job::default()
         };
-        assert!(set(d, "p", "engineering", eng, "DROdio", 0)
+        assert!(set(d, "p", "engineering", eng, "Marlow", 0)
             .unwrap_err()
             .to_string()
             .contains("another job"));

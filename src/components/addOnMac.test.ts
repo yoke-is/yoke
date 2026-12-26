@@ -7,7 +7,7 @@ import { onRender, render, state } from "../app";
 import { closeDialog, dialogOverlay, openAddOnMac, openDialog } from "./dialogs";
 
 const here = { id: "p", name: "Site", folder: "/p", kitchen: { host: "local", name: "p" } };
-const mac = { id: "m", name: "Pool House iMac", folder: "/shop", kitchen: { host: "pool.local", name: "w" }, remote_agent: true };
+const mac = { id: "m", name: "Sunroom iMac", folder: "/shop", kitchen: { host: "sunroom.local", name: "w" }, remote_agent: true };
 /** A project the person already had in that folder there, which setup reuses. */
 const reused = { ...mac, id: "r", name: "Shop", remote_agent: false };
 let listed: object[] = [];
@@ -42,19 +42,19 @@ beforeEach(() => {
 
 it("opens on a Mac setup has just saved, at the part asked for", async () => {
   expect(await openAddOnMac("m", "providers")).toBeNull();
-  expect(dialog()!.getAttribute("aria-label")).toBe("Add agents on Pool House iMac");
+  expect(dialog()!.getAttribute("aria-label")).toBe("Add agents on Sunroom iMac");
   expect(dialog()!.querySelector(".session-box form")).toBeNull();
   expect(await openAddOnMac("m", "existing")).toBeNull();
-  expect(dialog()!.querySelector(".session-box")!.textContent).toContain("A session you run yourself on Pool House iMac");
+  expect(dialog()!.querySelector(".session-box")!.textContent).toContain("A session you run yourself on Sunroom iMac");
 });
 
 it("opens for a project already kept on that Mac, naming both", async () => {
   expect(await openAddOnMac("r", "existing")).toBeNull();
-  expect(dialog()!.getAttribute("aria-label")).toBe("Add agents to Shop on pool.local");
-  expect(dialog()!.querySelector(".session-box")!.textContent).toContain("A session you run yourself on pool.local");
+  expect(dialog()!.getAttribute("aria-label")).toBe("Add agents to Shop on sunroom.local");
+  expect(dialog()!.querySelector(".session-box")!.textContent).toContain("A session you run yourself on sunroom.local");
   expect(await connected("Dragon")).toContain("Agents in Shop can address it as @Dragon.");
   await openAddOnMac("m", "existing");
-  expect(await connected("Dragon")).toContain("Agents on Pool House iMac can address it as @Dragon.");
+  expect(await connected("Dragon")).toContain("Agents on Sunroom iMac can address it as @Dragon.");
 });
 
 it("says so, opening nothing, for a project that isn't on another Mac or isn't listed", async () => {
@@ -75,5 +75,5 @@ it("shows over Settings, which pauses a project's own dialogs and keeps them", a
   expect(dialog()).toBe(own);
   settings = true;
   await openAddOnMac("m", "providers");
-  expect(dialog()!.getAttribute("aria-label")).toBe("Add agents on Pool House iMac");
+  expect(dialog()!.getAttribute("aria-label")).toBe("Add agents on Sunroom iMac");
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { accountableChoices, accountableFor, accountablePeople, chosenOption, defaultLabel, PROJECT, sentChoices, sentDefaults, sentPicks } from "./accountableLogic";
 
-const people = accountablePeople("DROdio", [
+const people = accountablePeople("Marlow", [
   { name: "Ana", admitted: true, role: "owner" },
   { name: "Ben", admitted: true },
   { name: "Cy", admitted: true, role: "viewer" },
@@ -10,7 +10,7 @@ const people = accountablePeople("DROdio", [
 
 describe("accountablePeople", () => {
   it("is the host and admitted Owners and Collaborators, never a Viewer or someone waiting", () => {
-    expect(people).toEqual(["DROdio", "Ana", "Ben"]);
+    expect(people).toEqual(["Marlow", "Ana", "Ben"]);
   });
 });
 
@@ -20,27 +20,27 @@ describe("accountableFor", () => {
   const byId = new Map([["e", epic], ["t", task]]);
 
   it("an epic defaults to the person who created it", () => {
-    expect(accountableFor(epic, byId, {}, people, "DROdio")).toEqual({ name: "Ana", from: "creator" });
+    expect(accountableFor(epic, byId, {}, people, "Marlow")).toEqual({ name: "Ana", from: "creator" });
   });
 
   it("a task inherits its epic's, chosen or default", () => {
-    expect(accountableFor(task, byId, {}, people, "DROdio")).toEqual({ name: "Ana", from: "epic" });
-    expect(accountableFor(task, byId, { e: "Ben" }, people, "DROdio")).toEqual({ name: "Ben", from: "epic" });
+    expect(accountableFor(task, byId, {}, people, "Marlow")).toEqual({ name: "Ana", from: "epic" });
+    expect(accountableFor(task, byId, { e: "Ben" }, people, "Marlow")).toEqual({ name: "Ben", from: "epic" });
   });
 
   it("a task under an epic that falls back to the host says so", () => {
     const e2: { id: string; parent?: string; created_by?: string } = { id: "e2", created_by: "ops" };
     const t2 = { id: "t2", parent: "e2" };
-    expect(accountableFor(t2, new Map([["e2", e2], ["t2", t2]]), {}, people, "DROdio")).toEqual({ name: "DROdio", from: "host" });
+    expect(accountableFor(t2, new Map([["e2", e2], ["t2", t2]]), {}, people, "Marlow")).toEqual({ name: "Marlow", from: "host" });
   });
 
   it("the host's choice on the task wins", () => {
-    expect(accountableFor(task, byId, { t: "ben", e: "Ana" }, people, "DROdio")).toEqual({ name: "Ben", from: "chosen" });
+    expect(accountableFor(task, byId, { t: "ben", e: "Ana" }, people, "Marlow")).toEqual({ name: "Ben", from: "chosen" });
   });
 
   it("a task made in chat by a person is theirs; one an agent made is the host's", () => {
-    expect(accountableFor({ id: "x", created_by: "ben" }, byId, {}, people, "DROdio")).toEqual({ name: "Ben", from: "creator" });
-    expect(accountableFor({ id: "y", created_by: "cl-106" }, byId, {}, people, "DROdio")).toEqual({ name: "DROdio", from: "host" });
+    expect(accountableFor({ id: "x", created_by: "ben" }, byId, {}, people, "Marlow")).toEqual({ name: "Ben", from: "creator" });
+    expect(accountableFor({ id: "y", created_by: "cl-106" }, byId, {}, people, "Marlow")).toEqual({ name: "Marlow", from: "host" });
   });
 
   describe("a task an agent filed from someone's chat message", () => {
@@ -54,44 +54,44 @@ describe("accountableFor", () => {
     const filed = (msg: string, over = {}) => ({ id: "f", created_by: "cl-106", description: `Asked in msg-${msg}. Make it blue.`, ...over });
 
     it("is that message's author's, saying so", () => {
-      expect(accountableFor(filed("01ANA"), byId, {}, people, "DROdio", by)).toEqual({ name: "Ana", from: "message" });
+      expect(accountableFor(filed("01ANA"), byId, {}, people, "Marlow", by)).toEqual({ name: "Ana", from: "message" });
       expect(defaultLabel({ name: "Ana", from: "message" })).toBe("Ana (asked in chat)");
     });
 
     it("is the host's when the host sent it, still as the message's", () => {
-      expect(accountableFor(filed("01HOST"), byId, {}, people, "DROdio", by)).toEqual({ name: "DROdio", from: "message" });
+      expect(accountableFor(filed("01HOST"), byId, {}, people, "Marlow", by)).toEqual({ name: "Marlow", from: "message" });
     });
 
     it("falls back when the author can't be Accountable or the message isn't in the thread", () => {
-      expect(accountableFor(filed("01CY"), byId, {}, people, "DROdio", by)).toEqual({ name: "DROdio", from: "host" });
-      expect(accountableFor(filed("01GONE"), byId, {}, people, "DROdio", by)).toEqual({ name: "DROdio", from: "host" });
+      expect(accountableFor(filed("01CY"), byId, {}, people, "Marlow", by)).toEqual({ name: "Marlow", from: "host" });
+      expect(accountableFor(filed("01GONE"), byId, {}, people, "Marlow", by)).toEqual({ name: "Marlow", from: "host" });
     });
 
     it("gives way to a choice, an epic's real Accountable and a person who created it", () => {
-      expect(accountableFor(filed("01ANA"), byId, { f: "Ben" }, people, "DROdio", by)).toEqual({ name: "Ben", from: "chosen" });
-      expect(accountableFor(filed("01ANA", { parent: "e" }), byId, {}, people, "DROdio", by)).toEqual({ name: "Ana", from: "epic" });
-      expect(accountableFor(filed("01HOST", { created_by: "Ben" }), byId, {}, people, "DROdio", by)).toEqual({ name: "Ben", from: "creator" });
+      expect(accountableFor(filed("01ANA"), byId, { f: "Ben" }, people, "Marlow", by)).toEqual({ name: "Ben", from: "chosen" });
+      expect(accountableFor(filed("01ANA", { parent: "e" }), byId, {}, people, "Marlow", by)).toEqual({ name: "Ana", from: "epic" });
+      expect(accountableFor(filed("01HOST", { created_by: "Ben" }), byId, {}, people, "Marlow", by)).toEqual({ name: "Ben", from: "creator" });
     });
 
     it("takes the first cited message a person who can be Accountable wrote", () => {
-      expect(accountableFor({ id: "g", description: "See msg-01GONE and msg-01CY, then msg-01ANA." }, byId, {}, people, "DROdio", by)).toEqual({ name: "Ana", from: "message" });
+      expect(accountableFor({ id: "g", description: "See msg-01GONE and msg-01CY, then msg-01ANA." }, byId, {}, people, "Marlow", by)).toEqual({ name: "Ana", from: "message" });
     });
 
     it("is used under an epic that only falls back to the host", () => {
       const e3 = { id: "e3", created_by: "ops" };
       const t3 = filed("01ANA", { id: "t3", parent: "e3" });
-      expect(accountableFor(t3, new Map([["e3", e3], ["t3", t3]]), {}, people, "DROdio", by)).toEqual({ name: "Ana", from: "message" });
+      expect(accountableFor(t3, new Map([["e3", e3], ["t3", t3]]), {}, people, "Marlow", by)).toEqual({ name: "Ana", from: "message" });
     });
   });
 
   it("an agent's name is never Accountable, even if saved, nor a Viewer's", () => {
-    expect(accountableFor({ id: "y", created_by: "Cy" }, byId, { y: "cl-106" }, people, "DROdio")).toEqual({ name: "DROdio", from: "host" });
+    expect(accountableFor({ id: "y", created_by: "Cy" }, byId, { y: "cl-106" }, people, "Marlow")).toEqual({ name: "Marlow", from: "host" });
   });
 
   it("an epic loop ends at the host", () => {
     const a = { id: "a", parent: "b" };
     const b = { id: "b", parent: "a" };
-    expect(accountableFor(a, new Map([["a", a], ["b", b]]), {}, people, "DROdio").name).toBe("DROdio");
+    expect(accountableFor(a, new Map([["a", a], ["b", b]]), {}, people, "Marlow").name).toBe("Marlow");
   });
 
   it("a task with no other default falls back to the project's Accountable person, while they may be", () => {
@@ -102,21 +102,21 @@ describe("accountableFor", () => {
     const members = [{ id: "a1", name: "Ana", admitted: true, role: "owner" }, { id: "b1", name: "Ben", admitted: true }];
     const identity = { members, hostId: "h1" };
     const picked = { [PROJECT]: { id: "a1", name: "Ana" } };
-    expect(accountableFor(t, byId, picked, people, "DROdio", undefined, identity)).toEqual({ name: "Ana", id: "a1", from: "project" });
+    expect(accountableFor(t, byId, picked, people, "Marlow", undefined, identity)).toEqual({ name: "Ana", id: "a1", from: "project" });
     // A guest's board, without the members, matches the pick by name.
-    expect(accountableFor(t, byId, { [PROJECT]: "Ana" }, people, "DROdio")).toEqual({ name: "Ana", from: "project" });
+    expect(accountableFor(t, byId, { [PROJECT]: "Ana" }, people, "Marlow")).toEqual({ name: "Ana", from: "project" });
     // An epic that only has the project's default leaves its task to its own creator.
-    expect(accountableFor(inE, byId, picked, people, "DROdio", undefined, identity)).toEqual({ name: "Ben", id: "b1", from: "creator" });
+    expect(accountableFor(inE, byId, picked, people, "Marlow", undefined, identity)).toEqual({ name: "Ben", id: "b1", from: "creator" });
     // The host picked, or a pick who is a Viewer now: the host, as before.
-    expect(accountableFor(t, byId, { [PROJECT]: "DROdio" }, people, "DROdio")).toEqual({ name: "DROdio", from: "host" });
+    expect(accountableFor(t, byId, { [PROJECT]: "Marlow" }, people, "Marlow")).toEqual({ name: "Marlow", from: "host" });
     const viewer = { members: [{ ...members[0], role: "viewer" }, members[1]], hostId: "h1" };
-    expect(accountableFor(t, byId, picked, people, "DROdio", undefined, viewer)).toEqual({ name: "DROdio", id: "h1", from: "host" });
+    expect(accountableFor(t, byId, picked, people, "Marlow", undefined, viewer)).toEqual({ name: "Marlow", id: "h1", from: "host" });
   });
 
   it("the default's label says where it comes from", () => {
     expect(defaultLabel({ name: "Ana", from: "epic" })).toBe("Ana (from the epic)");
     expect(defaultLabel({ name: "Ana", from: "project" })).toBe("Ana (Accountable for the project)");
-    expect(defaultLabel({ name: "DROdio", from: "host" })).toBe("DROdio (project owner)");
+    expect(defaultLabel({ name: "Marlow", from: "host" })).toBe("Marlow (project owner)");
   });
 });
 
@@ -141,11 +141,11 @@ describe("two people who share a name", () => {
     { id: "v", name: "Vi", admitted: true, role: "viewer" },
     { id: "w", name: "Wes", admitted: false },
   ];
-  const choices = accountableChoices("DROdio", members);
+  const choices = accountableChoices("Marlow", members);
   const sam = (id: string) => ({ id, name: "Sam" });
 
   it("are two choices, each by id, after the host by name", () => {
-    expect(choices).toEqual(["DROdio", sam("s1"), sam("s2")]);
+    expect(choices).toEqual(["Marlow", sam("s1"), sam("s2")]);
   });
 
   it("each picked by id is the one Accountable, and shows as that option", () => {
@@ -153,22 +153,22 @@ describe("two people who share a name", () => {
     const identity = { members, hostId: "h" };
     for (const id of ["s1", "s2"]) {
       const chosen = { t: sam(id) };
-      expect(accountableFor(task, new Map(), chosen, accountablePeople("DROdio", members), "DROdio", undefined, identity)).toEqual({ ...sam(id), from: "chosen" });
-      expect(chosenOption(chosen.t, choices, "DROdio")).toEqual(sam(id));
+      expect(accountableFor(task, new Map(), chosen, accountablePeople("Marlow", members), "Marlow", undefined, identity)).toEqual({ ...sam(id), from: "chosen" });
+      expect(chosenOption(chosen.t, choices, "Marlow")).toEqual(sam(id));
     }
   });
 
   it("a pick by their shared name, from before ids, shows as that name; the host's as the host", () => {
-    expect(chosenOption("sam", choices, "DROdio")).toBe("Sam");
-    expect(chosenOption("drodio", choices, "DROdio")).toBe("DROdio");
-    expect(chosenOption(sam("gone"), choices, "DROdio")).toBeUndefined();
-    expect(chosenOption("", choices, "DROdio")).toBeUndefined();
+    expect(chosenOption("sam", choices, "Marlow")).toBe("Sam");
+    expect(chosenOption("marlow", choices, "Marlow")).toBe("Marlow");
+    expect(chosenOption(sam("gone"), choices, "Marlow")).toBeUndefined();
+    expect(chosenOption("", choices, "Marlow")).toBeUndefined();
   });
 
   it("reach a guest as the host's Mac sends them, by id, or by name from a host before ids", () => {
-    expect(sentChoices(["DROdio", sam("s1"), { id: "", name: "x" }, 4], ["ignored"])).toEqual(["DROdio", sam("s1")]);
-    expect(sentChoices(undefined, ["DROdio", "Sam"])).toEqual(["DROdio", "Sam"]);
-    expect(sentPicks({ a: "Sam", b: "DROdio", c: 3 }, { a: "s2", b: 5 })).toEqual({ a: sam("s2"), b: "DROdio" });
+    expect(sentChoices(["Marlow", sam("s1"), { id: "", name: "x" }, 4], ["ignored"])).toEqual(["Marlow", sam("s1")]);
+    expect(sentChoices(undefined, ["Marlow", "Sam"])).toEqual(["Marlow", "Sam"]);
+    expect(sentPicks({ a: "Sam", b: "Marlow", c: 3 }, { a: "s2", b: 5 })).toEqual({ a: sam("s2"), b: "Marlow" });
     expect(sentPicks({ a: "Sam" }, undefined)).toEqual({ a: "Sam" });
     expect(sentPicks(null, {})).toEqual({});
   });

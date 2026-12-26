@@ -194,7 +194,7 @@ mod tests {
     }
 
     fn people() -> Vec<String> {
-        names(&["DROdio", "Ana"])
+        names(&["Marlow", "Ana"])
     }
 
     fn entries(v: &[&str]) -> Vec<Entry> {
@@ -211,7 +211,7 @@ mod tests {
             "demo-1",
             "consulted",
             &entries(&[" Ana ", "fern", "ana", ""]),
-            "DROdio",
+            "Marlow",
             &p,
         )
         .unwrap();
@@ -228,8 +228,8 @@ mod tests {
         let got = list(dir.path(), "p").unwrap();
         assert_eq!(got["demo-1"].consulted, entries(&["Ana", "fern"]));
         assert_eq!(got["demo-1"].informed, entries(&["cl-106"]));
-        set(dir.path(), "p", "demo-1", "consulted", &[], "DROdio", &p).unwrap();
-        set(dir.path(), "p", "demo-1", "informed", &[], "DROdio", &p).unwrap();
+        set(dir.path(), "p", "demo-1", "consulted", &[], "Marlow", &p).unwrap();
+        set(dir.path(), "p", "demo-1", "informed", &[], "Marlow", &p).unwrap();
         assert!(list(dir.path(), "p").unwrap().is_empty());
         let log = std::fs::read_to_string(dir.path().join(LOG)).unwrap();
         let lines: Vec<serde_json::Value> = log
@@ -263,7 +263,7 @@ mod tests {
             "demo-1",
             "watchers",
             &entries(&["Ana"]),
-            "DROdio",
+            "Marlow",
             &p
         )
         .is_err());
@@ -273,7 +273,7 @@ mod tests {
             "demo-1",
             "informed",
             &entries(&["a\nb"]),
-            "DROdio",
+            "Marlow",
             &p
         )
         .is_err());
@@ -283,12 +283,12 @@ mod tests {
             "--all",
             "informed",
             &entries(&["Ana"]),
-            "DROdio",
+            "Marlow",
             &p
         )
         .is_err());
         let many: Vec<_> = (0..=MOST).map(|i| Entry::Name(format!("a{i}"))).collect();
-        assert!(set(dir.path(), "p", "demo-1", "informed", &many, "DROdio", &p).is_err());
+        assert!(set(dir.path(), "p", "demo-1", "informed", &many, "Marlow", &p).is_err());
         assert!(list(dir.path(), "p").unwrap().is_empty());
         assert!(!dir.path().join(LOG).exists());
     }
@@ -312,7 +312,7 @@ mod tests {
             "demo-1",
             "informed",
             &picks,
-            "DROdio",
+            "Marlow",
             &people(),
         )
         .unwrap();
