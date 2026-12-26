@@ -5435,22 +5435,18 @@ impl HostRoom {
 
     /// What to answer `h` when Yoke quit while it was being sent and it is in the thread already.
     fn went_as(&mut self, h: &Held, sous: &dyn Sous) -> Option<Ack> {
-        let mut going = self.room.going.iter();
-        let going = going.find(|g| g.member == h.member && g.id == h.id)?;
-        let Going { message, spent, .. } = going.clone();
+        let theirs = |g: &&Going| g.member == h.member && g.id == h.id;
+        let message = self.room.going.iter().find(theirs)?.message.clone();
+        self.settle_days(sous);
+        let unsettled = (self.room.going.iter()).any(|g| theirs(&g) && g.spent.is_some());
         let fate = sous.fate(&message);
-        if fate == Some(Fate::Sent) && spent.is_some() && sous.sent_yet(&message).is_none() {
+        if fate == Some(Fate::Sent) && unsettled {
             for g in &mut self.room.going {
                 g.answered |= g.message == message;
             }
             return Some(Ack::Sent { message });
         }
         self.forget_going(&h.member, &h.id);
-        if !matches!(fate, Some(Fate::Sent)) {
-            // Saved first: quitting between the two leaves it counted, never given back twice.
-            self.persist();
-            self.refund(spent);
-        }
         Some(match fate? {
             Fate::Sent => Ack::Sent { message },
             Fate::NotSent => Ack::Refused {
@@ -8239,6 +8235,8 @@ pub(crate) mod tests {
         pub refused: std::cell::Cell<bool>,
         /// What is in the thread is saved there and hasn't gone.
         pub saved: std::cell::Cell<bool>,
+        /// What is in the thread was cancelled before it went.
+        pub cancelled_unsent: std::cell::Cell<bool>,
         /// The id each `send` was given, in the thread by now.
         pub ids: RefCell<Vec<String>>,
         /// Each steer: its cook, text and author.
@@ -8295,7 +8293,8 @@ pub(crate) mod tests {
             })
         }
         fn sent_yet(&self, id: &str) -> Option<bool> {
-            (!self.saved.get()).then(|| self.fate(id) == Some(Fate::Sent))
+            let went = !self.cancelled_unsent.get() && self.fate(id) == Some(Fate::Sent);
+            (!self.saved.get()).then_some(went)
         }
         fn on_server(&self) -> bool {
             if let Some(n) = self.moved_for.get() {
@@ -10356,6 +10355,26 @@ pub(crate) mod tests {
             h.release_passing(&sous);
             assert!(full(), "{case}: given back twice");
         }
+    }
+
+    #[test]
+    fn a_request_cancelled_before_it_went_and_brought_again_gives_back_its_place() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        (sous.backends.borrow_mut()).insert("sous".into(), "claude".into());
+        let mut h = admitted(d.path(), &sous);
+        limit_of(d.path(), 1, 0);
+        let f = send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"}));
+        sous.quits.set(Some(true));
+        quits_in(|| h.on_frame(f.clone(), &sous, &sam()));
+        sous.cancelled_unsent.set(true);
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        let out = h.on_frame(f, &sous, &sam());
+        assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]));
+        let role = RoomRole::Collaborator;
+        let day = sous.today();
+        assert!(!crate::request_cap::full(d.path(), "P", "sous", role, &day));
+        assert!(h.room.going.is_empty());
     }
 
     #[test]
