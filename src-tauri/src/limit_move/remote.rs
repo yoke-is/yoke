@@ -1039,18 +1039,43 @@ mod tests {
         assert!(rig.calls().is_empty(), "{:?} {}", rig.calls(), p.id);
     }
 
-    /// A running agent on a full account moves as the person's own, and not while its account only
-    /// goes by the person's address, until they say it is theirs.
-    #[test]
-    fn a_running_agent_on_a_full_account_moves_there_only_as_its_owners() {
-        let now = super::super::now_secs();
-        let running = status(now + 3600)
+    /// [`status`], `eng1` still working on its full account.
+    fn running_status(resets: i64) -> String {
+        let running = status(resets)
             .replace(r#""state":"paused""#, r#""state":"busy""#)
             .replace(
                 r#""paused":"rate_limit: weekly limit reached""#,
                 r#""paused":null"#,
             );
         assert!(!running.contains("rate_limit:"));
+        running
+    }
+
+    #[test]
+    fn a_running_agent_whose_swarm_cant_start_one_elsewhere_stays_and_the_log_says_why() {
+        let now = super::super::now_secs();
+        let (rig, _) = remote_rig_with(true, &running_status(now + 3600));
+        fs::remove_file(rig.dir.path().join("kitchen-accounts")).unwrap();
+        assert_eq!(next(&rig, "auto"), super::super::Outcome::Nothing);
+        assert!(hires(&rig).is_empty());
+        let lines = log_lines(&rig);
+        let whys: Vec<_> = (lines.iter())
+            .map(|l| (&l["cook"], &l["why"], &l["at_percent"]))
+            .collect();
+        assert_eq!(whys, [(&"eng1".into(), &"cant_switch".into(), &100.into())]);
+        let said = lines[0]["outcome"].as_str().unwrap();
+        assert!(
+            said.ends_with("Updating it there lets Yoke move it."),
+            "{said}"
+        );
+    }
+
+    /// A running agent on a full account moves as the person's own, and not while its account only
+    /// goes by the person's address, until they say it is theirs.
+    #[test]
+    fn a_running_agent_on_a_full_account_moves_there_only_as_its_owners() {
+        let now = super::super::now_secs();
+        let running = running_status(now + 3600);
         let (rig, p) = remote_rig_with(true, &running);
         ready_after_hire(&rig);
         let store = rig.bridge.store();
