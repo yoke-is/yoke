@@ -29,13 +29,17 @@ fn commit(dir: &Path, file: &str) -> String {
 /// A commit made in `dir` a while ago: git's times are in seconds, and one made just now can have the
 /// time of an agent's next step.
 fn commit_before(dir: &Path, file: &str) {
+    commit_at(dir, file, "2001-01-01T00:00:00Z");
+}
+
+fn commit_at(dir: &Path, file: &str, when: &str) {
     fs::write(dir.join(file), file).unwrap();
     git(dir, &["add", file]);
     let ident = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
     let done = Command::new("git")
         .args(ident)
         .args(["-c", "commit.gpgsign=false", "commit", "-q", "-m", file])
-        .env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
+        .env("GIT_COMMITTER_DATE", when)
         .current_dir(dir)
         .status();
     assert!(done.unwrap().success());
@@ -566,6 +570,37 @@ fn a_project_whose_agents_were_there_before_the_node_read_its_remote_is_asked_ab
     let mut a = r.agent("a1");
     let told = json!({"projects": [r.room], "folders": {&r.room: moved}});
     assert_eq!(body(&r.c.ask("f3", "node.follow", told))["ok"], true);
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    assert_eq!(r.shown()["ask"], json!(remote));
+}
+
+#[test]
+fn a_project_whose_repository_another_projects_agent_was_in_is_asked_about() {
+    let mut r = project(private, SOON);
+    let remote = r.at("remote.git").to_string_lossy().into_owned();
+    let moved = r.at("moved").to_string_lossy().into_owned();
+    git(&r.at("project"), &["clone", "-q", ".", &moved]);
+    git(&r.at("moved"), &["remote", "set-url", "origin", &remote]);
+    let worktree = |r: &Rig, id: &str| {
+        let folder = r.at(id).to_string_lossy().into_owned();
+        let add = ["worktree", "add", "-q", "--detach", &folder, "main"];
+        git(&r.at("moved"), &add);
+    };
+    worktree(&r, "b1");
+    let _other = asker(&mut r.c, r.home.path(), "another", "b1");
+    let told = json!({"projects": [r.room], "folders": {&r.room: moved}});
+    assert_eq!(body(&r.c.ask("f3", "node.follow", told))["ok"], true);
+    let kept = r.n.dir.join(crate::yoked::backup::BACKUP_FILE);
+    wait_for("the project's remote to be read where it is now", &|| {
+        let git_dir = r.at("moved/.git");
+        fs::read_to_string(&kept).is_ok_and(|t| t.contains(&*git_dir.to_string_lossy()))
+    });
+    // None of the project's own was there before that.
+    worktree(&r, "a1");
+    let mut a = r.agent("a1");
     let mut s = r.server(LEASE, json!([]));
     takes(&mut s, &mut a, "t-1", 1);
     commit(&a.folder, "one");
@@ -1455,6 +1490,33 @@ fn a_row_stays_while_any_commit_it_stands_for_isnt_on_the_branch() {
 }
 
 #[test]
+fn a_row_of_two_commits_stays_once_only_one_of_them_is_on_the_branch() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    fs::rename(r.at("remote.git"), r.at("away")).unwrap();
+    let one = commit(&a.folder, "one");
+    git(&a.folder, &["checkout", "-q", "--detach", "main"]);
+    commit(&a.folder, "two");
+    s.sees_why(&mut r, "didn't go through");
+    finishes(&mut s, &mut a, "t-1");
+    s.sees_why(&mut r, "The agent finished before");
+    fs::rename(r.at("away"), r.at("remote.git")).unwrap();
+    let mut c = r.worker("c1");
+    takes(&mut s, &mut c, "t-1", 2);
+    git(&c.folder, &["checkout", "-q", "--detach", &one]);
+    let three = commit(&c.folder, "three");
+    s.sees(&r, "t-1", &three);
+    looks(&mut s);
+    assert!(
+        r.why().contains("The agent finished before"),
+        "{}",
+        r.shown()
+    );
+}
+
+#[test]
 fn a_commit_the_remote_refuses_holds_up_no_other() {
     let mut r = project(private, SOON);
     let mut a = r.worker("a1");
@@ -1993,6 +2055,21 @@ fn new_commits_made_in_another_folder_arent_sent_and_are_shown() {
     s.sees(&r, "t-1", &two);
     comes_to_nothing_unsaved(&mut s, &mut r);
     assert_ne!(one, two);
+}
+
+#[test]
+fn what_an_agent_began_with_is_no_news_even_when_it_is_no_older_than_the_task() {
+    let mut r = project(private, SOON);
+    // As one made in the second the task was taken, or by a clock that is ahead.
+    commit_at(&r.at("project"), "ahead", "2099-01-01T00:00:00Z");
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    looks(&mut s);
+    assert_eq!(r.shown()["not_saved"], json!([]));
+    finishes(&mut s, &mut a, "t-1");
+    looks(&mut s);
+    assert_eq!(r.shown()["not_saved"], json!([]));
 }
 
 #[test]

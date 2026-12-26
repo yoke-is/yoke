@@ -19,6 +19,9 @@ use std::time::{Duration, Instant};
 
 /// How long one request to the node may take: a Stop waits out each agent's grace period.
 const ASK_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a read of every agent that may run waits for the node. The phone's look, which also
+/// carries its chats and questions, waits on it.
+const LIVE_TIMEOUT: Duration = Duration::from_secs(5);
 /// What [`ask`] says when nothing listens on the node's socket: [`ensure`] then installs it.
 pub const NOT_RUNNING: &str = "This Mac's Yoke node isn't running.";
 
@@ -182,8 +185,18 @@ fn refused(body: &Map<String, Value>) -> String {
 /// Ask the node listening in `dir` one request, once: its response body when it answers `ok`, else
 /// its error in the node's words.
 pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>, String> {
+    ask_within(dir, method, params, None)
+}
+
+/// [`ask`], giving up after `limit` when that is sooner.
+fn ask_within(
+    dir: &Path,
+    method: &str,
+    params: Value,
+    limit: Option<Duration>,
+) -> Result<Map<String, Value>, String> {
     let id = new_id(method.split('.').next_back().unwrap_or("ask"));
-    match send(dir, &Message::request(&id, method, params)) {
+    match send_within(dir, &Message::request(&id, method, params), limit) {
         Sent::Answer { ok: true, body } => Ok(body),
         Sent::Answer { body, .. } => Err(refused(&body)),
         Sent::NotTaken(why) | Sent::Unanswered(why) => Err(why),
@@ -192,6 +205,11 @@ pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>
 
 /// Send the request `m` to the node listening in `dir`.
 fn send(dir: &Path, m: &Message) -> Sent {
+    send_within(dir, m, None)
+}
+
+/// [`send`], giving up after `limit` when that is sooner.
+fn send_within(dir: &Path, m: &Message, limit: Option<Duration>) -> Sent {
     use std::io::ErrorKind::{ConnectionRefused, NotFound};
     let Message::Request { id, .. } = m else {
         unreachable!("only requests are sent")
@@ -219,6 +237,7 @@ fn send(dir: &Path, m: &Message) -> Sent {
             return Sent::Unanswered(e.to_string());
         }
     }
+    let until = limit.map_or(until, |l| until.min(Instant::now() + l));
     let late = || Sent::Unanswered("This Mac's Yoke node didn't answer in time.".into());
     let mut input = BufReader::new(conn);
     let mut line = String::new();
@@ -264,6 +283,15 @@ pub fn paired(dir: &Path) -> Result<Option<(String, String)>, String> {
         let node = p.get("node")?.as_str()?.to_string();
         Some((server, node))
     }))
+}
+
+/// The server's id for this Mac's node, for marking its row in a list: the pairing the node
+/// vouches for or, when it can't say, the one `server.json` names. Never act on it.
+pub fn this_node(dir: &Path) -> Option<String> {
+    match paired(dir) {
+        Ok(p) => p.map(|(_, node)| node),
+        Err(_) => crate::yoked::pairing::Paired::unverified(dir).map(|p| p.node),
+    }
 }
 
 /// Make sure this Mac's node runs, and is the app's own version unless agents run on an older
@@ -382,7 +410,8 @@ fn install_with(
 }
 
 /// `yoked uninstall`: unload the node's launchd agent and remove it and the node's binary,
-/// unless an agent runs on it. The node's files (its pairing and project logs) stay.
+/// unless an agent runs on it. The node's files (its pairing and project logs) stay. One that died
+/// can't say whether an agent it started still runs, so it is removed and the answer says that.
 pub fn uninstall(home: &Path) -> Result<String, String> {
     let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
     uninstall_with(home, Path::new("/bin/launchctl"))
@@ -397,6 +426,7 @@ fn uninstall_with(home: &Path, launchctl: &Path) -> Result<String, String> {
         Err(e) if e.starts_with(REFUSED) => true,
         Err(e) => return Err(format!("this Mac's node didn't answer: {e}")),
     };
+    let died = !running && died(home);
     if running && !idle(&dir) {
         return Err("An agent runs on this Mac's node, so it wasn't removed. Stop its agents, then try again.".into());
     }
@@ -419,8 +449,13 @@ fn uninstall_with(home: &Path, launchctl: &Path) -> Result<String, String> {
             _ => {}
         }
     }
+    let may_run = if died {
+        " It had stopped by itself, so it couldn't say which agents it had started: some may still be running."
+    } else {
+        ""
+    };
     Ok(format!(
-        "Removed this Mac's node; its files in {} stay.",
+        "Removed this Mac's node; its files in {} stay.{may_run}",
         dir.display()
     ))
 }
@@ -860,14 +895,44 @@ pub fn stop_agent(home: &Path, agent: &str) -> Result<String, String> {
 const ENDED_SHOWN: usize = 5;
 
 /// This Mac's node agents in `project`, as `agent.list` gives them: each that may still run, then
-/// the latest that ended, newest first. A node that isn't running runs none, and isn't started to
-/// say so.
+/// the latest that ended, newest first, or why the node didn't say. A Mac with no node runs none,
+/// and none is started to say so, but agents can outlive a node that died.
 pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
     match ask(&contract::dir(home), "agent.list", json!({})) {
         Ok(body) => Ok(shown(&body["agents"], project)),
-        Err(e) if e == NOT_RUNNING => Ok(Vec::new()),
+        Err(e) if e == NOT_RUNNING && !died(home) => Ok(Vec::new()),
         Err(e) => Err(e),
     }
+}
+
+/// This Mac's node agents that may still run, across its projects, as `agent.list` gives them, or
+/// why the node didn't say. A Mac with no node runs none, but agents can outlive a node that died.
+pub fn live_agents(home: &Path) -> Result<Vec<Value>, String> {
+    live_within(home, LIVE_TIMEOUT)
+}
+
+fn live_within(home: &Path, wait: Duration) -> Result<Vec<Value>, String> {
+    let dir = contract::dir(home);
+    let body = match ask_within(&dir, "agent.list", json!({}), Some(wait)) {
+        Ok(body) => body,
+        Err(e) if e == NOT_RUNNING && !died(home) => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let agents = body.get("agents").and_then(Value::as_array);
+    let agents = agents.ok_or("This Mac's Yoke node didn't say which agents it runs.")?;
+    Ok(agents.iter().filter(|a| !ended(a)).cloned().collect())
+}
+
+/// Whether a node that isn't running died, rather than never ran here or was uninstalled. A node
+/// never removes its socket, so one that nothing answers on is from a node that died, or that was
+/// uninstalled, which also takes its launchd agent away.
+fn died(home: &Path) -> bool {
+    let socket = contract::dir(home).join(contract::CALL_SOCKET);
+    socket.exists() && plist_of(home).exists()
+}
+
+fn ended(agent: &Value) -> bool {
+    matches!(agent["life"].as_str(), Some("exited" | "stopped"))
 }
 
 /// The own agent on this Mac that had the id `pinned` when its person added it, running or ended:
@@ -1007,7 +1072,6 @@ pub fn own_agents(home: &Path) -> Vec<(String, String)> {
 
 /// This Mac's agents that may still run, besides its Concierges.
 fn own_live(agents: &Value) -> Vec<&Value> {
-    let ended = |a: &&Value| matches!(a["life"].as_str(), Some("exited" | "stopped"));
     (agents.as_array().into_iter().flatten())
         .filter(|a| !ended(a) && a["role"] != "concierge")
         .collect()
@@ -1035,7 +1099,6 @@ fn shown(agents: &Value, project: &str) -> Vec<Value> {
         .cloned()
         .collect();
     mine.sort_by_key(|a| std::cmp::Reverse(a["at"].as_u64().unwrap_or(0)));
-    let ended = |a: &Value| matches!(a["life"].as_str(), Some("exited" | "stopped"));
     let (gone, live): (Vec<Value>, Vec<Value>) = mine.into_iter().partition(ended);
     live.into_iter()
         .chain(gone.into_iter().take(ENDED_SHOWN))
@@ -1441,6 +1504,33 @@ mod tests {
     }
 
     #[test]
+    fn this_macs_row_is_the_nodes_pairing_and_the_files_only_when_the_node_cant_say() {
+        let row = |answer: Option<fn(&str) -> Message>| {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(
+                crate::yoked::pairing::Paired::path(d.path()),
+                json!({"server": "https://yoke.is", "user": "user_a", "node": "n-bbbbbbbbbbbbbbbb"})
+                    .to_string(),
+            )
+            .unwrap();
+            if let Some(answer) = answer {
+                stand_in(d.path(), answer);
+            }
+            this_node(d.path())
+        };
+        let own = row(Some(|id| {
+            Message::ok(
+                id,
+                json!({"paired": {"server": "https://yoke.is", "node": "n-aaaaaaaaaaaaaaaa"}}),
+            )
+        }));
+        assert_eq!(own.as_deref(), Some("n-aaaaaaaaaaaaaaaa"));
+        let none = row(Some(|id| Message::ok(id, json!({"paired": null}))));
+        assert_eq!(none, None, "a file left behind marks no Mac");
+        assert_eq!(row(None).as_deref(), Some("n-bbbbbbbbbbbbbbbb"));
+    }
+
+    #[test]
     fn install_copies_the_node_and_loads_its_launchd_agent_with_no_pairing() {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
@@ -1630,17 +1720,13 @@ mod tests {
     #[test]
     fn an_older_node_isnt_replaced_while_its_processes_cant_tell_a_running_agent_ended() {
         let running = json!([agent("running", Some(999_999))]);
-        let unlisted: fn() -> _ = || None;
-        let listed_empty: fn() -> _ = || Some(Vec::new());
+        LISTING.set(Some(|| None));
         // One whose spawn the node never confirmed may run too, as what carries its tag.
         for agents in [running.clone(), json!([agent("unconfirmed", None)])] {
-            for listing in [unlisted, listed_empty] {
-                LISTING.set(Some(listing));
-                let mac = Mac::running("0.1.2", agents.clone());
-                assert!(!mac.update(), "{agents}");
-                assert_eq!(mac.did(), (String::new(), false));
-                assert_eq!(mac.asked(), "", "the node was asked to be replaced");
-            }
+            let mac = Mac::running("0.1.2", agents.clone());
+            assert!(!mac.update(), "{agents}");
+            assert_eq!(mac.did(), (String::new(), false));
+            assert_eq!(mac.asked(), "", "the node was asked to be replaced");
         }
         // A listing that holds nothing of it: the agent ended, so the node is replaced.
         LISTING.set(Some(|| {
@@ -2111,7 +2197,22 @@ mod tests {
         std::fs::write(plist_of(h), "plist").unwrap();
         let said = uninstall_with(h, &refusing).unwrap();
         assert!(said.starts_with("Removed this Mac's node"), "{said}");
+        assert!(said.ends_with(" stay."), "no node ever ran: {said}");
         assert!(!plist_of(h).exists());
+    }
+
+    #[test]
+    fn yoked_uninstall_says_agents_may_still_run_when_the_node_had_died() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        a_node_died(h);
+        let nothing_loaded = Path::new("/usr/bin/false");
+        let said = uninstall_with(h, nothing_loaded).unwrap();
+        assert!(said.starts_with("Removed this Mac's node"), "{said}");
+        assert!(said.ends_with("some may still be running."), "{said}");
+        assert!(!plist_of(h).exists());
+        let again = uninstall_with(h, nothing_loaded).unwrap();
+        assert!(again.ends_with(" stay."), "uninstalled already: {again}");
     }
 
     #[test]
@@ -3257,10 +3358,54 @@ mod tests {
         assert_eq!(ids, ["unsure", "old-run", "e6", "e5", "e4", "e3", "e2"]);
     }
 
+    /// What a node installed in `h` leaves when it dies: its launchd agent, and its socket with
+    /// nothing listening on it.
+    fn a_node_died(h: &Path) {
+        let dir = contract::dir(h);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(plist_of(h).parent().unwrap()).unwrap();
+        std::fs::write(plist_of(h), "plist").unwrap();
+        drop(std::os::unix::net::UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap());
+    }
+
+    #[test]
+    fn a_node_that_died_is_a_failed_read_of_its_agents_until_it_is_uninstalled() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let reads = || [live_agents(h), list_agents(h, "p1")];
+        assert_eq!(reads(), [Ok(vec![]), Ok(vec![])], "no node ever ran");
+        a_node_died(h);
+        let failed = || Err(NOT_RUNNING.to_string());
+        assert_eq!(reads(), [failed(), failed()]);
+        let socket = contract::dir(h).join(contract::CALL_SOCKET);
+        std::fs::remove_file(&socket).unwrap();
+        assert_eq!(reads(), [Ok(vec![]), Ok(vec![])], "installed, never ran");
+        a_node_died(h);
+        std::fs::remove_file(plist_of(h)).unwrap();
+        assert_eq!(reads(), [Ok(vec![]), Ok(vec![])], "uninstalled");
+    }
+
     #[test]
     fn request_ids_are_valid_and_never_repeat() {
         let (a, b) = (new_id("start"), new_id("start"));
         assert_ne!(a, b);
         assert!(contract::valid_id(&a), "{a}");
+    }
+
+    #[test]
+    fn a_read_of_the_live_agents_gives_up_on_a_node_that_never_answers() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(live_agents(home.path()), Ok(Vec::new()), "no node runs");
+        let dir = contract::dir(home.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        // Takes connections, since it listens, and answers none.
+        let _node =
+            std::os::unix::net::UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
+        let from = Instant::now();
+        assert_eq!(
+            live_within(home.path(), Duration::from_millis(200)),
+            Err("This Mac's Yoke node didn't answer in time.".into())
+        );
+        assert!(from.elapsed() < Duration::from_secs(30), "waited in full");
     }
 }

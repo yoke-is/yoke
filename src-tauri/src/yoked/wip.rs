@@ -1691,6 +1691,17 @@ mod tests {
     }
 
     #[test]
+    fn a_pipe_in_place_of_a_checkouts_log_isnt_an_empty_log() {
+        let r = Rig::new();
+        let agent = r.at("agent");
+        assert!(r.wip.mark(&agent).is_some());
+        let log = r.wip.checkout(&agent).unwrap().join("logs/HEAD");
+        fs::remove_file(&log).unwrap();
+        assert!(Command::new("mkfifo").arg(&log).status().unwrap().success());
+        assert_eq!(r.wip.mark(&agent), None);
+    }
+
+    #[test]
     fn a_push_address_of_its_own_is_where_work_goes() {
         let r = Rig::new();
         let project = r.at("project");

@@ -52,11 +52,11 @@ it("reads the node again every 5 seconds while it shows, and redraws only on a c
   expect(reads()).toBe(3);
 });
 
-it("draws nothing for a read that leaves the section empty, whether or not the node answered", async () => {
+it("draws nothing for a read that leaves the section empty, or that was refused before the node was asked", async () => {
   const { nodeAgents } = await import("./nodeAgents");
   // While the project's swarm is being prepared the read fails, then it answers with no agents.
   app.call.mockImplementationOnce(async () => {
-    throw new Error("being prepared");
+    throw { kind: "preparing", message: "This project's swarm is being prepared. Try again shortly." };
   });
   document.body.append(nodeAgents(p)!);
   await settle();
@@ -67,6 +67,43 @@ it("draws nothing for a read that leaves the section empty, whether or not the n
   listed.agents = [{ id: "a1", name: "Atlas", life: "running", at: 1 }];
   await vi.advanceTimersByTimeAsync(5_000);
   expect(app.render).toHaveBeenCalledTimes(1);
+});
+
+it("says the agents couldn't be read while a node that never listed any doesn't answer", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  app.call.mockImplementationOnce(async () => {
+    throw { kind: "failed", message: "This Mac's Yoke node isn't running." };
+  });
+  document.body.append(nodeAgents(p)!);
+  await settle();
+  expect(app.render).toHaveBeenCalledTimes(1);
+  document.body.replaceChildren(nodeAgents(p)!);
+  const section = () => document.querySelector<HTMLElement>(".node-agents")!;
+  expect(section().hidden).toBe(false);
+  expect(section().textContent).toContain("can't be read now, so some may still be running");
+  expect(section().querySelector(".node-agent")).toBeNull();
+
+  // Back, with no agents: nothing to say.
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(app.render).toHaveBeenCalledTimes(2);
+  document.body.replaceChildren(nodeAgents(p)!);
+  expect(section().hidden).toBe(true);
+});
+
+it("keeps an ended agent ended when the node stops answering, and says others may still run", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  listed.agents = [{ id: "a1", name: "Atlas", life: "exited", at: 1 }, { id: "a2", name: "Birch", life: "stopped", at: 1 }];
+  document.body.append(nodeAgents(p)!);
+  await settle();
+  app.render.mockClear();
+  app.call.mockImplementationOnce(async () => {
+    throw { kind: "failed", message: "This Mac's Yoke node isn't running." };
+  });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(app.render).toHaveBeenCalledTimes(1);
+  document.body.replaceChildren(nodeAgents(p)!);
+  expect([...document.querySelectorAll(".node-agent-state")].map((e) => e.textContent)).toEqual(["Ended", "Stopped"]);
+  expect(document.querySelector(".node-agents")!.textContent).toContain("some may still be running");
 });
 
 it("doesn't keep saying Running once the node stops answering", async () => {
@@ -146,7 +183,7 @@ it("shows the question, and says the agents didn't answer, when only the read of
   const el = nodeAgents(p)!;
   expect(el.hidden).toBe(false);
   expect(el.querySelector(".node-backup")!.textContent).toContain("https://example.com/x.git");
-  expect(el.querySelector(".node-stale")!.textContent).toBe("The agents on this Mac's node couldn't be listed just now. They are read again every few seconds.");
+  expect(el.querySelector(".node-stale")!.textContent).toBe("The node's agents can't be read now, so some may still be running. Yoke keeps trying.");
 });
 
 it("draws nothing when neither first read is answered, as while the project is being prepared", async () => {
@@ -175,6 +212,23 @@ it("keeps what isn't backed up, as out of date, once the node isn't running", as
   listed.backup = { not_saved: [] };
   await vi.advanceTimersByTimeAsync(5_000);
   expect(nodeAgents(p)!.hidden).toBe(true);
+});
+
+it("says in one message, once a node that crashed left work not backed up, that agents may run and that this may be out of date", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  listed.backup = { not_saved: [{ task: "t-1", name: "Atlas", why: "Not yet." }] };
+  document.body.append(nodeAgents(p)!);
+  await settle();
+  listed.backup = null;
+  app.call.mockImplementationOnce(async () => {
+    throw { kind: "failed", message: "This Mac's Yoke node isn't running." };
+  });
+  await vi.advanceTimersByTimeAsync(5_000);
+  const el = nodeAgents(p)!;
+  expect([...el.querySelectorAll(".node-stale")].map((e) => e.textContent)).toEqual([
+    "The node's agents can't be read now, so some may still be running, and what is said here of their saved work may be out of date. Yoke keeps trying.",
+  ]);
+  expect(el.querySelector(".node-not-saved")!.textContent).toContain("Not backed up t-1");
 });
 
 it("keeps the question and what isn't backed up when a later read of the saved work fails", async () => {

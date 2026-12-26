@@ -33,6 +33,9 @@ export function nodeLife(life: string): { word: string; color: "green" | "amber"
   }
 }
 
+/** Whether the agent ended, by itself or by a Stop. */
+export const ended = (a: NodeAgent): boolean => a.life === "exited" || a.life === "stopped";
+
 /** Whether Stop has anything of the agent's to end: one still starting is ended once spawned, and
  *  one that may not have started may have left processes, which Stop finds by their tag. Without
  *  a tag of its own, Stop can't find them. */

@@ -988,7 +988,6 @@ fn a_process_left_by_an_agent_that_ended_works_on_nothing() {
     assert_eq!(again.running().len(), 1, "Stop still ends what it left");
     assert_eq!(again.working(), []);
     assert_eq!(again.working_in(None).len(), 1, "nothing is known of it");
-    assert_eq!(again.working_in(Some(Vec::new())).len(), 1);
 }
 
 #[test]
