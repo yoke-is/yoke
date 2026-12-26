@@ -1,4 +1,5 @@
 import { isRemote, macName, isUnreachable, problemDetail, SSH_KEY_PROBLEM, SSH_LOGIN_REFUSED, type KitchenStatus, type Project, type UiError } from "./logic";
+import { restartOf } from "./kitchenRestartLogic";
 import { redactSecrets } from "./secretRedaction";
 
 const KEY = "yoke.remote-last-seen";
@@ -46,15 +47,16 @@ function causeWords(message: string): string {
 export type RemoteAccessHelp = "identity" | "local" | "login" | "access";
 /** `detail`: the error's own words, when they carry a command to run (drawn with its copy button) or
  *  when the label alone doesn't name the cause.
+ *  `toolText`: Kitchen's own error, for Details alone.
  *  `statusFailed`: reading the agents' status failed, so the time shown is when that last worked. */
-export interface RemoteProblem { label: string; action: string; connected?: boolean; help?: RemoteAccessHelp; detail?: string; statusFailed?: boolean }
+export interface RemoteProblem { label: string; action: string; connected?: boolean; help?: RemoteAccessHelp; detail?: string; toolText?: string; statusFailed?: boolean }
 
 export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading" | undefined): RemoteProblem | null {
   if (!isRemote(p.kitchen.host) || !st || st === "loading") return null;
   const where = macName(p);
   if ("kind" in st) {
     // Reached it: Yoke is starting its agents again, says why it couldn't, or that they aren't running (the agents panel).
-    if (st.kind === "restarting" || st.kind === "restart_failed" || st.kind === "not_running") return null;
+    if (restartOf(st)) return null;
     // The host said so: an invited person has no Mac to check.
     if (st.kind === "agents_closed") return null;
     // Not a problem to check: a joined project's agents are still on their way to this browser.
@@ -75,8 +77,9 @@ export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading
       if (/no route to host|host is down|network is unreachable/i.test(st.message)) return { label: "Offline · Mac unreachable", action: `Check that ${where} is awake and online.` };
       return { label: "Connection unavailable", action: `Check SSH access from this Mac to ${where}.`, help: "access" };
     }
-    const cause = { detail: causeWords(st.message), statusFailed: true };
-    if (st.kind === "missing_tool" || /swarm|kitchen|socket/i.test(st.message)) return { label: "Swarm unavailable", action: `Check the swarm on ${where}.`, ...cause };
+    const raw = st.details ?? st.message;
+    const cause = { ...(st.details ? { toolText: causeWords(raw) } : { detail: causeWords(raw) }), statusFailed: true };
+    if (st.kind === "missing_tool" || /swarm|kitchen|socket/i.test(raw)) return { label: "Swarm unavailable", action: `Check the swarm on ${where}.`, ...cause };
     return { label: "Status unavailable", action: `Check Yoke on ${where}.`, ...cause };
   }
   if (!st.agents.length) return { label: "No agents in swarm", connected: true, action: `Check the swarm on ${where}.` };

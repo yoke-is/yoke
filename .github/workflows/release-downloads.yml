@@ -4,8 +4,12 @@ name: Release downloads
 # to yoke.is. They are read here with this run's token: yoke.is's own unauthenticated GitHub API calls
 # are refused from Cloudflare's shared IPs. No model and no email: one read, one post.
 #
-# Secret: CHANGELOG_TOKEN (yoke.is's /api/changelog, as in changelog-sync). Without it, the job says so
-# and stops, green.
+# A job of its own sends each release's totals to PostHog, for the Yoke Analytics page, so neither
+# send can fail the other.
+#
+# Secrets: CHANGELOG_TOKEN (yoke.is's /api/changelog, as in changelog-sync) and POSTHOG_PROJECT_KEY
+# (PostHog's public project key, which can only send events). Without its own, a job says so and
+# stops, green.
 on:
   schedule:
     - cron: "0 8 * * *"   # scheduled runs often start late; this leaves two hours
@@ -41,3 +45,18 @@ jobs:
           curl -sS --fail-with-body --retry 3 --max-time 30 -X POST https://yoke.is/api/changelog/downloads \
             -H "authorization: Bearer $CHANGELOG_TOKEN" -H "content-type: application/json" \
             -H "user-agent: yoke-release-downloads" --data-binary "$body"
+
+  posthog:
+    name: Send release download totals to PostHog
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Send each release's download totals
+        env:
+          POSTHOG_PROJECT_KEY: ${{ secrets.POSTHOG_PROJECT_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/downloads-to-posthog.mjs

@@ -69,6 +69,8 @@ export interface UiError {
   /** With `agents_closed`, an invited person's status while the project's agents aren't running:
    *  Owners' own agents, which run on their Macs and so still show. */
   owner_agents?: SharedOwnerAgent[];
+  /** Kitchen's own text, when `message` is Yoke's words for it (`kitchenWorded`): shown only under Details. */
+  details?: string;
 }
 
 /** Whether `call` refused `e` because its project's swarm is still being prepared. A view that
@@ -166,8 +168,8 @@ export function agentRow(a: AgentState): AgentRow {
 /** Tauri rejects with our UiError object, or a plain string for IPC failures. */
 export function toUiError(e: unknown): UiError {
   if (e && typeof e === "object" && "message" in e) {
-    const o = e as { kind?: unknown; message?: unknown };
-    return { kind: typeof o.kind === "string" ? o.kind : "failed", message: String(o.message) };
+    const o = e as { kind?: unknown; message?: unknown; details?: unknown };
+    return { kind: typeof o.kind === "string" ? o.kind : "failed", message: String(o.message), ...(typeof o.details === "string" ? { details: o.details } : {}) };
   }
   return { kind: "failed", message: String(e) };
 }
@@ -228,12 +230,17 @@ export function plainWords(call: (cmd: string, args: Record<string, unknown>) =>
   const raw = toUiError(e);
   // A browser's own error (TypeError, a module that didn't load) is never worded for the person.
   const words = refusalWords(e instanceof Error && e.name !== "Error" ? { kind: "failed", message: `${e.name}: ${e.message}`.replace(/[.!?]$/, "") } : raw, says);
-  const line = `the window left out: ${raw.kind}: ${raw.message}`;
-  if (!raw.message.endsWith(words) && !`${raw.message}.`.endsWith(words) && Date.now() - (leftOut.get(line) ?? 0) >= 60_000) {
-    leftOut.set(line, Date.now());
-    void (async () => call("log_ui", { line }))().catch(() => {});
-  }
+  const said = raw.details ?? raw.message;
+  if (!said.endsWith(words) && !`${said}.`.endsWith(words)) logLeftOut(call, raw.kind, said);
   return words;
+}
+
+/** Puts a tool's text the window doesn't show in the app's log, which Report a problem reads. */
+export function logLeftOut(call: Parameters<typeof plainWords>[0], kind: string, said: string): void {
+  const line = `the window left out: ${kind}: ${said}`;
+  if (Date.now() - (leftOut.get(line) ?? 0) < 60_000) return;
+  leftOut.set(line, Date.now());
+  void (async () => call("log_ui", { line }))().catch(() => {});
 }
 
 /** `plainWords` as a sentence of its own, with no "Couldn't …: " before it. */
