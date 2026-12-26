@@ -157,6 +157,7 @@ it("Undo closes the task again with the reason reopening cleared, and asks afres
   expect(writes[2]).toEqual({ kind: "close", reason: "Merged in #12" });
   expect(task).toMatchObject({ status: "closed", close_reason: "Merged in #12" });
   expect(chat.tell).toHaveBeenCalledTimes(2);
+  expect(chat.tell.mock.calls[1][1]).toContain("Dan commented on t-1 “Blue button”:\n\nTook back “Not yet”.");
   list();
   await out();
   expect(text()).toContain("Did it work?");
@@ -204,8 +205,9 @@ it("an empty note sends nothing", async () => {
 const refused = { kind: "failed", message: "the tracker is locked" };
 const unsure = { kind: "unconfirmed", message: "no answer" };
 const slow = { kind: "timeout", message: "bd took too long" };
+const dropped = { kind: "unreachable", message: "the connection closed" };
 
-it.each([["refused", refused, "That wasn't saved."], ["unconfirmed", unsure, "Yoke can't tell whether that was saved."], ["timed out", slow, "Yoke can't tell whether that was saved."]])("Works %s: says so and keeps asking", async (_n, e, words) => {
+it.each([["refused", refused, "That wasn't saved."], ["unconfirmed", unsure, "Yoke can't tell whether that was saved."], ["timed out", slow, "Yoke can't tell whether that was saved."], ["cut off", dropped, "Yoke can't tell whether that was saved."]])("Works %s: says so and keeps asking", async (_n, e, words) => {
   await out();
   fail = () => e;
   await press("Works");
@@ -225,7 +227,7 @@ it("a note that isn't saved reopens nothing and keeps the words", async () => {
   expect(text()).toContain("That wasn't saved.");
 });
 
-it.each([["refused", refused, "the task wasn't reopened"], ["unconfirmed", unsure, "Yoke can't tell whether the task was reopened"], ["timed out", slow, "Yoke can't tell whether the task was reopened"]])("a reopen %s after the note was saved says which half is done, and trying again posts no second note", async (_n, e, words) => {
+it.each([["refused", refused, "the task wasn't reopened"], ["unconfirmed", unsure, "Yoke can't tell whether the task was reopened"], ["timed out", slow, "Yoke can't tell whether the task was reopened"], ["cut off", dropped, "Yoke can't tell whether the task was reopened"]])("a reopen %s after the note was saved says which half is done, and trying again posts no second note", async (_n, e, words) => {
   await out();
   fail = (w) => (w.kind === "status" ? e : null);
   await writeNote("It is still green");
@@ -260,6 +262,55 @@ it.each(["Works", "Not yet"])("%s saved though bd was too slow to say so isn't p
   await press(answer === "Works" ? "Works" : "Reopen the task");
   expect(writes.filter((w) => w.kind === "comment")).toHaveLength(1);
   expect(text()).toContain(answer === "Works" ? "Marked as working." : "Reopened with your note.");
+  if (answer === "Not yet") expect(chat.tell.mock.calls[0][1]).toContain("Dan commented on t-1 “Blue button”:");
+});
+
+it("an Undo that closed the task though bd was too slow to say so is finished by trying again", async () => {
+  await out();
+  await writeNote("It is still green");
+  fail = (w) => {
+    if (w.kind !== "close") return null;
+    Object.assign(task, { status: "closed", closed_at: new Date().toISOString(), close_reason: w.reason });
+    return slow;
+  };
+  await press("Undo");
+  expect(text()).toContain("Yoke can't tell whether that was saved.");
+  expect(chat.tell).toHaveBeenCalledTimes(1);
+  await press("Undo");
+  expect(comments.at(-1)!.text).toContain("Took back “Not yet”.");
+  expect(chat.tell).toHaveBeenCalledTimes(2);
+  expect(text()).toBe("The task is closed again. “Make the button blue”");
+});
+
+it("Undo says when someone else had closed the task, and tells no one", async () => {
+  await out();
+  await writeNote("It is still green");
+  Object.assign(task, { status: "closed", close_reason: "Not needed" });
+  await press("Undo");
+  expect(writes).toHaveLength(2);
+  expect(chat.tell).toHaveBeenCalledTimes(1);
+  expect(text()).toBe("The task is closed again. “Make the button blue”Someone had already closed it.");
+});
+
+it("a task that can't be read changes nothing and says so", async () => {
+  await out();
+  const real = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (cmd: string, a: unknown) => { if (cmd === "bead_show") throw slow; return real(cmd, a); });
+  await writeNote("It is still green");
+  expect(writes).toEqual([]);
+  expect(text()).toContain("Couldn't read the task.");
+});
+
+it("a draw while the window is hidden isn't a look, so it is read once it is back", async () => {
+  stage = { state: "merged", live: null };
+  await out();
+  stage = { state: "merged", live: "release v1.2.0" };
+  Object.defineProperty(document, "hidden", { value: true, configurable: true });
+  vi.setSystemTime(NOW + 61 * 60_000);
+  await out();
+  Object.defineProperty(document, "hidden", { value: false, configurable: true });
+  await out();
+  expect(text()).toContain("Did it work?");
 });
 
 it("Undo never closes a task someone else reopened after this reopen was refused", async () => {

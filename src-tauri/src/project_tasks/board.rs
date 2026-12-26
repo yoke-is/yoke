@@ -48,9 +48,11 @@ pub fn write(server: &dyn Server, id: &str, w: &Write) -> Result<(), BridgeError
             )
             .map(drop)
             .map_err(not_done),
-        Write::Status { status } if status == "blocked" => {
-            patch(server, id, json!({ "status": status }))
-        }
+        Write::Status { status } if status == "blocked" => patch(
+            server,
+            id,
+            json!({ "status": status, "close_reason": null }),
+        ),
         // Any other status settles whatever the task asked of a person, as bd's writes do.
         Write::Status { .. } | Write::Close { .. } => change(server, id, |task| {
             let mut body = json!({ "status": w.status() });

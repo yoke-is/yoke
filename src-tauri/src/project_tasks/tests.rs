@@ -999,6 +999,8 @@ fn closing_with_a_reason_puts_back_what_a_reopen_cleared() {
     // Closed again with no reason, it must not still name the pull request that didn't work.
     assert_eq!(status("open"), Value::Null);
     assert_eq!(status("closed"), Value::Null);
+    server.change("p-1", json!({ "close_reason": "Merged in #12" }));
+    assert_eq!(status("blocked"), Value::Null);
     status("open");
     let close = crate::beads::Write::Close {
         reason: " Merged in #12 ".into(),
