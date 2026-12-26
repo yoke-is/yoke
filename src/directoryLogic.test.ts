@@ -46,6 +46,15 @@ describe("directory", () => {
     ]);
   });
 
+  it("lists a Mac account's agents apart from the host who said they aren't theirs, until another account signs in", () => {
+    const owner = { name: "drodio-mac", this_mac: true, not_mine: "u-new" };
+    const project = { id: "p", name: "Yoke", remote: false, mac: "this Mac", members: [], agents: [{ name: "fern", role: "eng", state: "idle", owner }] };
+    const listed = (viewer: ReturnType<typeof v> | null) => directory("DROdio", viewer, [project]).map((p) => [p.name, p.you, p.agents.map((a) => a.name)]);
+    expect(listed(v("u-new"))).toEqual([["DROdio", true, []], ["drodio-mac", false, ["fern"]]]);
+    expect(listed(v("u-next"))).toEqual([["DROdio", true, ["fern"]]]);
+    expect(listed(null)).toEqual([["DROdio", true, ["fern"]]]);
+  });
+
   it("lists the host first, then everyone else by name; someone waiting to join isn't listed", () => {
     expect(directory("DROdio", null, projects).map((p) => [p.name, p.you])).toEqual([["DROdio", true], ["Ana", false], ["Ben", false], ["Zed", false]]);
   });

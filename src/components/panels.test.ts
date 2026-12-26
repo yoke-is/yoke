@@ -709,6 +709,18 @@ describe("agents panel", () => {
     expect([...(await panel()).querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["drodio", "drodio@example.org", "Someone unknown"]);
   });
 
+  it("tells this Mac's account apart from the viewer of the same name once its agents aren't theirs", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    st.agents = st.agents.slice(0, 2);
+    st.agents[0].owner = { name: "DROdio", this_mac: false, user_id: "viewer" };
+    st.agents[1].owner = { name: "DROdio", this_mac: true, not_mine: "viewer" };
+    const signin = await import("../signin");
+    vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "viewer", name: "DROdio", email: "drodio@example.com", org: null, org_name: null });
+    const heads = [...(await panel()).querySelectorAll(".owner-head")];
+    expect(heads.map((x) => x.querySelector(".owner-name")!.textContent)).toEqual(["DROdio", "DROdio · this Mac"]);
+    expect(heads[1].querySelector(".fold-caret")!.getAttribute("aria-label")).toBe("Fold DROdio's agents · this Mac");
+  });
+
   it("keeps the viewer's local ownership in the live header, while preserving other owners and remote machines on rows", async () => {
     const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
     st.agents[0].owner = { name: "DROdio", this_mac: false, user_id: "viewer" };

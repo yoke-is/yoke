@@ -15,6 +15,9 @@ export interface AgentOwner {
   ask?: string | null;
   /** What the answer goes under, for an agent added while nobody was signed in. */
   ask_as?: string | null;
+  /** The signed-in person's id, when nobody was signed in and they said the agent isn't theirs, or
+   *  someone else said it is. */
+  not_mine?: string | null;
 }
 
 /** The signed-in person. */
@@ -95,9 +98,11 @@ export function workerLine(workers: readonly Worker[]): string {
 
 /** Whether the viewer owns agents of `o`: by account (`isViewer`), or on the viewer's own Mac an owner
  *  named from this Mac's account, recorded while nobody was signed in: that is the person at this Mac,
- *  whichever Yoke account they sign in to now. A guest's view names the host's Mac account. */
-function own(o: AgentOwner, viewer: Viewer | null, guest: boolean): boolean {
-  return o.user_id ? isViewer(o, viewer, guest) : o.this_mac && !guest;
+ *  whichever Yoke account they sign in to now, unless an answer says otherwise (`not_mine`). A guest's
+ *  view names the host's Mac account. */
+export function own(o: AgentOwner, viewer: Viewer | null, guest = false): boolean {
+  if (o.user_id) return isViewer(o, viewer, guest);
+  return o.this_mac && !guest && (!viewer || o.not_mine !== viewer.user_id);
 }
 
 /** One person's agents in the agents panel; `owner` is null for agents whose owner is unknown. */

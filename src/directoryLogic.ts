@@ -1,7 +1,7 @@
 /** The People and agents directory: who to ask and what they can do, with each agent under the
  *  person it belongs to. Built from what Yoke already knows: the host, each project room's members
  *  and their roles, and each project's agents with their recorded owner. */
-import { isViewer, type AgentOwner, type Viewer } from "./ownerLogic";
+import { own, type AgentOwner, type Viewer } from "./ownerLogic";
 import { stateWord } from "./agentLogic";
 
 export interface DirMember {
@@ -109,7 +109,7 @@ function status(a: DirAgent): string {
 /**
  * Everyone in the host's projects, the host first, then by name; each with their roles and their
  * agents. An agent belongs to its recorded owner; it is the host's when that owner is the signed-in
- * host (`viewer`) under any account of theirs (`isViewer`) or this Mac's own account, and when no
+ * host (`viewer`) under any account of theirs or this Mac's own account (`own`), and when no
  * owner is recorded; a shared name never makes it so in the host's own window. Room members supply
  * the display name and photo for their account, while the owners' records may carry an older name.
  *
@@ -168,7 +168,7 @@ export function directory(host: string, viewer: Viewer | null, projects: readonl
       // entry: a guest can't tell whose it is.
       const mine = joined
         ? id ? (joined.hostId ? id === joined.hostId : !!owner && folded(owner) === folded(me.name)) : !owner || (!o?.this_mac && folded(owner) === folded(me.name))
-        : id ? isViewer(o!, viewer) : !owner || !!o?.this_mac;
+        : (!id && !owner) || own(o!, viewer);
       // Each Mac's account is its own: the same name on two Macs is two accounts.
       const to = mine ? me : id ? account(id, owner) : legacy(owner, p.mac);
       const now = status(a);
