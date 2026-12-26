@@ -8,16 +8,16 @@
 //! On your own Mac, build it and copy it over (both need the same kind of chip):
 //!
 //!     cargo build --release --features dev-tools --example power-loss
-//!     scp target/release/examples/power-loss spare:
+//!     scp -o StrictHostKeyChecking=yes target/release/examples/power-loss spare:
 //!
 //! Start it from your own Mac, so the record of each step is kept there, and cut the spare Mac's power
 //! while it runs, at a different moment each time:
 //!
-//!     ssh spare ./power-loss run --spare-mac power-loss-test | tee steps-1.log
+//!     ssh -o StrictHostKeyChecking=yes spare ./power-loss run --spare-mac power-loss-test | tee steps-1.log
 //!
 //! ssh doesn't notice at once: press Control-C. When the spare Mac is back:
 //!
-//!     ssh spare ./power-loss check --spare-mac power-loss-test < steps-1.log
+//!     ssh -o StrictHostKeyChecking=yes spare ./power-loss check --spare-mac power-loss-test < steps-1.log
 //!
 //! It ends with `PASS` or `FAIL`. Do both again, with a new log each time and the same folder, at least
 //! ten times. After a FAIL keep the folder and the log, and stop. When done, delete the folder.

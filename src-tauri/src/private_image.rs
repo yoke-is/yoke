@@ -2,7 +2,7 @@
 //! account they belong to is signed in. A moved project has one per account; an account's direct
 //! messages have one of their own, whose key belongs to the account and not to a project, so losing a
 //! project doesn't lose them. [`move_in`] copies files into them; nothing deletes one outside.
-//! [`second`] makes each copy twice, and keeps the second for a while.
+//! [`second`] makes each copy twice.
 //!
 //! Each image has a random key, kept in the Keychain. What is in an image may be the only copy, so a
 //! key is deleted only when it is known to be from a making that never finished: an image that can't

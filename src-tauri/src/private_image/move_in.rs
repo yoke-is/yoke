@@ -14,7 +14,7 @@ pub(super) const INCOMING: &str = "incoming";
 
 /// Where in an image the files in use are. A copy never touches one that is there: by then it may
 /// be the only one.
-pub(super) const FILES: &str = "files";
+const FILES: &str = "files";
 
 /// The folders on this Mac a project's files are in.
 pub struct Roots<'a> {
@@ -33,7 +33,7 @@ pub struct Source {
     pub to: PathBuf,
     /// Whether it was there when it was listed. A project needn't have one of each, but one that
     /// comes or goes later, with its disk say, must not pass for one it never had.
-    pub(super) found: bool,
+    found: bool,
 }
 
 /// What belongs to `project` alone and holds its words, for its image. `account` is whose image it
