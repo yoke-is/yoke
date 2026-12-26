@@ -234,6 +234,13 @@ const inOrder = new WeakSet<Turn>();
  *  place, as links were before `answerLinkId`, is that reply's own. */
 export const neverMoved = (t: Turn): boolean => inOrder.has(t);
 
+/** Whether `id` names an answer to `t` by a place that may have been another answer's when the id
+ *  was made, as links made before `answerLinkId` do. */
+export function placeUnsure(t: Turn, id: string): boolean {
+  const n = id.split("#")[1];
+  return n !== undefined && Number(n) < ANSWER_IDS && !t.posted && !neverMoved(t);
+}
+
 /** After this long with no answer the thread says so and offers "Ask again", if Yoke's own tries
  *  haven't made it say so already (`noAnswerYet`). */
 export const SLOW_MS = 10 * 60 * 1000;

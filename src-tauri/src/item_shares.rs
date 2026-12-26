@@ -177,6 +177,10 @@ pub struct MadeBefore {
     /// Hidden but for task and epic ids and PR numbers (`LinkView::ids_shown`), not unhidden.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ids_shown: bool,
+    /// Listed only because it names a reply by its place, shows nothing it should hide, and is for
+    /// the window to leave out unless the reply may have moved.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub by_place: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -373,6 +377,14 @@ impl Saved {
             && self.visibility == Visibility::Anyone
             && self.hide
             && !matches!(self.publication, Publication::Pending { .. })
+    }
+
+    /// A link someone may hold to a reply named by its place under its message, a few digits,
+    /// rather than by an id of its own, 13 (`answerLinkId` in src/thread.ts).
+    fn by_place(&self) -> bool {
+        self.target.kind == Kind::Message
+            && (self.target.id.split_once('#')).is_some_and(|(_, place)| place.len() < 13)
+            && (self.given().is_some() || !matches!(self.publication, Publication::Pending { .. }))
     }
 
     /// The redaction this link's snapshot is sealed with, from its saved audience and Hide.
@@ -1317,9 +1329,10 @@ impl Shares {
         Ok(self
             .load()?
             .into_iter()
-            .filter(|share| share.made_before() || share.ids_shown())
+            .filter(|share| share.made_before() || share.ids_shown() || share.by_place())
             .map(|share| MadeBefore {
                 ids_shown: share.ids_shown(),
+                by_place: !share.made_before() && !share.ids_shown(),
                 project: share.project,
                 target: share.target,
             })
@@ -3735,6 +3748,36 @@ mod tests {
         // Listing and reading send nothing and keep every link.
         assert!(requests.recv_timeout(Duration::from_millis(200)).is_err());
         assert_eq!(store.made_before().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_link_that_names_an_answer_by_its_place_is_listed_whoever_it_is_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, _api, _requests) = serve(0, |_, _| reply("204 No Content", ""));
+        let links: Vec<_> = [
+            ("ask", Visibility::Members),
+            ("ask#0", Visibility::Members),
+            ("ask#1", Visibility::Anyone),
+            ("ask#1000000000007", Visibility::Members),
+        ]
+        .map(|(id, visibility)| {
+            let kind = Kind::Message;
+            (
+                Target {
+                    kind,
+                    id: id.into(),
+                },
+                visibility,
+            )
+        })
+        .into();
+        older_links(dir.path(), &room, &links);
+        let listed = Shares::new(dir.path().into()).made_before().unwrap();
+        let listed: Vec<_> = (listed.iter())
+            .map(|l| (l.target.id.as_str(), l.by_place))
+            .collect();
+        // The one for anyone is listed for showing its original text, as before.
+        assert_eq!(listed, [("ask#0", true), ("ask#1", false)]);
     }
 
     #[test]

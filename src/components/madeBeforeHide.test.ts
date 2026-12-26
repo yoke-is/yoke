@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
+import { turns, type ChatEvent } from "../thread";
 
-type Listed = { project: string; target: { kind: string; id: string }; ids_shown?: boolean };
+type Listed = { project: string; target: { kind: string; id: string }; ids_shown?: boolean; by_place?: boolean };
 const message: Listed = { project: "p", target: { kind: "message", id: "01MADEBEFORE0000000000HIDE" } };
 const task: Listed = { project: "p", target: { kind: "task", id: "yoke-mb1" } };
 let held: Listed[] = [];
@@ -18,7 +19,8 @@ const select = vi.fn();
 const showInChat = vi.fn();
 const pressToMakeAgain = vi.fn();
 vi.mock("../app", () => ({ call, render: vi.fn(), select, setMode: vi.fn(), state: { projects: [{ id: "p", name: "Garden" }] } }));
-vi.mock("../chat", () => ({ threadTurns: () => [] }));
+let thread: ChatEvent[] = [];
+vi.mock("../chat", () => ({ threadTurns: () => turns(thread) }));
 vi.mock("./chatView", () => ({ showInChat }));
 vi.mock("./secretLinkButton", () => ({ pressToMakeAgain }));
 vi.mock("../context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
@@ -40,6 +42,7 @@ beforeEach(() => {
   document.body.replaceChildren();
   held = [message, task];
   refuse = null;
+  thread = [];
 });
 
 it("lists each link made before Hide sensitive data with Revoke, and revokes only the one pressed", async () => {
@@ -182,6 +185,49 @@ it("makes an answer's old link again from the answer it is surely for", async ()
   document.body.append(linkButton);
   [...madeBeforeBar()!.querySelectorAll("button")].find((b) => b.textContent === "Make again")!.click();
   expect(pressToMakeAgain).toHaveBeenCalledWith(linkButton);
+});
+
+it("keeps Revoke for each old link to an answer once the answers may have moved", async () => {
+  const answered = (file: string, at: number, is_final: boolean): ChatEvent => ({ type: "reply", id: "ask", at, file, seq: null, is_final, text: file });
+  const still: ChatEvent[] = [
+    { type: "sent", id: "ask", at: 1, to: "p", label: "Concierge", text: "Is it out?" },
+    answered("ask.1.md", 2, false),
+    answered("ask.md", 3, true),
+    { type: "posted", id: "post", at: 4, file: "post.md", text: "Out now" },
+  ];
+  const link = (id: string, more: Partial<Listed> = { by_place: true }): Listed => ({ project: "p", target: { kind: "message", id }, ...more });
+  held = [link("ask#0"), link("ask#1"), link("post#0")];
+  madeBeforeBar();
+  await settle();
+  // Nothing to say while its chat is unread, or each answer's own button still shows its link.
+  expect(madeBeforeBar()).toBeNull();
+  thread = still;
+  expect(madeBeforeBar()).toBeNull();
+
+  thread = [...still, answered("ask.2.md", 5, false)];
+  const why = "the answers may have moved since, so no answer's button shows this link";
+  expect(madeBeforeBar()!.querySelector(".made-before-head")!.textContent).toBe("These 2 older links still work. Revoke any you no longer want open.");
+  expect(rows()).toEqual([`Garden: message msg-ask reply 1 when shared${why}Revoke`, `Garden: message msg-ask reply 2 when shared${why}Revoke`]);
+  press(0);
+  await settle();
+  expect(call).toHaveBeenCalledWith("item_share_revoke", { id: "p", target: { kind: "message", id: "ask#0" } });
+  expect(madeBeforeBar()!.querySelector(".made-before-head")!.textContent).toBe("This older link still works, but the chat no longer shows it on an answer. Revoke it if you no longer want it open.");
+  expect(rows()).toEqual([`Garden: message msg-ask reply 2 when shared${why}Revoke`]);
+
+  // One listed for what it shows still says so, and isn't made again from an answer it may not be.
+  held = [link("ask#0", {}), link("ask#1", { ids_shown: true })];
+  await (await import("./madeBeforeHide")).rereadMadeBefore();
+  expect(rows()).toEqual([
+    `Garden: message msg-ask reply 1 when sharedstill shows its original text; ${why}Revoke`,
+    `Garden: message msg-ask reply 2 when sharedstill shows task, epic and PR numbers; ${why}Revoke`,
+  ]);
+
+  // Closed stays closed while the chats, read one by one at launch, bring its links back.
+  held = [message, link("ask#1")];
+  await (await import("./madeBeforeHide")).rereadMadeBefore();
+  madeBeforeBar()!.querySelector<HTMLButtonElement>(".banner-close")!.click();
+  thread = [];
+  expect(madeBeforeBar()).toBeNull();
 });
 
 it("says the message isn't there when its chat never draws it", async () => {

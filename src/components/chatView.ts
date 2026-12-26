@@ -106,7 +106,7 @@ import { splitLibraryRefs } from "../libraryRefLogic";
 import { libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
 import { connectionsRunning } from "../stopSignal";
-import { answerLinkId, answerRow, lookedFor, neverMoved, noAnswerYet } from "../thread";
+import { answerLinkId, answerRow, lookedFor, neverMoved, noAnswerYet, placeUnsure } from "../thread";
 import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
@@ -177,7 +177,7 @@ export const CHAT_PAGE = 100;
 export const CHAT_OPENING = 30;
 
 /** A message to bring into view at the next draw of its project's thread (see `showInChat`). */
-let jump: { project: string; key: string; until: number; thread?: boolean } | null = null;
+let jump: { project: string; key: string; until: number; thread?: boolean; linked?: boolean } | null = null;
 /** How long a jump waits for its message to be drawn (the thread may still be loading); then it's dropped. */
 export const JUMP_MS = 3000;
 /** The message shown that way, highlighted until `until` across redraws, which rebuild it. */
@@ -185,10 +185,11 @@ let shown: { project: string; key: string; until: number } | null = null;
 /** How long a message shown from elsewhere stays highlighted. */
 export const SHOWN_MS = 2000;
 
-/** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. `thread` opens its thread too. */
+/** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. `thread` opens its thread too.
+ *  A shared link passes `onMissing`, and its `key` may be a place its answer has since left. */
 export function showInChat(project: string, key: string, onMissing?: () => void, thread = false) {
   closeThreadList();
-  const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS, thread };
+  const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS, thread, linked: !!onMissing };
   jump = requested;
   if (onMissing) setTimeout(() => {
     if (jump !== requested) return;
@@ -410,6 +411,12 @@ export function chatView(p: Project): HTMLElement {
   const answers = currentInbox().answer.filter((item) => item.project === p.id);
   const answerIds = new Set(answers.map((item) => item.key));
   if (jump && Date.now() >= jump.until) jump = null;
+  // An older link's place may be another answer's now: it opens the message's thread, at no answer.
+  const linkedTo = jump?.project === p.id && jump.linked ? turns.find((t) => t.id === jump!.key.split("#")[0]) : undefined;
+  if (jump && linkedTo) {
+    if (placeUnsure(linkedTo, jump.key)) [jump.key, jump.thread] = [linkedTo.id, true];
+    jump.linked = false;
+  }
   // A link names an answer by an id of its own. One not in the chat is waited for, like a message.
   const row = jump?.project === p.id ? answerRow(turns, jump.key) : null;
   if (jump && row !== null) {
