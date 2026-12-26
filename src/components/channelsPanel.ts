@@ -420,6 +420,8 @@ export function sendingIn(project: string, channel: string) {
 
 /** The jump already revealed, so a jump opens its channel once and the person can then leave it. */
 let revealed: object | null = null;
+/** The project whose last jump found its channels unread. */
+let waitsFor: string | null = null;
 
 /** Show the channel message `key` (a message id, or a reply's `id#n`) is in, once per `jump`, for
  *  a jump to it from elsewhere (the Inbox, a mention). False while the channels are being read:
@@ -429,12 +431,20 @@ export function revealChannel(project: string, key: string, jump: object): boole
   if (revealed === jump) return true;
   if (!known(project)) {
     channelsOf(project);
-    if (loading.has(project)) return false;
+    if (loading.has(project)) {
+      waitsFor = project;
+      return false;
+    }
   }
+  waitsFor = null;
   revealed = jump;
   moveTo(project, channelOf({ id: key.split("#")[0] }, channelsOf(project)));
   return true;
 }
+
+/** Whether a jump into `project` still waits for its channels to be read, so the channel on screen
+ *  isn't yet the one it opens. */
+export const revealWaits = (project: string): boolean => waitsFor === project && loading.has(project);
 
 /** Show `channel` after something else the person did; what they were writing stays for its own. */
 export function showChannel(project: string, channel: string) {
@@ -584,11 +594,12 @@ function leaveButton(project: string, c: Channel): HTMLElement {
 
 /** The panel, left of the thread. `turns` and `waiting` (ids of messages waiting on the person)
  *  mark each channel that holds one, so none of them is out of sight; `mentioned` (ids of
- *  messages that @-mention the person, not opened yet) gives each such channel a blue count. `cooks`
+ *  messages that @-mention the person, not opened yet) gives each such channel a blue count, and
+ *  `unread` (how many messages each channel holds that they haven't seen) a bold name and a grey one. `cooks`
  *  are the agents a channel can hold, and `people` those admitted to the project's room, whom it
  *  can be for. `unreadThreads` counts the threads they are in with new replies. An invited person
  *  joins and leaves the public ones: adding a channel and changing one are the host's. */
-export function channelsPanel(p: Project, turns: readonly { id: string }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set(), unreadThreads = 0): HTMLElement {
+export function channelsPanel(p: Project, turns: readonly { id: string }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set(), unreadThreads = 0, unread: ReadonlyMap<string, number> = new Map()): HTMLElement {
   const view = channelsOf(p.id);
   const invited = isGuestIn(p.id);
   if (invited) people = guestShared(p.id)?.people ?? [];
@@ -606,12 +617,13 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     const n = c.id === current ? 0 : counts.get(c.id) ?? 0;
     // The open channel's too: with Yoke in the back, or scrolled away from them, they aren't read yet.
     const m = mentions.get(c.id) ?? 0;
+    const fresh = unread.get(c.id) ?? 0;
     const only = channelAgentsLine(c, cooks);
     const whom = channelPeopleLine(c, people);
     const row = button(
-      [h("span", { class: "channel-hash", "aria-hidden": "true" }, "#"), h("span", { class: "channel-name", "data-name": c.name }, c.name), whom ? h("span", { class: "channel-people" }, whom.short) : null, only ? h("span", { class: "channel-agents" }, only) : null, n ? h("span", { class: "channel-waiting", title: `${n} waiting on you` }, String(n)) : null, m ? channelMentions(m) : null],
+      [h("span", { class: "channel-hash", "aria-hidden": "true" }, "#"), h("span", { class: "channel-name", "data-name": c.name }, c.name), whom ? h("span", { class: "channel-people" }, whom.short) : null, only ? h("span", { class: "channel-agents" }, only) : null, fresh ? channelUnread(fresh) : null, n ? h("span", { class: "channel-waiting", title: `${n} waiting on you` }, String(n)) : null, m ? channelMentions(m) : null],
       () => choose(p.id, c.id),
-      c.id === current ? "channel-row current" : "channel-row",
+      `channel-row${c.id === current ? " current" : ""}${fresh ? " unread" : ""}`,
     );
     row.dataset.channel = c.id;
     const titles = [whom ? (invited ? `Only ${whom.full} can read what's said here.` : `Meant for ${whom.full}. ${ONLY_THEM}`) : "", only ? `Only ${only} can be asked here.` : ""].filter(Boolean);
@@ -687,6 +699,12 @@ function dmSection(project: string): HTMLElement | null {
       if (r.current) row.setAttribute("aria-current", "true");
       return h("li", {}, row);
     })));
+}
+
+/** A channel's count of messages the person hasn't seen. */
+function channelUnread(n: number): HTMLElement {
+  const said = `${n} new ${n === 1 ? "message" : "messages"}`;
+  return h("span", { class: "channel-unread", title: said, "aria-label": said }, n > 99 ? "99+" : String(n));
 }
 
 /** A channel's count of messages that @-mention the person, worded as the sidebar's project count. */

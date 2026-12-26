@@ -85,7 +85,7 @@ import { chatRestart } from "./kitchenRestart";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { watchMentionsRead } from "./mentionReading";
-import { currentInbox } from "./inboxView";
+import { currentInbox, unreadChannels } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
 import { agentNamesFrom, firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
@@ -592,7 +592,7 @@ function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly 
   const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...asks.map((e) => e.id)]);
   const mentionIds = new Set(unopenedMentions(p, chatTurns(p), answerIds).map((t) => t.id));
   const people = admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) }));
-  return channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length);
+  return channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length, unreadChannels(p.id));
 }
 
 const unopenedMentions = (p: Project, turns: readonly Turn[], answerIds: ReadonlySet<string>) =>

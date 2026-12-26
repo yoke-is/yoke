@@ -2,8 +2,12 @@ import { call, inboxShown, render, select, setMode, setView, state } from "../ap
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
 import { button, h } from "../dom";
-import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
+import { agentsCursor, channelCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadByChannel, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
+import { channelOf, type ChannelsView } from "../channelsLogic";
+import { channelsOf, currentChannel, revealWaits } from "./channelsPanel";
+import { SOON } from "../renderSoon";
+import { threadsListed } from "../threadOpen";
 import { isRemoteAgent, projectLabel } from "../logic";
 import { stripMarkers, turns as turnsOf, type ChatEvent } from "../thread";
 import { firstLine, REF_LINE } from "../attention";
@@ -174,6 +178,7 @@ export function currentInbox(now = Date.now()): Inbox {
   const start = startCursors(projects, threads, read);
   if (start) read = saveCursors(chat.viewer, start);
   const who = names(now);
+  const views = new Map(own.map((p) => [p.id, channelsOf(p.id)]));
   // A thread grows by new arrays, so its length and last key say whether it changed.
   const from = JSON.stringify([
     chat.viewer,
@@ -181,13 +186,13 @@ export function currentInbox(now = Date.now()): Inbox {
     read,
     projects.map((p, i) => {
       const events = threads.get(p.id) ?? [];
-      return [p.id, p.name, p.concierge, [...p.reachable].sort(), events.length, lastKey(events), handles[i], selves[i], [...opened[i]]];
+      return [p.id, p.name, p.concierge, [...p.reachable].sort(), events.length, lastKey(events), handles[i], selves[i], [...opened[i]], viewId(views.get(p.id)!)];
     }),
     // A mention stops being marked once it is older than the marks reach.
     Math.floor(now / 3_600_000),
   ]);
   if (memo?.from === from) return memo.inbox;
-  const listed = inboxOf(projects, threads, chat.viewer, who, read);
+  const listed = inboxOf(projects, threads, chat.viewer, who, read, (p, id) => channelOf({ id }, views.get(p)!));
   const marked = withMentionMarks(listed, own.map((p, i) => {
     const turns = turnsOf((threads.get(p.id) ?? []) as ChatEvent[]);
     const answers = new Set(listed.answer.filter((a) => a.project === p.id).map((a) => a.key));
@@ -230,6 +235,48 @@ function markSeen(threads: Iterable<[string, readonly ChatEvent[]]>, viewer = ch
   }
   if (Object.keys(to).length) saveCursors(viewer, to);
 }
+
+/** Mark the channel on screen in `project` seen to the thread's end, and no other. True when that
+ *  moved its mark. */
+function markChannelSeen(project: string, events: readonly ChatEvent[]): boolean {
+  const viewer = viewerIn(project);
+  const read = readCursors(viewer);
+  const next = seenAll(events);
+  if (!read[project]) {
+    saveCursors(viewer, { [project]: next });
+    return false;
+  }
+  const key = channelCursor(project, currentChannel(project));
+  if (read[key]?.k === next.k || read[project].k === next.k) return false;
+  if (!isAhead(events, read[project], next) || !isAhead(events, read[key], next)) return false;
+  saveCursors(viewer, { [key]: next });
+  return true;
+}
+
+/** The project whose chat the person has arrived in: from then on, what its open channel shows is
+ *  seen at each draw. */
+let arrivedIn: string | null = null;
+let arriving = false;
+
+/** The chat was just opened from somewhere else. One press can draw it several times on its way to
+ *  a message in another channel, so the channel is marked once the press is over. */
+function arriveInChat() {
+  if (arriving) return;
+  arriving = true;
+  queueMicrotask(() => {
+    arriving = false;
+    const project = chatShown();
+    const events = project && savedThread(project);
+    // Still on its way: the draw that follows the channels' read comes here again.
+    if (!project || !events || revealWaits(project)) return;
+    arrivedIn = project;
+    if (markChannelSeen(project, events)) render(SOON);
+  });
+}
+
+/** The project whose chat is on screen; null in any other view, and while the list of threads stands
+ *  in place of the channel. */
+const chatShown = (): string | null => (state.mode.kind === "view" && state.view === "chat" && state.selected && !threadsListed(state.selected) ? state.selected : null);
 
 /** Whether the host's name is known, so mentions of them can be found. */
 const nameKnown = () => !!myName;
@@ -542,7 +589,7 @@ function dmSection(all: DmInboxItem[], now: number, f: InboxFilter): HTMLElement
   );
 }
 
-/** The project on screen in Chat has been seen up to its newest message. */
+/** The channel on screen in Chat has been seen up to its newest message. */
 export function noteInboxSeen() {
   // A search ends when the Inbox is left, so coming back never hides an item that needs you.
   const inInbox = inboxShown();
@@ -551,26 +598,59 @@ export function noteInboxSeen() {
     if (field) field.value = "";
   }
   if (!inInbox) visit = null;
-  if (state.role === "guest" || state.mode.kind !== "view" || !state.selected) return;
+  if (chatShown() !== arrivedIn) arrivedIn = null;
+  if (state.mode.kind !== "view" || !state.selected) return;
   // Seen means looked at, as attention counts it: the window visible and in front.
   if (typeof document !== "undefined" && (document.visibilityState !== "visible" || !document.hasFocus())) return;
   const events = savedThread(state.selected);
   if (!events) return;
-  const seen: [string, readonly ChatEvent[]][] = [];
-  if (state.view === "chat") seen.push([state.selected, events]);
+  if (arrivedIn) markChannelSeen(arrivedIn, events);
+  else if (chatShown()) arriveInChat();
   // The agents' conversation is read in its log, which stays open beside any project view.
-  if (agentChatLogOpen(state.selected)) seen.push([agentsCursor(state.selected), events]);
-  if (seen.length) markSeen(seen, viewerIn(state.selected));
+  if (agentChatLogOpen(state.selected)) markSeen([[agentsCursor(state.selected), events]], viewerIn(state.selected));
 }
 
-/** How many lines of `kind` in a project the host hasn't seen; 0 on a Mac that is only a guest. A thread first seen
- *  here starts at its end, as the inbox's do, so old history doesn't count. */
+const viewIds = new WeakMap<ChannelsView, number>();
+let lastViewId = 0;
+/** A number for `view`, which is replaced, never changed, when the channels are read again. */
+function viewId(view: ChannelsView): number {
+  let id = viewIds.get(view);
+  if (id === undefined) viewIds.set(view, (id = ++lastViewId));
+  return id;
+}
+
+/** How many lines from others the viewer hasn't seen in each channel of a project that has any.
+ *  Its `unreadCount` adds them up. */
+export function unreadChannels(project: string): ReadonlyMap<string, number> {
+  const events = savedThread(project);
+  if (!events) return NONE_UNREAD;
+  const viewer = viewerIn(project);
+  const read = readCursors(viewer);
+  if (!read[project]) {
+    saveCursors(viewer, { [project]: seenAll(events) });
+    return NONE_UNREAD;
+  }
+  const view = channelsOf(project);
+  const from = JSON.stringify([viewer.role, viewer.id, viewId(view), read[project], view.channels.map((c) => read[channelCursor(project, c.id)])]);
+  const last = byChannel.get(events);
+  if (last?.from === from) return last.counts;
+  const counts = unreadByChannel(project, events, read, viewer, (id) => channelOf({ id }, view));
+  byChannel.set(events, { from, counts });
+  return counts;
+}
+
+const NONE_UNREAD: ReadonlyMap<string, number> = new Map();
+const byChannel = new WeakMap<readonly ChatEvent[], { from: string; counts: ReadonlyMap<string, number> }>();
+
+/** How many lines of `kind` in a project the viewer hasn't seen. A thread first seen here starts at
+ *  its end, as the inbox's do, so old history doesn't count. */
 export function unreadCount(project: string, kind: UnreadKind): number {
+  if (kind === "chat") return [...unreadChannels(project).values()].reduce((n, c) => n + c, 0);
   if (state.role === "guest") return 0;
   const events = savedThread(project);
   if (!events) return 0;
   const viewer = viewerIn(project);
-  const key = kind === "agents" ? agentsCursor(project) : project;
+  const key = agentsCursor(project);
   const cursor = readCursors(viewer)[key];
   if (!cursor) {
     saveCursors(viewer, { [key]: seenAll(events) });

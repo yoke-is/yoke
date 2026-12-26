@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
 import { HOST, NEEDS_ANSWER_MARKER, eventKey, type ChatEvent } from "../thread";
+import { SOON } from "../renderSoon";
 
 const app = vi.hoisted(() => ({
   state: { role: "host", projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }], mode: { kind: "inbox" }, view: "chat", selected: "p" as string | null },
@@ -199,7 +200,190 @@ it("looking at a project's chat marks it read up to its newest message; another 
   expect(readCursors(HOST).p).toEqual({ k: "sent|s1", n: 1 });
   app.state.mode = { kind: "view" };
   noteInboxSeen();
-  expect(readCursors(HOST).p).toEqual({ k: "posted|q1", n: 2 });
+  await arrived();
+  expect(readCursors(HOST)).toEqual({ p: { k: "sent|s1", n: 1 }, "p#channel:general": { k: "posted|q1", n: 2 } });
+});
+
+/** The press that opened the chat is over, and with it the first marking. */
+const arrived = () => new Promise((r) => setTimeout(r));
+const ana = { id: "m-ana", name: "Ana", role: "guest" as const };
+const inLaunch = { channels: [{ id: "general", name: "General", at: 0 }, { id: "c-launch", name: "launch", at: 1 }], placed: { l1: "c-launch", l2: "c-launch" } };
+const said = (id: string, at: number): ChatEvent => ({ type: "sent", id, at, text: `Line ${id}`, to: "p", label: "AD", author: ana });
+
+it("opening a channel clears that channel alone; the project's count adds up the rest, and Mark all read clears them", async () => {
+  app.state.projects = [{ id: "ch", name: "Channels", chief: "AD", kitchen: { host: "local" } }];
+  app.state.selected = "ch";
+  app.call.mockImplementation((async (cmd: string) => (cmd === "channels_list" ? inLaunch : "DROdio")) as never);
+  try {
+    chat.threads = new Map([["ch", [said("g0", 1), said("g1", 2), said("l1", 3), said("l2", 4)]]]);
+    localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { ch: { k: "sent|g0", n: 0 } } }));
+    const { inboxView, noteInboxSeen, unreadChannels, unreadCount } = await import("./inboxView");
+    const { choose } = await import("./channelsPanel");
+    await vi.waitFor(() => expect([...unreadChannels("ch")]).toEqual([["general", 1], ["c-launch", 2]]));
+    expect(unreadCount("ch", "chat")).toBe(3);
+    app.state.mode = { kind: "view" };
+    app.state.view = "chat";
+    app.render.mockClear();
+    noteInboxSeen();
+    await arrived();
+    // The draw that opened the chat still showed the count, so another follows without it.
+    expect(app.render).toHaveBeenCalledWith(SOON);
+    expect([[...unreadChannels("ch")], unreadCount("ch", "chat")]).toEqual([[["c-launch", 2]], 2]);
+    choose("ch", "c-launch");
+    noteInboxSeen();
+    expect(unreadCount("ch", "chat")).toBe(0);
+    // One more in each: the open channel's is read, the other's waits.
+    chat.threads = new Map([["ch", [...chat.threads.get("ch")!, said("g2", 5), { ...said("l1", 6), type: "reply", file: "r", seq: null, is_final: true } as ChatEvent]]]);
+    noteInboxSeen();
+    expect([...unreadChannels("ch")]).toEqual([["general", 1]]);
+    // Mark all read is live while the Inbox lists something.
+    chat.threads = new Map([["ch", [...chat.threads.get("ch")!, { type: "posted", id: "q9", at: 7, file: "q", text: `${NEEDS_ANSWER_MARKER}\nShip?` }]]]);
+    [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
+    expect(unreadCount("ch", "chat")).toBe(0);
+  } finally {
+    app.call.mockImplementation(async () => "DROdio");
+    app.state.projects = [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }];
+    app.state.selected = "p";
+  }
+});
+
+it("a mention opened from the Inbox clears the channel it is in, not the one that was open before; picking a channel clears it at once", async () => {
+  app.state.projects = [{ id: "jump", name: "Jump", chief: "AD", kitchen: { host: "local" } }];
+  app.state.selected = "jump";
+  const view = { channels: [...inLaunch.channels, { id: "c-design", name: "design", at: 2 }], placed: { l1: "c-launch", l2: "c-launch", d1: "c-design", d2: "c-design" } };
+  app.call.mockImplementation((async (cmd: string) => (cmd === "channels_list" ? view : "DROdio")) as never);
+  const { inboxView, noteInboxSeen, unreadChannels } = await import("./inboxView");
+  const { choose, currentChannel, revealChannel } = await import("./channelsPanel");
+  // As the window draws: what is on screen is marked first, then the chat opens the channel jumped to.
+  let jump: { key: string } | null = null;
+  const draw = () => {
+    noteInboxSeen();
+    if (app.state.mode.kind === "view" && app.state.view === "chat" && jump) revealChannel("jump", jump.key, jump);
+  };
+  app.setMode.mockImplementation((m: { kind: string }) => { app.state.mode = m; draw(); });
+  app.select.mockImplementation((id: string) => { app.state.selected = id; draw(); });
+  showInChat.mockImplementation((_p: string, key: string) => { jump = { key }; app.state.view = "chat"; draw(); });
+  app.render.mockImplementation(draw);
+  try {
+    chat.threads = new Map([["jump", [said("g0", 1)]]]);
+    localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { jump: { k: "sent|g0", n: 0 } } }));
+    await vi.waitFor(() => { unreadChannels("jump"); expect(app.call).toHaveBeenCalledWith("channels_list", { id: "jump" }); });
+    await arrived();
+    app.state.view = "chat";
+    app.setMode({ kind: "view" });
+    await arrived();
+    choose("jump", "c-design");
+    app.setMode({ kind: "inbox" });
+    chat.threads = new Map([["jump", [said("g0", 1), said("d1", 2), said("d2", 3), said("l1", 4), { ...said("l2", 5), text: "@DROdio look" } as ChatEvent]]]);
+    expect([...unreadChannels("jump")]).toEqual([["c-design", 2], ["c-launch", 2]]);
+    inboxView().querySelector<HTMLButtonElement>("section[aria-label='Mentions'] .inbox-item")!.click();
+    await arrived();
+    expect(currentChannel("jump")).toBe("c-launch");
+    expect([...unreadChannels("jump")]).toEqual([["c-design", 2]]);
+    // Its own draw clears it, with nothing to wait for.
+    choose("jump", "c-design");
+    expect([...unreadChannels("jump")]).toEqual([]);
+  } finally {
+    app.setMode.mockReset();
+    app.select.mockReset();
+    app.render.mockReset();
+    showInChat.mockReset();
+    app.call.mockImplementation(async () => "DROdio");
+    app.state.projects = [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }];
+    app.state.selected = "p";
+  }
+});
+
+it("a jump made before the project's channels are read marks nothing until it has opened its channel", async () => {
+  app.state.projects = [{ id: "slow", name: "Slow", chief: "AD", kitchen: { host: "local" } }];
+  app.state.selected = "slow";
+  let read: (v: unknown) => void = () => {};
+  app.call.mockImplementation((async (cmd: string) => (cmd === "channels_list" ? new Promise((r) => { read = r; }) : "DROdio")) as never);
+  const { noteInboxSeen, unreadChannels } = await import("./inboxView");
+  const { revealChannel } = await import("./channelsPanel");
+  const jump = { key: "l1" };
+  const draw = () => { noteInboxSeen(); revealChannel("slow", jump.key, jump); };
+  app.render.mockImplementation(draw);
+  try {
+    chat.threads = new Map([["slow", [said("g0", 1), said("g1", 2), said("l1", 3)]]]);
+    localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { slow: { k: "sent|g0", n: 0 } } }));
+    app.state.mode = { kind: "view" };
+    app.state.view = "chat";
+    draw();
+    await arrived();
+    expect(JSON.parse(localStorage.getItem("yoke.inbox.read")!).host).toEqual({ slow: { k: "sent|g0", n: 0 } });
+    read(inLaunch);
+    await arrived();
+    expect([...unreadChannels("slow")]).toEqual([["general", 1]]);
+  } finally {
+    app.render.mockReset();
+    app.call.mockImplementation(async () => "DROdio");
+    app.state.projects = [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }];
+    app.state.selected = "p";
+  }
+});
+
+it("with the list of threads in place of the channel, neither that channel nor an opened thread's is marked seen", async () => {
+  app.state.projects = [{ id: "list", name: "List", chief: "AD", kitchen: { host: "local" } }];
+  app.state.selected = "list";
+  app.call.mockImplementation((async (cmd: string) => (cmd === "channels_list" ? inLaunch : "DROdio")) as never);
+  const { noteInboxSeen, unreadChannels } = await import("./inboxView");
+  const { choose, openListed } = await import("./channelsPanel");
+  const { listThreads, resetThreads } = await import("../threadOpen");
+  try {
+    chat.threads = new Map([["list", [said("g0", 1), said("g1", 2), said("l1", 3), said("l2", 4)]]]);
+    localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { list: { k: "sent|g0", n: 0 } } }));
+    await vi.waitFor(() => expect([...unreadChannels("list")]).toEqual([["general", 1], ["c-launch", 2]]));
+    app.state.mode = { kind: "view" };
+    app.state.view = "chat";
+    listThreads("list");
+    noteInboxSeen();
+    await arrived();
+    openListed("list", "c-launch", "l1");
+    noteInboxSeen();
+    await arrived();
+    expect([...unreadChannels("list")]).toEqual([["general", 1], ["c-launch", 2]]);
+    // The channel itself, opened from there, is.
+    choose("list", "c-launch");
+    noteInboxSeen();
+    await arrived();
+    expect([...unreadChannels("list")]).toEqual([["general", 1]]);
+  } finally {
+    resetThreads();
+    app.call.mockImplementation(async () => "DROdio");
+    app.state.projects = [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }];
+    app.state.selected = "p";
+  }
+});
+
+it("an invited person's channels are read one at a time too, under their own marks", async () => {
+  const st = app.state as typeof app.state & { joined?: unknown };
+  const me = { id: "sam", name: "Sam", role: "guest" as const };
+  st.role = "guest";
+  st.selected = "room";
+  st.joined = { room: "room", member: "sam", name: "Sam", outbox: [], channels: { ...inLaunch, names: {} } };
+  Object.assign(chat, { viewer: me });
+  try {
+    chat.threads = new Map([["room", [said("g0", 1), said("g1", 2), said("l1", 3), { ...said("l2", 4), author: me } as ChatEvent]]]);
+    localStorage.setItem("yoke.inbox.read", JSON.stringify({ "guest:sam": { room: { k: "sent|g0", n: 0 } } }));
+    const { noteInboxSeen, unreadChannels, unreadCount } = await import("./inboxView");
+    const { choose } = await import("./channelsPanel");
+    // Their own message, l2, is never new to them.
+    expect([...unreadChannels("room")]).toEqual([["general", 1], ["c-launch", 1]]);
+    app.state.mode = { kind: "view" };
+    app.state.view = "chat";
+    noteInboxSeen();
+    await arrived();
+    expect([[...unreadChannels("room")], unreadCount("room", "chat")]).toEqual([[["c-launch", 1]], 1]);
+    choose("room", "c-launch");
+    noteInboxSeen();
+    expect(unreadCount("room", "chat")).toBe(0);
+  } finally {
+    st.role = "host";
+    st.selected = "p";
+    delete st.joined;
+    Object.assign(chat, { viewer: { name: "", role: "host" } });
+  }
 });
 
 it("Mark all read never moves a cursor back over an older copy of a thread", async () => {
@@ -280,6 +464,7 @@ it("the agents' conversation is seen while its log is open, beside any view; the
   logOpen.for = null;
   app.state.view = "chat";
   noteInboxSeen();
+  await arrived();
   expect(unreadCount("p", "chat")).toBe(0);
 });
 

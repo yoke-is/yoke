@@ -183,6 +183,18 @@ describe("the Channels panel", () => {
     document.querySelector<HTMLButtonElement>('[data-channel="general"]')!.click();
   });
 
+  it("gives a channel with messages the person hasn't seen a bold row and a grey count, beside its blue one", () => {
+    const row = (id: string) => document.querySelector<HTMLElement>(`[data-channel="${id}"]`)!;
+    const drawWith = (unread: [string, number][]) => document.body.replaceChildren(panel.channelsPanel(p, turns, new Set(), [], [], new Set(["m2"]), 0, new Map(unread)));
+    drawWith([["c-launch", 3]]);
+    expect([row("c-launch").classList.contains("unread"), row("general").classList.contains("unread")]).toEqual([true, false]);
+    const count = row("c-launch").querySelector(".channel-unread")!;
+    expect([count.textContent, count.getAttribute("aria-label"), row("c-launch").querySelector(".channel-mentions")!.textContent]).toEqual(["3", "3 new messages", "@"]);
+    expect(row("general").querySelector(".channel-unread")).toBeNull();
+    drawWith([["c-launch", 1], ["general", 120]]);
+    expect([row("c-launch").querySelector(".channel-unread")!.getAttribute("aria-label"), row("general").querySelector(".channel-unread")!.textContent]).toEqual(["1 new message", "99+"]);
+  });
+
   it("opens a jumped-to message's channel once, so the person can leave it", () => {
     const jump = { key: "m2#0" };
     document.querySelector<HTMLButtonElement>('[data-channel="general"]')!.click();
