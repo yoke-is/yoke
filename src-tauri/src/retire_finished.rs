@@ -36,8 +36,16 @@ pub(crate) fn left_running(report: &str) -> bool {
     report.contains(RUNNING) && report.trim_end().ends_with(RUNNING_END)
 }
 
-/// Whether `cook`'s last report says jobs it started still run. An earlier agent of its name
-/// that left doesn't count.
+/// Whether the swarm runtime filed `report` because something the agent runs waits at a permission
+/// prompt, as in "Claude blocked, needs approval: Bash". It says nothing about the agent's jobs.
+pub(crate) fn at_prompt(report: &str) -> bool {
+    report
+        .split_once(" blocked, needs approval: ")
+        .is_some_and(|(runtime, _)| !runtime.contains(char::is_whitespace))
+}
+
+/// Whether `cook`'s last report of its own says jobs it started still run ([`at_prompt`] ones are
+/// passed over). An earlier agent of its name that left doesn't count.
 fn has_job_running(history: &[Event], cook: &str) -> bool {
     history
         .iter()
@@ -48,7 +56,7 @@ fn has_job_running(history: &[Event], cook: &str) -> bool {
                 from,
                 text,
                 ..
-            } if from.name == cook => Some(left_running(text)),
+            } if from.name == cook && !at_prompt(text) => Some(left_running(text)),
             Event::AgentChat {
                 activity: Some(AgentActivity::Hired | AgentActivity::ClockedOut),
                 to,
@@ -122,6 +130,11 @@ fn named(history: &[Event], cook: &str, moved: &BTreeSet<String>) -> Vec<u64> {
                 Some(id.as_str())
             }
             Event::AskedAgain {
+                id,
+                ticket: Some(t),
+                ..
+            }
+            | Event::Delivery {
                 id,
                 ticket: Some(t),
                 ..
@@ -492,6 +505,25 @@ mod tests {
     }
 
     #[test]
+    fn a_message_a_move_gave_the_agent_counts_by_the_ticket_its_delivery_names() {
+        let line = |json: serde_json::Value| serde_json::from_value::<Event>(json).unwrap();
+        let history = [
+            line(
+                serde_json::json!({"type": "sent", "id": "m1", "at": 1, "text": "hi", "to": "P", "label": "AD"}),
+            ),
+            line(
+                serde_json::json!({"type": "delivery", "id": "m1", "at": 2, "attempt": 1, "state": "queued", "ticket": "t1"}),
+            ),
+            line(
+                serde_json::json!({"type": "reply", "id": "m1", "at": 3, "file": "m1.md", "seq": null, "is_final": true, "text": "Opened https://github.com/yoke-is/yoke/pull/12"}),
+            ),
+        ];
+        let moved = BTreeSet::from(["t1".to_string()]);
+        assert_eq!(named(&history, "ph-74", &moved), [12]);
+        assert!(named(&history, "ph-74", &BTreeSet::new()).is_empty());
+    }
+
+    #[test]
     fn a_finished_agent_is_retired_and_its_lead_told_once() {
         let s = Swarm::new(&format!(
             "[{},{},{}]",
@@ -552,6 +584,25 @@ mod tests {
         s.heard(AgentActivity::Report, JOBS);
         s.heard(AgentActivity::Hired, "Joined.");
         assert_eq!(s.look(WAITS[0]), Look::Retired);
+    }
+
+    #[test]
+    fn a_job_waiting_at_a_permission_prompt_still_keeps_the_agent() {
+        for prompt in [
+            "Claude blocked, needs approval: PermissionRequest\nLook at its screen with kitchen peek ph-74.",
+            "Codex blocked, needs approval: npm test",
+        ] {
+            let s = Swarm::new(EMPTY);
+            s.heard(AgentActivity::Report, JOBS);
+            s.heard(AgentActivity::Report, prompt);
+            s.kept();
+            // Its own next report still settles it, one that mentions a prompt included.
+            s.heard(
+                AgentActivity::Report,
+                "The tests passed. Claude blocked, needs approval: was the prompt I saw.",
+            );
+            assert_eq!(s.look(WAITS[0]), Look::Retired, "{prompt}");
+        }
     }
 
     #[test]
