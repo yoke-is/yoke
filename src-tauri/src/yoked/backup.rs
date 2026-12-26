@@ -306,7 +306,7 @@ impl Backup {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Saved::default(),
             Err(e) => return Err(e),
         };
-        Ok(Backup {
+        let backup = Backup {
             dir: dir.to_path_buf(),
             saved,
             busy: HashSet::new(),
@@ -316,7 +316,11 @@ impl Backup {
             read: HashSet::new(),
             open: Wip::open,
             seen: Wip::visibility,
-        })
+        };
+        if backup.saved.lost {
+            backup.save()?;
+        }
+        Ok(backup)
     }
 
     fn save(&self) -> io::Result<()> {
@@ -1194,7 +1198,9 @@ fn settle(shared: &Arc<Shared>, since: Option<Instant>) {
         if let (Some(Some((_, all))), Some(t)) = (now, s.backup.saved.takes.get_mut(&id)) {
             t.unsaved = all;
         }
-        if left || gave_up {
+        // They said no before it was settled, whatever its row said by then.
+        let declined = t.over.is_none() && s.backup.declined(&t.project);
+        if (left || gave_up) && !declined {
             let why = ended(&s, &id);
             if let Some(said) = s.backup.because(&id, Some(why), false) {
                 let _ = s.record(said);
@@ -1208,7 +1214,7 @@ fn settle(shared: &Arc<Shared>, since: Option<Instant>) {
         let chosen = t.moved
             || (t.why.as_deref())
                 .is_none_or(|w| w == REFUSED || w == ELSEWHERE && b.declined(&t.project));
-        if t.over.is_some_and(|at| at < old) || nothing || !left && chosen {
+        if t.over.is_some_and(|at| at < old) || nothing || declined || !left && chosen {
             b.saved.takes.remove(&id);
             b.tried.remove(&id);
             b.keep();

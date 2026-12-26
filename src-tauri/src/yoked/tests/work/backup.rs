@@ -2350,7 +2350,10 @@ fn a_project_is_asked_about_once_what_was_saved_of_it_cant_be_read() {
     {
         let mut n = r.n.shared.lock();
         fs::write(dir.join(crate::yoked::backup::BACKUP_FILE), "{").unwrap();
-        n.backup = crate::yoked::backup::Backup::open(&dir).unwrap();
+        // The node starts twice before the app names a folder.
+        for _ in 0..2 {
+            n.backup = crate::yoked::backup::Backup::open(&dir).unwrap();
+        }
         opened(&mut n.backup, private);
     }
     let folders = json!({ &r.room: r.at("project") });
@@ -2466,4 +2469,38 @@ fn an_ended_task_whose_folder_cant_be_read_holds_up_no_other_for_long_and_keeps_
     s.sees(&r, "t-2", &two);
     assert!(from.elapsed() < Duration::from_secs(25), "it was held up");
     s.sees_why(&mut r, "hold on the task ended");
+}
+
+#[test]
+fn a_no_to_a_private_remote_leaves_no_row_of_a_task_that_ends_then() {
+    use std::os::unix::fs::PermissionsExt;
+    for fails in [true, false] {
+        let mut r = project(private, NEVER_AGAIN);
+        let mut a = r.worker("a1");
+        let mut s = r.server(LEASE, json!([]));
+        takes(&mut s, &mut a, "t-1", 1);
+        let one = commit(&a.folder, "one");
+        s.sees(&r, "t-1", &one);
+        wait_for("the push to be noted", &|| r.log_count("work.saved") == 1);
+        if fails {
+            let hook = r.at("remote.git/hooks/pre-receive");
+            fs::create_dir_all(hook.parent().unwrap()).unwrap();
+            fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+            commit(&a.folder, "two");
+            s.sees_why(&mut r, "didn't go through");
+        }
+        only_the_finish_looks(&r);
+        if !fails {
+            commit(&a.folder, "two");
+        }
+        // The answer comes before the node settles the task.
+        let id = r.n.shared.lock().work.holding("a1", "t-1").unwrap();
+        r.n.shared.lock().backup.hold(&id);
+        lost(&r, &mut s, &a, "t-1", 1);
+        assert_eq!(r.may_go("n", false)["ok"], true);
+        r.n.shared.lock().backup.release(&id);
+        looks(&mut s);
+        assert_eq!(r.shown()["not_saved"], json!([]), "{fails}");
+    }
 }
