@@ -20,3 +20,7 @@
 .side .command-launch:hover, .side .command-launch:focus-visible { background: var(--side-hover); color: var(--ink); }
 .side .command-launch kbd { padding: 0 4px; }
 @media (max-height: 600px) { .command-scrim { padding-top: 20px; } .command-palette { max-height: calc(100vh - 40px); } }
+/* At the top of the window: beside the sidebar's magnifier while that is on screen (place() in commandPalette.ts). */
+.command-scrim:not(.beside) { padding-top: 12px; }
+.command-scrim.beside { justify-content: flex-start; padding: var(--at-top) 12px 12px var(--at-left); }
+.command-scrim.beside .command-search { padding-block: 9px; }
