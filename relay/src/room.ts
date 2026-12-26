@@ -717,7 +717,8 @@ export class Room extends DurableObject<RoomEnv> {
    *  nothing would delete what was stored of anyone else. */
   private async person(user: string, issuer: string | undefined, fresh = false): Promise<Person | null> {
     const guest = user !== this.meta("owner") && this.meta("guest_scope") === "project";
-    const gone = () => guest && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length;
+    // Or the room itself was deleted, which leaves no tables to read.
+    const gone = () => !this.exists() || guest && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length;
     if (gone()) return null;
     const row = this.sql
       .exec<{ role: string; name: string; email: string; photo: string | null; checked: number; issuer: string }>("SELECT role, name, email, photo, checked, issuer FROM people WHERE id = ?", user)
@@ -733,8 +734,9 @@ export class Room extends DurableObject<RoomEnv> {
     // stay. So they do when the instance asked can't say: one that doesn't count for domains, or not the
     // one that knew them here.
     const via = this.sql.exec<{ domain: string | null }>("SELECT domain FROM members WHERE id = ?", user).toArray()[0]?.domain;
-    if (via && !(guest ? p?.domains?.includes(via) : await verifiedAt(this.env, user, issuer, via))) {
-      if (gone()) return null;
+    const stays = !via || (guest ? p?.domains?.includes(via) : await verifiedAt(this.env, user, issuer, via));
+    if (gone()) return null;
+    if (via && !stays) {
       if (!countsForDomains(this.env, issuer) || row?.issuer !== asked) throw new NotItsWord("another instance's word on a domain");
       await this.leftDomain(user, via);
       return null;
@@ -759,7 +761,8 @@ export class Room extends DurableObject<RoomEnv> {
     if (!token) return error("unauthorized", 401);
     try {
       const person = await this.person(token.user, token.issuer);
-      return person ? { user: token.user, person } : error("not_member", 403);
+      if (person) return { user: token.user, person };
+      return this.exists() ? error("not_member", 403) : error("no_room", 404);
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
@@ -802,7 +805,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (!read && !anyMember && actor.user !== this.meta("owner")) return error("host_only", 403);
     if (!this.shareMember(actor)) return error("not_member", 403);
     try {
-      if (!await this.person(actor.user, actor.issuer)) return error("not_member", 403);
+      if (!await this.person(actor.user, actor.issuer)) return this.exists() ? error("not_member", 403) : error("not_found", 404);
     } catch (e) {
       if (this.meta("kind") !== "project") return error("not_found", 404);
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
@@ -1474,6 +1477,7 @@ export class Room extends DurableObject<RoomEnv> {
       const issuer = this.sql.exec<{ issuer: string }>("SELECT issuer FROM people WHERE id = ?", member).toArray()[0]?.issuer;
       try {
         addresses = (await profile(this.env, member, issuer || undefined))?.addresses ?? [];
+        if (!this.exists()) return;
       } catch (e) {
         if (e instanceof ClerkUnavailable) return;
         throw e;
@@ -1788,6 +1792,7 @@ export class Room extends DurableObject<RoomEnv> {
     let domains: string[];
     try {
       person = await profile(this.env, token.user, token.issuer);
+      if (!this.exists()) return error("no_room", 404);
       addresses = person?.verified ?? [];
       every = person?.addresses ?? [];
       domains = person?.domains ?? [];
@@ -1799,8 +1804,11 @@ export class Room extends DurableObject<RoomEnv> {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
     }
+    const closed = await this.ownerDeleted();
+    // Deleted during one of the waits above.
+    if (!this.exists()) return error("no_room", 404);
     if (!person) return error(wanted !== undefined ? "not_at_domain" : "not_member", 403);
-    if (await this.ownerDeleted()) return error("not_invited", 403);
+    if (closed) return error("not_invited", 403);
     // No await from here until they are let in, so a withdrawn invite or a Remove that landed meanwhile counts.
     if (wanted !== undefined) return this.joinDomain(token.user, person, wanted, domains, asked.body?.asks_name);
     const invite = this.addressInvites().find((i) => addresses.includes(i.address));
@@ -2347,6 +2355,8 @@ export class Room extends DurableObject<RoomEnv> {
         throw e;
       }
     } else caller = await this.teamCaller(request, body.asks_name);
+    // Deleted while Clerk was being asked.
+    if (!this.exists()) return error("no_room", 404);
     if (caller instanceof Response) return caller;
     const member = caller.user;
     if (member === this.meta("owner")) return error("is_host", 409);
@@ -2433,7 +2443,8 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (!await this.listFor(member)) return error("not_member", 403);
     if (arrived) await this.endInvitesOnceIn(member, person.addresses);
-    return json({ member, name, email, role, admitted }, 201);
+    // Deleted while the join was finishing.
+    return this.exists() ? json({ member, name, email, role, admitted }, 201) : error("no_room", 404);
   }
 
   /** A guest gives up waiting for Admit: they stop being a member, what they sent while waiting goes,
@@ -2471,7 +2482,8 @@ export class Room extends DurableObject<RoomEnv> {
     const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
     if (!token) return error("unauthorized", 401);
     try {
-      return (await this.person(token.user, token.issuer, true)) ? new Response(null, { status: 204 }) : error("not_member", 403);
+      if (await this.person(token.user, token.issuer, true)) return new Response(null, { status: 204 });
+      return this.exists() ? error("not_member", 403) : error("no_room", 404);
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
