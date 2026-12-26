@@ -631,16 +631,30 @@ describe("@ a cook", () => {
 
   it("puts a whole command in code where the words then ask another agent than the one being answered", async () => {
     const m = await drawBox();
-    m.chat.threads.set("p", [
-      { type: "sent", id: "q1", at: Date.now() - 2000, text: "@claude-1 fix it", to: "p", label: "claude-1", cook: "claude-1" },
-      { type: "reply", id: "q1", at: Date.now() - 1000, file: "q1.md", seq: null, is_final: true, text: "Which branch?" },
-    ] as never);
+    const asked = (cook: string) => {
+      m.chat.threads.set("p", [
+        { type: "sent", id: "q1", at: Date.now() - 2000, text: `@${cook} fix it`, to: "p", label: cook, cook },
+        { type: "reply", id: "q1", at: Date.now() - 1000, file: "q1.md", seq: null, is_final: true, text: "Which branch?" },
+      ] as never);
+    };
+    asked("claude-1");
     expect(m.draftRecipients(p as never, "main")).toEqual(["claude-1"]);
     expect(await pressAndSend("Can you run this, Builder?\nnpm ci|", "Code block")).toEqual(["Can you run this, Builder?\n```\nnpm ci\n```", "codex-1"]);
-    m.chat.threads.set("p", m.chat.threads.get("p")!.slice(0, 2));
+    asked("claude-1");
     expect((await pressAndSend("Can you run this, Builder?\n[deploy.sh]", "Code"))[0]).toBe("Can you run this, Builder?\n`deploy.sh`");
-    m.chat.threads.set("p", m.chat.threads.get("p")!.slice(0, 2));
+    asked("claude-1");
     expect((await pressAndSend("Builder, run npm ci|", "Code block"))[0]).toBe("Builder,\n```\nrun npm ci\n```");
+    // Named in the words, the one being answered is kept as any other is.
+    for (const [cook, draft, format, now] of [
+      ["claude-1", "@codex-1 fix the tests\n@claude-1 run npm ci|", "Code block", "@codex-1 fix the tests\n@claude-1\n```\nrun npm ci\n```"],
+      ["claude-1", "[@claude-1 and] @codex-1 run npm ci", "Code", "@claude-1 `and` @codex-1 run npm ci"],
+      ["claude-1", "@claude-1 run npm ci|", "Code block", "@claude-1\n```\nrun npm ci\n```"],
+      ["claude-1", "ask @claude-1 to run npm ci|", "Code block", "ask @claude-1\n```\nto run npm ci\n```"],
+      ["codex-1", "Builder, run npm ci|", "Code block", "Builder,\n```\nrun npm ci\n```"],
+    ]) {
+      asked(cook);
+      expect((await pressAndSend(draft, format))[0], draft).toBe(now);
+    }
   });
 
   it("leaves a name that has to come first ahead of a list", async () => {

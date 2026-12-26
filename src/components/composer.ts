@@ -14,7 +14,7 @@ import { pastedAt, pastedWords } from "../richPasteLogic";
 import { offFence } from "../voice/formatLogic";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
-import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
+import { addressedCook, completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import type { Look, Run, TextBox } from "../voice/textBox";
@@ -591,7 +591,10 @@ function addressees(p: Project, text: string): string[] {
   const bot = routeBot(text, chat.bots);
   const first = bot ? bot.alias : leadingMention(text)?.[1].toLowerCase() === "help" ? "help" : "";
   const to = reaches(p, text);
-  return [first, ...(to.length ? to : reaches(p, `${text}\nx`)), ...new Set(splitMentions(text, [...mentionWorld(p).known]).filter((r) => r.mention).map((r) => mentionKey(r.text)))];
+  const said = splitMentions(text, [...mentionWorld(p).known]).filter((r) => r.mention).map((r) => mentionKey(r.text));
+  // Apart from its label: an agent spoken to can also be the one the words would go to anyway.
+  const spoken = addressedCook(text, projectCooks(p));
+  return [first, ...(to.length ? to : reaches(p, `${text}\nx`)), ...new Set(said), ...(spoken && to.includes(spoken.label) ? [`named ${spoken.name}`] : [])];
 }
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
