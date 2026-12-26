@@ -493,7 +493,9 @@ impl Mover for Remote<'_> {
 
     fn cant_switch(&self, c: &Cook) -> Option<StayWhy> {
         let stuck = self.stuck.borrow().contains(&c.project);
-        stuck.then(|| StayWhy::CantSwitch(self.host.clone()))
+        stuck
+            .then(|| StayWhy::CantSwitch(self.host.clone()))
+            .or_else(|| self.live().cant_switch(c))
     }
 
     fn release(&self, c: &Cook) -> Result<()> {
@@ -866,24 +868,86 @@ mod tests {
     }
 
     #[test]
-    fn a_reviewer_or_researcher_with_its_own_instructions_stays_as_it_would_lose_one_of_them() {
+    fn a_reviewer_or_researcher_with_its_own_instructions_stays_and_the_next_agent_moves() {
+        let own = r#"{"name":"eng1","instructions":"Only docs.\n"}"#;
         for role in ["reviewer", "researcher"] {
-            let (rig, _) = remote_rig(true);
-            ready_after_hire_of(&rig, role);
-            let own = r#"{"name":"eng1","instructions":"Only docs.\n"}"#;
-            fs::write(rig.dir.path().join("instructions.json"), own).unwrap();
+            // `eng1` has the role; `eng3`, paused behind it on the same account, is an `eng`.
+            let resets = super::super::now_secs() + 3600;
+            let mut st: serde_json::Value = serde_json::from_str(&status(resets)).unwrap();
+            let agents = st["agents"].as_array_mut().unwrap();
+            let mut eng3 = agents[1].clone();
+            eng3["name"] = "eng3".into();
+            eng3["active"] = serde_json::Value::Null;
+            agents.push(eng3);
+            agents[1]["role"] = role.into();
+            let (rig, p) = remote_rig_with(true, &st.to_string());
+            let d = rig.dir.path();
+            fs::write(d.join("instructions.json"), own).unwrap();
+            let answers = |st: &serde_json::Value| {
+                let mut full = st.clone();
+                for a in full["agents"].as_array_mut().unwrap() {
+                    *a = serde_json::json!({ "agent": a.clone() });
+                }
+                let quote = |v: &serde_json::Value| crate::quote::sh_quote(&v.to_string());
+                format!(
+                    "case \"$*\" in *--full*) printf '%s\\n' {};; *) printf '%s\\n' {};; esac",
+                    quote(&full),
+                    quote(st)
+                )
+            };
+            let before = answers(&st);
+            let agents = st["agents"].as_array_mut().unwrap();
+            agents.push(
+                serde_json::json!({"name": "eng3-moved", "role": "eng", "state": "idle",
+                "active": null, "account": "spare"}),
+            );
+            let both = answers(&st);
+            let dir = d.to_str().unwrap();
+            rig.kitchen_cases(&format!(
+                r#"  hire) case "$*" in *--help*) exit 99 ;; *) : > {dir}/hired ;; esac ;;
+  status) if [ -e {dir}/hired ]; then {both}; else {before}; fi ;;"#
+            ));
+            assert_eq!(moved(next(&rig, "button")).cook, "eng3", "{role}");
+            let hires = hires(&rig);
+            assert_eq!(hires.len(), 1, "{hires:?}");
+            assert_eq!(hires[0].last().unwrap(), "eng3-moved");
+            let lines = log_lines(&rig);
+            let stays: Vec<_> = lines.iter().filter(|l| l["cook"] == "eng1").collect();
+            assert_eq!(stays.len(), 1, "{lines:?}");
+            assert_eq!(
+                (&stays[0]["how"], &stays[0]["why"]),
+                (&"refused".into(), &"role_and_text".into())
+            );
+            assert_eq!(
+                stays[0]["outcome"],
+                format!("eng1 stayed paused on box: work: it is a {role} with its own instructions, and a new agent can't be given both. It waits for its limit to reset.")
+            );
+            // Move back says the same.
+            let m = Move {
+                project: p.id.clone(),
+                cook: "eng0".into(),
+                from: "spare".into(),
+                from_label: "box: spare".into(),
+                to: "work".into(),
+                to_label: "box: work".into(),
+                active: None,
+                renamed: Some("eng1".into()),
+                at_percent: None,
+            };
             let stop = stop(&rig);
             let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
-            let now = super::super::now_secs();
-            let e = super::super::move_next(&remote, now, "button").unwrap_err();
+            let e = super::super::move_back(&remote, &m).unwrap_err();
             let why = format!("it is a {role} with its own instructions");
             assert!(e.to_string().contains(&why), "{e}");
-            assert!(hires(&rig).is_empty(), "{role}");
-            // On its role's own text it moves, and keeps the role.
-            fs::remove_file(rig.dir.path().join("instructions.json")).unwrap();
-            moved(super::super::move_next(&remote, now, "button").unwrap());
-            assert_eq!(after(&hires(&rig)[0], "--role"), role);
         }
+    }
+
+    #[test]
+    fn a_reviewer_on_its_roles_instructions_moves_and_keeps_the_role() {
+        let (rig, _) = remote_rig(true);
+        ready_after_hire_of(&rig, "reviewer");
+        moved(next(&rig, "button"));
+        assert_eq!(after(&hires(&rig)[0], "--role"), "reviewer");
     }
 
     /// Presses Stop while that Mac is still answering the call `arm` handles, and returns the

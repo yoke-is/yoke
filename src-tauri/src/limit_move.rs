@@ -441,6 +441,8 @@ pub enum StayWhy {
     ResetsSoon(i64),
     /// The swarm runtime on this other Mac can't start an agent on another account.
     CantSwitch(String),
+    /// It has this role, which Yoke picks agents by, and instructions of its own ([`replace`]).
+    RoleAndText(String),
 }
 
 impl StayWhy {
@@ -455,6 +457,7 @@ impl StayWhy {
             StayWhy::NoRoom(_) => "no_room",
             StayWhy::ResetsSoon(_) => "resets_soon",
             StayWhy::CantSwitch(_) => "cant_switch",
+            StayWhy::RoleAndText(_) => "role_and_text",
         }
     }
 
@@ -504,6 +507,14 @@ impl StayWhy {
                     ""
                 } else {
                     ". It waits there for its limit to reset"
+                }
+            ),
+            StayWhy::RoleAndText(role) => format!(
+                "it is a {role} with its own instructions, and a new agent can't be given both{}",
+                if running {
+                    ""
+                } else {
+                    ". It waits for its limit to reset"
                 }
             ),
             StayWhy::ResetsSoon(secs) => {
@@ -680,7 +691,7 @@ pub trait Mover {
         Ok(())
     }
     /// Why `c` can't move however much room another account has: its swarm runtime can't start an
-    /// agent on one. Such an agent stays where it is, and its account still counts as full.
+    /// agent on one, or not one like it ([`StayWhy::RoleAndText`]). Such an agent stays where it is, and its account still counts as full.
     fn cant_switch(&self, _c: &Cook) -> Option<StayWhy> {
         None
     }
@@ -695,6 +706,8 @@ pub enum Applied {
     LeadPending,
     /// A busy agent waits for its turn to end; the next check tries again.
     Waits,
+    /// It can't move, which only the move itself found out. [`Mover::cant_switch`] says so next.
+    Stays(StayWhy),
 }
 
 /// What [`move_next`] came to.
@@ -886,7 +899,7 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         }
     }
     match mv {
-        Some(mv) => attempt(m, mv, how),
+        Some(mv) => attempt(m, mv, how, now),
         None => Ok(Outcome::Nothing),
     }
 }
@@ -992,7 +1005,7 @@ fn set_full_until(store: &Store, host: &str, until: &BTreeMap<String, i64>) -> R
 
 /// Apply `mv`; a failure is logged, so the watcher leaves that agent alone for a while
 /// ([`held_agents`]).
-fn attempt(m: &dyn Mover, mut mv: Move, how: &str) -> Result<Outcome> {
+fn attempt(m: &dyn Mover, mut mv: Move, how: &str, now: i64) -> Result<Outcome> {
     match m.apply(&mv, how) {
         Ok(Applied::Moved(renamed)) => {
             mv.renamed = renamed;
@@ -1001,6 +1014,25 @@ fn attempt(m: &dyn Mover, mut mv: Move, how: &str) -> Result<Outcome> {
         }
         Ok(Applied::LeadPending) => Ok(Outcome::LeadPending),
         Ok(Applied::Waits) => Ok(Outcome::Nothing),
+        Ok(Applied::Stays(why)) => {
+            let words = why.words(None, None, mv.at_percent.is_some());
+            let stay = Stay {
+                project: mv.project,
+                cook: mv.cook,
+                from: mv.from,
+                from_label: mv.from_label,
+                why,
+                at_percent: mv.at_percent,
+            };
+            if let Err(e) = m.log_stay(&stay) {
+                eprintln!("yoke: couldn't log why {} stays: {e}", stay.cook);
+            }
+            if how == "undo" {
+                return Err(failed(&words));
+            }
+            // The next agent has its turn: this one is left out from here on.
+            move_next(m, now, how)
+        }
         Err(e) => {
             if let Err(le) = m.log_failure(&mv, &e) {
                 eprintln!("yoke: couldn't log a failed move of {}: {le}", mv.cook);
@@ -1522,7 +1554,7 @@ pub fn move_back(m: &dyn Mover, last: &Move) -> Result<Outcome> {
     if m.stopped() {
         return Ok(Outcome::Stopped);
     }
-    attempt(m, back, "undo")
+    attempt(m, back, "undo", now_secs())
 }
 
 /// [`move_back`] of the log's latest move, if it is still `cook`'s in `project`, through the mover
@@ -2563,6 +2595,10 @@ impl Mover for Live<'_> {
         log_stay(self.b.store(), stay, now_secs(), &mut logged)
     }
 
+    fn cant_switch(&self, c: &Cook) -> Option<StayWhy> {
+        role_and_text(self.b.store(), c)
+    }
+
     /// Kitchen keeps a limit pause until it is released, which reports the ticket the agent held
     /// as interrupted; that ticket is sent to it again. Logged as a stay, which no move, Move back
     /// or retry counts.
@@ -2616,6 +2652,29 @@ impl Mover for Live<'_> {
     }
 }
 
+/// An agent, by Yoke data folder, project and name.
+type AgentKey = (std::path::PathBuf, String, String);
+
+/// The agents a move found with both a role Yoke picks agents by and instructions of their own:
+/// that role, and when. Asking about every agent on every pass would cost a call each.
+static ROLE_AND_TEXT: std::sync::Mutex<BTreeMap<AgentKey, (String, std::time::Instant)>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// How long that stands: both can be changed.
+const ROLE_AND_TEXT_FOR: std::time::Duration = std::time::Duration::from_secs(600);
+
+fn agent_key(store: &Store, project: &str, cook: &str) -> AgentKey {
+    (store.dir().to_path_buf(), project.into(), cook.into())
+}
+
+fn role_and_text(store: &Store, c: &Cook) -> Option<StayWhy> {
+    let found = ROLE_AND_TEXT.lock().unwrap_or_else(|e| e.into_inner());
+    found
+        .get(&agent_key(store, &c.project, &c.name))
+        .filter(|(_, at)| at.elapsed() < ROLE_AND_TEXT_FOR)
+        .map(|(role, _)| StayWhy::RoleAndText(role.clone()))
+}
+
 /// Replace `source`, the agent `m` moves, with a new agent on `m.to` in the same folder and with
 /// the same role, model and instructions, then hand it the old one's work ([`rehire`]). A busy
 /// agent below [`REPLACE_BUSY_AT`] finishes its turn first. On another Mac's swarm,
@@ -2646,9 +2705,12 @@ fn replace(
     // Yoke picks agents by their role: a replacement without it would get none of that work.
     if let Some(own) = own.ok().filter(|i| i.own) {
         if let Some(role @ ("reviewer" | crate::autoscale::RESEARCHER)) = profile.role.as_deref() {
-            return Err(failed(&format!(
-                "it is a {role} with its own instructions, and a new agent can't be given both"
-            )));
+            let key = agent_key(b.store(), &m.project, &m.cook);
+            ROLE_AND_TEXT
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, (role.to_string(), std::time::Instant::now()));
+            return Ok(Applied::Stays(StayWhy::RoleAndText(role.to_string())));
         }
         profile.instructions = Some(own.text);
         profile.role = None;
