@@ -42,8 +42,8 @@ describe("plainWords", () => {
   it.each([
     [{ kind: "stopped", message: "Everything is stopped. Resume to add a task." }, "Everything is stopped. Resume to add a task."],
     [{ kind: "invalid", message: "Someone changed who is Accountable since" }, "Someone changed who is Accountable since"],
-    [{ kind: "failed", message: "This invite was already used, or isn't valid. Ask the host for a new link." }, "This invite was already used, or isn't valid. Ask the host for a new link."],
-    [{ kind: "failed", message: "only an Owner or Collaborator can change who is Accountable." }, "only an Owner or Collaborator can change who is Accountable."],
+    [{ kind: "failed", message: "This invite was already used, or isn't valid. Ask the owner for a new link." }, "This invite was already used, or isn't valid. Ask the owner for a new link."],
+    [{ kind: "failed", message: "only an Admin or Collaborator can change who is Accountable." }, "only an Admin or Collaborator can change who is Accountable."],
     [{ kind: "store", message: "settings: That file is empty." }, "That file is empty."],
     [{ kind: "store", message: "settings: Name the account" }, "Name the account."],
     [{ kind: "store", message: "settings: sign in to Work first" }, "sign in to Work first."],
@@ -54,7 +54,7 @@ describe("plainWords", () => {
     [{ kind: "store", message: "settings: only http and https links open" }, "only http and https links open."],
     [{ kind: "terminal", message: "That terminal has closed." }, "That terminal has closed."],
     [{ kind: "failed", message: "command failed: Could not prepare this project's swarm. Check its folder and setup, then retry." }, "Could not prepare this project's swarm. Check its folder and setup, then retry."],
-    [new Error("This browser no longer has the key to this project. Ask the host for a new link."), "This browser no longer has the key to this project. Ask the host for a new link."],
+    [new Error("This browser no longer has the key to this project. Ask the owner for a new link."), "This browser no longer has the key to this project. Ask the owner for a new link."],
   ])("keeps the words Yoke wrote for the person: %o", (e, words) => {
     expect(said(e)).toEqual({ words, logged: [] });
   });

@@ -25,6 +25,8 @@ export interface OwnedRoom {
 
 export interface OwnedRooms {
   rooms: OwnedRoom[];
+  /** Whose sign-in it was read with; null when signed out. */
+  account?: string | null;
   /** Null when this app's own server couldn't be read. */
   quota: number | null;
   /** Each server that was asked. */
@@ -134,6 +136,8 @@ function outcome(r: OwnedRoom, now: OwnedRoom[]): string {
 export function roomListSection(call: Call): { el: HTMLElement; stop: () => void } {
   let rooms: OwnedRoom[] = [];
   let quota: number | null = null;
+  /** Whose rows, stops and outcomes these are: the last account a read was made with. */
+  let account: string | null = null;
   let loaded = false;
   /** Each reason the list, or one server's part of it, couldn't be read. */
   let problems: (Failure | Unlisted)[] = [];
@@ -186,6 +190,10 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
     if (closed) return;
     if (deleting) return draw();
     if (overtaken) return void read();
+    if (answer?.account) {
+      if (account && answer.account !== account) forget();
+      account = answer.account;
+    }
     if (failed.length) {
       problems = failed;
       still = new Set();
@@ -204,6 +212,18 @@ export function roomListSection(call: Call): { el: HTMLElement; stop: () => void
     retries = 0;
     return read();
   };
+
+  /** Another account signed in: its lists say nothing of the last one's projects or stops. */
+  function forget() {
+    rooms = [];
+    quota = null;
+    loaded = false;
+    confirming = null;
+    refused = null;
+    status = "";
+    outcomes = [];
+    unsure.clear();
+  }
 
   function show(r: OwnedRooms | null) {
     const unlisted = r?.unlisted ?? [];
