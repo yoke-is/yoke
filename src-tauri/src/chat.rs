@@ -30,6 +30,7 @@ pub(crate) mod agent_limits {
 mod agent_control;
 mod channel_post;
 mod front_desk;
+mod outbox_index;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
 pub(crate) use pickup::phone_text;
@@ -956,6 +957,8 @@ pub struct Threads {
     requests: Mutex<HashMap<String, agent_control::RequestIndex>>,
     /// Each thread's messages still waiting for an answer, read the same way.
     open: Mutex<HashMap<String, OpenIndex>>,
+    /// What reading each thread's outbox needs from it, read the same way.
+    outbox: Mutex<HashMap<String, outbox_index::OutboxIndex>>,
     /// Each thread's looks at whether agents took its messages up.
     looks: Mutex<HashMap<String, Arc<Mutex<pickup::Looks>>>>,
     /// Messages whose cancel failed after it may have deleted their copy in the waiting folder
@@ -1010,6 +1013,7 @@ impl Threads {
             outbox_reads: Mutex::new(HashMap::new()),
             requests: Mutex::new(HashMap::new()),
             open: Mutex::new(HashMap::new()),
+            outbox: Mutex::new(HashMap::new()),
             looks: Mutex::new(HashMap::new()),
             uncancelled: Mutex::new(HashSet::new()),
             held_notes: Mutex::new(HashSet::new()),
@@ -2571,11 +2575,7 @@ impl Threads {
                         }
                         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
                         // The note may be from an earlier run: look once, then remember it.
-                        if !self
-                            .load(thread)?
-                            .iter()
-                            .any(|e| matches!(e, Event::Bot { id: old, .. } if old == &id))
-                        {
+                        if !self.outbox_index(thread, |seen| has_bot_line(&seen.events, &id))? {
                             self.append(thread, &[Event::Bot {
                                 id,
                                 at: now_ms(),
@@ -2618,9 +2618,7 @@ impl Threads {
                         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
                         // A failed move re-reads the file; it was already explained.
                         if !self
-                            .load(thread)?
-                            .iter()
-                            .any(|e| matches!(e, Event::Bot { id: old, .. } if old == &refused))
+                            .outbox_index(thread, |seen| has_bot_line(&seen.events, &refused))?
                         {
                             self.append(
                                 thread,
@@ -2637,16 +2635,19 @@ impl Threads {
                 }
                 let fresh = {
                     let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-                    let events = self.load(thread)?;
-                    let earlier = events.iter().find_map(|e| match e {
-                        Event::Bot {
-                            id: old,
-                            role,
-                            text,
-                            ..
-                        } if old == &id && role == "me" => Some(text),
-                        _ => None,
-                    });
+                    let reused = format!("{id}-reused-{}", short_hash(&request));
+                    let (earlier, said) = self.outbox_index(thread, |seen| {
+                        let earlier = seen.events.iter().find_map(|e| match e {
+                            Event::Bot {
+                                id: old,
+                                role,
+                                text,
+                                ..
+                            } if old == &id && role == "me" => Some(text.clone()),
+                            _ => None,
+                        });
+                        (earlier, has_bot_line(&seen.events, &reused))
+                    })?;
                     match earlier {
                         None => {
                             self.append(thread, &[event(&id, "me", request), event(&id, "note", "Attempting Plow send once. If no result follows, delivery is unknown; Yoke will not resend automatically.".into())])?;
@@ -2658,14 +2659,10 @@ impl Threads {
                             true
                         }
                         // The same request read again (a failed move, a restart): already handled.
-                        Some(text) if *text == request => false,
+                        Some(text) if text == request => false,
                         // A new request under a used name: never sent, but said once per request.
                         Some(_) => {
-                            let reused = format!("{id}-reused-{}", short_hash(&request));
-                            if !events
-                                .iter()
-                                .any(|e| matches!(e, Event::Bot { id: old, .. } if old == &reused))
-                            {
+                            if !said {
                                 self.append(thread, &[event(&reused, "note", format!("Not sent: an earlier handoff already used the file name {}, and Yoke sends each file name only once. To send this request, save it again under a new file name.", post.file))])?;
                             }
                             false
@@ -2863,8 +2860,8 @@ impl Threads {
                 .collect();
             let ids = {
                 let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-                let events = self.load(thread)?;
-                let mut fresh = new_posts(&events, published, now_ms());
+                let mut fresh =
+                    self.outbox_index(thread, |seen| new_posts(seen, published, now_ms()))?;
                 // In its channel before it is in the thread, as `send_placed` does.
                 fresh.retain(|event| {
                     let Event::Posted { id, file, .. } = event else {
@@ -2883,7 +2880,7 @@ impl Threads {
                     }
                 });
                 self.append(thread, &fresh)?;
-                posted_ids(events.iter().chain(&fresh), &shown)
+                self.outbox_index(thread, |seen| posted_ids(seen, &shown))?
             };
             // Every file read is recorded now; one a failed move leaves won't show twice.
             bridge.ack_outbox_noting(project, &files, &ids)?;
@@ -3467,17 +3464,10 @@ fn plow_request(text: &str) -> Option<(String, &str)> {
 }
 
 /// Posted events for outbox files not already recorded with the same text.
-pub fn new_posts(events: &[Event], posts: Vec<Outgoing>, now: u64) -> Vec<Event> {
-    let seen: HashSet<(&str, &str)> = events
-        .iter()
-        .filter_map(|e| match e {
-            Event::Posted { file, text, .. } => Some((file.as_str(), post_body(text))),
-            _ => None,
-        })
-        .collect();
+fn new_posts(seen: &outbox_index::OutboxIndex, posts: Vec<Outgoing>, now: u64) -> Vec<Event> {
     posts
         .into_iter()
-        .filter(|p| !seen.contains(&(p.file.as_str(), post_body(&p.text))))
+        .filter(|p| seen.post(&p.file, &p.text).is_none())
         .map(|p| Event::Posted {
             id: crate::store::new_id(),
             at: now,
@@ -3497,23 +3487,19 @@ fn post_body(text: &str) -> &str {
 
 /// (file, message id) for each post shown now, as (file, text): the Posted event recording those
 /// exact words under that name, so an agent can cite what it posted. Nothing for any other file.
-fn posted_ids<'a>(
-    events: impl Iterator<Item = &'a Event>,
+fn posted_ids(
+    seen: &outbox_index::OutboxIndex,
     shown: &[(String, String)],
 ) -> Vec<(String, String)> {
-    let mut ids: HashMap<(&str, &str), &str> = HashMap::new();
-    for e in events {
-        if let Event::Posted { id, file, text, .. } = e {
-            ids.insert((file.as_str(), post_body(text)), id.as_str());
-        }
-    }
     shown
         .iter()
-        .filter_map(|(f, t)| {
-            ids.get(&(f.as_str(), post_body(t)))
-                .map(|id| (f.clone(), (*id).to_string()))
-        })
+        .filter_map(|(f, t)| Some((f.clone(), seen.post(f, t)?.to_string())))
         .collect()
+}
+
+/// Whether the thread has a line of an @-bot exchange under this id.
+fn has_bot_line(events: &[Event], id: &str) -> bool {
+    (events.iter()).any(|e| matches!(e, Event::Bot { id: old, .. } if old == id))
 }
 
 fn check_name(thread: &str) -> io::Result<()> {

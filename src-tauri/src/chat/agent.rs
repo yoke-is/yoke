@@ -371,27 +371,31 @@ impl Threads {
         deliver: &dyn Fn() -> bool,
         transport: &dyn crate::agent_transport::Transport,
     ) -> Result<bool> {
-        let events = self.load(&source.id)?;
         let hash = format!("{:x}", Sha256::digest(post.text.as_bytes()));
         // A replay of the same bytes must not ticket twice. A corrected request
         // may reuse a filename; ordinary posts do not reserve agent requests.
-        if let Some(id) = events.iter().find_map(|e| match e {
-            // A thread post resumes instead: it goes on to the participants it hasn't reached.
-            Event::AgentChat {
-                id,
-                file: Some(file),
-                request_hash: old,
-                reply_to: None,
-                thread: None,
-                ..
-            } if file == &post.file && old.as_ref().is_none_or(|old| old == &hash) => Some(id),
-            _ => None,
-        }) {
+        let earlier = self.outbox_index(&source.id, |seen| {
+            let id = seen.events.iter().find_map(|e| match e {
+                // A thread post resumes instead: it goes on to the participants it hasn't reached.
+                Event::AgentChat {
+                    id,
+                    file: Some(file),
+                    request_hash: old,
+                    reply_to: None,
+                    thread: None,
+                    ..
+                } if file == &post.file && old.as_ref().is_none_or(|old| old == &hash) => Some(id),
+                _ => None,
+            })?;
             let result_id = format!("not-delivered-{id}");
-            if events
+            let undelivered = seen
+                .events
                 .iter()
-                .any(|event| matches!(event, Event::AgentChat { id, .. } if id == &result_id))
-            {
+                .any(|event| matches!(event, Event::AgentChat { id, .. } if id == &result_id));
+            Some((id.clone(), undelivered))
+        })?;
+        if let Some((id, undelivered)) = &earlier {
+            if *undelivered {
                 self.not_delivered_note(
                     &source.id,
                     id,
@@ -484,10 +488,19 @@ impl Threads {
         let sent = |events: &[Event], to: &AgentPeer| {
             events.iter().any(|e| matches!(e, Event::AgentChat { thread: Some(p), to: t, reply_to: None, .. } if p == &post_id && t == to))
         };
-        let routes: Vec<_> = routes
-            .into_iter()
-            .filter(|route| !sent(&events, &route.to))
-            .collect();
+        let (routes, started, posts, since, open_copies) = self.outbox_index(&source.id, |seen| {
+            let events = &seen.events;
+            let routes: Vec<_> = routes
+                .into_iter()
+                .filter(|route| !sent(events, &route.to))
+                .collect();
+            let started = events.iter().any(
+                |e| matches!(e, Event::AgentChat { thread: Some(p), reply_to: None, .. } if p == &post_id),
+            );
+            let (posts, since) = agent_posts_in_a_row(events);
+            let since = since.unwrap_or("").to_string();
+            (routes, started, posts, since, open_thread_copies(events))
+        })?;
         if routes.is_empty() {
             self.agent_note(
                 &source.id,
@@ -497,41 +510,33 @@ impl Threads {
             return Ok(true);
         }
         // A post some copies of which already went out was let through before; it finishes.
-        let started = events.iter().any(
-            |e| matches!(e, Event::AgentChat { thread: Some(p), reply_to: None, .. } if p == &post_id),
-        );
-        if !started {
-            let (posts, since) = agent_posts_in_a_row(&events);
-            if posts >= MAX_AGENT_POSTS_IN_A_ROW {
-                // One note for each run of posts: the person's last word names it.
-                let since = format!("{:x}", Sha256::digest(since.unwrap_or("").as_bytes()));
-                let file = format!("agent-thread-paused-{}.md", &since[..16]);
-                self.agent_note(&source.id, &file, &format!("{PAUSED_NOTE}\n**Agents paused, waiting for you.** They have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from you. Write in the message box at the bottom of Chat and Yoke sends their next post."))?;
-                // The sender may read neither the chat nor an inbox: it is told beside its file,
-                // once per run of posts.
-                // One try per run, even a failed one: a Mac that can't be reached isn't asked on
-                // every poll, and its sender has only the chat's note until the next run.
-                let key = format!("{}/{}/{since}", source.id, post.file);
-                if deliver()
-                    && self
-                        .outbox_notes
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(key)
-                {
-                    let why = format!("Yoke is holding this thread post: agents have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from a person. It goes out once a person writes in the project chat, so don't post it again.");
-                    if let Err(error) =
-                        bridge.note_outbox(source, &post.file, OutboxNote::Held, &why)
-                    {
-                        crate::report::record(&format!(
-                            "a held outbox post's note could not be left: {error}"
-                        ));
-                    }
+        if !started && posts >= MAX_AGENT_POSTS_IN_A_ROW {
+            // One note for each run of posts: the person's last word names it.
+            let since = format!("{:x}", Sha256::digest(since.as_bytes()));
+            let file = format!("agent-thread-paused-{}.md", &since[..16]);
+            self.agent_note(&source.id, &file, &format!("{PAUSED_NOTE}\n**Agents paused, waiting for you.** They have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from you. Write in the message box at the bottom of Chat and Yoke sends their next post."))?;
+            // The sender may read neither the chat nor an inbox: it is told beside its file,
+            // once per run of posts.
+            // One try per run, even a failed one: a Mac that can't be reached isn't asked on
+            // every poll, and its sender has only the chat's note until the next run.
+            let key = format!("{}/{}/{since}", source.id, post.file);
+            if deliver()
+                && self
+                    .outbox_notes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(key)
+            {
+                let why = format!("Yoke is holding this thread post: agents have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from a person. It goes out once a person writes in the project chat, so don't post it again.");
+                if let Err(error) = bridge.note_outbox(source, &post.file, OutboxNote::Held, &why) {
+                    crate::report::record(&format!(
+                        "a held outbox post's note could not be left: {error}"
+                    ));
                 }
-                return Ok(false);
             }
+            return Ok(false);
         }
-        if open_thread_copies(&events) + routes.len() > MAX_OPEN_THREAD_COPIES {
+        if open_copies + routes.len() > MAX_OPEN_THREAD_COPIES {
             let why = format!("Agent thread post was not sent: this project already has {MAX_OPEN_THREAD_COPIES} unanswered thread posts, counting one for each participant. Wait for answers before posting again.");
             self.agent_note(&source.id, &post.file, &why)?;
             tell_session(
@@ -667,9 +672,11 @@ impl Threads {
         transport: &dyn crate::agent_transport::Transport,
     ) -> Result<bool> {
         let (request, route) = routed;
-        let events = self.load(&source.id)?;
         let hash = format!("{:x}", Sha256::digest(post.text.as_bytes()));
-        let in_flight = one_shot_in_flight(&events);
+        let (in_flight, history) = self.outbox_index(&source.id, |seen| {
+            let history = thread.map(|post| thread_history(&seen.events, post));
+            (one_shot_in_flight(&seen.events), history)
+        })?;
         // A thread post isn't a request waiting on its own answer, so it doesn't count toward the cap.
         if thread.is_none() && in_flight >= MAX_IN_FLIGHT {
             if resend_of.is_some() {
@@ -701,7 +708,7 @@ impl Threads {
             to: route.to,
             text: request.text,
             resend_of: resend_of.clone(),
-            history: thread.map(|post| thread_history(&events, post)),
+            history,
         };
         let event = Event::AgentChat {
             id: message.id.clone(),
@@ -720,22 +727,28 @@ impl Threads {
         };
         {
             let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
-            let fresh = self.load(&source.id)?;
-            if let Some(original) = &resend_of {
-                if fresh.iter().any(
-                    |e| matches!(e, Event::AgentChat {resend_of:Some(old),..} if old==original),
-                ) {
-                    return Ok(true);
+            let already = self.outbox_index(&source.id, |seen| {
+                let events = &seen.events;
+                if let Some(original) = &resend_of {
+                    if events.iter().any(
+                        |e| matches!(e, Event::AgentChat {resend_of:Some(old),..} if old==original),
+                    ) {
+                        return Ok(true);
+                    }
+                    if !open_messages(events, now_ms())
+                        .iter()
+                        .any(|(id, _)| id == original)
+                    {
+                        return Err(invalid("this request is no longer open"));
+                    }
                 }
-                if !open_messages(&fresh, now_ms())
-                    .iter()
-                    .any(|(id, _)| id == original)
-                {
-                    return Err(invalid("this request is no longer open"));
+                if thread.is_none() && one_shot_in_flight(events) >= MAX_IN_FLIGHT {
+                    return Err(invalid("wait for an answer before sending another request"));
                 }
-            }
-            if thread.is_none() && one_shot_in_flight(&fresh) >= MAX_IN_FLIGHT {
-                return Err(invalid("wait for an answer before sending another request"));
+                Ok(false)
+            })??;
+            if already {
+                return Ok(true);
             }
             self.append(&source.id, &[event])?;
         }
@@ -747,19 +760,19 @@ impl Threads {
                     if message.from.session {
                         let why = format!("Agent message was not delivered to {}. It was not resent automatically; check before submitting it again.", message.to.name);
                         // A host's resend names the file the session wrote for the original.
-                        let written = resend_of
-                            .as_ref()
-                            .and_then(|original| {
-                                events.iter().find_map(|e| match e {
-                                    Event::AgentChat {
-                                        id,
-                                        file: Some(file),
-                                        ..
-                                    } if id == original => Some(file.as_str()),
-                                    _ => None,
-                                })
+                        let original = self.outbox_index(&source.id, |seen| {
+                            seen.events.iter().find_map(|e| match e {
+                                Event::AgentChat {
+                                    id,
+                                    file: Some(file),
+                                    ..
+                                } if Some(id) == resend_of.as_ref() => Some(file.clone()),
+                                _ => None,
                             })
-                            .unwrap_or(&post.file);
+                        });
+                        // Not worth failing the send's own record over.
+                        let original = original.ok().flatten();
+                        let written = original.as_ref().unwrap_or(&post.file);
                         tell_session(
                             bridge,
                             source,
@@ -941,7 +954,9 @@ impl Threads {
 
     pub(super) fn agent_note(&self, thread: &str, file: &str, text: &str) -> Result<()> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        if self.load(thread)?.iter().any(|e| matches!(e, Event::Posted { file: old_file, text: old_text, .. } if old_file == file && old_text == text)) { return Ok(()); }
+        if self.outbox_index(thread, |seen| seen.post(file, text).is_some())? {
+            return Ok(());
+        }
         self.append(
             thread,
             &[Event::Posted {
@@ -964,24 +979,28 @@ impl Threads {
 
     fn not_delivered_note(&self, thread: &str, request: &str, attention: bool) -> Result<()> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        let events = self.load(thread)?;
         let id = format!("not-delivered-{request}");
-        if events
-            .iter()
-            .any(|event| matches!(event, Event::AgentChat { id: old, .. } if old == &id))
-        {
+        let (said, peers) = self.outbox_index(thread, |seen| {
+            let events = &seen.events;
+            let said = events
+                .iter()
+                .any(|event| matches!(event, Event::AgentChat { id: old, .. } if old == &id));
+            let peers = events.iter().find_map(|event| match event {
+                Event::AgentChat {
+                    id,
+                    from,
+                    to,
+                    reply_to: None,
+                    ..
+                } if id == request => Some((from.clone(), to.clone())),
+                _ => None,
+            });
+            (said, peers)
+        })?;
+        if said {
             return Ok(());
         }
-        let Some((to, recipient)) = events.iter().find_map(|event| match event {
-            Event::AgentChat {
-                id,
-                from,
-                to,
-                reply_to: None,
-                ..
-            } if id == request => Some((from.clone(), to)),
-            _ => None,
-        }) else {
+        let Some((to, recipient)) = peers else {
             return Err(invalid("missing agent request"));
         };
         let check = if recipient.session {
@@ -3006,6 +3025,81 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn an_outbox_read_of_any_new_file_reads_only_the_new_end_of_the_thread() {
+        let (rig, source) = five_engineers();
+        let t = Threads::new(rig.bridge.store().dir());
+        let image = format!("![shot](data:image/png;base64,{})", "A".repeat(2 << 20));
+        t.append(
+            &source.id,
+            &[Event::Posted {
+                id: "01IMAGE".into(),
+                at: 1,
+                file: "shot.md".into(),
+                text: image,
+                by_concierge: false,
+            }],
+        )
+        .unwrap();
+        let mut cursor = t.outbox(&rig.bridge, &source.id).unwrap().cursor;
+        let dir = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        fs::create_dir_all(&dir).unwrap();
+        // Warm: the first post reads what the thread holds so far.
+        fs::write(dir.join("first.md"), "First.").unwrap();
+        cursor = (t.outbox_since(&rig.bridge, &source.id, &|| true, cursor))
+            .unwrap()
+            .cursor;
+        let mut read = |what: &str, deliver: bool, new: usize| {
+            t.read.swap(0, std::sync::atomic::Ordering::Relaxed);
+            let polled = t
+                .outbox_since(&rig.bridge, &source.id, &|| deliver, cursor)
+                .unwrap();
+            cursor = polled.cursor;
+            assert_eq!(polled.events.len(), new, "{what}: {:?}", polled.events);
+            let bytes = t.read.swap(0, std::sync::atomic::Ordering::Relaxed);
+            assert!(bytes < 32 * 1024, "{what} read {bytes} bytes of the thread");
+        };
+        fs::write(dir.join("post.md"), "Done.").unwrap();
+        read("a post", true, 1);
+        fs::write(dir.join("post.md"), "Done.").unwrap();
+        read("the same post again", true, 0);
+        request(&rig, &source, "ask.md", "eng1", "@AP check the build");
+        read("a held request", false, 1);
+        read("a request", true, 1);
+        request(&rig, &source, "ask.md", "eng1", "@AP check the build");
+        read("a request sent before", true, 1);
+        request(&rig, &source, "bad.md", "nobody", "@AP check the build");
+        read("a refused request", true, 1);
+        thread_post(&rig, &source, "talk.md", "eng1", "@eng2 @eng3 look at this");
+        read("a thread post", true, 2);
+        let reaction = serde_json::json!({"from": "eng1", "to": "msg-01IMAGE", "emoji": "👍"});
+        let reaction = format!("{}\n{reaction}", reaction::MARKER);
+        fs::write(dir.join("react.md"), reaction).unwrap();
+        read("a reaction", true, 1);
+        fs::write(dir.join("plow.md"), "<!-- yoke:plow missing -->\nwork").unwrap();
+        read("a handoff", true, 3);
+        fs::write(dir.join("plow.md"), "<!-- yoke:plow missing -->\nwork").unwrap();
+        read("the same handoff again", true, 0);
+        fs::write(dir.join("plow.md"), "<!-- yoke:plow missing -->\nmore").unwrap();
+        read("another handoff under a used name", true, 1);
+    }
+
+    #[test]
+    fn an_outbox_post_is_shown_again_once_the_thread_that_held_it_is_replaced() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        let dir = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        fs::create_dir_all(&dir).unwrap();
+        let post = || {
+            fs::write(dir.join("post.md"), "Done.").unwrap();
+            t.outbox(&rig.bridge, &source.id).unwrap().events.len()
+        };
+        assert_eq!((post(), post()), (1, 1));
+        fs::remove_file(t.path(&source.id)).unwrap();
+        assert_eq!(post(), 1);
     }
 
     #[test]
