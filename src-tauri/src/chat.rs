@@ -1733,7 +1733,10 @@ impl Threads {
                 "This quotes one of your iMessages, so it can't be typed into an agent's session. Press Enter to send it as a message.".into(),
             ));
         }
-        let here = bridge.status(to)?;
+        let here = bridge.status(to).map_err(|e| match author.role {
+            Role::Guest => BridgeError::NotDelivered(e.to_string()),
+            _ => e,
+        })?;
         let Some(agent) = here
             .agents
             .iter()
