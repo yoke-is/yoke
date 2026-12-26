@@ -14320,11 +14320,13 @@ pub(crate) mod tests {
             g.on_frame(f, Instant::now());
         }
         assert!(g.is_private("s1") && g.is_private("s1#0") && !g.is_private("g1"));
-        // Read from a file written before these were kept.
+        // A file written before these were kept, read as the app does on opening.
         let mut file = serde_json::to_value(&g.j).unwrap();
-        file.as_object_mut().unwrap().remove("in_private");
-        let mut old: Joined = serde_json::from_value(file).unwrap();
-        old.note_private();
+        file.as_object_mut().unwrap().remove("in_private").unwrap();
+        let path = d.path().join("guest").join("older.json");
+        std::fs::write(&path, file.to_string()).unwrap();
+        let older = GuestRoom::load(&d.path().join("guest"), &path);
+        let mut older = older.unwrap().unwrap();
 
         crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
         crate::channels::place(&host_dir, "P", "s2", &plans).unwrap();
@@ -14334,8 +14336,8 @@ pub(crate) mod tests {
         }
         assert_eq!(texts(&g), ["first plan", "hello all", "out now"]);
         assert!(g.is_private("s1") && !g.is_private("s2"));
-        g.j.in_private = old.in_private;
-        assert!(g.is_private("s1") && !g.is_private("s2"));
+        (older.j.shared, older.j.channel_keys) = (g.j.shared.clone(), BTreeMap::new());
+        assert!(older.is_private("s1#0") && !older.is_private("g1"));
     }
 
     #[test]

@@ -1564,8 +1564,9 @@ const hostOnlyRow = (project: string, key: string): boolean => hostOnlyIds(chat.
 const keepRow: typeof keepMessageAction = (project, key, text, title) =>
   hostOnlyRow(project, key) || inPrivateChannel(project, key) ? null : keepMessageAction(project, key, text, title);
 
-/** Whether row `key` is in a private channel, so it isn't kept where everyone in the project reads
- *  (`is_private` in channels.rs). */
+/** Whether row `key` is in a channel that is private now, so it isn't kept where everyone in the
+ *  project reads. The core also refuses what was written before a private channel was opened
+ *  (`is_private` in channels.rs and guest.rs). */
 function inPrivateChannel(project: string, key: string): boolean {
   const view = channelsOf(project);
   return !!view.channels.find((c) => c.id === channelOf({ id: key.split("#")[0]! }, view))?.people;
