@@ -75,6 +75,15 @@ async function check(name, engine) {
     assert.ok(blank, `${name}: no empty spot in the sidebar`);
     from.splice(0, 2, ...blank);
     await drag([blank[0] + 60, blank[1] - 60], () => boxed('a drag on empty chrome'));
+    // Text nobody can select is no reason to keep the box away: WebKit names that style only with its prefix.
+    from.splice(0, 2, ...await page.evaluate(() => {
+      const p = document.createElement('p');
+      p.textContent = 'Nonselectable words';
+      p.style.cssText = 'position: fixed; left: 450px; top: 500px; width: 400px; margin: 0; user-select: none; -webkit-user-select: none';
+      document.querySelector('.thread').append(p);
+      return [750, p.getBoundingClientRect().top + 8];
+    }));
+    await drag([from[0] - 60, from[1] + 40], () => boxed('a drag beside text that cannot be selected'));
     console.log(`${name}: a drag beside a line's end selects it, and one on empty chrome draws the box`);
   } finally {
     await browser.close();

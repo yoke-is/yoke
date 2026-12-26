@@ -182,6 +182,16 @@ describe("a press beside words", () => {
   });
 });
 
+it("leaves text that can't be selected to the box where only the prefixed style says so, as in WebKit", () => {
+  document.body.innerHTML = `<p>One</p>`;
+  const p = document.querySelector("p")!;
+  const style = vi.spyOn(window, "getComputedStyle").mockReturnValue({ cursor: "auto", display: "block", webkitUserSelect: "none" } as CSSStyleDeclaration);
+  expect(pressOnText(p, 500, 500)).toBe(false);
+  style.mockReturnValue({ cursor: "auto", display: "block", webkitUserSelect: "text" } as CSSStyleDeclaration);
+  expect(pressOnText(p, 500, 500)).toBe(true);
+  style.mockRestore();
+});
+
 describe("a box over nothing described", () => {
   const sel = { left: 100, top: 100, right: 200, bottom: 150 };
   const run = (text: string, left: number, top: number) => ({ text, rects: [{ left, top, right: left + 60, bottom: top + 16 }] });

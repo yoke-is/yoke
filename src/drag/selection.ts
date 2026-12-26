@@ -85,7 +85,8 @@ function inText(target: Element): boolean {
 export function pressOnText(target: Element, x: number, y: number, altKey = false): boolean {
   if (target.closest(CONTROLS)) return false;
   const s = getComputedStyle(target);
-  if (s.userSelect === "none" || (s.cursor !== "auto" && s.cursor !== "text" && s.cursor !== "")) return false;
+  // WebKit has only the prefixed property.
+  if ((s.userSelect || s.webkitUserSelect) === "none" || (s.cursor !== "auto" && s.cursor !== "text" && s.cursor !== "")) return false;
   if (!altKey && inText(target)) return true;
   const d = document as CaretDoc;
   const node = d.caretPositionFromPoint?.(x, y)?.offsetNode ?? d.caretRangeFromPoint?.(x, y)?.startContainer ?? null;
