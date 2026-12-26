@@ -1,8 +1,9 @@
 //! The second encrypted copy of a moved project's files. It is made from the originals, not from the
 //! first copy, in an image with a key of its own ([`Place::second`]), so nothing wrong with one is in
-//! the other. No readable original may be deleted before both are made and compared. From then on
-//! no copy replaces the second, and nothing here deletes it: that takes proof that the key saved for
-//! the first still opens it, which an image that is already open doesn't give.
+//! the other. No readable original may be deleted, or have the project's part taken out of it, before
+//! both are made and compared. From then on no copy replaces the second, and nothing here deletes it:
+//! that takes proof that the key saved for the first still opens it, which an image that is already
+//! open doesn't give.
 
 use super::move_in::{close_unforced, copy_until, differs, Copied, Source, Step};
 use super::{close, flush_names, there, Disk, Keys, Place};
@@ -28,8 +29,9 @@ pub struct Twice {
 }
 
 impl Twice {
-    /// Notes that the originals go from `now` on. Call it before the first original is deleted: from
-    /// here on no copy replaces the second.
+    /// Notes that the originals go from `now` on. Call it before the first original is deleted or
+    /// has the project's part taken out ([`super::move_in::take_out`]): from here on no copy
+    /// replaces the second.
     pub fn keep_from(&self, now: SystemTime) -> Result<(), String> {
         let mut all = kept(&self.kept)?;
         let gone = (now.duration_since(UNIX_EPOCH))

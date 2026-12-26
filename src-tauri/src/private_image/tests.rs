@@ -556,12 +556,74 @@ fn an_id_and_a_copy_that_disagree_are_both_left_as_they_are() {
     let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
     let why = make(&direct, &keys, &disk).unwrap_err();
     assert!(why.contains("names different keys"), "{why}");
+    let may = format!("The right id may still be in {}", copy.display());
+    assert!(why.contains(&may), "{why}");
     assert!(!direct.bundle.exists());
     assert_eq!(std::fs::read_to_string(&id).unwrap(), other);
     assert_eq!(std::fs::read(&copy).unwrap(), first);
     // The copy still leads to the first image's key.
     std::fs::remove_file(&id).unwrap();
     open(&p, &keys, &disk).unwrap();
+}
+
+#[test]
+fn a_copy_that_cant_be_read_or_ends_in_a_line_break_is_never_written_over() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |at: &Path, mode| {
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for (after, readable) in [("", false), ("\n", true)] {
+        let (d, keys, disk, p) = stand_ins();
+        make(&p, &keys, &disk).unwrap();
+        let (id, copy) = (d.path().join("private/id"), d.path().join("private/made"));
+        let first = std::fs::read_to_string(&id).unwrap() + after;
+        std::fs::write(&copy, &first).unwrap();
+        std::fs::write(&id, "0123456789abcdef0123456789abcdef").unwrap();
+        if !readable {
+            mode(&copy, 0o000);
+        }
+        let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+        let why = make(&direct, &keys, &disk).unwrap_err();
+        let may = format!("The right id may still be in {}", copy.display());
+        assert!(why.contains(&may), "{why}");
+        mode(&copy, 0o600);
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), first);
+        // It still leads to the first image's key.
+        std::fs::remove_file(&id).unwrap();
+        open(&p, &keys, &disk).unwrap();
+    }
+}
+
+#[test]
+fn a_making_refused_for_its_id_never_saves_a_key() {
+    let (d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    let was = keys.items.borrow().clone();
+    let other = "0123456789abcdef0123456789abcdef";
+    std::fs::write(d.path().join("private/id"), other).unwrap();
+    let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+    settle(&direct, &keys, &disk).unwrap();
+    // Without the clean-up that follows, as if killed before it.
+    steps(&direct, &keys, &disk, &|_| Ok(())).unwrap_err();
+    assert_eq!(*keys.items.borrow(), was);
+    assert!(!direct.making().exists());
+}
+
+#[test]
+fn a_copy_of_another_id_that_comes_while_an_image_is_made_is_left_as_it_is() {
+    let (d, keys, disk, p) = stand_ins();
+    let copy = d.path().join("private/made");
+    let other = "0123456789abcdef0123456789abcdef";
+    let comes = |s: Step| {
+        if s == Step::KeyKept {
+            std::fs::write(&copy, other).unwrap();
+        }
+        Ok(())
+    };
+    let why = make_until(&p, &keys, &disk, &comes).unwrap_err();
+    assert!(why.contains("names different keys"), "{why}");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), other);
+    assert!(!p.bundle.exists());
 }
 
 #[test]
@@ -578,6 +640,11 @@ fn a_damaged_copy_is_never_taken_for_an_id_and_is_mended_from_a_good_one() {
     std::fs::write(&id, &good).unwrap();
     let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
     make(&direct, &keys, &disk).unwrap();
+    assert_eq!(std::fs::read(&copy).unwrap(), good);
+    // Nor is one that isn't text.
+    std::fs::write(&copy, [0xff; 32]).unwrap();
+    let another = Place::project(d.path(), "p-2", "https://sign-in", "acct-1").unwrap();
+    make(&another, &keys, &disk).unwrap();
     assert_eq!(std::fs::read(&copy).unwrap(), good);
 }
 
@@ -987,6 +1054,7 @@ fn a_link_where_an_image_opens_is_refused() {
 }
 
 mod moving;
+mod shared;
 
 mod power_loss;
 mod second;
