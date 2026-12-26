@@ -5440,13 +5440,13 @@ impl HostRoom {
         self.settle_days(sous);
         let unsettled = (self.room.going.iter()).any(|g| theirs(&g) && g.spent.is_some());
         let fate = sous.fate(&message);
-        if fate == Some(Fate::Sent) && unsettled {
+        if fate.is_some() && unsettled {
             for g in &mut self.room.going {
                 g.answered |= g.message == message;
             }
-            return Some(Ack::Sent { message });
+        } else {
+            self.forget_going(&h.member, &h.id);
         }
-        self.forget_going(&h.member, &h.id);
         Some(match fate? {
             Fate::Sent => Ack::Sent { message },
             Fate::NotSent => Ack::Refused {
@@ -10386,13 +10386,16 @@ pub(crate) mod tests {
         limit_of(d.path(), 1, 0);
         let f = send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"}));
         sous.quits.set(Some(true));
-        quits_in(|| h.on_frame(f, &sous, &sam()));
+        quits_in(|| h.on_frame(f.clone(), &sous, &sam()));
         let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
         sous.refused.set(true);
         let role = RoomRole::Collaborator;
         let full = || crate::request_cap::full(d.path(), "P", "sous", role, &sous.today());
         let path = std::mem::replace(&mut h.path, d.path().join("request-cap/P.json/no"));
         h.release_passing(&sous);
+        // Nor when the relay brings it again and its sender is told.
+        let out = h.on_frame(f, &sous, &sam());
+        assert!(matches!(acks(&h, &out)[..], [Ack::Refused { .. }]));
         assert!(full(), "the room on disk still holds it");
         h.path = path;
         h.release_passing(&sous);
