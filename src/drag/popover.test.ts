@@ -75,7 +75,7 @@ describe("selection popover", () => {
     await new Promise((r) => setTimeout(r, 600));
     expect(pop.el.textContent).toContain("Room talk; leaving it.");
     expect(pop.el.innerHTML).not.toContain("yoke:room-conversation");
-    expect(pop.el.querySelector(".review-badge")?.textContent).toBe("Unreviewed");
+    expect(pop.el.textContent).not.toMatch(/review/i);
 
     chat.threads.set("p", [
       { type: "sent", id: "m2", at, text: "@help why is this offline?", to: "p", label: "Concierge", context: "[Selected] x" },
@@ -87,6 +87,25 @@ describe("selection popover", () => {
 
     await pop.close();
     expect(chat.onRoomConversation).toBe(main);
+  });
+
+  it("opens inside a dialog that is up, and closes with it, asking nothing", async () => {
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockClear();
+    const dialog = document.createElement("dialog");
+    document.body.append(dialog);
+    dialog.showModal();
+    vi.useFakeTimers();
+    const closed = vi.fn();
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] over a dialog", closed);
+    expect(pop.el.parentElement).toBe(dialog);
+    dialog.close();
+    await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS + 1);
+    expect(closed).toHaveBeenCalledOnce();
+    expect(pop.el.isConnected).toBe(false);
+    expect(sent).not.toHaveBeenCalled();
+    dialog.remove();
   });
 
   it("asks the opening question with the selection after a short grace, and keeps the box for follow-ups", async () => {

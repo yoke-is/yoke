@@ -271,15 +271,15 @@ app_checks_case() { # the check that fails, or none; then the status the step sh
   ) > /dev/null
   local got=$? ran
   ran=$(sort "$output" | paste -sd' ' -)
-  if [ "$got" = "$2" ] && [ "$ran" = "webMacBanner.check webPhoneTaps.check webStart.check" ]; then
-    echo "ok   web app checks with $1 broken: all three run, exit $2"
+  if [ "$got" = "$2" ] && [ "$ran" = "webArrival.check webMacBanner.check webPhoneTaps.check webShell.check webStart.check" ]; then
+    echo "ok   web app checks with $1 broken: all five run, exit $2"
   else
-    echo "FAIL web app checks with $1 broken must run all three and exit $2, ran [$ran] and exited $got"
+    echo "FAIL web app checks with $1 broken must run all five and exit $2, ran [$ran] and exited $got"
     fail=1
   fi
 }
 app_checks_case none 0
-for name in webMacBanner webStart webPhoneTaps; do app_checks_case "$name" 1; done
+for name in webMacBanner webStart webPhoneTaps webArrival webShell; do app_checks_case "$name" 1; done
 # The slowest check needs the relay and stays in the merge queue, which keeps a PR's run short.
 if grep -A1 'name: Web project check' <<<"$web_job" | grep -qF "if: github.event_name != 'pull_request'"; then
   echo "ok   web-project leaves the web project check to the merge queue"
@@ -448,12 +448,14 @@ else
   echo "FAIL web-project must install Chromium and WebKit during a Microsoft APT outage and propagate install failures"
   fail=1
 fi
-if chromium_install .github/workflows/ci.yml app-bar-fit macOS 0; then
-  echo "ok   app-bar-fit installs Chromium on macOS without touching APT"
-else
-  echo "FAIL app-bar-fit must install Chromium on macOS without touching APT"
-  fail=1
-fi
+for job in app-bar-fit build-and-test; do
+  if chromium_install .github/workflows/ci.yml "$job" macOS 0; then
+    echo "ok   $job installs Chromium on macOS without touching APT"
+  else
+    echo "FAIL $job must install Chromium on macOS without touching APT"
+    fail=1
+  fi
+done
 
 for cut in 124 137 100; do
   if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit "$cut" &&

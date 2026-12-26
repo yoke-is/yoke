@@ -51,7 +51,7 @@ struct FakeDisk {
     attached: RefCell<std::collections::HashSet<PathBuf>>,
     /// Set: an image left unlocked can't be ejected.
     stays: Cell<bool>,
-    /// How many more times even a forced close or eject is told the volume is busy.
+    /// How many more times an image left unlocked is busy when it is ejected.
     held: Cell<u32>,
 }
 
@@ -101,6 +101,7 @@ impl Disk for FakeDisk {
         if self.busy.get() && !force {
             return Err(Closing::Busy);
         }
+        // One still in its folder counts down the same, forced or not.
         if self.held.get() > 0 {
             self.held.set(self.held.get() - 1);
             return Err(Closing::Busy);
@@ -1121,17 +1122,25 @@ mod real {
         assert!(!Hdiutil.mounted(&p.at));
         open(&p, &keys, &Hdiutil).unwrap();
         assert_eq!(std::fs::read(p.at.join("thread.jsonl")).unwrap(), marker);
-        // Out of its folder, but still unlocked: closing ejects it.
         assert!(Hdiutil::attached(&p.bundle).unwrap().is_some());
-        let out = std::process::Command::new("/usr/sbin/diskutil")
-            .args(["unmount", "force"])
-            .arg(&p.at)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
+        close(&p, &Hdiutil, true).unwrap();
+        // Unlocked, but open in no folder: closing ejects it. Attached that way from the start, since
+        // macOS can let go of an image by itself once its folder is unmounted.
+        let key = keys.items.borrow()[&p.id().unwrap()].clone();
+        let unlock = ["attach", "-quiet", "-stdinpass", "-nomount"];
+        Hdiutil::run(&unlock, &[&p.bundle], &[], Some(&key)).unwrap();
         assert!(!Hdiutil.mounted(&p.at));
         assert!(Hdiutil::attached(&p.bundle).unwrap().is_some());
-        close(&p, &Hdiutil, false).unwrap();
+        // macOS can be using a disk for a moment after it is attached, so busy is asked again.
+        let mut closed = close(&p, &Hdiutil, false);
+        for _ in 0..50 {
+            if closed != Err(Closing::Busy) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            closed = close(&p, &Hdiutil, false);
+        }
+        assert_eq!(closed, Ok(()));
         assert_eq!(Hdiutil::attached(&p.bundle), Ok(None));
     }
 

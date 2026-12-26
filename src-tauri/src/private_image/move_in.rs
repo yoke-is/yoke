@@ -57,13 +57,13 @@ pub fn project_sources(
         format!("memory-accounts/{account}/memory/{project}.json"),
         format!("memory-accounts/{account}/memory/transcripts-{project}.json"),
         format!("saved-memories/{project}"),
-        format!("reply-review-pending/{project}"),
         format!("rooms/{project}.json"),
         format!("item-rooms/{project}.json"),
         // Channels have names, and a short message can be guessed from its hash in the audit log.
         format!("channels/{project}.json"),
         format!("channels/{project}.jsonl"),
         format!("audit/{project}.jsonl"),
+        format!("ideas/{project}.jsonl"),
     ];
     let mut yoke = vec![
         format!("outbox/{project}"),

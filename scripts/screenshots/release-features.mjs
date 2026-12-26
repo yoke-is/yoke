@@ -153,7 +153,7 @@ const timedOut = (e) => !!e && (e.name === 'TimeoutError' || timedOut(e.cause));
  * redraw dropped what frame() marked or took a control away as it was measured, or a wait timed
  * out, as any can on a loaded Mac. A control that's really missing fails both times. `flaky` gets a line for a scene that needed its second try.
  */
-export async function captureScene(id, scene, open, shoot, flaky = [], retried = false) {
+export async function captureScene(id, scene, open, shoot, { flaky = [], retried = false } = {}) {
   let page, navigated = null;
   try {
     page = await open(scene.query);
@@ -186,7 +186,7 @@ export async function captureScene(id, scene, open, shoot, flaky = [], retried =
       console.error(`Scene ${id}: ${again}; trying once more from a fresh page.`);
       await page?.context().close().catch(() => {});
       page = null;
-      const shot = await captureScene(id, scene, open, shoot, flaky, true);
+      const shot = await captureScene(id, scene, open, shoot, { flaky, retried: true });
       flaky.push(`${id}: ${again}`);
       return shot;
     }
@@ -200,7 +200,7 @@ export async function captureScene(id, scene, open, shoot, flaky = [], retried =
 export async function captureScenes(ids, scenes, open, shoot) {
   const images = [], flaky = [];
   try {
-    for (const id of ids) images.push(await captureScene(id, scenes[id], open, shoot, flaky));
+    for (const id of ids) images.push(await captureScene(id, scenes[id], open, shoot, { flaky }));
   } finally {
     if (flaky.length) console.error(`Passed only on the second try, so still worth fixing (${flaky.length}):\n${flaky.map((f) => `  ${f}`).join('\n')}`);
     // On the CI run's page too, since the job is green. Escaped as GitHub asks, so the text stays one command.
