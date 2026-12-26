@@ -630,7 +630,7 @@ deleted room (404 `no_room`).
 | `GET /channels` | `{channels, seq}`: the channels the caller can read, each `{id, name, agents, people}`. `general` is always first and for everyone |
 | `GET /channels/<id>/messages?before=<seq>` | `{messages, more}`: the newest 100 before `before`, as events, oldest first |
 | `POST /messages` | 201 `{id, seq}`. Takes `text`, `channel` (default `general`), `re`, the id of the message it answers, and `to`, `{member, agent}`, to ask an agent of that member's ([Mailbox](#mailbox)). The message's id is the request's |
-| `DELETE /messages/<id>` | `{id, seq}`. Whoever wrote the message only (403 `not_yours`), with a JSON body holding the request's own `id`. Removes its stored words, from every read and replay, and adds a `message_deleted` event; asked again it answers the same. One still waiting for an agent is cancelled; an agent that took it keeps what it was sent, and `GET /requests` stops listing it. 404 `no_message` for one that doesn't exist or is in a channel the caller can't read |
+| `DELETE /messages/<id>` | `{id, seq}`. Whoever wrote the message only (403 `not_yours`), with a JSON body holding the request's own `id`. Removes its stored words, from every read and replay, and adds a `message_deleted` event; asked again it answers the same. An id used again after it was forgotten names several messages: the caller's all go, with one event for each channel. One still waiting for an agent is cancelled; an agent that took it keeps what it was sent, and `GET /requests` stops listing it. 404 `no_message` for one that doesn't exist or is in a channel the caller can't read |
 | `GET /requests` | `{requests, seq}`: those the caller sent or whose agent is theirs, each `{id, seq, channel, by, to, at, state, text}`, with `expires` while it waits and `reason` when it has one |
 | `PATCH /requests/<id>` | Takes `state`: `taken` or `done` from the agent's owner, or `cancelled` from them, or from whoever sent it while it waits. 403 `not_yours`; 409 `request_<state>` when it is past that |
 | `POST /requests/stop` | `{expired}`: the ids of the caller's agents' waiting requests, which now never run; with `name`, that agent's alone |
@@ -756,7 +756,7 @@ everyone who can read the channel gets:
 A client shows the last two as they are, never as done. `to` must name the creator or an admitted member who isn't a Viewer
 and can read the channel (409 `no_agent`), and an agent the channel holds (409 `agent_not_in_channel`); the server
 doesn't know which agents exist. Ids are always remembered as long as a request can last, waiting then taken: `PROJECT_ID_DAYS` set
-under twice the wait counts as twice the wait. A settled request is forgotten as long after it was taken (or, never taken, sent) as ids are kept, and until then a resend of its id is refused (409 `id_used`); its message and events stay in the log.
+under twice the wait counts as twice the wait. A settled request is forgotten as long after it was taken (or, never taken, sent) as ids are kept, and until then a resend of its id is refused (409 `id_used`); its message and events stay in the log, unless its writer deletes the message.
 
 ### Leases, takeover and Stop
 
