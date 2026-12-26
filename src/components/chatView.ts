@@ -726,9 +726,15 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   // Routine agent traffic lives in the agent-to-agent chat log; only lines waiting on this viewer stay here.
   const stored = chat.threads.get(p.id) ?? [];
   const shown = new Map(agentChatLog(projectChatEvents(stored, viewerIn(p.id), writableAgents(p))).map((e) => [e.id, e]));
+  const question = (e: AgentChat) => {
+    const el = focusKept(agentMessage(p, e, true), `chat:${e.id}`);
+    // A bare number becomes a pull request's pill after the question is drawn.
+    el.addEventListener("focusin", () => focusKept(el, `chat:${e.id}`));
+    return el;
+  };
   const asks = agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id)).map((e) => shown.get(e.id) ?? e);
   done();
-  return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: focusKept(agentMessage(p, e, true), `chat:${e.id}`) }))).map((r) => r.node);
+  return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: question(e) }))).map((r) => r.node);
 }
 
 /** Mark the controls in `el`, an agent line drawn anew on each redraw, so the one with focus keeps it.

@@ -229,6 +229,45 @@ it.each([
   }
 });
 
+it.each([
+  ["PR #7012", "a question in the chat", 'main [data-msg="ask"]'],
+  ["yoke-site#7013", "a question in the chat", 'main [data-msg="ask"]'],
+  ["#7014", "a question in the chat", 'main [data-msg="ask"]'],
+  ["PR #7012", "an opened line of the log", '.agent-chat-log [data-msg="said"] .agent-chat-body'],
+  ["yoke-site#7013", "an opened line of the log", '.agent-chat-log [data-msg="said"] .agent-chat-body'],
+  ["#7014", "an opened line of the log", '.agent-chat-log [data-msg="said"] .agent-chat-body'],
+])("keeps focus on %s in %s across a redraw", async (ref, _, place) => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./threadTestHelpers");
+  const { keepingFocus } = await import("../dom");
+  const { NEEDS_ANSWER_MARKER } = await import("../thread");
+  const agentChatLogPanel = await logPanel();
+  app.call.mockImplementation((async (cmd: string, a?: { repo: string | null; destinationOnly?: boolean }) =>
+    cmd === "pull_request" ? { repo: a!.repo?.includes("/") ? a!.repo : `yoke-is/${a!.repo ?? "yoke"}`, url: "", state: a!.destinationOnly ? null : "open" } : null) as never);
+  onTestFinished(() => void app.call.mockImplementation(async () => null));
+  const line = (id: string, at: number, text: string) => ({ type: "agent_chat" as const, id, at, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text });
+  const said = `Should ${ref} go first?`;
+  chat.threads.set("p", [line("ask", 1, `${NEEDS_ANSWER_MARKER}\n${said}`), line("said", 2, said)]);
+  const main = document.createElement("main");
+  const draw = () => {
+    main.replaceChildren(chatView(p as never));
+    document.body.replaceChildren(main, agentChatLogPanel(p as never));
+  };
+  draw();
+  const row = document.querySelector<HTMLDetailsElement>('details[data-msg="said"]')!;
+  row.open = true;
+  row.dispatchEvent(new Event("toggle"));
+  const pill = () => document.querySelector<HTMLButtonElement>(`${place} .pr-pill`);
+  await vi.waitFor(() => expect(pill()?.textContent).toBe(`${ref} · open`));
+  for (const time of ["first", "second"]) {
+    const was = pill()!;
+    was.focus();
+    keepingFocus(draw);
+    expect(was.isConnected, time).toBe(false);
+    expect(document.activeElement, time).toBe(pill());
+  }
+});
+
 it("clears red needs-you state when the viewer answers, leaving the line collapsed in the log", async () => {
   const { chat } = await import("../chat");
   const { chatView } = await import("./threadTestHelpers");
