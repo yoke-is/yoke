@@ -193,14 +193,15 @@ describe("@ a cook", () => {
     press(el, "Keep working");
     expect(m.draw().querySelector(".interrupt.confirm")).toBeNull();
     press(m.draw(), "Interrupt");
-    // Escape leaves it idle at its prompt, which only a status read after it can say.
+    // Escape leaves it idle at its prompt, which the first status read after it can be too early to say.
     app.refreshProject.mockReset();
-    app.refreshProject.mockImplementation((id: string) => void (app.state.status = new Map([[id, idle("codex-1")]])));
+    app.refreshProject.mockImplementationOnce(() => {}).mockImplementation((id: string) => void (app.state.status = new Map([[id, idle("codex-1")]])));
     onTestFinished(() => void app.refreshProject.mockReset());
     press(m.draw(), "Interrupt");
     expect(app.refreshProject).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_interrupt", { id: "p", to: "p", cook: "codex-1" }));
     await vi.waitFor(() => expect(m.draw().querySelector(".interrupted")).not.toBeNull());
+    await vi.waitFor(() => expect(app.refreshProject).toHaveBeenCalledTimes(2), { timeout: 3000 });
     // The message it was on waits for nothing now.
     el = m.draw();
     const waiting = el.querySelector(".interrupted-wait")!;
