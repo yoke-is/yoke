@@ -278,9 +278,10 @@ export function unlistedSection(projectId: string, preview: Unlisted, removal: R
   const own = preview.id === projectId;
   const title = own ? "Preview missing from this Mac" : "Product missing from this Mac";
   const address = preview.url?.replace(/^https:\/\//, "");
-  const link = preview.url && address ? h("a", { href: preview.url, class: "deploy-live" }, address) : null;
+  const linkKey = `deploy-unlisted-live:${preview.id}`;
+  const link = preview.url && address ? focusKeyed(h("a", { href: preview.url, class: "deploy-live" }, address), linkKey) : null;
   link?.addEventListener("click", e => { e.preventDefault(); void call("open_url", { url: preview.url }).catch(() => {}); });
-  const down = button(removal?.busy ? "Taking down…" : "Take down", takeDown, "deploy-take-down");
+  const down = focusKeyed(button(removal?.busy ? "Taking down…" : "Take down", takeDown, "deploy-take-down"), `deploy-unlisted-take-down:${preview.id}`, linkKey);
   // While the project deploys, it may be deploying this very preview.
   down.disabled = !!removal?.busy || waiting;
   const line = packLine(preview, true);
@@ -378,15 +379,16 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
   const ask = s.asking && v.access === "permissioned" && !select.disabled
     ? askPublic(accessKey, accessKey, linkKey, yes => { s.asking = false; if (yes) changeAccess("public"); else render(); })
     : null;
-  const deployBtn = button(s.busy === "deploying" ? "Deploying…" : live ? "Deploy again" : "Deploy preview", deploy, "deploy-site");
+  // Disabled while the preview changes, each hands focus to the preview's address.
+  const deployBtn = focusKeyed(button(s.busy === "deploying" ? "Deploying…" : live ? "Deploy again" : "Deploy preview", deploy, "deploy-site"), `deploy-site:${id}`, linkKey);
   deployBtn.disabled = !!s.busy || !!s.accessBusy || s.loading || v.site === null;
-  const downBtn = live ? button(s.busy === "taking_down" ? "Taking down…" : "Take down", takeDown, "deploy-take-down") : null;
+  const downBtn = live ? focusKeyed(button(s.busy === "taking_down" ? "Taking down…" : "Take down", takeDown, "deploy-take-down"), `deploy-take-down:${id}`, linkKey) : null;
   if (downBtn) downBtn.disabled = !!s.busy || !!s.accessBusy || s.loading;
   // Rolling back again returns to the newer upload, so after a rollback the button says so.
   const undoing = undoesRollBack(v.history ?? []);
   // A paused preview is never offered Roll back: the upload before its paused page is the site
   // that went unpaid, and the relay refuses it, as it does for one that is down.
-  const backBtn = live && v.can_roll_back && !paused && !down ? button(s.busy === "rolling_back" ? "Rolling back…" : undoing ? "Undo roll back" : "Roll back", rollBack, "deploy-roll-back") : null;
+  const backBtn = live && v.can_roll_back && !paused && !down ? focusKeyed(button(s.busy === "rolling_back" ? "Rolling back…" : undoing ? "Undo roll back" : "Roll back", rollBack, "deploy-roll-back"), `deploy-roll-back:${id}`, linkKey) : null;
   if (backBtn) backBtn.disabled = !!s.busy || !!s.accessBusy || s.loading;
   const now = Date.now();
   const history = v.history?.length

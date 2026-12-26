@@ -50,7 +50,7 @@ function select(
 
 function pullRow(repo: string, pull: OpenPull, now: number) {
   const url = `https://github.com/${repo}/pull/${pull.number}`;
-  const link = h("a", { href: url }, `#${pull.number} ${pull.title}`);
+  const link = focusKeyed(h("a", { href: url }, `#${pull.number} ${pull.title}`), `deploy-pull:${pull.number}`);
   link.addEventListener("click", e => {
     e.preventDefault();
     void call("open_url", { url }).catch(() => {});

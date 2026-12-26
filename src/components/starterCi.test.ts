@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
 import { asDiff, ciSection, starterCi, type CiPlan } from "./starterCi";
 import { call } from "../app";
+import { keepingFocus } from "../dom";
 import type { Project } from "../logic";
 afterEach(() => vi.clearAllMocks());
 
@@ -74,4 +75,16 @@ it("opens with the digest of the file it showed, then shows the pull request; a 
   await vi.waitFor(() => expect(starterCi(p)?.querySelector(".ci-close")).toBeTruthy());
   starterCi(p)!.querySelector<HTMLButtonElement>(".ci-close")!.click();
   await vi.waitFor(() => expect(starterCi(p)!.querySelector("[role=alert]")?.textContent).toBe("Pull request #7 is already merged."));
+});
+
+it("keeps focus on Copy command across a redraw", () => {
+  const draw = () => keepingFocus(() => document.body.replaceChildren(ciSection({ ...idle, showing: true, error: "GitHub refused to add a workflow file.", command: "gh auth refresh", value: { plan, reason: null, pending: null } }, actions())!));
+  const copy = () => document.querySelector<HTMLButtonElement>(".deploy-ci-command button")!;
+  draw();
+  const before = copy();
+  before.focus();
+  draw();
+  expect(copy()).not.toBe(before);
+  expect(document.activeElement).toBe(copy());
+  document.body.replaceChildren();
 });

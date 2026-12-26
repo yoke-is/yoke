@@ -34,7 +34,7 @@ export function mount(parent: Element, nodes: Child[]) {
 
 /**
  * Run `f`, which may move the element holding focus elsewhere (moving it blurs it),
- * and give focus back to it, with a text field's caret, if it is still on the page
+ * and give focus back to it, with a text field's caret or selection, if it is still on the page
  * and nothing else took focus meanwhile. An element `f` replaced with a new one hands
  * focus to the one that carries the same `data-focus-key` (unique on the page: the first
  * match takes it), or, when that one is gone or can't take focus (disabled), to the one
@@ -48,7 +48,7 @@ export function keepingFocus(f: () => void, moved = false) {
   const el = document.activeElement;
   const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el : null;
   // Checkboxes and the like have no caret, and setting one throws.
-  const caret = field && field.selectionStart !== null ? [field.selectionStart, field.selectionEnd] : null;
+  const caret = field && field.selectionStart !== null ? { start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection ?? undefined } : null;
   if (moved) awaited = null;
   f();
   // Focus that `f` moved on purpose stays where it went; only focus that was lost comes back.
@@ -56,7 +56,9 @@ export function keepingFocus(f: () => void, moved = false) {
   if (now && now !== document.body) return;
   if (!(el instanceof HTMLElement) || el === document.body) return focusAwaited();
   const back = focusAgain(el);
-  if (back === el && field && caret) field.setSelectionRange(caret[0], caret[1]);
+  // In a new field the caret goes back only over the same words.
+  const same = back === field || ((back instanceof HTMLInputElement || back instanceof HTMLTextAreaElement) && back.value === field?.value);
+  if (same && caret) (back as HTMLInputElement | HTMLTextAreaElement).setSelectionRange(caret.start, caret.end, caret.direction);
   if (!back && !moved) awaitEnabled(el.dataset.focusKey);
 }
 
