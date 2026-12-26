@@ -156,18 +156,19 @@ it("keeps an answer's link its own when a late note comes and when an answer is 
   };
 
   const before = links([asked, first, answer]);
-  expect(before).toEqual({ Building: { id: "ask#1002643145661", was: "ask#0" }, "It is out": { id: "ask#1002376798798", was: "ask#1" } });
+  expect.soft(before).toEqual({ Building: { id: "ask#1002643145661", was: "ask#0" }, "It is out": { id: "ask#1002376798798", was: "ask#1" } });
 
-  // The late note takes the answer's place, and an old link saved by a place is no one's for sure.
-  const noted = links([asked, first, answer, late]);
-  expect(Object.keys(noted)).toEqual(["Building", "Uploading", "It is out"]);
-  expect(noted["It is out"]).toEqual({ id: before["It is out"].id, was: undefined });
-  expect(noted.Building).toEqual({ id: before.Building.id, was: undefined });
-  expect(Object.values(before).map((l) => l.id)).not.toContain(noted.Uploading.id);
-
+  // Links made to both answers now, by the words each opens. Which one each button finds afterwards:
+  // its own or none, and never one saved by a place, which is no one's for sure any more.
+  const made = new Map(Object.entries(before).map(([words, { id }]) => [id, words]));
+  const found = (events: ChatEvent[]) =>
+    Object.fromEntries(Object.entries(links(events)).map(([words, { id, was }]) => [words, made.get(id) ?? was ?? null]));
   const deleted: ChatEvent = { type: "cancelled", id: "ask/ask.1.md", at: 6, deleted: true };
-  const gone = { id: before["It is out"].id, was: undefined };
-  expect(links([asked, first, answer, deleted])).toEqual({ "It is out": gone });
-  // Its deletion can be all that is left of it.
-  expect(links([asked, answer, deleted])).toEqual({ "It is out": gone });
+  expect.soft(found([asked, first, answer, late]), "a late note").toEqual({ Building: "Building", Uploading: null, "It is out": "It is out" });
+  expect.soft(found([asked, first, answer, deleted]), "a deletion").toEqual({ "It is out": "It is out" });
+  expect.soft(found([asked, first, answer, late, deleted]), "a late note, then a deletion").toEqual({ Uploading: null, "It is out": "It is out" });
+
+  // Where an answer may have moved, no old place goes along, even when its deletion is all that is left.
+  for (const events of [[asked, first, answer, late], [asked, first, answer, deleted], [asked, answer, deleted]])
+    expect.soft(Object.values(links(events)).map((l) => l.was).filter(Boolean)).toEqual([]);
 });
