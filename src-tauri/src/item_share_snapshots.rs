@@ -132,6 +132,35 @@ pub fn task_snapshot(
     Ok(snapshot)
 }
 
+/// The task or epic of `project` an agent names by its tracker id or as `task-…` or `epic-…`: from
+/// the list Yoke holds, or read again when that lacks it.
+pub fn find_item(
+    bridge: &KitchenBridge,
+    project: &str,
+    kind: Kind,
+    named: &str,
+) -> Result<Target, String> {
+    let (word, epic) = match kind {
+        Kind::Epic => ("epic", true),
+        _ => ("task", false),
+    };
+    let find = |beads: &[Bead]| {
+        let mut found = (beads.iter())
+            .filter(|b| is_epic(b) == epic && spellings(b).iter().any(|s| s == named));
+        match (found.next(), found.next()) {
+            (Some(b), None) => Some(b.id.clone()),
+            _ => None,
+        }
+    };
+    let held = held_beads(bridge, project).ok();
+    let id = match held.and_then(|(_, beads, _)| find(&beads)) {
+        Some(id) => id,
+        None => find(&project_beads(bridge, project)?.1)
+            .ok_or_else(|| format!("there is no {word} {named:?} in this project"))?,
+    };
+    Ok(Target { kind, id })
+}
+
 /// As the Board reads them (`BLOCK_LABELS` in src/boardLogic.ts).
 const BLOCK_LABELS: [&str; 2] = ["blocked", "stalled"];
 /// The most task and epic pills one item carries; the rest show as plain words.

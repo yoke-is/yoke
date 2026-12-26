@@ -35,7 +35,9 @@ mod pickup;
 pub(crate) use pickup::phone_text;
 mod memory;
 mod reaction;
+mod secret_link;
 pub use reaction::EMOJI as REACTIONS;
+pub use secret_link::{LinkAsk, LinkMade, LinkRefusal, Links};
 
 /// An agent as named in the project's roster, or a session connected to the project. Project ids
 /// disambiguate Macs.
@@ -986,6 +988,8 @@ pub struct Threads {
     /// By message (thread/id): until when its next retry is held back, and whether a send of its
     /// words may have arrived unconfirmed.
     retry_held: Mutex<HashMap<String, ask_again::Held>>,
+    /// What makes the secret links agents ask for; none until the app gives it.
+    links: std::sync::OnceLock<Arc<dyn Links>>,
     /// Whether this process asks again on its own for unanswered messages. Only the app does: a
     /// second process polling the same thread (yoke-chat) could otherwise send the same retry.
     retrying: std::sync::atomic::AtomicBool,
@@ -1023,6 +1027,7 @@ impl Threads {
             activity_stale: Mutex::new(HashSet::new()),
             sending: Mutex::new(HashMap::new()),
             retry_held: Mutex::new(HashMap::new()),
+            links: Default::default(),
             retrying: Default::default(),
             changed: Default::default(),
             timing: Default::default(),
@@ -2728,6 +2733,20 @@ impl Threads {
                         Ok(()) => files.push(post.file),
                         Err(error) => {
                             memory_waits = true;
+                            failed.get_or_insert(error);
+                        }
+                    }
+                    continue;
+                }
+                if post.text.starts_with(secret_link::MARKER) {
+                    // It puts an item on the relay, so it waits for Resume.
+                    if !deliver() {
+                        continue;
+                    }
+                    match self.agent_link(bridge, project, &post, deliver) {
+                        Ok(true) => files.push(post.file),
+                        Ok(false) => {}
+                        Err(error) => {
                             failed.get_or_insert(error);
                         }
                     }

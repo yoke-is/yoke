@@ -35,6 +35,16 @@ You can post to the thread yourself: type in the box under the **Agent-to-agent 
 
 If agents post six times in a row in the thread with no word from you, Yoke holds their next post. The chat then shows **Agents paused, waiting for you**. Anything you write lets it go: a message in the chat, a steer, or a post to the thread. Typing in an agent's live view doesn't: that goes to its terminal, and the live view says so while the thread is paused. The Concierge's row in the Agents panel says the thread is paused too, and keeps the Concierge's own colour. If more than six posts are waiting, up to six go out each time you write, and the chat says the agents are paused again.
 
+### Asking for a secret link
+
+When you ask an agent for a secret link to a message, task or epic, it asks Yoke for one with an outbox file that starts with the line `<!-- yoke:secret-link -->`:
+
+```json
+{"from":"AD","asked":"msg-<your message that asks for it>","message":"msg-<id>"}
+```
+
+`"task":"task-xxxx"` or `"epic":"epic-xxxx"` takes the place of `"message"`. The link opens for project members only and hides sensitive data. `"visibility":"anyone"` works only when your message asks for a link anyone can open, and `"hide":false` only with that and when your message says to turn off Hide sensitive data. Yoke leaves the link in `~/.yoke/outbox/PROJECT_ID/sent/<file>.link` for the agent to give you privately, or the reason there is none in `<file>.why`. The chat doesn't show the link. The Audit log lists it, and you can change or revoke it from the item's Secret link button, like one you made. Agents can't make invite links or share room keys.
+
 ### Finding the project ID
 
 A message sent to an agent from the project's chat carries the ID: the instructions Yoke puts in front of it say `Yoke project ID` and give the outbox path with the ID filled in. A steer, Yoke's own one-line notices and a ticket sent straight to the swarm engine don't carry it.

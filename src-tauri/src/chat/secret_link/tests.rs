@@ -1,0 +1,476 @@
+use super::*;
+use crate::bridge::tests::Rig;
+use crate::store::LOCAL;
+
+const URL: &str = "https://yoke.is/s/0123456789abcdef0123456789abcdef/abc#k=SECRETSECRETSECRET";
+
+/// Stands in for the app: records what it is asked to make.
+#[derive(Default)]
+struct Fake {
+    asks: Mutex<Vec<LinkAsk>>,
+    answer: Mutex<Option<LinkRefusal>>,
+}
+
+impl Links for Fake {
+    fn find(&self, _: &str, kind: Kind, named: &str) -> std::result::Result<Target, String> {
+        match (kind, named) {
+            (Kind::Task, "task-1") => Ok(Target {
+                kind,
+                id: "yoke-1".into(),
+            }),
+            (Kind::Epic, "epic-2") => Ok(Target {
+                kind,
+                id: "yoke-2".into(),
+            }),
+            _ => Err(format!("there is no {named:?} in this project")),
+        }
+    }
+    fn make(&self, ask: &LinkAsk) -> std::result::Result<LinkMade, LinkRefusal> {
+        self.asks.lock().unwrap().push(ask.clone());
+        match self.answer.lock().unwrap().clone() {
+            Some(no) => Err(no),
+            None => Ok(LinkMade {
+                url: URL.into(),
+                existing: false,
+                owner_only: false,
+            }),
+        }
+    }
+}
+
+struct Desk {
+    rig: Rig,
+    p: Project,
+    t: Threads,
+    links: Arc<Fake>,
+}
+
+fn sent(id: &str, at: u64, text: &str, author: Author) -> Event {
+    Event::Sent {
+        id: id.into(),
+        at,
+        text: text.into(),
+        to: "P".into(),
+        label: "AD".into(),
+        cook: None,
+        context: None,
+        author,
+        ticket: None,
+        group_id: None,
+        unwatched: false,
+    }
+}
+
+fn posted(id: &str, text: &str) -> Event {
+    Event::Posted {
+        id: id.into(),
+        at: now_ms(),
+        file: format!("{id}.md"),
+        text: text.into(),
+        by_concierge: true,
+    }
+}
+
+fn pat() -> Author {
+    Author {
+        name: "Pat".into(),
+        ..Author::default()
+    }
+}
+
+/// A project led by AD whose chat holds what a request can cite and name.
+fn desk() -> Desk {
+    let rig = Rig::new();
+    let p = rig.project(LOCAL, "ad", "/work/chef");
+    let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
+    let t = Threads::new(rig.bridge.store().dir());
+    let links = Arc::new(Fake::default());
+    t.make_links_with(Arc::clone(&links) as Arc<dyn Links>);
+    let now = now_ms();
+    let guest = Author::guest("g1", "Sam");
+    t.append(
+        &p.id,
+        &[
+            sent("ask", now, "Send me a secret link to that post", pat()),
+            sent("wide", now, "I need a link anyone can open", pat()),
+            sent("bare", now, "Make a public share link, unredacted", pat()),
+            sent(
+                "narrow",
+                now,
+                "A link please, but don't make it public",
+                pat(),
+            ),
+            sent(
+                "quote",
+                now,
+                "> a link anyone can open?\nSend me the link",
+                pat(),
+            ),
+            sent(
+                "old",
+                now - 25 * 60 * 60 * 1000,
+                "A secret link please",
+                pat(),
+            ),
+            sent("dropped", now, "A secret link please", pat()),
+            Event::Cancelled {
+                id: "dropped".into(),
+                at: now,
+                deleted: false,
+            },
+            sent("guest", now, "Make me a link anyone can open", guest),
+            sent(
+                "setup",
+                now,
+                "Yoke's notice",
+                Author {
+                    role: Role::Notice,
+                    ..Author::default()
+                },
+            ),
+            posted("news", "The build is out."),
+            posted("fixed", "The bild is out."),
+            posted(
+                "fix",
+                "_Reviewer edit: spelling_\n\nThe build is out.\n\nReply check for msg-fixed.",
+            ),
+            sent(
+                "private",
+                now,
+                &format!("{IMESSAGE_MARK}{{}} -->\nfrom my phone"),
+                pat(),
+            ),
+        ],
+    )
+    .unwrap();
+    Desk { rig, p, t, links }
+}
+
+impl Desk {
+    fn dir(&self) -> PathBuf {
+        self.rig.dir.path().join(".yoke/outbox").join(&self.p.id)
+    }
+
+    /// Writes `body` as the request `file`, and has the outbox read.
+    fn ask(&self, file: &str, body: &str) {
+        fs::create_dir_all(self.dir()).unwrap();
+        fs::write(self.dir().join(file), format!("{MARKER}\n{body}\n")).unwrap();
+        self.t.outbox(&self.rig.bridge, &self.p.id).unwrap();
+    }
+
+    fn beside(&self, file: &str) -> Option<String> {
+        fs::read_to_string(self.dir().join("sent").join(file)).ok()
+    }
+
+    fn audited(&self) -> Vec<crate::audit::Entry> {
+        let log = crate::audit::read(self.rig.bridge.store().dir(), &self.p.id).unwrap();
+        (log.entries.into_iter())
+            .filter(|e| e.kind == AUDITED)
+            .collect()
+    }
+
+    fn asks(&self) -> Vec<LinkAsk> {
+        self.links.asks.lock().unwrap().clone()
+    }
+}
+
+#[test]
+fn an_agent_gets_a_members_link_in_a_private_file_and_the_log_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = desk();
+    let before = d.t.load(&d.p.id).unwrap().len();
+    d.ask(
+        "a.md",
+        r#"{"from":"AD","asked":"msg-ask","message":"msg-news"}"#,
+    );
+
+    let asks = d.asks();
+    assert_eq!(asks.len(), 1);
+    assert!(asks[0].visibility == Visibility::Members && asks[0].hide);
+    // The id the chat's own Secret link button uses for a post.
+    assert_eq!(asks[0].target.id, "news#0");
+    assert_eq!(asks[0].author, "AD");
+    assert_eq!(asks[0].text, "The build is out.");
+
+    let left = d.beside("a.md.link").unwrap();
+    assert_eq!(left.lines().next(), Some(URL));
+    assert!(
+        left.contains("only signed-in project members can open"),
+        "{left}"
+    );
+    let mode = fs::metadata(d.dir().join("sent/a.md.link")).unwrap();
+    assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+    assert!(d.beside("a.md").is_some() && d.beside("a.md.why").is_none());
+
+    let log = d.audited();
+    assert_eq!(log.len(), 1);
+    assert_eq!(
+        log[0].action,
+        "AD made a secret link to msg-news that only signed-in project members can open, asked for in msg-ask"
+    );
+    assert_eq!(log[0].actor.name, "AD");
+    assert_eq!(log[0].requester.as_deref(), Some("Pat"));
+    assert_eq!(log[0].link.as_deref(), Some("posted:news"));
+    let words = crate::audit::words(d.rig.bridge.store().dir(), &d.t, &d.p.id, &log[0].id);
+    assert!(
+        matches!(words, Ok(crate::audit::Words::Text { ref words, .. }) if words == "The build is out."),
+        "{words:?}"
+    );
+
+    // The chat gains nothing, and nothing Yoke keeps for people to read holds the link.
+    assert_eq!(d.t.load(&d.p.id).unwrap().len(), before);
+    let dir = d.rig.bridge.store().dir();
+    for kept in ["audit", "threads"] {
+        for file in fs::read_dir(dir.join(kept)).unwrap() {
+            let path = file.unwrap().path();
+            if path.is_file() {
+                assert!(
+                    !fs::read_to_string(&path).unwrap().contains("#k="),
+                    "{path:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn tasks_epics_and_a_persons_message_can_be_linked_too() {
+    let d = desk();
+    d.ask("t.md", r#"{"from":"AD","asked":"msg-ask","task":"task-1"}"#);
+    d.ask("e.md", r#"{"from":"AD","asked":"msg-ask","epic":"epic-2"}"#);
+    d.ask(
+        "m.md",
+        r#"{"from":"AD","asked":"msg-ask","message":"msg-guest"}"#,
+    );
+    let asked: Vec<_> = (d.asks().into_iter())
+        .map(|a| (a.target.id, a.author))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            ("yoke-1".to_string(), String::new()),
+            ("yoke-2".to_string(), String::new()),
+            ("guest".to_string(), "Sam".to_string())
+        ]
+    );
+    let links: Vec<_> = d.audited().into_iter().filter_map(|e| e.link).collect();
+    assert_eq!(links, ["task:yoke-1", "epic:yoke-2", "message:guest"]);
+}
+
+#[test]
+fn a_wider_link_needs_the_owners_own_words() {
+    let d = desk();
+    d.ask(
+        "w.md",
+        r#"{"from":"AD","asked":"msg-wide","message":"msg-news","visibility":"anyone"}"#,
+    );
+    d.ask("b.md", r#"{"from":"AD","asked":"msg-bare","message":"msg-news","visibility":"anyone","hide":false}"#);
+    let got: Vec<_> = d.asks().iter().map(|a| (a.visibility, a.hide)).collect();
+    assert_eq!(
+        got,
+        [(Visibility::Anyone, true), (Visibility::Anyone, false)]
+    );
+    for (n, body) in [
+        r#""asked":"msg-ask","visibility":"anyone""#,
+        r#""asked":"msg-narrow","visibility":"anyone""#,
+        r#""asked":"msg-quote","visibility":"anyone""#,
+        r#""asked":"msg-wide","visibility":"anyone","hide":false"#,
+        r#""asked":"msg-bare","hide":false"#,
+    ]
+    .iter()
+    .enumerate()
+    {
+        d.ask(
+            &format!("n{n}.md"),
+            &format!(r#"{{"from":"AD","message":"msg-news",{body}}}"#),
+        );
+        assert!(d.beside(&format!("n{n}.md.why")).is_some(), "{body}");
+        assert!(d.beside(&format!("n{n}.md.link")).is_none(), "{body}");
+    }
+    assert_eq!(d.asks().len(), 2);
+}
+
+#[test]
+fn nothing_is_made_for_an_invite_or_for_anyone_but_the_owner() {
+    let d = desk();
+    let before = d.t.load(&d.p.id).unwrap().len();
+    let cases = [
+        // Invite links and room keys.
+        (
+            r#"{"from":"AD","asked":"msg-ask","invite":"viewer"}"#,
+            "Only people make invite links",
+        ),
+        (
+            r#"{"from":"AD","asked":"msg-ask","message":"msg-news","role":"owner"}"#,
+            "Only people make invite links",
+        ),
+        (
+            r#"{"from":"AD","asked":"msg-ask"}"#,
+            "Only people make invite links",
+        ),
+        (
+            r#"{"from":"AD","asked":"msg-ask","message":"msg-news","task":"task-1"}"#,
+            "can't read this request",
+        ),
+        (
+            r#"{"from":"AD","message":"msg-news"}"#,
+            "can't read this request",
+        ),
+        ("not json", "can't read this request"),
+        // Who asked for it.
+        (
+            r#"{"from":"AD","asked":"msg-guest","message":"msg-news"}"#,
+            "a message the project's owner wrote",
+        ),
+        (
+            r#"{"from":"AD","asked":"msg-setup","message":"msg-news"}"#,
+            "a message the project's owner wrote",
+        ),
+        (
+            r#"{"from":"AD","asked":"msg-news","message":"msg-news"}"#,
+            "a message the project's owner wrote",
+        ),
+        (
+            r#"{"from":"AD","asked":"msg-nope","message":"msg-news"}"#,
+            "a message the project's owner wrote",
+        ),
+        (
+            r#"{"from":"AD","asked":"msg-old","message":"msg-news"}"#,
+            "more than a day old",
+        ),
+        (
+            r#"{"from":"AD","asked":"msg-dropped","message":"msg-news"}"#,
+            "cancelled",
+        ),
+        (
+            r#"{"from":"mallory","asked":"msg-ask","message":"msg-news"}"#,
+            "isn't an agent of this project",
+        ),
+        // What it is to.
+        (
+            r#"{"from":"AD","asked":"msg-ask","message":"msg-private"}"#,
+            "only the owner sees that message",
+        ),
+        (
+            r#"{"from":"AD","asked":"msg-ask","message":"msg-fixed"}"#,
+            "edited after it was shown",
+        ),
+        (
+            r#"{"from":"AD","asked":"msg-ask","message":"msg-news#1"}"#,
+            "name the message as msg-<id>",
+        ),
+        (
+            r#"{"from":"AD","asked":"msg-ask","message":"msg-gone"}"#,
+            "there is no msg-gone",
+        ),
+        (
+            r#"{"from":"AD","asked":"msg-ask","task":"task-9"}"#,
+            "there is no \"task-9\"",
+        ),
+    ];
+    for (n, (body, why)) in cases.iter().enumerate() {
+        let file = format!("r{n}.md");
+        d.ask(&file, body);
+        let said = d.beside(&format!("{file}.why")).unwrap_or_default();
+        assert!(
+            said.starts_with("No link was made: ") && said.contains(why),
+            "{body}: {said}"
+        );
+        assert!(d.beside(&format!("{file}.link")).is_none(), "{body}");
+    }
+    assert!(d.asks().is_empty() && d.audited().is_empty());
+    assert_eq!(
+        d.t.load(&d.p.id).unwrap().len(),
+        before,
+        "the chat is told nothing"
+    );
+}
+
+#[test]
+fn a_message_in_a_private_channel_stays_the_owners_to_share() {
+    let d = desk();
+    let dir = d.rig.bridge.store().dir();
+    let people = Some(vec!["g2".to_string()]);
+    let (channel, _) = crate::channels::add(dir, &d.p.id, "Pay", None, people, "Pat").unwrap();
+    crate::channels::place(dir, &d.p.id, "secretly", &channel.id).unwrap();
+    d.t.append(&d.p.id, &[sent("secretly", now_ms(), "Raises", pat())])
+        .unwrap();
+    d.ask(
+        "c.md",
+        r#"{"from":"AD","asked":"msg-ask","message":"msg-secretly"}"#,
+    );
+    assert!(d.beside("c.md.why").unwrap().contains("private channel"));
+    assert!(d.asks().is_empty());
+}
+
+#[test]
+fn stop_holds_a_request_and_a_refused_link_leaves_only_a_reason() {
+    let d = desk();
+    let body = r#"{"from":"AD","asked":"msg-ask","message":"msg-news"}"#;
+    fs::create_dir_all(d.dir()).unwrap();
+    fs::write(d.dir().join("s.md"), format!("{MARKER}\n{body}")).unwrap();
+    d.t.outbox_with_delivery(&d.rig.bridge, &d.p.id, false)
+        .unwrap();
+    assert!(d.asks().is_empty());
+    assert!(d.dir().join("claimed/s.md").exists());
+    // Stop comes while the link is being made: it waits as well.
+    *d.links.answer.lock().unwrap() = Some(LinkRefusal::Stopped);
+    d.t.outbox(&d.rig.bridge, &d.p.id).unwrap();
+    assert!(d.dir().join("claimed/s.md").exists() && d.audited().is_empty());
+    *d.links.answer.lock().unwrap() = Some(LinkRefusal::No("the relay is down".into()));
+    d.t.outbox(&d.rig.bridge, &d.p.id).unwrap();
+    assert_eq!(
+        d.beside("s.md.why").unwrap(),
+        "No link was made: the relay is down.\n"
+    );
+    assert!(d.beside("s.md.link").is_none() && d.audited().is_empty());
+}
+
+#[test]
+fn a_link_the_log_cant_enter_isnt_handed_over_and_one_read_twice_is_entered_once() {
+    let d = desk();
+    let post = Outgoing {
+        file: "a.md".into(),
+        text: format!(
+            "{MARKER}\n{}",
+            r#"{"from":"AD","asked":"msg-ask","message":"msg-news"}"#
+        ),
+    };
+    let claimed = d.dir().join("claimed");
+    fs::create_dir_all(&claimed).unwrap();
+    fs::write(claimed.join("a.md"), &post.text).unwrap();
+    let go = || d.t.agent_link(&d.rig.bridge, &d.p, &post, &|| true);
+    let log = d
+        .rig
+        .bridge
+        .store()
+        .dir()
+        .join("audit")
+        .join(format!("{}.jsonl", d.p.id));
+    let kept = fs::read(&log).unwrap();
+    fs::remove_file(&log).unwrap();
+    fs::create_dir(&log).unwrap();
+    assert!(go().is_err());
+    assert!(!claimed.join("a.md.link").exists());
+    fs::remove_dir(&log).unwrap();
+    fs::write(&log, kept).unwrap();
+    assert!(go().unwrap() && go().unwrap());
+    assert!(claimed.join("a.md.link").exists());
+    assert_eq!(d.audited().len(), 1);
+}
+
+#[test]
+fn a_link_left_for_an_agent_goes_after_a_day() {
+    let d = desk();
+    let sent = d.dir().join("sent");
+    fs::create_dir_all(&sent).unwrap();
+    for (name, days) in [("old.md.link", 2), ("new.md.link", 0), ("old.md.why", 2)] {
+        let f = fs::File::create(sent.join(name)).unwrap();
+        let at = SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+        f.set_modified(at).unwrap();
+    }
+    fs::write(d.dir().join("post.md"), "Hello").unwrap();
+    d.t.outbox(&d.rig.bridge, &d.p.id).unwrap();
+    assert!(!sent.join("old.md.link").exists());
+    assert!(sent.join("new.md.link").exists() && sent.join("old.md.why").exists());
+}
