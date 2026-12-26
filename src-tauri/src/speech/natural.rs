@@ -58,9 +58,10 @@ pub(super) async fn synthesize(text: &str, allowed: &impl Fn() -> bool) -> Reply
     let Ok(url) = crate::ai::endpoint_for(&base, "/api/speech") else {
         return Reply::Fallback;
     };
+    let server = base.clone();
     let Ok(Ok(token)) =
         // one-shot: fetches the Clerk token for this synthesis request
-        tauri::async_runtime::spawn_blocking(|| crate::relay::clerk_token()()).await
+        tauri::async_runtime::spawn_blocking(move || crate::relay::clerk_token()(&server)).await
     else {
         return Reply::Fallback;
     };

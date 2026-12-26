@@ -510,3 +510,29 @@ it("puts the keyboard on a settling line that asks something new, drawn as a Nee
   panel.querySelector<HTMLElement>('details[data-msg="asked"] .agent-chat-settled .msg-pill')!.click();
   expect(document.activeElement).toBe(settling);
 });
+
+it("says above the chat that the project's agents aren't running, with Kitchen's own words only under Details", async () => {
+  const { chatView } = await import("./threadTestHelpers");
+  const { observeStop } = await import("../stopSignal");
+  observeStop(false);
+  const raw = "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open";
+  const said = (kind: string, message = raw) => {
+    app.state.status.set("p", { kind, message });
+    const note = chatView(p as never).querySelector(".restart-chat");
+    note?.querySelector("details")?.remove();
+    return note?.textContent ?? null;
+  };
+  try {
+    expect(said("not_running")).toBe("This project's agents aren't running.This version of Yoke can't restart them safely yet. Report a problem");
+    expect(said("kitchen_closed")).toBe("This project's agents aren't running.");
+    expect(said("restart_failed")).toBe("Yoke couldn't start this project's agents again.This version of Yoke can't restart them safely yet. Report a problem");
+    expect(said("restarting")).toBe("This project's agents are starting again.");
+    app.state.status.set("p", { kind: "not_running", message: raw });
+    const details = chatView(p as never).querySelector<HTMLDetailsElement>(".restart-chat details")!;
+    expect([details.open, details.querySelector("p")!.textContent]).toEqual([false, raw]);
+    app.state.status.set("p", { kitchen_id: "k", agents: [] });
+    expect(chatView(p as never).querySelector(".restart-chat")).toBeNull();
+  } finally {
+    app.state.status.delete("p");
+  }
+});
