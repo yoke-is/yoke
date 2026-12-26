@@ -225,5 +225,51 @@ dolt() { case "$*" in *"SELECT count(*)"*) printf '%s\\n' "$*" >> "$HOME/confirm
                 self.assertEqual((row[0] if isinstance(row, list) else row)["status"], status)
 
 
+    def test_deferred_field_edits_merge_without_changing_the_status(self):
+        task = self.ids[0]
+        self.run_at("a", "bd", "update", task, "--status", "deferred")
+        self.run_at("a", "bd", "dolt", "push", "--remote", "origin")
+        self.run_at("b", "bd", "dolt", "pull", "--remote", "origin")
+        self.run_at("a", "bd", "update", task, "--title", "Local title")
+        self.run_at("b", "bd", "update", task, "--priority", "3")
+        self.run_at("b", "bd", "dolt", "push", "--remote", "origin")
+        code, out = self.pull()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.count("<ticket>"), 1, out)
+        row = json.loads(self.run_at("a", "bd", "show", task, "--json"))
+        row = row[0] if isinstance(row, list) else row
+        self.assertEqual((row["status"], row["title"], row["priority"]), ("deferred", "Local title", 3))
+
+    def test_a_close_wins_from_a_blocked_base(self):
+        task = self.ids[0]
+        self.run_at("a", "bd", "update", task, "--status", "blocked")
+        self.run_at("a", "bd", "dolt", "push", "--remote", "origin")
+        self.run_at("b", "bd", "dolt", "pull", "--remote", "origin")
+        self.run_at("a", "bd", "update", task, "--title", "Local title")
+        self.run_at("b", "bd", "close", task)
+        self.run_at("b", "bd", "dolt", "push", "--remote", "origin")
+        code, out = self.pull()
+        self.assertEqual(code, 0, out)
+        row = json.loads(self.run_at("a", "bd", "show", task, "--json"))
+        self.assertEqual((row[0] if isinstance(row, list) else row)["status"], "closed")
+
+    def test_no_dolt_network_outage_releases_the_local_claim(self):
+        tools = self.root / "tools"
+        tools.mkdir()
+        for name in ("bd", "jq"):
+            (tools / name).symlink_to(shutil.which(name))
+        self.env["PATH"] = f"{tools}:/usr/bin:/bin:/usr/sbin:/sbin"
+        self.assertIsNone(shutil.which("dolt", path=self.env["PATH"]))
+        code, out = self.pull('''bd() {
+  if [ "$1 $2" = "dolt pull" ] && [ ! -e "$HOME/pulled" ]; then (command bd "$@") || return; touch "$HOME/pulled"; return 0; fi
+  case "$1 $2" in "dolt push"|"dolt pull") echo "network unavailable" >&2; return 1;; esac
+  command bd "$@"
+}
+''')
+        self.assertTrue((self.root / "home/pulled").exists(), "opening pull must succeed")
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("<ticket>", out)
+        self.assertEqual(self.owners(), [["", ""], ["", ""]])
+
 if __name__ == "__main__":
     unittest.main()
