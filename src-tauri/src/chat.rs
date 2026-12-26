@@ -2012,9 +2012,8 @@ impl Threads {
         deleting: Option<&[String]>,
         member: Option<&str>,
     ) -> Result<()> {
-        let _active = self
-            .agent_enter(thread, message)
-            .map_err(|_| BridgeError::Invalid(BEING_UPDATED.into()))?;
+        let _turn = (self.take_turn(thread, message)?)
+            .ok_or_else(|| BridgeError::Invalid(BEING_UPDATED.into()))?;
         let _route = front_desk::lock_route(bridge, message)?;
         let events = self.load(thread)?;
         if deleting.is_some_and(|sends| replied(&events, sends)) {

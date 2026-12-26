@@ -628,7 +628,7 @@ impl Threads {
             // Held until its file and what is kept are settled, so a cancel or Ask again never
             // falls between: one would be sent beside the other, or lose or leave its file. One
             // going on now is left to finish, and the next pass sees what it left.
-            let Ok(_active) = self.agent_enter(thread, &e.id) else {
+            let Ok(Some(_turn)) = self.take_turn(thread, &e.id) else {
                 looks.asked.remove(&key);
                 continue;
             };
@@ -2756,7 +2756,9 @@ pub(crate) mod tests {
     fn a_message_being_cancelled_or_asked_again_is_not_sent_again_beside_that() {
         let s = Swarm::on("box");
         let at = about_to_go_again(&s);
-        let held = s.threads.agent_enter(&s.project.id, "m2").unwrap();
+        // By another process of Yoke's.
+        let other = Threads::new(s.rig.bridge.store().dir());
+        let held = other.take_turn(&s.project.id, "m2").unwrap().unwrap();
         settle(&s, at);
         assert_eq!(tickets_sent(&s).len(), 1);
         assert!(waiting_file(&s).exists());

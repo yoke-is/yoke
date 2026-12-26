@@ -15,6 +15,7 @@
 //! so that one stays in the thread, to go later or with a note that it couldn't.
 
 use std::fs::{File, TryLockError};
+use std::os::unix::fs::MetadataExt;
 
 use super::agent_control::Active;
 use super::*;
@@ -87,7 +88,7 @@ pub(super) fn delivery(id: &str, attempt: u32, state: Delivered, ticket: Option<
     }
 }
 
-/// The right to hand one message over, in this process and any other on this Mac. The lock file is
+/// The right to send, cancel or ask again for one message, in this process and any other on this Mac. The lock file is
 /// free again when its holder dies, which is how a restart knows nobody is sending the message.
 pub(super) struct Turn<'a> {
     _active: Active<'a>,
@@ -97,7 +98,7 @@ pub(super) struct Turn<'a> {
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        // Whoever locks the file it opened before this reads the thread again, and finds it settled.
+        // Before the lock goes, so no one else's file is removed.
         let _ = fs::remove_file(&self.path);
     }
 }
@@ -141,8 +142,8 @@ mod crash {
 pub(super) use crash::here as step;
 
 impl Threads {
-    /// The right to hand `id` over, or none while something else is sending, cancelling or asking
-    /// again for it.
+    /// The right to send, cancel or ask again for `id`, or none while something else, in this
+    /// process or another, is doing one of those.
     pub(super) fn take_turn(&self, thread: &str, id: &str) -> Result<Option<Turn<'_>>> {
         check_name(id)?;
         let Ok(active) = self.agent_enter(thread, id) else {
@@ -151,19 +152,27 @@ impl Threads {
         let dir = self.dir.join("sending");
         fs::create_dir_all(&dir)?;
         let path = dir.join(format!("{id}.lock"));
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)?;
-        match lock.try_lock() {
-            Ok(()) => Ok(Some(Turn {
-                _active: active,
-                _lock: lock,
-                path,
-            })),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(e)) => Err(e.into()),
+        loop {
+            let lock = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&path)?;
+            match lock.try_lock() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(e)) => return Err(e.into()),
+            }
+            // Its last holder may have removed the file since it was opened: only the one at
+            // `path` keeps others out.
+            let mine = lock.metadata()?;
+            if fs::metadata(&path).is_ok_and(|m| (m.dev(), m.ino()) == (mine.dev(), mine.ino())) {
+                return Ok(Some(Turn {
+                    _active: active,
+                    _lock: lock,
+                    path,
+                }));
+            }
         }
     }
 
@@ -959,12 +968,76 @@ mod tests {
             t.poll(&rig.bridge, &p.id).unwrap();
             assert_eq!(state(&t.load(&p.id).unwrap(), id), Some(state_then));
             assert_eq!(tickets(&rig), before);
-            // Nor can it be cancelled under them, as the message would still go.
-            assert!(t.take_turn(&p.id, id).unwrap().is_none());
+            // Nor can it be cancelled or asked again under them, as the message would still go.
+            let busy = BridgeError::Invalid(BEING_UPDATED.into()).to_string();
+            let cancelled = t.cancel(&rig.bridge, &p.id, id).unwrap_err();
+            assert_eq!(cancelled.to_string(), busy);
+            let asked = t.ask_again(&rig.bridge, &p.id, id, step, None).unwrap_err();
+            assert_eq!(asked.to_string(), busy);
+            assert_eq!(t.load(&p.id).unwrap().len(), events.len());
+            assert_eq!(tickets(&rig), before);
             drop(turn);
             restarted(&rig).poll(&rig.bridge, &p.id).unwrap();
             assert_ne!(state(&t.load(&p.id).unwrap(), id), Some(state_then));
         }
+    }
+
+    #[test]
+    fn a_saved_message_cancelled_once_its_sender_is_gone_is_never_sent() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let other = Threads::new(rig.bridge.store().dir());
+        quits_at("saved", || other.send(&rig.bridge, &p.id, &p, "Ship it"));
+        let (id, _) = only_sent(&other.load(&p.id).unwrap());
+        restarted(&rig).cancel(&rig.bridge, &p.id, &id).unwrap();
+        restarted(&rig).poll(&rig.bridge, &p.id).unwrap();
+        assert_eq!(tickets(&rig), 0);
+    }
+
+    #[test]
+    fn yoke_s_own_retry_leaves_a_message_another_process_is_at() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        s.says(&[("sous", idle())], &[("t0", "sous", "failed")]);
+        let other = Threads::new(s.rig.bridge.store().dir());
+        let turn = other.take_turn(&s.project.id, "m1").unwrap().unwrap();
+        let t = restarted(&s.rig);
+        let retry = |hours: u64| {
+            let later = now_ms() + hours * 3_600_000;
+            t.retry_unanswered(&s.rig.bridge, &s.project.id, &HashSet::new(), later)
+        };
+        retry(1);
+        assert_eq!(tickets(&s.rig), 0);
+        drop(turn);
+        retry(2);
+        assert_eq!(tickets(&s.rig), 1);
+    }
+
+    #[test]
+    fn only_one_process_at_a_time_has_a_message() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let d = tempfile::tempdir().unwrap();
+        let holders = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    // Each its own, as another process has.
+                    let t = Threads::new(d.path());
+                    let mut turns = 0;
+                    while turns < 100 {
+                        let Some(turn) = t.take_turn("p", "m1").unwrap() else {
+                            std::thread::yield_now();
+                            continue;
+                        };
+                        assert_eq!(holders.fetch_add(1, Ordering::SeqCst), 0);
+                        std::thread::yield_now();
+                        holders.fetch_sub(1, Ordering::SeqCst);
+                        turns += 1;
+                        drop(turn);
+                    }
+                });
+            }
+        });
     }
 
     #[test]

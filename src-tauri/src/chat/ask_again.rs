@@ -137,9 +137,8 @@ impl Threads {
         text: &str,
         context: Option<&str>,
     ) -> Result<Event> {
-        let _active = self
-            .agent_enter(thread, message)
-            .map_err(|_| BridgeError::Invalid(BEING_UPDATED.into()))?;
+        let _turn = (self.take_turn(thread, message)?)
+            .ok_or_else(|| BridgeError::Invalid(BEING_UPDATED.into()))?;
         let events = self.load(thread)?;
         // Only Yoke's own retries are ever held back.
         let asked = self
@@ -341,7 +340,7 @@ impl Threads {
         retry: u8,
         now: u64,
     ) -> Result<bool> {
-        let Ok(_active) = self.agent_enter(thread, message) else {
+        let Some(_turn) = self.take_turn(thread, message)? else {
             return Ok(false);
         };
         let still = self.open_index(thread, |index| index.retries_due(now))?;
