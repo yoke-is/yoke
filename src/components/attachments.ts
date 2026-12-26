@@ -270,11 +270,13 @@ export function moveSketch(id: string, thread: string) {
   const at = sketchedIn.get(id);
   if (at) sketchedIn.set(id, { ...at, thread });
 }
-/** A sketch drawn on in a private channel is that channel's from then on, wherever it was started. */
+/** A sketch drawn on in a private channel is that channel's from then on, wherever it was started.
+ *  Drawn on in two, it is of no one channel. */
 function drawnOn(id: string) {
   const was = sketchedIn.get(id), shown = currentChannel(id);
   const isPrivate = (channel: string) => channelsOf(id).channels.some((c) => c.id === channel && c.people);
-  if (was && was.channel !== UNPLACED && isPrivate(shown) && !isPrivate(was.channel)) drewIn(id, shown, was.message);
+  if (!was || was.channel === UNPLACED || was.channel === shown || !isPrivate(shown)) return;
+  drewIn(id, isPrivate(was.channel) ? UNPLACED : shown, was.message);
 }
 /** What a sketch is called, attached or kept in the Library. */
 const sketchName = (draft: SketchDraft) => draft.note.trim() || UNNAMED;
@@ -368,7 +370,6 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         drewIn(p.id, UNPLACED);
       },
       snapshot: (draft, png) => {
-        drawnOn(p.id);
         const { channel: drawnIn, message: source } = sketchedIn.get(p.id) ?? to;
         keepSketchSnapshot(p.id, sketchName(draft), png, drawnIn === UNPLACED ? null : drawnIn, source);
       },

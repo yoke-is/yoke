@@ -26,7 +26,7 @@ export interface SketchHistory {
 }
 export interface SketchIO {
   load(): Promise<SketchDraft | null>;
-  /** The drawing or its note has just changed; `save` follows once it settles. */
+  /** The drawing or its note has just been changed by hand; `save` follows once it settles. */
   drawing?(): void;
   save(draft: SketchDraft | null): Promise<unknown>;
   attach(draft: SketchDraft, png: Blob): Promise<void>;
@@ -96,6 +96,8 @@ class Sketch {
   private kept: SketchDraft | null = null;
   private queue = Promise.resolve();
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** The drawing and note as they were opened, or as `io.drawing` was last told of. */
+  private told: SketchDraft = { scene: '{"elements":[]}', note: "" };
 
   /** While expanded, focus that lands behind the sketch comes back to it, so aria-modal stays true.
    *  What is drawn over it (the emergency-stop confirmation, the canvas's Export image, a picture's
@@ -138,7 +140,7 @@ class Sketch {
     this.root.append(this.removed);
     this.removed.hidden = true;
     this.attach.disabled = this.snapshot.disabled = this.note.disabled = true;
-    this.note.addEventListener("input", () => { this.revision++; this.persist(); });
+    this.note.addEventListener("input", () => { this.revision++; this.tell({ ...this.told, note: this.note.value }); this.persist(); });
     // Escape on the drawing itself stays with the canvas, which cancels its tool or selection there.
     this.root.addEventListener("keydown", e => {
       if (e.key !== "Escape" || !this.expanded || e.isComposing || this.host.contains(e.target as Node)) return;
@@ -165,6 +167,7 @@ class Sketch {
     this.expand(false);
     if (this.editor) {
       const draft = this.draft();
+      this.tellLate(draft);
       this.persist(true);
       if (draftInProgress(draft)) void this.remember("draft", draft);
     }
@@ -216,10 +219,22 @@ class Sketch {
     void this.showHistory();
   }
 
+  private tell(now: SketchDraft) {
+    this.told = now;
+    this.io.drawing?.();
+  }
+
+  /** Tells of a line the editor hasn't reported yet, as it isn't finished. */
+  private tellLate(draft: SketchDraft) {
+    if (!unchanged(draft, this.told)) this.tell(draft);
+  }
+
   private mount(scene: string | null) {
+    this.told = { scene: scene ?? '{"elements":[]}', note: this.note.value };
     this.editor = this.adapter!.mount(this.host, scene, scene => {
       this.empty = scene.empty;
       this.revision++;
+      this.tell({ scene: scene.text, note: this.note.value });
       this.attach.disabled = this.busy || scene.empty;
       this.snapshot.disabled = this.discarding || scene.empty;
       this.persist();
@@ -409,7 +424,6 @@ class Sketch {
   private persist(immediate = false, given?: SketchDraft) {
     clearTimeout(this.timer);
     if (!this.editor || this.disposed || this.discarding) return;
-    this.io.drawing?.();
     this.status.textContent = "Keeping draft on this Mac…";
     const draft = given ?? this.draft();
     const at = this.revision;
@@ -432,6 +446,7 @@ class Sketch {
     const { adapter } = this;
     if (!this.editor || !adapter || this.empty || this.discarding) return;
     const draft = this.draft();
+    this.tellLate(draft);
     this.io.snapshot(draft, () => adapter.preview(draft.scene));
   }
 
@@ -440,6 +455,7 @@ class Sketch {
     if (!this.io.running()) { this.status.textContent = connectionPauseReason("attaching"); return; }
     const draft = this.draft();
     const at = this.revision;
+    this.tellLate(draft);
     this.persist(true);
     this.busy = true;
     this.attach.disabled = true;

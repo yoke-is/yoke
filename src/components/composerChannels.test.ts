@@ -1246,16 +1246,29 @@ describe("the host's words", () => {
 describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
   const scene = JSON.stringify({ type: "excalidraw", elements: [{ id: "stroke" }], files: {} });
   let change: (value: { text: string; empty: boolean }) => void = () => {};
+  /** What is on the canvas, when that isn't `scene`. */
+  let drawn: string | null = null;
+  /** Add a stroke; `told`: the editor has reported it, as it does once a line is finished. */
+  const stroke = (id: string, told = true) => {
+    const { elements } = JSON.parse(drawn ?? scene);
+    drawn = JSON.stringify({ type: "excalidraw", elements: [...elements, { id }], files: {} });
+    if (told) change({ text: drawn, empty: false });
+  };
+  const keepDraft = async () => {
+    [...document.querySelectorAll<HTMLButtonElement>(".inline-sketch-actions button")].find((b) => b.textContent === "Keep draft")!.click();
+    await flush();
+  };
   const unknown = "Yoke doesn’t know which channel this sketch was drawn in. Choose where your message goes:";
   /** This window's modules, as a fresh launch loads them: nothing in memory but what the backend kept. */
   const launch = async (unseen = false) => {
     timers.splice(0).forEach((id) => clearInterval(id));
+    drawn = null;
     vi.resetModules();
     composer = await import("./composer");
     panel = await import("./channelsPanel");
     (await import("../stopSignal")).observeStop(false);
     (await import("./attachments")).useCanvasAdapter(async () => ({
-      mount: (_host, _initial, onChange) => ((change = onChange), { destroy: vi.fn(), toScene: () => scene, toPng: async () => new Blob(["picture"]) }),
+      mount: (_host, _initial, onChange) => ((change = onChange), { destroy: vi.fn(), toScene: () => drawn ?? scene, toPng: async () => new Blob(["picture"]) }),
       preview: async () => new Blob(["picture"]),
     }));
     // A Mac that never saw this project's channels.
@@ -1376,24 +1389,64 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     change({ text: scene, empty: false });
     expect(await kept()).toEqual({ drawn: { channel: "general" }, message: undefined });
     panel.showChannel("p", "c1");
-    change({ text: scene, empty: false });
+    stroke("in private");
     // Back before the draft is saved: it is still what was drawn in private.
     panel.showChannel("p", "general");
     expect(await kept()).toEqual({ drawn: { channel: "c1" }, message: undefined });
-    [...document.querySelectorAll<HTMLButtonElement>(".inline-sketch-actions button")].find((b) => b.textContent === "Keep draft")!.click();
-    await flush();
+    await keepDraft();
     expect(keptSketch).toMatchObject({ channel: "c1" });
   });
 
-  it("a picture for the Library asked for in a private channel is that channel's, before the editor tells of the stroke", async () => {
+  it("so is one whose line there isn't finished, or whose note was written there", async () => {
+    for (const how of ["line", "note"]) {
+      keptSketch = null;
+      await launch();
+      panel.choose("p", "general");
+      draw();
+      await canvas();
+      change({ text: scene, empty: false });
+      panel.showChannel("p", "c1");
+      if (how === "line") stroke("unfinished", false);
+      else {
+        const note = document.querySelector<HTMLInputElement>(".inline-sketch input")!;
+        note.value = "Secret plan";
+        note.dispatchEvent(new Event("input"));
+        panel.showChannel("p", "general");
+      }
+      expect(await kept(), how).toEqual({ drawn: { channel: "c1" }, message: undefined });
+      await keepDraft();
+    }
+  });
+
+  it("a sketch only looked at in a private channel stays where it was drawn", async () => {
     panel.choose("p", "general");
     draw();
     await canvas();
     change({ text: scene, empty: false });
     panel.showChannel("p", "c1");
-    expect(await kept()).toEqual({ drawn: { channel: "c1" }, message: undefined });
-    [...document.querySelectorAll<HTMLButtonElement>(".inline-sketch-actions button")].find((b) => b.textContent === "Keep draft")!.click();
-    await flush();
+    expect(await kept()).toEqual({ drawn: { channel: "general" }, message: undefined });
+    await keepDraft();
+    expect(keptSketch).toMatchObject({ channel: "general" });
+    await launch();
+    panel.choose("p", "c1");
+    await canvas();
+    expect(await kept()).toEqual({ drawn: { channel: "general" }, message: undefined });
+    await keepDraft();
+    expect(keptSketch).toMatchObject({ channel: "general" });
+  });
+
+  it("a sketch drawn on in two private channels is of no one channel", async () => {
+    hostChannels = [general, secret, { ...other, people: ["lee"] }];
+    await launch();
+    panel.choose("p", "c1");
+    draw();
+    await canvas();
+    stroke("in secret");
+    panel.showChannel("p", "c2");
+    stroke("in plans");
+    expect(await kept()).toEqual({ drawn: { channel: null }, message: undefined });
+    await keepDraft();
+    expect(keptSketch).not.toHaveProperty("channel");
   });
 
   it("a picture for the Library names the message its sketch came from, after a restart and once attached again too", async () => {
