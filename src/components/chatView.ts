@@ -147,8 +147,8 @@ interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; 
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
 /** What a redraw made, to go on the page in one step: `show` puts it there and answers with the
- *  message to go to, if one was asked for. */
-interface Next { show: () => string | null; refocus: boolean }
+ *  message to go to, if one was asked for. `first`: the oldest turn it draws. */
+interface Next { show: () => string | null; refocus: boolean; first: string | null }
 /** Where the reader was reading when New messages took the view to the end: its place
  *  (`anchor`, or `top` when that message is gone) and when it was left. */
 interface Back { anchor: Anchor; top: number; at: number }
@@ -470,6 +470,7 @@ export function chatView(p: Project): HTMLElement {
   }
   const start = windowStart(s.win, ids, wanted);
   const end = windowEnd(s.win, ids);
+  const made = { ...s.win };
   s.earlier ??= button("", () => earlier(s), "link chat-earlier");
   s.earlier.textContent = earlierLabel(s.win, start);
   s.later ??= button("", () => {
@@ -501,6 +502,7 @@ export function chatView(p: Project): HTMLElement {
     s.grown?.observe(s.el);
     noteUnseen(s, seen);
     s.seen = seen;
+    onPage.set(s, made);
     const rail = s.rail;
     const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
     // One in a thread is marked at the message its thread hangs from.
@@ -561,7 +563,7 @@ export function chatView(p: Project): HTMLElement {
     });
   } else {
     noteUnseen(s, seen);
-    s.next = { show, refocus: refocus || !!s.next?.refocus };
+    s.next = { show, refocus: refocus || !!s.next?.refocus, first: made.first };
     // After the rest of the window is drawn, so the time that takes counts as this redraw's.
     queueMicrotask(() => {
       // WebKit's layout after a redraw of the message box can move a reader near the end up. Left so,
@@ -1304,13 +1306,17 @@ function waitToStep(s: Scroller) {
 }
 
 function step(s: Scroller) {
-  const { next } = s;
-  s.next = undefined;
   // One off the page is drawn anew when it comes back.
-  if (!s.el.isConnected) return;
+  if (!s.el.isConnected) return void (s.next = undefined);
+  // Where the reader is comes first: one found to have left the end keeps what `next` would drop (`leaveEnd`).
   regrow(s);
+  const { next } = s;
   if (!next) return;
   rememberScroll(s, true);
+  s.next = undefined;
+  // They left the end while the step waited, and it would take older turns away from around them:
+  // what they have on the page is drawn again instead, with what came in.
+  if (!s.win.atBottom && next.first !== s.win.first) return render();
   // Gone back to the end while the step waited, they follow it instead.
   if (s.win.atBottom) s.fromBottom = s.reading = null;
   else if (s.fromBottom !== null) readEarlier(s);
@@ -1487,6 +1493,20 @@ function fillAbove(s: Scroller) {
   });
 }
 
+/** The window of turns on the page, which a scroller's own `win` is ahead of until the step. */
+const onPage = new WeakMap<Scroller, ListWindow>();
+
+/** The reader isn't at the end any more. A redraw made while they were holds only the newest turns:
+ *  one still waiting for its step hasn't taken the others off the page, so they stay. */
+function leaveEnd(s: Scroller) {
+  const drawn = onPage.get(s);
+  if (s.win.atBottom && s.next && drawn) {
+    const { first, shown, last } = drawn;
+    Object.assign(s.win, { first, shown, last });
+  }
+  s.win.atBottom = false;
+}
+
 function rememberScroll(s: Scroller, beforeLayoutChange = false) {
   const el = s.el;
   // Until the queued restore runs, a reattached box can report its reset position.
@@ -1501,7 +1521,8 @@ function rememberScroll(s: Scroller, beforeLayoutChange = false) {
   s.top = top;
   const atEnd = el.scrollHeight - top - height <= AT_END_PX;
   // The end of a window that stops short of the thread's end isn't the newest message.
-  s.win.atBottom = atEnd && !s.win.last;
+  if (atEnd && !s.win.last) s.win.atBottom = true;
+  else leaveEnd(s);
   s.pinned = atEnd ? s.top : null;
   if (s.win.atBottom) {
     s.unseen = false;
@@ -1537,7 +1558,7 @@ function scroller(id: string): Scroller {
       if (!(e.target as Element | null)?.closest?.("summary")) return;
       made.pinned = null;
       made.anchor = made.below = null;
-      made.win.atBottom = false;
+      leaveEnd(made);
       made.top = el.scrollTop;
     });
     // WebKit can give a picture above the reader its height after the redraw put them back: put
