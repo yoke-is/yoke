@@ -160,7 +160,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       section.id = `settings-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
       const button = btn(label, () => {
         section.scrollIntoView({ block: "start" });
-        held = label;
+        held = section;
         highlight(label);
       });
       button.setAttribute("aria-controls", section.id);
@@ -185,20 +185,22 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   };
   const search = settingsSearch(nav, () => sections, (name, whole) => {
     highlight(name);
-    if (whole) held = name;
+    if (whole) held = sectionNamed(name);
   });
   focusSearch = search.focus;
   el.append(h("div", { class: "settings-layout" }, search.element, content));
   // The sections above the one just opened can still be loading, and WebKit doesn't make up for what they
-  // add: it would push the opened one off the screen. It is held in place until the person does something,
-  // by its heading, since a redraw replaces the sections.
-  let held: string | null = null;
+  // add: it would push the opened one off the screen. It is held in place until the person does something.
+  let held: HTMLElement | null = null;
+  const sectionNamed = (name?: string | null) => sections.find((section) => section.querySelector("h2")!.textContent === name) ?? null;
   const letGo = () => { held = null; };
   // A press from VoiceOver or a script can be a click with no pointer event before it.
   const LETS_GO = ["wheel", "touchstart", "pointerdown", "click", "keydown"] as const;
   for (const type of LETS_GO) document.addEventListener(type, letGo, { capture: true, passive: true });
   const grown = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
-    if (held !== null) sections.find((section) => section.querySelector("h2")?.textContent === held)?.scrollIntoView({ block: "start" });
+    // A redraw replaces most sections: go on with the new one of the same name.
+    if (held && !held.isConnected) held = sectionNamed(held.querySelector("h2")?.textContent);
+    held?.scrollIntoView({ block: "start" });
   });
   grown?.observe(content);
   revealSection = () => {
@@ -210,7 +212,6 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       if (!target.isConnected || requestedSection !== label) return;
       requestedSection = null;
       target.scrollIntoView({ block: "start" });
-      held = label;
       highlight(label);
       const focus = target.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button:not([disabled], .help-ask), select:not([disabled])") ?? target;
       if (focus === target) target.setAttribute("tabindex", "-1");
@@ -218,6 +219,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         if (parent instanceof HTMLDetailsElement) parent.open = true;
       }
       focus.focus({ preventScroll: true });
+      held = target;
     });
   };
   const onScroll = (event: Event) => {
