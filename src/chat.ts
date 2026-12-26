@@ -9,7 +9,8 @@ import { Arrival, SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
 import { threadPostError } from "./agentThreadLogic";
-import { isUnreachable, plainWords, type Project, type UiError } from "./logic";
+import { inBrackets, isKitchenText, kitchenPlain } from "./kitchenWords";
+import { isUnreachable, logLeftOut, plainWords, type Project, type UiError } from "./logic";
 import { workOf } from "./workStateLogic";
 import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
 import { ONE_READING } from "./readingLogic";
@@ -25,7 +26,7 @@ import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
-import { callOwner, isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
+import { callOwner, isGuestIn, joinedIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
 import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
@@ -449,10 +450,8 @@ async function sendToOwnerAgent(p: Project, to: OwnerAgentMention, text: string,
     return false;
   }
   // It went: what follows only shows it sooner than the next look would.
-  if (isGuestIn(p.id)) {
-    const joined = await call<GuestView | null>("guest_view").catch(() => null);
-    if (joined?.room === p.id && state.joined?.room === p.id) state.joined = joined;
-  } else await poll(p.id).catch(() => {});
+  if (isGuestIn(p.id)) await readJoined(p.id);
+  else await poll(p.id).catch(() => {});
   render();
   return true;
 }
@@ -634,7 +633,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
  * them into the work under way, rather than queueing them as a ticket behind it. The host, or an Owner guest through the host's app.
  */
 export async function steerMessage(p: Project, text: string, context?: string): Promise<boolean> {
-  const why = steerRefusal(roleIn(p.id), routeIn(p, text), context, state.joined?.access);
+  const why = steerRefusal(roleIn(p.id), routeIn(p, text), context, joinedIn(p.id)?.access);
   if (typeof why === "string") {
     chat.sendError.set(p.id, callOwner(why, p.id));
     render();
@@ -1022,8 +1021,8 @@ async function deliver(p: Project, to: string, text: string, options: { context?
     const current = chat.threads.get(p.id) ?? [];
     if (!current.some((item) => item.type === e.type && item.id === e.id)) chat.threads.set(p.id, [...current, e]);
   } else {
-    const joined = await call<GuestView | null>("guest_view");
-    if (joined?.room === p.id && state.joined?.room === p.id) state.joined = joined;
+    const joined = await call<GuestView | null>("guest_view", { id: p.id });
+    if (joined?.room === p.id) state.joined = state.joined.map((v) => (v.room === p.id ? joined : v));
   }
   // Before the redraw, so the message is never shown twice.
   taken?.();
@@ -1099,8 +1098,8 @@ export function replaceThread(id: string, events: ChatEvent[]) {
 /** Read a joined project's channels again, after its messages: a message that came since the last
  *  read would show in General until the next one. */
 export async function readJoined(id: string) {
-  const joined = await call<GuestView | null>("guest_view").catch(() => null);
-  if (joined?.room === id && state.joined?.room === id) state.joined = joined;
+  const joined = await call<GuestView | null>("guest_view", { id }).catch(() => null);
+  if (joined?.room === id) state.joined = state.joined.map((v) => (v.room === id ? joined : v));
 }
 
 /** Drop a project's thread once this Mac has left it: joined again, it is read afresh. */
@@ -1213,10 +1212,14 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     // Only a reply poll knows whether a message's replies could be checked.
     if (cmd === "chat_poll") {
       const ids = new Set([id, ...turns(events ?? took.held?.events ?? chat.threads.get(id) ?? []).map((t) => t.id)]);
-      const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
+      const shown = () => JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
+      const before = shown();
       for (const m of ids) chat.pollError.delete(m);
-      for (const [m, why] of errors) chat.pollError.set(m, why);
-      errorsChanged ||= before !== JSON.stringify(errors);
+      for (const [m, why] of errors) {
+        if (isKitchenText(why)) logLeftOut(call, "reply check", why);
+        chat.pollError.set(m, inBrackets(kitchenPlain(why)));
+      }
+      errorsChanged ||= before !== shown();
       for (const [kept, now] of [[chat.stillAsking, polled.still_asking ?? []], [chat.atPrompt, polled.at_prompt ?? []]] as const) {
         errorsChanged ||= JSON.stringify([...(kept.get(id) ?? [])]) !== JSON.stringify(now) || kept === chat.stillAsking && !kept.has(id);
         kept.set(id, new Set(now));
@@ -1233,7 +1236,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     // What Yoke still asks about can't be read: the person is told, as when it asks about nothing.
     chat.stillAsking.set(id, new Set());
     chat.atPrompt.delete(id);
-    for (const t of open(id)) chat.pollError.set(t.id, (e as UiError).message);
+    for (const t of open(id)) chat.pollError.set(t.id, inBrackets((e as UiError).message));
     render(new Arrival(id));
   } finally {
     polling.delete(key);
