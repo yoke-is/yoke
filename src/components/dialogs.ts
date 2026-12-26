@@ -4,7 +4,7 @@
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import { call, refreshProject, render, selectedProject, setMode, showNotice, state, type GuestView } from "../app";
 import { focusSettingsSection } from "../settings";
-import { openMacSetup } from "./macsSection";
+import { OTHER_MACS, openMacSetup } from "./macsSection";
 import { agents, keepAgent } from "../agents";
 import { linearForm } from "./linearDialog";
 import { stopBoard } from "../board";
@@ -631,7 +631,7 @@ function whereAgentsRun(list: HTMLElement): HTMLElement {
     () => {
       closeDialog();
       setMode({ kind: "settings" });
-      focusSettingsSection("Macs");
+      focusSettingsSection(OTHER_MACS);
       openMacSetup();
     },
     "where-tile where-worker",

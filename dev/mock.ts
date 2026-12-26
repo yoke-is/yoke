@@ -111,7 +111,7 @@
 //   idsshown            a host message in the chat has a link for anyone, hidden before Hide hid task,
 //                       epic and PR numbers
 //   media               a reply carries pictures
-//   nodemacs=paired|revoked|fail  Settings → Paired Macs (with signedin): this Mac is already paired, its
+//   nodemacs=paired|revoked|fail  Settings → Macs, paired ones (with signedin): this Mac is already paired, its
 //                       key was revoked but it still holds the pairing, or the list can't be read; default: two other Macs, this one not paired
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
@@ -299,7 +299,7 @@ let mockMachines: Map<string, Record<string, unknown>> | null = null;
 /** Whether this Mac's node is paired (`?nodepaired=`, `?nodemacs=`), or null when it can't be read. Pair and Unpair change it. */
 let mockNodePaired: boolean | null = params.get("nodepaired") === "unknown" ? null
   : ["yes", "stuck"].includes(params.get("nodepaired") ?? "") || ["paired", "revoked"].includes(params.get("nodemacs") ?? "");
-/** Settings → Paired Macs: the server revoked this Mac's key, and it still holds the pairing. */
+/** Settings → Macs, paired with your account: the server revoked this Mac's key, and it still holds the pairing. */
 let mockNodeRevoked = params.get("nodemacs") === "revoked";
 // `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
@@ -3596,7 +3596,7 @@ mockIPC(async (cmd, args) => {
       // `?one-mac`: only this Mac, an 18-core, 128 GiB one: one agent per core.
       if (params.has("one-mac")) return { agents: 8, capacity: 18, complete: true, hosts: [{ host: "local", agents: 8, capacity: 18 }] };
       return { agents: 12, capacity: 48, complete: false, hosts: [{ host: "local", agents: 8, capacity: 36 }, { host: "studio.local", agents: 4, capacity: 12 }, { host: "offline.local", agents: null, capacity: null }] };
-    // Settings → Your Macs: this Mac, a worker with a claimed task, and one that didn't answer.
+    // Settings → Macs, agents and room on each: this Mac, a worker with a claimed task, and one that didn't answer.
     case "fleet_read":
       return [
         { host: "local", problem: null, agents: { working: 3, idle: 1, blocked: 1, other: 0 }, queued: 2, room: 4, capacity: 12, free_memory_percent: 41.2, idle_cpu_percent: 63.8, claimed: [{ agent: "oak", id: "yoke-7k2.4", title: "Fleet view in Settings" }], claims_problem: null },

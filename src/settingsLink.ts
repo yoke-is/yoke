@@ -10,13 +10,20 @@ export const OPEN_SETTINGS_EVENT = "yoke:open-settings";
 /** The headings of Yoke's Settings sections, as each section's h2 reads. */
 export const SETTINGS_SECTIONS = [
   "1Password", "Accounts", "Agents", "Autonomy", "Blogs", "Credits", "Guidelines", "Help", "Idle agents",
-  "Integrations", "Keyboard shortcuts", "Knightwatch reviews", "Memory", "Plow", "Previews from removed projects",
+  "Integrations", "Keyboard shortcuts", "Knightwatch reviews", "Macs", "Memory", "Plow", "Previews from removed projects",
   "Read aloud", "Risk levels", "Shipped chart", "Stop everything", "Text replacements", "Tool paths on this Mac",
-  "Try a bot", "Updates", "Usage limits", "What leaves the Mac", "Your Macs", "Your phone", "Your voice",
+  "Try a bot", "Updates", "Usage limits", "What leaves the Mac", "Your phone", "Your voice",
 ] as const;
 
+/** Headings that became parts of another section, by the name they had: messages, notes and docs
+ *  already written still name them. Each is the part's heading now. */
+export const MOVED_SECTIONS: Record<string, string> = {
+  "Paired Macs": "Macs paired with your account",
+  "Your Macs": "Agents and room on your Macs",
+};
+
 // Longest first, so "Tool paths on this Mac" wins over a shorter heading it starts with.
-const names = [...SETTINGS_SECTIONS].sort((a, b) => b.length - a.length).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+const names = [...SETTINGS_SECTIONS, ...Object.keys(MOVED_SECTIONS)].sort((a, b) => b.length - a.length).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
 // "System Settings → …" is macOS's app, and another product's "Settings → API Keys" names no heading here.
 const PLACE = new RegExp(`(?<!System )Settings (?:→|>) (${names.join("|")})(?![\\w-])`, "g");
 

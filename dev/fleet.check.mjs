@@ -1,4 +1,4 @@
-// Headless check of Settings → Your Macs in the mock: nothing is read until Read is pressed, then
+// Headless check of Settings → Macs, agents and room on each Mac, in the mock: nothing is read until Read is pressed, then
 // each Mac shows its room, agents, queue and claimed tasks, and one that didn't answer shows as
 // unknown with why.
 //   python3 scripts/check-ui.py -- node dev/fleet.check.mjs OUT_DIR
@@ -23,7 +23,7 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Estimate available room' }).count(), 0);
   await section.locator('button.fleet-read').click();
   await section.locator('.fleet-mac').nth(2).waitFor();
-  const macs = await section.locator('.fleet-mac').evaluateAll((els) => els.map((el) => [...el.querySelectorAll('h3, p, li')].map((x) => x.textContent)));
+  const macs = await section.locator('.fleet-mac').evaluateAll((els) => els.map((el) => [...el.querySelectorAll('h4, p, li')].map((x) => x.textContent)));
   assert.deepEqual(macs, [
     ['This Mac', 'Room for about 4 more (runs about 12); memory 41% free, CPU 64% idle', 'Agents: 3 working, 1 idle, 1 blocked; 2 tickets queued', 'Tasks claimed: 1', 'oak task-7k2.4: Fleet view in Settings'],
     ['studio.local', 'Room for about 6 more (runs about 8); memory 70% free, CPU 91% idle', 'Agents: 0 working, 2 idle; 0 tickets queued', 'Tasks claimed: none'],
