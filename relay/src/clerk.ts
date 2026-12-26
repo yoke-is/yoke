@@ -297,6 +297,13 @@ export async function verifiedAddresses(settings: ClerkEnv, user: string, issuer
   return (data.email_addresses ?? []).flatMap((e) => (e.verification?.status === "verified" && e.email_address) || []);
 }
 
+/** The addresses Clerk verified for `user`, banned or locked ones' too, written as invites write them, or
+ *  null when Clerk doesn't know them. Throws ClerkUnavailable as `profile` does. */
+export async function knownAddresses(settings: ClerkEnv, user: string, issuer: string | undefined): Promise<string[] | null> {
+  const data = await clerkUser(settings, user, issuer);
+  return data && (data.email_addresses ?? []).flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
+}
+
 type ClerkUser = {
   id?: string; first_name?: string | null; last_name?: string | null; username?: string | null;
   banned?: boolean; locked?: boolean; primary_email_address_id?: string | null;

@@ -387,6 +387,24 @@ describe.each(["banned", "locked"])("deleting the account of someone Clerk has %
   });
 });
 
+it.each(["deleting their account", "removing them"])("%s ends no invite at a member's unverified account email", async (how) => {
+  const p = await project();
+  const ann = await person("ann");
+  const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    if (!String(input instanceof Request ? input.url : input).endsWith(`/v1/users/${ann.user}`) || init?.method === "DELETE") return answer(input, init);
+    return Response.json({ id: ann.user, first_name: "Ann", primary_email_address_id: "m", email_addresses: [
+      { id: "m", email_address: "someone@work.test", verification: { status: "unverified" } },
+      { id: "p", email_address: "ann@work.test", verification: { status: "verified", strategy: "email_code" } },
+    ] });
+  });
+  await p.join(ann, "viewer");
+  for (const email of ["someone@work.test", "ann@work.test"]) expect((await p.invite(email)).status).toBe(201);
+  if (how === "removing them") expect((await p.rooms("DELETE", `/members/${ann.user}`)).status).toBe(204);
+  else await deleteAccount(ann);
+  expect(await sql(p, "SELECT address FROM address_invites")).toEqual([{ address: "someone@work.test" }]);
+});
+
 describe("a member whose own list couldn't be reached as they joined", () => {
   const listed = (who: Someone) => runInDurableObject(directory(who), (_, ctx) => ctx.storage.sql.exec<{ room: string }>("SELECT room FROM listed").toArray().map((r) => r.room));
   const unlisted = async (p: Project) => (await sql<{ id: string }>(p, "SELECT id FROM unlisted")).map((r) => r.id);
@@ -442,9 +460,21 @@ describe("a member whose own list couldn't be reached as they joined", () => {
     s.ws.close();
   });
 
-  it("is forgotten with a removal", async () => {
-    const { p, ann } = await joined();
+  it.each(["before", "after"])("has their name scrubbed from the log when they are removed and delete their account %s the next try", async (when) => {
+    const { p, ann, failing, retry } = await joined();
+    const names = () => sql(p, "SELECT data FROM events WHERE kind = 'member' AND ref = ? AND json_extract(data, '$.name') IS NOT NULL", ann.user);
     expect((await p.rooms("DELETE", `/members/${ann.user}`)).status).toBe(204);
+    expect(await names()).not.toEqual([]);
+    failing.mockRestore();
+    if (when === "before") await deleteAccount(ann);
+    await retry();
+    if (when === "after") {
+      // Noted for the deletion alone, however often they list their projects.
+      expect((await call(ann, "GET", "/api/projects")).body).toMatchObject({ projects: [] });
+      expect(await listed(ann)).toEqual([]);
+      await deleteAccount(ann);
+    }
+    expect(await names()).toEqual([]);
     expect(await unlisted(p)).toEqual([]);
   });
 
