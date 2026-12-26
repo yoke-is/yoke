@@ -2504,3 +2504,26 @@ fn a_no_to_a_private_remote_leaves_no_row_of_a_task_that_ends_then() {
         assert_eq!(r.shown()["not_saved"], json!([]), "{fails}");
     }
 }
+
+#[test]
+fn a_no_to_another_remote_hides_no_row_of_a_task_that_ends() {
+    let mut r = project(private, NEVER_AGAIN);
+    let (mut a, b) = (r.worker("a1"), r.worker("b1"));
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let one = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &one);
+    wait_for("the push to be noted", &|| r.log_count("work.saved") == 1);
+    assert_eq!(r.may_go("n", false)["ok"], true);
+    looks(&mut s);
+    // No look gets as far as the new remote while two agents share the folder.
+    fs::rename(&b.folder, r.at("aside")).unwrap();
+    std::os::unix::fs::symlink(&a.folder, &b.folder).unwrap();
+    let other = r.at("other.git").to_string_lossy().into_owned();
+    git(&a.folder, &["remote", "set-url", "origin", &other]);
+    commit(&a.folder, "two");
+    s.sees_why(&mut r, "Another agent works in the same folder");
+    lost(&r, &mut s, &a, "t-1", 1);
+    looks(&mut s);
+    assert!(r.why().contains("Another agent works"), "{}", r.shown());
+}

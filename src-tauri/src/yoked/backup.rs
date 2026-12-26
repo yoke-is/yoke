@@ -292,12 +292,11 @@ impl Backup {
         let file = dir.join(BACKUP_FILE);
         let saved = match std::fs::read(&file) {
             Ok(b) => serde_json::from_slice(&b).or_else(|e| {
-                let aside = dir.join(format!("{BACKUP_FILE}.bad-{}", ulid::Ulid::new()));
-                std::fs::rename(&file, &aside)?;
-                eprintln!(
-                    "yoked: {BACKUP_FILE} didn't read ({e}); kept as {}",
-                    aside.display()
-                );
+                // The file itself stays until the new one replaces it: with neither, it would look as if
+                // nobody had answered anything.
+                let aside = format!("{BACKUP_FILE}.bad-{}", ulid::Ulid::new());
+                write_atomic(dir, &aside, &b)?;
+                eprintln!("yoked: {BACKUP_FILE} didn't read ({e}); kept as {aside}");
                 Ok::<_, io::Error>(Saved {
                     lost: true,
                     ..Saved::default()
@@ -1199,7 +1198,7 @@ fn settle(shared: &Arc<Shared>, since: Option<Instant>) {
             t.unsaved = all;
         }
         // They said no before it was settled, whatever its row said by then.
-        let declined = t.over.is_none() && s.backup.declined(&t.project);
+        let declined = t.over.is_none() && (left || gave_up) && s.backup.declined(&t.project);
         if (left || gave_up) && !declined {
             let why = ended(&s, &id);
             if let Some(said) = s.backup.because(&id, Some(why), false) {
