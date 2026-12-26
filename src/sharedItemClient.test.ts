@@ -182,8 +182,16 @@ const closeButton = () => dialog().querySelector<HTMLButtonElement>('button[aria
 async function signedInNonMember(standing: string, ...after: typeof answers) {
   answers = [() => new Response(JSON.stringify({ sealed: (globalThis as { __seal?: string }).__seal }), { status: 200 }), notMember, json({ status: standing }), ...after];
   await open();
-  await vi.waitFor(() => expect(link("Open in browser")).toBeDefined());
-  signIn(link("Open in browser")!);
+  // An audit log's page has no links beside its title: a reader signs in from the prompt Post opens.
+  if (String(snapshot?.id).startsWith("audit:")) {
+    await vi.waitFor(() => expect(button("Post")).toBeDefined());
+    const prompt = pressPost();
+    signIn(prompt.querySelector("a")!);
+    prompt.close();
+  } else {
+    await vi.waitFor(() => expect(link("Open in browser")).toBeDefined());
+    signIn(link("Open in browser")!);
+  }
   await vi.waitFor(() => expect(calls.some((c) => c.url === JOIN)).toBe(true));
 }
 
@@ -405,7 +413,7 @@ async function signedInMember() {
   await open();
   await vi.waitFor(() => expect(link("Sign up or log in")).toBeDefined());
   signIn(link("Sign up or log in")!);
-  await vi.waitFor(() => expect(link("Open in app")).toBeDefined());
+  await vi.waitFor(() => expect(document.querySelector(".reply button")).not.toBeNull());
 }
 
 it("a signed-in member's reply goes to the project's chat, sealed with the link's key, and shows as sent", async () => {
@@ -558,6 +566,65 @@ it("a reply the host's Yoke wouldn't read is kept to copy, with the note to open
   expect(replyBox().value).toBe("Only for links");
   expect(sent()).toEqual([]);
   expect(link("Open in app")).toBeDefined();
+});
+
+// Yoke shows the audit log to the host alone, so its page can't send a reader there.
+it.each(["audit:log", "audit:entry"])("on a shared %s, says to come back to the link to reply, never to open Yoke", async (id) => {
+  snapshot = { kind: "message", id, title: "Audit log for Fixture", text: item.text };
+  await signedInNonMember("requested");
+  await vi.waitFor(() => expect(status()).toBe("Requested: the owner and Admins will see it in Yoke."));
+  expect(pressPost().querySelector("p")!.textContent).toBe("Requested: the owner and Admins will see it in Yoke. Once you're in, come back to this link to reply.");
+
+  vi.resetModules();
+  calls.length = 0;
+  await signedInNonMember("waiting");
+  await vi.waitFor(() => expect(status()).toBe("Waiting for the owner to let you in."));
+  expect(pressPost().querySelector("p")!.textContent).toBe("Waiting for the owner to let you in. Once you're in, come back to this link to reply.");
+
+  vi.resetModules();
+  calls.length = 0;
+  await signedInNonMember("member");
+  await vi.waitFor(() => expect(status()).toBe("This account is already in the project. Come back to this link to reply."));
+  expect(pressPost().querySelector("p")!.textContent).toBe("This account is already in the project. Come back to this link to reply.");
+
+  // Listed, but the relay couldn't be asked how.
+  vi.resetModules();
+  calls.length = 0;
+  await signedInNonMember("none", json({ error: "already_member" }, 409), json({}, 500));
+  const prompt = pressPost();
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(prompt.querySelector("p")!.textContent).toBe("This account is already listed in the project. Come back to this link to reply."));
+});
+
+it("on a shared audit log whose room takes no replies, says only that the draft is kept", async () => {
+  snapshot = { kind: "message", id: "audit:log", title: "Audit log for Fixture", text: item.text };
+  await signedInMember();
+  replyBox().value = "Who approved this?";
+  answers = [() => new Response(JSON.stringify({ error: "no_host_app" }), { status: 409 })];
+  postButton().click();
+  await vi.waitFor(() => expect(document.querySelector("#reply-note")?.textContent).toBe("Your draft is kept here to copy."));
+  expect(replyBox().value).toBe("Who approved this?");
+  expect(replyBox().readOnly).toBe(true);
+});
+
+it("a shared message still says to open it in Yoke in each of those places", async () => {
+  snapshot = { kind: "message", id: "01MA2D3NMW0YXYXP3V0H4ASCWP", title: "A message", text: item.text };
+  await signedInNonMember("requested");
+  await vi.waitFor(() => expect(status()).toBe("Requested: the owner and Admins will see it in Yoke."));
+  expect(pressPost().querySelector("p")!.textContent).toBe("Requested: the owner and Admins will see it in Yoke. Once you're in, open this item in Yoke to reply.");
+
+  vi.resetModules();
+  calls.length = 0;
+  await signedInNonMember("member");
+  await vi.waitFor(() => expect(status()).toBe("This account is already in the project. Open this item in Yoke."));
+
+  vi.resetModules();
+  calls.length = 0;
+  await signedInMember();
+  replyBox().value = "Only for links";
+  answers = [() => new Response(JSON.stringify({ error: "no_host_app" }), { status: 409 })];
+  postButton().click();
+  await vi.waitFor(() => expect(document.querySelector("#reply-note")?.textContent).toBe("Your draft is kept here to copy. To post it, open this item in Yoke."));
 });
 
 const MSG = "01MA2D3NMW0YXYXP3V0H4ASCWP";

@@ -349,6 +349,8 @@ try {
   await auditMember.getByRole("textbox", { name: "Reply" }).fill("Who approved this?");
   await auditMember.getByRole("button", { name: "Post", exact: true }).click();
   await posted;
+  // This room takes no replies either, and the note doesn't send the reader to Yoke for the log.
+  await auditMember.getByText("Your draft is kept here to copy.", { exact: true }).waitFor();
   await auditMember.screenshot({ path: join(directory, "audit-log.png") });
 
   // Hide sensitive data on: a signed-in member reads the full text, everyone else the hidden copy.
