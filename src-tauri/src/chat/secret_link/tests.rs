@@ -569,6 +569,37 @@ fn stop_holds_a_request_and_a_refused_link_leaves_only_a_reason() {
 }
 
 #[test]
+fn a_request_that_waits_says_why_beside_it() {
+    let d = desk();
+    let held = d.dir().join("claimed/s.md.held");
+    // Stop comes while the link is being made.
+    *d.links.answer.lock().unwrap() = Some(LinkRefusal::Stopped);
+    d.ask(
+        "s.md",
+        r#"{"from":"AD","asked":"msg-ask","message":"msg-news"}"#,
+    );
+    let said = fs::read_to_string(&held).unwrap();
+    assert_eq!(said.trim_end(), crate::chat::HOLD);
+    *d.links.answer.lock().unwrap() = None;
+    // The log can't be read, so the link isn't handed over yet.
+    let audit = d.rig.bridge.store().dir().join("audit");
+    let log = audit.join(format!("{}.jsonl", d.p.id));
+    let kept = fs::read(&log).unwrap();
+    fs::remove_file(&log).unwrap();
+    fs::create_dir(&log).unwrap();
+    let _ = d.t.outbox(&d.rig.bridge, &d.p.id);
+    let said = fs::read_to_string(&held).unwrap();
+    assert!(
+        said.starts_with("Yoke hasn't finished with this: "),
+        "{said}"
+    );
+    fs::remove_dir(&log).unwrap();
+    fs::write(&log, kept).unwrap();
+    d.t.outbox(&d.rig.bridge, &d.p.id).unwrap();
+    assert!(d.beside("s.md.link").is_some() && !held.exists());
+}
+
+#[test]
 fn a_link_the_log_cant_enter_isnt_handed_over_and_one_read_twice_is_entered_once() {
     let d = desk();
     let post = Outgoing {

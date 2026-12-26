@@ -2794,16 +2794,20 @@ impl KitchenBridge {
         Ok(())
     }
 
-    /// Finished files in the project's outbox on the sous's machine, by name.
-    pub fn poll_outbox(&self, project: &Project) -> Result<Vec<Outgoing>> {
+    /// Finished files in the project's outbox on the sous's machine, by name, and what kept another
+    /// one there from being claimed: those read go on without it.
+    pub fn poll_outbox(&self, project: &Project) -> Result<(Vec<Outgoing>, Option<BridgeError>)> {
         check_id(&project.id)?;
         let script = format!("set -- {}\n{OUTBOX_POLL_SCRIPT}", sh_quote(&project.id));
         let out = self.run_script(&project.kitchen.host, &script)?;
-        Ok(parse_files(&out.stdout)
+        let unclaimed = (!out.success())
+            .then(|| BridgeError::Failed(format!("reading the outbox: {}", out.stderr.trim())));
+        let files = parse_files(&out.stdout)
             .into_iter()
             .filter(|(f, _)| outbox_name(f))
             .map(|(file, text)| Outgoing { file, text })
-            .collect())
+            .collect();
+        Ok((files, unclaimed))
     }
 
     /// Leave the sender of outbox file `file` a note beside it saying why Yoke holds it or didn't
@@ -3534,17 +3538,45 @@ done
 /// ack moves even if the Concierge writes the same name again; that one waits for the next poll.
 /// Claimed files are printed until acked, oldest first by when they were written (a rename keeps
 /// that time): agents name them with `mktemp`, so their names say nothing of their order, and an
-/// answer must not go out before the post it answers. `outbox_name` allows no space or newline
-/// in a name, so `ls` lists one per line. Each look, at an empty outbox too, deletes the secret
-/// links left for agents more than a day ago.
+/// answer must not go out before the post it answers. A file `outbox_name` refuses, or whose text
+/// would break up what this prints, can't be sent:
+/// it goes to `sent/` with a `.why`. None that is left has a space or newline in its name, so `ls`
+/// lists one per line. One that can't be claimed holds back none of the others. Each look, at an
+/// empty outbox too, deletes the secret links left for agents more than a day ago.
 const OUTBOX_POLL_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; c="$d/claimed"
 [ -d "$d" ] || exit 0
 mkdir -p "$c" || exit 1
 find "$c" "$d/sent" -maxdepth 1 -name '*.md.link' -mmin +1440 -exec rm -f {} + 2>/dev/null
-for f in "$d"/*.md; do
+# In any other locale A-Z can take in accented letters too.
+LC_ALL=C; export LC_ALL
+mark=$(printf '\036YOKE-FILE ')
+bad=0
+for f in "$d"/*.md "$c"/*.md; do
   [ -f "$f" ] || continue
-  [ -e "$c/${f##*/}" ] || mv "$f" "$c/" || exit 1
+  n=${f##*/}; no=
+  case $n in *[!A-Za-z0-9._-]*) no=name ;; esac
+  [ ${#n} -le 128 ] || no=name
+  if [ "$no" ]; then
+    no="Yoke takes no file with this name. Use only letters, digits, '.', '-' and '_', at most 128 characters with the .md, and post it again."
+  elif grep -q "$mark" "$f"; then
+    no="its text holds the mark Yoke puts between files (the control character 0x1E, then YOKE-FILE). Take it out and post it again."
+  fi
+  # Its name is taken by one still claimed: it waits until that has gone.
+  [ "$f" = "$c/$n" ] || [ ! -e "$c/$n" ] || continue
+  # Another read may have moved it meanwhile.
+  if [ "$no" ]; then
+    if mkdir -p "$d/sent" && mv -f "$f" "$d/sent/"; then
+      rm -f "$d/sent/$n.msg" "$d/sent/$n.link"
+      printf 'Not sent: %s\n' "$no" > "$d/sent/$n.why" || bad=1
+    elif [ -f "$f" ]; then
+      bad=1
+    fi
+    continue
+  fi
+  [ "$f" = "$c/$n" ] || mv "$f" "$c/" || [ ! -f "$f" ] || bad=1
 done
+# A note goes with its file, however the file went.
+for f in "$c"/*.held; do [ -e "${f%.held}" ] || rm -f "$f"; done
 ls -1tr "$c" | while IFS= read -r n; do
   case $n in *.md) ;; *) continue ;; esac
   f="$c/$n"
@@ -3553,6 +3585,7 @@ ls -1tr "$c" | while IFS= read -r n; do
   cat "$f"
   printf '\n\036YOKE-END\n'
 done
+exit $bad
 "#;
 
 /// Short, so an asleep Mac holds up the presence loop (and Stop) only briefly.
@@ -4704,6 +4737,7 @@ pub(crate) mod tests {
                 .bridge
                 .poll_outbox(&project)
                 .unwrap()
+                .0
                 .into_iter()
                 .map(|o| (o.file, o.text))
                 .collect();
@@ -4717,6 +4751,73 @@ pub(crate) mod tests {
                 "{host}"
             );
         }
+    }
+
+    #[test]
+    fn an_outbox_file_yoke_cannot_take_says_why_and_holds_back_no_other() {
+        let rig = Rig::new();
+        let project = rig.project(LOCAL, "chef", "/work/here");
+        let d = rig.dir.path().join(".yoke/outbox").join(&project.id);
+        fs::create_dir_all(d.join("claimed")).unwrap();
+        fs::write(d.join("claimed/z.md"), "claimed before").unwrap();
+        let long = format!("{}.md", "l".repeat(130));
+        for name in ["my post.md", &long, "résumé.md", "claimed/old post.md"] {
+            fs::write(d.join(name), "never read").unwrap();
+        }
+        fs::write(d.join("split.md"), "one\n\x1eYOKE-FILE b.md\ntwo").unwrap();
+        // As when Yoke is started from a terminal, or the other Mac sets a language.
+        let read = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!("set -- {}\n{OUTBOX_POLL_SCRIPT}", project.id),
+            ])
+            .env("HOME", rig.dir.path())
+            .env("LC_ALL", "en_US.UTF-8")
+            .output()
+            .unwrap();
+        assert!(read.status.success(), "{read:?}");
+        assert!(
+            !d.join("claimed/résumé.md").exists(),
+            "claimed, and never read"
+        );
+        let files = || {
+            let (read, unclaimed) = rig.bridge.poll_outbox(&project).unwrap();
+            let names: Vec<String> = read.into_iter().map(|o| o.file).collect();
+            (names, unclaimed.map(|e| e.to_string()))
+        };
+        assert_eq!(files(), (vec!["z.md".into()], None));
+        for name in ["my post.md", "old post.md", &long, "résumé.md", "split.md"] {
+            assert!(d.join("sent").join(name).exists(), "{name}");
+            let why = fs::read_to_string(d.join("sent").join(format!("{name}.why"))).unwrap();
+            assert!(why.starts_with("Not sent: "), "{why}");
+        }
+        // A name used before: the refused file waits for the claimed one, and a sent one's message
+        // id and secret link aren't left beside it.
+        fs::write(d.join("sent/z.md.msg"), "m1").unwrap();
+        fs::write(d.join("sent/z.md.link"), "a link").unwrap();
+        fs::write(d.join("z.md"), "one\x1eYOKE-FILE two").unwrap();
+        assert_eq!(files(), (vec!["z.md".into()], None));
+        assert!(d.join("z.md").exists() && !d.join("sent/z.md").exists());
+        fs::rename(d.join("claimed/z.md"), d.join("sent/z.md")).unwrap();
+        assert_eq!(files(), (vec![], None));
+        assert!(d.join("sent/z.md.why").exists() && !d.join("sent/z.md.msg").exists());
+        assert!(!d.join("sent/z.md.link").exists());
+        fs::write(d.join("claimed/z.md"), "claimed before").unwrap();
+        // One that can't be moved: what was claimed is read all the same.
+        let set = |mode| {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&d, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        // The control character alone breaks nothing up.
+        fs::write(d.join("a.md"), "stays \x1e whole").unwrap();
+        set(0o555);
+        let (read, unclaimed) = files();
+        set(0o755);
+        assert_eq!(read, ["z.md"]);
+        assert!(unclaimed.unwrap().contains("reading the outbox: "));
+        let (read, _) = rig.bridge.poll_outbox(&project).unwrap();
+        let a = read.iter().find(|o| o.file == "a.md").unwrap();
+        assert_eq!((read.len(), a.text.as_str()), (2, "stays \x1e whole"));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use crate::bridge::{BridgeError, KitchenBridge, OutboxNote, Outgoing, Reply, Result};
 use crate::store::Project;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -972,8 +972,9 @@ pub struct Threads {
     /// Held-handoff notes known to be in their thread (thread/note id), so a handoff that stays
     /// held is checked against the file once per run, not on every poll.
     held_notes: Mutex<HashSet<String>>,
-    /// Held outbox posts whose sender has its note beside the file (project/file/run of posts).
-    outbox_notes: Mutex<HashSet<String>>,
+    /// Why each held outbox post (project/file) waits, as last left beside it, and whether that
+    /// note was written.
+    outbox_notes: Mutex<HashMap<String, (String, bool)>>,
     /// Names of attached sketches the Library takes only once they are sent, by their pictures.
     sketch_names: Mutex<HashMap<PathBuf, String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
@@ -1008,6 +1009,49 @@ pub struct Threads {
     read: std::sync::atomic::AtomicU64,
 }
 
+/// What a sender is told of a post Stop or an automatic review holds back. Both can at once, and
+/// either can start while the outbox is read, so it names both.
+const HOLD: &str = "Yoke is holding this while everything is stopped or an automatic review of this project may still be running. Yoke takes it up after that, so don't post it again.";
+
+/// What a sender is told of a post that `error` kept from being finished.
+fn unfinished(error: &BridgeError) -> String {
+    format!("Yoke hasn't finished with this: {error}. It tries again each time it reads the outbox, so don't post it again.")
+}
+
+/// Whether `error` means the Mac asked didn't answer.
+fn silent(error: &BridgeError) -> bool {
+    matches!(error, BridgeError::Unreachable(_) | BridgeError::Timeout(_))
+}
+
+/// Where one read of the outbox leaves a file it claimed.
+enum Left {
+    /// Nothing has settled it: only an error that ended the read leaves one so.
+    Unsettled,
+    /// Still claimed, and why.
+    Waits(String),
+    /// Moved to `sent/`.
+    Gone,
+}
+
+/// Every file one read of the outbox claimed.
+struct Claimed(BTreeMap<String, Left>);
+
+impl Claimed {
+    fn new(posts: &[Outgoing]) -> Self {
+        Self(
+            (posts.iter())
+                .map(|post| (post.file.clone(), Left::Unsettled))
+                .collect(),
+        )
+    }
+    fn waits(&mut self, file: &str, why: impl Into<String>) {
+        self.0.insert(file.into(), Left::Waits(why.into()));
+    }
+    fn gone(&mut self, file: &str) {
+        self.0.insert(file.into(), Left::Gone);
+    }
+}
+
 impl Threads {
     pub fn new(app_dir: &Path) -> Self {
         Threads {
@@ -1023,7 +1067,7 @@ impl Threads {
             looks: Mutex::new(HashMap::new()),
             uncancelled: Mutex::new(HashSet::new()),
             held_notes: Mutex::new(HashSet::new()),
-            outbox_notes: Mutex::new(HashSet::new()),
+            outbox_notes: Mutex::new(HashMap::new()),
             sketch_names: Mutex::new(HashMap::new()),
             remote_activity: Mutex::new(HashMap::new()),
             local_activity: Mutex::new(HashMap::new()),
@@ -2513,10 +2557,14 @@ impl Threads {
         let _done = Done(self, key, thread);
         let mut errors = Vec::new();
         if let Ok(project) = bridge.store().get_project(thread) {
-            let read = self.poll_outbox(bridge, thread, &project, held, deliver);
+            let (read, unclaimed) = match self.poll_outbox(bridge, thread, &project, held, deliver)
+            {
+                Ok(unclaimed) => (Ok(()), unclaimed.map_or(Ok(()), Err)),
+                Err(error) => (Err(error), Ok(())),
+            };
             // The inboxes are on the same Mac: one that just didn't answer isn't asked again.
             let left = match read {
-                Err(BridgeError::Unreachable(_) | BridgeError::Timeout(_)) => Ok(()),
+                Err(ref error) if silent(error) => Ok(()),
                 _ => self.send_answers(bridge, &project, deliver),
             };
             let directory = if read.is_ok() {
@@ -2524,7 +2572,7 @@ impl Threads {
             } else {
                 Ok(())
             };
-            let failed: Vec<_> = [read, left, directory]
+            let failed: Vec<_> = [read, unclaimed, left, directory]
                 .into_iter()
                 .filter_map(|done| Some(done.err()?.to_string()))
                 .collect();
@@ -2555,6 +2603,9 @@ impl Threads {
         }
     }
 
+    /// Reads the project's outbox and sends what it holds. Every file read has gone when this
+    /// returns, or has a note beside it saying why it waits (`note_held`). Answers with what kept a
+    /// file from being claimed, which holds back nothing else.
     fn poll_outbox(
         &self,
         bridge: &KitchenBridge,
@@ -2562,6 +2613,86 @@ impl Threads {
         project: &Project,
         held: bool,
         deliver: &dyn Fn() -> bool,
+    ) -> Result<Option<BridgeError>> {
+        let (posts, unclaimed) = bridge.poll_outbox(project)?;
+        let mut claimed = Claimed::new(&posts);
+        // One whose file left some other way is dropped: a later file of its name gets its own.
+        self.outbox_notes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|key, _| {
+                (key.strip_prefix(&format!("{}/", project.id)))
+                    .is_none_or(|file| claimed.0.contains_key(file))
+            });
+        let done = self.send_outbox(bridge, thread, project, held, deliver, posts, &mut claimed);
+        // The notes go to the Mac the posts came from. Once one gets no answer, the rest wait for the
+        // next read. An error in `done` isn't reason enough: a slow `kitchen` gives the same one.
+        let mut answers = true;
+        for (file, left) in claimed.0 {
+            let why = match (left, &done) {
+                (Left::Gone, _) => {
+                    self.forget_held(project, &file);
+                    continue;
+                }
+                (Left::Waits(why), _) => why,
+                (Left::Unsettled, Err(error)) => unfinished(error),
+                (Left::Unsettled, Ok(())) => continue,
+            };
+            answers = answers && self.note_held(bridge, project, &file, &why);
+        }
+        done.map(|()| unclaimed)
+    }
+
+    /// Leaves `why` beside `project`'s outbox file `file`, which Yoke still holds: once, and again
+    /// when the reason changes or the last note couldn't be left. Stop doesn't hold it back: it
+    /// sends nothing and starts no one, and without it a held file looks like a lost one. False when
+    /// that Mac didn't answer.
+    fn note_held(&self, bridge: &KitchenBridge, project: &Project, file: &str, why: &str) -> bool {
+        let key = format!("{}/{file}", project.id);
+        let mut noted = self.outbox_notes.lock().unwrap_or_else(|e| e.into_inner());
+        let said = noted.get(&key).filter(|(said, _)| said == why);
+        let again = match said {
+            Some((_, true)) => return true,
+            said => said.is_some(),
+        };
+        // Known before the write, so a slow Mac holds this up for no other project.
+        noted.insert(key.clone(), (why.into(), false));
+        drop(noted);
+        match bridge.note_outbox(project, file, OutboxNote::Held, why) {
+            Ok(()) => {
+                let mut noted = self.outbox_notes.lock().unwrap_or_else(|e| e.into_inner());
+                noted.insert(key, (why.into(), true));
+                true
+            }
+            Err(error) => {
+                if !again {
+                    crate::report::record(&format!(
+                        "a held outbox post's note could not be left: {error}"
+                    ));
+                }
+                !silent(&error)
+            }
+        }
+    }
+
+    /// `file` has gone, and its note with it: a later file of that name gets its own.
+    fn forget_held(&self, project: &Project, file: &str) {
+        self.outbox_notes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&format!("{}/{file}", project.id));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_outbox(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        project: &Project,
+        held: bool,
+        deliver: &dyn Fn() -> bool,
+        read: Vec<Outgoing>,
+        claimed: &mut Claimed,
     ) -> Result<()> {
         let mut posts = Vec::new();
         // Read once: an unreadable project list holds back only Plow handoffs, which stay in
@@ -2572,9 +2703,10 @@ impl Threads {
                 .is_some_and(|p| p.id == project.id)
         });
         let mut held_back = false;
-        for post in bridge.poll_outbox(project)? {
+        for post in read {
             if let Some((alias, body)) = plow_request(&post.text) {
                 if !deliver() {
+                    claimed.waits(&post.file, HOLD);
                     if held {
                         let id = format!("{}{}-held", crate::audit::PLOW_HANDOFF, post.file);
                         let key = format!("{thread}/{id}");
@@ -2608,6 +2740,7 @@ impl Threads {
                 }
                 let Some(concierge) = concierge.as_ref().ok().copied() else {
                     held_back = true;
+                    claimed.waits(&post.file, "Yoke is holding this handoff: it couldn't read its list of projects, and only the Concierge's project can hand off. It tries again each time it reads the outbox, so don't post it again.");
                     continue;
                 };
                 let id = format!("{}{}", crate::audit::PLOW_HANDOFF, post.file);
@@ -2645,7 +2778,8 @@ impl Threads {
                             )?;
                         }
                     }
-                    bridge.ack_outbox(project, &[post.file])?;
+                    bridge.ack_outbox(project, std::slice::from_ref(&post.file))?;
+                    claimed.gone(&post.file);
                     continue;
                 }
                 let fresh = {
@@ -2698,7 +2832,8 @@ impl Threads {
                     };
                     self.record(thread, &event(&id, "note", text.into()))?;
                 }
-                bridge.ack_outbox(project, &[post.file])?;
+                bridge.ack_outbox(project, std::slice::from_ref(&post.file))?;
+                claimed.gone(&post.file);
             } else {
                 posts.push(post);
             }
@@ -2719,7 +2854,12 @@ impl Threads {
             for mut post in posts {
                 if post.text.starts_with(memory::MARKER) {
                     // It writes to the project server, so it waits for Resume like a request.
-                    if !deliver() || memory_waits {
+                    if !deliver() {
+                        claimed.waits(&post.file, HOLD);
+                        continue;
+                    }
+                    if memory_waits {
+                        claimed.waits(&post.file, "Yoke is holding this memory request behind an earlier one that hasn't been saved yet. It goes after that one, so don't post it again.");
                         continue;
                     }
                     let known = |name: &str| match agent::member(bridge, project, name) {
@@ -2737,6 +2877,7 @@ impl Threads {
                         Ok(()) => files.push(post.file),
                         Err(error) => {
                             memory_waits = true;
+                            claimed.waits(&post.file, unfinished(&error));
                             failed.get_or_insert(error);
                         }
                     }
@@ -2745,12 +2886,14 @@ impl Threads {
                 if post.text.starts_with(secret_link::MARKER) {
                     // It puts an item on the relay, so it waits for Resume.
                     if !deliver() {
+                        claimed.waits(&post.file, HOLD);
                         continue;
                     }
                     match self.agent_link(bridge, project, &post, deliver) {
                         Ok(true) => files.push(post.file),
-                        Ok(false) => {}
+                        Ok(false) => claimed.waits(&post.file, HOLD),
                         Err(error) => {
+                            claimed.waits(&post.file, unfinished(&error));
                             failed.get_or_insert(error);
                         }
                     }
@@ -2759,6 +2902,7 @@ impl Threads {
                 if post.text.starts_with(crate::prompt_route::MARKER) {
                     // It presses a key on an agent's screen, so it waits for Resume.
                     if !deliver() {
+                        claimed.waits(&post.file, HOLD);
                         continue;
                     }
                     match crate::prompt_route::settle(bridge, project, &post, deliver) {
@@ -2775,8 +2919,9 @@ impl Threads {
                             files.push(post.file);
                         }
                         // Stop came while it was being carried out: it waits for Resume too.
-                        Err(_) if !deliver() => {}
+                        Err(_) if !deliver() => claimed.waits(&post.file, HOLD),
                         Err(error) => {
+                            claimed.waits(&post.file, unfinished(&error));
                             failed.get_or_insert(error);
                         }
                     }
@@ -2784,8 +2929,9 @@ impl Threads {
                 }
                 if post.text.starts_with(reaction::MARKER) {
                     // Checking its sender can read the roster on another Mac, so it waits for
-                    // Resume, unnoted: it only shows on its message once read.
+                    // Resume. The chat says nothing of it: it only shows on its message once read.
                     if !deliver() {
+                        claimed.waits(&post.file, HOLD);
                         continue;
                     }
                     let known = |name: &str| match agent::member(bridge, project, name) {
@@ -2795,7 +2941,9 @@ impl Threads {
                     match self.agent_reaction(thread, &post.text, &known) {
                         Ok(_) => files.push(post.file),
                         Err(error) => {
-                            failed.get_or_insert(error.into());
+                            let error = BridgeError::from(error);
+                            claimed.waits(&post.file, unfinished(&error));
+                            failed.get_or_insert(error);
                         }
                     }
                     continue;
@@ -2804,6 +2952,7 @@ impl Threads {
                 let mut asked = None;
                 if post.text.starts_with(agent::MARKER) {
                     if !deliver() {
+                        claimed.waits(&post.file, HOLD);
                         if let Err(error) = self.held_agent_note(thread, &post) {
                             failed.get_or_insert(error);
                         }
@@ -2817,9 +2966,17 @@ impl Threads {
                         from = cook;
                     } else {
                         match self.agent_outbox(bridge, project, &post, deliver) {
-                            Ok(true) => self.held_agent_sent(thread, &post),
-                            Ok(false) => continue,
+                            Ok(agent::Outcome::Settled) => self.held_agent_sent(thread, &post),
+                            Ok(agent::Outcome::Stopped) => {
+                                claimed.waits(&post.file, HOLD);
+                                continue;
+                            }
+                            Ok(agent::Outcome::Paused) => {
+                                claimed.waits(&post.file, agent::paused_hold());
+                                continue;
+                            }
                             Err(error) => {
+                                claimed.waits(&post.file, unfinished(&error));
                                 failed.get_or_insert(error);
                                 continue;
                             }
@@ -2845,6 +3002,7 @@ impl Threads {
                         none => match crate::channels::view(bridge.store().dir(), thread) {
                             Ok(view) => none.insert(view),
                             Err(error) => {
+                                claimed.waits(&post.file, unfinished(&error));
                                 failed.get_or_insert(error);
                                 continue;
                             }
@@ -2884,6 +3042,9 @@ impl Threads {
                                 let request = (post.file.as_str(), None);
                                 agent::tell_session(bridge, project, from, request, &why, deliver);
                                 files.push(post.file);
+                            } else {
+                                // It won't go out as it stands, so waiting is no use.
+                                claimed.waits(&post.file, format!("Yoke can't post this as it stands: {why}. Post a corrected one under another file name."));
                             }
                             continue;
                         }
@@ -2928,6 +3089,7 @@ impl Threads {
                         Ok(()) => true,
                         Err(error) => {
                             files.retain(|f| f != file);
+                            claimed.waits(file, unfinished(&error));
                             failed.get_or_insert(error);
                             false
                         }
@@ -2938,6 +3100,7 @@ impl Threads {
             };
             // Every file read is recorded now; one a failed move leaves won't show twice.
             bridge.ack_outbox_noting(project, &files, &ids)?;
+            files.iter().for_each(|file| claimed.gone(file));
         }
         if let Some(error) = failed {
             return Err(error);
@@ -6587,6 +6750,11 @@ exit 5
         assert!(!events.iter().any(|e| matches!(e, Event::Bot { .. })));
         assert!(!calls.exists());
         assert!(!outbox.join("sent/a-work.md").exists());
+        let held = fs::read_to_string(outbox.join("claimed/a-work.md.held")).unwrap();
+        assert!(
+            held.contains("couldn't read its list of projects"),
+            "{held}"
+        );
     }
 
     #[test]
