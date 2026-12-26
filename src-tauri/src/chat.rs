@@ -19,7 +19,7 @@ pub(crate) use activity::OBSERVED_NOTE;
 pub(crate) use front_desk::HANDOFF;
 pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
-pub(crate) use agent::{slug as project_handle, uncertain_request};
+pub(crate) use agent::{chief as lead_name, slug as project_handle, uncertain_request};
 /// The limits on agent thread posts, for the preamble's test that agents are told the real ones.
 #[cfg(test)]
 pub(crate) mod agent_limits {
@@ -39,7 +39,9 @@ mod pickup;
 pub(crate) use pickup::phone_text;
 mod memory;
 mod reaction;
+mod secret_link;
 pub use reaction::EMOJI as REACTIONS;
+pub use secret_link::{LinkAsk, LinkMade, LinkRefusal, Links};
 
 /// An agent as named in the project's roster, or a session connected to the project. Project ids
 /// disambiguate Macs.
@@ -137,6 +139,7 @@ pub(crate) fn about_message(e: &Event) -> Option<&str> {
         | Event::AskedAgain { id, .. }
         | Event::Delivery { id, .. } => Some(id),
         Event::AgentChat { reply_to, .. } => reply_to.as_deref(),
+        Event::Posted { file, .. } => send_note_about(file),
         // `message|id`, `reply|id|file` or `posted|id`.
         Event::Reaction { target, .. } => target.split('|').nth(1),
         _ => None,
@@ -168,7 +171,9 @@ pub(crate) fn stays_with_host(events: &[Event], key: &str) -> bool {
 fn quotes_private(events: &[Event], text: &str, context: Option<&str>) -> bool {
     let ids = private_ids(events);
     let notes = events.iter().filter_map(|e| match e {
-        Event::AgentChat { id, .. } if host_only(e, &ids) => Some(id.as_str()),
+        Event::AgentChat { id, .. } | Event::Posted { id, .. } if host_only(e, &ids) => {
+            Some(id.as_str())
+        }
         _ => None,
     });
     ids.iter()
@@ -1006,6 +1011,8 @@ pub struct Threads {
     /// By message (thread/id): until when its next retry is held back, and whether a send of its
     /// words may have arrived unconfirmed.
     retry_held: Mutex<HashMap<String, ask_again::Held>>,
+    /// What makes the secret links agents ask for; none until the app gives it.
+    links: std::sync::OnceLock<Arc<dyn Links>>,
     /// Whether this process asks again on its own for unanswered messages. Only the app does: a
     /// second process polling the same thread (yoke-chat) could otherwise send the same retry.
     retrying: std::sync::atomic::AtomicBool,
@@ -1043,6 +1050,7 @@ impl Threads {
             activity_stale: Mutex::new(HashSet::new()),
             sending: Mutex::new(HashMap::new()),
             retry_held: Mutex::new(HashMap::new()),
+            links: Default::default(),
             retrying: Default::default(),
             changed: Default::default(),
             timing: Default::default(),
@@ -2586,6 +2594,20 @@ impl Threads {
                     }
                     continue;
                 }
+                if post.text.starts_with(secret_link::MARKER) {
+                    // It puts an item on the relay, so it waits for Resume.
+                    if !deliver() {
+                        continue;
+                    }
+                    match self.agent_link(bridge, project, &post, deliver) {
+                        Ok(true) => files.push(post.file),
+                        Ok(false) => {}
+                        Err(error) => {
+                            failed.get_or_insert(error);
+                        }
+                    }
+                    continue;
+                }
                 if post.text.starts_with(crate::prompt_route::MARKER) {
                     // It presses a key on an agent's screen, so it waits for Resume.
                     if !deliver() {
@@ -3526,6 +3548,21 @@ const UNCONFIRMED: &str = "send-unconfirmed-";
 /// Whether `file` is that of a note that a message may not have arrived.
 pub(crate) fn is_unconfirmed_file(file: &str) -> bool {
     file.starts_with(UNCONFIRMED)
+}
+
+/// The file name of the note that message `id` couldn't be sent.
+fn refused_file(id: &str) -> String {
+    format!("{REFUSED}{id}.md")
+}
+
+const REFUSED: &str = "send-refused-";
+
+/// The message a note in `file` is about, when it is one named by `unconfirmed_file` or
+/// `refused_file`.
+fn send_note_about(file: &str) -> Option<&str> {
+    (file.strip_prefix(UNCONFIRMED))
+        .or_else(|| file.strip_prefix(REFUSED))?
+        .strip_suffix(".md")
 }
 
 pub(crate) fn unconfirmed_note(label: &str) -> String {
@@ -5190,6 +5227,43 @@ mod tests {
             .list()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn the_note_that_an_imessage_may_not_have_arrived_stays_with_the_host() {
+        let from = FromImessage {
+            chat: "c1".into(),
+            message: "i1".into(),
+            sent: None,
+        };
+        for (text, stays) in [
+            (imessage_text(&from, "Book the clinic"), true),
+            ("Ship the login page".to_string(), false),
+        ] {
+            let rig = crate::bridge::tests::Rig::new();
+            let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+            let t = Threads::new(rig.bridge.store().dir());
+            fs::write(rig.dir.path().join("ticket-reply-unreadable"), "").unwrap();
+            t.send(&rig.bridge, &p.id, &p, &text).unwrap();
+            let thread = shown(&t.load(&p.id).unwrap());
+            let [Event::Sent { id: sent, .. }, note @ Event::Posted { id, .. }] = &thread[..]
+            else {
+                panic!("{thread:?}")
+            };
+            assert_eq!(host_only(note, &private_ids(&thread)), stays, "{note:?}");
+            // As does the note that it couldn't be sent.
+            let refused = Event::Posted {
+                id: "n2".into(),
+                at: 2,
+                file: format!("send-refused-{sent}.md"),
+                text: "Yoke couldn't send it.".into(),
+                by_concierge: false,
+            };
+            assert_eq!(host_only(&refused, &private_ids(&thread)), stays);
+            // So does the host's message that quotes the note.
+            let about = format!("Did this go? msg-{id}");
+            assert_eq!(quotes_private(&thread, &about, None), stays);
+        }
     }
 
     #[test]

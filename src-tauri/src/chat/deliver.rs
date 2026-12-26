@@ -721,7 +721,7 @@ impl Threads {
                 Event::Posted {
                     id: crate::store::new_id(),
                     at: now_ms(),
-                    file: format!("send-refused-{id}.md"),
+                    file: refused_file(id),
                     text: format!(
                         "{}Yoke stopped before it sent {what} to {label}, and couldn't send it since. {next}",
                         crate::reply_review::URGENT_MARKER,

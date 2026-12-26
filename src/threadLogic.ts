@@ -1,5 +1,6 @@
 // Reply threads, worked out from what each message quotes. A message that answers another carries a
 // quote of it (replyLogic.ts), so nothing else is stored: an older quoted reply is in a thread too.
+import { lineAbout } from "./imessageLogic";
 import { decodeReply } from "./replyLogic";
 import { channelOf, type ChannelsView } from "./channelsLogic";
 import { isHelpTurn } from "./help";
@@ -159,13 +160,13 @@ export const threadLinked = (id: string): string | null => (id.startsWith(THREAD
 
 const privates = new WeakMap<readonly ChatEvent[], Set<string>>();
 /** The messages only the host may see, by id, which no secret link may hold: their iMessages, and
- *  what quotes one. Yoke marks the first two in their text; an answer has its message's id. */
+ *  what quotes one, and the lines about either. Yoke marks the first two in their text; an answer has its message's id. */
 export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
   let ids = privates.get(events);
   if (ids) return ids;
   privates.set(events, (ids = new Set()));
   for (const e of events) {
-    if (e.type === "sent" && (e.text.includes("<!-- yoke:imessage") || ids.has(decodeReply(e.context)?.id ?? ""))) ids.add(e.id);
+    if (e.type === "sent" ? e.text.includes("<!-- yoke:imessage") || ids.has(decodeReply(e.context)?.id ?? "") : ids.has(lineAbout(e) ?? "")) ids.add(e.id);
   }
   return ids;
 }

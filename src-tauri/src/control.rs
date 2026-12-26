@@ -57,7 +57,16 @@ pub trait Host {
     fn projects(&self) -> Result<Vec<(String, String)>, String>;
     /// The host's own name, to notice a person @-mentioning them.
     fn name(&self) -> String;
+    /// The agents of the project's swarm: the ones `held_screen` and `press` can reach.
     fn agents(&self, project: &str) -> Result<Vec<AgentState>, String>;
+    /// The agents this Mac's own node may be running in each of `projects` that can have one, or
+    /// why they couldn't be read. One read answers for them all.
+    fn node_agents(
+        &self,
+        _projects: &[(String, String)],
+    ) -> BTreeMap<String, Result<Vec<AgentState>, String>> {
+        BTreeMap::new()
+    }
     /// The tasks to show: they can be `beads::LIST_GAP` behind what others changed.
     fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String>;
     /// The tasks as they are now, for a command that decides a write from one.
@@ -249,6 +258,7 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
         }
     };
     let me = host.name().trim().to_string();
+    let mut on_node = host.node_agents(&projects);
     let projects = projects
         .into_iter()
         .take_while(|_| go())
@@ -266,6 +276,12 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
                     Err(_) => unread = true,
                 }
             }
+            // Both lists or neither: part of them would be a wrong count. A prompt above is the
+            // swarm's alone, so a node that can't be read hides no question.
+            let agents = agents.and_then(|mut all| {
+                all.extend(on_node.remove(&id).unwrap_or_else(|| Ok(Vec::new()))?);
+                Ok(all)
+            });
             let beads = host.beads(&id);
             unread |= beads.is_err();
             let thread = host.thread(&id).ok();
@@ -438,6 +454,19 @@ fn phone_agents(agents: &[AgentState]) -> Vec<AgentState> {
             ..a.clone()
         })
         .collect()
+}
+
+/// One of the node's agents as the roster lists it. Its state is the node's own word for it, such
+/// as `running` or `unconfirmed`; the node doesn't say whether it is busy.
+fn node_agent(a: &serde_json::Value) -> AgentState {
+    let word = |k: &str| a[k].as_str().unwrap_or_default().to_string();
+    AgentState {
+        name: word("name"),
+        role: word("role"),
+        state: word("life"),
+        backend: a["runtime"].as_str().map(str::to_string),
+        ..AgentState::default()
+    }
 }
 
 fn fresh_id() -> String {
@@ -1341,17 +1370,41 @@ impl Host for AppHost {
         let p = self.project(project)?;
         match self.bridge.status(&p) {
             Ok(s) => Ok(s.agents),
-            // A swarm that isn't running has no agents. The node's aren't in its status, so a
-            // project with one there is never said to have none.
+            // A swarm that isn't running has no agents.
             Err(e)
-                if (crate::kitchen_revive::not_open(&e).is_some()
-                    || crate::bridge::unknown_kitchen(&e))
-                    && !crate::node_local::may_run_any(&self.bridge.home(), &p.id) =>
+                if crate::kitchen_revive::not_open(&e).is_some()
+                    || crate::bridge::unknown_kitchen(&e) =>
             {
                 Ok(Vec::new())
             }
             Err(e) => Err(e.to_string()),
         }
+    }
+    fn node_agents(
+        &self,
+        projects: &[(String, String)],
+    ) -> BTreeMap<String, Result<Vec<AgentState>, String>> {
+        // Only a project on this Mac runs agents on its node.
+        let here: Vec<&String> = projects
+            .iter()
+            .map(|(id, _)| id)
+            .filter(|id| self.project(id).is_ok_and(|p| p.is_local()))
+            .collect();
+        if here.is_empty() {
+            return BTreeMap::new();
+        }
+        let live = crate::node_local::live_agents(&self.bridge.home());
+        here.into_iter()
+            .map(|id| {
+                let mine = live.as_ref().map_err(Clone::clone).map(|all| {
+                    all.iter()
+                        .filter(|a| a["project"] == id.as_str())
+                        .map(node_agent)
+                        .collect()
+                });
+                (id.clone(), mine)
+            })
+            .collect()
     }
     fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
         crate::beads::list(&self.bridge, &self.project(project)?).map_err(|e| e.to_string())
@@ -2392,6 +2445,7 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         agents: RefCell<serde_json::Value>,
+        node_error: RefCell<Option<String>>,
         beads: RefCell<serde_json::Value>,
         /// The tasks as an agent has since changed them, which `beads` doesn't show yet.
         changed: RefCell<Option<serde_json::Value>>,
@@ -2438,6 +2492,16 @@ mod tests {
                 return Err(e);
             }
             Ok(serde_json::from_value(self.agents.borrow().clone()).unwrap())
+        }
+        fn node_agents(
+            &self,
+            projects: &[(String, String)],
+        ) -> BTreeMap<String, Result<Vec<AgentState>, String>> {
+            let Some(e) = self.node_error.borrow().clone() else {
+                return BTreeMap::new();
+            };
+            let failed = projects.iter().map(|(id, _)| (id.clone(), Err(e.clone())));
+            failed.collect()
         }
         fn beads(&self, _: &str) -> Result<Vec<crate::beads::Bead>, String> {
             if *self.fail_beads.borrow() {
@@ -4307,6 +4371,12 @@ mod tests {
             )
             .unwrap(),
         );
+        h.thread.borrow_mut().push(
+            serde_json::from_value(serde_json::json!({"type":"posted","id":"u","at":3,
+                "file":"send-unconfirmed-i.md",
+                "text":"Yoke couldn't confirm that AP got this message."}))
+            .unwrap(),
+        );
         h.thread
             .borrow_mut()
             .push(sent("human", "Public update", Author::default()));
@@ -4315,7 +4385,7 @@ mod tests {
         assert_eq!(
             events.len(),
             1,
-            "the message goes, the iMessage and its answer don't"
+            "the message goes, the iMessage, its answer and the note about it don't"
         );
         assert_eq!(open(&c, events[0])["event"]["id"], "human");
     }
@@ -4582,13 +4652,30 @@ mod tests {
     /// The phone's roster entry for a project on `host` whose `kitchen status` fails with `said`,
     /// while this Mac's node lists `node` as its agents, if a node runs.
     fn roster_of(host: &str, said: &str, node: Option<serde_json::Value>) -> serde_json::Value {
+        roster_when(host, Err(said), node)
+    }
+
+    /// [`roster_of`], with what `kitchen status` prints when it works or fails. An agent of the
+    /// node's that names no project is in this one.
+    fn roster_when(
+        host: &str,
+        status: Result<&str, &str>,
+        node: Option<serde_json::Value>,
+    ) -> serde_json::Value {
         let rig = crate::bridge::tests::Rig::new();
+        let (Ok(said) | Err(said)) = status;
         std::fs::write(rig.dir.path().join("said"), said).unwrap();
-        rig.kitchen_cases("  status) cat \"$(dirname \"$0\")/said\" >&2; exit 1 ;;");
+        rig.kitchen_cases(if status.is_ok() {
+            "  status) cat \"$(dirname \"$0\")/said\" ;;"
+        } else {
+            "  status) cat \"$(dirname \"$0\")/said\" >&2; exit 1 ;;"
+        });
         let p = rig.project(host, "chef", "/work/chef");
         if let Some(mut agents) = node {
-            for a in agents.as_array_mut().unwrap() {
-                a["project"] = p.id.clone().into();
+            for a in agents.as_array_mut().into_iter().flatten() {
+                if a["project"].is_null() {
+                    a["project"] = p.id.clone().into();
+                }
             }
             answer_as_node(rig.dir.path(), agents);
         }
@@ -4663,17 +4750,98 @@ mod tests {
         }
     }
 
+    const RUNNING: &str =
+        r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}"#;
+
+    /// Each agent in a roster entry as "name state".
+    fn named(p: &serde_json::Value) -> Vec<String> {
+        let agents = p["agents"].as_array();
+        agents
+            .unwrap_or_else(|| panic!("no agents: {p}"))
+            .iter()
+            .map(|a| {
+                format!(
+                    "{} {}",
+                    a["name"].as_str().unwrap(),
+                    a["state"].as_str().unwrap()
+                )
+            })
+            .collect()
+    }
+
     #[test]
-    fn a_project_with_an_agent_on_the_node_is_never_said_to_have_none() {
-        for life in ["running", "unconfirmed"] {
-            let node = serde_json::json!([{"name": "sam", "life": life}]);
-            let p = roster_of("local", CLOSED, Some(node));
-            assert_eq!(p["agents"], serde_json::Value::Null, "{life}");
+    fn the_phone_lists_the_nodes_agents_that_may_still_run_beside_the_swarms() {
+        let node = serde_json::json!([
+            {"name": "sam", "life": "running", "runtime": "claude", "role": "worker"},
+            {"name": "kit", "life": "starting", "runtime": "claude"},
+            {"name": "lee", "life": "unconfirmed", "runtime": "claude"},
+            {"name": "old", "life": "exited", "runtime": "claude"},
+            {"name": "off", "life": "stopped", "runtime": "claude"},
+            {"name": "far", "life": "running", "runtime": "claude", "project": "another"},
+        ]);
+        let on_node = ["sam running", "kit starting", "lee unconfirmed"];
+        let p = roster_when("local", Ok(RUNNING), Some(node.clone()));
+        assert_eq!(named(&p), [&["sous idle"][..], &on_node].concat());
+        assert_eq!(p["agents"][1]["backend"], "claude");
+        assert_eq!(p["agents"][1]["role"], "worker");
+        assert_eq!(p["error"], serde_json::Value::Null);
+        // With no swarm running, the node's are all there is.
+        for said in [CLOSED, UNKNOWN] {
+            let p = roster_of("local", said, Some(node.clone()));
+            assert_eq!(named(&p), on_node, "{said}");
+            assert_eq!(p["error"], serde_json::Value::Null, "{said}");
         }
-        // A node that is there but doesn't answer with a list may be running one.
-        let rig = crate::bridge::tests::Rig::new();
-        let dir = crate::yoked::contract::dir(rig.dir.path());
-        std::fs::create_dir_all(dir.join(crate::yoked::contract::CALL_SOCKET)).unwrap();
-        assert!(crate::node_local::may_run_any(rig.dir.path(), "P"));
+        // No node, so only the swarm's.
+        assert_eq!(
+            named(&roster_when("local", Ok(RUNNING), None)),
+            ["sous idle"]
+        );
+    }
+
+    #[test]
+    fn a_node_that_cant_say_what_it_runs_shows_as_a_failed_read_on_the_phone() {
+        for status in [Ok(RUNNING), Err(CLOSED)] {
+            let p = roster_when("local", status, Some("not a list".into()));
+            assert_eq!(p["agents"], serde_json::Value::Null, "{status:?}");
+            assert!(p["error"].as_str().unwrap().contains("node"), "{p}");
+            // This Mac's node runs nothing for a project on another Mac.
+            let p = roster_when("box", status, Some("not a list".into()));
+            assert!(p["agents"].is_array(), "{status:?}: {p}");
+        }
+    }
+
+    #[test]
+    fn a_swarm_that_cant_be_read_shows_as_a_failed_read_whatever_the_node_runs() {
+        let node = serde_json::json!([{"name": "sam", "life": "running"}]);
+        let p = roster_of(
+            "local",
+            "ERR_KITCHEN supervisor unavailable: os error 35",
+            Some(node),
+        );
+        assert_eq!(p["agents"], serde_json::Value::Null);
+        assert!(p["error"].as_str().unwrap().contains("os error 35"), "{p}");
+    }
+
+    #[test]
+    fn a_node_that_cant_be_read_neither_hides_nor_closes_an_agents_question() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        *h.node_error.borrow_mut() = Some("the node didn't answer".into());
+        h.blocked(PROMPT);
+        let asks = |c: &Control, out: &[Wire]| -> Vec<serde_json::Value> {
+            let asks = out.iter().filter(|f| f.kind == "ask");
+            asks.map(|f| open(c, f)["open"].clone()).collect()
+        };
+        let out = c.tick(&h);
+        assert_eq!(asks(&c, &out), [true]);
+        let roster = out.iter().find(|f| f.kind == "agents").expect("a roster");
+        let p = open(&c, roster)["projects"][0].clone();
+        assert_eq!(p["agents"], serde_json::Value::Null);
+        assert_eq!(p["error"], "the node didn't answer");
+        // Answered on the Mac: its close still reaches the phone.
+        *h.agents.borrow_mut() = serde_json::json!([{"name": "eng1", "state": "busy"}]);
+        *h.screen.borrow_mut() = String::new();
+        let out = c.tick(&h);
+        assert_eq!(asks(&c, &out), [false]);
     }
 }
