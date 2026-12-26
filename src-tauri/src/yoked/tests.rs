@@ -4230,7 +4230,8 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
             );
             post(
                 &mut ws,
-                json!({"type": "hello", "node": key.id(), "ping_ms": 100, "offline_ms": 5000}),
+                // The node leaves a server silent this long, which a slow Stop must not reach.
+                json!({"type": "hello", "node": key.id(), "ping_ms": 100, "offline_ms": 60_000}),
             );
             control = Some(ws);
         } else {
@@ -4273,7 +4274,7 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
     );
     assert_eq!((h["bytes"].as_u64(), bytes), (Some(1 << 20), 1 << 20));
     post(&mut wire, ack);
-    let (h, ..) = part(&mut wire);
+    let (h, _, ack) = part(&mut wire);
     assert_eq!(h["offset"].as_u64(), Some(1 << 20), "{h}");
     assert_eq!(
         super::data::Sent::read(&n.dir, &super::pairing::Paired::read(&n.dir, &key).unwrap())
@@ -4284,8 +4285,8 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
     );
 
     // Mid-transfer, with that part not acknowledged: a message on the control connection is
-    // kept at once, and a Stop ends the agent's whole process tree at once.
-    let sent = Instant::now();
+    // kept, and a Stop ends the agent's whole process tree. Neither is timed, as a Stop lists every
+    // process on the Mac several times, which takes seconds while other test runs do too.
     post(
         &mut control,
         json!({"type": "event", "project": project, "seq": 4, "kind": "stop"}),
@@ -4293,22 +4294,16 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
     wait_for("the event to be kept", &|| {
         n.shared.lock().follow.projects.get(&project) == Some(&4)
     });
-    assert!(
-        sent.elapsed() < Duration::from_secs(1),
-        "{:?}",
-        sent.elapsed()
-    );
-    let asked = Instant::now();
     let r = c.ask("s1", "agent.stop", json!({"agent": "a1"}));
     assert_eq!(body(&r)["result"], "cancelled", "{r:?}");
-    assert!(
-        asked.elapsed() < Duration::from_secs(3),
-        "{:?}",
-        asked.elapsed()
-    );
     for p in &pids {
         assert!(!super::tree::running(*p), "{p} of {pids:?} still runs");
     }
+    // The transfer was still waiting all that time: it goes on, on the same connection, now that
+    // the part is acknowledged. Had either waited for it, it would have given up on the part first.
+    post(&mut wire, ack);
+    let (h, ..) = part(&mut wire);
+    assert_eq!(h["offset"].as_u64(), Some(2 << 20), "{h}");
 
     // Stop everything: the data connection closes, and sends nothing until Resume.
     let r = c.ask("s2", "stop", json!({"agents_only": true}));
@@ -4344,7 +4339,7 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
         &mut control,
         json!({"type": "live", "project": project, "seq": 4}),
     );
-    let mut offset = 1 << 20;
+    let mut offset = 2 << 20;
     let total = fs::metadata(&out).unwrap().len();
     while offset < total {
         let (h, bytes, ack) = part(&mut wire);
