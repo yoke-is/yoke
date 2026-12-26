@@ -51,6 +51,10 @@ pub enum Ask {
         mime: String,
         #[serde(default)]
         url: Option<String>,
+        /// The task or epic it is added on. Left out when there is none: a host from before it
+        /// refuses the field, and still takes an add without one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card: Option<String>,
     },
     /// Rename an item, and with `words` replace a text item's words with the bytes that follow.
     Edit {
@@ -194,10 +198,6 @@ pub const OTHER_REPLY: &str = "The owner's Yoke answered with something else; tr
 pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
     use crate::library::Kind;
     let kind = new.kind.ok_or("Say what kind of item this is.")?;
-    // The room's add carries no card: refused rather than added without its label.
-    if new.card.is_some() {
-        return Err("Files go on a card from the project owner's Mac only.".into());
-    }
     let payload = match kind {
         Kind::Url => Vec::new(),
         Kind::Text => new.text.unwrap_or_default().into_bytes(),
@@ -216,9 +216,29 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
         title: new.title,
         mime: new.mime,
         url: new.url,
+        card: new.card,
     };
     Ok((ask, payload))
 }
+
+/// Adds `new` to the host's Library through `send`, which gives the host's answer. An older host
+/// can't read an add on a card at all, which its parser's own words would only confuse.
+pub fn add(
+    new: crate::library::NewItem,
+    send: impl FnOnce(&Ask, &[u8]) -> Result<(Reply, Vec<u8>), String>,
+) -> Result<crate::library::Item, String> {
+    let on_card = new.card.is_some();
+    let (ask, payload) = add_ask(new)?;
+    match send(&ask, &payload) {
+        Ok((Reply::Added { item }, _)) => Ok(item),
+        Ok(_) => Err(OTHER_REPLY.into()),
+        Err(e) if on_card && is_not_an_ask(&e) => Err(CARD_HOST_UPDATE.into()),
+        Err(e) => Err(e),
+    }
+}
+
+/// What the window says when the host's Yoke predates adding on a card over the room.
+pub const CARD_HOST_UPDATE: &str = "The owner's Yoke needs an update before you can add files on a card. You can still add them in the Library.";
 
 /// The finds the host's Memory keeps for `project` in `dir` (its signed-in person's Memory
 /// folder), as an admitted Owner sees them: none the host dismissed, and without which Library
@@ -250,14 +270,18 @@ pub fn memory_for_guest(
 /// What an Owner's window says when the host's app couldn't answer a Memory ask: an older host
 /// can't read the ask at all, which its parser's own words would only confuse.
 pub fn memory_refusal(error: String) -> String {
-    // Hosts from before Memory was shared answer with this same literal.
-    if error
-        .get(..NOT_AN_ASK.len())
-        .is_some_and(|start| start.eq_ignore_ascii_case(NOT_AN_ASK))
-    {
+    if is_not_an_ask(&error) {
         return MEMORY_HOST_UPDATE.into();
     }
     error
+}
+
+/// Whether the host's app answered that it can't read the ask. Older hosts answer with this same
+/// literal.
+fn is_not_an_ask(error: &str) -> bool {
+    error
+        .get(..NOT_AN_ASK.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(NOT_AN_ASK))
 }
 
 /// How the host's app starts its answer to a header it can't read as an [`Ask`].
@@ -566,17 +590,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_guests_add_on_a_card_is_refused_not_added_without_it() {
-        let new = crate::library::NewItem {
-            kind: Some(crate::library::Kind::Text),
-            text: Some("words".into()),
-            card: Some("yoke-t1".into()),
-            ..Default::default()
+    fn a_guests_add_carries_its_card_and_one_without_a_card_names_none() {
+        let header = |card: Option<&str>| {
+            let new = crate::library::NewItem {
+                kind: Some(crate::library::Kind::Text),
+                text: Some("words".into()),
+                card: card.map(str::to_owned),
+                ..Default::default()
+            };
+            serde_json::to_value(add_ask(new).unwrap().0).unwrap()
         };
-        assert_eq!(
-            add_ask(new).unwrap_err(),
-            "Files go on a card from the project owner's Mac only."
-        );
+        assert_eq!(header(Some("yoke-t1"))["card"], "yoke-t1");
+        // A host from before cards refuses a field it doesn't know, even an empty one.
+        assert!(header(None).get("card").is_none());
+    }
+
+    #[test]
+    fn only_an_add_on_a_card_says_an_older_host_needs_an_update() {
+        let refused = |card: Option<&str>, error: &str| {
+            let new = crate::library::NewItem {
+                kind: Some(crate::library::Kind::Text),
+                text: Some("words".into()),
+                card: card.map(str::to_owned),
+                ..Default::default()
+            };
+            add(new, |_, _| Err(error.into())).unwrap_err()
+        };
+        // As a guest's app hands on the host's words: with a capital and a full stop.
+        let unread = "Not a Library ask: unknown field `card`.";
+        assert_eq!(refused(Some("yoke-t1"), unread), CARD_HOST_UPDATE);
+        assert_eq!(refused(None, unread), unread);
+        assert_eq!(refused(Some("yoke-t1"), TOO_MUCH), TOO_MUCH);
     }
 
     #[test]

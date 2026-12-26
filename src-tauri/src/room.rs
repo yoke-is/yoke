@@ -4133,6 +4133,7 @@ impl HostRoom {
                 title,
                 mime,
                 url,
+                card,
             } => {
                 self.confirm_role(
                     member,
@@ -4149,6 +4150,7 @@ impl HostRoom {
                     title,
                     mime,
                     url,
+                    card,
                     ..NewItem::default()
                 };
                 match kind {
@@ -11280,6 +11282,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_add_with_a_field_the_host_cant_read_is_refused_and_keeps_nothing() {
+        use crate::library_room::{seal, Reply, NOT_AN_ASK};
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = admitted(dir.path(), &FakeSous::default());
+        crate::store::keep_test_project(dir.path(), &h.room.project);
+        // A field this host doesn't know, as `card` is to a host from before it.
+        let add = serde_json::json!({ "op": "add", "kind": "text", "card_from_later": "yoke-t1" });
+        let parts = seal(&h.key, Sender::Guest, "r1", "q1", &add, b"words").unwrap();
+        let ask = Frame {
+            from: Some("m1".into()),
+            ..parts.into_iter().next().unwrap()
+        };
+        let Some(Reply::Refused { error }) = answer_to(&mut h, ask, &sam()) else {
+            panic!("an add with an unknown field is refused");
+        };
+        assert!(error.starts_with(NOT_AN_ASK), "{error}");
+        let lib = crate::library::Library::of(dir.path(), &h.room.project).unwrap();
+        assert!(lib.list().unwrap().is_empty());
+    }
+
+    #[test]
     fn only_an_admitted_owner_reads_the_hosts_memory_finds() {
         use crate::library_room::{Reply, OWNERS_MEMORY};
         let dir = tempfile::tempdir().unwrap();
@@ -11501,6 +11524,7 @@ pub(crate) mod tests {
                     title: "Room note".into(),
                     mime: String::new(),
                     url: None,
+                    card: None,
                 },
                 b"Collaborator meeting minutes".to_vec(),
                 &sam(),
