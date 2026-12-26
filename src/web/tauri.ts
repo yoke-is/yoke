@@ -212,13 +212,14 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   async function check() {
     const person = sub();
     if (!await store.valid(person)) { drop(); env.stale(); return; }
-    const records = await store.rooms(person);
+    // Run when the person comes back to this tab, maybe from one that leaves no marks of what it changed.
+    const records = await store.rooms(person, true);
     if (person === sub()) verifyRooms(records);
   }
   if (channel) channel.onmessage = ({ data }) => {
     if (typeof data?.room !== 'string' || (data.join_id !== undefined && typeof data.join_id !== 'string')) return;
     const person = sub();
-    void store.rooms(person).then(records => {
+    void store.rooms(person, true).then(records => {
       if (sub() !== person || !person) return;
       const open = room?.record.room === data.room ? room : recoveries.get(data.room);
       const saved = records.find(record => record.room === data.room);

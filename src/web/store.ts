@@ -46,30 +46,73 @@ function currentJoin(rooms: RoomRecord[], expected: RoomRecord) {
   return saved;
 }
 const request = <T>(r: IDBRequest<T>) => new Promise<T>((resolve, reject) => { r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+/** A new mark for each saved project at every write to it, so a tab can tell which it must read again. */
+type Marks = Record<string, string>;
+/** Where the marks are, in `browser`: beside the person, whose record is as small. */
+const MARKS = 'marks';
+/** A tab opened before there were marks leaves none, so what is kept is read again after this long. */
+const KEPT_FOR = 5 * 60_000;
+/** The part of a transaction its action writes with. `rooms` leaves the marks. */
+interface Writes {
+  objectStore(name: 'rooms'): { put(room: RoomRecord): unknown; delete(id: string): unknown; clear(): unknown };
+  objectStore(name: 'browser'): IDBObjectStore;
+}
+/** A copy to change freely. It shares the texts, pictures included, which can't be changed. */
+function copyOf<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(copyOf) as T;
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, copyOf(v)])) as T;
+}
 export class BrowserStore {
+  /** The saved projects as this tab last read them, each with its mark then. */
+  private kept = new Map<string, { room: RoomRecord; mark?: string; at: number }>();
   constructor(readonly db: IDBDatabase) {}
   static async open(factory: IDBFactory = indexedDB, name = 'yoke-web') {
     const r = factory.open(name, 1);
     r.onupgradeneeded = () => { r.result.createObjectStore('browser'); r.result.createObjectStore('rooms', { keyPath: 'room' }); };
     return new BrowserStore(await request(r));
   }
-  async transaction<T>(action: (record: BrowserRecord | undefined, rooms: RoomRecord[], tx: IDBTransaction) => Promise<T>) {
+  /** `only`: the one project whose record `action` needs, '' for none. Without it, it gets them all. */
+  async transaction<T>(action: (record: BrowserRecord | undefined, rooms: RoomRecord[], tx: Writes, saved: IDBObjectStore, marks: Marks) => Promise<T>, only?: string) {
     const tx = this.db.transaction(['browser', 'rooms'], 'readwrite');
     const done = new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('Storage transaction aborted')); });
     try {
-      const [record, rooms] = await Promise.all([request(tx.objectStore('browser').get('person')) as Promise<BrowserRecord | undefined>, request(tx.objectStore('rooms').getAll()) as Promise<RoomRecord[]>]);
-      const result = await action(record, rooms, tx); await done; return result;
+      const browser = tx.objectStore('browser'), saved = tx.objectStore('rooms');
+      const [record, marked, rooms] = await Promise.all([
+        request(browser.get('person')) as Promise<BrowserRecord | undefined>,
+        request(browser.get(MARKS)) as Promise<Marks | undefined>,
+        only === undefined ? request(saved.getAll()) as Promise<RoomRecord[]>
+          : only ? request(saved.get(only)).then((room?: RoomRecord) => (room ? [room] : [])) : [],
+      ]);
+      const marks = marked ?? {};
+      const writes = {
+        put: (room: RoomRecord) => { saved.put(room); marks[room.room] = crypto.randomUUID(); browser.put(marks, MARKS); },
+        delete: (id: string) => { saved.delete(id); delete marks[id]; browser.put(marks, MARKS); },
+        clear: () => { saved.clear(); for (const id of Object.keys(marks)) delete marks[id]; browser.delete(MARKS); },
+      };
+      const result = await action(record, rooms, { objectStore: (name: string) => (name === 'rooms' ? writes : browser) } as Writes, saved, marks);
+      await done; return result;
     } catch (e) { try { tx.abort(); } catch { /* already completed */ } await done.catch(() => {}); throw e; }
   }
   async snapshot() { return this.transaction(async (record, rooms) => ({ record, rooms, fingerprint: fingerprint(record, rooms), unsent: unsent(rooms) })); }
-  async valid(sub: string) { return this.transaction(async r => !!sub && r?.sub === sub && r.signedIn); }
-  async rooms(sub: string) {
-    return this.transaction(async (r, rooms, tx) => {
-      if (!sub || r?.sub !== sub || !r.signedIn) return [];
-      // Lines saved before the host's app kept ticket links to itself.
-      for (const room of rooms) if (Object.values(room.events ?? {}).filter(cleanTicketLink).length) tx.objectStore('rooms').put(room);
-      return rooms;
-    });
+  async valid(sub: string) { return this.transaction(async r => !!sub && r?.sub === sub && r.signedIn, ''); }
+  /** Every saved project. It reads from storage only those this tab hasn't kept as they are now; `fresh` reads them all. */
+  async rooms(sub: string, fresh = false) {
+    return this.transaction(async (r, _none, tx, saved, marks) => {
+      if (!sub || r?.sub !== sub || !r.signedIn) { this.kept.clear(); return []; }
+      const ids = await request(saved.getAllKeys()) as string[], now = performance.now();
+      for (const id of this.kept.keys()) if (!ids.includes(id)) this.kept.delete(id);
+      const stale = ids.filter(id => {
+        const had = this.kept.get(id);
+        return fresh || !had || had.mark !== marks[id] || now - had.at >= KEPT_FOR;
+      });
+      for (const room of await Promise.all(stale.map(id => request(saved.get(id)) as Promise<RoomRecord>))) {
+        // Lines saved before the host's app kept ticket links to itself.
+        if (Object.values(room.events ?? {}).filter(cleanTicketLink).length) tx.objectStore('rooms').put(room);
+        this.kept.set(room.room, { room, mark: marks[room.room], at: now });
+      }
+      return ids.map(id => copyOf(this.kept.get(id)!.room));
+    }, '');
   }
   async signIn(person: BrowserRecord, expected?: string) {
     return this.transaction(async (old, rooms, tx) => {
@@ -119,7 +162,7 @@ export class BrowserStore {
       const room = currentJoin(rooms, expected);
       if (mutate) { mutate(room); tx.objectStore('rooms').put(room); }
       return room;
-    });
+    }, expected.room);
   }
   async removeRoom(sub: string, expected: RoomRecord) {
     return this.transaction(async (r, rooms, tx) => {
@@ -140,6 +183,7 @@ export class BrowserStore {
   }
   async signOut(sub: string, forget = false, expected?: string, beforePurge?: () => void): Promise<boolean> {
     return this.transaction(async (r, rooms, tx) => {
+      this.kept.clear();
       if (expected !== undefined && fingerprint(r, rooms) !== expected) return false;
       if (!r && !sub) { beforePurge?.(); return true; }
       if (!sub || !r || r.sub !== sub) return false;
