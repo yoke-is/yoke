@@ -742,6 +742,7 @@ fn shares(shared: &Shared, wip: &Wip, id: &str, folder: &str) -> Option<bool> {
     let mine = wip.checkout(Path::new(folder));
     let wip = wip.by(Instant::now() + brief);
     let read = |f: &String| wip.checkout(Path::new(f));
+    // one-shot: one bounded read of each other agent's folder, joined before this goes on.
     let theirs: Vec<Result<PathBuf, String>> = std::thread::scope(|s| {
         let all: Vec<_> = others.iter().map(|f| s.spawn(move || read(f))).collect();
         let done = |t: std::thread::ScopedJoinHandle<_>| t.join().unwrap_or(Err(String::new()));

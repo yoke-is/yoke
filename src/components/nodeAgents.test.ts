@@ -121,6 +121,21 @@ it("says so when the first read of the saved work fails with no agent running, u
   expect(nodeAgents(p)!.hidden).toBe(true);
 });
 
+it("still says the saved work couldn't be checked when the node then answers nothing at all", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  listed.backup = new Error("busy");
+  document.body.append(nodeAgents(p)!);
+  await settle();
+  app.call.mockImplementationOnce(async () => {
+    throw new Error("no answer");
+  });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(reads()).toBe(2);
+  const el = nodeAgents(p)!;
+  expect(el.hidden).toBe(false);
+  expect(el.querySelector(".node-stale")).not.toBeNull();
+});
+
 it("keeps what isn't backed up, as out of date, once the node isn't running", async () => {
   const { nodeAgents } = await import("./nodeAgents");
   listed.backup = { not_saved: [{ task: "t-1", name: "Atlas", why: "Not yet." }] };

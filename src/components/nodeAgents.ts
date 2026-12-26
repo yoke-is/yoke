@@ -49,7 +49,7 @@ async function load(project: string) {
     // The node can't be asked now: keep what was read, with Stop, but not its states, and ask
     // again later.
     const was = read.get(project);
-    read.set(project, { at: Date.now(), agents: was?.agents ?? [], backup: was?.backup ?? {}, unanswered: true, stale: says(was?.backup) });
+    read.set(project, { at: Date.now(), agents: was?.agents ?? [], backup: was?.backup ?? {}, unanswered: true, stale: !!was?.stale || says(was?.backup) });
   } finally {
     reading.delete(project);
     if (shown(project) !== before) render(SOON);
