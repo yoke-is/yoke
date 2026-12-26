@@ -196,22 +196,27 @@ fn an_id(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// The log of the checkout with git directory `dir`.
-fn steps(dir: &Path) -> Option<Vec<Step>> {
+/// The first `max` bytes of the file at `path` in a git directory. An agent can put anything there,
+/// such as a pipe that never ends, and only a plain file is read.
+fn plain(path: &Path, max: u64) -> Option<String> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
-    // An agent can put anything there, such as a pipe that never ends.
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join("logs/HEAD"))
+        .open(path)
         .ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }
-    let mut log = Vec::new();
-    file.take(LOG_MAX).read_to_end(&mut log).ok()?;
-    let log = String::from_utf8_lossy(&log);
+    let mut text = Vec::new();
+    file.take(max).read_to_end(&mut text).ok()?;
+    Some(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// The log of the checkout with git directory `dir`.
+fn steps(dir: &Path) -> Option<Vec<Step>> {
+    let log = plain(&dir.join("logs/HEAD"), LOG_MAX)?;
     let step = |l: &str| {
         let (line, how) = l.split_once('\t').unwrap_or((l, ""));
         let mut words = line.split(' ');
@@ -491,7 +496,7 @@ impl Wip {
     fn place(&self, folder: &Path, dir: &Path) -> Place {
         let rebase = ["rebase-merge", "rebase-apply"]
             .iter()
-            .find_map(|d| fs::read_to_string(dir.join(d).join("orig-head")).ok());
+            .find_map(|d| plain(&dir.join(d).join("orig-head"), 100));
         Place {
             step: steps(dir).and_then(|all| all.last().map(|s| s.key.clone())),
             head: self.head(folder).ok(),
@@ -652,8 +657,8 @@ impl Wip {
         Ok(commit)
     }
 
-    /// The git directory of the project in `folder`, and the address of its `origin`, if it has
-    /// one that can be pushed to.
+    /// The git directory of the project in `folder`, and the address its `origin` is pushed to, if it
+    /// has one that can be.
     pub fn project(&self, folder: &Path) -> Result<(PathBuf, Option<String>), String> {
         let dir = Self::ok(
             self.git(
@@ -664,12 +669,11 @@ impl Wip {
             )?,
             "reading the project's git directory",
         )?;
-        let out = self.git(
-            folder,
-            &[],
-            &["config", "--local", "--get", "remote.origin.url"],
-            LOCAL,
-        )?;
+        let get = |key| self.git(folder, &[], &["config", "--local", "--get", key], LOCAL);
+        let mut out = get("remote.origin.pushurl")?;
+        if !out.success() {
+            out = get("remote.origin.url")?;
+        }
         let remote = out.stdout.trim().to_string();
         Ok((
             fs::canonicalize(dir).map_err(|e| e.to_string())?,
@@ -1614,6 +1618,40 @@ mod tests {
             .output()
             .unwrap();
         assert!(!out.status.success(), "it stops at the conflict");
+    }
+
+    #[test]
+    fn a_pipe_in_place_of_a_rebases_file_holds_nothing_up() {
+        for d in ["rebase-merge", "rebase-apply"] {
+            let r = Rig::new();
+            let agent = r.at("agent");
+            let mark = r.wip.mark(&agent);
+            let one = commit(&agent, "one");
+            let dir = r.wip.checkout(&agent).unwrap().join(d);
+            fs::create_dir(&dir).unwrap();
+            let made = Command::new("mkfifo").arg(dir.join("orig-head")).status();
+            assert!(made.unwrap().success());
+            let (tell, told) = std::sync::mpsc::channel();
+            // one-shot: ends with the read, or with the test when that never does.
+            std::thread::spawn(move || {
+                let made = r.wip.committed(&agent, mark.as_deref(), 0);
+                let _ = tell.send(made.map(|m| m.commits));
+            });
+            let made = told.recv_timeout(Duration::from_secs(30));
+            assert_eq!(made.expect("it is read"), Ok(vec![one]), "{d}");
+        }
+    }
+
+    #[test]
+    fn a_push_address_of_its_own_is_where_work_goes() {
+        let r = Rig::new();
+        let project = r.at("project");
+        git(&project, &["config", "remote.origin.url", "/read/here"]);
+        let to = |r: &Rig| r.wip.project(&project).unwrap().1;
+        assert_eq!(to(&r).as_deref(), Some("/read/here"));
+        git(&project, &["config", "remote.origin.pushurl", "/push/here"]);
+        assert_eq!(to(&r).as_deref(), Some("/push/here"));
+        assert!(!good_remote("DISABLED"));
     }
 
     #[test]

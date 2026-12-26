@@ -712,11 +712,16 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
         let at = tried.get(c);
         at.is_none_or(|at| since.is_some_and(|since| *at < since))
     };
+    let pushing = Arc::new(AtomicBool::new(false));
     let stop = {
-        let (shared, id) = (shared.clone(), id.to_string());
+        let (shared, id, project) = (shared.clone(), id.to_string(), take.project.clone());
+        let pushing = pushing.clone();
         move || {
             let s = shared.lock();
-            until.is_some_and(|u| Instant::now() >= u) || s.stopped() || !s.work.holds(&id)
+            until.is_some_and(|u| Instant::now() >= u)
+                || s.stopped()
+                || !s.work.holds(&id)
+                || pushing.load(Ordering::SeqCst) && s.backup.declined(&project)
         }
     };
     let Ok(wip) = wip(shared, stop) else {
@@ -883,6 +888,7 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
             }
             s.backup.keep();
         }
+        pushing.store(may, Ordering::SeqCst);
         may
     };
     let done = match wip.push(&work, &who, &holds) {
@@ -890,6 +896,7 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
         Ok(Pushed::Joined { commit, tip }) => Ok((commit, tip)),
         other => Err(other),
     };
+    pushing.store(false, Ordering::SeqCst);
     // What else has to do with it, read before the lock.
     let (mut more, mut landed) = (Vec::new(), Vec::new());
     if let Ok((commit, tip)) = &done {
@@ -958,6 +965,7 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
         Err(Ok(Pushed::Lost)) if s.backup.refused(&take.project, &repo.remote) => Some(REFUSED),
         Err(Ok(Pushed::Lost)) => Some(ended(&s, id)),
         Err(Ok(Pushed::Commit(_) | Pushed::Joined { .. })) => unreachable!(),
+        Err(Err(_)) if s.backup.refused(&take.project, &repo.remote) => Some(REFUSED),
         Err(Err(e)) => {
             log(&take.task, &e);
             // The remote may refuse this one alone.
@@ -1098,9 +1106,10 @@ impl Drop for Free {
 /// Settle the takes this Mac no longer has: one with nothing left to save is forgotten, and one
 /// whose last commit didn't go says so.
 /// A row of commits a remote may have since is looked at again when it was last before `since`.
-fn settle(shared: &Arc<Shared>, working: &[Working], since: Option<Instant>) {
+fn settle(shared: &Arc<Shared>, since: Option<Instant>) {
     let over: Vec<(String, Take, bool)> = {
         let s = shared.lock();
+        let working = s.work.at_work();
         (s.backup.saved.takes.iter())
             .filter(|(id, _)| !working.iter().any(|w| w.id == **id))
             .filter(|(id, _)| !s.backup.busy.contains(*id))
@@ -1180,8 +1189,8 @@ pub fn backup_loop(shared: &Arc<Shared>, every: Every, quit: &AtomicBool) {
 
 fn round(shared: &Arc<Shared>, every: Every) {
     pin(shared);
+    settle(shared, Instant::now().checked_sub(every.again));
     let working = shared.lock().work.at_work();
-    settle(shared, &working, Instant::now().checked_sub(every.again));
     for w in working {
         let free = {
             let mut s = shared.lock();
@@ -1272,6 +1281,34 @@ pub(super) fn answer(
         (b.noes.entry(project.clone()).or_default()).insert(remote.into());
     }
     s.backup.tried.clear();
+    // While everything is stopped, no look comes to say what the answer changed.
+    let why = match allow {
+        true => s.stopped().then_some(STOPPED),
+        false => Some(REFUSED),
+    };
+    if s.backup
+        .saved
+        .goes
+        .get(&project)
+        .is_some_and(|r| r == remote)
+    {
+        let answered = [ASKED, REFUSED];
+        let of = |t: &Take| {
+            t.project == project
+                && !t.over
+                && t.why.as_deref().is_some_and(|w| answered.contains(&w))
+        };
+        let ids: Vec<String> = (s.backup.saved.takes.iter())
+            .filter(|(_, t)| of(t))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            let moved = s.backup.saved.takes[&id].moved;
+            if let Some(said) = s.backup.because(&id, why, moved) {
+                let _ = s.record(said);
+            }
+        }
+    }
     (s.backup.save()).map_err(|e| format!("couldn't save the answer: {e}"))?;
     let _ = s.record(
         json!({"kind": "work.public", "project": project, "remote": remote, "allow": allow}),

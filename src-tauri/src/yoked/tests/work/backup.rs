@@ -2183,3 +2183,45 @@ fn a_changed_remote_doesnt_hide_commits_made_in_another_folder() {
     looks(&mut s);
     assert_eq!(r.shown()["not_saved"], json!([]), "its owner chose not to");
 }
+
+#[test]
+fn a_no_ends_a_push_that_is_under_way() {
+    let mut r = project(public, NEVER_AGAIN);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    let (hook, came) = (r.at("remote.git/hooks/pre-receive"), r.at("came"));
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let slow = format!("#!/bin/sh\ntouch '{}'\nsleep 20\n", came.display());
+    fs::write(&hook, slow).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    assert_eq!(r.may_go("y", true)["ok"], true);
+    s.serve_until("the push to be under way", &|| came.exists());
+    assert_eq!(r.may_go("n", false)["ok"], true);
+    let shared = r.n.shared.clone();
+    let asked = Instant::now();
+    s.serve_until("the push to end", &|| !shared.lock().backup.looking());
+    assert!(asked.elapsed() < Duration::from_secs(15), "it was ended");
+    assert!(r.why().contains("You chose not to"), "{}", r.shown());
+    assert_eq!(r.on_remote("t-1"), "");
+    assert_eq!(r.log_count("work.saved"), 0);
+}
+
+#[test]
+fn an_answer_given_while_everything_is_stopped_shows_at_once() {
+    let mut r = project(public, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    r.c.ask("x1", "stop", json!({"agents_only": true}));
+    assert_eq!(r.may_go("n", false)["ok"], true);
+    assert!(r.why().contains("You chose not to"), "{}", r.shown());
+    assert_eq!(r.may_go("y", true)["ok"], true);
+    assert!(r.why().contains("Everything was stopped"), "{}", r.shown());
+    assert_eq!(r.on_remote("t-1"), "");
+}
