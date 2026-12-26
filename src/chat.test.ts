@@ -121,7 +121,12 @@ describe("startPolling", () => {
     }
   });
 
-  it.each(["saved", "sending"] as const)("keeps asking about a message left at %s after a day, until it is said not sent", async (left) => {
+  it.each([
+    // It never went.
+    { left: "saved", then: "refused", notSent: true },
+    // It may have gone.
+    { left: "sending", then: "unconfirmed", notSent: false },
+  ] as const)("keeps asking about a message left at $left after a day, until it is $then", async ({ left, then, notSent }) => {
     vi.useFakeTimers();
     vi.resetModules();
     const app = await import("./app");
@@ -132,7 +137,7 @@ describe("startPolling", () => {
       const { turns } = await import("./thread");
       state.projects = [{ id: "p" }, { id: "q" }];
       const at = Date.now() - 25 * 3_600_000;
-      const delivery = (id: string, at: number, state: "saved" | "sending" | "queued" | "refused") => ({ type: "delivery" as const, id, at, attempt: 1, state });
+      const delivery = (id: string, at: number, state: "saved" | "sending" | "queued" | "refused" | "unconfirmed") => ({ type: "delivery" as const, id, at, attempt: 1, state });
       const thread = (id: string, state: "saved" | "sending" | "queued") => [{ type: "sent" as const, id, at, text: "Ship it", to: id, label: "AD" }, delivery(id, at, state)];
       chat.threads.set("p", thread("p", left));
       // An agent has this one: a day is all it is asked about.
@@ -141,12 +146,12 @@ describe("startPolling", () => {
       vi.mocked(app.call).mockImplementation((async (cmd: string, args: { id: string }) => {
         if (cmd !== "chat_poll") return new Promise(() => {});
         polled.push(args.id);
-        return { events: [...thread("p", left), delivery("p", Date.now(), "refused")], errors: [], cursor: 1, full: true };
+        return { events: [...thread("p", left), delivery("p", Date.now(), then)], errors: [], cursor: 1, full: true };
       }) as never);
       startPolling();
       await vi.advanceTimersByTimeAsync(60_000);
       expect(polled).toEqual(["p"]);
-      expect(turns(chat.threads.get("p")!)[0]).toMatchObject({ notSent: true, sending: false });
+      expect(turns(chat.threads.get("p")!)[0]).toMatchObject({ notSent, sending: false });
     } finally {
       state.projects = was;
       vi.mocked(app.call).mockReset();

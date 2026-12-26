@@ -1251,8 +1251,8 @@ function open(id: string): Turn[] {
   return threadTurns(id).filter((t) => !t.answered && !t.cancelled && inWindow(t) && state.projects.some((p) => p.id === t.to));
 }
 
-/** Whether a message in project `id`'s thread is saved and hasn't gone yet, however old: only a
- *  poll sends it, or a day on says that it wasn't sent. */
+/** Whether a message in project `id`'s thread is still being sent, however old: only a poll sends
+ *  it, or says that it didn't go or may not have. */
 function unsent(id: string): boolean {
   return threadTurns(id).some((t) => t.sending && !t.answered && !t.cancelled);
 }
