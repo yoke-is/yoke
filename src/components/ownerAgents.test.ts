@@ -10,7 +10,7 @@ it("names the project's owner on the status of an Owner's own agents, once the n
   const project = { id: "r1", name: "Rocket" } as never;
   const offers = [{ name: "probe", runtime: "codex", state: "waiting" }, { name: "scout", runtime: "codex", state: "declined" }];
   const lines = (host: { name: string } | null) => {
-    Object.assign(state, { role: "host", projects: [], selected: "r1", joined: { room: "r1", member: "m1", name: "Ana Lee", host, offers } });
+    Object.assign(state, { role: "host", projects: [], selected: "r1", joined: [{ room: "r1", member: "m1", name: "Ana Lee", host, offers }] });
     return [...ownerAgentsGroup(project)!.querySelectorAll(".owner-offer .note")].map((n) => n.textContent);
   };
   expect(lines({ name: "Lena Ortiz" })).toEqual(["Waiting for Lena Ortiz's Approve", "Lena Ortiz declined it"]);

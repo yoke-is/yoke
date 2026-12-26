@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+import { parseMarkdown } from "../markdown";
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 vi.mock("./liveView", () => ({ openLive: vi.fn(), liveCook: () => null, liveView: () => null }));
 const railUpdates: { text: string }[][] = [];
@@ -37,6 +38,37 @@ it("keeps an answered turn's elements across redraws that change nothing it show
   expect(msg("a")).toBe(msg("a"));
 });
 
+it.each(["sent", "posted"])("draws a legacy %s image and keeps a failed image short on redraw", async (form) => {
+  const image = `data:image/png;base64,${(form === "sent" ? "A" : "B").repeat(2 * 1024 * 1024)}`;
+  const event = form === "sent" ? asked("legacy", 1, image) : { type: "posted", id: "legacy", at: 1, file: "legacy.md", text: image };
+  const { chat, msg } = await setup([event, ...(form === "sent" ? [answer("legacy", 2, "Got it")] : [])]);
+  const body = () => msg(form === "sent" ? "legacy" : "legacy#0")!.querySelector(form === "sent" ? ".bubble" : ".reply-body")!;
+  const bubble = body();
+  const img = bubble.querySelector("img");
+  expect(img).not.toBeNull();
+  expect(img!.getAttribute("src")?.length).toBe(image.length);
+  expect(bubble.textContent).not.toContain("data:image/");
+  img!.dispatchEvent(new Event("error"));
+  expect(bubble.textContent).toContain("This image can't be shown.");
+  for (let n = 0; n < 800; n++) parseMarkdown(`Cache churn ${n}`);
+  const exec = RegExp.prototype.exec;
+  let validations = 0;
+  const watch = vi.spyOn(RegExp.prototype, "exec").mockImplementation(function (this: RegExp, text: string) {
+    if (typeof text === "string" && text.length >= image.length && this.source.startsWith("^data:image") && this.source.includes(";base64,")) validations++;
+    return Reflect.apply(exec, this, [text]);
+  });
+  try {
+    chat.threads.set("p", [...chat.threads.get("p")!, { type: "posted", id: "next", at: 3, file: "next.md", text: "New event" }]);
+    const rebuilt = body();
+    expect(rebuilt).not.toBe(bubble);
+    expect(rebuilt.querySelector(".media-missing")?.textContent).toBe("This image can't be shown.");
+    expect(rebuilt.textContent).not.toContain("data:image/");
+    expect(validations).toBe(0);
+  } finally {
+    watch.mockRestore();
+  }
+});
+
 it("puts another invited person's photo on their message in an invited Owner's window, in a chat first drawn when the list couldn't be read", async () => {
   const { msg } = await setup([{ ...asked("a", 1, "Is French next?"), author: { id: "kim", name: "Kim Lee", role: "guest" } }, answer("a", 2, "Yes")]);
   const photo = "data:image/png;base64,a2lt";
@@ -55,11 +87,11 @@ it("puts another invited person's photo on their message in an invited Owner's w
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   try {
     app.state.role = "guest";
-    app.state.joined = owner;
+    app.state.joined = [owner] as never;
     expect(face().textContent).toBe("KL");
     expect(asks()).toBe(0);
     // The owner's Yoke comes online, and the first ask fails.
-    app.state.joined = Object.assign({}, owner, { host_online: true });
+    app.state.joined = [{ ...owner, host_online: true }] as never;
     face();
     await vi.advanceTimersByTimeAsync(0);
     expect(asks()).toBe(1);
@@ -93,13 +125,13 @@ it("puts the host's photo on their messages to a guest, also on ones drawn befor
   let arrive = (_: string) => {};
   app.call.mockImplementation(((cmd: string) => (cmd === "person_photo" ? new Promise<string>((r) => (arrive = r)) : Promise.resolve(null))) as never);
   const { viewer } = chat;
-  const joined = app.state.joined;
+  const joined = { room: "p", member: "m1", name: "Sam", outbox: [] };
   try {
     // Without a sign-in to give the host's own photo, theirs carries initials, as a guest's does.
     expect(face("a")!.textContent).toBe("D");
     expect(face("b")!.textContent).toBe("K");
     chat.viewer = { id: "m1", name: "Sam", role: "guest" };
-    Object.assign(app.state, { role: "guest", joined: { ...joined, host: { name: "DROdio", photo: "https://img.clerk.com/dan" } } });
+    Object.assign(app.state, { role: "guest", joined: [{ ...joined, host: { name: "DROdio", photo: "https://img.clerk.com/dan" } }] });
     expect(face("a")!.textContent).toBe("D");
     expect(face("b")!.textContent).toBe("K");
     arrive(photo);
@@ -108,14 +140,14 @@ it("puts the host's photo on their messages to a guest, also on ones drawn befor
     // The name beside it says who it is; the picture says nothing more to a screen reader.
     expect(face("a")!.getAttribute("aria-hidden")).toBe("true");
     // A host whose Yoke doesn't share who they are, until it is updated: their initials. This one has no photo.
-    Object.assign(app.state, { joined: { ...joined, host: null } });
+    Object.assign(app.state, { joined: [{ ...joined, host: null }] });
     expect(face("a")!.textContent).toBe("D");
     expect(face("a")!.querySelector("img")).toBeNull();
-    Object.assign(app.state, { joined: { ...joined, host: { name: "DROdio", photo: null } } });
+    Object.assign(app.state, { joined: [{ ...joined, host: { name: "DROdio", photo: null } }] });
     expect(face("a")?.textContent).toBe("D");
   } finally {
     chat.viewer = viewer;
-    Object.assign(app.state, { role: "host", joined });
+    Object.assign(app.state, { role: "host", joined: [] });
     app.call.mockImplementation(async () => null);
   }
 });
