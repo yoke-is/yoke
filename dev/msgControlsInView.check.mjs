@@ -1,8 +1,8 @@
 // python3 scripts/check-ui.py --timeout 180 -- node dev/msgControlsInView.check.mjs [OUT_DIR]
 // Pointing at the middle of any message on screen shows its actions on screen, also when the
 // message's top is scrolled out of view: after a switch of channel, after closing a thread, after
-// scrolling up, as the chat scrolls under a still pointer, and in a thread. The pointer can go from
-// there to an action and press it. Runs in Chromium and WebKit, wide and with the narrow chat.
+// scrolling up, as the chat scrolls under a still pointer, and in a thread. They can be pressed, over
+// a code block too, and the message stays the same element as another arrives. Runs in Chromium and WebKit, wide and with the narrow chat.
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
 
@@ -15,7 +15,7 @@ const posted = (id, min, text) => ({ type: 'posted', id, at: now - min * 60_000,
 const events = [
   ...Array.from({ length: 40 }, (_, i) => posted(`q${i}`, 300 - i, `Post ${i}. ${words(1 + (i % 5) * 2)}`)),
   { type: 'sent', id: 'ask', at: now - 90 * 60_000, to: ID, label: 'Concierge', text: 'Can we ship it?' },
-  { type: 'reply', id: 'ask', at: now - 89 * 60_000, file: 'ask.md', seq: null, is_final: true, text: `Yes. ${words(60)}` },
+  { type: 'reply', id: 'ask', at: now - 89 * 60_000, file: 'ask.md', seq: null, is_final: true, text: `Yes.\n\n\`\`\`\n${Array.from({ length: 90 }, (_, i) => `line ${i} ${words(2)}`).join('\n')}\n\`\`\`` },
   // Taller than the chat, so at the end its top is always out of view.
   posted('tall', 60, Array.from({ length: 14 }, (_, i) => `Part ${i}. ${words(4)}`).join('\n\n')),
 ];
@@ -29,12 +29,14 @@ const onScreen = (list) => {
     return { key: m.dataset.msg, x: r.x + r.width / 2, y: (top + bottom) / 2, seen: bottom - top, cut: r.top < v.top };
   }).filter((m) => m.seen >= 60);
 };
-/** In the page: whether a message's actions show, and are inside the list's view. */
+/** In the page: whether a message's actions show, are inside the list's view, and take a press. */
 const shows = (list, key) => {
   const tools = list.querySelector(`[data-msg="${key}"] > .who > .who-tools`);
   const v = list.getBoundingClientRect(), r = tools.getBoundingClientRect();
   const lit = [...tools.querySelectorAll(':scope > button, :scope > details > summary')].every((c) => getComputedStyle(c).opacity === '1');
-  return { lit, inView: r.top >= v.top && r.bottom <= v.bottom && r.left >= v.left && r.right <= v.right, top: Math.round(r.top - v.top) };
+  const c = tools.querySelector(':scope > .copy').getBoundingClientRect();
+  const press = tools.querySelector(":scope > .copy").contains(document.elementFromPoint(c.x + c.width / 2, c.y + c.height / 2));
+  return { lit, press, inView: r.top >= v.top && r.bottom <= v.bottom && r.left >= v.left && r.right <= v.right, top: Math.round(r.top - v.top) };
 };
 
 async function run(engine, width) {
@@ -61,7 +63,7 @@ async function run(engine, width) {
         await page.mouse.move(m.x, m.y);
         await page.waitForTimeout(250);
         const r = await list.evaluate(shows, m.key).catch((e) => e.message);
-        if (!r.lit || !r.inView) failed.push(`${name}, ${when}: ${m.key}${m.cut ? ', its top out of view' : ''}: ${JSON.stringify(r)}`);
+        if (!r.lit || !r.press || !r.inView) failed.push(`${name}, ${when}: ${m.key}${m.cut ? ', its top out of view' : ''}: ${JSON.stringify(r)}`);
       }
     };
     /** Wheel up `px`, and on until a message's top is out of view, wherever this machine's font puts it. */
@@ -85,17 +87,33 @@ async function run(engine, width) {
     await pointAt(chat, 'after a switch of channel');
     if (out) await page.screenshot({ path: `${out}/${engine.name()}-${width}${process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : ''}.png` });
 
-    // The pointer goes from the message to an action there, and presses it.
-    const copy = await chat.locator('[data-msg="tall#0"] > .who > .who-tools > .copy').boundingBox();
-    const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('.copy')?.closest('[data-msg]')?.dataset.msg ?? null, [copy.x + copy.width / 2, copy.y + copy.height / 2]);
-    if (hit !== 'tall#0') failed.push(`${name}: Copy of the tall message can't be pressed (${hit})`);
+    // Another message arrives: the one pointed at is the same element, its actions still there, and
+    // stays the same once the pointer has left it.
+    const tall = await chat.locator('[data-msg="tall#0"]').elementHandle();
+    const arrives = (i) => page.evaluate(async ([ID, i]) => {
+      const [{ render }, { chat }] = await Promise.all([import('/src/app.ts'), import('/src/chat.ts')]);
+      chat.threads.set(ID, [...chat.threads.get(ID), { type: 'posted', id: `new${i}`, at: Date.now(), file: `new${i}.md`, text: 'New' }]);
+      render();
+    }, [ID, i]);
+    await arrives(1);
+    await chat.locator('[data-msg="new1#0"]').waitFor({ state: 'attached' });
+    await page.waitForTimeout(300);
+    const r = await chat.evaluate(shows, 'tall#0');
+    if (!r.lit || !r.press || !r.inView) failed.push(`${name}, as a message arrives: ${JSON.stringify(r)}`);
+    await page.mouse.move(4, 4);
+    await arrives(2);
+    await chat.locator('[data-msg="new2#0"]').waitFor({ state: 'attached' });
+    if (!await tall.evaluate((m) => m.isConnected)) failed.push(`${name}: a message pointed at was replaced as another arrived`);
+    await pointAt(chat, 'after messages arrived');
+    const mid = (await chat.evaluate(onScreen)).find((m) => m.key === 'tall#0');
+    await page.mouse.move(mid.x, mid.y);
 
     // The chat scrolls under a still pointer, up and down again.
     for (const px of [-60, 60]) {
       for (let i = 0; i < 4; i++) { await page.mouse.wheel(0, px); await page.waitForTimeout(16); }
       await page.waitForTimeout(500);
       const r = await chat.evaluate(shows, 'tall#0');
-      if (!r.lit || !r.inView) failed.push(`${name}, scrolled ${px < 0 ? 'up' : 'down'} under a still pointer: ${JSON.stringify(r)}`);
+      if (!r.lit || !r.press || !r.inView) failed.push(`${name}, scrolled ${px < 0 ? 'up' : 'down'} under a still pointer: ${JSON.stringify(r)}`);
     }
 
     await chat.evaluate((t) => { t.scrollTop -= t.querySelector('[data-msg="tall#0"]').getBoundingClientRect().height; });

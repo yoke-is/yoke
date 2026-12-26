@@ -764,16 +764,15 @@ h4.md-heading { font-size: 17px; }
 .msg.spoken > .who > b, .msg.spoken > .who > .person-pill b { font-weight: 700; }
 .msg.spoken > .who > :is(b, .person-pill) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A message's actions: one group at its top right. Its room is kept while it is hidden, so showing it
-   moves nothing. Its menus open leftwards from its right edge. `--tools-down` keeps it in view
-   (toolsInView.ts). */
-.msg .who-tools { position: relative; top: var(--tools-down, 0); flex: none; display: flex; align-items: center; gap: 2px; margin-left: auto; padding: 2px; border-radius: var(--radius-control); }
+   moves nothing. Its menus open leftwards from its right edge. */
+.msg .who-tools { position: relative; flex: none; display: flex; align-items: center; gap: 2px; margin-left: auto; padding: 2px; border-radius: var(--radius-control); }
 .msg .who-tools > details { position: static; }
 .msg .who-tools > details > :is(.items, .reaction-picker) { left: auto; right: 0; }
 .msg:hover > .who > .who-tools, .msg .who-tools:is(:has(:focus-visible), :has(> details[open])) { background: var(--white); box-shadow: 0 0 0 1px var(--rule); }
 .msg .who-tools:is(:has(:focus-visible), :has(> details[open])) > button, .msg .who-tools:is(:has(:focus-visible), :has(> details[open])) > details > summary { opacity: 1; }
 /* A narrow chat has no room for a name and its actions in one row: there they sit in the gap above
    it, clear of the name. */
-main.chat.narrow .msg.spoken .who-tools { position: absolute; top: calc(-23px + var(--tools-down, 0px)); right: 0; padding: 1px 2px; }
+main.chat.narrow .msg.spoken .who-tools { position: absolute; top: -23px; right: 0; padding: 1px 2px; }
 /* As wide as the narrowest chat, so it takes some of the margin. */
 main.chat.narrow .msg.spoken .who-tools .reaction-picker { right: -8px; }
 /* Why a message can't be read aloud is a sentence beside its button: the row grows to hold it. */
