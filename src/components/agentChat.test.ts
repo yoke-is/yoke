@@ -192,7 +192,7 @@ it.each([
   const { NEEDS_ANSWER_MARKER } = await import("../thread");
   const agentChatLogPanel = await logPanel();
   const line = (id: string, at: number, text: string) => ({ type: "agent_chat" as const, id, at, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text });
-  const said = "Should srch-44 go first, or should srch-44 wait?";
+  const said = "Should srch-44 go first, or should srch-44 wait? See https://github.com/yoke-is/yoke/pull/12";
   chat.beadIds.set("p", new Set(["srch-44"]));
   onTestFinished(() => void (chat.beadIds.delete("p"), chat.beadColumns.delete("p")));
   chat.threads.set("p", [line("ask", 1, `${NEEDS_ANSWER_MARKER}\n${said}`), line("said", 2, said)]);
@@ -206,6 +206,16 @@ it.each([
   const row = document.querySelector<HTMLDetailsElement>('details[data-msg="said"]')!;
   row.open = true;
   row.dispatchEvent(new Event("toggle"));
+  // A pull request's pill, first focused once its state is read, and the More menu keep focus too.
+  const link = () => document.querySelector<HTMLElement>(`${place} .pr-pill`)!;
+  await vi.waitFor(() => expect(link().textContent).toContain("state unavailable"));
+  for (const control of [link, () => document.querySelector<HTMLElement>(`${place} .msg-menu > summary`)!]) {
+    const was = control();
+    was.focus();
+    keepingFocus(draw);
+    expect(was.isConnected).toBe(false);
+    expect(document.activeElement).toBe(control());
+  }
   const pills = () => [...document.querySelectorAll<HTMLElement>(`${place} [data-bead-id] .pill-open`)];
   expect(pills()).toHaveLength(2);
   for (const i of [0, 1]) {
