@@ -390,6 +390,19 @@ describe("the preview of a thread", () => {
     expect(panel.slice(1)).toEqual(names);
   });
 
+  it("shows what an agent posted in the thread as its reply, and not a posted message the thread hangs from", async () => {
+    const post = (id: string, at: number, text: string, answers?: string) => ({ type: "posted", id, at, file: `${id}.md`, text, by_concierge: true, ...(answers && { answers }) });
+    await start([...base, post("f", later + 1, "It is live.", "b"), post("t", 7, "Morning."), sent("m", 8, "Hello", { ...under("t"), author: { role: "guest", id: "m1", name: "Sam Lee" } })]);
+    await rest();
+    expect(rows().at(-1)).toEqual(["AD", "It is live."]);
+    expect(rows()).toHaveLength(4);
+    expect(card()!.querySelector(".thread-preview-count")!.textContent).toBe("4 replies");
+    leave();
+    await wait(600);
+    await rest("t");
+    expect(rows()).toEqual([["Sam Lee", "Hello"]]);
+  });
+
   it("shows the latest progress of each message still unanswered, not every note", async () => {
     await start([...base, sent("c", 7, "And the icon?", under("a")), ...Array.from({ length: 30 }, (_, i) => answer("c", later + i, `Step ${i}`, { is_final: false }))]);
     await rest();

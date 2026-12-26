@@ -11633,7 +11633,7 @@ pub(crate) mod tests {
             id: "m1".into(),
             at: 1,
             file: "send-unconfirmed-m1.md".into(),
-            text: "Yoke couldn't confirm that Concierge got this message (local diagnostic). It may have arrived: check before sending it again.".into(), by_concierge: false, };
+            text: "Yoke couldn't confirm that Concierge got this message (local diagnostic). It may have arrived: check before sending it again.".into(), by_concierge: false, answers: None, };
         assert!(matches!(
             fit_event(event),
             Some(Event::Posted { text, .. })
@@ -13769,6 +13769,7 @@ pub(crate) mod tests {
                 "a".repeat(MAX_PLAIN)
             ),
             by_concierge: false,
+            answers: None,
         };
         let Event::Posted { text, .. } = fit_event(event).unwrap() else {
             panic!("posted event");
@@ -13789,6 +13790,7 @@ pub(crate) mod tests {
             file: "M.md".into(),
             text: format!("Here is the board.\n\n![Board](data:image/png;base64,{data})\n\nDone."),
             by_concierge: false,
+            answers: None,
         };
         assert!(serde_json::to_string(&event).unwrap().len() > MAX_PLAIN);
         let fitted = fit_event(shrunk(vec![event], &|| false).remove(0)).unwrap();
@@ -13817,6 +13819,7 @@ pub(crate) mod tests {
                 "a".repeat(MAX_PLAIN - 5_000)
             ),
             by_concierge: false,
+            answers: None,
         };
         let crowded = shrunk(vec![crowded], &|| false).remove(0);
         let Event::Posted { text, .. } = fit_event(crowded).unwrap() else {
@@ -13850,6 +13853,7 @@ pub(crate) mod tests {
             file: format!("p{n}.md"),
             text: format!("post {n}"),
             by_concierge: false,
+            answers: None,
         };
         let read = |looked, n| Gathered {
             looked,
@@ -13877,6 +13881,7 @@ pub(crate) mod tests {
             file: format!("{id}.md"),
             text: format!("![Board](data:image/png;base64,{data})"),
             by_concierge: false,
+            answers: None,
         };
         let events: Vec<Event> = ["A", "B", "C", "D", "E"].map(shot).into();
         // A deadline already spent (or a stop already pressed) starts no conversion at all.
@@ -14087,6 +14092,7 @@ pub(crate) mod tests {
             file: "update.md".into(),
             text: "Public update".into(),
             by_concierge: false,
+            answers: None,
         };
         let notice: Event = serde_json::from_value(serde_json::json!({
             "type":"sent", "id":"n", "at":3, "text":"@fern task-1 (Ship it) is done.",
@@ -14137,8 +14143,17 @@ pub(crate) mod tests {
             file: "update.md".into(),
             text: "Public update".into(),
             by_concierge: false,
+            answers: None,
         };
-        let frames = h.broadcast(&[private, answer, human]);
+        let unsure = Event::Posted {
+            id: "u".into(),
+            at: 3,
+            file: "send-unconfirmed-i.md".into(),
+            text: "Yoke couldn't confirm that AP got this message.".into(),
+            by_concierge: false,
+            answers: None,
+        };
+        let frames = h.broadcast(&[private, answer, unsure, human]);
         assert_eq!(frames.len(), 1);
         let (_, bytes) = h
             .key

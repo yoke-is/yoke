@@ -10,7 +10,8 @@ pub(super) struct OutboxIndex {
     read: u64,
     /// The thread's events, oldest first, without the kinds an outbox read never looks at, and
     /// with only the words it does: thread posts and the answers to them, for the history the next
-    /// one carries, and the handoffs the Concierge made.
+    /// one carries, and the handoffs the Concierge made. A message only the host sees keeps the
+    /// words that say so (`private_to_host`), and no others.
     pub(super) events: Vec<Event>,
     /// Each post by its file and a hash of its words: the newest message id recording it.
     posts: HashMap<(String, [u8; 32]), String>,
@@ -47,6 +48,7 @@ impl OutboxIndex {
     }
 
     fn add(&mut self, at: u64, mut event: Event) {
+        let private = private_to_host(&event);
         match &mut event {
             Event::Reaction { .. } | Event::Delivery { .. } | Event::Interrupted { .. } => return,
             // What an agent was seen doing: no one sent it, so nothing answers or repeats it.
@@ -85,8 +87,17 @@ impl OutboxIndex {
                     *text = String::new();
                 }
             }
-            Event::Sent { text, context, .. } => {
-                *text = String::new();
+            Event::Sent {
+                text,
+                context,
+                author,
+                ..
+            } => {
+                *text = match private {
+                    true if author.role == Role::Notice => IMESSAGE_UNDELIVERED.into(),
+                    true => IMESSAGE_MARK.into(),
+                    false => String::new(),
+                };
                 *context = None;
             }
             Event::Reply { text, .. } | Event::Steered { text, .. } => *text = String::new(),
