@@ -205,7 +205,7 @@ it('returns shared UI command shapes and hides rooms after an account switch', a
   const socket = { close: () => {} } as WebSocket;
   const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
   await bridge.invoke('guest_open', { room: 'r' });
-  expect(await bridge.invoke('app_mode')).toMatchObject({ mode: 'guest', room: { room: 'r' } });
+  expect(await bridge.invoke('app_mode')).toMatchObject({ mode: 'guest', rooms: [{ room: 'r' }] });
   expect(await bridge.invoke('chat_poll')).toMatchObject({ events: [{ text: 'A private' }], full: true, errors: [], cursor: null });
   expect(await bridge.invoke('stop_state')).toMatchObject({ stopped: false, running: [] });
   sub = 'B';
@@ -223,6 +223,21 @@ it('stores the named agent with a browser message queued for reconnect', async (
     await bridge.invoke('guest_open', { room });
     await bridge.invoke('chat_send', { text: '@app review the chart', cook: 'app' });
     expect((await store.rooms(sub))[0].outbox).toMatchObject([{ text: '@app review the chart', cook: 'app' }]);
+  } finally { bridge.dispose(); }
+});
+
+it("queues a message to an Owner's own agent for that agent, and none in the project's place", async () => {
+  const store = await BrowserStore.open(new IDBFactory());
+  const sub = 'A', room = 'r';
+  await store.signIn({ sub, name: sub, signedIn: true });
+  await store.write(sub, { room, relay: 'https://yoke.is', key: 'key', name: 'A', member: 'm', admitted: true, access: 'collaborator' });
+  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+  try {
+    await bridge.invoke('guest_open', { room });
+    await bridge.invoke('owner_agent_ask', { id: room, member: 'm-dana', agent: 'finch', text: '@finch check the page' });
+    const [kept] = (await store.rooms(sub))[0].outbox!;
+    expect(kept).toMatchObject({ text: '@finch check the page', agent: { member: 'm-dana', name: 'finch' } });
+    expect(kept.cook).toBeUndefined();
   } finally { bridge.dispose(); }
 });
 
@@ -395,7 +410,7 @@ it('gives the changes the host sent only while the person is at the tab, which h
   } finally { vi.unstubAllGlobals(); bridge.dispose(); }
 });
 
-it.each([false, true])('leaves a stored browser room when admitted is %s', async (admitted) => {
+it.each([false, true])('leaves a stored browser room and tells its relay, when admitted is %s', async (admitted) => {
   const store = await BrowserStore.open(new IDBFactory());
   const sub = 'A', room = 'a'.repeat(32), relay = 'https://yoke.is';
   await store.signIn({ sub, name: sub, signedIn: true });
@@ -408,9 +423,57 @@ it.each([false, true])('leaves a stored browser room when admitted is %s', async
     token.mockClear();
     await bridge.invoke('guest_leave');
     expect(await store.rooms(sub)).toEqual([]);
-    if (admitted) expect(token).not.toHaveBeenCalled();
-    else await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: 'Bearer test' }, keepalive: true }));
+    // Someone let in may be leaving a project that has moved to the server since: only the relay knows.
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: 'Bearer test' }, keepalive: true }));
   } finally { bridge.dispose(); }
+});
+
+describe('the window reloads as soon as a leave returns', () => {
+  /** A saved project someone is still waiting to be let in to, open, with its sign-in token held back. */
+  async function waitingRoom() {
+    const store = await BrowserStore.open(new IDBFactory());
+    const sub = 'A', room = 'a'.repeat(32), relay = 'https://yoke.is';
+    await store.signIn({ sub, name: sub, signedIn: true });
+    await store.write(sub, { room, relay, key: 'key', name: 'A', member: 'm', admitted: false });
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(null, { status: 204 }));
+    const token = vi.fn(async () => 'test');
+    const bridge = createGuestBridge(store, { fetch, token, socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, relay, [relay]);
+    await bridge.invoke('guest_open', { room });
+    let renew!: (token: string) => void, ask!: () => void;
+    const asked = new Promise<void>(resolve => { ask = resolve; });
+    token.mockImplementation(() => new Promise(resolve => { renew = resolve; ask(); }));
+    const left = vi.fn();
+    const leaving = bridge.invoke('guest_leave').then(left);
+    await asked;
+    const told = () => fetch.mock.calls.filter(([url]) => url === `${relay}/api/rooms/${room}/leave`).length;
+    return { store, sub, renew: () => renew('new'), left, leaving, told, end: () => { bridge.dispose(); store.db.close(); } };
+  }
+
+  it('so a leave waits for a sign-in token that is being renewed, and the relay hears of it', async () => {
+    const f = await waitingRoom();
+    try {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(f.left).not.toHaveBeenCalled();
+      f.renew();
+      await f.leaving;
+      expect(f.told()).toBe(1);
+    } finally { f.end(); }
+  });
+
+  it('but a token that never comes holds a leave for two seconds at most', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const f = await waitingRoom();
+      try {
+        await vi.advanceTimersByTimeAsync(1_999);
+        expect(f.left).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await f.leaving;
+        expect(f.told()).toBe(0);
+        expect(await f.store.rooms(f.sub)).toEqual([]);
+      } finally { f.end(); }
+    } finally { vi.useRealTimers(); }
+  });
 });
 
 it('notifies another tab to forget a room and closes its old socket', async () => {
@@ -508,14 +571,14 @@ it('closes a background recovery socket once hello completes its membership, kee
 
 describe('projects on the server', () => {
   const garden = { project: 'g'.repeat(32), name: 'Garden', role: 'viewer', host: 'Hana' };
-  async function serverBridge() {
+  async function serverBridge(channel?: BroadcastChannel) {
     let person = 'A';
     const store = await BrowserStore.open(new IDBFactory());
     await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
-    const net = { list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, refusal: 'not_invited', asked: [] as unknown[], finish: 200, org: 200, calls: [] as string[] };
+    const net = { list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, refusal: 'not_invited', asked: [] as unknown[], finish: 200, org: 200, leave: 200, socket: null as WebSocket | null, calls: [] as string[] };
     const bridge = createGuestBridge(store, {
       token: async () => person, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now(),
-      socket: () => ({ send() {}, close() {} }) as unknown as WebSocket,
+      socket: () => (net.socket = { send() {}, close() {} } as unknown as WebSocket),
       fetch: (async (url: string, init?: RequestInit) => {
         net.calls.push(`${init?.method ?? 'GET'} ${url.slice('https://yoke.is'.length)} ${init?.body ?? ''}`.trim());
         if (url === 'https://yoke.is/api/orgs/own') return net.org === 200 ? Response.json({ org: 'org_a', name: 'Alice' }) : Response.json({ error: 'org_refused' }, { status: net.org });
@@ -529,15 +592,26 @@ describe('projects on the server', () => {
         if (url.endsWith('/name')) return Response.json({ seq: 2 });
         const path = url.slice('https://yoke.is/api/projects'.length);
         if (!path) return Response.json(await net.list());
+        if (path.endsWith('/leave')) return Response.json({}, { status: net.leave });
         if (path.endsWith('/join')) {
           net.asked.push(JSON.parse(String(init?.body)));
           return Response.json(net.join === 201 ? { role: 'viewer', admitted: true } : { error: net.refusal }, { status: net.join });
         }
-        return Response.json({ seq: 1, host: 'hana', channels: [{ id: 'general', name: 'General', agents: null, people: null }], tasks: [], requests: [], members: [], messages: [{ seq: 1, at: 1, by: 'hana', ref: 'general', data: { id: 'm1', text: 'hi' } }] });
+        return Response.json({ seq: 1, host: 'hana', channels: [{ id: 'general', name: 'General', agents: null, people: null }], tasks: [], requests: [], leases: [], members: [], messages: [{ seq: 1, at: 1, by: 'hana', ref: 'general', data: { id: 'm1', text: 'hi' } }] });
       }) as typeof fetch,
-    }, () => person, 'https://yoke.is', ['https://yoke.is']);
+    }, () => person, 'https://yoke.is', ['https://yoke.is'], channel);
     return { bridge, net, store, as: (p: string) => { person = p; }, end: () => { bridge.dispose(); store.db.close(); } };
   }
+
+  it('opens on a project of theirs with an invite waiting, and still offers the invite', async () => {
+    const f = await serverBridge();
+    const mine = { project: 'o'.repeat(32), name: 'Orchard', role: 'owner', admitted: true, host: 'Alice' };
+    f.net.list = async () => ({ projects: [mine], invites: [garden] });
+    try {
+      expect(await f.bridge.invoke('app_mode', {})).toMatchObject({ rooms: [{ room: mine.project }] });
+      expect(await f.bridge.invoke('web_invites', {})).toMatchObject({ invites: [garden] });
+    } finally { f.end(); }
+  });
 
   it("passes on which of the person's own addresses can't use an invite", async () => {
     const f = await serverBridge();
@@ -607,10 +681,20 @@ describe('projects on the server', () => {
     } finally { f.end(); }
   });
 
-  it('makes no project for someone signed out, or without a name', async () => {
+  it('makes a project named helper, which is not the name of Help', async () => {
+    const f = await serverBridge();
+    f.net.list = async () => ({ projects: [], invites: [] });
+    try {
+      expect(await f.bridge.invoke('web_create_project', { name: 'helper' })).toMatchObject({ room: 'n'.repeat(32) });
+    } finally { f.end(); }
+  });
+
+  it('makes no project for someone signed out, without a name, or named help', async () => {
     const f = await serverBridge();
     try {
       await expect(f.bridge.invoke('web_create_project', { name: ' ' })).rejects.toMatchObject({ message: 'Give the project a name.' });
+      await expect(f.bridge.invoke('web_create_project', { name: 'help' })).rejects.toMatchObject({ message: "help is used by Yoke's Help: choose another name." });
+      await expect(f.bridge.invoke('web_create_project', { name: 'Help' })).rejects.toMatchObject({ message: "Help is used by Yoke's Help: choose another name." });
       f.as('');
       await expect(f.bridge.invoke('web_create_project', { name: 'Garden' })).rejects.toMatchObject({ message: 'Sign in to make a project on yoke.is.' });
       expect(f.net.calls.filter(c => c.startsWith('POST'))).toEqual([]);
@@ -661,7 +745,7 @@ describe('projects on the server', () => {
     f.net.list = async () => ({ projects: [kept], invites: [] });
     try {
       // Arriving opens no project: the only one listed can't open here yet.
-      expect(await f.bridge.invoke('app_mode', {})).toMatchObject({ room: null });
+      expect(await f.bridge.invoke('app_mode', {})).toMatchObject({ rooms: [] });
       expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: kept.project, name: "Project on Alice's Mac", on_mac: true, subtitle: "Opens fully here once it moves to Yoke's server" }]);
       await expect(f.bridge.invoke('guest_open', { room: kept.project })).rejects.toMatchObject({ message: "This project is still on Alice's Mac. It opens fully here once it moves to Yoke's server." });
       expect(await f.bridge.invoke('guest_view', {})).toBeNull();
@@ -681,6 +765,77 @@ describe('projects on the server', () => {
         else await expect(f.bridge.invoke('guest_open', { room })).rejects.toMatchObject({ message: "This project is still on Hana's Mac. It opens fully here once it moves to Yoke's server." });
       } finally { f.end(); }
     }
+  });
+
+  /** Garden, moved to the server and opened from its list, with the copy kept here from when it was on a Mac. */
+  async function movedProject(channel?: BroadcastChannel) {
+    const f = await serverBridge(channel);
+    await f.store.write('A', { room: garden.project, relay: 'https://yoke.is', key: 'key', name: 'Alice', member: 'mem-a', admitted: true, projectName: 'Garden' });
+    f.net.list = async () => ({ projects: [{ ...garden, admitted: true, onServer: true }], invites: [] });
+    await f.bridge.invoke('list_projects', {});
+    expect(await f.bridge.invoke('guest_open', { room: garden.project })).toMatchObject({ server: expect.anything() });
+    return f;
+  }
+  const kept = async (f: { store: BrowserStore }) => (await f.store.rooms('A')).map(r => r.room);
+
+  it('leaves no saved copy of a project opened from the server, in this tab or another', async () => {
+    const name = crypto.randomUUID(), closed = vi.fn(), forgotten = vi.fn();
+    const f = await movedProject(new BroadcastChannel(name));
+    // The other tab couldn't read the list, so it has the saved copy open.
+    const other = createGuestBridge(f.store, { fetch, token: async () => 'A', persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now(),
+      socket: () => ({ send() {}, close: closed }) as unknown as WebSocket }, () => 'A', 'https://yoke.is', ['https://yoke.is'], new BroadcastChannel(name));
+    try {
+      await other.invoke('guest_open', { room: garden.project });
+      await other.listen('guest-forgotten', forgotten);
+      await f.bridge.invoke('guest_leave', { id: garden.project });
+      expect(f.net.calls.filter(c => c.startsWith(`POST /api/projects/${garden.project}/leave`))).toHaveLength(1);
+      expect(await kept(f)).toEqual([]);
+      f.net.list = async () => ({ projects: [], invites: [] });
+      expect(await f.bridge.invoke('list_projects', {})).toEqual([]);
+      await vi.waitFor(() => expect(forgotten).toHaveBeenCalledWith({ payload: { room: garden.project } }));
+      expect(closed).toHaveBeenCalledOnce();
+      expect(await other.invoke('guest_view')).toBeNull();
+    } finally { other.dispose(); f.end(); }
+  });
+
+  it("keeps the saved copy, and the project open, when the server doesn't take the leave", async () => {
+    const f = await movedProject();
+    f.net.leave = 503;
+    try {
+      await expect(f.bridge.invoke('guest_leave', { id: garden.project })).rejects.toThrow("Yoke couldn't do that just now. Try again.");
+      expect(await kept(f)).toEqual([garden.project]);
+      expect(await f.bridge.invoke('guest_view', {})).toMatchObject({ room: garden.project, removed: false });
+    } finally { f.end(); }
+  });
+
+  it('drops the saved copy when someone already removed from the project leaves it', async () => {
+    const f = await movedProject();
+    try {
+      await vi.waitFor(() => expect(f.net.socket?.onclose).toBeTruthy());
+      f.net.socket!.onclose!({ code: 4003 } as CloseEvent);
+      expect(await f.bridge.invoke('guest_view', {})).toMatchObject({ removed: true });
+      await f.bridge.invoke('guest_leave', { id: garden.project });
+      expect(await kept(f)).toEqual([]);
+      expect(f.net.calls.filter(c => c.includes('/leave'))).toEqual([]);
+    } finally { f.end(); }
+  });
+
+  it('stops a join that was still being recovered in the background when its project is left', async () => {
+    const f = await serverBridge();
+    const joining = vi.fn();
+    await f.store.write('A', { room: garden.project, relay: 'https://yoke.is', key: 'key', name: 'Alice', secret: 'invite', join_id: 'j1' });
+    f.net.list = async () => ({ projects: [{ ...garden, admitted: true, onServer: true }], invites: [] });
+    try {
+      await f.bridge.recoverPending();
+      await f.bridge.listen('guest-forgotten', joining);
+      await f.bridge.invoke('list_projects', {});
+      await f.bridge.invoke('guest_open', { room: garden.project });
+      await f.bridge.invoke('guest_leave', { id: garden.project });
+      expect(await kept(f)).toEqual([]);
+      // Nothing is left for the next command to find missing.
+      await f.bridge.invoke('list_projects', {});
+      expect(joining).not.toHaveBeenCalled();
+    } finally { f.end(); }
   });
 
   it('says the invite is gone, and opens nothing, when the server refuses it', async () => {

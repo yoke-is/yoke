@@ -107,7 +107,9 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    applies to it; caps are only for rows that need nothing. If that makes a list tall,
    it scrolls. The exceptions, which the host asked for, are in `AGENTS.md` ("Honesty in
    the UI"): how Needs you and Only you can do collapse, and what stays shown; and folding
-   the agents panel away, and what its Open button keeps showing.
+   the agents panel away, and what its Open button keeps showing; and a message Yoke couldn't
+   confirm reached its agent, which says so only on hover; after 10 minutes with no answer
+   the chat says that.
    The host also asked (msg-01MADQTHXVTZV6469905F58PJ6) that folding a Mac in the Agents
    panel hides every agent on it, its Concierge too; the Mac's row, or its folded person's,
    keeps the red count.
@@ -251,5 +253,7 @@ merge main in and rerun the affected checks on the merged head, `cargo fmt --che
 for Rust changes: main may have added a formatting gate since the branch was created.
 Confirm CI passes on that head, and have it reviewed, before it is queued.
 
-A hand review posts its verdict on the PR as a comment whose first line names its reviewer, the PR and the head SHA it reviewed (`Review by NAME of #N at SHA`): every agent posts as the same GitHub account, so the comment can't say who wrote it otherwise.
+A hand review posts its verdict on the PR as a comment whose first line is exactly `Review by NAME of OWNER/REPO#N at FULL-SHA: PASS`, or the same ending `: FAIL`: every agent posts as the same GitHub account, so the comment can't say who wrote it otherwise.
+FULL-SHA is the 40-character head it reviewed. The line is plain text (the backticks here aren't part of it) with nothing else on it, except that an early PASS, given while the PR is still based on another PR's branch, ends with ` (stacked, don't queue)`.
+Scripts read that line before a PR is queued. A FAIL blocks its head until the same NAME posts a PASS in that form at that head; a new head needs its own PASS. A stacked PASS clears nothing, and a PASS worded any other way never clears a FAIL.
 Each finding goes in that comment with its `file:line` and the case that fails, so whoever takes the fix over reads the finding itself, not a relay of it.

@@ -601,6 +601,10 @@ pub struct Room {
     /// Devices the last key change couldn't wrap its key to, by member and device id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     key_missed: Vec<(String, String)>,
+    /// Devices, by member and device id, whose addition waited for the Keychain until a key
+    /// change released it, and whose countersignature the relay doesn't have yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsent_additions: Vec<(String, String)>,
     /// The host removed someone, or a domain took them out, since the last key change began:
     /// another one is due.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -975,8 +979,8 @@ pub struct InviteView {
     pub people: Vec<String>,
 }
 
-/// What the Share dialog shows, from one read of the relay's invites: the secret links for
-/// the role cards, and the invite history.
+/// What the Share dialog shows, from one read of the relay's invites: the live secret
+/// links, to copy, and the invite history.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SharingView {
     pub links: Vec<LinkView>,
@@ -1557,6 +1561,8 @@ pub const REMOVE_STOPPED: &str = "Everything is stopped; remove the agent after 
 pub const NO_OFFERED_AGENT: &str = "You haven't offered an agent by that name";
 /// Why the host turns down an offered agent named as the Concierge is.
 pub const AGENT_NAME_RESERVED: &str = "That name is the Concierge's; pick another for your agent";
+/// Why the host turns down a new or offered agent named "help".
+pub const AGENT_NAME_HELP: &str = "That name is used by Yoke's Help; pick another for your agent";
 /// How many of one Owner's offers may wait for the host's Approve at once.
 const OFFERS_WAITING_MAX: usize = 20;
 /// Why the host turns down an offer past `OFFERS_WAITING_MAX`.
@@ -3259,6 +3265,9 @@ impl HostRoom {
                 OwnerAsk::Hire { name, .. } if crate::agents::check_cook(name).is_err() => {
                     (Vec::new(), Err(AGENT_NAME.into()))
                 }
+                OwnerAsk::Hire { name, .. } if crate::preamble::refuse_help(name).is_err() => {
+                    (Vec::new(), Err(AGENT_NAME_HELP.into()))
+                }
                 OwnerAsk::Hire { backend, .. } if !HIRE_RUNTIMES.contains(&backend.as_str()) => {
                     (Vec::new(), Err(NOT_A_RUNTIME.into()))
                 }
@@ -3300,6 +3309,13 @@ impl HostRoom {
                     if ["sous", "concierge"].contains(&name.to_ascii_lowercase().as_str()) =>
                 {
                     (Vec::new(), Err(AGENT_NAME_RESERVED.into()))
+                }
+                // One already in under it is answered from the record, below.
+                OwnerAsk::OfferAgent { name, .. }
+                    if crate::preamble::refuse_help(name).is_err()
+                        && self.owner_agent(member, name).is_none() =>
+                {
+                    (Vec::new(), Err(AGENT_NAME_HELP.into()))
                 }
                 OwnerAsk::OfferAgent { .. } if !self.running() => {
                     (Vec::new(), Err(OFFER_STOPPED.into()))
@@ -6385,9 +6401,10 @@ impl HostRoom {
             .collect();
         let mut out = self.channel_keys(&view, &written, &waiting);
         let mut shown = events.len();
+        let private = crate::chat::private_ids(events);
         let let_in = self.all_let_in();
         for (i, e) in events[from..].iter().enumerate() {
-            if crate::chat::stays_on_this_mac(e) {
+            if crate::chat::stays_on_this_mac(e) || crate::chat::host_only(e, &private) {
                 continue;
             }
             let Some(e) = fit_event(e.clone()) else {
@@ -6931,7 +6948,7 @@ pub(crate) fn fit_event(mut e: Event) -> Option<Event> {
         if let Some((label, _)) = text
             .strip_prefix("Yoke couldn't confirm that ")
             .and_then(|status| status.split_once(" got this message ("))
-            .filter(|_| file.starts_with("send-unconfirmed-"))
+            .filter(|_| crate::chat::is_unconfirmed_file(file))
         {
             *text = crate::chat::unconfirmed_note(label);
         }
@@ -7648,6 +7665,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         // migrated like any other once key changes start.
         migrated: false,
         key_missed: Vec::new(),
+        unsent_additions: Vec::new(),
         rekey: false,
         taken_out: Vec::new(),
         listed: Vec::new(),
@@ -11615,7 +11633,7 @@ pub(crate) mod tests {
             id: "m1".into(),
             at: 1,
             file: "send-unconfirmed-m1.md".into(),
-            text: "Yoke couldn't confirm that Concierge got this message (local diagnostic). It may have arrived: check before sending it again.".into(), by_concierge: false, };
+            text: "Yoke couldn't confirm that Concierge got this message (local diagnostic). It may have arrived: check before sending it again.".into(), by_concierge: false, answers: None, };
         assert!(matches!(
             fit_event(event),
             Some(Event::Posted { text, .. })
@@ -13751,6 +13769,7 @@ pub(crate) mod tests {
                 "a".repeat(MAX_PLAIN)
             ),
             by_concierge: false,
+            answers: None,
         };
         let Event::Posted { text, .. } = fit_event(event).unwrap() else {
             panic!("posted event");
@@ -13771,6 +13790,7 @@ pub(crate) mod tests {
             file: "M.md".into(),
             text: format!("Here is the board.\n\n![Board](data:image/png;base64,{data})\n\nDone."),
             by_concierge: false,
+            answers: None,
         };
         assert!(serde_json::to_string(&event).unwrap().len() > MAX_PLAIN);
         let fitted = fit_event(shrunk(vec![event], &|| false).remove(0)).unwrap();
@@ -13799,6 +13819,7 @@ pub(crate) mod tests {
                 "a".repeat(MAX_PLAIN - 5_000)
             ),
             by_concierge: false,
+            answers: None,
         };
         let crowded = shrunk(vec![crowded], &|| false).remove(0);
         let Event::Posted { text, .. } = fit_event(crowded).unwrap() else {
@@ -13832,6 +13853,7 @@ pub(crate) mod tests {
             file: format!("p{n}.md"),
             text: format!("post {n}"),
             by_concierge: false,
+            answers: None,
         };
         let read = |looked, n| Gathered {
             looked,
@@ -13859,23 +13881,23 @@ pub(crate) mod tests {
             file: format!("{id}.md"),
             text: format!("![Board](data:image/png;base64,{data})"),
             by_concierge: false,
+            answers: None,
         };
         let events: Vec<Event> = ["A", "B", "C", "D", "E"].map(shot).into();
         // A deadline already spent (or a stop already pressed) starts no conversion at all.
         assert_eq!(shrunk(events.clone(), &|| true), events);
-        // One that runs out mid-batch cuts the conversion short.
-        let start = std::time::Instant::now();
-        let deadline = start + std::time::Duration::from_millis(150);
-        let out = shrunk(events, &|| std::time::Instant::now() >= deadline);
-        assert!(
-            start.elapsed() < std::time::Duration::from_millis(800),
-            "{:?}",
-            start.elapsed()
-        );
-        let Event::Posted { text, .. } = fit_event(out[4].clone()).unwrap() else {
-            panic!("posted event");
-        };
-        assert_eq!(text, "[Image not shown: too large to share]");
+        // One that runs out mid-batch cuts the conversion short and starts no other. Counted, not
+        // timed: it is asked before the first image, before that image's conversion, and then
+        // while the conversion runs.
+        let asked = std::cell::Cell::new(0);
+        let out = shrunk(events.clone(), &|| asked.replace(asked.get() + 1) >= 2);
+        assert_eq!(out, events);
+        for event in out {
+            let Event::Posted { text, .. } = fit_event(event).unwrap() else {
+                panic!("posted event");
+            };
+            assert_eq!(text, "[Image not shown: too large to share]");
+        }
     }
 
     #[test]
@@ -14070,6 +14092,7 @@ pub(crate) mod tests {
             file: "update.md".into(),
             text: "Public update".into(),
             by_concierge: false,
+            answers: None,
         };
         let notice: Event = serde_json::from_value(serde_json::json!({
             "type":"sent", "id":"n", "at":3, "text":"@fern task-1 (Ship it) is done.",
@@ -14094,6 +14117,56 @@ pub(crate) mod tests {
         );
         assert!(h.broadcast(&events).is_empty());
         assert_eq!(h.room.shown, 3);
+    }
+
+    #[test]
+    fn the_hosts_imessages_and_their_answers_are_not_shared_with_room_guests() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: Some("2026-12-21T02:00:00Z".into()),
+        };
+        let private: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id":"i", "at":1, "to":"P", "label":"AP",
+            "text": crate::chat::imessage_text(&from, "private words")
+        }))
+        .unwrap();
+        let answer: Event =
+            serde_json::from_value(serde_json::json!({"type":"reply","id":"i","at":2,
+            "file":"i.md","seq":null,"is_final":true,"text":"private answer"}))
+            .unwrap();
+        let human = Event::Posted {
+            id: "human".into(),
+            at: 3,
+            file: "update.md".into(),
+            text: "Public update".into(),
+            by_concierge: false,
+            answers: None,
+        };
+        let unsure = Event::Posted {
+            id: "u".into(),
+            at: 3,
+            file: "send-unconfirmed-i.md".into(),
+            text: "Yoke couldn't confirm that AP got this message.".into(),
+            by_concierge: false,
+            answers: None,
+        };
+        let frames = h.broadcast(&[private, answer, unsure, human]);
+        assert_eq!(frames.len(), 1);
+        let (_, bytes) = h
+            .key
+            .open(
+                Sender::Host,
+                "event",
+                "r1",
+                frames[0].body.as_deref().unwrap(),
+            )
+            .unwrap();
+        assert!(
+            matches!(serde_json::from_slice::<Event>(&bytes).unwrap(), Event::Posted { text, .. } if text == "Public update")
+        );
     }
 
     #[test]
