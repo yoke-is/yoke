@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { relayUp: false } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), onSwarmReady: vi.fn(), state: { relayUp: false } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
@@ -173,6 +173,26 @@ it("a later successful read clears an earlier read error", async () => {
   app.call.mockReset(); app.call.mockResolvedValue(null);
   await changed({ payload: p.id });
   expect(roomFacts(p).textContent).not.toContain("Could not read");
+});
+
+it("takes in what guests sent for a project's canvases once its agents are ready, but not before it listens for more", async () => {
+  const { listen } = await import("@tauri-apps/api/event");
+  const { watchRooms } = await import("./room");
+  let listening!: () => void;
+  vi.mocked(listen).mockReset();
+  vi.mocked(listen).mockImplementation((name) => new Promise((done) => { if (name === "room-canvas") listening = () => done(() => {}); }));
+  app.onSwarmReady.mockReset();
+  app.call.mockReset(); app.call.mockResolvedValue({ parts: [], cursors: [] });
+  const takes = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_canvas_take").map(([, a]) => a);
+  watchRooms();
+  await new Promise((done) => setTimeout(done));
+  expect(app.onSwarmReady).not.toHaveBeenCalled();
+  listening();
+  await vi.waitFor(() => expect(app.onSwarmReady).toHaveBeenCalledTimes(1));
+  expect(takes()).toEqual([]);
+  app.onSwarmReady.mock.calls[0][0]("shared");
+  await vi.waitFor(() => expect(takes()).toEqual([{ id: "shared" }]));
+  vi.mocked(listen).mockReset();
 });
 
 describe("member avatars in the project header", () => {

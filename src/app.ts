@@ -214,6 +214,13 @@ export function selectedProject(): Project | undefined {
 const readySwarms = new Map<string, string>();
 const swarmKey = (p: Project) => JSON.stringify([p.folder, p.kitchen.host, p.kitchen.name]);
 const swarmReady = (id: string) => { const p = state.projects.find(p => p.id === id); return p && readySwarms.get(id) === swarmKey(p); };
+const readyWaiters = new Set<(id: string) => void>();
+/** Call `f` with each of this Mac's own projects once its swarm is ready, those that already are at
+ *  once: before that, `call` refuses to read them. */
+export function onSwarmReady(f: (id: string) => void) {
+  readyWaiters.add(f);
+  for (const p of state.projects) if (swarmReady(p.id)) f(p.id);
+}
 /** Whether project `id`'s swarm is still being prepared, so `call` refuses to read it. */
 export const swarmPreparing = (id: string) => !isGuestIn(id) && state.preparingSwarms && !swarmReady(id);
 
@@ -295,13 +302,18 @@ export async function loadProjects() {
         const result = await call<Project[] | SwarmReport>("ensure_project_swarms", { host });
         if (generation !== projectLoad) return;
         const here = (list: Project[]) => list.filter((p) => p.kitchen.host === host);
+        const nowReady: string[] = [];
+        const ready = (p: Project) => {
+          if (readySwarms.get(p.id) !== swarmKey(p)) nowReady.push(p.id);
+          readySwarms.set(p.id, swarmKey(p));
+        };
         if (Array.isArray(result)) {
           projects = [...result, ...joined];
-          for (const p of here(result)) { state.swarmFailures.delete(p.id); readySwarms.set(p.id, swarmKey(p)); }
+          for (const p of here(result)) { state.swarmFailures.delete(p.id); ready(p); }
         } else if (result) {
           projects = [...result.projects, ...joined];
           for (const p of here(result.projects)) state.swarmFailures.delete(p.id);
-          for (const p of here(result.ready)) readySwarms.set(p.id, swarmKey(p));
+          for (const p of here(result.ready)) ready(p);
           for (const id of result.blocked) { state.swarmFailures.add(id); readySwarms.delete(id); state.status.set(id, {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."}); }
           if (result.message) messages.set(host, result.message); else messages.delete(host);
           const message = [...messages.values()].join(" ") || null;
@@ -310,6 +322,7 @@ export async function loadProjects() {
         }
         state.projects = projects;
         render();
+        for (const id of nowReady) for (const f of readyWaiters) f(id);
         if (state.selected && here(projects).some((p) => p.id === state.selected) && swarmReady(state.selected)) refreshProject(state.selected);
       };
       const hosts = [...new Set(own.map((p) => p.kitchen.host))];

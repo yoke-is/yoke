@@ -163,3 +163,37 @@ it("hands the window Kitchen's error as plain words, with Kitchen's own apart",a
  await expect((await import("./app")).call("rename_project",{id:"p"})).rejects.toEqual({kind:"failed",message:"This project's agents aren't running.",details:raw});
  expect(invoke).toHaveBeenCalledWith("log_ui",{line:`the window left out: failed: ${raw}`});
 });
+
+it("tells a waiter each of this Mac's own projects once it is ready, and one that already is at once",async()=>{
+ const {onSwarmReady,call}=await import("./app");
+ const fine={...projects[0],id:"fine",folder:"/fine"}, broken={...projects[0],id:"broken",folder:""}, far={...projects[0],id:"far-off",kitchen:{host:"imac",name:"far"}};
+ const joined={...projects[0],id:"theirs",kitchen:{host:"the owner's Mac",name:"kitchen"}};
+ const rows=[fine,broken,far,joined], own=[fine,broken,far];
+ let blocked=true, finish!: (value:unknown)=>void;
+ invoke.mockImplementation(async(cmd:string,a?:{host?:string})=>{
+  if(cmd==="list_projects") return rows;
+  if(cmd!=="ensure_project_swarms") return {agents:[]};
+  if(a?.host==="imac"&&blocked) return new Promise(resolve=>{finish=resolve;});
+  return {projects:own,ready:blocked?[fine]:own,failed:[],blocked:blocked?["broken"]:[],message:null};
+ });
+ Object.assign(state,{role:"host",selected:"fine",joined:[{room:"theirs",member:"m",name:"Ana"}]});
+ const told:string[]=[], reads:Promise<unknown>[]=[];
+ onSwarmReady((id)=>{ told.push(id); reads.push(call("room_canvas_take",{id})); });
+ told.length=0; reads.length=0; // Those the tests above made ready.
+ try {
+  const loading=loadProjects();
+  await vi.waitFor(()=>expect(told).toEqual(["fine"]));
+  finish({projects:own,ready:[far],failed:[],blocked:[],message:null});
+  await loading;
+  expect(told).toEqual(["fine","far-off"]);
+  blocked=false;
+  await loadProjects();
+  // The one put right since, and not again those that stayed ready.
+  expect(told).toEqual(["fine","far-off","broken"]);
+  // None is refused as still being prepared.
+  await expect(Promise.all(reads)).resolves.toHaveLength(3);
+  const late:string[]=[];
+  onSwarmReady((id)=>late.push(id));
+  expect(late.sort()).toEqual(["broken","far-off","fine"]);
+ } finally {state.joined=[];state.preparingSwarms=false;}
+});

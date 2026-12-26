@@ -5,7 +5,7 @@ import type { SharedOwnerAgent } from "./ownerAgentsLogic";
 import { listen } from "@tauri-apps/api/event";
 import { tellAboutRequest } from "./attention";
 import { approveTip, denyTip, heldNews, heldTo, heldSince } from "./heldLogic";
-import { call, render, state } from "./app";
+import { call, onSwarmReady, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, focusKeyed, h } from "./dom";
@@ -257,7 +257,13 @@ const chatShown = new Map<string, number>();
 export function watchRooms() {
   // A guest's canvas edit: only the canvas code takes it in, loaded with the first.
   // A take that fails leaves the parts in Rust for the next one.
-  void listen<string>("room-canvas", (e) => void import("./canvas/live").then((m) => m.hostTake(e.payload, call)).catch(() => {}));
+  const take = (id: string) => void import("./canvas/live").then((m) => m.hostTake(id, call)).catch(() => {});
+  void (async () => {
+    await listen<string>("room-canvas", (e) => take(e.payload));
+    // What came before this listened, or was refused while the project's swarm was prepared: a
+    // guest's Send to agents kept over a restart waits for this window alone.
+    onSwarmReady(take);
+  })();
   void listen<string>("room-changed", async (e) => {
     const id = e.payload;
     const change = ++changes;

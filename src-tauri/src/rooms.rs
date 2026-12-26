@@ -416,6 +416,7 @@ impl Rooms {
             let p = project.clone();
             h.set_canvas_notify(Arc::new(move || n(&p)));
         }
+        let waiting = h.waits_for_window();
         let key = project.clone();
         let url = relay::socket_url(&h.room);
         let token = relay::clerk_token();
@@ -482,8 +483,14 @@ impl Rooms {
         if !halted {
             crate::stop::keep(&self.loops, crate::stop::spawn("room", run));
         }
-        if let Some(old) = all.insert(key, live) {
+        if let Some(old) = all.insert(key.clone(), live) {
             old.stop.store(true, Ordering::Relaxed);
+        }
+        drop(all);
+        // A guest's Send to agents from before a restart: the window comes for it now the room is
+        // there. Not while stopped, when it could only refuse it: Resume starts the room again.
+        if let Some(n) = self.canvas_notify.get().filter(|_| waiting && !halted) {
+            n(&key);
         }
     }
 
@@ -2356,6 +2363,77 @@ mod tests {
         );
         assert!(!promoted.room.item_shares_only);
         assert_eq!(promoted.shown(), 1, "pre-share chat stays on the host");
+    }
+
+    /// Leaves project `p`'s saved room with Sam's Send to agents waiting for the window, or none.
+    fn save_room_asking(dir: &Path, waiting: bool) {
+        let mut room = room::new_room("p", NOWHERE, ROOM, "org_1", 0);
+        room.members.push(Member {
+            id: "m1".into(),
+            name: "Sam".into(),
+            admitted: true,
+            ..Default::default()
+        });
+        HostRoom::new(dir, room).unwrap();
+        if waiting {
+            let file = room::path(dir, "p");
+            let mut saved: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            saved["asking"] = serde_json::json!([
+                {"member": "m1", "id": "a1", "text": "", "canvas": {"bead": "b-1", "canvas": "c1"}}
+            ]);
+            std::fs::write(&file, saved.to_string()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_canvas_send_still_waiting_at_launch_wakes_the_window_and_is_offered_without_a_resend() {
+        for waiting in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let r = Arc::new(rooms(d.path()));
+            r.bridge.store().save_projects(&[project("p")]).unwrap();
+            save_room_asking(d.path(), waiting);
+            let (tell, woken) = mpsc::channel();
+            let at = Arc::downgrade(&r);
+            r.start_saved(
+                Arc::new(|_| {}),
+                Arc::new(move |p| {
+                    // The window comes for it at once, so the room has to be there by now.
+                    let r = at.upgrade().unwrap();
+                    let there = r.live.try_lock().is_ok_and(|l| l.contains_key(p));
+                    tell.send((p.to_string(), there)).unwrap();
+                }),
+            );
+            let woke: Vec<_> = woken.try_iter().collect();
+            let offered = r.with("p", |h, _, _| (Ok(h.take_canvas()), Vec::new()));
+            let offered: Vec<_> = offered.unwrap().asks.into_iter().map(|a| a.id).collect();
+            crate::stop::Halt::halt(&*r);
+            if waiting {
+                assert_eq!(woke, [("p".to_string(), true)]);
+                assert_eq!(offered, ["a1"]);
+            } else {
+                assert!(woke.is_empty() && offered.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_canvas_send_waiting_while_everything_is_stopped_wakes_the_window_at_resume() {
+        let d = tempfile::tempdir().unwrap();
+        let r = rooms(d.path());
+        r.bridge.store().save_projects(&[project("p")]).unwrap();
+        save_room_asking(d.path(), true);
+        crate::stop::Halt::halt(&r);
+        let (tell, woken) = mpsc::channel();
+        r.start_saved(
+            Arc::new(|_| {}),
+            Arc::new(move |p| drop(tell.send(p.to_string()))),
+        );
+        // Taken now, it would be refused: nothing may be sent to agents.
+        assert_eq!(woken.try_iter().count(), 0);
+        crate::stop::Halt::resume(&r);
+        assert_eq!(woken.try_iter().collect::<Vec<_>>(), ["p"]);
+        crate::stop::Halt::halt(&r);
     }
 
     #[test]
