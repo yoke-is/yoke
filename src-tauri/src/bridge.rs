@@ -3737,7 +3737,7 @@ if [ "$(uname -s)" != Darwin ]; then
 fi
 domain="gui/$(id -u)"
 launchctl print "$domain" >/dev/null 2>&1 || {{
-  echo 'Resume requires a logged-in desktop session on the remote Mac. Log in to its desktop as the SSH account, then try Resume again.' >&2
+  echo 'Starting agents requires a logged-in desktop session on the remote Mac. Log in to its desktop as the SSH account, then try again.' >&2
   exit 1
 }}
 dir=$(umask 077; mktemp -d /tmp/yoke-resume.XXXXXXXX) || exit 1
@@ -3767,7 +3767,7 @@ loaded=true
 launchctl bootstrap "$domain" "$dir/job.plist" >&2 || exit 1
 while [ ! -f "$dir/result" ]; do
   if [ "$(date +%s)" -ge "$deadline" ]; then
-    echo 'Resume took too long to confirm and {MAY_STILL_FINISH}. Check its status before retrying.' >&2
+    echo 'Starting agents took too long to confirm and {MAY_STILL_FINISH}. Check its status before retrying.' >&2
     exit 1
   fi
   sleep 0.1

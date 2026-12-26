@@ -933,12 +933,28 @@ impl Stop {
         (!self.is_stopped() && !self.suspended(k)).then(f)
     }
 
-    /// Run `f` in the kitchen turn, if everything is stopped once the turn is ours: for a job that
-    /// brought a kitchen up without holding the turn, to put it down again. A Resume pressed
-    /// meanwhile waits for `f`.
-    pub fn if_stopped_in_turn<T>(&self, f: impl FnOnce() -> T) -> Option<T> {
+    /// A start of `k` that began before this stop may have brought it up after the stop's pass
+    /// found it down. While everything is stopped, ask about it again, as Retry does, so what the
+    /// person is shown is what its Mac answers now. None when nothing is stopped.
+    pub fn suspend_started(&self, k: &KitchenRef) -> Option<Outcome> {
         let _turn = self.kitchen_turn.hold();
-        self.is_stopped().then(f)
+        {
+            let mut saved = self.saved();
+            let s = saved.as_mut()?;
+            for e in s.kitchens.iter_mut().filter(|e| e.is(k)) {
+                e.result = Outcome::Pending;
+                // Down when the pass came, and up since: Resume reopens it if it is suspended now.
+                e.before = e.before.filter(|b| *b == Before::Running);
+            }
+        }
+        let Some(kitchens) = self.kitchens.get() else {
+            self.unanswered();
+            return Some(Outcome::Unreachable);
+        };
+        self.suspend_targets(&**kitchens, std::slice::from_ref(k));
+        let saved = self.saved();
+        let mut left = saved.as_ref()?.kitchens.iter();
+        left.find(|e| e.is(k)).map(|e| e.result)
     }
 
     /// Hold the kitchen turn until the guard drops: a test's pause between a decision and the

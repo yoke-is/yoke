@@ -242,6 +242,9 @@ pub fn seen_running(b: &KitchenBridge, k: &KitchenRef, id: &str) {
         return;
     }
     let dir = b.store().dir();
+    if !id.is_empty() {
+        keep_id(dir, k, id);
+    }
     // Read fresh when it starts being remembered, or comes back: a boot time kept from before a
     // restart would make the next suspend look like one.
     let running = load(dir)
@@ -283,9 +286,45 @@ pub fn seen_running(b: &KitchenBridge, k: &KitchenRef, id: &str) {
     save(dir, &seen);
 }
 
-/// The id `k` had when Yoke last saw it running.
-pub fn seen_id(dir: &Path, k: &KitchenRef) -> Option<String> {
-    load(dir).into_iter().find(|s| s.is(k))?.id
+/// The id each kitchen had when Yoke last saw it running, by host and then by the name its project
+/// has for it. Unlike `FILE`, an entry stays when the kitchen goes down. It decides nothing about
+/// reopening: it is how a start knows the kitchen is still the same one (`agents_start`).
+const IDS_FILE: &str = "kitchen-ids.json";
+type Ids = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
+
+/// `IDS_FILE` as last read or written, by app folder.
+static IDS: Mutex<Option<HashMap<PathBuf, Ids>>> = Mutex::new(None);
+
+fn with_ids<T>(dir: &Path, f: impl FnOnce(&mut Ids) -> T) -> T {
+    let mut all = IDS.lock().unwrap_or_else(|e| e.into_inner());
+    let ids = all
+        .get_or_insert_with(HashMap::new)
+        .entry(dir.to_path_buf())
+        .or_insert_with(|| {
+            std::fs::read(dir.join(IDS_FILE))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default()
+        });
+    f(ids)
+}
+
+fn keep_id(dir: &Path, k: &KitchenRef, id: &str) {
+    with_ids(dir, |ids| {
+        let names = ids.entry(k.host.clone()).or_default();
+        if names.get(&k.name).is_some_and(|kept| kept == id) {
+            return;
+        }
+        names.insert(k.name.clone(), id.into());
+        if let Err(e) = crate::store::write_json(&dir.join(IDS_FILE), ids) {
+            eprintln!("yoke: couldn't save which kitchen {} is: {e}", k.name);
+        }
+    });
+}
+
+/// The id `k` had when Yoke last saw it running, whether or not it runs now.
+pub fn last_id(dir: &Path, k: &KitchenRef) -> Option<String> {
+    with_ids(dir, |ids| ids.get(&k.host)?.get(&k.name).cloned())
 }
 
 /// Yoke is suspending kitchen `id` on `host` (Stop does): it goes down on purpose, so it stays

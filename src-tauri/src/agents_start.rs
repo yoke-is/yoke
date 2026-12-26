@@ -17,7 +17,7 @@
 //! attempt. This module doesn't send that.
 
 use crate::bridge::{BridgeError, KitchenBridge, KitchenInfo, CALL_TIMEOUT};
-use crate::stop::Stop;
+use crate::stop::{Outcome, Stop};
 use crate::store::{KitchenRef, Project};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -94,7 +94,7 @@ fn key(b: &KitchenBridge, k: &KitchenRef) -> Key {
 
 /// Start project `id`'s agents, or join the start already under way in this Yoke. Blocks until it
 /// is over, up to a few minutes.
-pub fn start(b: &KitchenBridge, stop: &Stop, id: &str) -> Started {
+pub fn start(b: &KitchenBridge, stop: &Arc<Stop>, id: &str) -> Started {
     let project = match b.store().get_project(id) {
         Ok(project) => project,
         Err(e) => {
@@ -142,8 +142,9 @@ pub fn progress(b: &KitchenBridge, id: &str) -> Result<Progress, Started> {
     ask(b, &project.kitchen.host, &target.kitchen).map_err(unanswered)
 }
 
-fn run(b: &KitchenBridge, stop: &Stop, project: &Project, key: &Key) -> Started {
+fn run(b: &KitchenBridge, stop: &Arc<Stop>, project: &Project, key: &Key) -> Started {
     let k = &project.kitchen;
+    let unstopped = stop.unstopped_since();
     if stop.is_stopped() || stop.suspended(k) {
         return Started::Stopped;
     }
@@ -167,31 +168,36 @@ fn run(b: &KitchenBridge, stop: &Stop, project: &Project, key: &Key) -> Started 
                 return Started::Busy { attempt: None }
             }
             Ok(Progress::Up { attempt }) => {
-                set_lost(key, false);
-                return Started::Up { attempt };
+                return ended(stop, k, key, Started::Up { attempt });
             }
             Ok(Progress::Starting | Progress::Ended) => set_lost(key, false),
         }
     }
-    let started = resume_only(b, &k.host, &target.kitchen.id);
-    set_lost(key, matches!(started, Started::Unknown { .. }));
-    if matches!(started, Started::Up { .. }) {
-        // A Stop pressed during the start saw these agents down and left them. Holding its turn
-        // through the start would have made it wait that long.
-        let suspended = stop.if_stopped_in_turn(|| b.suspend_kitchen(&k.host, &target.kitchen.id));
-        match suspended {
-            None => {}
-            Some(Ok(())) => return Started::Stopped,
-            Some(Err(e)) => {
-                return Started::Failed {
-                    problem: format!(
-                        "Everything was stopped while these agents started, and they couldn't be stopped again: {e}"
-                    ),
-                }
-            }
-        }
+    // A Stop pressed during those reads, one already resumed included, takes this press back.
+    if !unstopped() {
+        return Started::Stopped;
     }
-    started
+    let started = resume_only(b, &k.host, &target.kitchen.id);
+    ended(stop, k, key, started)
+}
+
+/// How a press ends once its attempt has: a Stop pressed during the start found these agents down
+/// and left them, so they are suspended now. Holding Stop's turn through the start would have made
+/// Stop wait that long.
+fn ended(stop: &Stop, k: &KitchenRef, key: &Key, started: Started) -> Started {
+    let unknown = matches!(started, Started::Unknown { .. });
+    set_lost(key, unknown);
+    if !unknown && !matches!(started, Started::Up { .. }) {
+        return started;
+    }
+    match stop.suspend_started(k) {
+        None => started,
+        Some(Outcome::Suspended) => Started::Stopped,
+        // Stop shows it as not stopped, and its Retry asks again.
+        Some(_) => Started::Failed {
+            problem: "Everything was stopped while these agents started, and their Mac hasn't confirmed that they stopped.".into(),
+        },
+    }
 }
 
 fn lost_since(key: &Key) -> Option<Instant> {
@@ -242,7 +248,7 @@ fn find(b: &KitchenBridge, project: &Project) -> Result<Target, Started> {
     let listed: Ls = serde_json::from_str(&printed).map_err(|e| Started::Failed {
         problem: format!("kitchen ls: {e}"),
     })?;
-    let id = crate::kitchen_revive::seen_id(b.store().dir(), k);
+    let id = crate::kitchen_revive::last_id(b.store().dir(), k);
     let kitchen = choose(listed.kitchens, project, id.as_deref())
         .map_err(|problem| Started::Mismatch { problem })?;
     Ok(Target {
@@ -381,6 +387,7 @@ mod tests {
     /// `old-kitchen` takes `resume-only` away, and `up` is a lead that is up.
     const KITCHEN: &str = r#"  ls)
     root=$(dirname "$0"); running=false
+    if [ -e "$root/slow-ls" ] && [ ! -e "$root/listing" ]; then : > "$root/listing"; while [ -e "$root/slow-ls" ]; do sleep 0.05; done; fi
     { [ -e "$root/up" ] || [ -d "$root/lock" ]; } && running=true
     ops='"open","resume-only"'; [ -e "$root/old-kitchen" ] && ops='"open"'
     echo "{\"kitchens\":[{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$running}],\"operations\":[$ops]}"; exit 0 ;;
@@ -399,9 +406,10 @@ mod tests {
     : > "$root/up"; rmdir "$root/lock"
     echo '{"code":"resumed","text":"t","attempt":"a1"}'; exit 0 ;;
   suspend) rm -f "$(dirname "$0")/up"; exit 0 ;;"#;
+    // `slow-ls` keeps the first listing from ending; `listing` says it has begun.
 
     /// ssh that loses the connection once a start sent while `cut` exists is under way there (the
-    /// start goes on), and reaches nothing while `offline` exists.
+    /// start goes on; `cut-late` delays the loss), and reaches nothing while `offline` exists.
     const SSH: &str = r#"#!/bin/sh
 root=$(dirname "$0")
 if [ -e "$root/offline" ]; then echo "ssh: connect to host box: timed out" >&2; exit 255; fi
@@ -410,12 +418,16 @@ script=$(mktemp "$root/script.XXXXXX"); cat > "$script"
 grep -q resume-only "$script" || exec "$root/ssh-real" "$@" < "$script"
 rm "$root/cut"
 "$root/ssh-real" "$@" < "$script" >/dev/null 2>&1 &
-while [ ! -e "$root/leads" ]; do sleep 0.05; done
+while [ ! -e "$root/leads" ] || [ -e "$root/cut-late" ]; do sleep 0.05; done
 echo "Connection to box closed by remote host." >&2; exit 255
 "#;
 
     struct Fake {
-        rig: Rig,
+        dir: tempfile::TempDir,
+        b: Arc<KitchenBridge>,
+        /// A second copy of Yoke.
+        other: KitchenBridge,
+        /// Finds and suspends kitchens through `b`, as the app's does.
         stop: Arc<Stop>,
         id: String,
     }
@@ -433,26 +445,40 @@ echo "Connection to box closed by remote host." >&2; exit 255
             }
             let id = rig.project(host, "chef", "/work/chef").id;
             let stop = Arc::new(Stop::load(&d.join("stop")));
-            Fake { rig, stop, id }
+            let other = rig.another_yoke();
+            let Rig { dir, bridge } = rig;
+            let b = Arc::new(bridge);
+            stop.set_kitchens(Arc::clone(&b) as Arc<dyn crate::stop::Kitchens>);
+            Fake {
+                dir,
+                b,
+                other,
+                stop,
+                id,
+            }
         }
         fn set(&self, file: &str) {
-            fs::write(self.rig.dir.path().join(file), "").unwrap();
+            fs::write(self.dir.path().join(file), "").unwrap();
         }
         fn unset(&self, file: &str) {
-            fs::remove_file(self.rig.dir.path().join(file)).unwrap();
+            fs::remove_file(self.dir.path().join(file)).unwrap();
         }
         fn has(&self, file: &str) -> bool {
-            self.rig.dir.path().join(file).exists()
+            self.dir.path().join(file).exists()
         }
         fn press(&self) -> Started {
-            start(&self.rig.bridge, &self.stop, &self.id)
+            start(&self.b, &self.stop, &self.id)
         }
         fn asked(&self, command: &str) -> usize {
-            self.rig.calls().iter().filter(|c| c[0] == command).count()
+            fs::read_to_string(self.dir.path().join("kitchen.log"))
+                .unwrap_or_default()
+                .split('\x1e')
+                .filter(|call| call.split('\0').next() == Some(command))
+                .count()
         }
         /// Lead processes started so far.
         fn leads(&self) -> usize {
-            fs::read_to_string(self.rig.dir.path().join("leads"))
+            fs::read_to_string(self.dir.path().join("leads"))
                 .unwrap_or_default()
                 .lines()
                 .count()
@@ -482,7 +508,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
                 let presses: Vec<_> = (0..10).map(|_| s.spawn(|| f.press())).collect();
                 until("a lead starts", || f.leads() > 0);
                 let key = key(
-                    &f.rig.bridge,
+                    &f.b,
                     &KitchenRef {
                         host: host.into(),
                         name: "chef".into(),
@@ -494,8 +520,8 @@ echo "Connection to box closed by remote host." >&2; exit 255
                     under_way.as_ref().unwrap().get(&key).map(Arc::strong_count) == Some(11)
                 });
                 // A second copy of Yoke isn't part of that, and is told which attempt to follow.
-                let other = f.rig.another_yoke();
-                let project = other
+                let project = f
+                    .other
                     .store()
                     .add_project(
                         "P",
@@ -507,12 +533,12 @@ echo "Connection to box closed by remote host." >&2; exit 255
                     )
                     .unwrap();
                 assert_eq!(
-                    start(&other, &f.stop, &project.id),
+                    start(&f.other, &f.stop, &project.id),
                     Started::Busy {
                         attempt: Some("a1".into())
                     }
                 );
-                assert_eq!(progress(&other, &project.id), Ok(Progress::Starting));
+                assert_eq!(progress(&f.other, &project.id), Ok(Progress::Starting));
                 f.unset("block");
                 presses.into_iter().map(|p| p.join().unwrap()).collect()
             });
@@ -553,7 +579,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
         assert!(matches!(f.press(), Started::Unknown { .. }));
         f.unset("block");
         until("it rolled back", || !f.has("lock"));
-        assert_eq!(progress(&f.rig.bridge, &f.id), Ok(Progress::Ended));
+        assert_eq!(progress(&f.b, &f.id), Ok(Progress::Ended));
         f.unset("fails");
         assert_eq!(f.press(), up());
         assert_eq!(f.asked("resume-only"), 2);
@@ -571,7 +597,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
     #[test]
     fn only_the_recorded_kitchen_in_the_recorded_folder_is_started() {
         let f = Fake::on("local");
-        let store = f.rig.bridge.store();
+        let store = f.b.store();
         store
             .modify_project(&f.id, |p| p.folder = "/work/other".into())
             .unwrap();
@@ -581,17 +607,24 @@ echo "Connection to box closed by remote host." >&2; exit 255
             .unwrap();
         // Yoke saw this project run as another kitchen, which now has its name.
         let k = store.get_project(&f.id).unwrap().kitchen;
-        crate::kitchen_revive::seen_running(&f.rig.bridge, &k, "i9");
+        crate::kitchen_revive::seen_running(&f.b, &k, "i9");
+        assert!(matches!(f.press(), Started::Mismatch { .. }));
+        // It still knows once that kitchen is down, by its own suspend or by a failed read.
+        f.b.suspend_kitchen("local", "i9").unwrap();
+        assert!(matches!(f.press(), Started::Mismatch { .. }));
+        crate::kitchen_revive::seen_running(&f.b, &k, "i9");
+        let project = store.get_project(&f.id).unwrap();
+        assert!(crate::kitchen_revive::status(&f.b, &f.stop, &project).is_err());
         assert!(matches!(f.press(), Started::Mismatch { .. }));
         assert_eq!(f.asked("resume-only"), 0);
-        crate::kitchen_revive::seen_running(&f.rig.bridge, &k, "i1");
+        crate::kitchen_revive::seen_running(&f.b, &k, "i1");
         assert_eq!(f.press(), up());
     }
 
     #[test]
     fn a_name_two_kitchens_share_goes_by_folder() {
         let f = Fake::on("local");
-        let project = f.rig.bridge.store().get_project(&f.id).unwrap();
+        let project = f.b.store().get_project(&f.id).unwrap();
         let kitchen = |id: &str, cwd: &str| KitchenInfo {
             id: id.into(),
             name: "chef".into(),
@@ -629,6 +662,71 @@ echo "Connection to box closed by remote host." >&2; exit 255
         assert!(!f.has("up"));
         assert_eq!(f.press(), Started::Stopped);
         assert_eq!(f.leads(), 1);
+    }
+
+    #[test]
+    fn a_stop_pressed_during_the_checks_starts_nothing_even_once_resumed() {
+        for resumed in [false, true] {
+            let f = Fake::on("local");
+            f.set("slow-ls");
+            std::thread::scope(|s| {
+                let press = s.spawn(|| f.press());
+                until("the listing begins", || f.has("listing"));
+                f.stop.stop("button");
+                until("Stop settles", || f.stop.state().settled);
+                if resumed {
+                    f.stop.resume(&[]).unwrap();
+                }
+                f.unset("slow-ls");
+                assert_eq!(press.join().unwrap(), Started::Stopped);
+            });
+            assert_eq!(f.asked("resume-only"), 0);
+        }
+    }
+
+    #[test]
+    fn a_start_whose_answer_was_lost_is_suspended_after_a_stop_too() {
+        let f = Fake::on("box");
+        f.set("block");
+        f.set("cut");
+        f.set("cut-late");
+        std::thread::scope(|s| {
+            let press = s.spawn(|| f.press());
+            until("a lead starts", || f.leads() > 0);
+            f.stop.stop("button");
+            until("Stop's pass ends", || f.stop.state().settled);
+            f.unset("block");
+            until("it came up", || f.has("up"));
+            f.set("offline");
+            f.unset("cut-late");
+            assert!(matches!(press.join().unwrap(), Started::Failed { .. }));
+        });
+        // Its Mac couldn't be asked, so Stop doesn't call it stopped, and Retry asks again.
+        let left = || f.stop.state().kitchens[0].result;
+        assert_eq!(left(), Outcome::Unreachable);
+        f.unset("offline");
+        f.stop.stop("button");
+        until("Retry's pass ends", || f.stop.state().settled);
+        assert_eq!(left(), Outcome::Suspended);
+        assert!(
+            f.stop.state().kitchens[0].reopens(),
+            "Resume brings it back"
+        );
+        assert!(!f.has("up"));
+    }
+
+    #[test]
+    fn resume_brings_back_agents_that_came_up_after_stop_found_them_down() {
+        let f = Fake::on("local");
+        let k = f.b.store().get_project(&f.id).unwrap().kitchen;
+        assert_eq!(f.stop.suspend_started(&k), None, "nothing is stopped");
+        f.stop.stop("button");
+        until("Stop settles", || f.stop.state().settled);
+        assert!(!f.stop.state().kitchens[0].reopens(), "it was down");
+        f.set("up");
+        assert_eq!(f.stop.suspend_started(&k), Some(Outcome::Suspended));
+        assert!(!f.has("up"));
+        assert!(f.stop.state().kitchens[0].reopens());
     }
 
     #[test]
