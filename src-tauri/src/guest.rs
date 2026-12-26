@@ -14098,11 +14098,12 @@ pub(crate) mod tests {
         }
     }
 
-    fn wrote(id: &str) -> Event {
+    /// Which model wrote `replied(id, text)`.
+    fn wrote(id: &str, text: &str) -> Event {
         Event::Model {
             id: id.into(),
             at: 3,
-            file: "me.md".into(),
+            file: format!("{text}.md"),
             model: "claude-opus-5-5".into(),
         }
     }
@@ -14219,7 +14220,12 @@ pub(crate) mod tests {
         };
         // Ask again never leaves the host's Mac.
         let cases = [
-            (wrote("s1"), vec![SEALED], wrote("s2"), vec!["event"]),
+            (
+                wrote("s1", "x"),
+                vec![SEALED],
+                wrote("s2", "x"),
+                vec!["event"],
+            ),
             (progress("s1"), vec![SEALED], progress("s2"), vec!["event"]),
             (cancel("s1"), vec![SEALED], cancel("s2"), vec!["event"]),
             (again("s1"), vec![], again("s2"), vec![]),
@@ -14266,29 +14272,40 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_model_named_once_its_channel_turned_private_leaves_an_open_message_open() {
+    fn a_model_goes_only_to_who_can_read_its_reply_though_the_channel_changed_since() {
+        const SEALED: &str = crate::room::CHANNEL;
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
         let host_dir = d.path().join("host");
         let set = |people| {
             crate::channels::set_people(&host_dir, "P", &plans, people, "Dan").unwrap();
         };
+        let private = || Some(vec!["m2".to_string()]);
         let mut seq = 0;
+        let mut round =
+            |h: &mut HostRoom, new: &[Event]| round(&host_dir, h, &mut g, &mut seq, new);
         set(None);
         crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
-        let open = [said("s1", "hello all"), replied("s1", "an answer")];
-        round(&host_dir, &mut h, &mut g, &mut seq, &open);
-        set(Some(vec!["m2".into()]));
-        let kinds = round(&host_dir, &mut h, &mut g, &mut seq, &[wrote("s1")]);
-        assert_eq!(kinds, [crate::room::CHANNEL]);
+        assert_eq!(
+            round(
+                &mut h,
+                &[said("s1", "hello all"), replied("s1", "in the open")]
+            ),
+            ["event", "event"]
+        );
+        // All that goes while it is private is its people's, but the open message stays open.
+        set(private());
+        assert_eq!(round(&mut h, &[wrote("s1", "in the open")]), [SEALED]);
         set(None);
         assert!(h.hidden_from("m1").unwrap().is_empty());
-        // An answer written in private does hide it.
-        set(Some(vec!["m2".into()]));
-        let late = [replied("s1", "said in private")];
-        round(&host_dir, &mut h, &mut g, &mut seq, &late);
+
+        set(private());
+        assert_eq!(round(&mut h, &[replied("s1", "in private")]), [SEALED]);
         set(None);
+        assert_eq!(round(&mut h, &[wrote("s1", "in private")]), [SEALED]);
         assert!(h.hidden_from("m1").unwrap().contains("s1"));
+        let named = |e: &Event| matches!(e, Event::Model { .. });
+        assert!(!g.thread().iter().any(named), "Sam gets neither");
     }
 
     #[test]
@@ -14302,7 +14319,7 @@ pub(crate) mod tests {
                 crate::channels::place(&host_dir, "P", "s2", &plans).unwrap();
             }
             let mut seq = 0;
-            let new = [said("s1", "who?"), replied("s1", "me"), wrote("s1")];
+            let new = [said("s1", "who?"), replied("s1", "me"), wrote("s1", "me")];
             round(&host_dir, &mut h, &mut g, &mut seq, &new);
             let shown = g.thread();
             assert_eq!(shown[1..], new[1..]);
