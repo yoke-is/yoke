@@ -2,15 +2,18 @@
 // the person sends a message and scrolls up while the mock's agent streams its progress note and
 // answer; and a reply is read aloud from the end of the thread while the person scrolls up away
 // from it. Either way they scroll in small wheel steps, as a trackpad does, and every painted
-// frame records the message at the top of the view: once they have scrolled up, it may only move
-// down the page with them, never back up, without a wheel step down. Runs in Chromium and WebKit.
+// frame records the message they are reading: once they have scrolled up, it may only move down the
+// page with them, never back up, without a wheel step down. That is the one the chat keeps in place
+// (`topVisible` in chatView.ts), not one cut off above it: a line that comes in between the two,
+// such as "Not filed yet" once the tasks are read, moves the cut-off one up. Runs in Chromium and WebKit.
 //   python3 scripts/check-ui.py --timeout 400 -- node dev/chatScrollLive.check.mjs
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { seedThread, record } from './threadFixture.mjs';
 
-/** Record each painted frame: where the view is, the message at its top, and whether a wheel
- *  step went down since the last frame. */
+/** Record each painted frame: where the view is, the messages in it, the one being read (the first
+ *  that starts in the upper half, else the one cut off at the top), and whether a wheel step went
+ *  down since the last frame. */
 const watchFrames = (page) => page.evaluate(() => {
   const t = document.querySelector('.thread');
   const log = (window.__frames = []);
@@ -18,8 +21,11 @@ const watchFrames = (page) => page.evaluate(() => {
   t.addEventListener('wheel', (e) => { if (e.deltaY > 0) down = true; }, { passive: true });
   const frame = () => {
     const box = t.getBoundingClientRect();
-    const m = [...t.querySelectorAll('[data-msg]')].find((m) => m.getBoundingClientRect().bottom > box.top + 1);
-    log.push({ top: t.scrollTop, fromEnd: t.scrollHeight - t.scrollTop - t.clientHeight, text: m?.textContent.slice(0, 120), offset: m ? m.getBoundingClientRect().top - box.top : 0, down, at: performance.now() });
+    const inView = [...t.querySelectorAll('[data-msg]')].map((m) => ({ m, r: m.getBoundingClientRect() }))
+      .filter(({ r }) => r.bottom > box.top + 1 && r.top < box.bottom)
+      .map(({ m, r }) => ({ text: m.textContent.slice(0, 120), offset: r.top - box.top }));
+    const read = inView.find((m) => m.offset >= -0.5 && m.offset < box.height / 2) ?? inView[0];
+    log.push({ top: t.scrollTop, fromEnd: t.scrollHeight - t.scrollTop - t.clientHeight, inView, read, down, at: performance.now() });
     down = false;
     requestAnimationFrame(frame);
   };
@@ -47,10 +53,11 @@ function pulls(frames) {
   for (let i = 1; i < frames.length; i++) {
     const [a, b] = [frames[i - 1], frames[i]];
     if (b.top < a.top - 0.5) up = true;
-    // The view moved when the message at its top (known by its text: a late note renumbers its
-    // turn's replies) changed or slid up, not when turns grew above it.
-    const slid = a.text === b.text ? a.offset - b.offset : b.top - a.top;
-    if (up && !b.down && slid > 1) pulled.push({ frame: i, from: Math.round(a.offset), to: Math.round(b.offset), top: [Math.round(a.top), Math.round(b.top)], fromEnd: Math.round(b.fromEnd) });
+    // The view moved when the message being read (known by its text: a late note renumbers its
+    // turn's replies) slid up or is gone, not when turns grew above it.
+    const now = b.inView.find((m) => m.text === a.read?.text);
+    const slid = now ? a.read.offset - now.offset : b.top - a.top;
+    if (up && !b.down && slid > 1) pulled.push({ frame: i, from: Math.round(a.read?.offset ?? 0), to: now ? Math.round(now.offset) : 'gone', top: [Math.round(a.top), Math.round(b.top)], fromEnd: Math.round(b.fromEnd) });
   }
   return { up, pulled };
 }
