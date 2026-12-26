@@ -53,7 +53,10 @@ it("opens Help through the sidebar's own navigation, which closes the narrow win
   expect(help.openHelp).toHaveBeenCalledOnce();
 });
 
-it("stays when the sidebar is folded to icons, named in its tooltip", () => {
+it("stays at the foot when the sidebar is folded to icons, named in its tooltip", () => {
   panes.folded = true;
-  expect(helpRow(sidebar())[0].title).toBe("Help");
+  const [row] = helpRow(sidebar());
+  expect(row.title).toBe("Help");
+  expect(row.previousElementSibling?.textContent).toBe("Memory");
+  expect(row.nextElementSibling?.className).toBe("account");
 });
