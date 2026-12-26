@@ -6,7 +6,7 @@ import { SOON } from "../renderSoon";
 import { beginAccountsRead, type AccountView } from "../accounts";
 import { agents } from "../agents";
 import { button, focusKeyed, h } from "../dom";
-import { type AgentNames, announcement, handoffLines, type HandoffFailure, type HeldCook, type KeptCook, type LastMove, LEAD_PENDING_FOR_SEC, type LimitLevel, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, pausedStillClosed, type PlannedAgent, planLines, signedOutBanner, type UsageLimitBanner, withPlanStep } from "../limitBannerLogic";
+import { type AgentNames, announcement, handoffLines, type HandoffFailure, type HeldCook, type KeptCook, type LastMove, LEAD_PENDING_FOR_SEC, type LimitLevel, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, pausedStillClosed, type PlannedAgent, planLines, signedOutBanner, type UsageLimitBanner, usageStillClosed, withPlanStep } from "../limitBannerLogic";
 import { focusSettingsSection } from "../settings";
 import { withSettingsLinks } from "../settingsLink";
 import { stop } from "../stop";
@@ -127,7 +127,7 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   const pausedClosed = pausedNow?.key !== undefined && pausedStillClosed(closedAs(PAUSED), pausedNow.key);
   const paused = pausedClosed ? null : pausedNow;
   const usageNow = withPlanStep(limitBanner(accounts, nowSec, usageSwitchAt(), stopped), movePlan);
-  const usage = usageNow?.key !== undefined && isClosed(USAGE, usageNow.key) ? null : usageNow;
+  const usage = usageNow?.key !== undefined && isClosed(USAGE, usageNow.key, usageStillClosed) ? null : usageNow;
   const outNow = signedOutBanner(accounts, nowSec);
   if (!outNow) forgetBanner(SIGNED_OUT);
   const signedOut = outNow?.key !== undefined && isClosed(SIGNED_OUT, outNow.key) ? null : outNow;

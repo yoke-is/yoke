@@ -85,6 +85,23 @@ export function signedOutBanner(accounts: AccountView[], nowSec: number): LimitB
   return { level: out.length ? "danger" : "warn", text: lines.join(" "), key };
 }
 
+/** Two readings of one window's reset time are less than this many seconds apart: Codex has given the
+ * same window a time a second later. The shortest window it could report lasts a minute. */
+const SAME_RESET_SEC = 5;
+
+/** Whether a usage warning closed at key `closed` stays closed at `now`: the same level and accounts,
+ * in the same window. */
+export function usageStillClosed(closed: string, now: string): boolean {
+  if (closed === now) return true;
+  try {
+    const [was, is] = [JSON.parse(closed), JSON.parse(now)] as [LimitLevel, string[], number | string, string][];
+    return was[0] === is[0] && String(was[1]) === String(is[1]) && was[3] === is[3]
+      && typeof was[2] === "number" && typeof is[2] === "number" && Math.abs(is[2] - was[2]) < SAME_RESET_SEC;
+  } catch {
+    return false;
+  }
+}
+
 /** Start with the closest limit and include the Claude warning when it needs hand-off advice.
  * Already-paused agents have their own banner with a visible move action. */
 export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: number | null = 90, stopped = false): UsageLimitBanner | null {
@@ -108,7 +125,7 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   // The reset ends the episode: the same reading after it is a new warning, shown again. Monthly
   // spend has no known reset, so the calendar month stands in for it.
   const episode = Number.isFinite(top.w.resets_at) ? top.w.resets_at : new Date(nowSec * 1000).toISOString().slice(0, 7);
-  const key = JSON.stringify([top.level, near.map(({ a }) => a.id).sort(), episode]);
+  const key = JSON.stringify([top.level, near.map(({ a }) => a.id).sort(), episode, top.w.name]);
   const banner = { level: top.level, text, count, reset, key };
   if (stopped) return { ...banner, plan: "Wait until Yoke resumes.", action: "Resume when you’re ready." };
   const account = mixed ? "Claude account" : "account";

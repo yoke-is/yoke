@@ -742,6 +742,32 @@ describe("closing the limit banners", () => {
     }
   });
 
+  it("keeps a closed usage warning closed when the same window's reset time is read a second later or earlier", () => {
+    state.role = "host";
+    forget();
+    const resetting = (at: number) => {
+      const r = reading(100);
+      r.meter.windows[0].resets_at = at;
+      return r;
+    };
+    try {
+      setLimitAccounts([resetting(1798327855)]);
+      const now = 1798320000 * 1000;
+      usageClose(limitBar(now)!)!.click();
+      for (const at of [1798327856, 1798327854]) {
+        setLimitAccounts([resetting(at)]);
+        expect(limitBar(now), String(at)).toBeNull();
+      }
+      // A reload forgets the window's memory; local storage still says what was closed.
+      resetClosedBanners();
+      expect(limitBar(now), "after a reload").toBeNull();
+      setLimitAccounts([resetting(1798327855 + 5 * 3600)]);
+      expect(chip(limitBar(now)!), "the next window").not.toBeNull();
+    } finally {
+      forget();
+    }
+  });
+
   it("shows a closed usage warning again after its window resets and fills again", () => {
     state.role = "host";
     forget();
