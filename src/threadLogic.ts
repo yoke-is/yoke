@@ -72,6 +72,35 @@ export function threadsIn(groups: readonly TurnGroup[], firstId: ReadonlyMap<str
 /** Whether what answers `t` goes in its thread: not Help's, nor the one reply a posted message is. */
 export const answersInThread = (t: Turn): boolean => !t.posted && !isHelpTurn(t);
 
+/** A message as a thread lists it: its anchors, and whose it is when a person sent it. */
+interface ThreadRow { keys: string[]; at: number; sent?: Turn; progress?: boolean }
+
+/** The messages of a thread, the one it hangs from first, in the order they are listed. */
+export function threadRows(groups: readonly TurnGroup[]): ThreadRow[] {
+  const rows: ThreadRow[] = [];
+  for (const group of groups) for (const t of group) {
+    if (t.interrupted) continue;
+    if (t === group[0] && !t.posted) rows.push({ keys: group.map((x) => x.id), at: group === groups[0] ? 0 : t.at, sent: t });
+    if (!t.steered) t.replies.forEach((r, n) => {
+      if (!r.note) rows.push({ keys: [`${t.id}#${n}`], at: answersInThread(t) ? r.at : 0, progress: !r.isFinal });
+    });
+  }
+  return rows.sort((a, b) => a.at - b.at);
+}
+
+/** Whether the message at `key` is what a reader sees `by` answering without a quote: the one right
+ *  above their message `reply` (or the thread's end, for one not in it yet). Their own messages and
+ *  agents' progress don't count as between, since the message box answers the newest answer. */
+export function answersAbove(rows: readonly ThreadRow[], key: string, by: Author, reply?: Turn): boolean {
+  const end = reply ? rows.findIndex((row) => row.sent === reply) : rows.length;
+  for (let i = end - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (row.keys.includes(key)) return true;
+    if (!row.progress && !(row.sent && isMine(row.sent, by))) return false;
+  }
+  return false;
+}
+
 export type Participant = { person: Author } | { agent: string; turn: Turn };
 export interface ThreadSummary {
   /** Messages under the first: people's, and agents' answers. */

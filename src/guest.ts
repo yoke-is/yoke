@@ -1026,8 +1026,9 @@ function ackLine(p: Pending, v: GuestView): string {
 /** The host's app said this message didn't go: it stays until the person dismisses it. */
 export const notSent = (m: Pending) => m.ack?.status === "refused" || m.ack?.status === "failed";
 
-/** Messages still in the outbox, drawn as the guest's own with where each stands. */
-export function pendingTurns(p: Project, here: (context: string | undefined) => boolean = () => true): HTMLElement[] {
+/** Messages still in the outbox, drawn as the guest's own with where each stands. `plain`: whether
+ *  what one answers shows without its quote. */
+export function pendingTurns(p: Project, here: (context: string | undefined) => boolean = () => true, plain: (context: string | undefined) => boolean = () => false): HTMLElement[] {
   const v = joinedIn(p.id);
   if (!v || !isGuestIn(p.id)) return [];
   // One that didn't go shows in its channel, which the Channels panel marks.
@@ -1053,7 +1054,7 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
       "div",
       { class: "msg spoken me pending" },
       h("div", { class: "who mine" }, ...ownSpeaker(viewerIn(p.id)), h("span", { class: "who-at" }, time(m.at))),
-      m.context
+      m.context && !plain(m.context)
         ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
         : null,
       h("div", { class: "bubble" }, m.text),

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { encodeReply } from "./replyLogic";
 import { turns, type ChatEvent } from "./thread";
-import { groupTurns, repliesLabel, summarize, threadsIn } from "./threadLogic";
+import { answersAbove, groupTurns, repliesLabel, summarize, threadRows, threadsIn } from "./threadLogic";
 
 const sam = { role: "guest" as const, id: "m1", name: "Sam" };
 const sent = (id: string, at: number, over: object = {}) => ({ type: "sent", id, at, text: id, to: "p", label: "AD", ...over });
@@ -13,6 +13,41 @@ function threads(...events: object[]) {
   return { groups, ...threadsIn(groups, firstId) };
 }
 const under = (t: ReturnType<typeof threads>) => Object.fromEntries([...t.under].map(([root, groups]) => [root, groups.map(([first]) => first.id)]));
+
+describe("what a reply's quote would repeat", () => {
+  const above = (events: object[], id: string, key: string) => {
+    const t = threads(...events);
+    const rows = threadRows([t.groups[0], ...(t.under.get(t.groups[0][0].id) ?? [])]);
+    const first = t.groups.find(([x]) => x.id === id)![0];
+    return answersAbove(rows, key, first.author, first);
+  };
+
+  it("is the message right above, or the answer there", () => {
+    const events = [sent("a", 1), said("a", 2), sent("b", 3, { author: sam, ...of("a") }), sent("c", 4, of("b"))];
+    expect(above(events, "b", "a#0")).toBe(true);
+    expect(above(events, "c", "b")).toBe(true);
+  });
+
+  it("isn't an older message with someone else's words or an answer since", () => {
+    const events = [sent("a", 1), said("a", 2), sent("b", 3, { author: sam, ...of("a") }), sent("c", 4, of("a")), said("c", 5), sent("d", 6, of("a"))];
+    expect(above(events, "b", "a")).toBe(false);
+    expect(above(events, "c", "a#0")).toBe(false);
+    expect(above(events, "d", "a#0")).toBe(false);
+  });
+
+  it("looks past the writer's own messages and past progress", () => {
+    const events = [sent("a", 1), said("a", 2), sent("b", 3, of("a")), said("b", 4, false), sent("c", 5, of("a"))];
+    expect(above(events, "c", "a#0")).toBe(true);
+    expect(above(events, "c", "a")).toBe(false);
+  });
+
+  it("knows a message sent to several agents by any copy, and keeps the first message first", () => {
+    const events = [sent("a", 9, { group_id: "g", cook: "x" }), sent("b", 9, { group_id: "g", cook: "y" }), sent("c", 10, { author: sam, ...of("b") })];
+    expect(above(events, "c", "b")).toBe(true);
+    const late = [sent("a", 9), said("a", 2), sent("c", 10, { author: sam, ...of("a") })];
+    expect(above(late, "c", "a#0")).toBe(true);
+  });
+});
 
 describe("threads", () => {
   it("puts a reply to a reply in the first message's thread", () => {
