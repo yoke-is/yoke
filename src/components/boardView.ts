@@ -2,6 +2,7 @@ import { call, render, setView, showNotice, state } from "../app";
 import { cardFiles, cardFilesKey, cardTiles } from "./cardFiles";
 import { agents } from "../agents";
 import { agentName, taskBead } from "../agentLogic";
+import { answererIn } from "../answerer";
 import { chat, lightFactsChange, messageAuthor, noteBeads, projectCooks, sendMessage, stillSending, tellConcierge, threadTurns } from "../chat";
 import { AGENT_LINE, discussionMessage, discussionOf, sendingLines } from "../epicDiscussionLogic";
 import { agentChatLog } from "../agentChatLogic";
@@ -77,7 +78,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
     epicDeploy: (epic) => epicDeployFor(p, epic),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
-    discussion: (id) => [...discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? []), viewerIn(p.id)), ...sendingLines(stillSending(p), id, viewerIn(p.id))],
+    discussion: (id) => [...discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? []), viewerIn(p.id), answererIn(p.id)), ...sendingLines(stillSending(p), id, viewerIn(p.id))],
     // A Viewer reads the discussion; anyone who may write in the chat may post to it.
     mayDiscuss: () => accessIn(p.id) !== "viewer",
     cardFiles: (id, epic) => cardFiles(p, id, epic),
@@ -90,7 +91,7 @@ function content(p: Project, presentation?: DetailPresentation) {
       return (await sendMessage(p, message, undefined, false, recipient, [], false, newMessageId())) ? null : (chat.sendError.get(p.id) ?? "Not sent.");
     },
     messageAuthor: (id) => messageAuthor(p.id, id),
-    media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
+    media: (id, sources) => taskMedia(threadTurns(p.id), id, sources, answererIn(p.id)),
     // An agent's line to another agent is kept in the agent-to-agent chat log, not the chat.
     show: (key) => (key.startsWith(AGENT_LINE) ? openAgentChatLog(p.id) : showInChat(p.id, key)),
     refer: (id) => referTo(p, id),

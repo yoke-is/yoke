@@ -10,7 +10,7 @@ const sent = (id: string, at: number, over: object = {}) => ({ type: "sent", id,
 const said = (id: string, at: number, text = "ok", final = true) => ({ type: "reply", id, at, file: `${id}-${at}.md`, seq: null, is_final: final, text });
 const of = (id: string) => ({ context: encodeReply({ id, source: `message|${id}`, from: "AD", text: "words" }) });
 const view = { channels: [{ id: "general", name: "General", at: 0 }, { id: "c-launch", name: "launch", at: 1 }], placed: { b: "c-launch", b2: "c-launch" } };
-const list = (viewer: Parameters<typeof threadsOf>[2], me: string[], ...events: object[]) => threadsOf(turns(events as ChatEvent[]), view, viewer, me);
+const list = (viewer: Parameters<typeof threadsOf>[2], me: string[], ...events: object[]) => threadsOf(turns(events as ChatEvent[]), view, viewer, me, () => []);
 const rows = (...a: Parameters<typeof list>) => list(...a).map((t) => [t.root.id, t.channel]);
 
 it("lists threads you started or replied to in every channel, the newest reply first", () => {

@@ -141,6 +141,18 @@ describe("person panel", () => {
     expect(jump.showAnswerInChat).toHaveBeenCalledWith(expect.objectContaining({ project: "p", key: "m1", at: 2 }));
   });
 
+  it("under Needs, names a lead with no name Concierge", async () => {
+    const { personDetails } = await import("./personPanel");
+    const { NEEDS_ANSWER_MARKER } = await import("../thread");
+    app.state.projects = [p];
+    try {
+      const ask = { ...sent("m1", 1, mark, "Plan it"), label: "Yoke" };
+      chat.events = [{ type: "sent", ...ask }, { type: "reply", id: "m1", at: 2, file: "m1.md", is_final: true, seq: null, text: `Which plan?\n${NEEDS_ANSWER_MARKER}` }];
+      chat.turns = [ask];
+      expect(personDetails(p as never, mark)[0].querySelector(".person-row")!.textContent).toBe("ConciergeWhich plan?");
+    } finally { app.state.projects = []; }
+  });
+
   it("for the person at this Mac, says Needs you and Only you can do, with their needs-you tasks and checklist, and no Message", async () => {
     const { personDetails } = await import("./personPanel");
     const { h } = await import("../dom");

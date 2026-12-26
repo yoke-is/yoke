@@ -32,8 +32,9 @@ export const AGENT_LINE = "agent_chat|";
  * Every turn whose message or a reply names `id`, in thread order, each as its message and then
  * its final replies, and every agent line in `agentLines` that names it, placed by time between
  * whole turns. Progress notes and status lines are left out, as the chat folds them away.
+ * `answerer` names who a turn's replies are from when they don't say.
  */
-export function discussionOf(turns: Turn[], id: string, agentLines: readonly AgentChat[] = [], viewer?: Author): DiscussionLine[] {
+export function discussionOf(turns: Turn[], id: string, agentLines: readonly AgentChat[] = [], viewer?: Author, answerer: (t: Turn) => string = (t) => t.label): DiscussionLine[] {
   const about = new Set(beadMentions(turns, id).map((m) => m.key.split("#")[0]));
   const names = [id, beadLabel(id, true), beadLabel(id, false)].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
   const ownRef = new RegExp(`^(?:(@\\S+) )?re: (?:${names})([ \\n])`);
@@ -51,7 +52,7 @@ export function discussionOf(turns: Turn[], id: string, agentLines: readonly Age
     if (!t.posted && text.trim()) out.push({ key: t.id, turn: t.id, who: authorName(t.author), at: t.at, text, reply: false, ...(viewer && isMine(t, viewer) ? { mine: true as const } : {}) });
     t.replies.forEach((r, n) => {
       if (r.note || !r.isFinal) return;
-      out.push({ key: `${t.id}#${n}`, turn: t.id, who: r.from || t.label, at: r.at, text: stripMarkers(r.text), reply: true });
+      out.push({ key: `${t.id}#${n}`, turn: t.id, who: r.from || answerer(t), at: r.at, text: stripMarkers(r.text), reply: true });
     });
   }
   // Turns come oldest first with their replies in order: a late reply stays under its message.

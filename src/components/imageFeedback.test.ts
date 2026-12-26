@@ -18,7 +18,7 @@ const PNG = "data:image/png;base64,iVBORw0KGgo=";
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); };
 const source = "reply|m1|m1.1.md";
 const thread = (...more: unknown[]) => [
-  { type: "sent", id: "m1", at: 1, text: "Show me", to: "p", label: "AD", author: { name: "", role: "host" } },
+  { type: "sent", id: "m1", at: 1, text: "Show me", to: "p", label: "Yoke", author: { name: "", role: "host" } },
   { type: "reply", id: "m1", at: 2, file: "m1.1.md", seq: 1, is_final: true, text: `Before and after.\n\n![Before](${PNG})\n\n![After](${PNG})` },
   ...more,
 ];
@@ -57,7 +57,7 @@ describe("an image's feedback toolbar", () => {
     expect(project).toBe(p);
     expect(text).toBe("👍");
     expect(help).toBe(false);
-    expect(decodeReply(context)).toMatchObject({ id: "m1", source, image: 2, text: "[Image 2: After]" });
+    expect(decodeReply(context)).toMatchObject({ id: "m1", source, from: "AD", image: 2, text: "[Image 2: After]" });
   });
 
   it("shows the reactions already recorded on the image, with the viewer's own pressed", async () => {

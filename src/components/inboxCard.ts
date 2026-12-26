@@ -3,6 +3,7 @@
 // gets "Approved. Go ahead." sent to the agent that asked, a blocked task gets it as a comment on
 // the task with the Concierge told, as the Board's Approve does. Discuss opens a conversation with
 // the project lead inside the card, kept out of the main chat until the person takes it there.
+import { answererIn } from "../answerer";
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { firstLine } from "../attention";
 import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
@@ -227,7 +228,7 @@ export async function approve(source: CardSource): Promise<boolean> {
       const id = key.split("#")[0]!;
       const events = chat.threads.get(p.id) ?? [];
       const said = turns(events).find((t) => t.id === id)?.replies.findIndex((r) => r.text === text) ?? -1;
-      const ref = said >= 0 && sourceAt(events, `${id}#${said}`);
+      const ref = said >= 0 && sourceAt(events, `${id}#${said}`, answererIn(p.id));
       const quote = isHostOnly(source) ? encodeReply(ref || { id, source: `message|${id}`, from: who, text: firstLine(text, 400) }) : undefined;
       reached = ok = channel !== null && await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), quote, false, undefined, [], channel);
       if (!ok) note = "The approval wasn't sent. Try again, or Discuss it in the chat.";
@@ -289,7 +290,7 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
   const p = project(projectOf(source));
   if (!p || !talk || talk.sending) return false;
   const key = cardKey(source);
-  const lines = unmovedLines(threadTurns(p.id), key);
+  const lines = unmovedLines(threadTurns(p.id), key, answererIn(p.id));
   if (!lines.length || moving.has(key)) return false;
   const at = opening;
   const t = talk;
@@ -347,7 +348,7 @@ function drawTalk(source: CardSource) {
   const p = project(projectOf(source));
   const turns = p ? threadTurns(p.id) : [];
   const key = cardKey(source);
-  const lines = cardLines(cardTurns(turns, key));
+  const lines = cardLines(cardTurns(turns, key), p ? answererIn(p.id) : undefined);
   const moved = movedKeys(turns, key) !== null;
   const unmoved = unmovedLines(turns, key).length > 0;
   const waiting = cardTurns(turns, key).some((t) => !t.answered && !t.cancelled);

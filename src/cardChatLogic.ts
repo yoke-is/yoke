@@ -64,9 +64,9 @@ export function movedKeys(turns: Turn[], card: string): Set<string> | null {
 
 /** What a move takes to the main chat: each line no earlier move carried, a late answer to an
  *  earlier message included. Decided by line, not by clock, so nothing is posted twice. */
-export function unmovedLines(turns: Turn[], card: string): CardLine[] {
+export function unmovedLines(turns: Turn[], card: string, answerer?: (t: Turn) => string): CardLine[] {
   const moved = movedKeys(turns, card);
-  return cardLines(cardTurns(turns, card)).filter((l) => !moved?.has(l.key));
+  return cardLines(cardTurns(turns, card), answerer).filter((l) => !moved?.has(l.key));
 }
 
 export interface CardLine {
@@ -77,11 +77,11 @@ export interface CardLine {
   reply: boolean;
 }
 
-/** Each message and its final replies, as the card lists them. */
-export function cardLines(turns: Turn[]): CardLine[] {
+/** Each message and its final replies, as the card lists them. `answerer` names who a turn's are from when they don't say. */
+export function cardLines(turns: Turn[], answerer: (t: Turn) => string = (t) => t.label): CardLine[] {
   return turns.flatMap((t) => [
     ...(t.text.trim() ? [{ key: t.id, at: t.at, who: authorName(t.author), text: t.text, reply: false }] : []),
-    ...t.replies.filter((r) => r.isFinal && !r.note).map((r) => ({ key: r.key, at: r.at, who: r.from || t.label, text: stripMarkers(r.text), reply: true })),
+    ...t.replies.filter((r) => r.isFinal && !r.note).map((r) => ({ key: r.key, at: r.at, who: r.from || answerer(t), text: stripMarkers(r.text), reply: true })),
   ]);
 }
 

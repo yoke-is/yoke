@@ -59,7 +59,7 @@ it("approves a question from an answer to the host's iMessage with a quote that 
   const { openInboxCard, closeInboxCard, approve } = await import("./inboxCard");
   const ask = (key: string) => ({ kind: "ask" as const, item: { project: "p", projectName: "Yoke", key, at: 1, who: "vale", asker: "vale", text: "Shall I offer the secret price?" }, discuss: vi.fn() });
   chat.chat.threads.set("p", [
-    { type: "sent", id: "i1", at: 1, to: "p", label: "AD", text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nOffer it?' },
+    { type: "sent", id: "i1", at: 1, to: "p", label: "Yoke", text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nOffer it?' },
     { type: "sent", id: "m1", at: 2, to: "p", label: "AD", text: "Offer it?" },
     { type: "agent_chat", id: "a1", at: 3, from: { name: "vale", project: "p" }, to: { name: "you", project: "p" }, reply_to: "i1", text: "Shall I offer the secret price?" },
     { type: "reply", id: "i1", at: 4, file: "i1.md", seq: null, is_final: true, text: "Shall I offer the secret price?" },
@@ -71,8 +71,8 @@ it("approves a question from an answer to the host's iMessage with a quote that 
     expect(await approve(ask(key))).toBe(true);
     const ref = decodeReply(chat.sendMessage.mock.calls[0][2] as string | undefined);
     expect(ref?.id).toBe(quoted);
-    // The quote leads to the answer itself, not to the message it answers.
-    if (quoted === "i1") expect(ref!.source).toBe("reply|i1|i1.md");
+    // The quote leads to the answer itself, not to the message it answers, and names the lead, not the saved label.
+    if (quoted === "i1") expect([ref!.source, ref!.from]).toEqual(["reply|i1|i1.md", "AD"]);
     closeInboxCard();
   }
   chat.chat.threads.clear();
@@ -325,9 +325,9 @@ it("Discuss talks with the project lead inside the card, out of the main chat, u
   expect(decodeCardChat(context)).toEqual({ card: "ask:p:q7", about: "vale asks: Shall I merge now?" });
   await vi.waitFor(() => expect(box.value).toBe(""));
 
-  // The lead's answer shows in the card.
+  // The lead's answer shows in the card, under its name though it was asked before it had one.
   chat.threadTurns.mockReturnValue([
-    { id: "c1", at: 2, text: "Why now and not after the release?", to: "p", label: "AD", answered: true, author: { role: "host", name: "Dana" }, context,
+    { id: "c1", at: 2, text: "Why now and not after the release?", to: "p", label: "Yoke", answered: true, author: { role: "host", name: "Dana" }, context,
       replies: [{ at: 3, text: "The release waits on this merge.", isFinal: true, key: "c1#0" }] },
   ]);
   el = inboxCardOverlay()!;
