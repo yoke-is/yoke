@@ -1158,7 +1158,7 @@ fn day_start(now: u64) -> u64 {
 }
 
 /// An RFC 3339 time in milliseconds since 1970, to the second.
-fn epoch_ms(s: &str) -> Option<u64> {
+pub(crate) fn epoch_ms(s: &str) -> Option<u64> {
     let digits = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
     let (y, mo, d) = (digits(0..4)?, digits(5..7)?, digits(8..10)?);
     let (h, mi, sec) = (digits(11..13)?, digits(14..16)?, digits(17..19)?);

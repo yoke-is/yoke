@@ -236,6 +236,8 @@
 //   tokens              (with accounts) a folder login on a one-year token that ends in 9 days
 //   testserver          a project shared from here is on Yoke's test server, with Move sharing to the live server
 //   unreachable         remote hosts are unreachable
+//   urgent[=N]          N more Urgent tasks (12), more than Yoke leaves alone; 4 of them quiet, so the
+//                       Inbox lists those
 //   update=ready|error  an update is ready (its prompt opens a second after load), or the
 //                       check fails; default: none is offered, so no prompt covers a shot
 //   updated             the page reloaded after an update (the mock sets it)
@@ -719,13 +721,23 @@ if (params.has("donestages")) {
 const NEEDS_BEADS: { id: string; title: string; status: string; issue_type: string; priority?: number; labels: string[] }[] = Array.from({ length: Number(params.get("needs") ?? 0) }, (_, n) => (
   { id: `yoke-n${n + 1}`, title: `Decide option ${n + 1}`, status: "open", issue_type: "task", priority: [3, 0, 4, 1, 2][n % 5], labels: ["needs-you"] }
 ));
+// `?urgent=N`: N more Urgent tasks, the first four quiet: the Inbox's Too many Urgent tasks lists them.
+const URGENT_BEADS = !params.has("urgent") ? [] : Array.from({ length: Number(params.get("urgent") || 12) }, (_, n) => (
+  { id: `yoke-u${n + 1}`, title: ["Say why a sign-in failed", "Retry a dropped upload", "Keep the draft when the window closes", "Show the host's local time"][n] ?? `Fix report ${n + 1}`, status: n === 2 ? "in_progress" : "open", issue_type: "task", priority: 0, labels: [] as string[], assignee: n === 2 ? "eng1" : undefined }
+));
+/** What the core would have saved for it (src-tauri/src/urgent.rs). */
+const urgentList = {
+  rows: URGENT_BEADS.slice(0, 4).map((b, n) => ({ id: b.id, assignee: b.assignee ?? null, quiet_since: Date.now() - (n === 2 ? 6 : n + 1.5) * 86_400_000 })),
+  answers: [] as { id: number; kind: "lowered" | "kept"; at: number; rows: { id: string }[]; tasks: Record<string, string> }[],
+};
+const urgentView = () => structuredClone({ urgent: URGENT_BEADS.length, ...urgentList });
 // `?merge=N`: one more needs-you task, whose agent asks to merge PR #N; left out, PR #49, which
 // the mock shows open (it draws N % 3 == 1 as open).
 const MERGE_PR = params.has("merge") ? params.get("merge") || "49" : null;
 if (MERGE_PR) NEEDS_BEADS.push({ id: "yoke-m1", title: "Land the voice composer", status: "open", issue_type: "task", labels: ["needs-you", "risk:medium"] });
 // `?livemove`: a needs-you task whose fix is moving the project to the live server, which Yoke can do.
 if (params.has("livemove")) NEEDS_BEADS.push({ id: "yoke-lm1", title: "Invite links point at the staging server", status: "open", issue_type: "task", labels: ["needs-you", "risk:low"] });
-if (!hooli) SAMPLE_BEADS.push(...NEEDS_BEADS);
+if (!hooli) SAMPLE_BEADS.push(...NEEDS_BEADS, ...URGENT_BEADS);
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
 /** Each change to a task's status, priority, assignee or labels, and each claim, as
@@ -2698,6 +2710,25 @@ mockIPC(async (cmd, args) => {
     }
     case "jobs_start_over":
       return null;
+    case "urgent_look":
+      return a.id === "01SEEDLOCAL" && URGENT_BEADS.length ? urgentView() : null;
+    case "urgent_lower":
+    case "urgent_keep": {
+      const ids = (args as { beads: string[] }).beads;
+      const rows = urgentList.rows.filter((r) => ids.includes(r.id));
+      urgentList.rows = urgentList.rows.filter((r) => !ids.includes(r.id));
+      const lowered = cmd === "urgent_lower";
+      if (lowered) for (const id of ids) priorities.set(id, 1);
+      urgentList.answers.push({ id: Date.now(), kind: lowered ? "lowered" : "kept", at: Date.now(), rows, tasks: lowered ? Object.fromEntries(ids.map((id) => [id, "lowered"])) : {} });
+      return urgentView();
+    }
+    case "urgent_undo": {
+      const at = urgentList.answers.findIndex((x) => x.id === (args as { answer: number }).answer);
+      const [x] = urgentList.answers.splice(at, 1);
+      if (x.kind === "kept") urgentList.rows.push(...(x.rows as typeof urgentList.rows));
+      else for (const id of Object.keys(x.tasks)) priorities.set(id, 0);
+      return urgentView();
+    }
     case "readings_list":
       return readingAnswers;
     case "reading_answer": {

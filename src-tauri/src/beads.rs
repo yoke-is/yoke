@@ -1550,6 +1550,24 @@ impl Moved<'_> {
     }
 }
 
+/// Set each of `ids` to `priority` in one call, in a project whose tasks are in this Mac's own bd.
+pub fn set_priorities(
+    b: &KitchenBridge,
+    project: &Project,
+    ids: &[String],
+    priority: u8,
+) -> Result<()> {
+    let mut args = vec!["update"];
+    for id in ids {
+        check_bead_id(id)?;
+        args.push(id);
+    }
+    let priority = priority.to_string();
+    args.extend(["--priority", &priority]);
+    bd(b, project, &args)?;
+    Ok(())
+}
+
 /// Runs `f` with the real way this Mac reaches a moved project.
 fn reaching<T>(b: &KitchenBridge, f: impl FnOnce(&Moved) -> T) -> T {
     let servers = crate::bd_mirror::server_of(b.store().dir());
