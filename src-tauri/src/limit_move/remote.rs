@@ -880,7 +880,7 @@ mod tests {
             eng3["active"] = serde_json::Value::Null;
             agents.push(eng3);
             agents[1]["role"] = role.into();
-            let (rig, p) = remote_rig_with(true, &st.to_string());
+            let (rig, _) = remote_rig_with(true, &st.to_string());
             let d = rig.dir.path();
             fs::write(d.join("instructions.json"), own).unwrap();
             let answers = |st: &serde_json::Value| {
@@ -922,27 +922,35 @@ mod tests {
                 stays[0]["outcome"],
                 format!("eng1 stayed paused on box: work: it is a {role} with its own instructions, and a new agent can't be given both. It waits for its limit to reset.")
             );
-            // Move back says the same.
-            let m = Move {
-                project: p.id.clone(),
-                cook: "eng0".into(),
-                from: "spare".into(),
-                from_label: "box: spare".into(),
-                to: "work".into(),
-                to_label: "box: work".into(),
-                active: None,
-                renamed: Some("eng1".into()),
-                at_percent: None,
-            };
-            let stop = stop(&rig);
-            let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
-            let e = super::super::move_back(&remote, &m).unwrap_err();
-            let why = format!(
-                "it is a {role} with its own instructions, and a new agent can't be given both."
-            );
-            assert!(e.to_string().ends_with(&why), "{e}");
-            assert_eq!(log_lines(&rig).len(), lines.len());
         }
+    }
+
+    #[test]
+    fn move_back_of_a_reviewer_with_its_own_instructions_says_why_it_stays_and_logs_no_stay() {
+        let (rig, p) = remote_rig(true);
+        ready_after_hire_of(&rig, "reviewer");
+        let own = r#"{"name":"eng1","instructions":"Only docs.\n"}"#;
+        fs::write(rig.dir.path().join("instructions.json"), own).unwrap();
+        let m = Move {
+            project: p.id.clone(),
+            cook: "eng0".into(),
+            from: "spare".into(),
+            from_label: "box: spare".into(),
+            to: "work".into(),
+            to_label: "box: work".into(),
+            active: None,
+            renamed: Some("eng1".into()),
+            at_percent: None,
+        };
+        let stop = stop(&rig);
+        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+        let e = super::super::move_back(&remote, &m).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "command failed: Yoke couldn't move the agent: it is a reviewer with its own instructions, and a new agent can't be given both."
+        );
+        assert!(hires(&rig).is_empty());
+        assert!(log_lines(&rig).is_empty(), "{:?}", log_lines(&rig));
     }
 
     #[test]
