@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Project } from "../logic";
+import type { AgentState, Project } from "../logic";
 
 const app = vi.hoisted(() => ({
   call: vi.fn(), render: vi.fn(), refreshProject: vi.fn(),
@@ -92,8 +92,30 @@ describe("sending a selection to an agent", () => {
     expect(sends()[0]).toMatchObject({ channel: "c-design" });
   });
 
+  it("sends a message that names an agent, drawn as its pill, to that message's channel", async () => {
+    const { saidUnder } = await import("./gesture");
+    const { agentPill } = await import("../components/agentReference");
+    const box = { left: 0, top: 0, right: 100, bottom: 50, width: 100, height: 50 } as DOMRect;
+    const spies = [
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(box),
+      vi.spyOn(Range.prototype, "getClientRects").mockReturnValue([box] as unknown as DOMRectList),
+    ];
+    try {
+      document.body.innerHTML = '<div class="msg" data-msg="d1"><p>Ask </p></div>';
+      document.querySelector("p")!.append(agentPill(project, agent("otter", "codex") as unknown as AgentState, "@otter", () => {}));
+      const said = saidUnder({ left: 10, top: 10, right: 60, bottom: 30 }, "p");
+      expect(said).toEqual(["p d1"]);
+      const to = (await sender(...said))!;
+      await to.send(to.choices()[0], "Look", picture);
+      expect(sends()[0]).toMatchObject({ channel: "c-design" });
+    } finally {
+      for (const s of spies) s.mockRestore();
+      document.body.replaceChildren();
+    }
+  });
+
   it.each([
-    [["p d1", "p g1"], /more than one channel/], [["p d1", "#general"], /more than one channel/],
+    [["p d1", "p g1"],/more than one channel/], [["p d1", "#general"], /more than one channel/],
     [["p gone"], /can’t match/], [["other g1"], /can’t match/], [["p agents-own"], /can’t match/], [[""], /can’t match/], [["p g1", ""], /can’t match/],
   ])("sends nothing, and says why, for a selection showing %j", async (said, why) => {
     Object.assign(app.state, { view: "chat" });

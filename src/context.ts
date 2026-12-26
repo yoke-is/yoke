@@ -74,7 +74,7 @@ export function epicContext(e: { id: string; title: string }, done: number, tota
 /** Mark `el` as showing message `key` of `project`, so a selection over it stays in that message's
  *  channel; without a key, as words no channel is known for, such as a direct message. */
 export function showsMessage<E extends HTMLElement>(el: E, project: string, key?: string): E {
-  el.dataset.said = key ? `${project} ${key}` : "";
+  el.dataset.saidChannel = key ? `${project} ${key}` : "";
   return el;
 }
 

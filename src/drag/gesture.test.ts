@@ -368,7 +368,7 @@ it("over an open dialog, draws the box and shows the viewer inside it, and asks 
 
 it.each([
   ["a view nobody marked", "<section><p>We should hire Dana</p></section>", [""]],
-  ["a view marked as holding words from no known channel", '<main data-said=""><p>We should hire Dana</p></main>', [""]],
+  ["a view marked as holding words from no known channel", '<main data-said-channel=""><p>We should hire Dana</p></main>', [""]],
   ["a picture nobody marked", "<section><img></section>", [""]],
   ["why a task is blocked, which can quote a comment", '<main class="board"><article class="card"><p class="why">Dana said no</p></article></main>', [""]],
   ["a chat message", '<div data-msg="m1"><p>Hello</p></div>', ["p m1"]],

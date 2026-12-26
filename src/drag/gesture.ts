@@ -117,8 +117,8 @@ export function saidUnder(sel: Rect, project: string): string[] {
   const covered = coverIn(sel);
   const said = new Set<string>();
   const add = (el: Element) => {
-    const marked = el.closest<HTMLElement>("[data-said]");
-    if (marked) return said.add(marked.dataset.said!);
+    const marked = el.closest<HTMLElement>("[data-said-channel]");
+    if (marked) return said.add(marked.dataset.saidChannel!);
     const { msg, for: under, thread } = el.closest<HTMLElement>("[data-msg], .working[data-for], .thread-bar[data-thread]")?.dataset ?? {};
     const key = msg ?? under ?? thread;
     if (key) said.add(`${project} ${key}`);
