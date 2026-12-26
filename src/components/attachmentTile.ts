@@ -7,6 +7,7 @@ import { isCapturedScreenshot, type SentFile } from "../attachLogic";
 import { h } from "../dom";
 import { icon } from "./icons";
 import { openViewer, type Viewed } from "./attachmentViewer";
+import { onNextEvent } from "../messageReads";
 import { whenNear } from "./messageImage";
 import { toast } from "./toast";
 import { stepFailed, stepTo, type Step } from "./viewerSteps";
@@ -53,6 +54,7 @@ export function attachmentTile(t: Tile): HTMLElement {
     (data) => { shown = data; img.src = data; tile.classList.remove("loading"); },
     () => { tile.classList.remove("loading"); tile.classList.add("missing"); open.disabled = true; img.alt = `${t.name} (couldn't load)`; },
   );
+  if (!shown) onNextEvent(() => tile.classList.contains("missing"));
   if (!shown) whenNear(tile, () => void load());
   open.addEventListener("click", () => {
     const step = stepTo(open);
