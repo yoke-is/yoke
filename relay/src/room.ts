@@ -2086,7 +2086,7 @@ export class Room extends DurableObject<RoomEnv> {
     const read = method === "PUT" || method === "DELETE" ? await jsonWithin<unknown>(request, MAX_BODY) : null;
     if (read instanceof Response) return read;
     if (await this.ownerDeleted()) return error("not_found", 404);
-    // Deleted during one of the waits above.
+    // Deleted since the caller was checked.
     if (!this.exists()) return error("no_room", 404);
     // No await from here on, so a Remove that landed while Clerk answered or the body was read counts.
     const owner = this.meta("owner");
