@@ -33,7 +33,7 @@ export const isGreeting = (text: string) => text.trim() === GREETING;
 
 /** "@DROdio" in an offer's words as a pill; the rest as text. */
 const withPills = (line: string): (string | Node)[] =>
-  line.split(/(@DROdio\b)/).filter(Boolean).map((part) => (part === "@DROdio" ? h("span", { class: "mention person-mention" }, part) : part));
+  line.split(/(@DROdio\b)/).filter(Boolean).map((part) => (part === "@DROdio" ? h("span", { class: "mention person-mention" }, h("span", { class: "person-name" }, h("span", { class: "mention-at" }, "@"), "DROdio")) : part));
 
 /** Under Help's greeting: what to try, with a button for each offer whose piece works. */
 export function helpOffers(p: Project): HTMLElement {
@@ -63,8 +63,8 @@ function card(id: string): Card {
 const FILED = "Filed. The Yoke team replies by email and on the ticket's page.";
 
 /** The links of the tickets filed on this Mac, by the message to Help each is under: `links` as saved,
- *  `unsaved` those only this window has. */
-const tickets = { links: {} as Record<string, string[]>, unsaved: {} as Record<string, string[]>, state: "unread" as "unread" | "reading" | "read" | "failed", reads: 0, version: 0 };
+ *  `unsaved` those a read didn't have. `landed` is the newest read `links` came from. */
+const tickets = { links: {} as Record<string, string[]>, unsaved: {} as Record<string, string[]>, state: "unread" as "unread" | "reading" | "read" | "failed", reads: 0, landed: 0, version: 0 };
 
 /** Changes whenever a ticket's link line would. */
 export const helpTicketsVersion = () => tickets.version;
@@ -73,15 +73,20 @@ async function readTickets() {
   tickets.state = "reading";
   const n = ++tickets.reads;
   const links = await call<Record<string, string[]> | null>("help_tickets").then((all) => all ?? {}, () => null);
-  // A later read has what this one has, and any ticket filed since.
-  if (n !== tickets.reads) return;
-  if (links) tickets.links = links;
+  // A later read has what this one has, and any ticket filed since; one that hasn't landed may yet fail.
+  if (n < tickets.landed) return;
+  if (links) {
+    tickets.links = links;
+    tickets.landed = n;
+  }
   tickets.state = links ? "read" : "failed";
   tickets.version++;
 }
 
 const saidFiled = (t: Turn) => t.replies.some((r) => r.from === HELP && r.text === FILED);
-const linksOf = (t: Turn) => [...(tickets.links[t.id] ?? []), ...(tickets.unsaved[t.id] ?? [])];
+/** The links under `t` that no read has had. One whose own read failed may be in a later one. */
+const unsavedOf = (t: Turn) => (tickets.unsaved[t.id] ?? []).filter((url) => !tickets.links[t.id]?.includes(url));
+const linksOf = (t: Turn) => [...(tickets.links[t.id] ?? []), ...unsavedOf(t)];
 
 /** Whether the ticket `t` offers was filed though Help's line saying so is missing (it couldn't be
  *  saved), so its card isn't shown again. */
@@ -103,7 +108,7 @@ export function helpTicket(t: Turn): HTMLElement | null {
     { class: "help-ticket", "data-ticket": t.id },
     ...links.flatMap((url, n) => [link(url, [links.length > 1 ? `Open ticket ${n + 1}` : "Open your ticket"]), ". "]),
     "Only you see this link here. Anyone you give it to can read the ticket and answer as you.",
-    tickets.unsaved[t.id] ? " Yoke couldn't save this link on this Mac: it's in the email about the ticket too." : null,
+    unsavedOf(t).length ? " Yoke couldn't save this link on this Mac: it's in the email about the ticket too." : null,
   );
 }
 

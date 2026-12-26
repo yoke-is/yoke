@@ -79,6 +79,9 @@ try {
   await page.locator('main.chat .msg.me .message-deleted').waitFor();
   assert.equal(await page.locator('main.chat .msg.me', { hasText: asked }).count(), 0, 'its words are gone');
   assert.ok(await page.locator('main.chat .msg.me:has(.message-deleted) ~ .thread-bar').count(), 'its answers stay in its thread');
+  const blank = page.locator('main.chat .msg.me:has(.message-deleted)').last();
+  await blank.hover();
+  assert.equal(await blank.locator('.who-tools:visible').count(), 0, 'with no actions left, pointing at it shows no box for them');
   await page.screenshot({ path: `${out}/after-delete-answered.png` });
   assert.deepEqual(errors, []);
   console.log('ok: Delete asks once, takes an unanswered message away, and leaves "Message deleted" above the answers of an answered one');

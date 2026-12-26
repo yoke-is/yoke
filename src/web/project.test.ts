@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { messageMatches } from '../commandPaletteLogic';
+import { chosenImage } from '../imageFeedbackLogic';
 import { decodeReply, encodeReply } from '../replyLogic';
+import { turns } from '../thread';
 import { ProjectApi, ServerProject, relayHost, type Listed } from './project';
 
 const RELAY = 'https://yoke.is', ME = 'user_me';
@@ -170,10 +172,26 @@ it("finds the answer whose picture an old reply is about, and never quotes the p
   f.say({ type: 'event', ...message(7, 'general', picture('A'), { re: 'm6' }, 'ada') });
   f.say({ type: 'event', ...message(8, 'general', picture('B'), { re: 'm6' }, 'ada') });
   f.say({ type: 'event', ...message(9, 'general', `${about('B')}\n\n👍`, {}, undefined, ME) });
-  await vi.waitFor(() => expect(decodeReply((f.p.thread().at(-1) as any).context)).toEqual({ id: 'm6', source: 'reply|m6|server:m8', from: 'ada', text: '[Image 1]', image: 1 }));
+  await vi.waitFor(() => expect(decodeReply((f.p.thread().at(-1) as any).context)).toEqual({ id: 'm6', source: 'reply|m6|server:m8', from: 'ada', text: '[Image 1]', image: 1, option: 'B' }));
   f.say({ type: 'event', ...message(10, 'general', 'About image 1:\n\nLovely', { re: 'm8' }, undefined, ME) });
   f.say({ type: 'event', ...message(11, 'general', 'Why?', { re: 'm10' }) });
   await vi.waitFor(() => expect(contexts(f).at(-1)).toBe('Lovely'));
+});
+
+it('shows the option someone chose from pictures, until the message that offered it is deleted', async () => {
+  const f = fixture(); await f.start();
+  const picture = (alt: string) => `![${alt}](data:image/png;base64,QUJD)`;
+  f.say({ type: 'event', ...message(6, 'general', `${picture('Option A: Light')}\n\n${picture('Option B: The secret plan')}`) });
+  await f.p.send('Option B', encodeReply({ id: 'm6', source: 'message|m6', from: 'Hana', text: '[Option B, image 2: The secret plan]', image: 2, option: 'B' }));
+  const { id, text, re } = f.writes[0].body;
+  expect({ text, re }).toEqual({ text: 'About image 2:\n\nOption B', re: 'm6' });
+  const chosen = () => chosenImage(turns(f.p.thread()), 'm6', (f.p.thread().find((e) => e.id === id) as any).author);
+  f.say({ type: 'event', seq: 7, at: 7, by: ME, kind: 'message', ref: 'general', data: { id, text, re } });
+  await vi.waitFor(() => expect(f.p.view().outbox).toEqual([]));
+  expect(chosen()).toEqual({ source: 'message|m6', image: 2, option: 'B' });
+  f.say({ type: 'event', seq: 8, at: 8, by: 'user_hana', kind: 'message_deleted', ref: 'general', data: { id: 'm6' } });
+  await vi.waitFor(() => expect(chosen()).toBeNull());
+  expect(JSON.stringify(f.p.thread())).not.toContain('secret plan');
 });
 
 it('keeps which picture of a message a thumbs up is about', async () => {

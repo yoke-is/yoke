@@ -8,7 +8,7 @@ import type { GuestView, Pending as Waiting } from '../app';
 import type { RoomRole } from '../room';
 import type { Holder, ServerPerson as Person, StopOutcome, TaskLease } from '../serverProjectLogic';
 import type { GuestEnv } from './guest';
-import { imageReference } from '../imageFeedbackLogic';
+import { captionOption, imageReference } from '../imageFeedbackLogic';
 import { parseMarkdown } from '../markdown';
 import { compactQuote, decodeReply, encodeReply, leadingReply, quoteText, type ReplyReference } from '../replyLogic';
 
@@ -372,8 +372,14 @@ export class ServerProject {
   /** Whether `ref`, a quote that copied its words, is of the answer `e`. */
   private copied(e: LogEvent, ref: ReplyReference): boolean {
     if (!ref.image) return this.quoted(e) === ref.text;
-    const image = parseMarkdown(e.data.text).filter(b => b.kind === 'image')[ref.image - 1];
-    return image?.kind === 'image' && imageReference(ref, ref.image, image.alt).text === ref.text;
+    const alt = this.caption(e, ref.image);
+    // One sent before captions named options holds the caption whole.
+    return alt !== undefined && [imageReference(ref, ref.image, alt).text, `[Image ${ref.image}: ${alt.trim()}]`].includes(ref.text);
+  }
+  /** The caption of `e`'s `n`th image, from 1. */
+  private caption(e: LogEvent, n: number): string | undefined {
+    const image = parseMarkdown(e.data.text).filter(b => b.kind === 'image')[n - 1];
+    return image?.kind === 'image' ? image.alt : undefined;
   }
   /** A reply's own words, and the quote it shows, read from the message it names as that is here now. */
   private reply(said: Map<string, LogEvent[]>, text: string, re?: string): { text: string; context?: string } {
@@ -393,7 +399,8 @@ export class ServerProject {
     const of = said.get(re)?.[0];
     if (!of) return encodeReply({ id: under, source: `message|${re}`, from: '', text: "This message was deleted, or isn't loaded here." });
     const asked = this.asked(said, of);
-    return encodeReply({ id: asked ?? re, source: asked ? `reply|${asked}|${FILE}${re}` : `message|${re}`, from: of.agent ?? this.name(of.by), ...(image ? { image, text: `[Image ${image}]` } : { text: this.quoted(of) }) });
+    const option = image && captionOption(this.caption(of, image) ?? '')?.option;
+    return encodeReply({ id: asked ?? re, source: asked ? `reply|${asked}|${FILE}${re}` : `message|${re}`, from: of.agent ?? this.name(of.by), ...(image ? { image, ...(option && { option }), text: `[Image ${image}]` } : { text: this.quoted(of) }) });
   }
 
   thread(): ChatEvent[] {

@@ -2,9 +2,11 @@
 // the recording ends. The recorded area stays put on the screen, so the bubble moves in the page
 // when the window moves.
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Camera, CameraOff } from "lucide";
 import { h } from "../dom";
 import { CAMERA_DENIED, type CameraBubble, cameraToggle, showCameraBubble } from "./cameraBubble";
 import type { Area } from "./cameraBubbleLogic";
+import { icon, iconButton } from "./icons";
 
 type Point = { x: number; y: number };
 
@@ -22,6 +24,8 @@ async function pageAt(): Promise<Point | null> {
 export interface RecordingCamera {
   /** Turns the camera on and off during the recording. */
   toggle: HTMLElement;
+  /** The same as `toggle`, as one icon button that shows whether the camera is on. */
+  press: HTMLButtonElement;
   /** Why the camera isn't in the video, when macOS refused it. */
   note: HTMLElement;
   /** Settles once the camera shows or won't, so the video doesn't open on an empty bubble. */
@@ -41,16 +45,30 @@ export function recordingCamera(area: Area): RecordingCamera {
   let closed = false;
   let unlisten: () => void = () => {};
   const note = h("p", { class: "screen-video-note", role: "status" });
-  const { el: toggle, input } = cameraToggle((on) => { if (on) void show(); });
+  const { el: toggle, input } = cameraToggle((on) => {
+    draw();
+    if (on) void show();
+  });
+  const press = iconButton(Camera, "Camera bubble", () => input.click(), "bar-icon camera-press");
+  /** The button says what the checkbox does. */
+  function draw() {
+    press.setAttribute("aria-pressed", String(input.checked));
+    press.title = input.checked ? "Turn camera off" : "Turn camera on";
+    press.replaceChildren(icon(input.checked ? Camera : CameraOff));
+  }
+  const check = (on: boolean) => {
+    input.checked = on;
+    draw();
+  };
 
   async function show() {
     note.textContent = "";
     const mine = showCameraBubble(document.body, at, undefined, () => {
       if (bubble === mine) bubble = null;
-      input.checked = bubble !== null;
+      check(bubble !== null);
     });
     bubble = mine;
-    input.checked = mine !== null;
+    check(mine !== null);
     if (await mine?.ready !== "refused") return;
     // Its message would be in the video: the bar says it instead.
     mine?.close();
@@ -59,6 +77,7 @@ export function recordingCamera(area: Area): RecordingCamera {
 
   return {
     toggle,
+    press,
     note,
     ready: show(),
     async follow(from) {
@@ -87,13 +106,13 @@ export function recordingCamera(area: Area): RecordingCamera {
       }
     },
     lock() {
-      input.disabled = true;
+      input.disabled = press.disabled = true;
     },
     close() {
       closed = true;
       unlisten();
       bubble?.close();
-      input.disabled = true;
+      input.disabled = press.disabled = true;
     },
   };
 }
