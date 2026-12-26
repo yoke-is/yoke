@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::accountable::{self, MemberNames, PersonKey};
 use crate::arci_lists::Entry;
 use crate::beads::Bead;
-use crate::channels::{message_of, private_of, View};
+use crate::channels::{message_of, private_at, View, Written};
 use crate::chat::{Author, Event, Role};
 use crate::presence::{has_marker, NEEDS_ANSWER_MARKER};
 use crate::room::{Member, RoomRole};
@@ -37,6 +37,8 @@ pub struct Look<'a> {
     pub members: &'a [Member],
     pub member_names: &'a MemberNames,
     pub view: &'a View,
+    /// What was written in private, `through` all of `events`.
+    pub written: &'a Written,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +137,7 @@ pub fn count(look: &Look, now: u64, days: u32) -> Counts {
         let route = if crate::chat::host_only(e, &private) {
             Found::owner()
         } else {
-            look.route(e, q.text, &by_id)
+            look.route(q.at, q.text, &by_id)
         };
         let split = match route.rule {
             Rule::NeedsOwner => &mut c.needs_owner,
@@ -302,21 +304,22 @@ pub(crate) fn answered_at(events: &[Event], at: usize) -> Option<u64> {
 }
 
 impl<'a> Look<'a> {
-    fn route<'b>(&self, e: &Event, text: &str, by_id: &HashMap<&str, &'b Bead>) -> Found<'a, 'b>
+    /// Where the question at line `at` of the thread, worded `text`, would go.
+    fn route<'b>(&self, at: usize, text: &str, by_id: &HashMap<&str, &'b Bead>) -> Found<'a, 'b>
     where
         'a: 'b,
     {
         match accountable::first_named(text, self.beads) {
-            Some(bead) => self.for_task(e, bead, by_id),
+            Some(bead) => self.for_task(at, bead, by_id),
             None if accountable::names_a_bead(text) => Found::owner(),
-            None => self.for_reply(e),
+            None => self.for_reply(at),
         }
     }
 
-    /// Whom question `e` about `bead` goes to: rules 1 to 3.
+    /// Whom the question at line `at` about `bead` goes to: rules 1 to 3.
     pub(crate) fn for_task<'b>(
         &self,
-        e: &Event,
+        at: usize,
         bead: &'b Bead,
         by_id: &HashMap<&str, &'b Bead>,
     ) -> Found<'a, 'b> {
@@ -329,7 +332,7 @@ impl<'a> Look<'a> {
         }
         if let Some((on, pick)) = self.pick_above(bead, by_id) {
             let who = self.key(pick.name(), pick.id());
-            return self.checked(e, Rule::Picked, &who, Some(on));
+            return self.checked(at, Rule::Picked, &who, Some(on));
         }
         let (found, _) = accountable::default_for(
             bead,
@@ -340,12 +343,12 @@ impl<'a> Look<'a> {
             self.member_names,
             |id| crate::task_changes::message_author(self.events, id),
         );
-        self.checked(e, Rule::Default, &found.key, Some(bead))
+        self.checked(at, Rule::Default, &found.key, Some(bead))
     }
 
-    /// Whom question `e` that names no task goes to: rules 4 and 5.
-    pub(crate) fn for_reply<'b>(&self, e: &Event) -> Found<'a, 'b> {
-        let asked = match e {
+    /// Whom the question at line `at` that names no task goes to: rules 4 and 5.
+    pub(crate) fn for_reply<'b>(&self, at: usize) -> Found<'a, 'b> {
+        let asked = match &self.events[at] {
             Event::Reply { id, .. } => crate::task_changes::message_author(self.events, id),
             Event::Bot { id, .. } => self.events.iter().find_map(|e| match e {
                 Event::Bot {
@@ -360,11 +363,11 @@ impl<'a> Look<'a> {
         };
         match asked {
             Some(by) if by.role == Role::Host => {
-                self.checked(e, Rule::Asked, &PersonKey::Host, None)
+                self.checked(at, Rule::Asked, &PersonKey::Host, None)
             }
             Some(by) if by.role == Role::Guest => {
                 let who = self.key(&by.name, Some(&by.id));
-                self.checked(e, Rule::Asked, &who, None)
+                self.checked(at, Rule::Asked, &who, None)
             }
             _ => Found::owner(),
         }
@@ -391,10 +394,10 @@ impl<'a> Look<'a> {
         None
     }
 
-    /// `who`, when they can be asked `e`; else the Owner.
+    /// `who`, when they can be asked the question at line `at` of the thread; else the Owner.
     fn checked<'b>(
         &self,
-        e: &Event,
+        at: usize,
         rule: Rule,
         who: &PersonKey,
         on: Option<&'b Bead>,
@@ -402,7 +405,7 @@ impl<'a> Look<'a> {
         let to = match who {
             PersonKey::Member(id) => (self.members.iter())
                 .find(|m| m.id == *id && m.admitted && m.role != RoomRole::Viewer)
-                .filter(|m| self.can_read(e, &m.id))
+                .filter(|m| self.can_read(at, &m.id))
                 .map(|m| m.id.as_str()),
             PersonKey::Host | PersonKey::Name(_) => None,
         };
@@ -414,9 +417,10 @@ impl<'a> Look<'a> {
         }
     }
 
-    /// Whether `member` can read the channel `e` is in.
-    pub(crate) fn can_read(&self, e: &Event, member: &str) -> bool {
-        private_of(self.view, e).is_none_or(|c| c.open_to(member))
+    /// Whether `member` can read line `at` of the thread.
+    pub(crate) fn can_read(&self, at: usize, member: &str) -> bool {
+        private_at(self.view, self.written, at, &self.events[at])
+            .is_none_or(|s| s.people.iter().any(|p| p == member))
     }
 }
 
@@ -512,6 +516,7 @@ mod tests {
         chosen: BTreeMap<String, Entry>,
         members: Vec<Member>,
         view: View,
+        written: Written,
     }
 
     impl Case {
@@ -546,6 +551,7 @@ mod tests {
                     member("m9", "Vic", RoomRole::Viewer),
                 ],
                 view: crate::channels::view_from(&[], BTreeMap::new()),
+                written: Written::default(),
             }
         }
 
@@ -563,6 +569,7 @@ mod tests {
                 members: &self.members,
                 member_names: &NONE,
                 view: &self.view,
+                written: &self.written,
             }
         }
 
@@ -571,7 +578,7 @@ mod tests {
             let look = self.look();
             let by_id = self.beads.iter().map(|b| (b.id.as_str(), b)).collect();
             let q = questions(&self.events).pop().expect("a question");
-            let r = look.route(&self.events[q.at], q.text, &by_id);
+            let r = look.route(q.at, q.text, &by_id);
             (r.rule, r.to.unwrap_or("owner"), r.barred)
         }
     }

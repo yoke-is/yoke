@@ -299,7 +299,7 @@ pub fn moves(n: &Now) -> Moves {
             {
                 continue;
             }
-            match first(n, question, e, q.text) {
+            match first(n, question, q.at, q.text) {
                 Some(r) => out.lines.push(r),
                 None => out.seen = out.seen.min(q.at),
             }
@@ -314,8 +314,8 @@ pub fn moves(n: &Now) -> Moves {
     out
 }
 
-/// Whom a new question goes to; none while its task isn't read yet.
-fn first(n: &Now, question: Question, e: &Event, text: &str) -> Option<Route> {
+/// Whom a new question, at line `at` of the thread, goes to; none while its task isn't read yet.
+fn first(n: &Now, question: Question, at: usize, text: &str) -> Option<Route> {
     let look = n.look;
     let found = match (about(text), n.tasks) {
         (Some(_), Tasks::NotRead) => return None,
@@ -323,11 +323,11 @@ fn first(n: &Now, question: Question, e: &Event, text: &str) -> Option<Route> {
         (Some(name), Tasks::Read(beads)) => {
             let by_id: HashMap<&str, &Bead> = beads.iter().map(|b| (b.id.as_str(), b)).collect();
             match crate::accountable::first_named(name, beads) {
-                Some(bead) => look.for_task(e, bead, &by_id),
+                Some(bead) => look.for_task(at, bead, &by_id),
                 None => Found::owner(),
             }
         }
-        (None, _) => look.for_reply(e),
+        (None, _) => look.for_reply(at),
     };
     let on = found.on.map(shown_id);
     let member = found
@@ -396,14 +396,13 @@ fn next(n: &Now, r: &Route, unasked: bool) -> Option<Route> {
         }
     }
     // Someone who can't answer it any more loses it whatever else is true, a Stop included.
-    let e = place.map(|at| &look.events[at]);
     for p in r.waiting_on.iter().filter(|p| p.id != OWNER) {
         let member = (look.members.iter())
             .find(|m| m.id == p.id && m.admitted && m.role != RoomRole::Viewer);
         if member.is_none() {
             return Some(r.to_owner(owner, why::LEFT, now));
         }
-        if e.is_some_and(|e| !look.can_read(e, &p.id)) {
+        if place.is_some_and(|at| !look.can_read(at, &p.id)) {
             return Some(r.to_owner(owner, why::NO_ACCESS, now));
         }
     }
@@ -642,7 +641,7 @@ mod tests {
     use super::*;
     use crate::accountable::MemberNames;
     use crate::arci_lists::Entry;
-    use crate::channels::{view_from, Channel, View};
+    use crate::channels::{self, view_from, Channel, View, Written};
     use crate::room::Member;
     use serde_json::{json, Value};
 
@@ -668,6 +667,7 @@ mod tests {
         chosen: BTreeMap<String, Entry>,
         members: Vec<Member>,
         view: View,
+        written: Written,
         answers: Vec<(Answer, Became)>,
         at: u64,
         seen: usize,
@@ -695,6 +695,7 @@ mod tests {
                     member("m8", "Lee", RoomRole::Owner),
                 ],
                 view: view_from(&[], BTreeMap::new()),
+                written: Written::default(),
                 answers: Vec::new(),
                 at: T0,
                 seen: 0,
@@ -760,6 +761,7 @@ mod tests {
                     members: &self.members,
                     member_names: &NONE,
                     view: &self.view,
+                    written: &self.written,
                 },
                 tasks: match self.read {
                     true => Tasks::Read(&self.beads),
@@ -936,6 +938,40 @@ mod tests {
             assert_eq!(d.on(), "host: no_access");
             assert!(!still_counts(&d.events, &d.answers[0].0));
         }
+    }
+
+    #[test]
+    fn a_question_asked_in_private_stays_with_its_people_once_the_channel_is_opened() {
+        // Epic ab12 is Priya's (m7). Whom the question goes to, by whom the channel was for.
+        let on = |people: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let d = dir.path();
+            let mut desk = Desk::new();
+            desk.post("q", "<!-- yoke:about epic-ab12 -->\nWhich?");
+            let threads = crate::chat::Threads::new(d);
+            threads.add_from_server("p1", &desk.events).unwrap();
+            let people = Some(vec![people.to_string()]);
+            let (c, _) = channels::add(d, "p1", "Plans", None, people, "Dana").unwrap();
+            channels::place(d, "p1", "q", &c.id).unwrap();
+            let read = |desk: &mut Desk| {
+                desk.view = channels::view(d, "p1").unwrap();
+                let written = channels::written(d, "p1").unwrap();
+                desk.written = written.through(&desk.view, &desk.events);
+            };
+            channels::set_people(d, "p1", &c.id, None, "Dana").unwrap();
+            read(&mut desk);
+            assert_eq!(desk.view.channels[1].people, None);
+            desk.look();
+            let first = desk.on();
+            // Private again, for someone else: the question is still the first people's.
+            channels::set_people(d, "p1", &c.id, Some(vec!["m8".into()]), "Dana").unwrap();
+            read(&mut desk);
+            desk.look();
+            (first, desk.on())
+        };
+        let both = |on: &str| (on.to_string(), on.to_string());
+        assert_eq!(on("m8"), both("host: no_access"));
+        assert_eq!(on("m7"), both("m7: accountable"));
     }
 
     #[test]

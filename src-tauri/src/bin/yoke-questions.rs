@@ -50,6 +50,9 @@ fn main() {
         fail(&"that project's chat is on its project server, which this doesn't read");
     }
     let events = (Threads::new(&dir).load(&project.id)).unwrap_or_else(|e| fail(&e));
+    let written = (channels::written_unsaved(&dir, &project.id))
+        .unwrap_or_else(|e| fail(&e))
+        .through(&view, &events);
     let chosen = accountable::saved(&dir, &project.id).unwrap_or_else(|e| fail(&e));
     let bridge = KitchenBridge::open(store);
     let beads = beads::list(&bridge, &project).unwrap_or_else(|e| fail(&e));
@@ -61,6 +64,7 @@ fn main() {
         members: &room.members,
         member_names: &room.member_names,
         view: &view,
+        written: &written,
     };
     print!("{}", count(&look, now_ms(), days).text());
 }
