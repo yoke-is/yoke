@@ -2,7 +2,7 @@
 // the project's Concierge, whose preamble then asks it to answer as Help and to end with a ticket block when
 // the Yoke team should look (src-tauri/src/preamble.rs). The app hides that block and asks the user to file it.
 import type { Project } from "./logic";
-import type { Turn } from "./thread";
+import { leadingMention, type Turn } from "./thread";
 
 export const HELP = "Help";
 export const GREETING = "How can I help?";
@@ -51,8 +51,8 @@ export const readyHelpOffers = (): (HelpOfferText & { open: HelpOfferAction })[]
     return open ? [{ ...o, open }] : [];
   });
 
-/** Whether `text` starts by naming Help. */
-export const leadsWithHelp = (text: string) => LEADING.test(text);
+/** Whether `text` starts by naming Help, by the rule that sends it there. */
+export const leadsWithHelp = (text: string) => leadingMention(text)?.[1].toLowerCase() === "help";
 
 /** Just "@help", which Help answers itself. */
 export const isBareHelp = (text: string) => LEADING.test(text) && !text.replace(LEADING, "").trim();

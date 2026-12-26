@@ -664,6 +664,7 @@ describe("@ a cook", () => {
       ["@ada can you look|", "@ada\n1. can you look"],
       ["[@ada look at\nthe build\nthe docs]", "@ada\n1. look at\n2. the build\n3. the docs"],
       ["@help can you look|", "@help\n1. can you look"],
+      ["@help. ask @codex-1 to look|", "@help.\n1. ask @codex-1 to look"],
     ])
       expect((await pressAndSend(draft, "Numbered list"))[0]).toBe(now);
     expect(call.mock.calls.filter(([c]) => c === "bot_send").map(([, a]) => a)).toEqual([
