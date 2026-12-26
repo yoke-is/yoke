@@ -78,7 +78,7 @@ try {
   // No camera in this browser: the bar says so and the bubble isn't left in the video.
   await bar.getByText("Yoke couldn't use the camera.", { exact: false }).waitFor();
   assert.equal(await page.locator(".camera-bubble").count(), 0);
-  assert.match(await bar.locator(".screen-video-time").textContent(), /^0:0\d of 3:00$/);
+  assert.match(await bar.locator(".screen-video-time").textContent(), /^0:0\d of 10:00$/);
   await surrounds();
   await page.screenshot({ path: `${out}/selection-video-recording${tag}.png` });
 
