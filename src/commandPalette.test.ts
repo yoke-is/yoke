@@ -43,7 +43,7 @@ beforeEach(() => {
   app.select.mockImplementation((id: string) => { app.state.selected = id; });
   app.call.mockImplementation(async (_cmd, { id }) => [{ id: "yoke-abc", title: id === "remote" ? "Remote repair" : "Local repair", issue_type: "task", status: "open" }]);
 });
-afterEach(() => { closeCommandPalette(false); clearChatTask(); delete (app.state as any).joined; });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); closeCommandPalette(false); clearChatTask(); delete (app.state as any).joined; });
 it("opens from an editor with Cmd-K, supports arrows, traps Tab, and restores focus on Escape", async () => {
   const editor = document.createElement("textarea"); document.body.append(editor); editor.focus();
   key("k", { metaKey: true }); expect(document.activeElement).toBe(input());
@@ -369,7 +369,7 @@ it("offers the open project's people and chats, and opens a person's page or the
   key("Enter"); expect(app.select).toHaveBeenCalledWith("local"); expect(app.setView).toHaveBeenCalledWith("chat"); expect(channels.choose).toHaveBeenCalledWith("local", "c2");
 });
 it("leaves people out of a project this Mac joined", () => {
-  app.state.selected = "remote"; (app.state as any).joined = { room: "remote" };
+  app.state.selected = "remote"; (app.state as any).joined = [{ room: "remote" }];
   people.known = [{ handle: "Mark", label: "Mark Ku", project: "remote", person: { id: "u1", name: "Mark Ku" } }];
   openCommandPalette(); search("mark");
   expect(document.querySelector('[aria-label="People"]')).toBeNull();
@@ -449,4 +449,27 @@ it("offers a guest no In Activity, since their Mac has no Inbox", () => {
   app.state.role = "guest"; app.state.projects = [local];
   openCommandPalette();
   expect([...document.querySelectorAll(".command-filters button")].map((b) => b.textContent)).toEqual(["From me", "Includes me", "Has a link", "Threads only", "Clear"]);
+});
+
+/** The sidebar's magnifier, as laid out at `rect`; jsdom lays nothing out itself. */
+function glassAt(rect: Partial<DOMRect>) {
+  const glass = commandPaletteButton(); document.body.append(glass);
+  glass.getBoundingClientRect = () => rect as DOMRect;
+}
+const placed = () => {
+  const el = document.querySelector<HTMLElement>(".command-scrim")!;
+  return [el.classList.contains("beside"), el.style.getPropertyValue("--at-left"), el.style.getPropertyValue("--at-top")];
+};
+it("opens to the right of the sidebar's magnifier, and under it where there is no room beside it", () => {
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(40);
+  glassAt({ left: 14, right: 42, top: 12, bottom: 40, width: 28, height: 28 });
+  vi.stubGlobal("innerWidth", 302); openCommandPalette();
+  expect(placed()).toEqual([true, "50px", "6px"]);
+  closeCommandPalette(); vi.stubGlobal("innerWidth", 301); openCommandPalette();
+  expect(placed()).toEqual([true, "12px", "46px"]);
+});
+it("opens at the top of the window when the magnifier isn't on screen", () => {
+  openCommandPalette(); expect(placed()[0]).toBe(false); closeCommandPalette();
+  glassAt({ left: -218, right: -190, top: 12, bottom: 40, width: 28, height: 28 });
+  openCommandPalette(); expect(placed()[0]).toBe(false);
 });

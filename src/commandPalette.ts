@@ -119,7 +119,7 @@ export function openCommandPalette(beforeActivate?: () => void) {
   palette = current;
   input.addEventListener("input", () => searchAgain(current));
   el.addEventListener("click", (e) => { if (e.target === el) closeCommandPalette(); });
-  document.body.append(el); draw(current); input.focus();
+  document.body.append(el); place(el); draw(current); input.focus();
   if (state.role === "host") {
     const setting = (section: string, keywords: string) => {
       if (palette !== current) return;
@@ -190,6 +190,22 @@ function filterBar(palette: () => Palette): HTMLElement {
 function drawFilters(current: Palette, f: Filters) {
   for (const b of current.filters.querySelectorAll<HTMLElement>("[data-filter]")) b.setAttribute("aria-pressed", String(f.on.has(b.dataset.filter as Toggle)));
   current.filters.querySelector<HTMLElement>(".command-filter-clear")!.hidden = !isFiltering(f);
+}
+
+/** The least room to the right of the magnifier, in px, that the palette opens in. */
+const BESIDE_MIN = 240;
+/** Put the palette to the right of the sidebar's magnifier, its search box level with it. With too
+ *  little room there it opens under the magnifier, and with none on screen, at the window's top. */
+function place(el: HTMLElement) {
+  const glass = document.querySelector<HTMLElement>(".command-launch")?.getBoundingClientRect();
+  const shown = !!glass && glass.width > 0 && glass.right > 0 && glass.left < window.innerWidth;
+  el.classList.toggle("beside", shown);
+  if (!shown) return;
+  const row = el.querySelector<HTMLElement>(".command-search")!.offsetHeight;
+  const right = glass.right + 8;
+  const fits = window.innerWidth - right - 12 >= BESIDE_MIN;
+  el.style.setProperty("--at-left", `${fits ? right : 12}px`);
+  el.style.setProperty("--at-top", `${fits ? Math.max(4, glass.top + (glass.height - row) / 2) : glass.bottom + 6}px`);
 }
 
 export function closeCommandPalette(restore = true) {
@@ -311,6 +327,8 @@ function activate(entry: PaletteEntry) {
 }
 
 export function installCommandPalette(beforeActivate?: () => void) {
+  // On the next frame, once the sidebar has taken its new width.
+  window.addEventListener("resize", () => requestAnimationFrame(() => { if (palette) place(palette.el); }));
   document.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
     if (e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopImmediatePropagation(); openCommandPalette(beforeActivate); return; }
