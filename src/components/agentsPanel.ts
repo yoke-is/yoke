@@ -6,8 +6,8 @@ import { kitchenDetails, restartNote, restartUnseen } from "./kitchenRestart";
 import { macRestartSays, restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
-import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
-import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
+import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, stateWord, workingLine } from "../agentLogic";
+import { beadTitle, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
 import { elapsed, oldestWaiting } from "../thread";
 import { resumeBox } from "./pausedThread";
 import { connectionsRunning } from "../stopSignal";
@@ -36,10 +36,9 @@ import { nodeAgents } from "./nodeAgents";
 import { ownerAgentsGroup } from "./ownerAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
-import { markColor } from "./agentColor";
+import { agentMark, rowTaskOf } from "./agentColor";
 import { setAgentsPanelCollapsed } from "./panes";
 import { atTip, leadAgents } from "../agentPrompts";
-import type { LightColor } from "../agentLogic";
 import { limitedChannel } from "./channelsPanel";
 import { openAutonomy, openDialog, openInstructions, openSessionSetup } from "./dialogs";
 import { browserGuest } from "../platform";
@@ -361,22 +360,6 @@ function savedFrontDesk(p: Project, st: ReturnType<typeof state.status.get>): HT
  *  Its screen is read over SSH only while the row is open, as on that Mac's own panel. */
 export function remoteAgentRow(r: Project, a: AgentState, panel: string | null = state.selected): HTMLElement {
   return withContext(row(r, a, true, panel), agentContext(r, a));
-}
-
-/** The tickets an agent's row reads, the first of them, and the task it shows. `panel` as for `row`. */
-function rowTaskOf(p: Project, a: AgentState, remote = false, panel: string | null = null) {
-  const tickets = agents.briefs.get(p.id)?.tickets;
-  const first = a.active ? tickets?.[a.active] : undefined;
-  const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
-  const task = rowTask(own, first, p.id, remote ? panel : null, chat.beadIds.get(panel ?? "") ?? new Set());
-  return { tickets, first, task };
-}
-
-/** The colour an agent's square is drawn in, and why, given the task its row shows: its row's mark
- *  and the counts over it both read it here, so they agree whichever rows a folded tree leaves out.
- *  A borrowed task's state comes from the panel's board, so another Mac's square can stay a calmer colour. */
-function agentMark(p: Project, a: AgentState, task: ReturnType<typeof rowTaskOf>["task"]): { color: LightColor; why: string } {
-  return markColor(p, a, task && task.project !== p.id ? task : undefined);
 }
 
 /** How many of `list`, agents of project `p`, are drawn in each colour, and how many gray ones are stopped. */
