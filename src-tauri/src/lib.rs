@@ -8104,6 +8104,10 @@ struct AgentLinks {
 /// link is the host's to do.
 const OTHER_LINK: &str = "it already has a link with other settings, or one still being changed. The owner can see and change it from its Secret link button";
 
+/// Said to an agent whose answer stands where another answer to the same message once did, at a
+/// place that has a link.
+const OTHER_ANSWER: &str = "another answer to that message was shown in this one's place, and the link there may open that one. The owner can check it, and revoke it, from the answer's Secret link button";
+
 impl AgentLinks {
     /// What the window would send for the item: who the project's names are now.
     fn words(&self, ask: &chat::LinkAsk) -> ItemShareWords {
@@ -8160,6 +8164,10 @@ impl AgentLinks {
             if let Some(link) = self.shares.get(id, target, &room)? {
                 if !as_asked(&link) {
                     return Err(OTHER_LINK.into());
+                }
+                // Links are kept by place, and this one may have been made for the earlier answer.
+                if ask.answer.as_ref().is_some_and(|a| a.moved) {
+                    return Err(OTHER_ANSWER.into());
                 }
                 existing = true;
             }
@@ -11512,6 +11520,54 @@ mod tests {
         assert!(!log.contains("#k="));
     }
 
+    /// An agent's link to its answer opens that answer's words alone, and is the one the answer's own
+    /// button shows. A link already where another answer stood is never handed out for this one.
+    #[test]
+    fn an_agents_link_to_its_answer_opens_that_answer_alone() {
+        use crate::item_shares::{Kind, Target};
+        let d = LinkDesk::new(&[]);
+        d.say("m1", "How did the launch go?");
+        d.say("m2", "Send me a secret link to your report");
+        let reply = |at: u64, file: &str, is_final: bool, text: &str| {
+            let event = serde_json::json!({
+                "type": "reply", "id": "m1", "at": at, "file": file, "seq": null,
+                "is_final": is_final, "text": text,
+            });
+            let event = serde_json::from_value(event).unwrap();
+            d.threads.append(&d.p.id, &[event]).unwrap();
+        };
+        let now = crate::chat::now_ms();
+        reply(now, "m1.md", true, "The launch went well.");
+        let (link, why) = d.ask("a.md", r#""answer":"m1.md""#);
+        assert_eq!(why, None);
+        let url = link.unwrap().lines().next().unwrap().to_string();
+        let plain = opened_with(&url, &sent_to_relay(&d.request()));
+        assert_eq!(plain["text"], "The launch went well.");
+        assert_eq!(plain["title"], "Message from AD");
+        let target = Target {
+            kind: Kind::Message,
+            id: "m1#0".into(),
+        };
+        let shown = d.shares.get(&d.p.id, &target, &d.room).unwrap().unwrap();
+        assert_eq!(shown.url, url);
+        let (again, _) = d.ask("b.md", r#""answer":"m1.md""#);
+        assert_eq!(again.unwrap().lines().next(), Some(url.as_str()));
+
+        // A late progress note is drawn first, so it takes the place that link was made for.
+        reply(now + 1, "m1.1.md", false, "Counting the sign-ups.");
+        let (note, why) = d.ask("c.md", r#""answer":"m1.1.md""#);
+        assert_eq!(note, None);
+        assert!(why.unwrap().contains("may open that one"));
+        assert!(
+            d.requests.try_recv().is_err(),
+            "nothing more went to the relay"
+        );
+        let (moved, _) = d.ask("d.md", r#""answer":"m1.md""#);
+        let moved = moved.unwrap().lines().next().unwrap().to_string();
+        let plain = opened_with(&moved, &sent_to_relay(&d.request()));
+        assert_eq!(plain["text"], "The launch went well.");
+    }
+
     /// A link anyone can open, made by the app for an agent, hides the project's people however the
     /// message names them, in the sealed item and in the card chat apps show, and not its agents.
     #[test]
@@ -11655,6 +11711,7 @@ mod tests {
             hide: true,
             author: "Pat".into(),
             text: "Ship it".into(),
+            answer: None,
         };
         let said = links.make(&ask).err();
         let want = "only the project's owner's Mac makes its links";

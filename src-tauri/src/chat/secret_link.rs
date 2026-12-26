@@ -1,4 +1,4 @@
-//! An agent's request for a secret link to one message, task or epic. The agent asks through the
+//! An agent's request for a secret link to one message, answer, task or epic. The agent asks through the
 //! outbox and names the host's message that asked for the link; Yoke makes the link the Share
 //! dialog would, enters it in the project's audit log, and leaves its address in a private file
 //! beside the request, never in the thread. Invite links and room keys can't be asked for.
@@ -17,7 +17,7 @@ const AUDITED: &str = "secret_link";
 /// How long after the host's message a link can be made for it, so one ask isn't a standing leave.
 const ASKED_WITHIN_MS: u64 = 24 * 60 * 60 * 1000;
 
-const UNREADABLE: &str = "Yoke can't read this request. It takes \"from\", \"asked\" (the owner's message that asked for the link) and one of \"message\", \"task\" or \"epic\", and may take \"visibility\" and \"hide\". Only people make invite links and share room keys";
+const UNREADABLE: &str = "Yoke can't read this request. It takes \"from\", \"asked\" (the owner's message that asked for the link) and one of \"message\", \"answer\", \"task\" or \"epic\", and may take \"visibility\" and \"hide\". Only people make invite links and share room keys";
 
 /// A request, as its outbox file states it after the marker.
 #[derive(Deserialize)]
@@ -28,6 +28,9 @@ struct Request {
     asked: String,
     #[serde(default)]
     message: Option<String>,
+    /// An answer, by the name of its reply file.
+    #[serde(default)]
+    answer: Option<String>,
     #[serde(default)]
     task: Option<String>,
     #[serde(default)]
@@ -45,9 +48,24 @@ pub struct LinkAsk {
     pub target: Target,
     pub visibility: Visibility,
     pub hide: bool,
-    /// A message's sender and words.
+    /// A message's or answer's sender and words.
     pub author: String,
     pub text: String,
+    /// Set when it is to an answer.
+    pub answer: Option<Answer>,
+}
+
+/// Which answer a link is to. Its target is its place among its message's answers, `id#n`.
+#[derive(Clone, PartialEq)]
+pub struct Answer {
+    /// The message it answers.
+    message: String,
+    /// Its reply file.
+    file: String,
+    /// The hash of its words as recorded, by which the log finds them.
+    output: String,
+    /// Another answer once stood in its place, so a link already there may open that one.
+    pub moved: bool,
 }
 
 /// The link, as the app made it or found it.
@@ -77,15 +95,17 @@ pub trait Links: Send + Sync {
 /// What the request names, before a task or epic is looked up.
 enum Named<'a> {
     Message(&'a str),
+    Answer(&'a str),
     Item(Kind, &'a str),
 }
 
 impl Request {
     fn named(&self) -> Option<Named<'_>> {
-        match (&self.message, &self.task, &self.epic) {
-            (Some(m), None, None) => Some(Named::Message(m.trim())),
-            (None, Some(t), None) => Some(Named::Item(Kind::Task, t.trim())),
-            (None, None, Some(e)) => Some(Named::Item(Kind::Epic, e.trim())),
+        match (&self.message, &self.answer, &self.task, &self.epic) {
+            (Some(m), None, None, None) => Some(Named::Message(m.trim())),
+            (None, Some(a), None, None) => Some(Named::Answer(a.trim())),
+            (None, None, Some(t), None) => Some(Named::Item(Kind::Task, t.trim())),
+            (None, None, None, Some(e)) => Some(Named::Item(Kind::Epic, e.trim())),
             _ => None,
         }
     }
@@ -114,7 +134,7 @@ fn public_link_request(sentence: &str) -> Option<bool> {
     static REQUEST: LazyLock<Regex> = LazyLock::new(|| {
         let ask = r"(?:{do}(?:make|send|give|get|create|share)\s+(?:me\s+|us\s+)?|{hail}(?:i|we)(?:\s+(?:need|want|would\s+like)|['’]d\s+like)\s+)(?:an?\s+|the\s+)?";
         let link = r"(?:secret\s+|share\s+|shareable\s+)?link";
-        let item = r"(?:\s+(?:to|for)\s+(?:it|this|that|them|these|those|(?:msg|task|epic)-[\w.-]*\w|(?:this|that|the|your|my|our)\s+(?:[\w-]+\s+){0,3}(?:message|post|update|report|task|epic)))?";
+        let item = r"(?:\s+(?:to|for)\s+(?:it|this|that|them|these|those|(?:msg|task|epic)-[\w.-]*\w|(?:this|that|the|your|my|our)\s+(?:[\w-]+\s+){0,3}(?:message|answer|reply|post|update|report|task|epic)))?";
         let anyone = r"\s+(?:that\s+|which\s+|so\s+)?(?:any ?one|any ?body)(?:\s+with\s+(?:it|the\s+link))?\s+can\s+(?:open|see|view|read|use)(?:\s+it)?";
         let off = r"(?:,?\s+(?:with|and)\s+(?P<off>hide\s+sensitive\s+data\s+(?:turned\s+|switched\s+)?off|(?:turn|switch)\s+off\s+hide\s+sensitive\s+data))?";
         whole(&format!(
@@ -240,8 +260,7 @@ fn message(
     let Some((at, event, id_shown, author, text)) = found else {
         return Ok(Err(format!("there is no {named} in this project's chat")));
     };
-    let deleted = |e: &Event| matches!(e, Event::Cancelled { id: i, deleted: true, .. } if i == id);
-    if events.iter().any(deleted) {
+    if deleted(events, id) {
         return Ok(Err("that message was deleted".into()));
     }
     let edit = format!("\n\nReply check for {named}.");
@@ -250,16 +269,8 @@ fn message(
             "that post was edited after it was shown, so only the owner can share it, from its Secret link button".into(),
         ));
     }
-    if stays_with_host(events, id) {
-        return Ok(Err("only the owner sees that message".into()));
-    }
-    let dir = bridge.store().dir();
-    let view = crate::channels::view(dir, &project.id)?;
-    let written = crate::channels::written(dir, &project.id)?;
-    if crate::channels::private_at(&view, &written, at, event).is_some() {
-        return Ok(Err(
-            "that message is in a private channel, so only the owner can share it, from its Secret link button".into(),
-        ));
+    if let Some(why) = kept_from_agents(bridge, project, events, (at, event, id), "message")? {
+        return Ok(Err(why));
     }
     let target = Target {
         kind: Kind::Message,
@@ -268,11 +279,188 @@ fn message(
     Ok(Ok((target, author, text.clone())))
 }
 
+fn deleted(events: &[Event], id: &str) -> bool {
+    (events.iter()).any(|e| matches!(e, Event::Cancelled { id: i, deleted: true, .. } if i == id))
+}
+
+/// Why only the owner may share `event`, line `at` of the thread, which is message `id` or an
+/// answer to it, as `what` says.
+fn kept_from_agents(
+    bridge: &KitchenBridge,
+    project: &Project,
+    events: &[Event],
+    (at, event, id): (usize, &Event, &str),
+    what: &str,
+) -> Result<Option<String>> {
+    if stays_with_host(events, id) {
+        return Ok(Some(format!("only the owner sees that {what}")));
+    }
+    let dir = bridge.store().dir();
+    let view = crate::channels::view(dir, &project.id)?;
+    let written = crate::channels::written(dir, &project.id)?;
+    let private = crate::channels::private_at(&view, &written, at, event).is_some();
+    Ok(private.then(|| format!("that {what} is in a private channel, so only the owner can share it, from its Secret link button")))
+}
+
+/// The files of message `id`'s answers in the order the chat draws them, which numbers each one's
+/// `id#n` (`buildTurns` in src/thread.ts): progress first, then the final ones, each by time. A
+/// file recorded twice counts once, and a deleted answer not at all. `about` holds the answers to
+/// `id` and the cancels. The cases both follow are in test-fixtures/answer-places.json.
+fn drawn<'a>(about: &[&'a Event], id: &str) -> Vec<&'a str> {
+    let gone: HashSet<&str> = (about.iter())
+        .filter_map(|e| match e {
+            Event::Cancelled {
+                id, deleted: true, ..
+            } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut seen = HashSet::new();
+    let mut files: Vec<(bool, u64, &str)> = (about.iter())
+        .filter_map(|e| match e {
+            Event::Reply {
+                at, file, is_final, ..
+            } if !gone.contains(format!("{id}/{file}").as_str()) && seen.insert(file.as_str()) => {
+                Some((*is_final, *at, file.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    files.sort_by_key(|(is_final, at, _)| (*is_final, *at));
+    files.into_iter().map(|(_, _, file)| file).collect()
+}
+
+/// Where the chat draws the answer `file` to message `id`, the `n` of its `id#n`, and whether
+/// another answer was ever drawn there: a late progress note or a deletion moves the ones after it.
+fn place(events: &[Event], id: &str, file: &str) -> Option<(usize, bool)> {
+    let about: Vec<&Event> = (events.iter())
+        .filter(|e| match e {
+            Event::Reply { id: i, .. } => i == id,
+            Event::Cancelled { id: i, .. } => {
+                (i.strip_prefix(id)).is_some_and(|rest| rest.starts_with('/'))
+            }
+            _ => false,
+        })
+        .collect();
+    let n = drawn(&about, id).iter().position(|f| *f == file)?;
+    let moved = (1..about.len()).any(|upto| {
+        let then = drawn(&about[..upto], id);
+        then.get(n).is_some_and(|f| *f != file)
+    });
+    Some((n, moved))
+}
+
+/// Whether an answer of a time when a reviewer checked them is an edit, holds one, or is the notice
+/// that none came. The chat folds these into the answer they name.
+fn reviewed(text: &str) -> bool {
+    text.contains("<!-- yoke:reviews ")
+        || text.lines().any(|l| {
+            l.starts_with("_Reviewer edit: ")
+                || l.starts_with("Unreviewed: its reviewer is unavailable.")
+        })
+}
+
+/// The answer in the reply file `named` as its Secret link button would link it: its target,
+/// sender and words, and which answer it is.
+#[allow(clippy::type_complexity)]
+fn answer(
+    bridge: &KitchenBridge,
+    project: &Project,
+    events: &[Event],
+    named: &str,
+) -> Result<std::result::Result<(Target, String, String, Answer), String>> {
+    let answers: Vec<(usize, &Event, &str)> = (events.iter().enumerate())
+        .filter_map(|(at, e)| match e {
+            Event::Reply { id, file, .. } if file == named => Some((at, e, id.as_str())),
+            _ => None,
+        })
+        .collect();
+    let missing = || {
+        Ok(Err(format!(
+            "there is no answer {named:?} in this project's chat. Name it by its reply file, like <id>.md, once the chat shows it"
+        )))
+    };
+    let Some(&(at, event, id)) = answers.first() else {
+        return missing();
+    };
+    if answers.iter().any(|(_, _, i)| *i != id) {
+        return Ok(Err(format!(
+            "more than one message has an answer named {named:?}"
+        )));
+    }
+    let asked = events.iter().find_map(|e| match e {
+        Event::Sent {
+            id: i,
+            to,
+            label,
+            cook,
+            author,
+            ..
+        } if i == id && matches!(author.role, Role::Host | Role::Guest) => Some((to, label, cook)),
+        _ => None,
+    });
+    let (
+        Some((to, label, cook)),
+        Event::Reply {
+            text,
+            from,
+            is_final,
+            ..
+        },
+    ) = (asked, event)
+    else {
+        return missing();
+    };
+    if deleted(events, id) {
+        return Ok(Err("the message it answers was deleted".into()));
+    }
+    let Some((n, moved)) = place(events, id, named) else {
+        return Ok(Err("that answer was deleted".into()));
+    };
+    if let Some(why) = kept_from_agents(bridge, project, events, (at, event, id), "answer")? {
+        return Ok(Err(why));
+    }
+    if (events.iter())
+        .any(|e| matches!(e, Event::Reply { id: i, text, .. } if i == id && reviewed(text)))
+    {
+        return Ok(Err(
+            "a reviewer edited an answer to that message, so only the owner can share it, from its Secret link button".into(),
+        ));
+    }
+    let words = post_body(text);
+    if (!is_final && text.starts_with(front_desk::RECEIPT))
+        || crate::item_share_snapshots::shared_text(words).is_empty()
+    {
+        return Ok(Err("the chat shows no words of that answer to share".into()));
+    }
+    let author = match (from, cook) {
+        (Some(from), _) => from.clone(),
+        (None, Some(_)) => label.clone(),
+        (None, None) if *to == project.id => agent::chief(project).to_string(),
+        (None, None) => (bridge.store().get_project(to))
+            .map_or_else(|_| label.clone(), |p| agent::chief(&p).to_string()),
+    };
+    let target = Target {
+        kind: Kind::Message,
+        id: format!("{id}#{n}"),
+    };
+    let which = Answer {
+        message: id.to_string(),
+        file: named.to_string(),
+        output: crate::audit::hash(text),
+        moved,
+    };
+    Ok(Ok((target, author, words.to_string(), which)))
+}
+
 /// How an entry in the audit log names an item.
-fn item_name(target: &Target) -> String {
-    let id = target.id.as_str();
+fn item_name(ask: &LinkAsk) -> String {
+    if let Some(a) = &ask.answer {
+        return format!("the answer {} to msg-{}", a.file, a.message);
+    }
+    let id = ask.target.id.as_str();
     let short = &id[id.rfind('-').map_or(0, |i| i + 1)..];
-    match target.kind {
+    match ask.target.kind {
         Kind::Message => format!("msg-{}", id.trim_end_matches("#0")),
         Kind::Task => format!("task-{short}"),
         Kind::Epic => format!("epic-{short}"),
@@ -323,7 +511,7 @@ impl Threads {
                 return Ok(true);
             }
         };
-        let name = item_name(&ask.target);
+        let name = item_name(&ask);
         let opens = opens_for(&ask, made.owner_only);
         // Entered before the agent has the link, which it doesn't get when this fails.
         let entry = crate::audit::hash(&format!("{}\n{}", post.file, post.text));
@@ -346,19 +534,27 @@ impl Threads {
             fact.agent = Some(from.clone());
             fact.requester = Some(asker);
             fact.input = Some(entry);
-            let posted = ask.target.id.strip_suffix("#0");
-            fact.link = Some(match (ask.target.kind, posted) {
-                (Kind::Message, Some(id)) => format!("posted:{id}"),
-                (Kind::Message, None) => format!("message:{}", ask.target.id),
-                (Kind::Task, _) => format!("task:{}", ask.target.id),
-                (Kind::Epic, _) => format!("epic:{}", ask.target.id),
+            let posted = (ask.target.id.strip_suffix("#0")).filter(|_| ask.answer.is_none());
+            fact.link = Some(match (ask.target.kind, posted, &ask.answer) {
+                (Kind::Message, _, Some(a)) => format!("message:{}", a.message),
+                (Kind::Message, Some(id), _) => format!("posted:{id}"),
+                (Kind::Message, None, _) => format!("message:{}", ask.target.id),
+                (Kind::Task, ..) => format!("task:{}", ask.target.id),
+                (Kind::Epic, ..) => format!("epic:{}", ask.target.id),
             });
-            // How the log finds a post's words (`audit::words`).
-            fact.output = posted.map(|_| crate::audit::hash(&ask.text));
+            // How the log finds a post's or an answer's words (`audit::words`).
+            fact.output = match &ask.answer {
+                Some(a) => Some(a.output.clone()),
+                None => posted.map(|_| crate::audit::hash(&ask.text)),
+            };
             crate::audit::record(dir, &project.id, &[fact])?;
         }
         // An answer shares its message's id, so say which of them this is.
         let whose = match ask.target.kind {
+            Kind::Message if ask.answer.is_some() => format!(
+                ", {}'s answer alone and not the message it answers,",
+                ask.author
+            ),
             Kind::Message => format!(
                 ", {}'s own message and none of the answers to it,",
                 ask.author
@@ -413,13 +609,17 @@ impl Threads {
         if !hide && (visibility == Visibility::Members || !asks_to_show(&words)) {
             return no("Hide sensitive data goes off only on a link for anyone, and only when the owner's message says it, like: Turn off Hide sensitive data".into());
         }
-        let (target, author, text) = match named {
+        let (target, author, text, answer) = match named {
             Named::Message(named) => match message(bridge, project, &events, named)? {
-                Ok(found) => found,
+                Ok((target, author, text)) => (target, author, text, None),
+                Err(why) => return no(why),
+            },
+            Named::Answer(named) => match answer(bridge, project, &events, named)? {
+                Ok((target, author, text, which)) => (target, author, text, Some(which)),
                 Err(why) => return no(why),
             },
             Named::Item(kind, named) => match links.find(&project.id, kind, named) {
-                Ok(target) => (target, String::new(), String::new()),
+                Ok(target) => (target, String::new(), String::new(), None),
                 Err(why) => return no(why),
             },
         };
@@ -430,6 +630,7 @@ impl Threads {
             hide,
             author,
             text,
+            answer,
         };
         let asker = match asker.name.trim() {
             "" => "Owner",
