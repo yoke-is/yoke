@@ -320,9 +320,10 @@ pub struct Held {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
     /// That channel was private when the host's app took this in: so it stays its people's,
-    /// though the channel is opened before this goes.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub in_private: bool,
+    /// though the channel is opened before this goes. None when a Yoke that didn't keep it held
+    /// this: it is the host's alone, unless the channel was never private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_private: Option<bool>,
     /// Which time it was private (`channels::Spell`); none when that isn't known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spell: Option<usize>,
@@ -1892,7 +1893,7 @@ impl HostRoom {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable key"))?;
         // Held by a Yoke that didn't keep which time its channel was private: known while there was
         // only one.
-        for h in room.held.iter_mut().filter(|h| h.in_private) {
+        for h in (room.held.iter_mut()).filter(|h| h.in_private == Some(true)) {
             let only = |c: &String| crate::channels::only_spell(app_dir, &room.project, c);
             h.spell = h.spell.or_else(|| h.channel.as_ref().and_then(only));
         }
@@ -2513,7 +2514,7 @@ impl HostRoom {
                 canvas: None,
                 cook: None,
                 channel: None,
-                in_private: false,
+                in_private: Some(false),
                 spell: None,
                 logged: false,
                 hire: None,
@@ -2743,7 +2744,7 @@ impl HostRoom {
             canvas: msg.canvas,
             cook: msg.cook,
             channel: msg.channel,
-            in_private: false,
+            in_private: Some(false),
             spell: None,
             logged: false,
             hire: None,
@@ -2752,7 +2753,7 @@ impl HostRoom {
             capped: None,
             approved: None,
         };
-        held.in_private = self.in_private(&held);
+        held.in_private = Some(self.in_private(&held));
         held.spell = self.spell(&held);
         let m = match self.gate(&held, sous, members) {
             Ok(m) => m,
@@ -2854,7 +2855,7 @@ impl HostRoom {
             canvas: None,
             cook: Some(target.into()),
             channel: Some(channel.into()),
-            in_private: false,
+            in_private: Some(false),
             spell: None,
             logged: false,
             hire: None,
@@ -3196,7 +3197,7 @@ impl HostRoom {
                         canvas: None,
                         cook: Some(cook.clone()),
                         channel: channel.clone(),
-                        in_private: false,
+                        in_private: Some(false),
                         spell: None,
                         logged: false,
                         hire: None,
@@ -3534,7 +3535,7 @@ impl HostRoom {
             context: None,
             canvas: None,
             cook: None,
-            in_private: false,
+            in_private: Some(false),
             spell: None,
             channel: None,
             logged: true,
@@ -3628,7 +3629,7 @@ impl HostRoom {
             context: None,
             canvas: None,
             cook: None,
-            in_private: false,
+            in_private: Some(false),
             spell: None,
             channel: None,
             logged: true,
@@ -11456,6 +11457,71 @@ pub(crate) mod tests {
                 error: MEMORY_UNREADY.into()
             })
         );
+    }
+
+    #[test]
+    fn an_owner_gets_no_memory_from_a_channel_that_was_private_on_0_1_34() {
+        use crate::library_room::Reply;
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let project = h.room.project.clone();
+        h.room.members[0].role = RoomRole::Owner;
+        let mut owner = sam();
+        owner.0[0].role = RoomRole::Owner;
+        let find = |channel: &str| {
+            serde_json::json!({
+                "id": channel, "kind": "decision", "title": null, "text": channel,
+                "speaker": {"key": "person:AD", "name": "AD"}, "at": 1,
+                "turn_ids": [format!("sent-{channel}")], "message": channel,
+            })
+        };
+        // Each channel holds one message, under the channel's own id.
+        let ids = [
+            "opened",
+            "always-open",
+            "always-sams",
+            "unlogged",
+            "now-sams",
+            "made-sams",
+        ];
+        let cache = serde_json::json!({"turn_ids": [], "moments": ids.map(find)});
+        let file = dir.path().join("memory").join(format!("{project}.json"));
+        std::fs::write(file, cache.to_string()).unwrap();
+        let channel = |id: &str| match id {
+            "always-sams" | "now-sams" | "made-sams" => {
+                serde_json::json!({"id": id, "name": id, "at": 1, "people": ["m1"]})
+            }
+            _ => serde_json::json!({"id": id, "name": id, "at": 1}),
+        };
+        let placed: BTreeMap<_, _> = ids.iter().map(|id| (id, id)).collect();
+        let saved = serde_json::json!({"channels": ids.map(channel), "placed": placed});
+        let log = [
+            r#"{"at":1,"action":"channel_add","channel":"opened","people":["m1"]}"#,
+            r#"{"at":1,"action":"channel_add","channel":"always-open","people":null}"#,
+            r#"{"at":1,"action":"channel_add","channel":"always-sams","people":["m1"]}"#,
+            r#"{"at":2,"action":"channel_people","channel":"opened","people":null,"before":["m1"]}"#,
+            r#"{"at":1,"action":"channel_add","channel":"made-sams","people":null}"#,
+            r#"{"at":1,"action":"channel_add","channel":"now-sams","people":["m2"]}"#,
+            r#"{"at":2,"action":"channel_people","channel":"now-sams","people":null,"before":["m2"]}"#,
+            r#"{"at":3,"action":"channel_people","channel":"now-sams","people":["m1"],"before":null}"#,
+        ];
+        let channels = dir.path().join("channels");
+        std::fs::create_dir_all(&channels).unwrap();
+        std::fs::write(channels.join(format!("{project}.json")), saved.to_string()).unwrap();
+        std::fs::write(channels.join(format!("{project}.jsonl")), log.join("\n")).unwrap();
+        let line = |id: &str| Event::Cancelled {
+            id: id.into(),
+            at: 1,
+            deleted: false,
+        };
+        crate::chat::Threads::new(dir.path())
+            .add_from_server(&project, &ids.map(line))
+            .unwrap();
+        let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
+            panic!("an admitted Owner gets the host's Memory");
+        };
+        let got: Vec<_> = moments.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(got, ["always-open"]);
     }
 
     #[test]

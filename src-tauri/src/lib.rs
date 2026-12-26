@@ -3681,6 +3681,10 @@ async fn message_timing_read(b: State<'_, Bridge>, id: String) -> R<message_timi
 async fn channels_list(b: State<'_, Bridge>, id: String) -> R<channels::View> {
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
+        // So the list says which messages' answers are the host's alone, on the first read too.
+        if let Err(e) = channels::written(b.store().dir(), &id) {
+            eprintln!("yoke: what was private in a project's channels isn't settled yet: {e}");
+        }
         Ok(channels::view(b.store().dir(), &id)?)
     })
     .await

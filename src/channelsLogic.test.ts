@@ -1,6 +1,6 @@
 import { joinedIn, channelGoneLine } from "./channelsLogic";
 import { describe, expect, it } from "vitest";
-import { channelTag, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgent, channelAgentsLine, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, waitingByChannel, type ChannelsView } from "./channelsLogic";
+import { channelTag, hostOnlyLine, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgent, channelAgentsLine, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, waitingByChannel, type ChannelsView } from "./channelsLogic";
 
 const launch = { id: "c-launch", name: "launch", at: 2 };
 const design = { id: "c-design", name: "design", at: 3 };
@@ -58,6 +58,13 @@ describe("channels", () => {
     expect(readChannels({ channels: [...ONLY_GENERAL.channels, { id: 3 }], placed: { m1: 2, m2: launch.id } })).toEqual({ channels: ONLY_GENERAL.channels, placed: { m2: launch.id } });
     expect(readChannels({ channels: ONLY_GENERAL.channels, placed: [] })).toBeNull();
     expect(readChannels({ channels: [...ONLY_GENERAL.channels, launch, { ...launch, name: "again" }], placed: {} })?.channels).toEqual([...ONLY_GENERAL.channels, launch]);
+  });
+
+  it("says why the host alone sees an answer, from when that began", () => {
+    const v = readChannels({ ...ONLY_GENERAL, host_only: { m1: 50, m2: "soon" } })!;
+    expect(v.host_only).toEqual({ m1: 50 });
+    const line = "Only you can see this answer: an older Yoke didn't keep who its message was for.";
+    expect([hostOnlyLine(v, "m1", 49), hostOnlyLine(v, "m1", 50), hostOnlyLine(v, "m2", 60), hostOnlyLine(ONLY_GENERAL, "m1", 60)]).toEqual([null, line, null, null]);
   });
 
   it("keeps a channel's chosen agents and names them as the agents panel does", () => {

@@ -100,10 +100,15 @@ struct Saved {
     /// Channel id → what of it was written in private, for each one that is private or was.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     private: BTreeMap<String, Private>,
+    /// When what an older Yoke left out of `private` was settled (`settle_unkept`), in ms since the
+    /// epoch. From then on, what comes for a `Private::lost` message is the host's alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    settled: Option<u64>,
 }
 
 /// What of a channel was written while it was for chosen people, by place in the project's
-/// thread. Kept up by `save`. A channel opened by a Yoke that didn't keep this has none.
+/// thread. Kept up by `save`. A channel private or opened by a Yoke that didn't keep this has none
+/// until `settle_unkept`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Private {
     /// Where the thread was when it became private, until where it was opened is known.
@@ -260,6 +265,10 @@ pub struct View {
     /// The project moved to its server, where a private channel can't be opened to everyone again.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub moved: bool,
+    /// Message id → since when what comes for it is the host's alone, in ms since the epoch: who it
+    /// was for isn't known (`Private::lost`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub host_only: BTreeMap<String, u64>,
 }
 
 #[derive(Serialize)]
@@ -308,12 +317,80 @@ fn load(dir: &Path, project: &str) -> Result<Saved> {
     Ok(saved)
 }
 
+/// Whether `channel`, open now, was private once as far as an older Yoke's files say: its room kept
+/// keys for it, or the project's `log` has it for chosen people. So it counts when `log` lacks its
+/// adding or has a line that can't be read, or the room can't be read.
+fn once_private(dir: &Path, project: &str, log: &str, channel: &str) -> bool {
+    let keys = |room: serde_json::Value| room["channel_keys"].get(channel).is_some();
+    let room = read_json(&crate::room::path(dir, project));
+    if room.map_or(true, |r| r.is_some_and(keys)) {
+        return true;
+    }
+    let mut added = false;
+    for line in log.lines() {
+        let Ok(line) = serde_json::from_str::<serde_json::Value>(line) else {
+            return true;
+        };
+        if line["channel"] != channel {
+            continue;
+        }
+        match line["action"].as_str() {
+            Some("channel_agents") => {}
+            // One from before channels could be private names no people.
+            Some("channel_add") if line["people"].is_null() => added = true,
+            _ => return true,
+        }
+    }
+    !added
+}
+
+/// Settle what a Yoke that kept nothing of what was private leaves open. In a channel that is
+/// private, or was, nothing shows who what is in it so far was for: it is nobody's but the host's,
+/// and so are the keys that Yoke kept, all times' together, as the first time's (`spell_id` in
+/// `room.rs`).
+fn settle_unkept(dir: &Path, project: &str, saved: &mut Saved) -> Result<()> {
+    if saved.settled.is_some() {
+        return Ok(());
+    }
+    let log = file(dir, project)?.with_extension("jsonl");
+    let log = std::fs::read_to_string(log).unwrap_or_default();
+    let unknown: Vec<&Channel> = (saved.channels.iter())
+        .filter(|c| !saved.private.contains_key(&c.id))
+        .filter(|c| c.people.is_some() || once_private(dir, project, &log, &c.id))
+        .collect();
+    if !unknown.is_empty() {
+        let len = crate::chat::Threads::new(dir).load(project)?.len();
+        for c in unknown {
+            let theirs = saved.placed.iter().filter(|(_, channel)| **channel == c.id);
+            let p = Private {
+                since: c.people.is_some().then_some(len),
+                ended: vec![Ended {
+                    to: len,
+                    people: Some(Vec::new()),
+                    ..Ended::default()
+                }],
+                lost: theirs.map(|(m, _)| m.clone()).collect(),
+                people: c.people.clone().unwrap_or_default(),
+                ..Private::default()
+            };
+            saved.private.insert(c.id.clone(), p);
+        }
+    }
+    saved.settled = Some(crate::chat::now_ms());
+    Ok(())
+}
+
 /// Keep `saved`, noting what is written in private as its channels' people change. Runs with
 /// `WRITING` held.
 fn save(dir: &Path, project: &str, saved: &Saved) -> Result<()> {
     let path = file(dir, project)?;
-    let before = load(dir, project)?;
+    let mut before = load(dir, project)?;
     let mut saved = saved.clone();
+    if before.settled.is_none() {
+        settle_unkept(dir, project, &mut before)?;
+        saved.private.clone_from(&before.private);
+        saved.settled = before.settled;
+    }
     // One opened, and private again before where it was opened was noted: that time ends first, so
     // its people stay its own.
     let again = |id: &String| (saved.channels.iter()).any(|c| &c.id == id && c.people.is_some());
@@ -410,7 +487,10 @@ fn general() -> Channel {
 }
 
 fn view_of(dir: &Path, project: &str, saved: Saved) -> View {
+    let since = saved.settled.unwrap_or_default();
+    let lost = saved.private.into_values().flat_map(|p| p.lost);
     View {
+        host_only: lost.map(|m| (m, since)).collect(),
         moved: !saved.on_server.is_empty() || crate::project_chat::synced(dir, project),
         channels: std::iter::once(general()).chain(saved.channels).collect(),
         placed: saved.placed,
@@ -477,11 +557,16 @@ impl Written {
 /// with: what was private stays in it, so a later one never lacks any.
 pub fn written(dir: &Path, project: &str) -> Result<Written> {
     let saved = load(dir, project)?;
-    if saved.opened().is_empty() {
+    let settled = |saved: &Saved| saved.settled.is_some() || saved.channels.is_empty();
+    if settled(&saved) && saved.opened().is_empty() {
         return Ok(Written(saved.private));
     }
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
+    if !settled(&saved) {
+        settle_unkept(dir, project, &mut saved)?;
+        write_json(&file(dir, project)?, &saved)?;
+    }
     let placed = saved.placed.clone();
     note_opened(dir, project, &mut saved, &placed);
     Ok(Written(saved.private))
@@ -1296,6 +1381,7 @@ pub fn view_from(channels: &[Channel], placed: BTreeMap<String, String>) -> View
             .collect(),
         placed,
         moved: false,
+        host_only: BTreeMap::new(),
     }
 }
 
@@ -1317,6 +1403,33 @@ pub fn refusal(
 /// Record that message `message` is sent in `channel`, before it is (`send_placed`). General
 /// needs no record.
 pub fn place(dir: &Path, project: &str, message: &str, channel: &str) -> Result<()> {
+    place_in(dir, project, message, channel, None)
+}
+
+/// `place`, for a post of its own that answers message `to` of the whole thread `events`: when that
+/// was written in private, the post is for the same people, as a reply to it is.
+pub fn place_answer(
+    dir: &Path,
+    project: &str,
+    message: &str,
+    channel: &str,
+    to: &str,
+    events: &[crate::chat::Event],
+) -> Result<()> {
+    let view = view(dir, project)?;
+    let written = written(dir, project)?.through(&view, events);
+    let nth = written.0.get(channel).and_then(|p| p.wrote(to));
+    place_in(dir, project, message, channel, nth)
+}
+
+/// `place`, for a message of the `nth` time `channel` was private, if of one.
+fn place_in(
+    dir: &Path,
+    project: &str,
+    message: &str,
+    channel: &str,
+    nth: Option<usize>,
+) -> Result<()> {
     if channel == GENERAL {
         return Ok(());
     }
@@ -1328,6 +1441,10 @@ pub fn place(dir: &Path, project: &str, message: &str, channel: &str) -> Result<
     saved
         .placed
         .insert(message.to_string(), channel.to_string());
+    if let Some(nth) = nth {
+        let p = saved.private.entry(channel.into()).or_default();
+        p.note(nth, message.into());
+    }
     save(dir, project, &saved)
 }
 
@@ -1417,20 +1534,25 @@ pub fn place_new(dir: &Path, project: &str, channel: Option<&str>) -> Result<Opt
 
 /// `place_new`, for a message that waited since it was written; `private` when `channel` was
 /// private then, the `nth` time, so it stays its people's though the channel is open, or for
-/// others, by now. When that isn't known, and there was more than one, it is nobody's.
+/// others, by now. When that isn't known, and there was more than one, it is nobody's. So it is
+/// when `private` is none, as an older Yoke leaves it, unless the channel was never private.
 pub fn place_held(
     dir: &Path,
     project: &str,
     channel: Option<&str>,
-    private: bool,
+    private: Option<bool>,
     nth: Option<usize>,
 ) -> Result<Option<String>> {
     let message = place_new(dir, project, channel)?;
-    if let (Some(message), Some(channel), true) = (&message, channel, private) {
+    if let (Some(message), Some(channel), true) = (&message, channel, private != Some(false)) {
         let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         let mut saved = load(dir, project)?;
+        if private.is_none() && !saved.private.contains_key(channel) {
+            return Ok(Some(message.clone()));
+        }
         let p = saved.private.entry(channel.into()).or_default();
-        p.note(nth.or(p.only()).unwrap_or(UNKNOWN), message.clone());
+        let nth = private.and_then(|_| nth.or(p.only()));
+        p.note(nth.unwrap_or(UNKNOWN), message.clone());
         save(dir, project, &saved)?;
     }
     Ok(message)
@@ -1545,6 +1667,44 @@ mod tests {
         assert_eq!(now.people(0), nobody);
         assert_eq!(now.people(now.spanned(5).unwrap()), ["m2"]);
         assert_eq!(now.people(now.wrote("x").unwrap()), nobody);
+    }
+
+    #[test]
+    fn an_open_channel_was_once_private_unless_its_log_and_room_show_otherwise() {
+        let d = tempfile::tempdir().unwrap();
+        let line = |action: &str, channel: &str, people: &str| {
+            format!(r#"{{"at":1,"action":"{action}","channel":"{channel}","people":{people}}}"#)
+        };
+        let ana = r#"["m1"]"#;
+        let (open, private) = (
+            line("channel_add", "c", "null"),
+            line("channel_add", "c", ana),
+        );
+        let agents = r#"{"at":2,"action":"channel_agents","channel":"c","agents":["bo"]}"#;
+        let opened = line("channel_people", "c", "null");
+        let other = line("channel_people", "d", ana);
+        let old = r#"{"at":1,"action":"channel_add","channel":"c"}"#;
+        let torn = &private[..30];
+        let of = |lines: &[&str]| once_private(d.path(), "P", &lines.join("\n"), "c");
+        assert!(!of(&[&open]));
+        assert!(!of(&[&open, agents, &other]));
+        assert!(!of(&[old]));
+        assert!(of(&[]));
+        assert!(of(&[&other]));
+        assert!(of(&[&private]));
+        assert!(of(&[&open, &opened]));
+        assert!(of(&[&open, torn]));
+
+        let room = crate::room::path(d.path(), "P");
+        std::fs::create_dir_all(room.parent().unwrap()).unwrap();
+        for (kept, once) in [
+            (r#"{"channel_keys": {"d": {}}}"#, false),
+            (r#"{"channel_keys": {"c": {}}}"#, true),
+            ("not json", true),
+        ] {
+            std::fs::write(&room, kept).unwrap();
+            assert_eq!(of(&[&open]), once, "{kept}");
+        }
     }
 
     #[test]
