@@ -1448,7 +1448,7 @@ describe("a guest the host shut out leaves on their own", () => {
       now = view({ ...out, server: { ...out.server, project: "Hooli" } });
       changed();
       await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
-      expect(app.loadProjects).toHaveBeenCalled();
+      expect(app.state.selected, "moved by the list").toBe("o");
       expect(stored.get("yoke.guest.shutOutNote")).toContain("You're no longer in Hooli.");
     });
 

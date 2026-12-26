@@ -952,7 +952,8 @@ async function leaveRoom(room: string): Promise<"left" | "reloading" | "failed">
     const shown = state.projects.find((p) => p.id === state.selected);
     if (browserGuest && shown?.on_mac && shown.id !== room) {
       // Starting over would take the person away from the project they picked. Only one still on a
-      // Mac shows without being opened: any other is where reading the list moved them.
+      // Mac shows without being opened: on any other, where reading the list can move them, the
+      // window has to start over to open it.
       forgetBrowserRoom(room);
       return "left";
     }
