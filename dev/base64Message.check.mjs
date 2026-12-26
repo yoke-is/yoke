@@ -96,11 +96,12 @@ for (const engine of [chromium, webkit]) {
         return window.timeAction(() => picks[n % picks.length].click(), () => row().querySelectorAll(".reaction-chip").length !== before);
       }, n);
       const thread = async () => {
-        const ms = await page.evaluate(() => {
-          const button = document.querySelector('[data-focus-key="thread:01SEEDLOCAL|s700"]');
+        // The saved-send case opens the picture's own thread, including its second rendering.
+        const ms = await page.evaluate((root) => {
+          const button = document.querySelector(`[data-focus-key="thread:01SEEDLOCAL|${root}"]`);
           if (!button) throw new Error("answered thread opener was drawn");
           return window.timeAction(() => button.click(), () => !!document.querySelector(".thread-panel [data-msg]"));
-        });
+        }, sent ? "s650" : "s700");
         await page.locator('.thread-panel .side-panel-close, .thread-panel button[aria-label^="Close"]').first().click();
         await page.locator(".thread-panel").waitFor({ state: "detached" });
         return ms;
@@ -112,7 +113,7 @@ for (const engine of [chromium, webkit]) {
         reactions.push(await react(n));
         threads.push(await thread());
       }
-      results[large ? "large" : "plain"] = { events: events.length, drawn, textBytes: actual, reaction: median(reactions), thread: median(threads), reactions, threads };
+      results[large ? "large" : "plain"] = { events: events.length, drawn, textBytes: actual, threadRoot: sent ? "s650" : "s700", reaction: median(reactions), thread: median(threads), reactions, threads };
       console.log(`CASE ${tag} ${engine.name()} ${large ? "large" : "plain"} ${JSON.stringify(results[large ? "large" : "plain"])}`);
       if (large && !measureOnly) {
         await imageRow.scrollIntoViewIfNeeded();

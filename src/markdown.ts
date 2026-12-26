@@ -5,6 +5,7 @@
 // the renderer only ever creates text nodes: markup in a message shows as text.
 
 import { trimSpace } from "./whiteSpace";
+import { readOnce } from "./readOnce";
 
 export type Inline =
   | { kind: "text"; text: string }
@@ -333,32 +334,28 @@ function listItem(line: string): Item | null {
 
 // Parsed trees have no DOM or viewer state, so a redraw can reuse them.
 const parsed = new Map<string, Block[]>();
-// A long redraw can cycle through hundreds of small messages. They must not evict a picture or
-// other expensive parse; its separate cache is bounded by the source's total UTF-16 length.
-const largeParsed = new Map<string, Block[]>();
-const LARGE = 32 * 1024;
-const LARGE_LIMIT = 8 * 1024 * 1024;
-let largeLength = 0;
 
-export function parseMarkdown(src: string): Block[] {
-  const cache = src.length >= LARGE ? largeParsed : parsed;
-  const hit = cache.get(src);
-  if (hit) {
-    if (cache === largeParsed) { cache.delete(src); cache.set(src, hit); }
-    return hit;
-  }
+export function parseMarkdown(src: string, owner?: object): Block[] {
+  // Expensive chat parses live with their source event. Other messages cannot evict them, and
+  // readOnce forgets them with that event, keeping only a few versions of edited words.
+  if (owner && src.length >= 32 * 1024) return readOnce(owner, src, "markdown", text => parseBlocks(text, 0));
+  const hit = parsed.get(src);
+  if (hit) return hit;
+  if (parsed.size > 500) parsed.clear();
   const blocks = parseBlocks(src, 0);
-  if (src.length > LARGE_LIMIT) return blocks;
-  if (cache === largeParsed) {
-    while (largeLength + src.length > LARGE_LIMIT) {
-      const oldest = largeParsed.keys().next().value!;
-      largeLength -= oldest.length;
-      largeParsed.delete(oldest);
-    }
-    largeLength += src.length;
-  } else if (parsed.size >= 500) parsed.clear();
-  cache.set(src, blocks);
+  parsed.set(src, blocks);
   return blocks;
+}
+
+type ImageLine = { alt: string; src: string; length: number } | { missing: true };
+
+/** A standalone picture or image-only text that needs a short notice; null for ordinary prose. */
+export function readImageLine(line: string): ImageLine | null {
+  const clean = trimSpace(line);
+  const marked = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.(\d+)(?:\.\d+\.\d+)?)\)$/.exec(clean);
+  if (marked) return { alt: marked[1], src: marked[2], length: marked[3] ? Number(marked[3]) : marked[2].length };
+  if (/^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/i.test(clean)) return { alt: "", src: clean, length: clean.length };
+  return /^data:image\/\S*$/i.test(clean) || /^!\[[^\]\n]*\]\(data:image\/[^)\s]*\)?$/i.test(clean) ? { missing: true } : null;
 }
 
 function parseBlocks(src: string, depth: number): Block[] {
@@ -402,16 +399,11 @@ function parseBlocks(src: string, depth: number): Block[] {
       continue;
     }
     // A host's thread names its images by reference (chatImages.ts), with their data URL's length.
-    const clean = trimSpace(line);
-    const marked = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.(\d+)(?:\.\d+\.\d+)?)\)$/.exec(clean);
-    const bare = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/i.test(clean)
-      ? { alt: "", src: clean, length: clean.length } : null;
-    const image = marked ? { alt: marked[1], src: marked[2], length: marked[3] ? Number(marked[3]) : marked[2].length } : bare;
-    const imageText = /^data:image\/\S*$/i.test(clean) || /^!\[[^\]\n]*\]\(data:image\/[^)\s]*\)?$/i.test(clean);
-    if (image || imageText) {
+    const image = readImageLine(line);
+    if (image) {
       flushPara();
       flushList();
-      if (!image) {
+      if ("missing" in image) {
         blocks.push({ kind: "p", inline: [{ kind: "text", text: "This image can't be shown." }] });
         continue;
       }

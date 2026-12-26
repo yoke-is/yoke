@@ -31,7 +31,8 @@ it.each([
 
 it("does not parse a huge message again after drawing hundreds of short messages", () => {
   const huge = `data:image/png;base64,${"A".repeat(2 * 1024 * 1024)}`;
-  parseMarkdown(huge);
+  const owner = {};
+  parseMarkdown(huge, owner);
   for (let n = 0; n < 800; n++) parseMarkdown(`Other message ${n}`);
   const split = String.prototype.split;
   let largeReads = 0;
@@ -39,22 +40,36 @@ it("does not parse a huge message again after drawing hundreds of short messages
     if (this.length >= huge.length) largeReads++;
     return Reflect.apply(split, this, args);
   });
-  parseMarkdown(huge);
+  parseMarkdown(huge, owner);
   expect(largeReads).toBe(0);
 });
 
-it("evicts old large parses when their combined source exceeds the cache's budget", () => {
+it("keeps four live messages from evicting each other's large parse", () => {
+  const messages = ["E", "F", "G", "H"].map(letter => ({ text: `data:image/png;base64,${letter.repeat(2 * 1024 * 1024)}` }));
+  for (const message of messages) parseMarkdown(message.text, message);
+  for (let n = 0; n < 800; n++) parseMarkdown(`More small messages ${n}`);
+  const split = String.prototype.split;
+  let reads = 0;
+  vi.spyOn(String.prototype, "split").mockImplementation(function (this: string, ...args: Parameters<typeof split>) {
+    if (this.length >= 2 * 1024 * 1024) reads++;
+    return Reflect.apply(split, this, args);
+  });
+  for (const message of messages) parseMarkdown(message.text, message);
+  expect(reads).toBe(0);
+});
+
+it("forgets old edited versions while keeping the current message's parse", () => {
   const large = (letter: string) => `data:image/png;base64,${letter.repeat(3 * 1024 * 1024)}`;
   const first = large("B");
-  parseMarkdown(first);
-  parseMarkdown(large("C"));
-  parseMarkdown(large("D"));
+  const owner = {};
+  parseMarkdown(first, owner);
+  for (const letter of ["C", "D", "E", "F", "G", "H"]) parseMarkdown(large(letter), owner);
   const split = String.prototype.split;
   let reads = 0;
   vi.spyOn(String.prototype, "split").mockImplementation(function (this: string, ...args: Parameters<typeof split>) {
     if (this.length === first.length) reads++;
     return Reflect.apply(split, this, args);
   });
-  parseMarkdown(first);
+  parseMarkdown(first, owner);
   expect(reads).toBe(1);
 });

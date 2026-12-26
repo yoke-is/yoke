@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { parseMarkdown } from "../markdown";
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 vi.mock("./liveView", () => ({ openLive: vi.fn(), liveCook: () => null, liveView: () => null }));
@@ -37,17 +38,35 @@ it("keeps an answered turn's elements across redraws that change nothing it show
   expect(msg("a")).toBe(msg("a"));
 });
 
-it("draws a legacy image in a saved person's message and keeps a failed image short on redraw", async () => {
-  const image = `data:image/png;base64,${"A".repeat(2 * 1024 * 1024)}`;
-  const { msg } = await setup([asked("legacy", 1, image), answer("legacy", 2, "Got it")]);
-  const bubble = msg("legacy")!.querySelector(".bubble")!;
+it.each(["sent", "posted"])("draws a legacy %s image and keeps a failed image short on redraw", async (form) => {
+  const image = `data:image/png;base64,${(form === "sent" ? "A" : "B").repeat(2 * 1024 * 1024)}`;
+  const event = form === "sent" ? asked("legacy", 1, image) : { type: "posted", id: "legacy", at: 1, file: "legacy.md", text: image };
+  const { chat, msg } = await setup([event, ...(form === "sent" ? [answer("legacy", 2, "Got it")] : [])]);
+  const body = () => msg(form === "sent" ? "legacy" : "legacy#0")!.querySelector(form === "sent" ? ".bubble" : ".reply-body")!;
+  const bubble = body();
   const img = bubble.querySelector("img");
   expect(img).not.toBeNull();
   expect(img!.getAttribute("src")?.length).toBe(image.length);
   expect(bubble.textContent).not.toContain("data:image/");
   img!.dispatchEvent(new Event("error"));
   expect(bubble.textContent).toContain("This image can't be shown.");
-  expect(msg("legacy")!.querySelector(".media-missing")?.textContent).toBe("This image can't be shown.");
+  for (let n = 0; n < 800; n++) parseMarkdown(`Cache churn ${n}`);
+  const exec = RegExp.prototype.exec;
+  let validations = 0;
+  const watch = vi.spyOn(RegExp.prototype, "exec").mockImplementation(function (this: RegExp, text: string) {
+    if (typeof text === "string" && text.length >= image.length && this.source.startsWith("^data:image") && this.source.includes(";base64,")) validations++;
+    return Reflect.apply(exec, this, [text]);
+  });
+  try {
+    chat.threads.set("p", [...chat.threads.get("p")!, { type: "posted", id: "next", at: 3, file: "next.md", text: "New event" }]);
+    const rebuilt = body();
+    expect(rebuilt).not.toBe(bubble);
+    expect(rebuilt.querySelector(".media-missing")?.textContent).toBe("This image can't be shown.");
+    expect(rebuilt.textContent).not.toContain("data:image/");
+    expect(validations).toBe(0);
+  } finally {
+    watch.mockRestore();
+  }
 });
 
 it("puts another invited person's photo on their message in an invited Owner's window, in a chat first drawn when the list couldn't be read", async () => {

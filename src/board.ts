@@ -120,7 +120,7 @@ import type { CanvasAdapter } from "./canvas/adapter";
 import { inlineText, type BeadMention } from "./thread";
 import { ONE_READING, readingsIn } from "./readingLogic";
 import { chat } from "./chat";
-import { parseMarkdown, type Block, type Inline } from "./markdown";
+import { parseMarkdown, readImageLine, type Block, type Inline } from "./markdown";
 import { memoryReferences } from "./components/memoryReference";
 import { decorateMessageReferences, messagePill } from "./components/messageReference";
 import { distinctMedia, taskMedia, type TaskMedia } from "./taskMediaLogic";
@@ -3206,8 +3206,8 @@ class Board {
   /** Pictures live together in Media; their captions never expose encoded bytes in the prose.
    *  `markdown`: the text is a chat message, drawn as the chat draws it. */
   private mediaProse(text: string, markdown = false): HTMLElement[] {
-    const imageLine = text.includes("data:image/") && text.split("\n").some((line) => /^!\[[^\]\n]*\]\(data:image\//.test(line.trim()));
-    if (!imageLine && !markdown) return [h("span", {}, ...this.references(text))];
+    const hasImage = text.split("\n").some(line => readImageLine(line) !== null);
+    if (!hasImage && !markdown) return [h("span", {}, ...this.references(text))];
     const blocks = parseMarkdown(text);
     const inline = (xs: Inline[]): (HTMLElement | string)[] => xs.flatMap((x): (HTMLElement | string)[] => {
       if (x.kind === "text") return this.references(x.text);
