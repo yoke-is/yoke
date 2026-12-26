@@ -163,6 +163,105 @@ describe("an older team's room", () => {
     expect(told.name).toBe("una");
     expect(told).not.toHaveProperty("joined");
   });
+
+  const ask = (p: Project, who: Someone, body?: Msg) => call(who, "POST", `/api/rooms/${p.room}/shares/${SHARE}/join`, body);
+  /** Each way in to an older team's room that asks Clerk's team list about them first. */
+  const listed: Record<string, (p: Project) => Promise<(who: Someone) => Promise<{ status: number; body: Msg }>>> = {
+    "a single-use link": async (p) => { const use = await link(false)(p); return (who) => use(who, { asks_name: true }); },
+    "a secret link": async (p) => { const use = await link(true)(p); return (who) => use(who, { asks_name: true }); },
+    "a shared item": async (p) => {
+      await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("INSERT INTO item_shares (id, visibility, sealed, level) VALUES (?, 'anyone', 'x', 'full')", SHARE));
+      return (who) => ask(p, who, { asks_name: true });
+    },
+  };
+  const kept = (p: Project, who: Someone) => runInDurableObject(p.stub, (_, ctx) => ctx.storage.sql.exec("SELECT id FROM people WHERE id = ?", who.user).toArray().length);
+
+  describe.each(Object.entries(listed))("by %s", (_, make) => {
+    it("keeps nothing of someone it asks for a name", async () => {
+      const p = await team();
+      const nora = await onTeam();
+      const use = await make(p);
+      expect((await use(nora)).body).toEqual({ error: "name_needed" });
+      expect(await kept(p, nora)).toBe(0);
+      named.set(nora.user, { first_name: "Nora" });
+      expect((await use(nora)).status).toBe(201);
+    });
+
+    it("keeps nothing of someone new whose username can't be looked up", async () => {
+      const p = await team();
+      const nora = await onTeam();
+      const use = await make(p);
+      // The team list and the colour, then no more.
+      clerk.answers = 2;
+      expect(await use(nora)).toEqual({ status: 503, body: { error: "identity_unavailable" } });
+      clerk.answers = Infinity;
+      expect(await kept(p, nora)).toBe(0);
+    });
+
+    it("keeps the creator's own details when they have no name", async () => {
+      const p = await team();
+      named.set(p.host.user, { first_name: null, last_name: null, username: null });
+      joinTeam("org_t", p.host);
+      const use = await make(p);
+      await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET name = '', checked = 0 WHERE id = ?", p.host.user));
+      clerk.answers = 2;
+      // Refused as the creator, whether or not their username is looked up first.
+      expect([409, 503]).toContain((await use(p.host)).status);
+      clerk.answers = Infinity;
+      expect(await kept(p, p.host)).toBe(1);
+    });
+  });
+
+  /** Holds Clerk's second answer about one account, which is the username lookup: the first, for the colour
+   *  they chose, comes with the team list. */
+  const holdUsername = () => {
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    let release = () => {}, arrived = false, asked = 0;
+    const held = new Promise<void>((done) => { release = done; });
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      if (new URL(input instanceof Request ? input.url : String(input)).pathname.startsWith("/v1/users/") && ++asked === 2) {
+        arrived = true;
+        await held;
+      }
+      return answer(input, init);
+    });
+    return { reached: () => vi.waitFor(() => expect(arrived).toBe(true)), release };
+  };
+
+  it("keeps someone let in while their username was being looked up", async () => {
+    const p = await team();
+    const nora = await onTeam();
+    const use = await listed["a shared item"](p);
+    const lookup = holdUsername();
+    const asking = use(nora);
+    await lookup.reached();
+    expect((await (await link(true)(p))(nora, {})).status).toBe(201);
+    clerk.answers = 0;
+    lookup.release();
+    expect((await asking).status).toBe(503);
+    expect(await kept(p, nora)).toBe(1);
+  });
+
+  it("answers as usual when the project is deleted while a username is being looked up", async () => {
+    const p = await team();
+    const nora = await onTeam();
+    const use = await listed["a shared item"](p);
+    const lookup = holdUsername();
+    const asking = use(nora);
+    await lookup.reached();
+    await runInDurableObject(p.stub, (room) => (room as unknown as { erase(): Promise<void> }).erase());
+    clerk.answers = 0;
+    lookup.release();
+    expect(await asking).toEqual({ status: 503, body: { error: "identity_unavailable" } });
+  });
+
+  it("keeps a member with no name who opens another link", async () => {
+    const p = await team();
+    const nora = await onTeam();
+    expect((await (await link(true)(p))(nora, {})).status).toBe(201);
+    expect((await (await link(true)(p))(nora, { asks_name: true })).status).toBe(201);
+    expect(await kept(p, nora)).toBe(1);
+  });
 });
 
 describe("someone already in with no name", () => {

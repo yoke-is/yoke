@@ -6,7 +6,7 @@
 python3 scripts/check-ui.py --timeout 240 -- node dev/readmeShots.mjs
 ```
 
-**Drawings:** AI-generated graphite scenes of invented people, also on yoke.is or in the app's What's new. Before one ships, look at it full size and trace every hand to a shoulder; the rule is in the [What's new art notes](../../src/assets/whats-new/sections/README.md). Checked 2026-12-15, all clean:
+**Drawings:** AI-generated graphite scenes of invented people, also on yoke.is. Image generators draw extra or missing arms, hands and fingers, so before one ships, look at it full size: trace every visible hand along its arm to a shoulder, count arms, hands and fingers, and check faces. Generate a flawed one again rather than cropping or painting over the flaw, and record the check here. Checked 2026-12-15, all clean:
 
 | File | Hands | SHA-256 |
 | --- | --- | --- |

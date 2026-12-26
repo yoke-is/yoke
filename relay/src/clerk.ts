@@ -89,8 +89,8 @@ export interface Person {
   /** The addresses that let them take an invite, as `inviteAddress` writes them. Only `profile` gives these. */
   verified?: string[];
   /** Every address Clerk calls verified, however it was: never enough to let them in, but what ends
-   *  the invites waiting for them when they leave or are removed. A false primary address can end
-   *  someone else's invite this way. Only `profile` gives these. */
+   *  the invites waiting for them when they come in, leave or are removed. A false primary address
+   *  can end someone else's invite this way. Only `profile` gives these. */
   addresses?: string[];
   /** Each domain at which they hold an address Clerk verified by a mailbox proof (`verifiedDomains`).
    *  Only `profile` gives these, and only from an instance that counts (`countsForDomains`). */
@@ -288,6 +288,37 @@ export async function membership(settings: ClerkEnv, org: string, user: string, 
  *  proof, in an instance that counts (`countsForDomains`). `uncounted` is filled with the person's
  *  other verified ones. */
 export async function profile(settings: ClerkEnv, user: string, issuer: string | undefined, uncounted?: string[]): Promise<Person | null> {
+  const data = await clerkUser(settings, user, issuer);
+  if (!data || data.banned || data.locked) return null;
+  const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
+  const claimed = data.email_addresses ?? [];
+  data.email_addresses = countsForDomains(settings, issuer) ? claimed.filter(provesMailbox) : [];
+  for (const e of claimed) {
+    const address = e.verification?.status === "verified" && inviteAddress(e.email_address);
+    if (address && !data.email_addresses.includes(e)) uncounted?.push(address);
+  }
+  const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim()) || personName(data.username ?? "");
+  const listed = (list: typeof claimed) => list.flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
+  return { role: "project:member", name, email, photo: photoOf(data), ring: ringOf(data), issuer: trimmed(instanceFor(settings, issuer).CLERK_ISSUER), verified: listed(data.email_addresses), addresses: listed(claimed), domains: verifiedDomains(data.email_addresses) };
+}
+
+/** Every address Clerk verified for `user`, as Clerk writes it, so also one that can't be invited.
+ * None for a user Clerk doesn't know, nor, when `active`, for one it banned or locked. Throws
+ * ClerkUnavailable as `profile` does. */
+export async function verifiedAddresses(settings: ClerkEnv, user: string, issuer: string | undefined, active = false): Promise<string[]> {
+  const data = await clerkUser(settings, user, issuer);
+  if (!data || (active && (data.banned || data.locked))) return [];
+  return (data.email_addresses ?? []).flatMap((e) => (e.verification?.status === "verified" && e.email_address) || []);
+}
+
+type ClerkUser = {
+  id?: string; first_name?: string | null; last_name?: string | null; username?: string | null;
+  banned?: boolean; locked?: boolean; primary_email_address_id?: string | null;
+  email_addresses?: ClerkAddress[]; has_image?: boolean; image_url?: string; public_metadata?: unknown;
+};
+
+/** Clerk's record of `user`, or null when Clerk doesn't know them. */
+async function clerkUser(settings: ClerkEnv, user: string, issuer: string | undefined): Promise<ClerkUser | null> {
   const env = instanceFor(settings, issuer);
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
   let res: Response;
@@ -298,23 +329,9 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
   } catch { throw new ClerkUnavailable("unreachable"); }
   if (res.status === 404) return null;
   if (!res.ok) throw new ClerkUnavailable(`status ${res.status}`);
-  const data = await res.json<{
-    id?: string; first_name?: string | null; last_name?: string | null; username?: string | null;
-    banned?: boolean; locked?: boolean; primary_email_address_id?: string | null;
-    email_addresses?: ClerkAddress[]; has_image?: boolean; image_url?: string; public_metadata?: unknown;
-  }>().catch(() => { throw new ClerkUnavailable("unreadable answer"); });
+  const data = await res.json<ClerkUser>().catch(() => { throw new ClerkUnavailable("unreadable answer"); });
   if (!data || data.id !== user) throw new ClerkUnavailable("wrong profile");
-  if (data.banned || data.locked) return null;
-  const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
-  const claimed = data.email_addresses ?? [];
-  data.email_addresses = countsForDomains(settings, issuer) ? claimed.filter(provesMailbox) : [];
-  for (const e of claimed) {
-    const address = e.verification?.status === "verified" && inviteAddress(e.email_address);
-    if (address && !data.email_addresses.includes(e)) uncounted?.push(address);
-  }
-  const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim()) || personName(data.username ?? "");
-  const listed = (list: typeof claimed) => list.flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
-  return { role: "project:member", name, email, photo: photoOf(data), ring: ringOf(data), issuer: trimmed(env.CLERK_ISSUER), verified: listed(data.email_addresses), addresses: listed(claimed), domains: verifiedDomains(data.email_addresses) };
+  return data;
 }
 
 /** Whether `user` can sign in with an address at exactly `domain` that Clerk verified by a mailbox
