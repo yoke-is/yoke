@@ -2146,7 +2146,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         for author in [host("Pat"), Author::guest("m1", "Sam")] {
             let t = render("01J", "P", &author, "x");
             let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
-            assert!(t.contains("A message that starts with a quoted Yoke message was said in a thread: every later follow-up to it must name it, or it lands outside that thread. If this message does, start yours with <!-- yoke:answers msg-01J -->."), "{t}");
+            assert!(t.contains("A message that starts with a quoted Yoke message was said in a thread: every later follow-up to it must name it, or it lands outside that thread. If this message does, start yours with <!-- yoke:answers msg-01J -->; in a channel without the Concierge, send an agent-chat request with \"answers\":\"msg-01J\" instead. One marked Private is answered only in its reply file: post no follow-up to it."), "{t}");
         }
     }
 
