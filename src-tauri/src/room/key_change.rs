@@ -71,10 +71,6 @@ pub struct KeyChange {
     /// drops the rows of someone taken out, whose devices are trusted no more even if they are back.
     #[serde(default)]
     sent: Vec<(String, String)>,
-    /// Members the relay didn't have let in at some point of this change. They may have been taken
-    /// out, which the host can't tell yet, so their devices get no more rows from it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    away: Vec<String>,
     /// Made just before it is first sent, so its cutoff is the last seq the host accepted
     /// under the old key; sent again unchanged on a retry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -200,14 +196,28 @@ impl HostRoom {
         self.room.rekey = true;
     }
 
-    /// The relay doesn't have `member` let in, or a frame the frozen room can't take yet says so.
-    /// Saved with the change under way: they may be back on the list before anything says why.
-    pub(super) fn note_away(&mut self, member: &str) {
-        if let Some(c) = &mut self.room.key_change {
-            if !c.away.iter().any(|m| m == member) {
-                c.away.push(member.into());
-                self.persist();
-            }
+    /// `member` is out of the room at the relay, and the host doesn't know how yet. Not saved here.
+    pub(super) fn note_out(&mut self, member: &str, now: u64) {
+        if self.host_keys.is_some() && !self.may_be_out(member) {
+            self.room.missing.push((member.into(), now));
+        }
+    }
+
+    /// Whether `member` may have been taken out: their devices are sent nothing until that is known.
+    fn may_be_out(&self, member: &str) -> bool {
+        self.room.missing.iter().any(|(m, _)| m == member)
+    }
+
+    /// The host knows how `member` came to be out.
+    pub(super) fn settle(&mut self, member: &str) {
+        self.room.missing.retain(|(m, _)| m != member);
+    }
+
+    /// Give the frames that say how the missing left their time again: they come after a connect,
+    /// and a frozen room takes none.
+    pub(super) fn wait_again_for_the_missing(&mut self, now: u64) {
+        for (_, since) in &mut self.room.missing {
+            *since = now;
         }
     }
 
@@ -221,7 +231,7 @@ impl HostRoom {
     /// `member` is out, and the host knows how.
     pub(super) fn unlist(&mut self, member: &str) {
         self.room.listed.retain(|m| m != member);
-        self.missing.retain(|(m, _)| m != member);
+        self.settle(member);
     }
 
     /// Note who the relay let in before but no longer has in its member `list`. A frame saying they
@@ -234,9 +244,8 @@ impl HostRoom {
         }
         for id in self.room.listed.clone() {
             let here = (list.iter()).any(|m| m.id == id && m.admitted && !m.returning);
-            if !here && !self.missing.iter().any(|(m, _)| *m == id) {
-                self.note_away(&id);
-                self.missing.push((id, now));
+            if !here {
+                self.note_out(&id, now);
             }
         }
         for m in list {
@@ -250,10 +259,14 @@ impl HostRoom {
     /// Those missing for `MISSING_FOR` whom no frame has taken out count as taken out by a domain:
     /// nothing says they left by themselves.
     fn missing_are_out(&mut self, now: u64) {
-        if self.host_keys.is_none() || self.frozen() {
+        if self.host_keys.is_none() {
             return;
         }
-        let out: Vec<String> = (self.missing.iter())
+        if self.frozen() {
+            self.wait_again_for_the_missing(now);
+            return;
+        }
+        let out: Vec<String> = (self.room.missing.iter())
             .filter(|(_, since)| now.saturating_sub(*since) >= MISSING_FOR)
             .map(|(m, _)| m.clone())
             .collect();
@@ -369,7 +382,6 @@ impl HostRoom {
             why,
             rows: rows.rows,
             sent: Vec::new(),
-            away: self.missing.iter().map(|(m, _)| m.clone()).collect(),
             announcement: None,
             announced: false,
             links: self
@@ -442,23 +454,21 @@ impl HostRoom {
             // people leave or are taken out after the rows are made. So the list is read at each
             // try. Whoever was taken out gets a change of their own (`rekey`).
             let list = members.list()?;
+            self.note_missing(&list, crate::chat::now_ms() / 1000);
             let me = self.me.as_deref();
             // Nor does a device get one that was revoked, or whose member was removed, since its row
             // was made: let back in, that member's earlier devices are trusted no more. A device
             // trusted again later gets a new row (`add_missing_rows`).
-            let trusted = self.may_get_rows(&c);
+            let trusted = self.may_get_rows();
             c.rows.retain(|r| {
                 (trusted.iter()).any(|(m, d)| *m == r.body.member && d.id() == r.body.device)
             });
-            let (rows, away): (Vec<KeyRow>, Vec<KeyRow>) = std::mem::take(&mut c.rows)
-                .into_iter()
-                .partition(|r| on_relay(&list, me, &r.body.member));
+            let here = |r: &KeyRow| on_relay(&list, me, &r.body.member);
             // The host's own devices aren't on the list, and only its `hello` says who the host is.
-            if me.is_none() && !away.is_empty() {
+            if me.is_none() && !c.rows.iter().all(here) {
                 return Err("not connected to the relay yet".into());
             }
-            c.rows = rows;
-            c.away.extend(away.into_iter().map(|r| r.body.member));
+            c.rows.retain(here);
             self.room.key_change = Some(c.clone());
             self.save().map_err(|e| e.to_string())?;
             while !c.rows.is_empty() {
@@ -553,10 +563,10 @@ impl HostRoom {
         all
     }
 
-    /// `trusted_now`, but for those of members who may be out: change `c` sends them no row.
-    fn may_get_rows(&self, c: &KeyChange) -> Vec<(String, DevicePublic)> {
+    /// `trusted_now`, but for those of members who may be out: a key change sends them no row.
+    fn may_get_rows(&self) -> Vec<(String, DevicePublic)> {
         let mut all = self.trusted_now();
-        all.retain(|(m, _)| !c.away.contains(m));
+        all.retain(|(m, _)| !self.may_be_out(m));
         all
     }
 
@@ -579,7 +589,7 @@ impl HostRoom {
         let Some(chains) = &self.room.chains else {
             return Ok(());
         };
-        let mut new = self.may_get_rows(c);
+        let mut new = self.may_get_rows();
         new.retain(|(m, d)| {
             let device = (m.clone(), d.id());
             let made = |r: &KeyRow| r.body.member == device.0 && r.body.device == device.1;
@@ -622,13 +632,15 @@ impl HostRoom {
     /// it takes nothing for, of someone who may have been taken out (`note_missing`), whose chain
     /// that ends, or whose write it refused. A device no longer trusted has nothing to
     /// send. Each member has a write of their own, since the relay takes all of one or none.
-    fn sent_additions(&self, members: &dyn Members) -> Result<Vec<(String, String)>, String> {
-        let keys = self.host_keys.as_ref().ok_or("no device key")?;
-        let chains = self.room.chains.as_ref().ok_or("no chains")?;
+    fn sent_additions(&mut self, members: &dyn Members) -> Result<Vec<(String, String)>, String> {
         let relay = members
             .keys()
             .ok_or("This relay can't keep device chains yet.")?;
         let list = members.list()?;
+        self.note_missing(&list, crate::chat::now_ms() / 1000);
+        self.persist();
+        let keys = self.host_keys.as_ref().ok_or("no device key")?;
+        let chains = self.room.chains.as_ref().ok_or("no chains")?;
         let due = chains
             .additions(&keys.key, &keys.numbers, &self.room.unsent_additions)
             .map_err(|h| h.message().to_string())?;
@@ -636,7 +648,7 @@ impl HostRoom {
         for theirs in due.chunk_by(|a, b| a.body.member == b.body.member) {
             let member = &theirs[0].body.member;
             let sent = on_relay(&list, self.me.as_deref(), member)
-                && !self.missing.iter().any(|(m, _)| m == member)
+                && !self.may_be_out(member)
                 && (theirs.chunks(ROWS_PER_WRITE)).all(|part| {
                     let put = relay.put_chain(part);
                     put.inspect_err(|e| eprintln!("yoke: sending a device's countersignature: {e}"))

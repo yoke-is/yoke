@@ -351,7 +351,7 @@ fn migrated(dir: &std::path::Path, relay: &Relay, dev: &Kc, kc: &Kc) -> HostRoom
 
 /// Anyone noted as missing has been for a minute.
 fn a_minute_later(h: &mut HostRoom) {
-    for (_, since) in &mut h.missing {
+    for (_, since) in &mut h.room.missing {
         *since -= MISSING_FOR;
     }
 }
@@ -1158,7 +1158,11 @@ fn a_countersignature_waits_for_its_own_member_alone_to_be_let_in_at_the_relay()
         chain.iter().map(|c| c.body.added().unwrap().1).collect()
     };
     assert_eq!(sent(), [bo.id()]);
+    // Ann is back, but it waits for the frame that says they had left by themselves.
     *relay.members.borrow_mut() = list;
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(sent(), [bo.id()]);
+    h.on_frame(out(1, ANN, Frame::default()), &FakeSous::default(), &relay);
     h.retry_key_change(&relay).unwrap();
     assert_eq!(sent(), [bo.id(), ann.id()]);
     assert_eq!(h.room.unsent_additions, []);
@@ -1531,7 +1535,81 @@ fn someone_who_may_have_been_taken_out_gets_no_more_rows_from_a_key_change() {
         assert!(to.contains(&ann.id()) && !to.contains(&bo.id()), "{case}");
         let rows = relay.rows.borrow();
         assert!(rows.iter().all(|(r, _)| r.body.member != BO), "{case}");
+        drop(rows);
+        assert!(!sent_to(&relay).contains(&bo.id()), "{case}");
+        // The change ends, and still nothing says how Bo left: that was a take-out, which ends the
+        // chain those Macs are in before the next change.
+        relay.no_epoch.set(false);
+        h.room.migrated = true;
+        h.retry_key_change(&relay).unwrap();
+        a_minute_later(&mut h);
+        h.retry_key_change(&relay).unwrap();
+        assert_eq!(h.key.epoch(), 3, "{case}");
+        let rows = relay.rows.borrow();
+        assert!(rows.iter().all(|(r, _)| r.body.member != BO), "{case}");
+        assert!(!sent_to(&relay).contains(&bo.id()), "{case}");
+        assert!(h.trusted_now().iter().all(|(m, _)| m != BO), "{case}");
     }
+}
+
+#[test]
+fn someone_who_left_by_themselves_during_a_key_change_gets_the_new_key_once_they_are_back() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let (mut h, ann, bo) = two_waiting(d.path(), &relay, &dev, &kc);
+    relay.no_rows.set(true);
+    h.revoke(CY, &relay).unwrap();
+    assert!(!h.frozen());
+    // The host reads the list without Bo, and Bo is back before the frame that says they left.
+    let list = relay.members.borrow().clone();
+    relay.take_out(BO);
+    h.merge_read(relay.list().unwrap(), h.changes());
+    *relay.members.borrow_mut() = list;
+    kc.1.store(false, SeqCst);
+    try_again(&mut h, &dev, &kc);
+    h.on_frame(out(1, BO, Frame::default()), &FakeSous::default(), &relay);
+    relay.no_rows.set(false);
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+    assert!(wrapped_to(&relay).contains(&bo.id()) && wrapped_to(&relay).contains(&ann.id()));
+    assert_eq!(h.key_state().missed, []);
+    // Nor do they count as taken out later.
+    a_minute_later(&mut h);
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+}
+
+#[test]
+fn a_frozen_room_and_a_new_connection_wait_again_for_the_frame_that_says_how_someone_left() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    relay.no_epoch.set(true);
+    h.revoke(CY, &relay).unwrap();
+    assert!(h.frozen());
+    h.on_frame(out(1, BO, Frame::default()), &FakeSous::default(), &relay);
+    a_minute_later(&mut h);
+    relay.no_epoch.set(false);
+    // This try ends the freeze, and the next comes before the relay sends the frame again.
+    h.retry_key_change(&relay).unwrap();
+    assert!(!h.frozen());
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+    a_minute_later(&mut h);
+    let hello = Frame {
+        kind: "hello".into(),
+        member: Some(HOST_ID.into()),
+        ..Frame::default()
+    };
+    h.on_frame(hello, &FakeSous::default(), &relay);
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+    // With no frame after all, it was a take-out.
+    a_minute_later(&mut h);
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 3);
 }
 
 #[test]
@@ -1553,6 +1631,11 @@ fn a_device_held_back_from_while_its_member_was_away_is_named_as_missed() {
     assert_eq!(epoch_read(&h, &relay, &dev, &ann), Some(2));
     assert!(!wrapped_to(&relay).contains(&bo.id()));
     assert_eq!(h.key_state().missed, [(BO.to_string(), bo.id())]);
+    // The host's own Mac is named whoever is in the room.
+    let mac = (HOST_ID.to_string(), "mac".to_string());
+    h.room.key_missed.push(mac.clone());
+    assert_eq!(h.key_state().missed.last(), Some(&mac));
+    h.room.key_missed.pop();
     // Bo leaves again: while they aren't in the room, nobody is missed.
     let sous = FakeSous::default();
     let list = relay.members.borrow().clone();
@@ -1726,7 +1809,11 @@ fn someone_back_after_a_removal_is_sent_nothing_until_the_host_admits_them() {
     returning(true);
     h.retry_key_change(&relay).unwrap();
     assert_eq!(sent_to(&relay), [bo.id()]);
+    h.on_frame(out(1, ANN, Frame::default()), &FakeSous::default(), &relay);
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(sent_to(&relay), [bo.id()]);
     returning(false);
+    h.on_frame(out(2, ANN, Frame::default()), &FakeSous::default(), &relay);
     h.retry_key_change(&relay).unwrap();
     assert_eq!(sent_to(&relay), [bo.id(), ann.id()]);
 }

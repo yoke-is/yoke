@@ -618,6 +618,11 @@ pub struct Room {
     /// can go missing from its member list (`note_missing`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     listed: Vec<String>,
+    /// People the relay's member list no longer had, or a frame the frozen room can't take yet says
+    /// are out, with when that was noted (Unix seconds). Until such a frame is taken in, or
+    /// `missing_are_out` settles it, their devices are sent nothing, also once they are back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    missing: Vec<(String, u64)>,
     /// Links a key change replaced that the relay hasn't retired yet: tried again until it does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     retire_links: Vec<String>,
@@ -1683,10 +1688,6 @@ pub struct HostRoom {
     /// People `drop_waiting_not_in` took out this session. The relay's frame saying they left with
     /// their sharing domain comes after its list, and names only their id.
     dropped_waiting: Vec<Member>,
-    /// Those of `Room::listed` the relay's member list no longer has, with when that was noted (Unix
-    /// seconds), until a frame says they left or `missing_are_out` settles it. Never kept: the next
-    /// launch's first list notes them again.
-    missing: Vec<(String, u64)>,
     /// The Sends to agents handed to the window, by member and message id, and when.
     offered: std::collections::HashMap<(String, String), std::time::Instant>,
     /// The app's data folder, which holds the project's Library.
@@ -1882,7 +1883,6 @@ impl HostRoom {
             changes: 0,
             unchecked_leaves: Vec::new(),
             dropped_waiting: Vec::new(),
-            missing: Vec::new(),
             offered: std::collections::HashMap::new(),
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
@@ -2209,6 +2209,7 @@ impl HostRoom {
                 self.dm_relay = f.dm == Some(true);
                 self.channel_relay = f.channels == Some(true);
                 self.me = f.member.clone().filter(|m| !m.is_empty());
+                self.wait_again_for_the_missing(crate::chat::now_ms() / 1000);
                 // Each connect tries the room's key change again, from where it stopped.
                 if let Err(e) = self.drive_key_change(members, crate::chat::now_ms() / 1000) {
                     eprintln!("yoke: changing the room's key: {e}");
@@ -2223,7 +2224,8 @@ impl HostRoom {
                     if let (Some(RELAY), Some(id), Some(true)) =
                         (f.from.as_deref(), &f.member, f.left)
                     {
-                        self.note_away(id);
+                        self.note_out(id, crate::chat::now_ms() / 1000);
+                        self.persist();
                     }
                 }
                 return Vec::new();
@@ -2311,6 +2313,7 @@ impl HostRoom {
                     if by_domain {
                         self.taken_out(id);
                     }
+                    self.settle(id);
                     self.left(id, members);
                     if let (Some(domain), Some(m)) = (&f.left_domain, was) {
                         if self.member(id).is_none() {
@@ -7677,6 +7680,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         rekey: false,
         taken_out: Vec::new(),
         listed: Vec::new(),
+        missing: Vec::new(),
         retire_links: Vec::new(),
         moved_from: None,
         name_sent: None,
