@@ -440,7 +440,8 @@ pub fn canvas_ticket(bead: &str, dir: &str, picture: bool) -> String {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "status")]
 pub enum Ack {
-    /// Ticketed; `message` is the thread's message id for it.
+    /// In the thread under the id `message`, and ticketed: or, when Yoke quit in between, sent by its
+    /// next poll, and the thread says so when that can't be.
     Sent {
         message: String,
     },
@@ -4451,11 +4452,24 @@ impl HostRoom {
             .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == id))
     }
 
-    /// Whether `id` is let in now and may ask the project's agents.
-    pub(crate) fn may_ask(&self, id: &str) -> bool {
-        !self.room.item_shares_only
-            && self.let_in(id)
-            && self.member(id).is_some_and(|m| m.role != RoomRole::Viewer)
+    /// Whether `member`, whose `message` to `cook` (the lead for none) is saved but hasn't gone, may
+    /// still send it: let in, not a Viewer, and able to read the channel it is in, which holds
+    /// that agent.
+    pub(crate) fn may_send(&self, member: &str, message: &str, cook: Option<&str>) -> bool {
+        if self.room.item_shares_only
+            || !self.let_in(member)
+            || !(self.member(member)).is_some_and(|m| m.role != RoomRole::Viewer)
+        {
+            return false;
+        }
+        let Ok(view) = crate::channels::view(&self.store_dir, &self.room.project) else {
+            return false;
+        };
+        let Some(id) = view.placed.get(message) else {
+            return true;
+        };
+        (view.channels.iter())
+            .any(|c| c.id == *id && c.open_to(member) && c.refusal(cook).is_none())
     }
 
     /// The people let in whose Yoke has said it can read private channels; `None` until the relay
@@ -5941,7 +5955,8 @@ impl HostRoom {
     /// Send every held message of an admitted Owner or Collaborator that no longer waits for the
     /// host's Approve (`passes`).
     fn release_ready(&mut self, sous: &dyn Sous) -> (Vec<Frame>, Result<(), String>) {
-        let mut frames = self.refuse_moved(sous);
+        let mut frames = self.settle_going(sous);
+        frames.extend(self.refuse_moved(sous));
         // Held for its agent's day, it now waits for the host's Approve instead (a new day, and
         // the agent no longer lets it through): its reason goes, and its sender hears so.
         let stale: Vec<Held> = (self.room.held.iter())
@@ -6080,15 +6095,16 @@ impl HostRoom {
         id: &str,
         sous: &dyn Sous,
     ) -> (Vec<Frame>, Result<(), String>) {
+        let mut out = self.settle_going(sous);
         let found = |h: &Held| h.member == member && h.id == id;
         // Sent meanwhile (its agent went to YOLO), withdrawn or denied already: the host is told.
         let Some(at) = self.room.held.iter().position(found) else {
-            return (Vec::new(), Err(NO_LONGER_WAITING.into()));
+            return (out, Err(NO_LONGER_WAITING.into()));
         };
         let name = sous.host_name();
         let denied = Approval::DeniedBy { name };
         if self.enter(&self.room.held[at], &denied).is_err() {
-            return (Vec::new(), Err(DENIAL_NOT_LOGGED.into()));
+            return (out, Err(DENIAL_NOT_LOGGED.into()));
         }
         let gone = self.room.held.remove(at);
         if let Some(x) = gone.hire {
@@ -6106,9 +6122,28 @@ impl HostRoom {
             self.log_ask(member, &ask, &Err(DECLINED.into()));
         }
         let error = DECLINED_SENT.into();
-        let out = vec![self.finish(member, id, Ack::Refused { error })];
+        out.push(self.finish(member, id, Ack::Refused { error }));
         self.persist();
         (out, Ok(()))
+    }
+
+    /// The held requests that are in the thread already, since Yoke quit while an approved one was
+    /// being sent: they wait for nothing more, and their senders hear they went.
+    fn settle_going(&mut self, sous: &dyn Sous) -> Vec<Frame> {
+        let mut frames = Vec::new();
+        for g in self.room.going.clone() {
+            let this = |h: &Held| h.member == g.member && h.id == g.id;
+            if self.room.held.iter().any(this) && sous.has_sent(&g.message) {
+                self.room.held.retain(|h| !this(h));
+                self.forget_going(&g.member, &g.id);
+                let message = g.message.clone();
+                frames.push(self.finish(&g.member, &g.id, Ack::Sent { message }));
+            }
+        }
+        if !frames.is_empty() {
+            self.persist();
+        }
+        frames
     }
 
     /// Cancel `message` for `member`, who asked to: theirs still waiting for Approve is dropped
@@ -6119,6 +6154,7 @@ impl HostRoom {
         message: &str,
         sous: &dyn Sous,
     ) -> (Vec<Frame>, Result<Answer, String>) {
+        let settled = self.settle_going(sous);
         let theirs = |h: &Held| h.member == member && h.id == message;
         if let Some(h) = self.room.held.iter().find(|h| theirs(h)) {
             // Only a request the log shows as waiting has an entry to close.
@@ -6129,27 +6165,27 @@ impl HostRoom {
                 f.action = format!("Withdrawn: {name} cancelled it");
                 f.actor = crate::audit::Actor::person(&Author::guest(member, &name));
                 if self.log_gate(&[f]).is_err() {
-                    return (Vec::new(), Err(CANCEL_NOT_LOGGED.into()));
+                    return (settled, Err(CANCEL_NOT_LOGGED.into()));
                 }
             }
             self.room.held.retain(|h| !theirs(h));
             let error = WITHDRAWN.to_string();
             let frame = self.finish(member, message, Ack::Refused { error });
             self.persist();
-            return (vec![frame], Ok(Answer::Cancelled));
+            return ([settled, vec![frame]].concat(), Ok(Answer::Cancelled));
         }
         // Approved, or cancelled, since their window last heard: follow it to where it is now.
         let done = (self.room.done.iter()).find(|d| d.member == member && d.id == message);
         let id = match done.map(|d| &d.ack) {
             Some(Ack::Sent { message }) => message.clone(),
             Some(Ack::Refused { error }) if error == WITHDRAWN => {
-                return (Vec::new(), Ok(Answer::Cancelled))
+                return (settled, Ok(Answer::Cancelled))
             }
-            Some(Ack::Refused { error }) => return (Vec::new(), Err(error.clone())),
+            Some(Ack::Refused { error }) => return (settled, Err(error.clone())),
             _ => message.to_string(),
         };
         let done = sous.cancel(&id, member).map(|()| Answer::Cancelled);
-        (Vec::new(), done)
+        (settled, done)
     }
 
     /// Close in the project's audit log each of `member`'s held requests it shows as waiting,
@@ -9920,6 +9956,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_request_that_went_as_yoke_quit_can_no_longer_be_denied_or_dropped_unsent() {
+        for act in ["deny", "cancel", "tick"] {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = admitted(d.path(), &sous);
+            h.room.auto_approve = false;
+            let f = send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"}));
+            h.on_frame(f, &sous, &sam());
+            sous.quits.set(Some(true));
+            quits_in(|| h.approve("m1", "c1", &sous));
+            let message = sous.ids.borrow()[0].clone();
+            let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+            let out = match act {
+                "deny" => {
+                    let (out, denied) = h.discard("m1", "c1", &sous);
+                    assert_eq!(denied.unwrap_err(), NO_LONGER_WAITING);
+                    out
+                }
+                "cancel" => {
+                    let (out, done) = h.cancel_send("m1", "c1", &sous);
+                    assert_eq!(done, Ok(Answer::Cancelled));
+                    // The agent has it, so it is told.
+                    let told = [(message.clone(), "m1".to_string())];
+                    assert_eq!(*sous.cancelled.borrow(), told);
+                    out
+                }
+                _ => h.release_passing(&sous),
+            };
+            assert_eq!(acks(&h, &out), [Ack::Sent { message }], "{act}");
+            assert!(h.room.held.is_empty(), "{act}");
+            assert_eq!(sous.sent.borrow().len(), 1, "{act}");
+        }
+    }
+
+    #[test]
     fn a_request_that_failed_and_is_sent_again_goes() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
@@ -10572,6 +10643,14 @@ pub(crate) mod tests {
         // this back off, as a new room has it.
         h.room.auto_approve = true;
         h
+    }
+
+    /// `project`'s room saved under `dir`, with Sam (m1) let in.
+    pub(crate) fn sam_in(dir: &Path, project: &str) {
+        let room = new_room(project, "https://relay.test", "r1", "org_1", 0);
+        let mut h = HostRoom::new(dir, room).unwrap();
+        h.admit("m1", &FakeSous::default(), &sam()).1.unwrap();
+        h.persist();
     }
 
     /// A guest's Library ask as the relay passes it to the host.

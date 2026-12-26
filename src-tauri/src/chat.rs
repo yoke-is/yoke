@@ -1384,6 +1384,13 @@ impl Threads {
     }
 
     pub(crate) fn append(&self, thread: &str, events: &[Event]) -> io::Result<()> {
+        self.append_unaudited(thread, events)?;
+        self.audit(thread, events);
+        Ok(())
+    }
+
+    /// `append`, for lines that record nothing new: the audit log doesn't get them.
+    fn append_unaudited(&self, thread: &str, events: &[Event]) -> io::Result<()> {
         check_name(thread)?;
         if events.is_empty() {
             return Ok(());
@@ -1413,7 +1420,6 @@ impl Threads {
         if let Some(changed) = self.changed.get() {
             changed(thread);
         }
-        self.audit(thread, events);
         self.time_replies(thread, events);
         Ok(())
     }

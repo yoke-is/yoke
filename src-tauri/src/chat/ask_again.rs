@@ -61,6 +61,8 @@ pub(super) struct Held {
     /// Its agent is stopped at a prompt; Yoke goes on once that is answered. As of `looked`.
     prompt: bool,
     looked: u64,
+    /// How many times in a row sending it, saved but never sent, failed.
+    unsent: u8,
 }
 
 impl Held {
@@ -72,6 +74,12 @@ impl Held {
     /// Leaves it for [`HELD_MS`] from `now`.
     pub(super) fn hold(&mut self, now: u64) {
         self.until = now + HELD_MS;
+    }
+
+    /// Leaves it after another failed send: twice as long each time, up to about an hour.
+    pub(super) fn back_off(&mut self, now: u64) {
+        self.until = now + (HELD_MS << self.unsent.min(7));
+        self.unsent = self.unsent.saturating_add(1);
     }
 }
 
@@ -580,10 +588,7 @@ impl Threads {
                         Some(h) if !maybe => h.state,
                         _ => Delivered::Unconfirmed,
                     };
-                    self.note(
-                        thread,
-                        &[deliver::delivery(message, attempt, state, went_with)],
-                    )?;
+                    self.restore(thread, message, attempt, state, went_with)?;
                 }
                 return Err(e);
             }

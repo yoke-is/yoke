@@ -675,13 +675,15 @@ impl Threads {
                     let earlier = super::deliver::handoff_of(&events, &e.id);
                     let attempt = earlier.map_or(1, |h| h.attempt) + 1;
                     let went_with = ticket_of(&events, &e.id).map(str::to_owned);
+                    let recorded = |done: std::io::Result<()>| {
+                        if let Err(err) = &done {
+                            note(e, &format!("its delivery wasn't recorded: {err}"));
+                        }
+                        done.is_ok()
+                    };
                     let line = |state, ticket| {
                         let line = super::deliver::delivery(&e.id, attempt, state, ticket);
-                        if let Err(err) = self.note(thread, &[line]) {
-                            note(e, &format!("its delivery wasn't recorded: {err}"));
-                            return false;
-                        }
-                        true
+                        recorded(self.note(thread, &[line]))
                     };
                     let sending = waiting::Entry {
                         resent: true,
@@ -696,8 +698,11 @@ impl Threads {
                             note(e, &format!("not sent again, and not kept to be: {err}"));
                         }
                     };
-                    // The copy that went before is again the one that counts.
-                    let state = earlier.map_or(Delivered::Queued, |h| h.state);
+                    let restore = || {
+                        let state = earlier.map_or(Delivered::Queued, |h| h.state);
+                        let ticket = went_with.clone();
+                        recorded(self.restore(thread, &e.id, attempt, state, ticket));
+                    };
                     if !line(Delivered::Sending, None) {
                         back();
                         continue;
@@ -708,7 +713,7 @@ impl Threads {
                             e,
                             &format!("not sent again, its file couldn't be removed: {err}"),
                         );
-                        line(state, went_with);
+                        restore();
                         back();
                         continue;
                     }
@@ -717,7 +722,7 @@ impl Threads {
                         // Not queued: kept as it was, to go again at the next look at its ticket.
                         Err(BridgeError::NotDelivered(err)) => {
                             note(e, &format!("not sent again yet: {err}"));
-                            line(state, went_with);
+                            restore();
                             back();
                             continue;
                         }
@@ -729,9 +734,9 @@ impl Threads {
                     };
                     super::deliver::step("waiting resent");
                     match &ticket {
-                        Some(_) => line(Delivered::Queued, ticket.clone()),
-                        None => line(state, went_with),
-                    };
+                        Some(_) => _ = line(Delivered::Queued, ticket.clone()),
+                        None => restore(),
+                    }
                     // The thread doesn't say this copy went, so any later one has to say so.
                     self.may_have_arrived(thread, &e.id);
                     let again = waiting::Entry {

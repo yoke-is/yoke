@@ -163,6 +163,20 @@ impl Threads {
         self.append(thread, events)
     }
 
+    /// Record that the copy of message `id` that went before `attempt` is again the one that counts,
+    /// since that attempt sent nothing it can name: how that copy stood, and its ticket.
+    pub(super) fn restore(
+        &self,
+        thread: &str,
+        id: &str,
+        attempt: u32,
+        state: Delivered,
+        ticket: Option<String>,
+    ) -> io::Result<()> {
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        self.append_unaudited(thread, &[delivery(id, attempt, state, ticket)])
+    }
+
     /// Whether message `id` of `thread` was taken back out of it because it certainly didn't go.
     /// The same press sent again then goes under a new id: that one stays hidden.
     pub(crate) fn taken_back(&self, thread: &str, id: &str) -> io::Result<bool> {
@@ -522,7 +536,12 @@ impl Threads {
                     eprintln!("yoke: message {id} in {thread} waits to be sent: {e}");
                     behind.insert(to);
                     let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
-                    all.entry(key).or_default().hold(now);
+                    let held = all.entry(key).or_default();
+                    // Each failed send leaves lines in the thread; not reaching its Mac doesn't.
+                    match e {
+                        BridgeError::NotDelivered(_) => held.back_off(now),
+                        _ => held.hold(now),
+                    }
                 }
             }
         }
@@ -573,7 +592,7 @@ impl Threads {
         };
         if author.role == Role::Guest {
             let room = crate::room::HostRoom::load(bridge.store().dir(), thread)?;
-            if !room.is_some_and(|r| r.may_ask(&author.id)) {
+            if !room.is_some_and(|r| r.may_send(&author.id, id, cook.as_deref())) {
                 self.not_sent(thread, id, &label, attempt)?;
                 return Ok(true);
             }
@@ -1058,6 +1077,152 @@ mod tests {
         );
     }
 
+    /// Sam (m1) let in to `rig`'s project, as `role`, with the message they sent the lead saved in
+    /// `channel` when Yoke quit.
+    fn saved_from_sam(rig: &Rig, p: &Project, channel: Option<&str>) -> String {
+        let dir = rig.bridge.store().dir();
+        crate::room::tests::sam_in(dir, &p.id);
+        let id = match crate::channels::place_new(dir, &p.id, channel).unwrap() {
+            Some(id) => id,
+            None => crate::store::new_id(),
+        };
+        let sam = Author::guest("m1", "Sam");
+        quits_at("saved", || {
+            Threads::new(dir).send_from_room(
+                &rig.bridge,
+                &p.id,
+                p,
+                None,
+                "Ship it",
+                None,
+                &sam,
+                true,
+                Some(id.clone()),
+            )
+        });
+        id
+    }
+
+    #[test]
+    fn a_saved_message_from_someone_let_in_goes_only_where_they_may_still_write() {
+        for (private, taken_out, tickets_sent) in
+            [(false, false, 1), (true, false, 1), (true, true, 0)]
+        {
+            let rig = Rig::new();
+            let p = rig.project(LOCAL, "chef", "/work/chef");
+            let dir = rig.bridge.store().dir();
+            let channel = private.then(|| {
+                let people = Some(vec!["m1".to_string()]);
+                let added = crate::channels::add(dir, &p.id, "plans", None, people, "Pat");
+                added.unwrap().0.id
+            });
+            let id = saved_from_sam(&rig, &p, channel.as_deref());
+            if taken_out {
+                let nobody = Some(Vec::new());
+                crate::channels::set_people(dir, &p.id, channel.as_deref().unwrap(), nobody, "Pat")
+                    .unwrap();
+            }
+            let t = restarted(&rig);
+            t.poll(&rig.bridge, &p.id).unwrap();
+            assert_eq!(tickets(&rig), tickets_sent, "{private} {taken_out}");
+            let ends = [Delivered::Refused, Delivered::Queued][tickets_sent];
+            assert_eq!(state(&t.load(&p.id).unwrap(), &id), Some(ends));
+        }
+    }
+
+    #[test]
+    fn yoke_s_own_retry_leaves_a_message_still_to_be_sent_to_its_sender() {
+        for at in ["saved", "sending"] {
+            let s = Swarm::on(LOCAL);
+            s.says(&[("sous", idle())], &[]);
+            let t = &s.threads;
+            quits_at(at, || {
+                t.send(&s.rig.bridge, &s.project.id, &s.project, "Ship it")
+            });
+            let t = restarted(&s.rig);
+            for minute in [11, 31, 71] {
+                let later = now_ms() + minute * 60_000;
+                t.retry_unanswered(&s.rig.bridge, &s.project.id, &HashSet::new(), later);
+            }
+            assert_eq!(tickets(&s.rig), 0, "{at}");
+            let waiting = t.open_index(&s.project.id, |i| i.retries_left(now_ms()).count());
+            assert_eq!(waiting.unwrap(), 0, "{at}");
+        }
+    }
+
+    #[test]
+    fn a_saved_message_that_keeps_failing_is_tried_less_and_less_often() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        quits_at("saved", || {
+            Threads::new(rig.bridge.store().dir()).send(&rig.bridge, &p.id, &p, "Ship it")
+        });
+        // Its agent's screen is clear when looked at, and blocked by the time the message goes.
+        let looked = rig.dir.path().join("looked");
+        let screen = |state: &str| {
+            format!(
+                r#"echo '{{"agent":"sous","state":"{state}","lines":["Permission required"]}}'"#
+            )
+        };
+        rig.kitchen_cases(&format!(
+            "  peek) if [ -e '{0}' ]; then rm '{0}'; {1}; else touch '{0}'; {2}; fi ;;",
+            looked.display(),
+            screen("blocked"),
+            screen("idle"),
+        ));
+        let t = restarted(&rig);
+        let from = now_ms();
+        let resume = |at| t.resume_deliveries(&rig.bridge, &p.id, &HashSet::new(), at);
+        // Every 30 s for two hours: after 30 s, 1 min, 2 min and so on, then about an hour apart.
+        for tick in 0..240 {
+            resume(from + tick * 30_000);
+        }
+        let events = t.load(&p.id).unwrap();
+        let sending = |e: &&Event| {
+            matches!(
+                e,
+                Event::Delivery {
+                    state: Delivered::Sending,
+                    ..
+                }
+            )
+        };
+        assert_eq!(events.iter().filter(sending).count(), 8);
+        let (id, _) = only_sent(&events);
+        assert_eq!(state(&events, &id), Some(Delivered::Saved));
+        assert_eq!(tickets(&rig), 0);
+        rig.kitchen_cases(&format!("  peek) {} ;;", screen("idle")));
+        resume(from + 4 * 3_600_000);
+        assert_eq!(tickets(&rig), 1);
+    }
+
+    #[test]
+    fn a_resend_that_didn_t_go_leaves_the_earlier_ticket_and_no_audit_line() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        s.says(&[("sous", idle())], &[("t0", "sous", "failed")]);
+        let log =
+            (s.rig.bridge.store().dir().join("audit")).join(format!("{}.jsonl", s.project.id));
+        let queued = || {
+            let log = fs::read_to_string(&log).unwrap_or_default();
+            log.matches("was queued for its agent").count()
+        };
+        let ask = || {
+            s.threads
+                .ask_again(&s.rig.bridge, &s.project.id, "m1", "Fix it", None)
+        };
+        let fails = s.rig.dir.path().join("ticket-fails");
+        fs::write(&fails, "ERR_KITCHEN unknown cook sous").unwrap();
+        ask().unwrap_err();
+        let events = s.threads.load(&s.project.id).unwrap();
+        assert_eq!(state(&events, "m1"), Some(Delivered::Queued));
+        assert_eq!(ticket_of(&events, "m1"), Some("t0"));
+        assert_eq!(queued(), 0);
+        fs::remove_file(&fails).unwrap();
+        ask().unwrap();
+        assert_eq!(queued(), 1);
+    }
+
     /// The host's message m1, whose ticket t0 failed, asked again until it quits at `at`.
     fn asked_again_until(at: &'static str) -> Swarm {
         let s = Swarm::on(LOCAL);
@@ -1148,13 +1313,30 @@ mod tests {
             let id = crate::store::new_id();
             quits_at(at, || host.send(&p.id, "Ship it", &id));
             host.send(&p.id, "Ship it", &id).unwrap();
+            // One that didn't go was taken back under its id: sent under it again, it would be
+            // hidden while its agent answers it.
+            let gone = crate::store::new_id();
+            let line = |json| serde_json::from_value::<Event>(json).unwrap();
+            let taken_back = [
+                line(
+                    serde_json::json!({"type": "sent", "id": gone, "at": 1, "text": "No", "to": p.id, "label": "AD"}),
+                ),
+                delivery(&gone, 1, Delivered::Refused, None),
+                line(
+                    serde_json::json!({"type": "cancelled", "id": gone, "at": 2, "deleted": true}),
+                ),
+            ];
+            let events = host.threads.load(&p.id).unwrap();
+            host.threads.append(&p.id, &taken_back).unwrap();
+            assert!(host.send(&p.id, "No", &gone).is_err());
+            assert_eq!(host.threads.load(&p.id).unwrap().len(), events.len() + 3);
             let log = fs::read_to_string(dir.path().join("kitchen.log")).unwrap_or_default();
             let sent = log
                 .split('\x1e')
                 .filter(|c| c.starts_with("ticket"))
                 .count();
             assert_eq!(sent, tickets, "{at}");
-            assert_eq!(only_sent(&host.threads.load(&p.id).unwrap()).0, id);
+            assert_eq!(only_sent(&events).0, id);
         }
     }
 

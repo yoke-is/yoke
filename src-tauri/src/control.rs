@@ -1358,6 +1358,13 @@ impl Host for AppHost {
         if id.is_some_and(|id| self.threads.has_sent(project, id)) {
             return Ok(());
         }
+        // Or after it failed: under this id its answer would stay hidden with it.
+        if let Some(id) = id {
+            let gone = self.threads.taken_back(project, id);
+            if gone.map_err(|e| e.to_string())? {
+                return Err("That message didn't go. Send it again.".into());
+            }
+        }
         self.threads
             .send_from_room(
                 &self.bridge,
