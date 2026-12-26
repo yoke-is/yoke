@@ -574,7 +574,7 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// shared tracker may name someone else on it by then and a release here would conflict.
 /// A conflict that was here before the command began, such as two claims made by hand, is settled by
 /// `settle-claims.sh` where the app installed it, with none of this command's own claims in the way,
-/// and the pull is tried again. What that script has no rule for stops the command as any failed
+/// and the pull is tried again. Only a pull that failed on a conflict gets that. What that script has no rule for stops the command as any failed
 /// pull does, with nothing changed.
 /// Pushing before queuing means a command cut off between the two leaves a task claimed with no
 /// ticket until someone releases it; queuing first left two cooks on one task, which nothing
@@ -616,7 +616,7 @@ case $r in 0|137|143) ;; *) sleep 2; [ \"$1\" = pull ] || tracker_sync pull >/de
 [ $r -ne 0 ] || return 0; \
 case $r in 137|143) why=\"no answer in ${{t}}s\";; *) why=$(awk 'NF && !/^hint:/ {{ l = $0 }} END {{ print l }}' \"$f\");; esac; why=${{why:-exit $r}}; return 1; }}; \
 pulled() {{ sync_or_why pull && return 0; was=$why; st=~/.yoke/keep-busy/settle-claims.sh; \
-case $r in 137|143) return 1;; esac; [ -f \"$st\" ] && limited sh \"$st\" \"$as\" && sync_or_why pull || {{ why=$was; return 1; }}; tracker_sync push >/dev/null 2>&1; return 0; }}; \
+case $why in *conflict*) ;; *) return 1;; esac; [ -f \"$st\" ] && limited sh \"$st\" \"$as\" && sync_or_why pull || {{ why=$was; return 1; }}; tracker_sync push >/dev/null 2>&1; return 0; }}; \
 spent() {{ [ $(($(date +%s) - began)) -gt $1 ]; }}; \
 unsent() {{ [ -d \"$db\" ] && c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $as [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}') && [ -n \"$c\" ]; }}; \
 undo() {{ undone=no; unsent \"$1\" || return 1; for n in 1 2; do (cd \"$db\" && dolt sql -q \"CALL DOLT_REVERT('$c')\" >/dev/null 2>&1) && undone=yes && return 0; [ $n = 2 ] || sleep 2; done; return 1; }}; \
@@ -624,7 +624,7 @@ shared() {{ owner=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && d
 landed() {{ [ -d \"$db\" ] && shared \"$1\" && [ \"$owner\" = \"$as\" ] && ! unsent \"$1\"; }}; \
 resent() {{ for n in 1 2; do ! spent 240 || break; sleep 5; sync_or_why push && return 0; done; landed \"$1\"; }}; \
 kept() {{ if sync_or_why pull; then why=; j=$(bd show \"$1\" --json 2>/dev/null) || {{ sleep 2; j=$(bd show \"$1\" --json 2>/dev/null); }}; else j=; fi; \
-now=$(printf '%s' \"$j\" | jq -er '[.] | flatten[0] | if .status == \"closed\" then \"no one, as it is closed,\" else .assignee // \"\" end' 2>/dev/null) || {{ echo \"No ticket was queued: $1 was claimed by $as and the claim sent, but who holds it now couldn't be read (${{why:-bd show failed}}). Run bd show $1, release it if it still names $as, and run this again.\" >&2; exit 2; }}; \
+now=$(printf '%s' \"$j\" | jq -er '[.] | flatten[0] | if .status == \"closed\" then \"no one, as it is closed,\" elif .error // \"\" | test(\"no issues found\") then \"\" elif .error then empty else .assignee // \"\" end' 2>/dev/null) || {{ echo \"No ticket was queued: $1 was claimed by $as and the claim sent, but who holds it now couldn't be read (${{why:-bd show failed}}). Once bd dolt pull --remote origin works, run bd show $1, release it if it still names $as, and run this again.\" >&2; exit 2; }}; \
 [ \"$now\" != \"$as\" ] || return 0; echo \"On the shared tracker ${{now:-no one}} has $1 now, not $as, so this takes the next task.\" >&2; return 1; }}; \
 gave_up() {{ undone=''; synced=''; owner=''; db=''; command -v dolt >/dev/null 2>&1 || return 1; b=$(bd where 2>/dev/null | head -n 1); \
 db=\"$b/embeddeddolt/$(jq -r '.dolt_database // empty' \"$b/metadata.json\" 2>/dev/null)\"; [ -d \"$db\" ] || return 1; \
@@ -2378,8 +2378,9 @@ top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt
 for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
 df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \"/dev/disk3s5 1 1 ${{DF_KIB:-104857600}} 84% /\"; }}; \
 bd() {{ here=; [ \"${{PWD##*/}}\" != 'my tasks' ] || here='in tasks: '; case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"${{here}}ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
-'where ') return 1;; 'dolt remote') case '{broken}' in alone) echo 'No remotes configured.';; unlisted) return 1;; *) echo 'origin               file:///tracker';; esac; return;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) a=$(sed -n \"s/.*bd --actor \\([^ ]*\\) update $2 --claim.*/\\1/p\" \"$BD_LOG\" | tail -n 1); [ '{broken}' != \"moved $2\" ] || a=wren; echo \"[{{\\\"assignee\\\":\\\"$a\\\"}}]\";; esac; return;; esac; \
+'where ') return 1;; 'dolt remote') case '{broken}' in alone) echo 'No remotes configured.';; unlisted) return 1;; *) echo 'origin               file:///tracker';; esac; return;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) [ '{broken}' != 'show error' ] || {{ echo '{{\"error\":\"database is locked by another dolt process\"}}'; return 1; }}; a=$(sed -n \"s/.*bd --actor \\([^ ]*\\) update $2 --claim.*/\\1/p\" \"$BD_LOG\" | tail -n 1); [ '{broken}' != \"moved $2\" ] || a=wren; echo \"[{{\\\"assignee\\\":\\\"$a\\\"}}]\";; esac; return;; esac; \
 echo \"${{here}}bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep {hang}; \
+[ \"$1 $2 {broken}\" = 'dolt pull offline' ] && grep -q '^bd dolt push' \"$BD_LOG\" && {{ echo 'remote unreachable' >&2; return 1; }}; \
 [ \"$1\" = dolt ] && [ '{broken}' = \"once $2\" ] && [ $(grep -c \"^bd dolt $2\" \"$BD_LOG\") = 1 ] && {{ echo 'database is locked by another dolt process' >&2; return 1; }}; \
 [ \"$1\" = dolt ] && case '{broken}' in hint|\"hint $2\") true;; *) false;; esac && {{ printf 'Error: push rejected: non-fast-forward\\nhint: ensure non-interactive auth is configured for GCM\\n\\n' >&2; return 1; }}; [ \"$1\" = dolt ] && case '{broken}' in dolt|alone|unlisted|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
@@ -2574,6 +2575,23 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
             out.ends_with("bd --actor nova update x-1 --assignee  --status open\n"),
             "{out}"
         );
+    }
+
+    /// Nothing shows this agent still has the task, so nobody is told to work it.
+    #[test]
+    fn a_claim_nobody_can_confirm_is_not_queued() {
+        for (broken, why) in [
+            ("offline", "(remote unreachable)"),
+            ("show error", "(bd show failed)"),
+        ] {
+            let (code, out) = pull(READY, "", broken, false, false);
+            assert_eq!(code, 2, "{broken}: {out}");
+            assert!(!out.contains("kitchen-ticket"), "{broken}: {out}");
+            assert!(
+                out.contains(&format!("No ticket was queued: x-1 was claimed by nova and the claim sent, but who holds it now couldn't be read {why}. Once bd dolt pull --remote origin works, run bd show x-1")),
+                "{broken}: {out}"
+            );
+        }
     }
 
     /// The pull after the push shows a task that changed hands the moment it was claimed.

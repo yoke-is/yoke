@@ -1,9 +1,11 @@
 # Settles claims two Macs made on one task, so this Mac's copy of the tracker pulls again. Called by
-# pull-next.sh, in the folder bd runs in, when a pull fails; $1 is the name its comments go under.
+# pull-next.sh, in the folder bd runs in, when a pull stops on a conflict; $1 is the name its
+# comments go under.
 #
-# Exits 0 only when it settled every conflict there was. One transaction merges the shared tracker,
-# picks a side for each task it has a rule for, and commits. Dolt refuses that commit while any other
-# conflict is left, and the transaction then ends with nothing changed.
+# Exits 0 only when no conflict is left: it settled each one, or another agent here did meanwhile.
+# One transaction merges the shared tracker, picks a side for each task it has a rule for, and
+# commits. Dolt refuses that commit while any other conflict is left, and the transaction then ends
+# with nothing changed.
 #
 # The rule covers a task nobody had when the copies parted, whose copies now differ in nothing but
 # who has it and whether it is closed:
