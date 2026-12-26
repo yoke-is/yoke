@@ -1,4 +1,5 @@
 //! Human availability and durable, single-attempt iMessage copies of Yoke feedback.
+use crate::addressed::Names;
 use crate::bots::{self, ChatKind, ChatList, SendFailure};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::chat::{Event, Role, Threads};
@@ -49,8 +50,9 @@ struct Job {
 }
 impl Job {
     /// What this copies, while its thread still has it and, for a note of Yoke's, it still holds.
-    fn feedback<'a>(&self, events: &'a [Event]) -> Option<Feedback<'a>> {
-        feedback(&self.project, events, events.get(self.index)?).filter(|f| f.key == self.key)
+    fn feedback<'a>(&self, events: &'a [Event], names: &Names) -> Option<Feedback<'a>> {
+        feedback(&self.project, events, events.get(self.index)?, names)
+            .filter(|f| f.key == self.key)
     }
     fn pending(&self) -> bool {
         !self.dismissed && (self.parts.is_empty() || self.parts.contains(&Attempt::Pending))
@@ -386,6 +388,7 @@ impl Presence {
                         continue;
                     }
                 };
+                let names = Names::load(b, &p.id);
                 let cursor = s.cursors.get(&p.id).map_or(0, |c| c.rows);
                 if cursor <= events.len() {
                     for (index, event) in events.iter().enumerate().skip(cursor) {
@@ -400,7 +403,7 @@ impl Presence {
                                 s.automatic = false;
                             }
                         }
-                        if let Some(feedback) = feedback(&p.id, &events, event) {
+                        if let Some(feedback) = feedback(&p.id, &events, event, &names) {
                             if feedback.at >= s.began
                                 && feedback.at > s.human_at
                                 && !s
@@ -426,8 +429,8 @@ impl Presence {
                     // person, or to go Away.
                     let open = |j: &&mut Job| j.project == p.id && !j.finished();
                     for job in s.jobs.iter_mut().filter(open) {
-                        job.dismissed |=
-                            job.key.starts_with(NOTE_KEY) && job.feedback(&events).is_none();
+                        job.dismissed |= job.key.starts_with(NOTE_KEY)
+                            && job.feedback(&events, &names).is_none();
                     }
                 } else {
                     s.problem = Some(format!(
@@ -514,7 +517,7 @@ impl Presence {
             return Ok(false);
         }
         let plow = bots::owner_line(b, &dest.id)?;
-        let mut loaded: BTreeMap<String, Vec<Event>> = BTreeMap::new();
+        let mut loaded: BTreeMap<String, (Vec<Event>, Names)> = BTreeMap::new();
         let mut lines = Vec::new();
         let mut included = Vec::new();
         for job in &jobs {
@@ -522,10 +525,11 @@ impl Presence {
                 let Ok(events) = threads.load(&job.project) else {
                     continue;
                 };
-                loaded.insert(job.project.clone(), events);
+                let names = Names::load(b, &job.project);
+                loaded.insert(job.project.clone(), (events, names));
             }
-            let events = &loaded[&job.project];
-            let Some(item) = job.feedback(events) else {
+            let (events, names) = &loaded[&job.project];
+            let Some(item) = job.feedback(events, names) else {
                 continue;
             };
             let Ok(media) = Media::from_markdown(&self.dir, &copy_text(&item.text)) else {
@@ -651,7 +655,8 @@ impl Presence {
                 }
                 let plow = bots::owner_line(b, &dest.id)?;
                 let events = threads.load(&job.project)?;
-                let Some(item) = job.feedback(&events) else {
+                let names = Names::load(b, &job.project);
+                let Some(item) = job.feedback(&events, &names) else {
                     // Queued by a version of Yoke that copied it, and nothing the person needs now.
                     let still_there = match events.get(job.index) {
                         Some(Event::Posted { id, .. }) => job.key == format!("post:{id}"),
@@ -1132,15 +1137,33 @@ fn prose(text: &str) -> String {
     prose
 }
 
-fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
-    let (quiet, urgent, words) = match e {
+/// Whether a message asks something of another agent, which settles it without the person.
+fn asks_an_agent(text: &str, names: &Names) -> bool {
+    // Joiners hold some scripts' names together and split none.
+    let words = prose(&copy_text(text)).replace(['\u{200C}', '\u{200D}'], "");
+    let said: Vec<&str> = (words.lines())
+        .filter(|l| !l.trim_start().starts_with('>'))
+        .collect();
+    asks(text) && names.speaks_to_agent(&said.join("\n"))
+}
+
+fn feedback<'a>(
+    project: &str,
+    events: &[Event],
+    e: &'a Event,
+    names: &Names,
+) -> Option<Feedback<'a>> {
+    let (quiet, urgent, to_person) = match e {
         Event::Reply { text, .. } | Event::Posted { text, .. } => {
             let (quiet, urgent, _) = feedback_markers(text);
-            (quiet, urgent, !copy_text(text).is_empty())
+            let to_person = !copy_text(text).is_empty() && !asks_an_agent(text, names);
+            (quiet, urgent, to_person)
         }
         _ => (false, false, true),
     };
-    if quiet || !words || agents_delivery_error(events, e) {
+    let unconfirmed =
+        matches!(e, Event::Posted { file, .. } if crate::chat::is_unconfirmed_file(file));
+    if quiet || !to_person || unconfirmed || agents_delivery_error(events, e) {
         return None;
     }
     let host_request = |id: &str| {
@@ -1362,7 +1385,7 @@ mod tests {
         };
         let copied = |text: &str| {
             let r = reply(text);
-            feedback("p", &[sent.clone(), r.clone()], &r).is_some()
+            feedback("p", &[sent.clone(), r.clone()], &r, &Names::default()).is_some()
         };
         let marker = "<!-- yoke:room-conversation -->";
         assert!(!copied(&format!("{marker}\nnot for me")));
@@ -1404,7 +1427,7 @@ mod tests {
         };
         for (asker, copied) in [("host", true), ("guest", false)] {
             let events = [line("me", asker), line("bot", "host")];
-            let answer = feedback("p", &events, &events[1]);
+            let answer = feedback("p", &events, &events[1], &Names::default());
             assert_eq!(
                 answer.map(|f| f.message),
                 copied.then_some("b1"),
@@ -1972,9 +1995,106 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
                 text: case.text,
                 by_concierge: true,
             };
-            let copied = feedback("p", &[], &post).is_some();
+            let copied = feedback("p", &[], &post, &Names::default()).is_some();
             assert_eq!(copied, case.notifies, "{}", case.name);
         }
+    }
+
+    #[test]
+    fn away_never_texts_what_one_agent_asks_another() {
+        // src/attention.test.ts reads the same cases through the banner's own rule.
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            text: String,
+            notifies: bool,
+            host: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Fixture {
+            host: String,
+            leads: Vec<String>,
+            agents: Vec<String>,
+            cases: Vec<Case>,
+        }
+        let cases = include_str!("../../test-fixtures/agent-addressed-posts.json");
+        let f: Fixture = serde_json::from_str(cases).unwrap();
+        let mut wrong = Vec::new();
+        for case in &f.cases {
+            let names = Names::new(
+                [case.host.as_ref().unwrap_or(&f.host).as_str()],
+                f.leads.iter().map(String::as_str),
+                f.agents.iter().map(String::as_str),
+            );
+            let post = Event::Posted {
+                id: "p1".into(),
+                at: 1,
+                file: "p1.md".into(),
+                text: case.text.clone(),
+                by_concierge: true,
+            };
+            let reply = Event::Reply {
+                id: "m1".into(),
+                at: 2,
+                file: "m1.md".into(),
+                seq: None,
+                is_final: true,
+                text: case.text.clone(),
+                from: None,
+            };
+            let asked = serde_json::from_value::<Event>(serde_json::json!({
+                "type": "sent", "id": "m1", "at": 1, "text": "hi", "to": "p", "label": "P",
+            }))
+            .unwrap();
+            for e in [post, reply] {
+                let events = [asked.clone(), e];
+                if feedback("p", &events, &events[1], &names).is_some() != case.notifies {
+                    wrong.push(&case.name);
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_leads_question_for_another_project_s_lead_sends_no_away_text() {
+        let s = setup();
+        let store = s.rig.bridge.store();
+        let mut projects = store.load_projects().unwrap().unwrap();
+        projects[0].chief = "Dragon".into();
+        store.save_projects(&projects).unwrap();
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        let ask = "I've held epic-4ofxh on the iMac. [C] Do you want Flint to hold them too?";
+        post_as_written(&s, "o1", 2_000, &format!("For Dragon: {ask}"));
+        assert_eq!(tick(&s, 3_000, true).pending, 0);
+        assert!(sends(&s.plow).is_empty());
+        // An agent here, by its own name, its shown name or a session's, and another project's lead.
+        let store = s.rig.bridge.store();
+        let me = crate::owners::Who {
+            name: "Pat".into(),
+            user_id: None,
+        };
+        crate::owners::hired(store, &s.project, "eng1", Some(me)).unwrap();
+        crate::agents::set_alias(store, &s.project, "eng1", "Fern").unwrap();
+        store::write_json(
+            &store.dir().join("session-members.json"),
+            &serde_json::json!({ &s.project: [{"name": "laptop", "by": "Pat", "at": 1}] }),
+        )
+        .unwrap();
+        bots::set_alias(store, "grok", "cht_grok").unwrap();
+        for (i, name) in ["eng1", "Fern", "laptop", "grok", "yoke"]
+            .iter()
+            .enumerate()
+        {
+            let text = format!("@{name} can you rebase #12?");
+            post_as_written(&s, &format!("a{i}"), 3_100, &text);
+            assert_eq!(tick(&s, 3_200, true).pending, 0, "{name}");
+        }
+        assert!(sends(&s.plow).is_empty());
+        // The same question asked of no agent is the person's.
+        post_as_written(&s, "o2", 4_000, ask);
+        tick(&s, 5_000, true);
+        assert_eq!(sends(&s.plow).len(), 1);
     }
 
     #[test]
@@ -2700,6 +2820,14 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         }))
         .unwrap();
         add(&s, &note);
+        // Nor is its note that it couldn't confirm the lead got it.
+        let unsure = serde_json::from_value(serde_json::json!({
+            "type":"posted", "id":"u", "at": 2_000 + 11 * 60_000 + 2,
+            "file":"send-unconfirmed-i.md",
+            "text":"<!-- yoke:urgent -->\nYoke couldn't confirm that AP got this message."
+        }))
+        .unwrap();
+        add(&s, &unsure);
         let snap = tick(&s, 2_000 + 12 * 60_000, true);
         assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
         assert_eq!(sends(&s.plow).len(), copies);
@@ -3121,7 +3249,7 @@ mod hands_feedback_tests {
             text: "<!-- yoke:quiet -->\nAdded to your Hands list.".into(),
             by_concierge: false,
         };
-        assert!(feedback("p", &[], &quiet).is_none());
+        assert!(feedback("p", &[], &quiet, &Names::default()).is_none());
         let urgent = Event::Posted {
             id: "urgent".into(),
             at: 2,
@@ -3129,7 +3257,22 @@ mod hands_feedback_tests {
             text: "<!-- yoke:needs-answer -->\nA decision cannot wait.".into(),
             by_concierge: false,
         };
-        assert!(feedback("p", &[], &urgent).is_some());
+        assert!(feedback("p", &[], &urgent, &Names::default()).is_some());
+    }
+
+    #[test]
+    fn a_note_that_a_message_may_not_have_arrived_stays_in_yoke_urgent_or_not() {
+        let note = crate::chat::unconfirmed_note("AD");
+        for text in [format!("<!-- yoke:urgent -->\n{note}"), note] {
+            let post = Event::Posted {
+                id: "n1".into(),
+                at: 1,
+                file: crate::chat::unconfirmed_file("m1"),
+                text,
+                by_concierge: false,
+            };
+            assert!(feedback("p", &[], &post, &Names::default()).is_none());
+        }
     }
 }
 

@@ -780,4 +780,18 @@ describe("the thread panel", () => {
       vi.stubGlobal("ResizeObserver", real);
     }
   });
+
+  it("counts as hiding the replies of a thread until it is open, and never the channel's own messages", async () => {
+    const attention = await import("../attention");
+    const from = vi.spyOn(attention, "channelsFrom");
+    const { to } = await start();
+    const { folded } = from.mock.calls.at(-1)![0];
+    // An answer, a reply, its answer; then what the channel itself shows, and a message that isn't here.
+    const each = () => ([["a", true], ["b", false], ["b", true], ["a", false], ["z", false], ["gone", false]] as const).map(([id, answer]) => folded!("p")(id, answer));
+    expect(each()).toEqual([true, true, true, false, false, false]);
+    await to("a");
+    expect(each()).toEqual([false, false, false, false, false, false]);
+    await to("z");
+    expect(each()).toEqual([true, true, true, false, false, false]);
+  });
 });

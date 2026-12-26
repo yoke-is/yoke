@@ -1,5 +1,6 @@
 // Reply threads, worked out from what each message quotes. A message that answers another carries a
 // quote of it (replyLogic.ts), so nothing else is stored: an older quoted reply is in a thread too.
+import { lineAbout } from "./imessageLogic";
 import { decodeReply, quoteText } from "./replyLogic";
 import { channelOf, type ChannelsView } from "./channelsLogic";
 import { isHelpTurn } from "./help";
@@ -9,7 +10,8 @@ import { goneFrom, isMine, type Author, type ChatEvent, type Turn } from "./thre
 /** One message with every delivery of it. */
 export type TurnGroup = [Turn, ...Turn[]];
 
-/** Page and draw one authored message at a time, while every recipient keeps its own turn. */
+/** Page and draw one authored message at a time, while every recipient keeps its own turn. `firstId`
+ *  also places what answers Yoke's note that a send may not have arrived: with that message. */
 export function groupTurns(turns: Turn[]) {
   const groups: TurnGroup[] = [];
   const byGroup = new Map<string, TurnGroup>();
@@ -24,6 +26,7 @@ export function groupTurns(turns: Turn[]) {
       if (t.group_id) byGroup.set(t.group_id, next);
       groups.push(next);
     }
+    if (t.unconfirmed) firstId.set(t.unconfirmed, (group ?? [t])[0].id);
   }
   return { groups, firstId };
 }
@@ -157,13 +160,13 @@ export const threadLinked = (id: string): string | null => (id.startsWith(THREAD
 
 const privates = new WeakMap<readonly ChatEvent[], Set<string>>();
 /** The messages only the host may see, by id, which no secret link may hold: their iMessages, and
- *  what quotes one. Yoke marks the first two in their text; an answer has its message's id. */
+ *  what quotes one, and the lines about either. Yoke marks the first two in their text; an answer has its message's id. */
 export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
   let ids = privates.get(events);
   if (ids) return ids;
   privates.set(events, (ids = new Set()));
   for (const e of events) {
-    if (e.type === "sent" && (e.text.includes("<!-- yoke:imessage") || ids.has(decodeReply(e.context)?.id ?? ""))) ids.add(e.id);
+    if (e.type === "sent" ? e.text.includes("<!-- yoke:imessage") || ids.has(decodeReply(e.context)?.id ?? "") : ids.has(lineAbout(e) ?? "")) ids.add(e.id);
   }
   return ids;
 }

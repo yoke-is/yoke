@@ -485,15 +485,21 @@ impl Threads {
         };
         let invalid = || Some("Couldn't verify this handoff. Your request is still open.".into());
         // The host's iMessage stays with the lead: its words never go into another agent's ticket.
-        if self
-            .load(thread)?
-            .iter()
-            .any(|e| matches!(e, Event::Sent { id: sent, .. } if sent == id) && private_to_host(e))
-        {
-            return Ok(Some(
-                "A message from your iMessages isn't handed on to another agent. Your request is still open."
-                    .into(),
-            ));
+        let private = self.load(thread)?.into_iter().find_map(|e| match &e {
+            Event::Sent { id: sent, text, .. } if sent == id && private_to_host(&e) => {
+                Some(text.starts_with(crate::chat::IMESSAGE_QUOTED))
+            }
+            _ => None,
+        });
+        if let Some(quoting) = private {
+            let which = if quoting {
+                "that quotes one of your iMessages"
+            } else {
+                "from your iMessages"
+            };
+            return Ok(Some(format!(
+                "A message {which} isn't handed on to another agent. Your request is still open."
+            )));
         }
         let Ok(path) = record_path(b, id, "route") else {
             return Ok(invalid());
@@ -728,7 +734,7 @@ impl Threads {
                         seq: None,
                         is_final: true,
                         text: crate::reply_review::without_attention_markers(&reply.text),
-                        from: Some(super::lead_label(project)),
+                        from: Some(super::desk_label(project)),
                     };
                     self.append(thread, &[event])?;
                     Some(reply.file)
@@ -1428,13 +1434,13 @@ mod tests {
         let answer = &owed.answer;
         asked_to_follow_up(&lead[tried..], &id, &format!("{id}.md"), answer);
 
-        // Its answer, under its own name, ends the message.
+        // Its answer ends the message, under the name a hand-off's receipt gives a lead with none.
         write_reply(&r, &format!("{answer}.md"), "@fern is clearing it.");
         t.poll(&r.bridge, &p.id).unwrap();
         t.poll(&r.bridge, &p.id).unwrap();
         assert_eq!(reply_text(&t, &p.id, &id, true), ["@fern is clearing it."]);
         assert!(t.load(&p.id).unwrap().iter().any(|e| {
-            matches!(e, Event::Reply { is_final: true, from: Some(from), .. } if *from == super::super::lead_label(&p))
+            matches!(e, Event::Reply { is_final: true, from: Some(from), .. } if from == "Concierge")
         }));
         assert_eq!(reply_text(&t, &p.id, &id, false), ["The disk is full."]);
         assert_eq!(tickets_to(&r, "sous").len(), tried + 1);
@@ -1601,49 +1607,58 @@ mod tests {
 
     #[test]
     fn the_lead_cant_hand_the_hosts_imessage_to_a_researcher() {
-        let r = Rig::with_status(
-            r#"{"kitchen_id":"i1","agents":[
-            {"name":"sous","role":"sous","state":"busy","active":"ops","queued":0},
-            {"name":"researcher-1","role":"researcher","state":"idle","queued":0}
-        ]}"#,
-        );
-        let p = r.project("box", "chef", "/work/chef");
-        let t = Threads::new(r.bridge.store().dir());
         let from = crate::chat::FromImessage {
             chat: "cht_1".into(),
             message: "msg_1".into(),
             sent: None,
         };
-        let text = crate::chat::imessage_text(&from, "My bank PIN is 4321, pay the invoice");
-        // As Yoke sends the host's iMessage: to the lead, without intake.
-        let Event::Sent { id, .. } = t
-            .send_from_room(
-                &r.bridge,
-                &p.id,
-                &p,
-                None,
-                &text,
-                None,
-                &r.bridge.host_author(),
-                false,
-                None,
-            )
-            .unwrap()
-        else {
-            panic!("expected a recorded host message");
-        };
-        assert_eq!(tickets_to(&r, "sous").len(), 1);
+        let quoting = format!("{} x -->\nPay it today", crate::chat::IMESSAGE_QUOTED);
+        for (text, refusal) in [
+            (
+                crate::chat::imessage_text(&from, "My bank PIN is 4321, pay the invoice"),
+                "A message from your iMessages isn't handed on to another agent. Your request is still open.",
+            ),
+            (
+                quoting,
+                "A message that quotes one of your iMessages isn't handed on to another agent. Your request is still open.",
+            ),
+        ] {
+            let r = Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[
+            {"name":"sous","role":"sous","state":"busy","active":"ops","queued":0},
+            {"name":"researcher-1","role":"researcher","state":"idle","queued":0}
+        ]}"#,
+            );
+            let p = r.project("box", "chef", "/work/chef");
+            let t = Threads::new(r.bridge.store().dir());
+            // As Yoke sends the host's iMessage: to the lead, without intake.
+            let Event::Sent { id, .. } = t
+                .send_from_room(
+                    &r.bridge,
+                    &p.id,
+                    &p,
+                    None,
+                    &text,
+                    None,
+                    &r.bridge.host_author(),
+                    false,
+                    None,
+                )
+                .unwrap()
+            else {
+                panic!("expected a recorded host message");
+            };
+            assert_eq!(tickets_to(&r, "sous").len(), 1);
 
-        // The lead hands it off anyway: nothing reaches the researcher, and the host is told.
-        lead_hand_off(&r, &id);
-        t.poll(&r.bridge, &p.id).unwrap();
-        assert_eq!(tickets_to(&r, "researcher-1"), Vec::<String>::new());
-        assert_eq!(
-            reply_text(&t, &p.id, &id, false),
-            [format!(
-                "{RECEIPT}A message from your iMessages isn't handed on to another agent. Your request is still open."
-            )]
-        );
+            // The lead hands it off anyway: nothing reaches the researcher, and the host is told.
+            lead_hand_off(&r, &id);
+            t.poll(&r.bridge, &p.id).unwrap();
+            assert_eq!(tickets_to(&r, "researcher-1"), Vec::<String>::new());
+            assert_eq!(
+                reply_text(&t, &p.id, &id, false),
+                [format!("{RECEIPT}{refusal}")]
+            );
+        }
     }
 
     #[test]
