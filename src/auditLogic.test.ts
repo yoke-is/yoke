@@ -43,6 +43,7 @@ describe("audit log rows", () => {
     expect(auditRows({ broken_at: null, entries: [entry({})] })[0].terms).toBe("");
     expect(linkText("reaction:r1:message|m1")).toBe("Reaction r1:message|m1");
     expect(linkText("task:my-app-7k2.4")).toBe("task-7k2.4");
+    expect(linkText("epic:my-app-7k2")).toBe("epic-7k2");
   });
 
   it("leaves out the project's own id, which older entries end in, and names another project", () => {

@@ -102,6 +102,53 @@ it("makes no pill of another project's agent in a reply, a steer or an interrupt
   expect(here.pills()).toEqual(["vale", "vale", "Concierge"]);
 });
 
+it("makes no pill of a person whose name an agent shares, wherever the entry names them", async () => {
+  state.status.set("p", { agents: [agent("Iris", "idle"), agent("vale", "idle"), agent("Iris-2", "idle")] });
+  const person = (name: string) => ({ name, kind: "person" });
+  const asked = await open(entry({ action: "Iris Chen asked vale in p", actor: person("Iris Chen"), requester: "Iris Chen", agent: "vale", agent_owner: { name: "Iris Ito" }, first_asked_by: "Iris", accountable: "Iris Ode" }));
+  expect(asked.pills()).toEqual(["vale", "vale"]);
+  expect(asked.el.querySelector(".audit-action")?.textContent).toBe("Iris Chen asked vale");
+  expect(asked.el.querySelector(".audit-who")?.textContent).toBe("By Iris Chen · Agent vale (Iris Ito's agent) · Task: Not known · First asked by: Iris · Accountable: Iris Ode");
+  const approved = await open(entry({ kind: "approval", action: "DROdio approved vale working on this for Iris Chen", actor: person("DROdio"), requester: "Iris Chen", agent: "vale" }));
+  expect(approved.pills()).toEqual(["vale", "vale"]);
+  const yolo = await open(entry({ kind: "approval", action: "Approved automatically: Iris answering Iris Chen", actor: { name: "Iris", kind: "agent" }, requester: "Iris Chen", agent: "Iris" }));
+  expect(yolo.pills()).toEqual(["Iris", "Iris"]);
+  const longer = await open(entry({ action: "Iris asked Iris-2 in p", actor: person("Iris"), requester: "Iris", agent: "Iris-2" }));
+  expect(longer.pills()).toEqual(["Iris-2", "Iris-2"]);
+  // The sentence can't say which vale is the agent; the line under it does.
+  const same = await open(entry({ action: "vale asked vale in p", actor: person("vale"), requester: "vale", agent: "vale" }));
+  expect(same.el.querySelector(".audit-action .agent-pill")).toBeNull();
+  expect(same.el.querySelector(".audit-who")?.textContent).toBe("By vale · Agent vale · Task: Not known · First asked by: Not known · Accountable: Not known");
+  expect(same.pills()).toEqual(["vale"]);
+});
+
+it("keeps the pills of agents that wrote, whoever is Accountable", async () => {
+  const { pills } = await open(entry({ kind: "agent_message", action: "dragon wrote to sous", actor: { name: "dragon", kind: "agent" }, agent: "dragon", requester: "dragon", accountable: "dragon", link: "agent:c1" }));
+  expect(pills()[0]).toBe("dragon");
+  expect(pills().filter((x) => x === "dragon")).toHaveLength(2);
+});
+
+it("makes no pill of an agent an Owner offered, from the ask to its end", async () => {
+  const bo = { name: "Bo", kind: "person" };
+  const offer = { agent: "vale", requester: "Bo" };
+  const { el, pills } = await open(
+    entry({ ...offer, kind: "request", action: "Bo asked to let their agent vale join", actor: bo, link: "message:o1" }),
+    entry({ ...offer, kind: "approval", action: "DROdio approved their agent vale joining for Bo", link: "message:o1" }),
+    entry({ ...offer, kind: "denial", action: "DROdio denied their agent vale joining for Bo", link: "message:o2" }),
+    entry({ ...offer, kind: "request", action: "Bo asked to let their agent vale join", actor: bo, link: "message:o3" }),
+    entry({ ...offer, kind: "withdrawal", action: "Withdrawn: Bo took their agent back", actor: bo, link: "message:o3" }),
+    entry({ agent: "vale", kind: "join", action: "Bo brought their own agent vale, which runs on their Mac", actor: bo, link: undefined }),
+  );
+  expect(el.querySelectorAll(".audit-row")).toHaveLength(6);
+  expect(pills()).toEqual([]);
+  // The host's own vale keeps its pill, in an entry with no link too.
+  const own = await open(
+    entry({ agent: "vale", kind: "join", action: "Bo brought their own agent vale, which runs on their Mac", actor: bo, link: undefined }),
+    entry({ agent: "vale", kind: "start", action: "Started vale on this Mac's node; Stop it ends it", link: undefined }),
+  );
+  expect(own.pills()).toEqual(["vale", "vale"]);
+});
+
 it("shows a Plow agent's words without its marks too", async () => {
   words = text("<!-- yoke:needs-answer -->\nOn it.");
   const { el } = await open(entry({ kind: "bot", action: "@ap replied", actor: { name: "ap", kind: "agent" }, link: "bot:b1", output: "sha256:1" }));

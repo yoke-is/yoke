@@ -43,10 +43,17 @@ export interface AuditLog {
   broken_at: number | null;
 }
 
+/** A stretch of an entry's words. `agents`: it may name agents; otherwise it is a person's name or
+ *  plain words, even when an agent is called the same. */
+export interface Run { text: string; agents: boolean }
+
 export interface AuditRow {
   id: string;
   at: number;
   action: string;
+  /** `action` and `who`, split where they may name agents. */
+  actionRuns: Run[];
+  whoRuns: Run[];
   /** Who acted, whose agent and who asked, as far as known; then the task, who first asked for it
    *  and who is Accountable, each "Not known" when the entry doesn't say. */
   who: string;
@@ -56,7 +63,7 @@ export interface AuditRow {
   link: string;
   /** Where it happened, as the end of `action`'s sentence: " in Dragon Swarm", or "". */
   place: string;
-  /** It names an agent of another project. */
+  /** It names an agent that isn't this project's own: another project's, or one an Owner offered. */
   elsewhere: boolean;
   /** Whose agent it names isn't recorded: it may be another project's. */
   unsure: boolean;
@@ -99,6 +106,42 @@ function placed(e: AuditEntry, projectName: (id: string) => string | undefined):
   return { action, place: to[0], elsewhere: false };
 }
 
+/** An Owner's own agent joining, which runs on their Mac: the ask, the host's answer, or its arrival. */
+const offers = (e: AuditEntry) => !!e.agent && (e.action.includes(` their agent ${e.agent} join`) || e.action.includes(` their own agent ${e.agent},`));
+
+/** `action` split at the names of the people it is about. A person and an agent called the same
+ *  both stay text, since the sentence can't say which is which; `who` still names the agent. */
+function actionRuns(e: AuditEntry, action: string): Run[] {
+  const byAgent = e.actor.kind === "agent";
+  // An agent that wrote or asked is its own requester; one that a message was let through to isn't.
+  const people = new Set([byAgent ? "" : e.actor.name, byAgent && e.kind !== "approval" ? "" : e.requester ?? ""].filter(Boolean));
+  if (!people.size) return [{ text: action, agents: true }];
+  // Longest first, so a person Iris isn't found inside the agent Iris-2.
+  const names = [...new Set([...people, ...(e.agent ? [e.agent] : [])])].sort((a, b) => b.length - a.length);
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])(${names.map((n) => n.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")).join("|")})(?![\\p{L}\\p{N}])`, "u");
+  const runs: Run[] = [];
+  for (const text of action.split(pattern)) {
+    const agents = !people.has(text);
+    const last = runs.at(-1);
+    if (last?.agents === agents) last.text += text;
+    else if (text) runs.push({ text, agents });
+  }
+  return runs;
+}
+
+/** Who acted, whose agent and who asked; then the task, who first asked for it and who is Accountable. */
+function whoRuns(e: AuditEntry): Run[] {
+  const words = (text: string): Run => ({ text, agents: false });
+  const owner = e.agent_owner?.name;
+  const parts: Run[][] = [];
+  if (e.actor.name) parts.push([words("By "), { text: e.actor.name, agents: e.actor.kind === "agent" }]);
+  if (e.agent && (e.agent !== e.actor.name || e.actor.kind !== "agent")) parts.push([words("Agent "), { text: e.agent, agents: true }, ...(owner ? [words(` (${owner}'s agent)`)] : [])]);
+  else if (e.agent && owner) parts.push([words(`${owner}'s agent`)]);
+  if (e.requester && e.requester !== e.actor.name) parts.push([words(`Asked by ${e.requester}`)]);
+  parts.push([words(`Task: ${e.task || NOT_KNOWN}`)], [words(`First asked by: ${e.first_asked_by || NOT_KNOWN}`)], [words(`Accountable: ${e.accountable || NOT_KNOWN}`)]);
+  return parts.flatMap((p, i) => (i ? [words(" · "), ...p] : p));
+}
+
 export function approvalText(a: Approval | undefined): string {
   if (!a) return "";
   switch (a.mode) {
@@ -123,8 +166,8 @@ export function linkText(link: string | undefined): string {
   if (!link) return "";
   const [kind, ...rest] = link.split(":");
   const id = rest.join(":");
-  // A task goes by the name people see, not the tracker's own prefix.
-  if (kind === "task") return `task-${id.slice(id.lastIndexOf("-") + 1)}`;
+  // A task or epic goes by the name people see, not the tracker's own prefix.
+  if (kind === "task" || kind === "epic") return `${kind}-${id.slice(id.lastIndexOf("-") + 1)}`;
   const word = { message: "Message", agent: "Agent message", posted: "Post", bot: "Bot line", reaction: "Reaction" }[kind] ?? kind;
   return `${word} ${id}`;
 }
@@ -135,24 +178,19 @@ const NOT_KNOWN = "Not known";
 export function auditRows(log: AuditLog, projectName: (id: string) => string | undefined = () => undefined): AuditRow[] {
   // A reply names an agent of the project its message went to.
   const sent = new Map(log.entries.filter((e) => e.kind === "message" || e.kind === "notice").map((e) => [e.link, placed(e, projectName).elsewhere]));
+  // A withdrawn offer doesn't say it was one; it links to what the ask did.
+  const offered = new Set(log.entries.filter((e) => e.link && offers(e)).map((e) => e.link));
   return log.entries.map((e) => {
-    const agent = e.agent ? `${e.agent}${e.agent_owner?.name ? ` (${e.agent_owner.name}'s agent)` : ""}` : "";
-    const who = [
-      e.actor.name ? `By ${e.actor.name}` : "",
-      !e.agent ? "" : e.agent !== e.actor.name ? `Agent ${agent}` : e.agent_owner?.name ? `${e.agent_owner.name}'s agent` : "",
-      e.requester && e.requester !== e.actor.name ? `Asked by ${e.requester}` : "",
-      `Task: ${e.task || NOT_KNOWN}`,
-      `First asked by: ${e.first_asked_by || NOT_KNOWN}`,
-      `Accountable: ${e.accountable || NOT_KNOWN}`,
-    ].filter(Boolean).join(" · ");
+    const by = whoRuns(e);
+    const who = by.map((r) => r.text).join("");
     const terms = [approvalText(e.approval), CREDENTIAL[e.credential] ?? ""].filter(Boolean).join(" · ");
     const message = linkedMessage(e.link);
     const byAgent = !!message && (!!message.agents || !!message.posted || e.kind === "reply" || (e.kind === "bot" && e.actor.kind === "agent") || /^reaction:[^:]*:reply\|/.test(e.link ?? ""));
     const at = placed(e, projectName);
-    const elsewhere = at.elsewhere || (e.kind === "reply" && sent.get(e.link) === true);
+    const elsewhere = at.elsewhere || (e.kind === "reply" && sent.get(e.link) === true) || offers(e) || offered.has(e.link);
     // Older steers and interruptions, and agents' own chat, keep only the agent's name.
     const unsure = !!message?.agents || (e.kind === "reply" ? !sent.has(e.link) : ["steer", "interrupt"].includes(e.kind) && at.action === e.action);
-    return { id: e.id, at: e.at, ...at, elsewhere, unsure, who, terms, link: linkText(e.link), message, words: !!message && e.kind !== "interrupt", byAgent };
+    return { id: e.id, at: e.at, ...at, actionRuns: actionRuns(e, at.action), whoRuns: by, elsewhere, unsure, who, terms, link: linkText(e.link), message, words: !!message && e.kind !== "interrupt", byAgent };
   }).reverse();
 }
 
