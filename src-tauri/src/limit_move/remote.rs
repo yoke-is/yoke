@@ -137,6 +137,8 @@ pub struct Remote<'a> {
     launchers: RefCell<BTreeMap<String, Vec<String>>>,
     /// The projects whose kitchen there can't start an agent on another account, as last read.
     stuck: RefCell<BTreeSet<String>>,
+    /// The projects the last read got an answer about; the others' agents are left out of it.
+    answered: RefCell<BTreeSet<String>>,
 }
 
 impl<'a> Remote<'a> {
@@ -154,6 +156,7 @@ impl<'a> Remote<'a> {
             threads: None,
             launchers: RefCell::default(),
             stuck: RefCell::default(),
+            answered: RefCell::default(),
         }
     }
 
@@ -163,6 +166,11 @@ impl<'a> Remote<'a> {
             threads: Some(threads),
             ..self
         }
+    }
+
+    /// Whether the last read got an answer from `project`'s swarm.
+    pub(super) fn answered(&self, project: &str) -> bool {
+        self.answered.borrow().contains(project)
     }
 
     fn live(&self) -> Live<'a> {
@@ -319,6 +327,8 @@ impl Mover for Remote<'_> {
         let config = self.sh(KITCHEN_JSON.into(), crate::bridge::CALL_TIMEOUT)?;
         let mut cooks = Vec::new();
         let mut stuck = BTreeSet::new();
+        let mut answered = BTreeSet::new();
+        self.answered.borrow_mut().clear();
         let mut statuses = Vec::new();
         let projects = store.load_projects()?.unwrap_or_default();
         for p in projects.iter().filter(|p| p.kitchen.host == self.host) {
@@ -343,6 +353,7 @@ impl Mover for Remote<'_> {
                 // for its runtime; their readings still count.
                 None => continue,
             }
+            answered.insert(p.id.clone());
             for a in st.agents {
                 let lead = a.role == "sous";
                 let paused = a.paused.as_deref().is_some_and(is_limit_pause);
@@ -359,6 +370,7 @@ impl Mover for Remote<'_> {
             remote_accounts(&self.host, &config.stdout, &statuses, super::now_secs());
         *self.launchers.borrow_mut() = launchers;
         *self.stuck.borrow_mut() = stuck;
+        *self.answered.borrow_mut() = answered;
         Ok((cooks, accts, self.me.clone()))
     }
 
@@ -367,6 +379,10 @@ impl Mover for Remote<'_> {
             return Err(failed("Stop is on"));
         }
         let _move = MOVE.lock().unwrap_or_else(|e| e.into_inner());
+        // Another move can hold the lock for minutes.
+        if self.stopped() {
+            return Err(failed("Stop is on"));
+        }
         TRIED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -414,10 +430,10 @@ impl Mover for Remote<'_> {
         {
             return Err(failed("the agent's state changed"));
         }
-        let can = b
-            .kitchen_call(&k.host, &k.name, &["hire", "--help"])
-            .is_ok_and(|h| h.contains("--account"));
-        if !can {
+        let Ok(help) = b.kitchen_call(&k.host, &k.name, &["hire", "--help"]) else {
+            return Err(failed(&format!("Kitchen on {} didn't answer", self.host)));
+        };
+        if !help.contains("--account") {
             return Err(failed(&format!(
                 "Kitchen on {} can't start an agent on another account; update Kitchen there",
                 self.host
@@ -823,6 +839,65 @@ mod tests {
         );
         assert!(said.unwrap().unwrap().contains("already used"));
         assert!(hires(&rig).is_empty());
+    }
+
+    #[test]
+    fn a_kitchen_that_doesnt_answer_isnt_said_to_have_lost_the_agent_or_to_need_an_update() {
+        let (rig, p) = remote_rig(true);
+        ready_after_hire(&rig);
+        let last = moved(next(&rig, "button"));
+        crate::owners::tests::sign_in_again(rig.bridge.store(), &p.id, "eng1-moved", "other");
+        rig.kitchen_cases("  status) exit 1 ;;");
+        let stop = stop(&rig);
+        let e = super::super::undo_last(&rig.bridge, &stop, &p.id, "eng1").unwrap_err();
+        assert!(
+            e.to_string().contains("the swarm on box didn't answer"),
+            "{e}"
+        );
+        // Nor when it stops answering between the read and the move.
+        fs::remove_file(rig.dir.path().join("retired")).unwrap();
+        fs::remove_file(rig.dir.path().join("hired")).unwrap();
+        ready_after_hire(&rig);
+        fs::write(rig.dir.path().join("hire-help-fails"), "").unwrap();
+        crate::owners::hired(rig.bridge.store(), &p.id, "eng1", Some(me())).unwrap();
+        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+        let Err(e) = remote.apply(&last, "button") else {
+            panic!("moved without an answer");
+        };
+        assert!(
+            e.to_string().contains("Kitchen on box didn't answer"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_stop_pressed_while_another_move_runs_asks_that_mac_nothing() {
+        let (rig, p) = remote_rig(true);
+        let stop = std::sync::Arc::new(stop(&rig));
+        let m = Move {
+            project: p.id.clone(),
+            cook: "eng1".into(),
+            from: "work".into(),
+            from_label: "box: work".into(),
+            to: "spare".into(),
+            to_label: "box: spare".into(),
+            active: None,
+            renamed: None,
+            at_percent: None,
+        };
+        let other_move = MOVE.lock().unwrap_or_else(|e| e.into_inner());
+        let said = std::thread::scope(|s| {
+            let waiting = s.spawn(|| {
+                let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+                remote.apply(&m, "button").err().map(|e| e.to_string())
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            stop.stop("test");
+            drop(other_move);
+            waiting.join().unwrap()
+        });
+        assert!(said.unwrap().contains("Stop is on"));
+        assert!(rig.calls().is_empty(), "{:?}", rig.calls());
     }
 
     /// `remote_rig` on a Mac whose runtime can't start an agent on another account.

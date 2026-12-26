@@ -1546,7 +1546,15 @@ pub fn undo_last(
         return move_back(&live, &last.moved);
     }
     let there = Remote::new(b, stop, &p.kitchen.host, crate::owners::current(b));
-    move_back(&there, &last.moved)
+    let out = move_back(&there, &last.moved);
+    // An agent it couldn't read about isn't one that left its account.
+    if out.is_err() && !there.answered(project) {
+        return Err(failed(&format!(
+            "the swarm on {} didn't answer",
+            p.kitchen.host
+        )));
+    }
+    out
 }
 
 /// Where a move that didn't happen leaves its agent.
