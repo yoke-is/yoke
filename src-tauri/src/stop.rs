@@ -749,11 +749,9 @@ impl Stop {
                     // one-shot: one suspend per kitchen of this host
                     std::thread::scope(|scope| {
                         for m in mine {
-                            // The id a listing gave it before, or else its name.
-                            let known = m.id.as_ref().and_then(|id| pick(&listed, id));
-                            let info = known.or_else(|| pick(&listed, &m.name));
+                            let listed = &listed;
                             // one-shot: suspends one kitchen, bounded by SUSPEND_TIMEOUT
-                            scope.spawn(move || self.suspend_one(k, m, info));
+                            scope.spawn(move || self.suspend_one(k, m, listed));
                         }
                     });
                 });
@@ -761,14 +759,27 @@ impl Stop {
         });
     }
 
-    fn suspend_one(&self, k: &dyn Kitchens, m: &KitchenStop, info: Option<KitchenInfo>) {
+    /// Suspend the kitchen of `m`: the one with its id once that is known, and only before then
+    /// the one its name means.
+    fn suspend_one(&self, k: &dyn Kitchens, m: &KitchenStop, listed: &[KitchenInfo]) {
         if m.name.is_empty() {
             let why = format!("Yoke couldn't find this project's swarm on {}", m.host);
             self.record(m, None, None, Outcome::Unreachable, Some(why));
             return;
         }
+        let named = pick(listed, &m.name);
+        let info = match &m.id {
+            Some(id) => listed.iter().find(|i| i.id == *id).cloned(),
+            None => named.clone(),
+        };
         let Some(info) = info else {
-            // Nothing by that name on its host: nothing of it runs.
+            if named.is_some_and(|i| i.running) {
+                // Not the one this stop knows, so not its to suspend, nor to call stopped.
+                let why = format!("other agents with this name run on {} now", m.host);
+                self.record(m, None, None, Outcome::Running, Some(why));
+                return;
+            }
+            // Nothing of it on its host: nothing of it runs.
             let why = format!("not found on {}", m.host);
             self.record(
                 m,
@@ -1003,10 +1014,7 @@ impl Stop {
             .get()
             .map(|kitchens| (kitchens, kitchens.list(&k.host)))
         {
-            Some((kitchens, Ok(listed))) => {
-                let info = listed.into_iter().find(|i| i.id == id);
-                self.suspend_one(&**kitchens, &row, info);
-            }
+            Some((kitchens, Ok(listed))) => self.suspend_one(&**kitchens, &row, &listed),
             Some((_, Err(e))) => {
                 self.record(&row, None, None, Outcome::Unreachable, Some(e.to_string()))
             }
@@ -3215,6 +3223,34 @@ mod tests {
             result_of(&s, "chef"),
             (Some(Before::Running), Outcome::Suspended)
         );
+    }
+
+    #[test]
+    fn retry_leaves_a_namesake_alone_once_the_recorded_kitchen_is_gone() {
+        for running in [true, false] {
+            let fake = Arc::new(Fake::with(&[("mini", "chef")], &[]));
+            let d = tempfile::tempdir().unwrap();
+            let s = stop_with(d.path(), &fake);
+            s.stop("key");
+            until("the pass ended", || s.state().settled);
+            let chef = kref("mini", "chef");
+            assert_eq!(s.suspend_started(&chef, "k1"), Some(Outcome::Unreachable));
+            let namesake = vec![info("k2", "chef", running)];
+            fake.hosts.lock().unwrap().insert("mini".into(), namesake);
+            s.stop("key");
+            until("Retry ended", || s.state().settled);
+            assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+            let row = s.state().kitchens.remove(0);
+            assert_eq!(row.id.as_deref(), Some("k1"));
+            // One that runs isn't called stopped.
+            let expected = if running {
+                Outcome::Running
+            } else {
+                Outcome::Suspended
+            };
+            assert_eq!(row.result, expected);
+            assert!(!row.reopens());
+        }
     }
 
     #[test]
