@@ -230,7 +230,7 @@ fn switch_within(
     };
     log(b, project, end, &was, model);
     saved?;
-    let kept = "The Concierge couldn't start on that model, ";
+    let kept = "The Concierge didn't start on that model, ";
     Err(match end {
         End::Already | End::Switched => return Ok(Switch::Done),
         End::Restarting => return Ok(Switch::Pending),
@@ -248,11 +248,11 @@ fn log(b: &KitchenBridge, project: &Project, end: End, was: &str, model: &str) {
         End::Already => return,
         End::Switched => "done",
         End::Restarting => "it was still restarting",
-        End::Kept => "it couldn't start on that, so it stayed on the model it had",
-        End::AskedBack => "it couldn't start on that, so it was asked back on the model it had",
-        End::Down => "it couldn't start on that, nor again on the model it had",
+        End::Kept => "it didn't start on that, so it stayed on the model it had",
+        End::AskedBack => "it didn't start on that, so it was asked back on the model it had",
+        End::Down => "it didn't start on that, nor again on the model it had",
         End::Stopped => {
-            "it couldn't start on that, and everything was stopped before it was asked back"
+            "it didn't start on that, and everything was stopped before it was asked back"
         }
         End::Unknown => "no answer, so it may have changed",
     };
@@ -263,7 +263,7 @@ fn log(b: &KitchenBridge, project: &Project, end: End, was: &str, model: &str) {
         id: None,
     };
     let action =
-        format!("Restarted the Concierge to change its model from {was} to {model}: {how}");
+        format!("Asked the Concierge to restart and change its model from {was} to {model}: {how}");
     let fact = crate::audit::Fact::new(now_secs(), "concierge_model", action, host);
     let shared = sharing(b.store(), project).unwrap_or_default();
     for p in shared.iter().chain([project]) {
@@ -501,8 +501,8 @@ mod tests {
         assert_eq!(
             logged(&rig, &p),
             [
-                "Restarted the Concierge to change its model from default to opus: done",
-                "Restarted the Concierge to change its model from opus to default: done",
+                "Asked the Concierge to restart and change its model from default to opus: done",
+                "Asked the Concierge to restart and change its model from opus to default: done",
             ]
         );
     }
