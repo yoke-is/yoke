@@ -285,6 +285,23 @@ fn refused_before_queueing(detail: &str) -> bool {
         || detail.contains("ERR_KITCHEN unknown cook ")
 }
 
+/// Whether ssh says it never got in, so the command it was given didn't run. Anything else it says,
+/// such as a connection that closed, can come after the command ran.
+fn never_connected(said: &str) -> bool {
+    [
+        "connect to host",
+        "Could not resolve hostname",
+        "Permission denied",
+        "Too many authentication failures",
+        "Host key",
+        HOST_KEY_UNCONFIRMED,
+        "kex_exchange_identification",
+        "banner exchange",
+    ]
+    .iter()
+    .any(|words| said.contains(words))
+}
+
 /// What the chief of staff is told when the human cancels message `id`: the
 /// message quoted (its start, if long) so it can tell which ticket that was.
 pub(crate) fn cancel_notice(
@@ -2285,10 +2302,6 @@ impl KitchenBridge {
         crate::remote_recovery::running(self)
             .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
         self.queue_message(&kitchen, cook, id, body)
-            .map_err(|error| match error {
-                BridgeError::Unreachable(detail) => BridgeError::Unconfirmed(detail),
-                other => other,
-            })
     }
 
     fn queue_message(
@@ -2304,6 +2317,7 @@ impl KitchenBridge {
             .map_err(|e| match e {
                 BridgeError::Failed(d) if refused_before_queueing(&d) => BridgeError::Failed(d),
                 BridgeError::Failed(d) | BridgeError::Timeout(d) => BridgeError::Unconfirmed(d),
+                BridgeError::Unreachable(d) if !never_connected(&d) => BridgeError::Unconfirmed(d),
                 e => e,
             })?;
         Ok(Sent {
@@ -6025,6 +6039,17 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             // This Mac's own scripts get the same fake HOME as the fake remote host.
             bridge.local_home = Some(d.to_path_buf());
             Rig { dir, bridge }
+        }
+
+        /// Yoke already knows where `host` keeps its tools: where `box` does, with its kitchen at
+        /// `kitchen` when given.
+        pub(crate) fn tools_known_on(&self, host: &str, kitchen: Option<&str>) {
+            let mut config = self.bridge.config.lock().unwrap();
+            let mut tools = config.remote_tools["box"].clone();
+            if let Some(kitchen) = kitchen {
+                tools.kitchen = Some(kitchen.into());
+            }
+            config.remote_tools.insert(host.into(), tools);
         }
 
         pub(crate) fn review_replies(&self) {
