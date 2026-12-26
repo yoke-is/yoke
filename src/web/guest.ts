@@ -2,7 +2,7 @@ import { encode as encodeBytes, parseKey, validId, seal, open } from './seal';
 import { parseInvitePath } from '../invitePath';
 import { BrowserStore, RoomChangedError, takeFallback, type RoomRecord, type Pending } from './store';
 import { askBody, isKeywrap, unwrap } from './keywrap';
-import { isLibrary, LibraryAsks, LIBRARY_OFFLINE, type LibraryAsk } from './library';
+import { HOST_UPDATE, isLibrary, LibraryAsks, LIBRARY_OFFLINE, NO_ANSWER, NOT_AN_ASK, OTHER_REPLY, type LibraryAsk } from './library';
 import { channelRefusal, channelsView, noteJoined, readsDue, readsFrame, takeHandout, takePrivate } from './channels';
 import { GENERAL } from '../channelsLogic';
 import { NO_NAME } from '../peopleMentionLogic';
@@ -13,6 +13,7 @@ import { isCanvasCursor, isCanvasCursorFromHost, isCanvasPart } from '../canvas/
 
 const HOST_ASK_TIMEOUT = 20_000;
 const HOST_NO_ANSWER = "The owner's Yoke didn't answer. It has to be open and online for this; try again.";
+const CHANNELS_TOO_OLD = "The owner's Yoke needs an update before you can join or leave a channel.";
 const MEMBER_OWNER_ONLY = "Only an Admin can see who's here.";
 type AskAck = { status?: unknown; reply?: unknown; error?: unknown };
 /** A connection that ends this soon after the host was told something may have lost it. */
@@ -445,14 +446,25 @@ export class GuestRoom {
 
   /** Joins public channel `channel`, or leaves it, which undoes it (`set_joined` in guest.rs). */
   async setJoined(channel: string, join: boolean) {
-    // The relay carries no ask of a Viewer's.
-    if (this.record.access === 'viewer') throw new Error("A Viewer can read every public channel, but can't join or leave one.");
-    const joined = await this.askHost({ do: join ? 'join_channel' : 'leave_channel', channel },
+    const joined = this.record.access === 'viewer' ? await this.viewerJoined(channel, join) : await this.askHost({ do: join ? 'join_channel' : 'leave_channel', channel },
       answer => answer?.channel?.channel === channel && typeof answer.channel.joined === 'boolean' ? answer.channel.joined as boolean : undefined,
-      { tooOld: "The owner's Yoke needs an update before you can join or leave a channel.",
+      { tooOld: CHANNELS_TOO_OLD,
         failed: "The owner's Yoke couldn't change who is in that channel. Try again.",
         unreadable: "The owner's Yoke answered with something else; try again." });
     if (await this.save(record => noteJoined(record, channel, joined))) this.env.changed();
+  }
+
+  /** A Viewer's join or leave, which goes the way a Library ask does: the relay carries no `send` of
+   *  theirs. The Library's own words for a failure would talk of the Library. */
+  private async viewerJoined(channel: string, join: boolean): Promise<boolean> {
+    const reply = await this.askLibrary({ op: 'channel', channel, join }).catch((e: Error) => {
+      if (e.message === HOST_UPDATE || NOT_AN_ASK.test(e.message)) throw new Error(CHANNELS_TOO_OLD);
+      if (e.message === LIBRARY_OFFLINE || e.message === NO_ANSWER) throw new Error(HOST_NO_ANSWER);
+      throw e;
+    });
+    const { op, channel: done, joined } = reply.header;
+    if (op !== 'channel' || done !== channel || typeof joined !== 'boolean') throw new Error(OTHER_REPLY);
+    return joined;
   }
 
   /** Asks the host's app to do `ask` for this person and gives what `read` makes of its answer,
