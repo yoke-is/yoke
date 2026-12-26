@@ -104,46 +104,53 @@ fn plain_sentences(words: &str) -> Vec<&str> {
     words.split(['.', '!', '?', '\n']).map(str::trim).collect()
 }
 
-/// What may come before the request in its sentence: a greeting, "can you", "please", a name.
-const LEAD: &str = r"(?i)^(?:(?:hi|hey|hello|ok|okay|yes|please|pls|and|then|now|also|can|could|would|will|(?:need|want)\s+you\s+to|you|i|we|i['’]d|we['’]d|@[\w-]+)[\s,]+)*";
-
-/// Whether `sentence` asks for a link anyone can open: "make me a public link", "send a link to it
-/// that anyone can open", "make the link public".
-fn asks_for_public_link(sentence: &str) -> bool {
-    static ASK: LazyLock<Regex> = LazyLock::new(|| {
-        let ask = r"(?:make|send|give|get|create|share|need|want|like)\s+(?:me\s+|us\s+)?(?:an?\s+|the\s+)?";
+/// What a sentence of the host's asks for, when the whole of it is a request for a link anyone can
+/// open ("make me a public link", "I'd like a link to that task that anyone can open, please",
+/// "make the link public"): whether it also asks for Hide sensitive data off. None for any other
+/// sentence: nothing may come before or after the request but what is listed here.
+fn public_link_request(sentence: &str) -> Option<bool> {
+    static REQUEST: LazyLock<Regex> = LazyLock::new(|| {
+        let ask = r"(?:{do}(?:make|send|give|get|create|share)\s+(?:me\s+|us\s+)?|{hail}(?:i|we)(?:\s+(?:need|want|would\s+like)|['’]d\s+like)\s+)(?:an?\s+|the\s+)?";
         let link = r"(?:secret\s+|share\s+|shareable\s+)?link";
-        let anyone = r"(?:any ?one|any ?body)(?:\s+with\s+(?:it|the\s+link))?\s+can\s+(?:open|see|view|read|use)";
-        Regex::new(&format!(
-            r"{LEAD}(?:{ask}public\s+{link}\b|{ask}{link}\s(?:.{{0,60}}\s)?{anyone}(?:\s+it)?(?:$|,|\s+(?:to|for|with|and|please)\b)|make\s+(?:the|that|this)\s+link\s+public\b)"
+        let item = r"(?:\s+(?:to|for)\s+(?:it|this|that|them|these|those|(?:msg|task|epic)-[\w.-]*\w|(?:this|that|the|your|my|our)\s+(?:[\w-]+\s+){0,3}(?:message|post|update|report|task|epic)))?";
+        let anyone = r"\s+(?:that\s+|which\s+|so\s+)?(?:any ?one|any ?body)(?:\s+with\s+(?:it|the\s+link))?\s+can\s+(?:open|see|view|read|use)(?:\s+it)?";
+        let off = r"(?:,?\s+(?:with|and)\s+(?P<off>hide\s+sensitive\s+data\s+(?:turned\s+|switched\s+)?off|(?:turn|switch)\s+off\s+hide\s+sensitive\s+data))?";
+        whole(&format!(
+            r"(?:{ask}public\s+{link}{item}|{ask}{link}{item}{anyone}{item}|{{do}}make\s+(?:the|that|this)\s+link\s+public){off}"
         ))
-        .unwrap()
     });
-    ASK.is_match(sentence)
+    let request = REQUEST.captures(sentence)?;
+    Some(request.name("off").is_some())
+}
+
+/// `request` as a whole sentence, where `{hail}` stands for a greeting and a name before it, and
+/// `{do}` for those and "can you" or the like.
+fn whole(request: &str) -> Regex {
+    let hail = r"(?:@?[\w-]+,\s+)?(?:(?:hi|hey|hello|ok|okay|yes|please|pls|and|then|now|also|@[\w-]+)[\s,]+)*";
+    let you = r"(?:(?:(?:can|could|would|will)\s+you|(?:i\s+(?:need|want)|i['’]d\s+like)\s+you\s+to)\s+(?:please\s+)?)?";
+    let request = (request.replace("{do}", &format!("{hail}{you}"))).replace("{hail}", hail);
+    Regex::new(&format!(
+        r"(?i)^{request}(?:,?\s+(?:please|pls|thanks|too|now))*$"
+    ))
+    .unwrap()
 }
 
 /// Whether the host's own words ask for a link that opens for more than the project's members. The
 /// agent reads what was meant, and this keeps it to what was said.
 fn asks_for_anyone(words: &str) -> bool {
-    plain_sentences(words).into_iter().any(asks_for_public_link)
+    (plain_sentences(words).into_iter()).any(|s| public_link_request(s).is_some())
 }
 
-/// Whether the host's own words ask for such a link to leave sensitive data showing.
+/// Whether the host's own words ask for such a link to leave sensitive data showing: in the same
+/// sentence, or in one of its own.
 fn asks_to_show(words: &str) -> bool {
     static OFF: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(
-            r"{LEAD}(?:turn|switch)\s+off\s+hide\s+sensitive\s+data\b"
-        ))
-        .unwrap()
-    });
-    static SHOWING: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"(?i)\b(?:with|and)\s+hide\s+sensitive\s+data\s+(?:turned\s+|switched\s+)?off\b",
+        whole(
+            r"{do}(?:turn|switch)\s+off\s+hide\s+sensitive\s+data(?:\s+(?:on|for)\s+(?:it|this|that|the\s+link))?",
         )
-        .unwrap()
     });
     (plain_sentences(words).into_iter())
-        .any(|s| OFF.is_match(s) || (asks_for_public_link(s) && SHOWING.is_match(s)))
+        .any(|s| OFF.is_match(s) || public_link_request(s) == Some(true))
 }
 
 /// The words of the host's own message `asked` in `events`, or why it can't be asked for by it.
