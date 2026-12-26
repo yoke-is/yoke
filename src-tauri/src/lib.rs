@@ -28,6 +28,7 @@ mod block_starts;
 mod blog_share;
 pub mod bots;
 pub mod bridge;
+pub mod build_cleanup;
 pub mod builder_index;
 pub mod builder_index_report;
 pub mod builder_index_usage;
@@ -210,6 +211,7 @@ const HOST_ONLY: &[&str] = &[
     "bd_mirror_now",
     "bd_mirror_seen",
     "bead_field_changes",
+    "build_cleanup_state",
     "capacity_estimate",
     "channel_add",
     "channel_agents",
@@ -5269,6 +5271,29 @@ async fn autoscale_undo(
     .await
 }
 
+/// Whether finished worktrees' build output is cleaned up now, and each folder's latest run.
+#[tauri::command]
+async fn build_cleanup_state(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<build_cleanup::Shown> {
+    let s = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        use build_cleanup::World;
+        let saved = build_cleanup::Live(b)
+            .projects()
+            .map_err(BridgeError::Failed)?;
+        build_cleanup::shown(
+            &build_cleanup::BUSY,
+            s.is_stopped(),
+            b.store().dir(),
+            &saved,
+        )
+        .map_err(|e| BridgeError::Failed(e).into())
+    })
+    .await
+}
+
 #[tauri::command]
 async fn capacity_estimate(b: State<'_, Bridge>) -> R<capacity::Estimate> {
     blocking(&b, |b| Ok(capacity::read(b)?)).await
@@ -10222,6 +10247,23 @@ pub fn run() {
             }
         })
     };
+    let build_cleanup_watch = {
+        let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(build_cleanup::EVERY, move || {
+            let dir = b.store().dir();
+            let paused =
+                || host_work_paused(&s, &g) || build_cleanup::pause(s.is_stopped(), dir).is_some();
+            if let Err(e) = build_cleanup::tick(
+                &build_cleanup::BUSY,
+                &build_cleanup::Live(&b),
+                dir,
+                limit_move::now_secs(),
+                &paused,
+            ) {
+                applog::write(&format!("Clearing finished build output: {e}"));
+            }
+        })
+    };
     // The host's iMessages into the thread and to the Concierge, once each, while turned on.
     let imessage_watch = {
         let (b, g) = (Arc::clone(&bridge), Arc::clone(&guest));
@@ -10693,6 +10735,21 @@ pub fn run() {
             imessage_watch.start();
             stop.govern(Arc::clone(&autoscale_watch) as Arc<dyn stop::Halt>);
             autoscale_watch.start();
+            stop.govern(Arc::clone(&build_cleanup_watch) as Arc<dyn stop::Halt>);
+            // One a quit or a crash left going hears of no Stop, so it is ended even while stopped.
+            let cleaned = Arc::clone(app.state::<Bridge>().inner());
+            match build_cleanup::unfinished(cleaned.store().dir(), limit_move::now_secs()) {
+                Ok(left) if !left.is_empty() => {
+                    // one-shot: ends once each is told, or an hour on
+                    std::thread::spawn(move || {
+                        let live = build_cleanup::Live(&cleaned);
+                        build_cleanup::end(left, &live, cleaned.store().dir())
+                    });
+                }
+                Ok(_) => {}
+                Err(e) => applog::write(&format!("Clearing finished build output: {e}")),
+            }
+            build_cleanup_watch.start();
             let review = Arc::clone(&knightwatch_runner);
             stop.set_cleanup(move || stop::Halt::halt(review.as_ref()));
             stop.govern(Arc::clone(&knightwatch_loop) as Arc<dyn stop::Halt>);
@@ -10943,6 +11000,7 @@ pub fn run() {
             get_settings,
             capacity_estimate,
             autoscale_state,
+            build_cleanup_state,
             autoscale_set,
             autoscale_kept,
             autoscale_undo,
@@ -14261,6 +14319,7 @@ mod tests {
         "lib.rs autoscale_undo host_work_paused",
         "lib.rs run/item_share_refresh !host_work_paused",
         "lib.rs run/autoscale_watch host_work_paused",
+        "lib.rs run/build_cleanup_watch host_work_paused",
         "lib.rs run/limit_watch != Host",
         "lib.rs run/knightwatch_loop != Host",
         "lib.rs run/knightwatch_loop host_work_paused",
@@ -14428,6 +14487,7 @@ mod tests {
             "memory_",
             "presence_",
             "autoscale_",
+            "build_cleanup_",
             "account_",
             "bead_",
             "session_",

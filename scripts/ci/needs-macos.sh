@@ -17,6 +17,8 @@ full+='|^NOTICE-(sparkle|kitchen|unicode)$|^LICENSES/'
 full+='|^\.github/workflows/ci\.yml$|^scripts/build-tmux\.sh$'
 # Also read through include_str!: the moments Memory asks Sparkle for.
 full+='|^src/memory/momentCatalog\.json$'
+# Embedded in the app through include_str!, which runs it on each Mac.
+full+='|^scripts/worktree-cleanup\.py$'
 # The script tests, and the Tauri CLI the release-script tests run.
 scripts='^(scripts/|\.github/)|^package(-lock)?\.json$'
 # The changelog scripts' tests (*.test.mjs) run in the web job's npm test, through vitest's default include.
