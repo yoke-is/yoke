@@ -10,7 +10,7 @@ const FIELDS = ['text', 'context'] as const;
 
 /** `text` with `swap` called on each line the chat draws as a picture, in order. */
 function eachPicture(text: string, swap: (alt: string, data: string) => string): string {
-  if (!text.includes('](data:image/')) return text;
+  if (!/data:image\//i.test(text)) return text;
   let fence: string | undefined;
   return text.split('\n').map(line => {
     if (fence) { if (closesCodeFence(line, fence)) fence = undefined; return line; }
