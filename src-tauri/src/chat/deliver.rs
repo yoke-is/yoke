@@ -212,12 +212,16 @@ impl Threads {
         let Ok(events) = self.load(thread) else {
             return Some(Fate::Sent);
         };
-        sent_with_id(&events, id)?;
+        let sent = sent_with_id(&events, id)?;
         if !handoff_of(&events, id).is_some_and(|h| h.state == Delivered::Refused) {
             return Some(Fate::Sent);
         }
         let over = (events.iter()).any(|e| matches!(e, Event::Cancelled { id: i, .. } if i == id));
-        (!over).then_some(Fate::NotSent)
+        // One to people reached them in the chat, whether or not the lead got it too.
+        (!over).then_some(match people::to_people(sent) {
+            true => Fate::Sent,
+            false => Fate::NotSent,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]

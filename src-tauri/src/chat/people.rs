@@ -515,7 +515,7 @@ mod tests {
     }
 
     /// Yoke quit before the lead was told, or while it was: nobody warns that it may not have
-    /// arrived, or, a day later, that it didn't.
+    /// arrived, or, a day later, that it didn't, and its sender isn't told to send it again.
     #[test]
     fn a_message_to_people_yoke_quit_on_leaves_no_delivery_warning() {
         let day = 25 * 3_600_000;
@@ -540,6 +540,9 @@ mod tests {
                 };
                 let state = deliver::handoff_of(&events, id).unwrap().state;
                 assert_eq!(state, ends, "{text}");
+                let again = warned && ends == Delivered::Refused;
+                let fate = if again { Fate::NotSent } else { Fate::Sent };
+                assert_eq!(t.fate(&s.project.id, id), Some(fate), "{at}: {text}");
                 let notes = events
                     .iter()
                     .filter(|e| matches!(e, Event::Posted { .. }))
