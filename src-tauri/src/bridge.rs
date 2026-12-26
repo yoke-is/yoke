@@ -22,6 +22,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long Memory's check waits for a swarm's Mac to name the swarm (`memory_swarm`); a Mac that
+/// takes longer counts as one whose agents' sessions can't go.
+pub const SWARM_LOOKUP: Duration = Duration::from_secs(5);
 /// How long Stop waits for a host to say which swarms it runs. A host that misses it is named
 /// in Stop's warning, so a slow or sleeping Mac doesn't hold up the global stop.
 pub const STOP_LIST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -80,7 +84,17 @@ impl std::error::Error for BridgeError {}
 
 impl From<std::io::Error> for BridgeError {
     fn from(e: std::io::Error) -> Self {
+        // Worded for the person, so it goes without "settings:" ahead of it.
+        if e.get_ref().is_some_and(|e| e.is::<preamble::HelpName>()) {
+            return BridgeError::Invalid(e.to_string());
+        }
         BridgeError::Store(e.to_string())
+    }
+}
+
+impl From<preamble::HelpName> for BridgeError {
+    fn from(e: preamble::HelpName) -> Self {
+        BridgeError::Invalid(e.to_string())
     }
 }
 
@@ -331,8 +345,8 @@ pub struct KitchenBridge {
     config: Mutex<Config>,
     control_dir: PathBuf,
     seed_lock: Mutex<()>,
-    /// One share announcement at a time, so two can't tell a sous the same change twice.
-    split_lock: Mutex<()>,
+    /// One pass of `retire_shares` at a time, so two can't tell a sous the same thing twice.
+    shares_lock: Mutex<()>,
     swarm_lock: Mutex<()>,
     /// One swarm check per Mac at a time; checks of different Macs run side by side.
     swarm_passes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -353,8 +367,12 @@ pub struct KitchenBridge {
     /// call timeout.
     canvas_lock: Mutex<()>,
     recovery_locks: Mutex<RecoveryLocks>,
-    /// Whether each project was idle (`beads::is_idle`) at its latest bead read, and when.
-    idle: Mutex<HashMap<String, (bool, Instant)>>,
+    /// The swarm name each iMessage send pinned to a runtime id was resolved from, by Mac and
+    /// pinned name, so both ways of reaching one lead take the same recovery lock.
+    pinned_names: Mutex<HashMap<(String, String), String>>,
+    /// The Macs this launch has written the next-task script to (`publish_keep_busy`), so a
+    /// ticket there can name it.
+    next_task_hosts: Mutex<std::collections::BTreeSet<String>>,
     /// Each local project's latest bead list, under the key of the bd store it was read from
     /// (`beads::store_key`).
     pub(crate) bead_lists: Mutex<crate::beads::ListCache>,
@@ -375,9 +393,6 @@ pub struct KitchenBridge {
     #[cfg(test)]
     local_home: Option<PathBuf>,
 }
-
-/// How long a bead read may say a project is idle before its share stops being lent.
-const LEND_FRESH: Duration = Duration::from_secs(30 * 60);
 
 impl KitchenBridge {
     /// Load config, resolve this Mac's tools and the user's name, save.
@@ -416,7 +431,7 @@ impl KitchenBridge {
             config: Mutex::new(config),
             control_dir,
             seed_lock: Mutex::new(()),
-            split_lock: Mutex::new(()),
+            shares_lock: Mutex::new(()),
             swarm_lock: Mutex::new(()),
             swarm_passes: Mutex::new(HashMap::new()),
             preview_writes: Mutex::new(HashMap::new()),
@@ -429,7 +444,8 @@ impl KitchenBridge {
             guest: AtomicBool::new(false),
             canvas_lock: Mutex::new(()),
             recovery_locks: Mutex::new(HashMap::new()),
-            idle: Mutex::new(HashMap::new()),
+            pinned_names: Mutex::new(HashMap::new()),
+            next_task_hosts: Mutex::default(),
             bead_lists: Mutex::new(HashMap::new()),
             unkeyed_lists: Mutex::new(HashMap::new()),
             bead_list_runs: Mutex::new(HashMap::new()),
@@ -448,26 +464,6 @@ impl KitchenBridge {
             #[cfg(test)]
             local_home: None,
         }
-    }
-
-    /// Record whether a fresh read of `project`'s beads found it idle.
-    pub(crate) fn note_idle(&self, project: &str, idle: bool) {
-        self.idle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(project.to_string(), (idle, Instant::now()));
-    }
-
-    /// Projects whose latest bead read, within `LEND_FRESH`, found them idle. A project not
-    /// read lately is left out: lending its share needs a recent look.
-    pub(crate) fn idle_projects(&self) -> std::collections::BTreeSet<String> {
-        self.idle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .filter(|(_, (idle, at))| *idle && at.elapsed() < LEND_FRESH)
-            .map(|(id, _)| id.clone())
-            .collect()
     }
 
     pub(crate) fn swarm_verified(&self, p: &Project) -> bool {
@@ -633,7 +629,7 @@ impl KitchenBridge {
     fn no_guest(&self) -> Result<()> {
         if self.guest.load(Ordering::SeqCst) {
             return Err(BridgeError::Failed(
-                "Only the host's Mac can run these tools.".into(),
+                "Only the owner's Mac can run these tools.".into(),
             ));
         }
         Ok(())
@@ -921,6 +917,20 @@ impl KitchenBridge {
         Ok(enabled)
     }
 
+    pub fn set_lead_audit(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. The lead audit wasn't changed.".into(),
+            ));
+        }
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        next.lead_audit = on;
+        self.save_config(&next)?;
+        *config = next;
+        Ok(on)
+    }
+
     pub fn set_natural_speech(&self, on: bool) -> Result<bool> {
         if !self.persist {
             return Err(BridgeError::Invalid(
@@ -970,6 +980,116 @@ impl KitchenBridge {
         self.save_config(&next)?;
         *c = next;
         Ok(true)
+    }
+
+    /// Keep the terminal sessions of `project`'s swarm out of Memory for good, for every project
+    /// in it, before its lead is handed the host's iMessage: saved first, so a mark that couldn't
+    /// be kept, or a swarm the runtime can't name as exactly one, stops the send. Returns
+    /// `project` pointed at that swarm by its id alone (`store::BY_KITCHEN_ID`), so the send
+    /// reaches the swarm that was marked even if a name changes hands in between.
+    pub fn hold_imessage_session(&self, project: &Project) -> Result<Project> {
+        let swarm = self.kitchen_of(project)?;
+        let ids = self.swarm_ids(&swarm, CALL_TIMEOUT)?;
+        let [id] = ids.as_slice() else {
+            return Err(BridgeError::Refused(format!(
+                "The Mac {} has more than one swarm {}: rename one, so the message reaches the right lead.",
+                swarm.host, swarm.name
+            )));
+        };
+        let mut c = self.config.lock().unwrap();
+        let mut next = c.clone();
+        if next.hold_imessage_swarm(&ids) {
+            self.save_config(&next)?;
+            *c = next;
+        }
+        drop(c);
+        let mut pinned = project.clone();
+        pinned.kitchen = KitchenRef {
+            host: swarm.host,
+            name: format!("{}{id}", store::BY_KITCHEN_ID),
+        };
+        self.pinned_names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                (pinned.kitchen.host.clone(), pinned.kitchen.name.clone()),
+                swarm.name,
+            );
+        Ok(pinned)
+    }
+
+    /// The swarm runtime's ids for swarm `k` on its Mac: each swarm there whose id or name `k`
+    /// gives, asked within `budget`. An id stays the same whichever name of the Mac reaches it,
+    /// and through a rename.
+    fn swarm_ids(&self, k: &KitchenRef, budget: Duration) -> Result<Vec<String>> {
+        let ids: Vec<String> = self
+            .list_kitchens_by(&k.host, budget)?
+            .into_iter()
+            .filter(|s| !k.name.is_empty() && (s.id == k.name || s.name == k.name))
+            .map(|s| s.id)
+            .filter(|id| !id.is_empty())
+            .collect();
+        if ids.is_empty() {
+            return Err(BridgeError::Refused(format!(
+                "The Mac {} has no swarm {}.",
+                k.host, k.name
+            )));
+        }
+        Ok(ids)
+    }
+
+    /// Project `p`'s swarm by the runtime's id now: the id, and `p` pointed at that swarm by it
+    /// alone (`store::BY_KITCHEN_ID`), so what is then read is the swarm whose id was checked.
+    /// None when the swarm's Mac doesn't name exactly one swarm within `SWARM_LOOKUP`; a project
+    /// whose swarm isn't named yet has none, rather than waiting on the longer search that names
+    /// it. Asks the Mac (`kitchen ls`) once, so a caller holding a lock finds it first.
+    pub fn memory_swarm(&self, p: &Project) -> Option<(String, Project)> {
+        if p.kitchen.name.is_empty() {
+            return None;
+        }
+        let k = self.kitchen_of(p).ok()?;
+        let ids = self.swarm_ids(&k, SWARM_LOOKUP).ok()?;
+        let [id] = ids.as_slice() else {
+            return None;
+        };
+        let mut pinned = p.clone();
+        pinned.kitchen = KitchenRef {
+            host: k.host,
+            name: format!("{}{id}", store::BY_KITCHEN_ID),
+        };
+        Some((id.clone(), pinned))
+    }
+
+    /// `memory_swarm`'s id for project `id`, as one list for `Config`'s checks.
+    fn memory_swarm_of(&self, id: &str) -> Vec<String> {
+        self.store
+            .get_project(id)
+            .ok()
+            .and_then(|p| self.memory_swarm(&p))
+            .map(|(swarm, _)| vec![swarm])
+            .unwrap_or_default()
+    }
+
+    /// Whether project `id`'s agents' terminal sessions may go to Memory, by the swarm the
+    /// runtime says it is in now. False when that can't be found; the swarm is asked only when
+    /// the host allowed them.
+    pub fn sparkle_transcripts_allowed(&self, id: &str) -> bool {
+        if !self.config().sparkle_transcripts_chosen(id) {
+            return false;
+        }
+        let swarm = self.memory_swarm_of(id);
+        self.config().sparkle_transcripts_allowed(id, &swarm)
+    }
+
+    /// Whether Memory still asks the host to allow project `id`'s agents' terminal sessions:
+    /// never when they couldn't go. False when its swarm can't be found; the swarm is asked
+    /// only when there is something to ask.
+    pub fn sparkle_transcripts_pending(&self, id: &str) -> bool {
+        if !self.config().sparkle_transcripts_unasked(id) {
+            return false;
+        }
+        let swarm = self.memory_swarm_of(id);
+        self.config().sparkle_transcripts_pending(id, &swarm)
     }
 
     /// Point a tool on this Mac at `path` (from Settings), or clear it so it is
@@ -1401,9 +1521,7 @@ impl KitchenBridge {
         if cancelled() {
             return Err(stopped());
         }
-        if !kitchen.is_empty() {
-            argv.extend(["--kitchen".to_string(), kitchen.to_string()]);
-        }
+        argv.extend(kitchen_selector(kitchen));
         argv.extend(rest.iter().map(|s| s.to_string()));
         let ssh = self
             .config
@@ -1458,10 +1576,7 @@ impl KitchenBridge {
     ) -> Result<String> {
         let (sub, rest) = args.split_first().expect("subcommand");
         let mut argv = vec!["kitchen".to_string(), sub.to_string()];
-        if !kitchen.is_empty() {
-            argv.push("--kitchen".into());
-            argv.push(kitchen.into());
-        }
+        argv.extend(kitchen_selector(kitchen));
         argv.extend(rest.iter().map(|s| s.to_string()));
         let out = self.run(host, None, &argv, timeout)?;
         if !out.success() {
@@ -1862,7 +1977,7 @@ impl KitchenBridge {
         .map_err(|e| {
             crate::report::record(&format!("an invited person's image couldn't be kept: {e}"));
             BridgeError::Refused(
-                "The host's Yoke couldn't pass your image on to the agents, so this message wasn't sent. Try again, or send the picture as a link.".into(),
+                "The owner's Yoke couldn't pass your image on to the agents, so this message wasn't sent. Try again, or send the picture as a link.".into(),
             )
         })
     }
@@ -1930,6 +2045,24 @@ impl KitchenBridge {
         .ticket_id())
     }
 
+    /// The lock that serializes screen recovery for `agent` in swarm `k`: one per lead, whether
+    /// the send names its swarm or the runtime id an iMessage was pinned to.
+    fn recovery_lock(&self, k: &KitchenRef, agent: &str) -> Arc<Mutex<()>> {
+        let name = self
+            .pinned_names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(k.host.clone(), k.name.clone()))
+            .cloned()
+            .unwrap_or_else(|| k.name.clone());
+        self.recovery_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry((k.host.clone(), name, agent.into()))
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn send_ticket_id_with(
         &self,
@@ -1945,14 +2078,7 @@ impl KitchenBridge {
     ) -> Result<Sent> {
         check_id(id)?;
         let k = self.kitchen_of(project)?;
-        let target_lock = (k.host != LOCAL).then(|| {
-            self.recovery_locks
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .entry((k.host.clone(), k.name.clone(), agent.into()))
-                .or_insert_with(|| Arc::new(Mutex::new(())))
-                .clone()
-        });
+        let target_lock = (k.host != LOCAL).then(|| self.recovery_lock(&k, agent));
         // Serialize screen recovery only; ticket sends retain their existing async order.
         let recovered = {
             let _guard = target_lock
@@ -2021,7 +2147,12 @@ impl KitchenBridge {
                 }
             })?;
         }
-        let joined = person
+        // The host's iMessage, or a reminder of one, always goes to the swarm marked for it: the
+        // waiting folder is shared with whichever swarm the project uses next.
+        let private = text.contains(crate::chat::IMESSAGE_MARK)
+            || text.contains(crate::chat::IMESSAGE_PRIVATE)
+            || text.contains(crate::chat::IMESSAGE_QUOTES_PRIVATE);
+        let joined = (person && !private)
             .then(|| self.join_waiting(&k, project, agent, id, &body, thread))
             .flatten();
         let sent = match joined {
@@ -2039,7 +2170,9 @@ impl KitchenBridge {
                             "waiting messages: the last ticket wasn't kept: {e}"
                         ));
                     }
-                    self.wait_first(project, agent, id, &body, thread, &ticket);
+                    if !private {
+                        self.wait_first(project, agent, id, &body, thread, &ticket);
+                    }
                 }
                 sent
             }
@@ -2245,7 +2378,8 @@ impl KitchenBridge {
 
     /// Writes the copy of `e`, whose own ticket is queued, in its agent's waiting folder. The
     /// message itself went, so one that can't be written only leaves it to wait its turn, or for
-    /// the next look at its ticket to write.
+    /// the next look at its ticket to write. The caller holds the message, so it isn't cancelled or
+    /// sent again meanwhile.
     pub(crate) fn copy_waiting(&self, k: &KitchenRef, e: &crate::waiting::Entry) {
         use crate::waiting::Copied;
         let dir = self.store.dir();
@@ -2253,25 +2387,13 @@ impl KitchenBridge {
         if !matches!(crate::waiting::set_copied(dir, e, Copied::Maybe), Ok(true)) {
             return;
         }
-        let written = self.write_waiting(k, &e.project, &e.agent, e.at, &e.id, &e.body);
-        // Cancelled, or sent again, while it was being written. One that joined another ticket
-        // meanwhile has its own file under this name.
-        let stale = !crate::waiting::is_kept(dir, e)
-            && crate::waiting::kept(dir, &e.id).is_none_or(|now| now.own_ticket());
-        let done = match written {
-            _ if stale => self.delete_waiting(k, e),
-            Ok(()) => {
-                let _ = crate::waiting::set_copied(dir, e, Copied::Yes);
-                Ok(())
+        match self.write_waiting(k, &e.project, &e.agent, e.at, &e.id, &e.body) {
+            Ok(()) => drop(crate::waiting::set_copied(dir, e, Copied::Yes)),
+            // Once, not at every look that tries again.
+            Err(err) if e.copy == Copied::No => {
+                crate::report::record(&format!("waiting messages: the copy of {}: {err}", e.id));
             }
-            failed => failed,
-        };
-        // Once, not at every look that tries again.
-        if let Err(err) = done.or_else(|err| match e.copy {
-            Copied::No => Err(err),
-            _ => Ok(()),
-        }) {
-            crate::report::record(&format!("waiting messages: the copy of {}: {err}", e.id));
+            Err(_) => {}
         }
     }
 
@@ -2395,24 +2517,33 @@ impl KitchenBridge {
             crate::waiting::ahead(&project.id, agent)
         );
         // Out of the folder before the agent is told to answer what is there. One whose file can't
-        // be removed isn't cancelled: once it was, nothing would be sure to remove it later.
+        // be removed isn't cancelled: once it was, nothing would be sure to remove it later. It
+        // stays kept until the agent is told, so a quit in between loses no file. The caller holds
+        // the message, so the poll leaves it alone meanwhile.
+        use crate::waiting::{self, Copied};
         let dir = self.store.dir();
-        let kept = crate::waiting::take(dir, message_id)?;
-        let deleted = kept.as_ref().map_or(Ok(()), |e| self.delete_waiting(&k, e));
-        let gone = deleted.is_ok();
-        let told = deleted
-            .map_err(|err| {
-                crate::report::record(&format!("waiting messages: {message_id} stays: {err}"));
-                BridgeError::NotDelivered(NOT_WITHDRAWN.into())
-            })
-            .and_then(|()| {
-                let args = ["ticket", "--notice", "--", agent, &body];
-                self.kitchen_call(&k.host, &k.name, &args).map(drop)
-            });
-        if let Some(mut e) = kept.filter(|_| told.is_err()) {
-            // The poll writes the copy of a ticket of its own again. One that joined another
-            // ticket has only this file, for that ticket's turn.
-            if gone && !e.own_ticket() {
+        let not_withdrawn = |err: String| {
+            crate::report::record(&format!("waiting messages: {message_id} stays: {err}"));
+            BridgeError::NotDelivered(NOT_WITHDRAWN.into())
+        };
+        let kept = waiting::try_kept(dir, message_id).map_err(|e| not_withdrawn(e.to_string()))?;
+        if let Some(e) = &kept {
+            if e.copy != Copied::No {
+                waiting::set_copied(dir, e, Copied::Maybe)
+                    .map_err(|e| not_withdrawn(e.to_string()))?;
+            }
+            self.delete_waiting(&k, e)
+                .map_err(|e| not_withdrawn(e.to_string()))?;
+        }
+        let args = ["ticket", "--notice", "--", agent, &body];
+        let told = self.kitchen_call(&k.host, &k.name, &args).map(drop);
+        match &kept {
+            // One it can't forget now has no file, and is forgotten by the poll as answered.
+            Some(e) if told.is_ok() => drop(waiting::forget(dir, e)),
+            // The next poll writes the copy of a ticket of its own again.
+            Some(e) if e.own_ticket() => {}
+            // One that joined another ticket has only this file, for that ticket's turn.
+            Some(e) => {
                 if let Err(err) = self.write_waiting(&k, &e.project, &e.agent, e.at, &e.id, &e.body)
                 {
                     crate::report::record(&format!(
@@ -2420,46 +2551,40 @@ impl KitchenBridge {
                     ));
                 }
             }
-            if e.copy != crate::waiting::Copied::No {
-                e.copy = match gone {
-                    true => crate::waiting::Copied::No,
-                    false => crate::waiting::Copied::Maybe,
-                };
-            }
-            if let Err(e) = crate::waiting::keep(dir, e) {
-                crate::report::record(&format!("waiting messages: {message_id} isn't kept: {e}"));
-            }
+            None => {}
         }
         told
     }
 
-    /// Tell each project's sous its new share of agents when the person's split changed it,
-    /// so a project set to 0% pauses without waiting for someone to message it. A notice asks
-    /// for no reply. A sous that misses one still gets its share with the next message.
-    pub fn announce_split(&self) {
-        let _one_at_a_time = self.split_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let before = self.store.announced_allocation();
-        let after = self.store.allocation();
-        if before == after {
-            return;
-        }
+    /// Earlier versions told each project's sous its share of the agents, and at 0% to pause. Tell
+    /// each one that had a share, once, that it no longer applies, or a paused project would stay
+    /// paused. One that can't be reached, or is left when `stopped`, is told on a later launch or
+    /// Resume.
+    pub fn retire_shares(&self, stopped: &dyn Fn() -> bool) {
+        let _one_at_a_time = self.shares_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let note = |what: String| crate::report::record(&format!("shares-gone notice: {what}"));
+        let mut told = match self.store.told_shares_gone() {
+            Ok(t) => t,
+            Err(e) => return note(format!("who was told is unreadable: {e}")),
+        };
+        let had = self.store.projects_once_shared();
         let projects = match self.store.load_projects() {
             Ok(p) => p.unwrap_or_default(),
-            Err(e) => {
-                return crate::report::record(&format!("share notice: projects unreadable: {e}"))
-            }
+            Err(e) => return note(format!("projects unreadable: {e}")),
         };
-        let mut all_told = true;
         for p in &projects {
-            let Some(body) = share_notice(
-                &p.name,
-                share_of(&p.id, &before, &Default::default()),
-                share_of(&p.id, &after, &Default::default()),
-            ) else {
+            if !had.contains(&p.id) || told.contains(&p.id) {
                 continue;
-            };
+            }
+            if stopped() {
+                return;
+            }
             let (_, agent) = chief_of_staff(p);
-            let body = format!("{body}\n\n{}", crate::waiting::ahead(&p.id, agent));
+            let body = format!(
+                "{}\n\n{}",
+                shares_gone_notice(&p.name),
+                crate::waiting::ahead(&p.id, agent)
+            );
             let sent = self.kitchen_of(p).and_then(|k| {
                 self.kitchen_call(
                     &k.host,
@@ -2468,35 +2593,31 @@ impl KitchenBridge {
                 )
             });
             if let Err(e) = sent {
-                crate::report::record(&format!("share notice for {} not sent: {e}", p.id));
-                all_told = false;
+                note(format!("not sent for {}: {e}", p.id));
+                continue;
             }
-        }
-        // Recorded only once every sous heard it, so the next announce retries one that didn't;
-        // a sous told twice reads the same share again.
-        if !all_told {
-            return;
-        }
-        if let Err(e) = self.store.set_announced_allocation(&after) {
-            crate::report::record(&format!("share notice: saving what was told failed: {e}"));
+            told.insert(p.id.clone());
+            if let Err(e) = self.store.set_told_shares_gone(&told) {
+                note(format!("saving who was told failed: {e}"));
+            }
         }
     }
 }
 
-/// Announces a split the person saved while Yoke was stopped, once Resume lets it through.
-pub struct SplitNotices(
+/// Runs `retire_shares` on Resume, for a launch that was stopped.
+pub struct ShareNotices(
     pub std::sync::Arc<KitchenBridge>,
     pub std::sync::Arc<crate::stop::Stop>,
 );
 
-impl crate::stop::Halt for SplitNotices {
+impl crate::stop::Halt for ShareNotices {
     fn halt(&self) {}
     // A kitchen the stop suspended refuses tickets until Resume has reopened it.
     fn settle(&self) {
         self.1.wait_for_reopens();
     }
     fn resume(&self) {
-        self.0.announce_split();
+        self.0.retire_shares(&|| self.1.is_stopped());
     }
 }
 
@@ -2511,7 +2632,6 @@ impl KitchenBridge {
             }
         };
         let mut scope = scope_of(project, &projects);
-        scope.share = share_of(&scope.id, &self.store.allocation(), &self.idle_projects());
         // The concierge's sous on this Mac can message the Plow-chat agents itself.
         let concierge = projects.first().is_some_and(|c| c.id == scope.id);
         if concierge && project.kitchen.host == LOCAL {
@@ -2523,6 +2643,7 @@ impl KitchenBridge {
                 .ok()
                 .and_then(|l| l.agents_brief());
         }
+        scope.next_task_script = self.next_task_script(&project.kitchen.host);
         scope
     }
 
@@ -2617,13 +2738,22 @@ impl KitchenBridge {
     }
 
     /// Move reply files that were never shown into `~/.yoke/replies/late/`, each `(slot, file,
-    /// message)` with a `<file>.msg` naming the message it came for.
+    /// message)` with a `<file>.msg` naming the message it came for and a `<file>.why` telling
+    /// its writer why it wasn't shown and how to say more: in the channel of `thread` the message
+    /// was in, by its id, so that following the note can't put a private channel's in General.
+    /// While the channels can't be read, nothing moves.
     pub(crate) fn set_aside_late_replies(
         &self,
+        thread: &str,
         project: &Project,
         files: &[(String, String, String)],
     ) -> Result<()> {
-        let mut args = Vec::new();
+        if files.is_empty() {
+            return Ok(());
+        }
+        check_id(&project.id)?;
+        let placed = crate::channels::view(self.store().dir(), thread)?.placed;
+        let mut args = vec![project.id.clone()];
         for (slot, file, message) in files {
             check_id(message)?;
             if parse_reply_name(slot, file).is_none() {
@@ -2631,10 +2761,12 @@ impl KitchenBridge {
                     "not a reply file for {slot}: {file}"
                 )));
             }
-            args.push(format!("{file}:{message}"));
-        }
-        if args.is_empty() {
-            return Ok(());
+            let channel = placed.get(message).map_or("", String::as_str);
+            // One made on the project's server is `c-` and hex, so this is wider than `check_id`.
+            if !(channel.chars()).all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                return Err(BridgeError::Invalid(format!("bad channel id: {channel:?}")));
+            }
+            args.push(format!("{file}:{message}:{channel}"));
         }
         let script = format!("set -- {}\n{LATE_SCRIPT}", sh_join(&args));
         let out = self.run_script(&project.kitchen.host, &script)?;
@@ -2758,7 +2890,16 @@ impl KitchenBridge {
         Ok(())
     }
 
-    /// Writes the idle check and backlog drain scripts (`keep_busy::install`) on `host`.
+    /// Whether `host` has this version's next-task script. Until it does, a ticket spells the
+    /// command out.
+    pub(crate) fn next_task_script(&self, host: &str) -> bool {
+        self.next_task_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(host)
+    }
+
+    /// Writes the next-task, idle check and backlog drain scripts (`keep_busy::install`) on `host`.
     pub fn publish_keep_busy(&self, host: &str) -> Result<()> {
         self.no_guest()?;
         // Bounded as presence's write is: both run on the presence loop.
@@ -2774,6 +2915,10 @@ impl KitchenBridge {
                 out.stderr.trim()
             )));
         }
+        self.next_task_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(host.to_string());
         Ok(())
     }
 
@@ -2986,7 +3131,11 @@ impl KitchenBridge {
                 .into_iter()
                 .filter(|k| k.running)
                 .map(|k| store::SeedProject {
-                    name: title_case(&k.name),
+                    // Yoke picks this name, so a swarm called "help" gets one its Help doesn't use.
+                    name: match preamble::refuse_help(&k.name) {
+                        Ok(()) => title_case(&k.name),
+                        Err(_) => format!("{} project", title_case(&k.name)),
+                    },
                     folder: k.cwd.unwrap_or_default(),
                     kitchen: KitchenRef {
                         host: LOCAL.into(),
@@ -3150,7 +3299,6 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         plow: None,
         improving: me.improving,
         helper_reply: None,
-        share: None,
         library: None,
         jobs: None,
         storage: Default::default(),
@@ -3158,80 +3306,14 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         waiting: None,
         hand_off: false,
         owner: false,
+        next_task_script: false,
     }
 }
 
-/// The notice a project's sous gets when its share goes from `before` to `after`; None when
-/// what it was told still holds.
-fn share_notice(
-    project: &str,
-    before: Option<preamble::Share>,
-    after: Option<preamble::Share>,
-) -> Option<String> {
-    if before == after {
-        return None;
-    }
-    let now = match &after {
-        // Told without lending, so idle projects coming and going don't send notices; the
-        // preamble names any points lent.
-        Some(share) if share.percent > 0 => format!(
-            "{}- That is the base share, before any lending: while other projects have nothing for their agents to do, they may lend this project more, and your instructions say how much.\n",
-            share.preamble()
-        ),
-        Some(share) => share.preamble(),
-        None => "- No share of agents applies to this project any more: it is not paused or capped by a split.\n".into(),
-    };
-    Some(format!(
-        "The person changed how agents are split across projects. For project \"{project}\" (\"this project\" below), this replaces any earlier share:\n{now}This is a notice from Yoke, not a message from the person. Do not reply to it."
-    ))
-}
-
-/// Project `id`'s part of the person's split. None unless the split covers `id` and another
-/// project, and, for a share above 0, the person typed an agent total: a bare percent of
-/// agents the sous can't count isn't something it can act on.
-///
-/// Projects in `idle` have no ready work and nothing in progress, so their shares are lent to the others,
-/// in proportion to those projects' own shares. A paused (0%) project neither lends nor
-/// borrows, and an idle project keeps its own share for when work arrives.
-pub fn share_of(
-    id: &str,
-    a: &crate::store::Allocation,
-    idle: &std::collections::BTreeSet<String>,
-) -> Option<preamble::Share> {
-    let percent = *a.shares.get(id)?;
-    if a.shares.len() < 2 {
-        return None;
-    }
-    match (percent, a.agents) {
-        (0, total) => Some(preamble::Share {
-            percent,
-            total: total.unwrap_or(0),
-            lent: 0,
-        }),
-        (_, Some(total)) => {
-            let (spare, busy) = a.shares.iter().filter(|(_, s)| **s > 0).fold(
-                (0u64, 0u64),
-                |(spare, busy), (p, s)| {
-                    if idle.contains(p) {
-                        (spare + u64::from(*s), busy)
-                    } else {
-                        (spare, busy + u64::from(*s))
-                    }
-                },
-            );
-            let lent = if idle.contains(id) || busy == 0 {
-                0
-            } else {
-                u32::try_from((spare * u64::from(percent) + busy / 2) / busy).unwrap_or(0)
-            };
-            Some(preamble::Share {
-                percent,
-                total,
-                lent,
-            })
-        }
-        (_, None) => None,
-    }
+fn shares_gone_notice(project: &str) -> String {
+    format!(
+        "Yoke no longer splits agents across projects by percentage. For project \"{project}\", any share of agents you were told earlier no longer applies, and if it was at 0% the project is no longer paused. Agents now go where the person is active, within what each Mac has room for. This is a notice from Yoke, not a message from the person. Do not reply to it."
+    )
 }
 
 /// A `.beads` folder holding an exported task list (`issues.jsonl`) but no database: no
@@ -3356,6 +3438,9 @@ const RESOLVE_SCRIPT: &str = r#"for t in kitchen bd plow ssh; do
       if [ -x "$d/$t" ]; then p="$d/$t"; break; fi
     done
   fi
+  # Yoke's own bd comes last: a newer bd can't open the task databases an older one made.
+  own="$HOME/.local/share/yoke-worker/bd/bin/bd"
+  [ "$t" != bd ] || [ -n "$p" ] || [ ! -x "$own" ] || p="$own"
   printf '%s=%s\n' "$t" "$p"
 done
 "#;
@@ -3397,15 +3482,25 @@ for slot; do
 done
 "#;
 
-/// Each argument is `<file>:<message id>`: the file moves to `late/`, with a `<file>.msg` naming
-/// the message. One already gone is skipped.
-const LATE_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
+/// `$1` is the project id and each argument after it `<file>:<message id>:<channel id>`, the last
+/// empty for General: the file moves to `late/`, with a `<file>.msg` naming the message and a
+/// `<file>.why` saying why it wasn't shown. One already gone is skipped.
+const LATE_SCRIPT: &str = r#"d="$HOME/.yoke/replies"; p=$1; shift
 mkdir -p "$d/late" || exit 1
 for pair; do
-  n=${pair%%:*}; id=${pair#*:}
+  n=${pair%%:*}; id=${pair#*:}; c=${id#*:}; id=${id%%:*}
   [ -e "$d/$n" ] || continue
   mv -f "$d/$n" "$d/late/$n" || exit 1
   printf 'msg-%s\n' "$id" > "$d/late/$n.msg" || exit 1
+  {
+    printf 'Yoke did not show this: msg-%s already had its final answer or was cancelled. ' "$id"
+    if [ -z "$c" ]; then
+      printf 'To say more, write a new file to ~/.yoke/outbox/%s/.\n' "$p"
+    else
+      printf 'To say more in its channel, write a new file to ~/.yoke/outbox/%s/ with these two lines:\n' "$p"
+      printf '<!-- yoke:agent-chat -->\n{"from":"YOUR_ROSTER_NAME","channel":"%s","text":"YOUR WORDS"}\n' "$c"
+    fi
+  } > "$d/late/$n.why" || exit 1
 done
 "#;
 
@@ -3529,6 +3624,8 @@ fn local_path(tools: &ToolPaths) -> String {
 /// channels open through background children. On failure keep the inherited PATH. Either way,
 /// the usual tool folders follow it: a bare SSH PATH would start a kitchen supervisor that
 /// can't find tmux, and keeps that PATH for as long as it runs.
+/// They are in RESOLVE_SCRIPT's order, so agents find the same bd as the app, Yoke's own last, except
+/// where the login shell isn't one of these (fish) and only `.zprofile` adds the bd the app finds.
 fn login_script(script: &str) -> String {
     let capture = format!(
         "exec /bin/sh -c {}",
@@ -3553,7 +3650,7 @@ fn login_script(script: &str) -> String {
   trap - EXIT HUP INT TERM
 }}
 yoke_bridge_login_path
-for yoke_bridge_dir in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin; do
+for yoke_bridge_dir in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin "$HOME/.cargo/bin" "$HOME/bin" "$HOME/.local/share/yoke-worker/bd/bin"; do
   case ":$PATH:" in *":$yoke_bridge_dir:"*) ;; *) PATH=${{PATH:+$PATH:}}$yoke_bridge_dir ;; esac
 done
 export PATH
@@ -3936,6 +4033,16 @@ fn parse_replies(id: &str, stdout: &str) -> Vec<Reply> {
     out
 }
 
+/// The arguments that pick swarm `kitchen` for a kitchen call: by the runtime's id alone for one
+/// named `store::BY_KITCHEN_ID` and an id, else by name or id; none for an empty one.
+fn kitchen_selector(kitchen: &str) -> Vec<String> {
+    match kitchen.strip_prefix(store::BY_KITCHEN_ID) {
+        Some(id) => vec!["--kitchen-id".into(), id.into()],
+        None if kitchen.is_empty() => Vec::new(),
+        None => vec!["--kitchen".into(), kitchen.into()],
+    }
+}
+
 pub(crate) fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
     #[derive(Deserialize)]
     struct Ls {
@@ -4063,6 +4170,160 @@ fn file_script(folder_f: &str, name: &str, bytes: &[u8], then: Option<&str>) -> 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn an_imessage_keeps_its_swarm_out_of_memory_by_the_runtimes_id_however_it_is_named() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        let tools = b.config().remote_tools["box"].clone();
+        b.config
+            .lock()
+            .unwrap()
+            .remote_tools
+            .insert("box.local".into(), tools);
+        // The runtime on "box" lists swarm i1 named chef, and i0 named old.
+        let first = rig.project("box", "chef", "/work/first");
+        let by_id = rig.project("box", "i1", "/work/by-id");
+        let by_alias = rig.project("box.local", "chef", "/work/alias");
+        let apart = rig.project("box", "old", "/work/apart");
+        let lost = rig.project("down", "chef", "/work/lost");
+        for p in [&first, &by_id, &by_alias, &apart, &lost] {
+            b.set_sparkle(&p.id, true).unwrap();
+        }
+        assert!(b.sparkle_transcripts_allowed(&by_alias.id));
+        assert!(!b.sparkle_transcripts_pending(&by_alias.id));
+        assert!(
+            !b.sparkle_transcripts_allowed(&lost.id),
+            "a swarm the runtime can't name never sends"
+        );
+
+        let pinned = b.hold_imessage_session(&first).unwrap();
+        // The send selects the marked swarm by its id alone, never by its name again.
+        assert_eq!(pinned.kitchen.host, "box");
+        assert_eq!(pinned.kitchen.name, "kitchen-id:i1");
+        let _ = b.kitchen_call(&pinned.kitchen.host, &pinned.kitchen.name, &["status"]);
+        assert_eq!(
+            rig.calls().last().unwrap(),
+            &["status", "--kitchen-id", "i1"]
+        );
+        assert_eq!(b.store().load_config().unwrap().imessage_swarms, ["i1"]);
+        // Screen recovery for its lead is one lock, by name or by the pinned id.
+        let by_name = b.kitchen_of(&first).unwrap();
+        assert!(Arc::ptr_eq(
+            &b.recovery_lock(&by_name, "sous"),
+            &b.recovery_lock(&pinned.kitchen, "sous")
+        ));
+        assert!(!Arc::ptr_eq(
+            &b.recovery_lock(&by_name, "sous"),
+            &b.recovery_lock(&b.kitchen_of(&apart).unwrap(), "sous")
+        ));
+        assert!(!b.sparkle_transcripts_allowed(&first.id));
+        assert!(!b.sparkle_transcripts_allowed(&by_id.id), "named by its id");
+        assert!(
+            !b.sparkle_transcripts_allowed(&by_alias.id),
+            "its Mac by another name"
+        );
+        assert!(b.sparkle_transcripts_allowed(&apart.id), "another swarm");
+        // Memory reads the swarm it checked by that id alone, for the list and each screen.
+        let (swarm, read) = b.memory_swarm(&apart).unwrap();
+        assert_eq!(swarm, "i0");
+        let _ = b.status(&read);
+        assert_eq!(
+            rig.calls().last().unwrap(),
+            &["status", "--kitchen-id", "i0"]
+        );
+        let _ = crate::agents::peek(b, &read, "eng1", true);
+        assert_eq!(
+            rig.calls().last().unwrap(),
+            &["peek", "--kitchen-id", "i0", "--full", "--", "eng1"]
+        );
+
+        // Renamed: a project that names it by its new name is kept out, and one by its old name,
+        // which the runtime no longer knows, never sends.
+        rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i0","name":"old","running":true},{"id":"i1","name":"renamed","running":true}]}' ;;"#,
+        );
+        let renamed = rig.project("box", "renamed", "/work/renamed");
+        b.set_sparkle(&renamed.id, true).unwrap();
+        assert!(!b.sparkle_transcripts_allowed(&renamed.id));
+        assert!(!b.sparkle_transcripts_allowed(&first.id));
+        assert!(b.sparkle_transcripts_allowed(&apart.id));
+    }
+
+    #[test]
+    fn an_imessage_session_is_saved_before_it_counts_and_a_mark_not_kept_says_so() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        let lost = rig.project("down", "chef", "/work/lost");
+        assert!(
+            b.hold_imessage_session(&lost).is_err(),
+            "a swarm the runtime can't name stops the send"
+        );
+        let p = rig.project("box", "chef", "/work/p");
+        // The config can't be written: the send must not go, so the mark is an error.
+        let file = rig.dir.path().join("support/config.json");
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir_all(file.join("in-the-way")).unwrap();
+        assert!(b.hold_imessage_session(&p).is_err());
+        assert!(b.config().imessage_swarms.is_empty());
+    }
+
+    #[test]
+    fn an_imessage_isnt_sent_to_a_swarm_name_two_swarms_answer_to() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        // One swarm is named chef, and another's id is chef.
+        rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i1","name":"chef","running":true},{"id":"chef","name":"other","running":true}]}' ;;"#,
+        );
+        let p = rig.project("box", "chef", "/work/p");
+        b.set_sparkle(&p.id, true).unwrap();
+        assert!(b.hold_imessage_session(&p).is_err());
+        assert!(
+            b.config().imessage_swarms.is_empty(),
+            "nothing went, so nothing is marked"
+        );
+        // Nor does Memory read a swarm it can't tell apart.
+        assert!(b.memory_swarm(&p).is_none());
+        assert!(!b.sparkle_transcripts_allowed(&p.id));
+    }
+
+    #[test]
+    fn memorys_check_waits_only_briefly_for_a_swarms_mac_and_never_searches_for_one() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        // Lists only after 30 s, like a Mac on a bad link.
+        rig.kitchen_cases("  ls) sleep 30 ;;");
+        let p = rig.project("box", "chef", "/work/p");
+        let unnamed = rig.project("box", "", "/work/chef");
+        b.set_sparkle(&p.id, true).unwrap();
+        b.set_sparkle(&unnamed.id, true).unwrap();
+        let start = Instant::now();
+        assert!(!b.sparkle_transcripts_allowed(&p.id));
+        assert!(!b.sparkle_transcripts_allowed(&unnamed.id));
+        assert!(
+            start.elapsed() < SWARM_LOOKUP + Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_project_whose_host_didnt_allow_its_sessions_never_asks_its_swarm() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        let p = rig.project("box", "chef", "/work/p");
+        rig.start_scripts();
+        let before = rig.calls().len();
+        assert!(!b.sparkle_transcripts_allowed(&p.id));
+        assert!(!b.sparkle_transcripts_pending(&p.id));
+        assert_eq!(
+            rig.calls().len(),
+            before,
+            "no kitchen ls: {:?}",
+            rig.calls()
+        );
+    }
 
     #[test]
     fn a_cancel_notice_names_an_invited_person_and_keeps_their_words_on_one_plain_line() {
@@ -4424,6 +4685,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_late_reply_is_set_aside_with_why_and_where_to_say_more() {
+        let rig = Rig::new();
+        let project = rig.project("box", "chef", "/work/chef");
+        let d = rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&d).unwrap();
+        let file = format!("{ID}.3.md");
+        fs::write(d.join(&file), "One more thing.").unwrap();
+        let gone = format!("{ID}.4.md");
+        let private = "01MAE3JZDBJZFJE0JR79Q7SHNY";
+        let secret = format!("{private}.md");
+        fs::write(d.join(&secret), "The secret.").unwrap();
+        let dir = rig.bridge.store().dir();
+        let people = Some(vec!["m1".to_string()]);
+        // As the project's server names one; those made on this Mac are ULIDs.
+        let channel = "c-0a1b2c3d4e";
+        let mut made = crate::channels::draft(dir, &project.id, "Finance", None, people).unwrap();
+        made.id = channel.into();
+        crate::channels::add_made(dir, &project.id, &made, "Ana").unwrap();
+        crate::channels::place(dir, &project.id, private, channel).unwrap();
+        let late = [(ID, &file), (ID, &gone), (private, &secret)]
+            .map(|(id, f)| (id.to_string(), f.clone(), id.to_string()));
+        rig.bridge
+            .set_aside_late_replies(&project.id, &project, &late)
+            .unwrap();
+        assert!(!d.join(&file).exists());
+        let read = |name: String| fs::read_to_string(d.join("late").join(name)).unwrap();
+        assert_eq!(read(file.clone()), "One more thing.");
+        assert_eq!(read(format!("{file}.msg")), format!("msg-{ID}\n"));
+        let outbox = format!("~/.yoke/outbox/{}/", project.id);
+        assert_eq!(
+            read(format!("{file}.why")),
+            format!("Yoke did not show this: msg-{ID} already had its final answer or was cancelled. To say more, write a new file to {outbox}.\n")
+        );
+        assert_eq!(read(format!("{secret}.msg")), format!("msg-{private}\n"));
+        assert_eq!(
+            read(format!("{secret}.why")),
+            format!("Yoke did not show this: msg-{private} already had its final answer or was cancelled. To say more in its channel, write a new file to {outbox} with these two lines:\n<!-- yoke:agent-chat -->\n{{\"from\":\"YOUR_ROSTER_NAME\",\"channel\":\"{channel}\",\"text\":\"YOUR WORDS\"}}\n")
+        );
+        assert!(!d.join("late").join(format!("{gone}.why")).exists());
+    }
+
+    #[test]
     fn outbox_notes_sit_beside_a_claimed_file_and_go_with_it() {
         let home = tempfile::tempdir().unwrap();
         let d = home.path().join(".yoke/outbox").join(ID);
@@ -4490,6 +4793,38 @@ pub(crate) mod tests {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// A ticket names the next-task script only on a Mac this launch wrote it to; before that,
+    /// after a failed write, and on any other Mac it spells the command out.
+    #[test]
+    fn a_ticket_names_the_next_task_script_only_where_it_is_written() {
+        let mut rig = Rig::new();
+        let here = rig.project("local", "k", "/project");
+        let there = rig.project("box", "k", "/project");
+        let command = |rig: &Rig, p: &Project| {
+            let t =
+                preamble::render_with("01J", &rig.bridge.scope(p), &Author::default(), "", "hi", 0);
+            let spelled = t.contains(&format!("`{}`", preamble::pull_next()));
+            let named = t.contains(&format!("`{}`", crate::keep_busy::PULL_LINE));
+            assert_ne!(spelled, named, "one or the other");
+            if named {
+                "named"
+            } else {
+                "spelled out"
+            }
+        };
+        assert_eq!(command(&rig, &here), "spelled out");
+        let home = rig.dir.path().join("agents-home");
+        fs::write(&home, "a file where the folder should be").unwrap();
+        rig.bridge.local_home = Some(home.clone());
+        assert!(rig.bridge.publish_keep_busy(LOCAL).is_err());
+        assert_eq!(command(&rig, &here), "spelled out");
+        fs::remove_file(&home).unwrap();
+        rig.bridge.publish_keep_busy(LOCAL).unwrap();
+        assert!(home.join(".yoke/keep-busy/pull-next.sh").is_file());
+        assert_eq!(command(&rig, &here), "named");
+        assert_eq!(command(&rig, &there), "spelled out");
     }
 
     #[test]
@@ -4570,6 +4905,31 @@ pub(crate) mod tests {
         assert!(strict.is_some_and(|i| i > 0 && a[i - 1] == "-o" && i < a.len() - 3));
     }
 
+    #[test]
+    fn yokes_own_bd_is_found_only_where_the_mac_has_no_other() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        // Only this folder's tools: not the ones on the Mac running the test.
+        let script = RESOLVE_SCRIPT
+            .replace("/bin/zsh -lc", "false")
+            .replace(" /opt/homebrew/bin /usr/local/bin ", " ");
+        let found = || {
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            parse_resolved(&String::from_utf8(out.stdout).unwrap()).bd
+        };
+        assert_eq!(found(), None);
+        for at in [".local/share/yoke-worker/bd/bin/bd", "bin/bd"] {
+            let bd = home.path().join(at);
+            std::fs::create_dir_all(bd.parent().unwrap()).unwrap();
+            std::fs::write(&bd, "").unwrap();
+            std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(found(), Some(bd.display().to_string()));
+        }
+    }
     #[test]
     fn resolved_tools_ignore_blank_and_non_absolute() {
         let t = parse_resolved("kitchen=/a/kitchen\nbd=\nplow=alias plow=x\nssh=/usr/bin/ssh\n");
@@ -5969,8 +6329,8 @@ esac
             assert_eq!(
                 out.stdout,
                 format!(
-                    "/usr/bin:/bin:{}/.local/bin:/opt/homebrew/bin:/usr/local/bin",
-                    rig.dir.path().display()
+                    "/usr/bin:/bin:{h}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{h}/.cargo/bin:{h}/bin:{h}/.local/share/yoke-worker/bd/bin",
+ h = rig.dir.path().display()
                 ),
                 "profile exit {code}"
             );
@@ -5994,6 +6354,50 @@ esac
         );
     }
 
+    #[test]
+    fn a_kitchen_setup_kept_finds_yokes_bd_only_where_the_mac_has_no_other() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let put = |at: &str, body: &str| {
+            let file = home.path().join(at);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            file.display().to_string()
+        };
+        // The person's own, and Yoke's launcher from before it knew of bd.
+        let kitchens = [
+            put("theirs/kitchen", "command -v bd"),
+            put(
+                "shim/kitchen",
+                "export PATH=\"$HOME/none:$PATH\"\ncommand -v bd",
+            ),
+        ];
+        // Leave out this test Mac's own tools.
+        let found = |kitchen: &str| {
+            let body =
+                login_script(&sh_quote(kitchen)).replace(" /opt/homebrew/bin /usr/local/bin", "");
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &body])
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", "/usr/bin:/bin")
+                .env("SHELL", "/bin/none")
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        for at in [
+            ".local/share/yoke-worker/bd/bin/bd",
+            "bin/bd",
+            ".cargo/bin/bd",
+        ] {
+            let bd = put(at, "");
+            for kitchen in &kitchens {
+                assert_eq!(found(kitchen), bd);
+            }
+        }
+    }
     #[test]
     fn remote_calls_add_the_tool_folders_after_the_login_path_even_when_it_fails() {
         let rig = Rig::new();
@@ -6020,12 +6424,12 @@ esac
         assert_eq!(
             path("exit 3\n"),
             format!(
-                "/usr/bin:/bin:/usr/sbin:/sbin:{h}/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+                "/usr/bin:/bin:/usr/sbin:/sbin:{h}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{h}/.cargo/bin:{h}/bin:{h}/.local/share/yoke-worker/bd/bin"
             )
         );
         assert_eq!(
             path("export PATH=/opt/homebrew/bin:/login/bin\n"),
-            format!("/opt/homebrew/bin:/login/bin:{h}/.local/bin:/usr/local/bin")
+            format!("/opt/homebrew/bin:/login/bin:{h}/.local/bin:/usr/local/bin:{h}/.cargo/bin:{h}/bin:{h}/.local/share/yoke-worker/bd/bin")
         );
     }
 
@@ -6983,142 +7387,6 @@ esac
         }
     }
 
-    #[test]
-    fn a_project_gets_its_share_only_when_the_sous_can_act_on_it() {
-        let none = Default::default();
-        let mut split = crate::store::Allocation {
-            shares: [("yoke", 70), ("site", 30), ("paused", 0)]
-                .map(|(id, s)| (id.to_string(), s))
-                .into(),
-            agents: Some(10),
-        };
-        assert_eq!(
-            share_of("yoke", &split, &none),
-            Some(preamble::Share {
-                percent: 70,
-                total: 10,
-                lent: 0,
-            })
-        );
-        assert_eq!(share_of("new", &split, &none), None, "not in the split yet");
-        split.agents = None;
-        assert_eq!(share_of("yoke", &split, &none), None, "no total typed");
-        assert_eq!(
-            share_of("paused", &split, &none).unwrap().percent,
-            0,
-            "0% still pauses"
-        );
-        let alone = crate::store::Allocation {
-            shares: [("yoke".to_string(), 0)].into(),
-            agents: Some(4),
-        };
-        assert_eq!(
-            share_of("yoke", &alone, &none),
-            None,
-            "one project: no split"
-        );
-        assert_eq!(share_of("yoke", &Default::default(), &none), None);
-    }
-
-    #[test]
-    fn a_project_with_no_ready_work_lends_its_share_to_the_others() {
-        let split = crate::store::Allocation {
-            shares: [("yoke", 50), ("site", 30), ("drodio", 20), ("paused", 0)]
-                .map(|(id, s)| (id.to_string(), s))
-                .into(),
-            agents: Some(10),
-        };
-        let idle = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect();
-        let lent = |id: &str, idle: &std::collections::BTreeSet<String>| {
-            share_of(id, &split, idle).unwrap().lent
-        };
-        // drodio's 20 goes to yoke and site in proportion to their 50 and 30.
-        let quiet = idle(&["drodio"]);
-        assert_eq!(lent("yoke", &quiet), 13);
-        assert_eq!(lent("site", &quiet), 8);
-        assert_eq!(
-            lent("drodio", &quiet),
-            0,
-            "an idle project keeps its own share"
-        );
-        assert_eq!(share_of("drodio", &split, &quiet).unwrap().percent, 20);
-        assert_eq!(lent("paused", &quiet), 0, "a paused project never borrows");
-        let both = idle(&["drodio", "site"]);
-        assert_eq!(lent("yoke", &both), 50);
-        let all = idle(&["drodio", "site", "yoke"]);
-        assert_eq!(lent("yoke", &all), 0, "nobody to lend to");
-        let paused = idle(&["paused"]);
-        assert_eq!(lent("yoke", &paused), 0, "a paused project lends nothing");
-    }
-
-    #[test]
-    fn only_a_recent_idle_read_makes_a_project_idle() {
-        let rig = Rig::new();
-        assert!(
-            rig.bridge.idle_projects().is_empty(),
-            "never read: not idle"
-        );
-        rig.bridge.note_idle("quiet", true);
-        rig.bridge.note_idle("busy", false);
-        assert_eq!(rig.bridge.idle_projects(), ["quiet".to_string()].into());
-        rig.bridge.note_idle("quiet", false);
-        assert!(rig.bridge.idle_projects().is_empty(), "work arrived");
-        rig.bridge.idle.lock().unwrap().insert(
-            "stale".into(),
-            (true, Instant::now() - LEND_FRESH - Duration::from_secs(1)),
-        );
-        assert!(rig.bridge.idle_projects().is_empty(), "too old to lend on");
-    }
-
-    #[test]
-    fn a_split_change_tells_each_sous_whose_share_changed_once() {
-        let rig = Rig::new();
-        let a = rig.project(LOCAL, "chef", "/work/chef");
-        let b = rig.project(LOCAL, "site", "/work/site");
-        let split = |x: u32, y: u32| crate::store::Allocation {
-            shares: [(a.id.clone(), x), (b.id.clone(), y)].into(),
-            agents: Some(10),
-        };
-        let notices = |rig: &Rig| -> Vec<(String, String)> {
-            rig.calls()
-                .into_iter()
-                .filter(|c| c[0] == "ticket" && c.contains(&"--notice".to_string()))
-                .map(|c| (c[2].clone(), c.last().unwrap().clone()))
-                .collect()
-        };
-        rig.bridge.store().set_allocation(&split(50, 50)).unwrap();
-        rig.bridge.announce_split();
-        assert_eq!(notices(&rig).len(), 2, "both learn their first share");
-
-        rig.bridge.store().set_allocation(&split(100, 0)).unwrap();
-        rig.bridge.announce_split();
-        rig.bridge.announce_split();
-        let n = notices(&rig);
-        assert_eq!(
-            n.len(),
-            4,
-            "one notice each per change, none when nothing changed: {n:?}"
-        );
-        assert_eq!(n[2].0, "chef");
-        assert!(n[2].1.contains("100% of the 10 agents"), "{}", n[2].1);
-        assert!(
-            n[2].1.contains("base share, before any lending"),
-            "{}",
-            n[2].1
-        );
-        assert_eq!(n[3].0, "site");
-        assert!(n[3].1.contains("0%, which pauses it"), "{}", n[3].1);
-
-        rig.bridge
-            .store()
-            .set_allocation(&Default::default())
-            .unwrap();
-        rig.bridge.announce_split();
-        let n = notices(&rig);
-        assert_eq!(n.len(), 6);
-        assert!(n[5].1.contains("not paused or capped"), "{}", n[5].1);
-    }
-
     fn named_project(rig: &Rig, name: &str, host: &str, kitchen: &str, folder: &str) -> Project {
         let k = KitchenRef {
             host: host.into(),
@@ -7127,92 +7395,93 @@ esac
         rig.bridge.store().add_project(name, folder, k).unwrap()
     }
 
-    fn even_split(a: &Project, b: &Project) -> crate::store::Allocation {
-        crate::store::Allocation {
-            shares: [(a.id.clone(), 0), (b.id.clone(), 100)].into(),
-            agents: Some(10),
-        }
-    }
-
-    #[test]
-    fn notices_to_a_shared_swarm_name_the_project_each_is_about() {
-        let rig = Rig::new();
-        let a = named_project(&rig, "Docs", LOCAL, "chef", "/work/chef");
-        let b = named_project(&rig, "Site", LOCAL, "chef", "/work/chef");
-        rig.bridge
-            .store()
-            .set_allocation(&even_split(&a, &b))
-            .unwrap();
-        rig.bridge.announce_split();
-        let bodies: Vec<String> = rig
-            .calls()
-            .into_iter()
-            .filter(|c| c.contains(&"--notice".to_string()))
-            .map(|c| c.last().unwrap().clone())
-            .collect();
-        assert_eq!(bodies.len(), 2, "{bodies:?}");
-        let docs = bodies
-            .iter()
-            .find(|b| b.contains("0%, which pauses it"))
-            .unwrap();
-        assert!(docs.contains("project \"Docs\""), "{docs}");
-        assert!(!docs.contains("\"Site\""), "{docs}");
-        let site = bodies
-            .iter()
-            .find(|b| b.contains("100% of the 10"))
-            .unwrap();
-        assert!(site.contains("project \"Site\""), "{site}");
-    }
-
-    #[test]
-    fn a_split_a_sous_was_not_told_is_told_again_next_time() {
-        let rig = Rig::new();
-        let a = named_project(&rig, "Here", LOCAL, "chef", "/work/chef");
-        let b = named_project(&rig, "Away", "down", "chef", "/work/away");
-        let split = even_split(&a, &b);
-        rig.bridge.store().set_allocation(&split).unwrap();
-        rig.bridge.announce_split();
-        assert_ne!(
-            rig.bridge.store().announced_allocation(),
-            split,
-            "the Mac that was down never heard it, so it isn't recorded as told"
+    /// The split as an earlier version left it on disk: `a` paused at 0%, `b` with the rest.
+    fn old_split(rig: &Rig, a: &Project, b: &Project) {
+        let split = format!(
+            r#"{{"shares":{{"{}":0,"{}":100}},"agents":10}}"#,
+            a.id, b.id
         );
+        fs::write(rig.bridge.store().dir().join("allocation.json"), split).unwrap();
+    }
+    fn notices(rig: &Rig) -> Vec<(String, String)> {
+        rig.calls()
+            .into_iter()
+            .filter(|c| c[0] == "ticket" && c.contains(&"--notice".to_string()))
+            .map(|c| (c[2].clone(), c.last().unwrap().clone()))
+            .collect()
     }
 
     #[test]
-    fn resume_announces_a_split_saved_while_stopped() {
-        use std::sync::Arc;
-        use std::time::{Duration, Instant};
+    fn each_concierge_with_an_old_share_hears_once_that_it_is_gone() {
         let rig = Rig::new();
         let a = named_project(&rig, "Docs", LOCAL, "chef", "/work/chef");
         let b = named_project(&rig, "Site", LOCAL, "site", "/work/site");
-        let log = rig.dir.path().join("kitchen.log");
-        let notices = || {
-            fs::read_to_string(&log)
-                .unwrap_or_default()
-                .matches("--notice")
-                .count()
-        };
-        let stop = Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
-        stop.stop("key");
-        let Rig { dir: _dir, bridge } = rig;
-        let bridge = Arc::new(bridge);
-        stop.govern(
-            Arc::new(SplitNotices(Arc::clone(&bridge), Arc::clone(&stop)))
-                as Arc<dyn crate::stop::Halt>,
-        );
-        bridge.store().set_allocation(&even_split(&a, &b)).unwrap();
-        assert_eq!(notices(), 0, "nothing is told while stopped");
-        stop.resume(&[]).unwrap();
-        let until = Instant::now() + Duration::from_secs(10);
-        while notices() < 2 && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(notices(), 2, "both Concierges learn the split on Resume");
+        named_project(&rig, "Later", LOCAL, "later", "/work/later");
+        old_split(&rig, &a, &b);
+        rig.bridge.retire_shares(&|| false);
+        rig.bridge.retire_shares(&|| false);
+        let n = notices(&rig);
+        assert_eq!(n.len(), 2, "not the project that never had a share: {n:?}");
+        assert_eq!((n[0].0.as_str(), n[1].0.as_str()), ("chef", "site"));
+        assert!(n[0].1.contains("project \"Docs\""), "{}", n[0].1);
+        assert!(n[0].1.contains("no longer paused"), "{}", n[0].1);
+        assert!(n[0].1.contains(crate::waiting::FIRST), "{}", n[0].1);
+        let kept = fs::read_to_string(rig.bridge.store().dir().join("allocation.json")).unwrap();
+        assert!(kept.contains(":0,"), "an older Yoke still finds its split");
     }
 
     #[test]
-    fn resume_tells_the_split_only_after_the_suspended_kitchen_reopens() {
+    fn only_a_concierge_that_was_told_a_share_hears_it_is_gone() {
+        let rig = Rig::new();
+        let a = named_project(&rig, "Docs", LOCAL, "chef", "/work/chef");
+        let b = named_project(&rig, "Site", LOCAL, "site", "/work/site");
+        let split = |json: String| {
+            fs::write(rig.bridge.store().dir().join("allocation.json"), json).unwrap();
+            rig.bridge.retire_shares(&|| false);
+            notices(&rig).len()
+        };
+        rig.bridge.retire_shares(&|| false);
+        assert!(notices(&rig).is_empty(), "no split was ever saved");
+        let one = format!(r#"{{"shares":{{"{}":100}},"agents":10}}"#, a.id);
+        assert_eq!(split(one), 0, "one project was never split");
+        let untold = format!(r#"{{"shares":{{"{}":50,"{}":50}}}}"#, a.id, b.id);
+        assert_eq!(split(untold), 0, "without a total no share was told");
+        let paused = format!(r#"{{"shares":{{"{}":0,"{}":100}}}}"#, a.id, b.id);
+        assert_eq!(split(paused), 1, "a pause was told without a total");
+    }
+
+    #[test]
+    fn a_concierge_that_could_not_be_told_is_told_later_and_the_others_not_again() {
+        let rig = Rig::new();
+        let a = named_project(&rig, "Away", "down", "chef", "/work/away");
+        let b = named_project(&rig, "Here", LOCAL, "chef", "/work/chef");
+        old_split(&rig, &a, &b);
+        rig.bridge.retire_shares(&|| false);
+        rig.bridge.retire_shares(&|| false);
+        assert_eq!(notices(&rig).len(), 1, "{:?}", notices(&rig));
+        let told = rig.bridge.store().told_shares_gone().unwrap();
+        assert_eq!(
+            told,
+            [b.id].into(),
+            "the Mac that was down is still to tell"
+        );
+    }
+
+    #[test]
+    fn a_stop_partway_leaves_the_other_concierges_to_be_told_later() {
+        let rig = Rig::new();
+        let a = named_project(&rig, "Docs", LOCAL, "chef", "/work/chef");
+        let b = named_project(&rig, "Site", LOCAL, "site", "/work/site");
+        old_split(&rig, &a, &b);
+        let told = || notices(&rig).into_iter().map(|n| n.0).collect::<Vec<_>>();
+        rig.bridge.retire_shares(&|| !told().is_empty());
+        assert_eq!(told(), ["chef"], "Stop was pressed after the first");
+        rig.bridge.retire_shares(&|| false);
+        assert_eq!(told(), ["chef", "site"], "each hears it once");
+    }
+
+    #[test]
+    fn resume_tells_of_the_old_shares_only_after_the_suspended_kitchen_reopens() {
         use std::sync::Arc;
         use std::time::{Duration, Instant};
         let rig = Rig::new();
@@ -7236,6 +7505,7 @@ esac
         .unwrap();
         let a = named_project(&rig, "Docs", LOCAL, "chef", "/work/chef");
         let b = named_project(&rig, "Site", LOCAL, "chef", "/work/chef");
+        old_split(&rig, &a, &b);
         let told = || {
             fs::read_to_string(root.join("notices"))
                 .unwrap_or_default()
@@ -7247,7 +7517,7 @@ esac
         let stop = Arc::new(crate::stop::Stop::load(&root.join("stop")));
         stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn crate::stop::Kitchens>);
         stop.govern(
-            Arc::new(SplitNotices(Arc::clone(&bridge), Arc::clone(&stop)))
+            Arc::new(ShareNotices(Arc::clone(&bridge), Arc::clone(&stop)))
                 as Arc<dyn crate::stop::Halt>,
         );
         stop.stop("key");
@@ -7256,7 +7526,7 @@ esac
             assert!(Instant::now() < until, "the kitchen was never suspended");
             std::thread::sleep(Duration::from_millis(10));
         }
-        bridge.store().set_allocation(&even_split(&a, &b)).unwrap();
+        assert_eq!(told(), 0, "nothing is told while stopped");
         stop.resume(&[]).unwrap();
         let until = Instant::now() + Duration::from_secs(5);
         while told() < 2 && Instant::now() < until {
@@ -7265,7 +7535,7 @@ esac
         assert_eq!(
             told(),
             2,
-            "both Concierges hear the split once their kitchen is open"
+            "both Concierges hear it once their kitchen is open"
         );
     }
 
@@ -7396,7 +7666,7 @@ esac
             assert_eq!(error.kind, "failed");
             assert_eq!(
                 error.message,
-                "command failed: Only the host's Mac can run these tools."
+                "command failed: Only the owner's Mac can run these tools."
             );
         }
         assert!(rig.bridge.status(&p).is_err() && rig.bridge.send_to_sous(&p, "hi").is_err());
@@ -7461,6 +7731,19 @@ esac
         // Seeding happens once: the saved list is returned from then on.
         let again = rig.bridge.ensure_seeded().unwrap();
         assert_eq!(again, ps);
+    }
+
+    #[test]
+    fn a_running_swarm_called_help_is_seeded_under_a_name_help_doesnt_use() {
+        let rig = Rig::new();
+        rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i1","name":"help","cwd":"/work/help","running":true}]}' ;;"#,
+        );
+        let ps = rig.bridge.ensure_seeded().unwrap();
+        assert_eq!(
+            (ps[0].name.as_str(), ps[0].kitchen.name.as_str()),
+            ("Help project", "help")
+        );
     }
 
     #[test]
@@ -7787,6 +8070,17 @@ esac
     }
 
     #[test]
+    fn the_lead_audit_defaults_off_and_is_saved() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().lead_audit);
+        assert!(bridge.set_lead_audit(true).unwrap());
+        assert!(bridge.store().load_config().unwrap().lead_audit);
+        assert!(!bridge.set_lead_audit(false).unwrap());
+        assert!(!bridge.store().load_config().unwrap().lead_audit);
+    }
+
+    #[test]
     fn backlog_sweep_defaults_off_and_only_changes_after_a_successful_save() {
         let rig = Rig::new();
         let bridge = &rig.bridge;
@@ -7997,11 +8291,6 @@ esac
         let beads = crate::beads::list(&rig.bridge, &p).unwrap();
         assert_eq!(beads.len(), 1);
         assert_eq!(beads[0].title, "Remote bead");
-        assert_eq!(
-            rig.bridge.idle.lock().unwrap()[&p.id].0,
-            crate::beads::is_idle(&beads),
-            "each read records whether the project is idle"
-        );
         assert_eq!(
             rig.calls().last().unwrap(),
             &vec!["list", "--json", "--all", "--limit", "0"]
@@ -8403,12 +8692,6 @@ esac
         let first = crate::beads::list(&rig.bridge, &p).unwrap();
         assert_eq!(crate::beads::list(&rig.bridge, &p).unwrap(), first);
         assert_eq!(lists(), 1, "an unchanged store reuses the last list");
-        rig.bridge.idle.lock().unwrap().clear();
-        crate::beads::list(&rig.bridge, &p).unwrap();
-        assert!(
-            rig.bridge.idle.lock().unwrap().contains_key(&p.id),
-            "a reused list still records whether the project is idle"
-        );
         // Dolt touches the manifest's mtime on plain reads; that alone isn't a change.
         let f = fs::File::options()
             .write(true)
