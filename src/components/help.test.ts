@@ -22,6 +22,8 @@ const call = vi.fn(async (cmd: string, _a?: unknown): Promise<unknown> => {
     return all;
   }
   if (cmd === "chat_send") return { type: "sent", id: "m1", at: 1, text: (_a as { text: string }).text, to: "p", label: "Concierge" };
+  // Its answer never comes: the exchange is recorded as it goes.
+  if (cmd === "bot_send") return new Promise(() => {});
   return null;
 });
 const app = {
@@ -32,7 +34,7 @@ const app = {
   setMode: vi.fn(),
   initBeads: vi.fn(),
   selectedProject: () => app.state.projects.find((x) => x.id === app.state.selected),
-  state: { joined: null as object | null, role: "host", projects: [] as (typeof p)[], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
+  state: { joined: [] as object[], role: "host", projects: [] as (typeof p)[], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
 };
 vi.mock("../app", () => app);
 const store = new Map<string, string>();
@@ -85,7 +87,7 @@ describe("@help in chat", () => {
     keeps = true;
     unreadable = false;
     slow = null;
-    app.state.joined = null;
+    app.state.joined = [];
     app.state.role = "host";
     app.state.projects = [p];
     app.state.selected = "p";
@@ -133,6 +135,7 @@ describe("@help in chat", () => {
       "Copy Yoke logs to clipboard (great for troubleshooting with Claude Code or Codex) Copy Logs",
     ]);
     expect(offers.querySelector('[data-offer="dm"] .person-mention')!.textContent).toBe("@DROdio");
+    expect(offers.querySelector('[data-offer="dm"] .person-mention .mention-at')!.textContent).toBe("@");
     for (const b of offers.querySelectorAll<HTMLButtonElement>("button.help-offer")) b.click();
     expect(opened).toEqual([
       ["dm", "p", "Hey @DROdio, I wanted to share this with you..."],
@@ -182,6 +185,20 @@ describe("@help in chat", () => {
     expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
     await m.sendMessage(p as never, "my project says offline");
     expect(call).toHaveBeenCalledWith("chat_send", { id: "p", to: "p", text: "@help my project says offline" });
+  });
+
+  it("records Help's and a Plow agent's exchanges under an id a message link takes", async () => {
+    // `message_url` in src-tauri/src/shared_item_link.rs, which an Away text's link comes from.
+    const LINKED = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+    const m = await load();
+    m.chat.threads.set("p", []);
+    await m.sendMessage(p as never, "@help");
+    m.chat.bots = { aliases: { grok: "cht_1" }, plow_home: null };
+    expect(await m.sendMessage(p as never, "@grok is it up?")).toBe(true);
+    const events = recorded() as unknown as { id: string; alias: string; role: string }[];
+    expect(events.slice(0, 3).map((e) => [e.alias, e.role])).toEqual([["help", "me"], ["help", "bot"], ["grok", "me"]]);
+    for (const e of events) expect(e.id).toMatch(LINKED);
+    expect(events[0].id).not.toBe(events[2].id);
   });
 
   it("with no Concierge running, Help opens 'Report a problem' instead", async () => {
@@ -236,7 +253,7 @@ describe("@help in chat", () => {
     m.draw();
     await vi.waitFor(() => expect(m.draw().querySelector(".help-ticket a")?.getAttribute("data-href")).toBe(LINK));
     // Another person in the project sees that it was filed, and no link.
-    app.state.joined = { room: "p", member: "sam", name: "Sam", access: "viewer", admitted: true, outbox: [] };
+    app.state.joined = [{ room: "p", member: "sam", name: "Sam", access: "viewer", admitted: true, outbox: [] }];
     const theirs = m.draw();
     expect(theirs.textContent).toContain("Filed.");
     expect(theirs.querySelector(".help-ticket")).toBeNull();
@@ -269,6 +286,50 @@ describe("@help in chat", () => {
     [...card.querySelectorAll("button")].find((b) => b.textContent === "File")!.click();
     await vi.waitFor(() => expect(recorded()).toHaveLength(2));
     await vi.waitFor(() => expect(m.draw().querySelectorAll(".help-ticket a")).toHaveLength(2));
+  });
+
+  describe("two tickets filed within moments", () => {
+    /** The first ticket's message and a second one, each with its card. */
+    async function twoCards() {
+      const m = await withTicket();
+      m.chat.threads.set("p", [...asked, ...asked.map((e) => ({ ...e, id: "m2", at: e.at + 10 }))] as never);
+      m.draw();
+      await vi.waitFor(() => expect([...m.draw().querySelectorAll(".help-card pre")].map((x) => x.textContent)).toEqual([preview.diagnostics, preview.diagnostics]));
+      return m;
+    }
+    const reads = () => call.mock.calls.filter(([c]) => c === "help_tickets").length;
+    const pressFile = (el: Element) => [...el.querySelectorAll(".help-card button")].find((b) => b.textContent === "File" && !(b as HTMLButtonElement).disabled) as HTMLButtonElement;
+    const under = (el: Element, id: string) => el.querySelector(`.help-ticket[data-ticket="${id}"]`);
+    const SAVED = "Open your ticket. Only you see this link here. Anyone you give it to can read the ticket and answer as you.";
+
+    it("each shows its link once, as saved, though the second's read began before the first's ended", async () => {
+      const m = await twoCards();
+      const before = reads();
+      let first!: () => void, second!: () => void;
+      slow = new Promise<void>((r) => (first = r));
+      pressFile(m.draw()).click();
+      await vi.waitFor(() => expect(reads()).toBe(before + 1));
+      slow = new Promise<void>((r) => (second = r));
+      pressFile(m.draw()).click();
+      await vi.waitFor(() => expect(reads()).toBe(before + 2));
+      slow = null;
+      first();
+      await vi.waitFor(() => expect(under(m.draw(), "m1")?.textContent).toBe(SAVED));
+      second();
+      await vi.waitFor(() => expect(under(m.draw(), "m2")?.textContent).toBe(SAVED));
+      expect(under(m.draw(), "m1")!.textContent).toBe(SAVED);
+    });
+
+    it("a link whose own read failed shows once when a later read has it", async () => {
+      const m = await twoCards();
+      unreadable = true;
+      pressFile(m.draw()).click();
+      await vi.waitFor(() => expect(under(m.draw(), "m1")?.textContent).toContain("couldn't save this link"));
+      unreadable = false;
+      pressFile(m.draw()).click();
+      await vi.waitFor(() => expect(under(m.draw(), "m2")?.textContent).toBe(SAVED));
+      expect(under(m.draw(), "m1")!.textContent).toBe(SAVED);
+    });
   });
 
   it("the link is found again though Help's line about it wasn't saved", async () => {
