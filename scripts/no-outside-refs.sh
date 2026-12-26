@@ -125,7 +125,7 @@ for words, inside in commands(HEREDOC.sub(r" \3", command)):
     files += named
 if not posts:
     sys.exit(0)
-texts = [command]
+texts = [re.sub(r"\\[nrt]", " ", command)]  # \n written in $'...' or printf ends a word
 for path in files:
     for folder in folders:
         try:

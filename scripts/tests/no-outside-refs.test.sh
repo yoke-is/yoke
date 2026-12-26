@@ -98,6 +98,8 @@ expect allow 'gh pr create --title x --body-file missing.md'
 
 # Our own references, plain words, and links that leave no mark on the other side.
 expect allow 'git commit -m "Follow yoke-is/yoke#12 and yoke-is/yoke-site#3"'
+expect allow "git commit -m \$'Fix\\n\\nyoke-is/yoke#12'"
+expect block "git commit -m \$'Fix\\nacme/widgets#12'"
 expect allow 'git commit -m "Follow https://github.com/yoke-is/yoke/pull/12"'
 expect allow 'git commit -m "Port upstream PR 12 (#40)"'
 expect allow 'git commit -m "See https://redirect.github.com/acme/widgets/pull/12"'
