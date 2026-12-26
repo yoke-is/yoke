@@ -295,24 +295,74 @@ impl HostRoom {
     pub fn retry_key_change(&mut self, members: &dyn Members) -> Result<(), String> {
         let now = crate::chat::now_ms() / 1000;
         self.missing_are_out(now);
-        let due = self.room.key_change.is_some()
+        self.drive_key_change(members, now)
+    }
+
+    /// The room has key work to do: a change under way or due, or something one left to send.
+    fn key_work_due(&self) -> bool {
+        self.room.key_change.is_some()
             || !self.room.migrated
             || self.room.rekey
             || !self.room.retire_links.is_empty()
-            || !self.room.unsent_additions.is_empty();
-        if !due {
-            self.key_failed = None;
-            return Ok(());
+            || !self.room.unsent_additions.is_empty()
+    }
+
+    /// The host may act in this room (K2a): its file is in step with this Mac's Keychain, which
+    /// can be read now.
+    fn may_act(&self, keys: &HostKeys) -> Result<(), Halt> {
+        if let Some(h) = &self.halt {
+            return Err(h.clone());
         }
-        self.drive_key_change(members, now)
+        match &self.room.chains {
+            Some(c) => c.may_act(&keys.numbers),
+            None => keys.numbers.read().map(|_| ()).map_err(Halt::Locked),
+        }
+    }
+
+    /// The host's Try again, once the Keychain can be written: what waited for it counts from here
+    /// on. The devices' countersignatures go to the relay with the next `retry_key_change`, which
+    /// leaves out whoever was removed or may have been taken out meanwhile.
+    pub fn try_again(&mut self) -> Result<(), Halt> {
+        let Some(keys) = self.host_keys.clone() else {
+            return Ok(());
+        };
+        self.may_act(&keys)?;
+        let mut room = self.room.clone();
+        let Some(mut chains) = room.chains.clone() else {
+            return Ok(());
+        };
+        let mut waited = chains.waiting_devices();
+        waited.retain(|d| !room.unsent_additions.contains(d));
+        room.unsent_additions.extend(waited);
+        chains.try_again(&keys.numbers, |c| {
+            room.chains = Some(c.clone());
+            super::write_room(&self.path, &room).map_err(|e| e.to_string())
+        })?;
+        room.chains = Some(chains);
+        self.room = room;
+        self.publish_owners();
+        Ok(())
     }
 
     /// Start or resume the key change this room needs: the migration until it is recorded, or
     /// one after a Remove or a domain's take-out. Runs every step it can; what stopped it is in
     /// [`KeyState::failed`] and it goes on from there at the next try.
     pub fn drive_key_change(&mut self, members: &dyn Members, now: u64) -> Result<(), String> {
-        if self.host_keys.is_none() || self.closed {
+        let Some(keys) = self.host_keys.clone().filter(|_| !self.closed) else {
             return Ok(());
+        };
+        if !self.key_work_due() {
+            self.key_failed = None;
+            return Ok(());
+        }
+        // Checked before anything goes out: what an earlier try made and saved must not either.
+        if let Err(h) = self.may_act(&keys) {
+            let why = h.message().to_string();
+            match &mut self.room.key_change {
+                Some(c) => c.failed = Some(why.clone()),
+                None => self.key_failed = Some(why.clone()),
+            }
+            return Err(why);
         }
         if !self.room.retire_links.is_empty() {
             self.retire_old_links(members);

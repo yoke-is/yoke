@@ -754,6 +754,15 @@ impl Room {
         r.taken_out.extend(r.missing.drain(..).map(|(m, _)| m));
         r.outs_read.clear();
         r.name_sent = None;
+        // A key change under way starts over: its rows and announcement name the old room, and
+        // what its relay took of them the new one lacks.
+        r.rekey |= r.key_change.take().is_some() && r.migrated;
+        if let Some(chains) = &mut r.chains {
+            chains.moved_to(room);
+            // Nor does the new relay have any device's countersignature.
+            let trusted = chains.trusted_devices().into_iter();
+            r.unsent_additions = trusted.map(|(m, d)| (m, d.id())).collect();
+        }
         r
     }
 
@@ -14452,7 +14461,7 @@ pub(crate) mod tests {
     /// runs from its clock, `now`.
     #[derive(Default)]
     pub(crate) struct FakeLinks {
-        made: RefCell<u32>,
+        pub(crate) made: RefCell<u32>,
         held: RefCell<Vec<RelayInvite>>,
         dropped: RefCell<Vec<String>>,
         people: RefCell<Vec<Joiner>>,

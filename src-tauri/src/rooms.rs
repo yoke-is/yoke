@@ -557,13 +557,7 @@ impl Rooms {
         let (room, _, _) = self.live(project).ok_or("this project isn't shared")?;
         let (old, me) = {
             let h = room.lock().unwrap_or_else(|e| e.into_inner());
-            if h.is_closed() || h.is_cut_off() {
-                return Err("this project isn't shared".into());
-            }
-            if !movable(&h.room, &self.relay) {
-                return Err(NOT_MOVABLE.into());
-            }
-            let me = h.me().ok_or(MOVE_OFFLINE)?.to_string();
+            let me = may_move(&h, &self.relay)?;
             (h.room.clone(), me)
         };
         let picked = signed_in_org()?;
@@ -1952,6 +1946,23 @@ fn movable(room: &room::Room, base: &str) -> bool {
         && same_relay(&room.relay, relay::STAGING_RELAY)
         && same_relay(base, relay::PRODUCTION_RELAY)
 }
+
+/// The host's member id in `h`'s room when it can move to this app's relay `base` now, or why it
+/// can't. A room the host may not act in (K2a) can't: the new room has no number in the Keychain
+/// yet, so a room file older than the old one's would count there.
+pub(crate) fn may_move(h: &HostRoom, base: &str) -> Result<String, String> {
+    if h.is_closed() || h.is_cut_off() {
+        return Err("this project isn't shared".into());
+    }
+    if !movable(&h.room, base) {
+        return Err(NOT_MOVABLE.into());
+    }
+    if let Some(why) = h.key_state().halt {
+        return Err(why.into());
+    }
+    Ok(h.me().ok_or(MOVE_OFFLINE)?.to_string())
+}
+
 /// Moving a room before its connection has said who the host is.
 pub const MOVE_OFFLINE: &str =
     "Wait until this project's sharing is connected, then move it again.";

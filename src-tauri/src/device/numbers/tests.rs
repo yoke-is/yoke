@@ -155,7 +155,7 @@ fn a_file_older_than_the_keychain_is_out_of_step_though_no_statement_followed() 
     });
     assert!(matches!(r, Err(Halt::OutOfStep)));
     assert!(matches!(
-        stale.try_again(&host, &n, disk.save(&kc)),
+        stale.try_again(&n, disk.save(&kc)),
         Err(Halt::OutOfStep)
     ));
     // A number for a room the host no longer lists is dropped; Stop sharing drops the rest.
@@ -185,7 +185,7 @@ fn a_crash_between_the_writes_raises_the_keychain_at_load_and_what_waits_still_w
     let mut h = HostChains::open(ROOM, Some(disk.load()), &n, 100).unwrap();
     assert_eq!(numbers_of(&kc)[ROOM], 1);
     assert_eq!(h.waiting(), [1]);
-    let out = h.try_again(&host, &n, disk.save(&kc)).unwrap();
+    let out = h.try_again(&n, disk.save(&kc)).unwrap();
     assert_eq!(out.len(), 1);
     assert!(h.waiting().is_empty() && disk.load().waiting().is_empty());
 }
@@ -207,7 +207,7 @@ fn a_failed_keychain_write_holds_what_adds_trust_and_lets_a_removal_through() {
     assert!(held.released.is_empty());
     assert_eq!(h.waiting(), [2]);
     assert!(matches!(
-        h.try_again(&host, &n, disk.save(&kc)),
+        h.try_again(&n, disk.save(&kc)),
         Err(Halt::Keychain(_))
     ));
     // The host removes Ann's first Mac: it goes ahead while the Keychain still fails.
@@ -232,7 +232,7 @@ fn a_failed_keychain_write_holds_what_adds_trust_and_lets_a_removal_through() {
     assert_eq!(numbers_of(&kc)[ROOM], 3);
     assert_eq!(h.waiting(), [2]);
     // Only Try again releases the addition.
-    let out = h.try_again(&host, &n, disk.save(&kc)).unwrap();
+    let out = h.try_again(&n, disk.save(&kc)).unwrap();
     assert_eq!(out.len(), 1);
     // And at launch: a removal whose Keychain write failed is raised there too.
     kc.no_write.store(true, SeqCst);
@@ -461,7 +461,7 @@ fn an_addition_from_before_a_revocation_is_not_countersigned_again_once_the_devi
     assert!(again.released.is_empty());
     // Nor once it has: b's countersignature is the one for its return.
     kc.no_write.store(false, SeqCst);
-    h.try_again(&host, &n, disk.save(&kc)).unwrap();
+    h.try_again(&n, disk.save(&kc)).unwrap();
     assert_eq!(h.accept(&host, s), Err(Refusal::Settled));
 }
 
@@ -491,7 +491,7 @@ fn a_statement_delivered_twice_in_one_change_is_countersigned_once_and_only_afte
     assert!(held.released.is_empty(), "the Keychain never recorded b");
     assert_eq!(h.waiting().len(), 1);
     kc.no_write.store(false, SeqCst);
-    assert_eq!(h.try_again(&host, &n, disk.save(&kc)).unwrap().len(), 1);
+    assert_eq!(h.try_again(&n, disk.save(&kc)).unwrap().len(), 1);
     // Recorded now: asked for twice in one change, it still goes once.
     assert_eq!(twice(&mut h).released.len(), 1);
 }
@@ -518,7 +518,7 @@ fn a_device_revoked_while_its_addition_waits_is_never_countersigned() {
     assert_eq!(gone.released.len(), 1, "the revocation");
     assert!(h.waiting().is_empty() && disk.load().waiting().is_empty());
     kc.no_write.store(false, SeqCst);
-    assert_eq!(h.try_again(&host, &n, disk.save(&kc)).unwrap(), []);
+    assert_eq!(h.try_again(&n, disk.save(&kc)).unwrap(), []);
     // Nor when one change does both.
     let c = DeviceKey::random();
     let both = h
@@ -713,7 +713,7 @@ fn a_lost_revocation_still_stands_while_the_readmission_waits() {
     assert_eq!(h.waiting().len(), 1, "b's readmission still waits");
     // Recorded, it ends that revocation.
     kc.no_write.store(false, SeqCst);
-    h.try_again(&host, &n, disk.save(&kc)).unwrap();
+    h.try_again(&n, disk.save(&kc)).unwrap();
     let late = take(&mut h, &host, &n, &disk, &kc, &gone);
     assert_eq!(late.value, Err(Refusal::Settled));
 }
@@ -764,7 +764,7 @@ fn a_lost_revocation_undoes_no_readmission_that_waits() {
     admit(&mut h, &host, &n, &disk, &kc, &b);
     take(&mut h, &host, &n, &disk, &kc, &gone);
     kc.no_write.store(false, SeqCst);
-    h.try_again(&host, &n, disk.save(&kc)).unwrap();
+    h.try_again(&n, disk.save(&kc)).unwrap();
     let mut trusted: Vec<_> = (h.trusted_devices().into_iter())
         .map(|(_, d)| d.id())
         .collect();
@@ -772,4 +772,50 @@ fn a_lost_revocation_undoes_no_readmission_that_waits() {
     let mut all = vec![a.id(), b.id(), c.id()];
     all.sort();
     assert_eq!(trusted, all);
+}
+
+#[test]
+fn a_readmission_cancelled_by_a_second_revocation_leaves_who_added_the_device() {
+    let (kc, disk, host, a, b, c) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    admit(&mut h, &host, &n, &disk, &kc, &a);
+    for (by, new) in [(&a, &b), (&b, &c)] {
+        let s = adds(&h, by, new);
+        take(&mut h, &host, &n, &disk, &kc, &s);
+    }
+    let revoke = |h: &mut HostChains, d: &DeviceKey, keep: Vec<String>| {
+        h.change(&host, &n, disk.save(&kc), 0, |h, host| {
+            h.host_revoke(host, ANN, &d.id(), keep, 6).unwrap()
+        })
+        .unwrap();
+    };
+    revoke(&mut h, &b, vec![c.id()]);
+    // b is let back in, which waits for the Keychain, and revoked again before that counts.
+    kc.no_write.store(true, SeqCst);
+    admit(&mut h, &host, &n, &disk, &kc, &b);
+    revoke(&mut h, &b, vec![c.id()]);
+    assert!(h.waiting().is_empty());
+    assert_eq!(h.trusted_devices().len(), 2);
+
+    let before = h.clone();
+    // a added b, which added c: revoking a reaches c.
+    revoke(&mut h, &a, vec![]);
+    assert!(h.trusted_devices().is_empty());
+
+    // A new host key countersigns nothing of that readmission either: a's own, b's by a, c's by b.
+    let by: Vec<_> = (before.clone().rekey(&DeviceKey::random()).into_iter())
+        .filter_map(|c| match c.body.counted {
+            Counted::Add { added_by, .. } => Some(added_by),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(by, [None, Some(a.id()), Some(b.id())]);
 }
