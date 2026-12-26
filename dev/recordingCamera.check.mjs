@@ -107,7 +107,7 @@ try {
     return el.querySelector(".camera-press").disabled;
   });
   assert.equal(locked, true, "the camera button is off once Stop is pressed");
-  await bar.getByText("Video saved").waitFor();
+  await page.locator(".saved-video-dialog").getByText("Video saved").waitFor();
   assert.equal(await bubble.count(), 0);
   assert.deepEqual(await live(), ["ended", "ended", "ended"], "every camera is off once the recording ended");
   assert.deepEqual(errors, []);

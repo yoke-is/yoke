@@ -6,6 +6,11 @@ import { ApiError, ProjectApi, ServerProject, UNNAMED, OPENS_LATER, onMacOf, typ
 import { notAtDomain } from '../serverProjectLogic';
 import { namesHelp } from '../help';
 
+/** Local recordings are served by the Mac app, never by the browser bridge. */
+export function convertFileSrc(_path: string): string {
+  throw { kind: 'not_in_browser', message: 'Open this video in Yoke for Mac.' };
+}
+
 /** sessionStorage: the server project this tab last had open, for a reload. */
 const LAST = 'yoke.web.project';
 const LIST_FRESH = 30_000;

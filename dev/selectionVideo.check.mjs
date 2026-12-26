@@ -43,6 +43,7 @@ try {
   const surrounds = async () => {
     const rect = await page.evaluate(() => window.recorded.at(-1));
     assert(rect, "the recording's area was seen");
+    await outline.waitFor({ state: "visible" });
     const box = await outline.boundingBox();
     const near = (a, b, what) => assert(Math.abs(a - b) < 0.1, `${what}: ${a}, not ${b}`);
     near(box.x, rect.left - 3, "left");
@@ -84,12 +85,32 @@ try {
 
   await bar.getByRole("button", { name: "Stop", exact: true }).click();
   await outline.waitFor({ state: "detached" });
-  await bar.getByRole("button", { name: "Show in Finder", exact: true }).waitFor();
-  assert.match(await bar.textContent(), /Video saved: Yoke-video-\d+\.mp4/);
-  await bar.screenshot({ path: `${out}/selection-video-saved${tag}.png` });
-  await bar.getByRole("button", { name: "Close", exact: true }).click();
-  await bar.waitFor({ state: "detached" });
+  const saved = page.getByRole("dialog", { name: "Saved video", exact: true });
+  await saved.waitFor();
+  await saved.getByRole("button", { name: "Show in Finder", exact: true }).waitFor();
+  await page.waitForFunction(() => { const video = document.querySelector(".saved-video-dialog video"); return video && video.readyState >= 1 && video.duration > 0; });
+  await saved.locator("video").evaluate((video) => video.play());
+  await page.waitForFunction(() => document.querySelector(".saved-video-dialog video").currentTime > 0);
+  await saved.locator("video").evaluate((video) => video.pause());
+  assert.match(await saved.textContent(), /Video saved: Yoke-video-\d+\.mp4/);
+  await saved.screenshot({ path: `${out}/selection-video-saved${tag}.png` });
+  await saved.getByLabel("Caption", { exact: true }).fill("A walkthrough for the team");
+  await saved.getByRole("button", { name: "Copy", exact: true }).click();
+  await saved.getByRole("status").filter({ hasText: "Video and caption copied." }).waitFor();
+  await saved.getByRole("button", { name: "Show in Finder", exact: true }).click();
+  await saved.getByRole("button", { name: "Share", exact: true }).click();
+  await saved.getByRole("button", { name: "Open X", exact: true }).click();
+  await saved.getByRole("status").filter({ hasText: "finish your post in X" }).waitFor();
+  await saved.getByRole("button", { name: "Share via macOS", exact: true }).click();
+  await saved.getByRole("status").filter({ hasText: "Choose an app" }).waitFor();
+  await page.setViewportSize({ width: 360, height: 640 });
+  assert.ok(await saved.evaluate((d) => d.scrollWidth <= d.clientWidth), "saved video fits a narrow window");
+  await saved.getByRole("button", { name: "Share via macOS", exact: true }).scrollIntoViewIfNeeded();
+  await saved.screenshot({ path: `${out}/selection-video-narrow${tag}.png` });
+  await saved.getByRole("button", { name: "Close", exact: true }).click();
+  await saved.waitFor({ state: "detached" });
 
+  await page.setViewportSize({ width: 1024, height: 900 });
   // Part of the window, then all of it: every side of the line stays in view, in both themes.
   for (const colorScheme of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme });
@@ -115,8 +136,9 @@ try {
       assert.equal(shaded, false, `${name}: the line stays over an opened image`);
       await bar.getByRole("button", { name: "Stop", exact: true }).click();
       await outline.waitFor({ state: "detached" });
-      await bar.getByRole("button", { name: "Close", exact: true }).click();
-      await bar.waitFor({ state: "detached" });
+      await saved.waitFor();
+      await saved.getByRole("button", { name: "Close", exact: true }).click();
+      await saved.waitFor({ state: "detached" });
     }
   }
   assert.deepEqual(errors, []);

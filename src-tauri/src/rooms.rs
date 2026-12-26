@@ -890,6 +890,22 @@ impl Rooms {
         }
     }
 
+    /// [`Self::delete`], and forget the shared videos the relay deleted with each room.
+    pub fn delete_with_videos(
+        &self,
+        room: &str,
+        server: &str,
+        videos: &crate::video_links::VideoLinks,
+    ) -> Result<Ended, RoomError> {
+        let ended = self.delete(room, server)?;
+        for room in &ended.rooms {
+            if let Err(e) = videos.room_ended(room) {
+                eprintln!("yoke: forgetting a deleted room's shared videos: {e}");
+            }
+        }
+        Ok(ended)
+    }
+
     /// Stop sharing through the host's room `room` on `server` for good (its guests are cut off
     /// and its links stop working), then forget it here: its project can open a new room. For a
     /// moved project, either of its rooms ends both, the old one first, so nothing still lets
@@ -1610,6 +1626,15 @@ impl Rooms {
         // A removed project's record goes with it, so nothing can try its old room again: that
         // stays logged, not promised.
         let closed = self.close_project_room(project, removed, shares);
+        // Sharing is over, so its videos' links are too. One the relay doesn't confirm is kept as
+        // revoked and tried again at the next launch.
+        if closed.is_ok() && !removed {
+            let undo = crate::video_links::SHARE_AGAIN;
+            let videos = &shares.videos;
+            if let Err(e) = videos.forget(&[project.into()], &self.relay, &self.token, undo) {
+                eprintln!("yoke: revoking the shared videos of {project}: {e}");
+            }
+        }
         crate::node_server::follow_later(self.dir.clone());
         closed.and(items)
     }
@@ -4262,6 +4287,58 @@ mod tests {
         let (lines, _) = link_log(d.path());
         let revoked = lines.iter().find(|l| l["action"] == "item_revoke").unwrap();
         assert_eq!(revoked["undo"], FORGOT_ROOM);
+    }
+
+    #[test]
+    fn stop_sharing_revokes_the_projects_shared_videos() {
+        let d = tempfile::tempdir().unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (seen, requests) = mpsc::channel();
+        // one-shot: a stand-in relay, which ends with the test process.
+        std::thread::spawn(move || {
+            for tcp in l.incoming() {
+                let mut tcp = tcp.unwrap();
+                let request = read_whole(&mut tcp);
+                let line = request.lines().next().unwrap_or_default().to_string();
+                let reply = json_reply("204 No Content", "");
+                let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+                let _ = seen.send(line);
+            }
+        });
+        let mut r = rooms(d.path());
+        r.relay = base.clone();
+        r.token = Arc::new(|_| Ok("fake-clerk-token".into()));
+        let id = "0123456789abcdef0123456789abcdef";
+        let video = |project: &str, id: &str| {
+            serde_json::json!({
+                "project": project, "project_name": project, "video": "Yoke-video-1.mp4",
+                "title": "One", "room": ROOM, "relay": base, "id": id, "key": "k",
+                "visibility": "anyone", "bytes": 1, "digests": ["d"], "state": "live", "made": true,
+            })
+        };
+        let saved = serde_json::json!([video("P", id), video("other", &id.replace('0', "9"))]);
+        let file = d.path().join("video-links.json");
+        std::fs::write(&file, saved.to_string()).unwrap();
+        let shares = shares(d.path());
+        r.close("P", false, &shares).unwrap();
+        let asked: Vec<String> = requests.try_iter().collect();
+        assert_eq!(
+            asked,
+            [format!("DELETE /api/rooms/{ROOM}/videos/{id} HTTP/1.1")]
+        );
+        assert!(shares.videos.list("P").unwrap().is_empty());
+        assert_eq!(shares.videos.list("other").unwrap().len(), 1);
+        let (lines, _) = link_log(d.path());
+        let revoked = lines.iter().find(|l| l["action"] == "video_revoke");
+        assert_eq!(revoked.unwrap()["undo"], "share the video again");
+
+        // Deleted from Settings, the room takes its videos with it.
+        let ended = r.delete_with_videos(ROOM, &base, &shares.videos).unwrap();
+        assert_eq!(ended.rooms, [ROOM]);
+        let asked: Vec<String> = requests.try_iter().collect();
+        assert_eq!(asked, [format!("DELETE /api/rooms/{ROOM} HTTP/1.1")]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "[]");
     }
 
     #[test]

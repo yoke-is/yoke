@@ -35,6 +35,33 @@ const calls = () => app.call.mock.calls.map((c) => c[0]);
 const click = (root: ParentNode, text: string) => [...root.querySelectorAll("button")].find((b) => b.textContent === text)!.click();
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
+it("tells a waiting video preview when sign-in is cancelled", async () => {
+  backend(); await loadPerson();
+  const next = vi.fn(), cancelled = vi.fn();
+  signedIn("share this video", next, cancelled);
+  signInOverlay()!.querySelector<HTMLButtonElement>("[aria-label=Close]")!.click();
+  expect(cancelled).toHaveBeenCalledExactlyOnceWith();
+  expect(next).not.toHaveBeenCalled();
+  expect(signInOverlay()).toBeNull();
+});
+
+it("keeps the video cancellation callback while the saved session is read", async () => {
+  resetSignIn();
+  let finish!: (person: null) => void;
+  app.call.mockImplementation((cmd: string) => cmd === "auth_person"
+    ? new Promise((done) => { finish = done; }) : Promise.resolve(null));
+  const loading = loadPerson();
+  const next = vi.fn(), cancelled = vi.fn();
+  signedIn("share this video", next, cancelled);
+  expect(signInOverlay()).toBeNull();
+  finish(null);
+  await loading;
+  await settle();
+  signInOverlay()!.querySelector<HTMLButtonElement>("[aria-label=Close]")!.click();
+  expect(cancelled).toHaveBeenCalledExactlyOnceWith();
+  expect(next).not.toHaveBeenCalled();
+});
+
 /** The backend: signed out until `auth_sign_in`, with a room `p1` when `room` is set. */
 function backend(room: unknown = null, as: typeof ANA = ANA) {
   let who: typeof ANA | null = null;

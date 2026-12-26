@@ -265,10 +265,14 @@ it("stops reading a room again once its saved sharing is forgotten, though a rea
     const out = changed(p.id);
     await vi.waitFor(() => expect(fail).toBeDefined());
     const press = (words: string) => [...roomFacts(p as never).querySelectorAll("button")].find((b) => b.textContent === words)!.click();
+    // Its shared videos ended with it, so their list is read again.
+    const videos = vi.fn();
+    window.addEventListener("yoke:video-links", videos, { once: true });
     press("Forget saved sharing…");
     press("Forget");
     await vi.waitFor(() => expect(app.call.mock.calls.some(([cmd, args]) => cmd === "room_act" && (args as { act: string }).act === "close")).toBe(true));
     await vi.advanceTimersByTimeAsync(0);
+    expect((videos.mock.calls[0]?.[0] as CustomEvent).detail).toBe(p.id);
     fail(unreadable);
     await out;
     app.call.mockClear();

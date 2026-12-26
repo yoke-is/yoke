@@ -107,6 +107,7 @@
 //   machines=STATE      Settings → Macs: imac's pairing with Yoke's node is pairing, paired,
 //                       needs_update, key_changed or failed; =unavailable offers no pairing
 //   maclogin            this Mac's Claude login is signed in to a saved account, listed once (with accounts)
+//   videofull           sharing a screen video is refused: the person's shared videos fill their space
 //   madebefore          a message link and a task link for anyone were made before Hide sensitive data
 //   idsshown            a host message in the chat has a link for anyone, hidden before Hide hid task,
 //                       epic and PR numbers
@@ -265,7 +266,7 @@ import { AUTONOMY_LEVELS } from "../src/autonomyLogic";
 import { rememberRemote } from "../src/remoteStatus";
 import { emit } from "@tauri-apps/api/event";
 import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
-import { mockIPC } from "@tauri-apps/api/mocks";
+import { mockIPC, mockConvertFileSrc } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
 import gateEntries from "../test-fixtures/audit-gate.json";
 import roomTaskChanges from "../test-fixtures/room-task-changes.json";
@@ -751,6 +752,16 @@ const stoppedKitchens = (how: string | null): MockKitchen[] => [
   ...(how === "partial" ? [{ host: "local", name: "docs", id: "k3", before: "running", result: "running", problem: "kitchen suspend on local: busy" }] : []),
 ];
 (window as unknown as { __captureAnywhere: () => void }).__captureAnywhere = () => void emit("capture-anywhere", null);
+type MockVideo = { project: string; path: string; title: string; visibility: string; unconfirmed: boolean; sent: number; total: number; status: string; problem: string | null };
+let mockVideos: MockVideo[] = [];
+/** A stand-in for a video's first frame: the app's colors, with a line of text. */
+function mockVideoFrame(): string {
+  const canvas = Object.assign(document.createElement("canvas"), { width: 640, height: 360 });
+  const draw = canvas.getContext("2d")!;
+  draw.fillStyle = "#f4f1e8"; draw.fillRect(0, 0, 640, 360);
+  draw.fillStyle = "#15140f"; draw.font = "24px sans-serif"; draw.fillText("First frame", 40, 60);
+  return canvas.toDataURL("image/png");
+}
 let mockStop: {
   stopped: boolean;
   at?: number;
@@ -1700,6 +1711,12 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
   }
   throw new Error(`mock: unknown ${cmd}`);
 }
+
+// Native playback uses a scoped file URL; the mock serves its existing silent video fixture.
+mockConvertFileSrc("macos");
+const files = window as unknown as { __TAURI_INTERNALS__: { convertFileSrc: (path: string, protocol?: string) => string } };
+const localFile = files.__TAURI_INTERNALS__.convertFileSrc;
+files.__TAURI_INTERNALS__.convertFileSrc = (path, protocol) => path.startsWith("/tmp/yoke-videos/") ? "/test-fixtures/blue.mp4" : localFile(path, protocol);
 
 mockIPC(async (cmd, args) => {
   if (cmd === "item_share_members_apart") return params.has("itemsapart");
@@ -3889,7 +3906,30 @@ mockIPC(async (cmd, args) => {
       return mockStop.stopped ? null : { path: `/tmp/yoke-videos/Yoke-video-${++shots}.mp4`, early: false };
     case "screen_video_recording":
       return !mockStop.stopped;
+    case "screen_video_preview":
+      return a.path;
+    case "screen_video_copy":
+    case "screen_video_share":
     case "screen_video_reveal":
+      return null;
+    // Sharing one: its upload moves on by a quarter with each read, and `videofull` refuses it.
+    case "screen_video_frame":
+      return mockVideoFrame();
+    case "video_links":
+      for (const v of mockVideos) if (v.project === a.id && v.status === "uploading" && !mockStop.stopped && ++v.sent === v.total) v.status = "live";
+      return mockVideos.filter((v) => v.project === a.id).map(({ project: _, ...v }) => ({ ...v, url: v.status === "live" ? `https://yoke.is/s/v/${"0".repeat(32)}/${"1".repeat(32)}#k=mock` : null }));
+    case "video_link_share": {
+      const full = params.has("videofull");
+      mockVideos = mockVideos.filter((v) => v.path !== a.path);
+      mockVideos.push({ project: a.id, path: a.path, title: a.title || "Screen video", visibility: a.visibility, unconfirmed: false, sent: 0, total: 4,
+        status: full ? "failed" : "uploading", problem: full ? "Your shared videos already take up all the space they can (5 GB, or 500 videos). Revoke one you no longer need, then share this one." : null });
+      return null;
+    }
+    case "video_link_visibility":
+      for (const v of mockVideos) if (v.path === a.path) v.visibility = a.visibility;
+      return null;
+    case "video_link_revoke":
+      mockVideos = mockVideos.filter((v) => v.path !== a.path);
       return null;
     case "page_preview_open": {
       const url = new URL(String(a.url));

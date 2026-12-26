@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 const FILE: &str = "item-shares.json";
 /// How long an address given out waits for its own create before the refresh loop sends the item.
@@ -468,6 +468,8 @@ impl Target {
 }
 
 pub struct Shares {
+    /// The project's shared videos, whose links end with its items'.
+    pub videos: Arc<crate::video_links::VideoLinks>,
     dir: PathBuf,
     operations: Mutex<()>,
 }
@@ -480,6 +482,7 @@ impl Shares {
 
     pub fn new(dir: PathBuf) -> Self {
         Self {
+            videos: Arc::new(crate::video_links::VideoLinks::new(dir.clone())),
             dir,
             operations: Mutex::new(()),
         }
@@ -1154,16 +1157,25 @@ impl Shares {
         token: &Token,
     ) -> Result<(), String> {
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
-        let shares = self.load()?;
+        let shares = self.load();
+        let videos = self.videos.projects();
         let Some(projects) = projects() else {
-            return Ok(());
+            return shares.and(videos).map(drop);
         };
         let gone = |id: &str| !projects.iter().any(|p| p == id);
-        self.forget(shares, &gone, base, token, PROJECT_REMOVED)
+        // Either kind's links still go when the other's can't be read.
+        let videos = videos.and_then(|held| {
+            let gone: Vec<_> = held.into_iter().filter(|id| gone(id)).collect();
+            self.videos.forget(&gone, base, token, PROJECT_REMOVED)
+        });
+        shares
+            .and_then(|shares| self.forget(shares, &gone, base, token, PROJECT_REMOVED))
+            .and(videos)
     }
 
-    /// Revoke on the relay every link of the project `project`, in whichever room each was made:
-    /// the project's own, or the one kept for its links alone. Each revoke is logged with `undo`.
+    /// Revoke on the relay every link of the project `project`, its videos' included, in whichever
+    /// room each was made: the project's own, or the one kept for its links alone. Each revoke is
+    /// logged with `undo`.
     pub fn forget_project(
         &self,
         project: &str,
@@ -1172,7 +1184,10 @@ impl Shares {
         undo: &str,
     ) -> Result<(), String> {
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
-        self.forget(self.load()?, &|id| id == project, base, token, undo)
+        let videos = (self.videos).forget(&[project.to_string()], base, token, undo);
+        self.load()
+            .and_then(|shares| self.forget(shares, &|id| id == project, base, token, undo))
+            .and(videos)
     }
 
     /// Revoke the links of every project that `gone` names, logging `undo` for each. Each record
@@ -1340,7 +1355,7 @@ fn live_at(shares: &[Saved], project: &str, target: &Target, room: &Room) -> Opt
     })
 }
 
-fn check_room(project: &str, room: &Room, api: &Api) -> Result<(), String> {
+pub(crate) fn check_room(project: &str, room: &Room, api: &Api) -> Result<(), String> {
     let relay = tauri::Url::parse(&room.relay).map_err(|_| BAD_ROOM)?;
     if project != room.project
         || room.room.len() != 32
@@ -1490,7 +1505,7 @@ fn fingerprint(plain: &[u8]) -> String {
     B64.encode(Sha256::digest(plain))
 }
 
-fn random<const N: usize>() -> Result<[u8; N], String> {
+pub(crate) fn random<const N: usize>() -> Result<[u8; N], String> {
     let mut bytes = [0; N];
     getrandom::getrandom(&mut bytes).map_err(|_| "Yoke couldn't make a secure link.")?;
     Ok(bytes)
@@ -1501,6 +1516,11 @@ fn seal(key: &[u8], plain: &[u8]) -> Result<String, String> {
 }
 
 fn seal_with(key: &[u8], plain: &[u8], aad: &[u8]) -> Result<String, String> {
+    seal_bytes(key, plain, aad).map(|sealed| B64.encode(sealed))
+}
+
+/// `plain` sealed under a fresh nonce, which comes first, bound to `aad`.
+pub(crate) fn seal_bytes(key: &[u8], plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, String> {
     let failed = |_| "Yoke couldn't encrypt this shared item.".to_string();
     let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).map_err(failed)?);
     let nonce = random::<12>()?;
@@ -1513,7 +1533,7 @@ fn seal_with(key: &[u8], plain: &[u8], aad: &[u8]) -> Result<String, String> {
     .map_err(failed)?;
     let mut envelope = nonce.to_vec();
     envelope.extend(body);
-    Ok(B64.encode(envelope))
+    Ok(envelope)
 }
 
 /// The full copy's key: the link's key, which only the link holds, with the relay's half, which
@@ -1634,7 +1654,6 @@ mod tests {
     use std::net::TcpListener;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc;
-    use std::sync::Arc;
     use std::time::Duration;
 
     const PROJECT: &str = "p";

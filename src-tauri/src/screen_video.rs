@@ -1,8 +1,8 @@
 //! Screen videos: the area of Yoke's window the person dragged out, with the microphone, until
 //! they press Stop or the length cap ends it. Only Yoke's own windows are recorded, never another
 //! app's or a notification over them. ScreenCaptureKit records it straight into an MP4 in
-//! `screen-videos/` in Yoke's data folder; nothing is uploaded. The global Stop ends a recording
-//! and keeps nothing.
+//! `screen-videos/` in Yoke's data folder; nothing is uploaded unless the person shares it
+//! (`video_links.rs`). The global Stop ends a recording and keeps nothing.
 
 use crate::bridge::{BridgeError, Result};
 use serde::{Deserialize, Serialize};
@@ -237,20 +237,37 @@ pub fn begin(_area: Area, _path: &Path, _sound: bool) -> Result<Box<dyn Recordin
     Err(BridgeError::Failed("Screen videos need a Mac.".into()))
 }
 
+/// The first frame of the video at `path`, as a JPEG data URL, for its Share dialog.
+#[cfg(target_os = "macos")]
+pub fn first_frame(path: &Path) -> Result<String> {
+    mac::first_frame(path)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn first_frame(_path: &Path) -> Result<String> {
+    Err(BridgeError::Failed("Screen videos need a Mac.".into()))
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
     use block2::RcBlock;
-    use objc2::rc::Retained;
+    use objc2::rc::{autoreleasepool, Retained};
     use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
-    use objc2::{available, define_class, msg_send, AllocAnyThread, DefinedClass};
-    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-    use objc2_foundation::{NSArray, NSError, NSString, NSURL};
+    use objc2::{
+        available, class, define_class, msg_send, AllocAnyThread, DefinedClass, Encode, Encoding,
+        RefEncode,
+    };
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
+    use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
+    use objc2_core_graphics::CGImage;
+    use objc2_foundation::{NSArray, NSDictionary, NSError, NSString, NSURL};
     use objc2_screen_capture_kit::{
         SCContentFilter, SCDisplay, SCRecordingOutput, SCRecordingOutputConfiguration,
         SCRecordingOutputDelegate, SCRunningApplication, SCShareableContent, SCStream,
         SCStreamConfiguration, SCStreamDelegate,
     };
+    use std::ptr::NonNull;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// How long Stop waits for the recorder to finish writing the file.
@@ -574,6 +591,85 @@ mod mac {
             Ok(Err(e)) => Err(failed(&e)),
             Err(_) => Err(failed("saving took too long")),
         }
+    }
+
+    /// The longest side of a first frame, in pixels.
+    const FRAME_EDGE: f64 = 960.0;
+
+    /// CoreMedia's `CMTime`; all zeros but its scale and the valid flag is the start of a video.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Time {
+        value: i64,
+        timescale: i32,
+        flags: u32,
+        epoch: i64,
+    }
+
+    // SAFETY: the layout and encoding of CoreMedia's CMTime.
+    unsafe impl Encode for Time {
+        const ENCODING: Encoding = Encoding::Struct(
+            "?",
+            &[i64::ENCODING, i32::ENCODING, u32::ENCODING, i64::ENCODING],
+        );
+    }
+
+    // SAFETY: a pointer to the struct above.
+    unsafe impl RefEncode for Time {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
+    }
+
+    #[link(name = "AVFoundation", kind = "framework")]
+    extern "C" {}
+
+    pub fn first_frame(path: &Path) -> Result<String> {
+        use base64::Engine;
+        let failed = || BridgeError::Failed("Couldn't read the video's first frame.".into());
+        let start = Time {
+            value: 0,
+            timescale: 600,
+            flags: 1,
+            epoch: 0,
+        };
+        autoreleasepool(|_| {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+            // SAFETY: AVFoundation's documented calls with their argument types. The copied image
+            // is owned here, which `from_raw` takes over.
+            let frame = unsafe {
+                let asset: Retained<NSObject> = msg_send![
+                    class!(AVURLAsset),
+                    URLAssetWithURL: &*url,
+                    options: std::ptr::null::<NSObject>()
+                ];
+                let frames: Retained<NSObject> = msg_send![
+                    class!(AVAssetImageGenerator),
+                    assetImageGeneratorWithAsset: &*asset
+                ];
+                let _: () = msg_send![&*frames, setAppliesPreferredTrackTransform: true];
+                let _: () =
+                    msg_send![&*frames, setMaximumSize: CGSize::new(FRAME_EDGE, FRAME_EDGE)];
+                let image: *mut CGImage = msg_send![
+                    &*frames,
+                    copyCGImageAtTime: start,
+                    actualTime: std::ptr::null_mut::<Time>(),
+                    error: std::ptr::null_mut::<*mut NSError>()
+                ];
+                CFRetained::from_raw(NonNull::new(image).ok_or_else(failed)?)
+            };
+            let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &frame);
+            // SAFETY: an empty dictionary leaves JPEG encoding at its defaults.
+            let jpeg = unsafe {
+                bitmap.representationUsingType_properties(
+                    NSBitmapImageFileType::JPEG,
+                    &NSDictionary::new(),
+                )
+            }
+            .ok_or_else(failed)?;
+            Ok(format!(
+                "data:image/jpeg;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(jpeg.to_vec())
+            ))
+        })
     }
 
     /// The applications a video shows: this Yoke alone.
@@ -905,6 +1001,22 @@ mod tests {
         assert!(mac::is_ours(me));
         assert!(!mac::is_ours(me + 1));
         assert!(!mac::is_ours(-1));
+    }
+
+    /// Runs the real AVFoundation on a tiny blue clip.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_videos_first_frame_is_drawn_and_a_file_that_isnt_one_is_refused() {
+        use base64::Engine;
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-fixtures");
+        let url = first_frame(&fixtures.join("blue.mp4")).unwrap();
+        let jpeg = url.strip_prefix("data:image/jpeg;base64,").unwrap();
+        let jpeg = base64::engine::general_purpose::STANDARD
+            .decode(jpeg)
+            .unwrap();
+        assert_eq!(jpeg[..3], [0xff, 0xd8, 0xff]);
+        assert!(first_frame(&fixtures.join("key-ask.json")).is_err());
+        assert!(first_frame(Path::new("/nowhere/Yoke-video-1.mp4")).is_err());
     }
 
     #[test]

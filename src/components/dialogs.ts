@@ -38,6 +38,7 @@ import { jobsForm } from "./jobsDialog";
 import { auditForm, refreshAudit } from "./auditDialog";
 import { autonomyForm } from "./autonomyDialog";
 import { macOverChat } from "./macOverChat";
+import { openedVideoLinks } from "./videoLinks";
 
 /** `over`: the project on screen when an agent's dialog opened, which another Mac's stays over. */
 type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean; over: string | null };
@@ -78,7 +79,10 @@ export function openDialog(kind: "invite" | "bots", project: string, bead?: stri
   invite = null;
   // Before the first draw, which shows Share already being set up rather than a way to start it.
   const p = selectedProject();
-  if (kind === "invite" && !guest && p?.id === project) void prepareInvite(p);
+  if (kind === "invite" && !guest && p?.id === project) {
+    void prepareInvite(p);
+    openedVideoLinks(project);
+  }
   render();
 }
 

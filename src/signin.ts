@@ -29,7 +29,7 @@ export interface Person {
 /** Undefined until the first read; null when signed out. */
 let person: Person | null | undefined;
 /** The action waiting on sign-in, and what it is, for the step's heading. */
-let pending: { what: string; then: () => void } | null = null;
+let pending: { what: string; then: () => void; cancelled?: () => void } | null = null;
 /** The Sign in step on screen, made once per asking so redraws keep it modal, and what had focus before it. */
 let step: { scrim: HTMLElement; box: HTMLElement; alert: HTMLElement | null; shown: boolean; release: (refocus?: boolean) => void } | null = null;
 let from: HTMLElement | null = null;
@@ -139,19 +139,19 @@ export function dropSignIn(what: string) {
 
 /** Run `then` now if signed in, else once the Sign in step succeeds. `what`, capitalized, titles it.
  *  Before the saved session is read, it waits for that rather than asking. */
-export function signedIn(what: string, then: () => void) {
-  if (person === undefined && loading) return checked(what, loading, () => signedIn(what, then));
+export function signedIn(what: string, then: () => void, cancelled?: () => void) {
+  if (person === undefined && loading) return checked(what, loading, () => signedIn(what, then, cancelled));
   // Signed in is enough: sharing makes a person with no organization the owner of one.
   if (person) return then();
   // Still signed in, as far as this Mac knows: check again first, and offer Sign in (perhaps as
   // someone else) only if that still can't say.
-  if (unchecked) return checked(what, recheckSignIn(), () => person ? then() : signInStep(what, then));
-  signInStep(what, then);
+  if (unchecked) return checked(what, recheckSignIn(), () => person ? then() : signInStep(what, then, cancelled));
+  signInStep(what, then, cancelled);
 }
 
-function signInStep(what: string, then: () => void) {
+function signInStep(what: string, then: () => void, cancelled?: () => void) {
   if (!pending) from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  pending = { what, then };
+  pending = { what, then, cancelled };
   error = null;
   render();
   checkAvailable();
@@ -196,9 +196,11 @@ async function signIn(logIn = false) {
 
 function cancel() {
   if (waiting || browserGuest) void call("auth_cancel_sign_in").catch(() => {});
+  const next = pending;
   pending = null;
   error = null;
   render();
+  next?.cancelled?.();
 }
 
 /** What a failed account action says: the backend's own words for an account failure, which

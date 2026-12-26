@@ -128,6 +128,8 @@ zeroize = "1"
 unicode-normalization = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Playback of individually approved recordings through the scoped asset protocol.
+tauri = { version = "2", features = ["protocol-asset"] }
 # Sign-in: the refresh token in the Keychain, under an access list that trusts Yoke.
 security-framework = "3.7"
 # Dock banners whose clicks come back (attention.rs).
@@ -162,6 +164,8 @@ objc2-screen-capture-kit = { version = "0.3", default-features = false, features
     "SCError",
 ] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+# A shared video's first frame (screen_video.rs).
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "objc2", "CGImage"] }
 # Natural speech requests must close when Stop or the provider preference cancels them.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
@@ -178,6 +182,8 @@ objc2-avf-audio = { version = "0.3", optional = true, default-features = false, 
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "block2",
+    "NSArray",
+    "NSURL",
     "NSDistributedNotificationCenter",
     "NSNotification",
     "NSOperation",
@@ -195,6 +201,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSImage",
     "NSImageRep",
     "NSSharingService",
+    "NSPasteboard",
     "NSView",
     "NSWindow",
     "NSWorkspace",

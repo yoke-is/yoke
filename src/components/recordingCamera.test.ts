@@ -15,7 +15,7 @@ const { startSelectionVideo } = await import("./selectionVideo");
 
 const rect = { left: 40, top: 30, right: 640, bottom: 430 };
 const flush = () => new Promise((r) => setTimeout(r, 0));
-const bar = () => document.querySelector<HTMLElement>(".screen-video-bar");
+const bar = () => document.querySelector<HTMLElement>(".screen-video-bar, .saved-video-dialog");
 const bubble = () => document.querySelector<HTMLElement>(".camera-bubble");
 const box = () => bar()!.querySelector<HTMLInputElement>(".camera-toggle input")!;
 const press = () => bar()!.querySelector<HTMLButtonElement>(".camera-press")!;
@@ -86,7 +86,6 @@ it("shows the bubble in the recorded area until the recording ends, then turns t
   pressStop();
   await flush();
   expect(bar()!.textContent).toContain("Video saved: v.mp4");
-  expect(bar()!.classList.contains("live")).toBe(false);
   expect(bubble()).toBeNull();
   expect(allOff()).toBe(true);
 });
@@ -297,6 +296,7 @@ it("turns the camera off when everything is stopped, when the Mac ended the vide
   pressStop();
   await flush();
   expect(bar()!.textContent).toContain("Couldn't save the video.");
+  expect(document.querySelector(".screen-video-bar")!.classList.contains("live")).toBe(false);
   expect(allOff()).toBe(true);
 });
 

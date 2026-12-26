@@ -1,8 +1,11 @@
 // Run against the local relay and fake Clerk, never a deployed room: relay/scripts/shared-item-local.mjs
-// starts both. The video is made here, in the browser, and sealed as the host's Mac seals one.
+// starts both. The video is made here, in the browser, and sealed as the host's Mac seals one. With
+// YOKE_HOST_TESTS naming the app's compiled Rust tests, the app itself seals, uploads and revokes the
+// members' one.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
@@ -47,6 +50,40 @@ async function share(root, visibility, file, title, order = null) {
     await request(`${path}/chunks/${n}`, 204, { method: "PUT", token: host, body: sealed });
   }
   return { path, url: new URL(`/s/v/${root.split("/").at(-1)}/${id}#k=${key.toString("base64url")}`, base) };
+}
+
+/** A members' link to `file` made by the app's own code; `revoke` has it end the link. */
+async function shareFromApp(root, file) {
+  const dir = await mkdtemp(join(fixture, "host-"));
+  await mkdir(join(dir, "screen-videos"));
+  const path = join(dir, "screen-videos", "Yoke-video-1.mp4");
+  await writeFile(path, file);
+  const app = spawn(process.env.YOKE_HOST_TESTS, ["--ignored", "--exact", "video_links::tests::against_a_local_relay", "--nocapture"], {
+    stdio: ["pipe", "pipe", "inherit"],
+    env: { ...process.env, YOKE_RELAY: base.origin, VIDEO_ROOM: root.split("/").at(-1), VIDEO_DIR: dir, VIDEO_PATH: path, VIDEO_HOST_TOKEN: host },
+  });
+  let said = "";
+  app.stdout.on("data", (c) => { said += c; });
+  const ended = new Promise((resolve, reject) => { app.once("error", reject); app.once("exit", resolve); });
+  const line = async (what) => {
+    for (const deadline = Date.now() + 60_000; Date.now() < deadline; await new Promise((r) => setTimeout(r, 50))) {
+      const found = what.exec(said);
+      if (found) return found;
+      assert.equal(app.exitCode, null, "the app's test ended early");
+    }
+    throw new Error("the app's test said nothing in 60 seconds");
+  };
+  const [, link] = await line(/LINK (\S+)/);
+  const url = new URL(link);
+  return {
+    url, title: "Recorded on this Mac", path: `${root}/videos/${url.pathname.split("/").at(-1)}`,
+    async revoke() {
+      app.stdin.write("\n");
+      assert.equal(await ended, 0);
+      assert.match(said, /REVOKED/);
+      await rm(dir, { recursive: true });
+    },
+  };
 }
 
 async function browserAs(browser, tokens = []) {
@@ -135,7 +172,8 @@ try {
   const file = Buffer.concat([recorded, padding]);
 
   const open = await share(root, "anyone", file, "How the <b>board</b> works");
-  const members = await share(root, "members", file, "For the team");
+  const members = process.env.YOKE_HOST_TESTS ? await shareFromApp(root, file)
+    : { ...await share(root, "members", file, "For the team"), title: "For the team" };
   const shuffled = await share(root, "anyone", file.subarray(0, 2 * CHUNK), "Shuffled", [1, 0]);
 
   const anonymous = await (await browserAs(browser)).newPage();
@@ -188,6 +226,7 @@ try {
   const auth = await signIn(signedOut);
   await auth.getByText("Return to the video tab.", { exact: false }).waitFor();
   await plays(signedOut, file);
+  assert.equal(await signedOut.locator("h1").innerText(), members.title);
   const visitor = await (await browserAs(browser, [browserVisitor])).newPage();
   await visitor.goto(members.url.href);
   await said(visitor, "Only project members can watch this video.");
@@ -215,6 +254,13 @@ try {
   await anonymous.reload();
   await said(anonymous, "This video is unavailable.");
   await anonymous.screenshot({ path: join(directory, "video-revoked.png") });
+  if (members.revoke) {
+    await members.revoke();
+    await request(members.path + "/chunks/0", 404, { token: host });
+    await signedOut.reload();
+    await said(signedOut, "This video is unavailable.");
+    console.log("PASS a video link the app made and revoked.");
+  }
   console.log("PASS a video link in Chromium: plays for anyone and for a signed-in member, refused signed out and to a non-member, resumes after a failed chunk, and opens nothing with shuffled chunks, a wrong or missing key, or once revoked.");
   console.log("Screenshots in " + directory);
 } finally {
