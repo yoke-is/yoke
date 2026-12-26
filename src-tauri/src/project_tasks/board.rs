@@ -132,8 +132,15 @@ pub fn memories(server: &dyn Server) -> Result<String, String> {
 
 /// Saves `text` under `key`, or forgets the memory under `key` when `text` is none, as the person
 /// signed in.
-pub fn remember(server: &dyn Server, key: &str, text: Option<&str>) -> Result<(), String> {
-    super::remember(server, &crate::store::new_id(), None, key, text).map_err(|r| r.why)
+pub fn remember(server: &dyn Server, key: &str, text: Option<&str>) -> Result<(), BridgeError> {
+    // A refusal already has a memory's own words by here, so it isn't put through `not_done`.
+    super::remember(server, &crate::store::new_id(), None, key, text).map_err(|r| {
+        if r.maybe_done() {
+            BridgeError::Unconfirmed(r.why)
+        } else {
+            BridgeError::Refused(r.why)
+        }
+    })
 }
 
 fn path(id: &str) -> String {
