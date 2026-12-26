@@ -73,6 +73,10 @@ impl NewMac {
 
     /// The person pressed Confirm. False when it came too late or can't be taken.
     pub fn confirm(&mut self, c: &mut Ctx) -> bool {
+        if !self.link.same_account(c) {
+            self.stop(c, Over::Cancelled);
+            return false;
+        }
         self.link.confirm(c)
     }
 
@@ -170,7 +174,13 @@ impl NewMac {
 
     /// One step. True when there is more to do at once.
     pub fn tick(&mut self, c: &mut Ctx) -> bool {
-        if c.wire.stopped() || !self.link.runs(c) {
+        if c.wire.stopped() {
+            return false;
+        }
+        if !self.link.same_account(c) {
+            self.stop(c, Over::Cancelled);
+        }
+        if !self.link.runs(c) {
             return false;
         }
         let away = c.now.saturating_sub(self.ticked) > AWAY_MS;

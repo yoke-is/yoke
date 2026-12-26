@@ -1171,25 +1171,43 @@ fn a_code_for_one_person_is_not_confirmed_or_kept_for_another() {
     assert!(!m.on_old(|o, c| o.confirm(c, "Ann's iMac")));
     assert!(!m.on_new(|n, c| n.confirm(c)));
     let cancelled = Some(Over::Cancelled);
-    assert_eq!(m.overs(), (cancelled.clone(), cancelled));
+    assert_eq!(m.overs(), (cancelled.clone(), cancelled.clone()));
     m.run(MIN);
-    assert_eq!((m.sent("open"), m.sent("ask"), m.sent("end")), (0, 0, 2));
+    assert!(relay.writes.borrow().is_empty());
 
-    // The account changed once both had confirmed, on either Mac.
-    for (side, ends) in [
-        ("new", (Some(Over::Cancelled), Some(Over::ByOther))),
-        ("old", (Some(Over::ByOther), Some(Over::Cancelled))),
-    ] {
+    // The account changed while a project was being copied, on either Mac.
+    for side in ["new", "old"] {
         let relay = Relay::default();
         let mut m = Macs::started(&relay, 1);
-        match side {
-            "new" => m.new_rooms = bob(&m, side),
-            _ => m.old_rooms = bob(&m, side),
+        m.run_until(MIN, |m| {
+            m.new_view().rows.iter().any(|r| r.chunks.is_some())
+        });
+        assert_eq!(m.state(0), State::Copying);
+        let sent = relay.writes.borrow().len();
+        if side == "new" {
+            m.new_rooms = bob(&m, side);
+            m.on_new(|n, c| n.tick(c));
+            assert_eq!(m.overs(), (cancelled.clone(), None));
+        } else {
+            m.old_rooms = bob(&m, side);
+            m.on_old(|o, c| o.tick(c));
+            assert_eq!(m.overs(), (None, cancelled.clone()));
         }
-        m.run(MIN);
-        assert_eq!(m.overs(), ends);
+        let changed = if side == "new" {
+            m.new_view()
+        } else {
+            m.old_view()
+        };
+        assert_eq!(
+            (changed.rows[0].state, changed.rows[0].chunks),
+            (State::Waiting, None)
+        );
+        assert_eq!(
+            relay.writes.borrow().len(),
+            sent,
+            "nothing goes under the other account"
+        );
         assert!(m.new_rooms.ids().unwrap().is_empty());
-        assert_eq!(m.sent("answer"), 0);
     }
 }
 

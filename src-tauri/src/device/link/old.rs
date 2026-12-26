@@ -49,6 +49,9 @@ impl OldMac {
     /// The person pressed Confirm, naming the new Mac. False when it came too late or can't be
     /// taken, or there are more projects than a list holds.
     pub fn confirm(&mut self, c: &mut Ctx, name: &str) -> bool {
+        if !self.link.same_account(c) {
+            return self.stop(c, Over::Cancelled);
+        }
         if !self.link.confirm(c) {
             return false;
         }
@@ -141,7 +144,13 @@ impl OldMac {
 
     /// One step. True when there is more to do at once.
     pub fn tick(&mut self, c: &mut Ctx) -> bool {
-        if c.wire.stopped() || !self.link.runs(c) {
+        if c.wire.stopped() {
+            return false;
+        }
+        if !self.link.same_account(c) {
+            return self.stop(c, Over::Cancelled);
+        }
+        if !self.link.runs(c) {
             return false;
         }
         let since = self.link.confirmed().map(|(_, at)| at);
