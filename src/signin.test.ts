@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), showNotice: vi.fn(), state: { role: "fresh", joined: null as unknown, status: new Map(), relayUp: true } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), showNotice: vi.fn(), state: { role: "fresh", joined: [] as unknown[], status: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-vi.mock("./chat", () => ({ agentGroupsFrom: vi.fn(), replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));
+vi.mock("./chat", () => ({ agentGroupsFrom: vi.fn(), ownerAgentsFrom: vi.fn(), replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 vi.mock("./setup", () => ({ startSetup: vi.fn(), SETUP_PENDING: "yoke.setupPending" }));
 vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
@@ -68,8 +68,8 @@ beforeEach(async () => {
 });
 
 describe("sign-in", () => {
-  it("never asks while hosting: Host on this Mac and the sidebar work signed out", async () => {
-    click(welcome(() => {}), "Host on this Mac");
+  it("never asks while hosting: Set up this Mac and the sidebar work signed out", async () => {
+    click(welcome(() => {}), "Set up this Mac");
     await settle();
     expect(calls()).toContain("choose_host");
     expect(signInOverlay()).toBeNull();
@@ -133,6 +133,72 @@ describe("sign-in", () => {
     key("Escape");
     expect(document.querySelector(".signin")).toBeNull();
     opener.remove();
+    app.render.mockReset();
+  });
+
+  it("after a failed Log in, focus is on Log in, and the reason is one alert that redraws leave in place", async () => {
+    app.render.mockImplementation(() => keepingFocus(() => {
+      const o = signInOverlay();
+      if (o && !o.isConnected) document.body.append(o);
+      else if (!o) document.querySelector(".whats-new-scrim")?.remove();
+    }));
+    const alerts = () => [...document.querySelectorAll('.signin [role="alert"]')];
+    const focused = () => document.activeElement as HTMLElement;
+    let fail = (_: unknown) => {};
+    signedIn("make a thing", () => {});
+    await settle();
+    app.call.mockImplementation((cmd: string) => (cmd === "auth_sign_in" ? new Promise((_, no) => (fail = no)) : Promise.resolve(null)));
+    for (const pressed of ["Log in", "Sign up"]) {
+      const b = [...document.querySelectorAll<HTMLButtonElement>(".signin button")].find((x) => x.textContent === pressed)!;
+      b.focus();
+      b.click();
+      expect(focused().textContent).toBe("Waiting for your browser…");
+      expect(alerts()).toEqual([]);
+      fail({ kind: "auth", message: "It didn't work." });
+      await settle();
+      expect(focused().textContent).toBe(pressed);
+      expect(alerts().map((a) => a.textContent)).toEqual(["It didn't work."]);
+      // Put in again, it would be read out again on every redraw.
+      const said = alerts()[0];
+      const moved = new MutationObserver(() => {});
+      moved.observe(said.parentElement!, { childList: true });
+      app.render();
+      expect(alerts()[0]).toBe(said);
+      expect(moved.takeRecords().flatMap((r) => [...r.addedNodes, ...r.removedNodes])).not.toContain(said);
+      moved.disconnect();
+    }
+    dropSignIn("make a thing");
+    app.render.mockReset();
+  });
+
+  it("closing the step gives focus back to the sidebar's Sign up or log in, redrawn meanwhile", async () => {
+    const side = document.body.appendChild(document.createElement("div"));
+    app.render.mockImplementation(() => keepingFocus(() => {
+      side.replaceChildren(accountMenu());
+      const o = signInOverlay();
+      if (o && !o.isConnected) document.body.append(o);
+      else if (!o) document.querySelector(".whats-new-scrim")?.remove();
+    }));
+    app.render();
+    const row = side.querySelector<HTMLButtonElement>("button.sign-in")!;
+    row.focus();
+    row.click();
+    await settle();
+    expect(document.activeElement?.textContent).toBe("Sign up");
+    dropSignIn("sign up or log in");
+    await settle();
+    expect(document.activeElement).toBe(side.querySelector("button.sign-in"));
+    expect(document.activeElement).not.toBe(row);
+
+    // Signed in, the person's own row has taken the button's place.
+    (document.activeElement as HTMLElement).click();
+    await settle();
+    (document.activeElement as HTMLElement).click();
+    await settle();
+    expect(document.querySelector(".signin")).toBeNull();
+    expect(document.activeElement?.className).toBe("account-row");
+    expect(document.activeElement?.textContent).toContain("Ana Lee");
+    side.remove();
     app.render.mockReset();
   });
 
@@ -922,11 +988,11 @@ describe("Remove this Mac and Delete account", () => {
     expect(personChip()).not.toBeNull();
     expect(buttons()).toEqual(["Close", "Cancel", "Sign out", "Unpair and sign out"]);
     // Words that weren't written to be shown aren't.
-    unpairFail = { kind: "failed", message: "command failed: os error 13" };
+    unpairFail = { kind: "refused", message: "This Mac's Yoke node refused: couldn't forget the pairing: Permission denied (os error 13)" };
     click(dialog(), "Unpair and sign out");
     await settle();
     await settle();
-    expect(dialog().querySelector("[role=alert]")!.textContent).toBe("Couldn't unpair this Mac, so Yoke didn't sign you out. Try again.");
+    expect(dialog().querySelector("[role=alert]")!.textContent).toBe("Couldn't unpair this Mac, so Yoke didn't sign you out. Try again, and use Report a problem if it keeps happening.");
   });
 
   it("an unpair that fails because the session ended says so, and offers nothing more", async () => {
