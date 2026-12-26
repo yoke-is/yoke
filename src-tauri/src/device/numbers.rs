@@ -299,12 +299,15 @@ impl HostChains {
             .collect()
     }
 
-    /// A removed member's chain is over, so nothing of it is countersigned any more.
-    pub(super) fn drop_waiting(&mut self, member: &str) {
+    /// What was ended before it was signed is never countersigned: neither what waits for the
+    /// Keychain nor what the change now running made or was asked for again.
+    pub(super) fn drop_unsigned(&mut self, ended: impl Fn(&CounterBody) -> bool) {
         for w in &mut self.waiting {
-            w.bodies.retain(|b| b.member != member);
+            w.bodies.retain(|b| !ended(b));
         }
         self.waiting.retain(|w| !w.bodies.is_empty());
+        self.gate.staged.retain(|b| !ended(b));
+        self.gate.again.retain(|b| !ended(b));
     }
 
     /// The changes that add trust waiting for the Keychain, by their numbers.

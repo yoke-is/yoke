@@ -64,7 +64,7 @@ pub struct KeyChange {
     pub epoch: u64,
     key: String,
     pub why: Why,
-    /// One row per device the host trusted when the change began.
+    /// One row per device the host trusted when the change began, or has trusted since.
     rows: Vec<KeyRow>,
     rows_stored: bool,
     /// Made just before it is first sent, so its cutoff is the last seq the host accepted
@@ -264,7 +264,15 @@ impl HostRoom {
         if !self.room.retire_links.is_empty() {
             self.retire_old_links(members);
         }
+        let changed = self.change_key(members, now);
+        // Last, so a relay that hangs on them holds up no removal's key change, and a chain that
+        // change ends is gone by now.
         self.send_additions(members);
+        changed
+    }
+
+    /// `drive_key_change`'s key changes: as many as are due.
+    fn change_key(&mut self, members: &dyn Members, now: u64) -> Result<(), String> {
         // A removal while a change was under way needs one more: the rows it wrapped may
         // include the removed member's devices.
         for _ in 0..3 {
@@ -285,7 +293,6 @@ impl HostRoom {
                     return Err(e);
                 }
                 self.key_failed = None;
-                self.send_additions(members);
             }
             let done = self.key_change_steps(members);
             if let Err(e) = &done {
@@ -398,6 +405,7 @@ impl HostRoom {
         let Some(mut c) = self.room.key_change.clone() else {
             return Ok(());
         };
+        self.add_missing_rows(&keys, &mut c)?;
         if !c.rows_stored {
             // The relay refuses every row of a write that has one for someone not let in there, and
             // people leave or are taken out after the rows are made. So the list is read at each
@@ -492,10 +500,41 @@ impl HostRoom {
         self.save().map_err(|e| e.to_string())
     }
 
+    /// A row in change `c` for each device trusted since its rows were made (Try again, or an
+    /// Admit): no later step would give it this epoch's key. Members who are out get none.
+    fn add_missing_rows(&mut self, keys: &HostKeys, c: &mut KeyChange) -> Result<(), String> {
+        let Some(chains) = &self.room.chains else {
+            return Ok(());
+        };
+        let has = |m: &String, id: &String| {
+            (c.rows.iter()).any(|r| r.body.member == *m && r.body.device == *id)
+                || (self.room.key_missed.iter()).any(|(member, d)| member == m && d == id)
+        };
+        let mut new = chains.trusted_devices();
+        new.retain(|(m, d)| {
+            !self.room.revoked.contains(m) && !self.room.taken_out.contains(m) && !has(m, &d.id())
+        });
+        if new.is_empty() {
+            return Ok(());
+        }
+        chains
+            .may_act(&keys.numbers)
+            .map_err(|h| h.message().to_string())?;
+        let key = RoomKey::decode(&c.key).ok_or("bad key")?.at(c.epoch);
+        let rows = chains.rows_to(&keys.key, &key, new);
+        // The relay keeps one row per device, so those it has are only written again.
+        c.rows_stored &= rows.rows.is_empty();
+        c.rows.extend(rows.rows);
+        self.room.key_missed.extend(rows.missed);
+        self.room.key_change = Some(c.clone());
+        self.save().map_err(|e| e.to_string())
+    }
+
     /// Send the relay the countersigned additions a key change released, for those devices to
     /// read. What fails is tried again and doesn't hold up the change: a removal's can't wait.
     fn send_additions(&mut self, members: &dyn Members) {
-        if self.room.unsent_additions.is_empty() {
+        // While a removal's key change is due, the chain it ends still stands here.
+        if self.room.unsent_additions.is_empty() || self.room.rekey {
             return;
         }
         match self.sent_additions(members) {

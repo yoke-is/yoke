@@ -2148,6 +2148,38 @@ mod tests {
             .is_err());
     }
 
+    #[test]
+    fn a_countersigned_addition_is_put_to_the_rooms_chain() {
+        use crate::device::{DeviceKey, HostChains};
+        use crate::room::KeyRelay;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        // one-shot: a test's stand-in relay, for one request
+        std::thread::spawn(move || {
+            let (mut tcp, _) = l.accept().unwrap();
+            let _ = tx.send(read_whole(&mut tcp));
+            let reply = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n";
+            let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+        });
+        let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+        let (host, ann) = (DeviceKey::random(), DeviceKey::random());
+        let added = HostChains::new("r1")
+            .admit_device(&host, "user_ann", ann.public(), "Ann's MacBook", 1)
+            .unwrap();
+        (Api::at(&base, "r1", token))
+            .put_chain(std::slice::from_ref(&added))
+            .unwrap();
+        let asked = rx.recv_timeout(Duration::from_secs(5)).expect("a request");
+        let (head, body) = asked.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("PUT /api/rooms/r1/chain HTTP"), "{head}");
+        assert!(head.contains("Bearer fake-clerk-token"), "{head}");
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body.as_object().unwrap().len(), 1);
+        assert_eq!(body["rows"], serde_json::json!([added.wire().unwrap()]));
+        assert_eq!(body["rows"][0]["device"], ann.id());
+    }
+
     /// A stand-in relay that keeps each connection open and answers every request with an empty
     /// list of requests to join: its address, how many connections it took, and each request line.
     pub(crate) fn keep_alive_relay() -> (
