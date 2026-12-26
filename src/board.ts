@@ -285,6 +285,8 @@ class Board {
   private agesRead = new Set<string>();
   /** In-progress tasks whose comments were never read, because each try failed: their age isn't known. */
   private ageUnknown = new Set<string>();
+  /** On a guest's board, task id → the newest comment time the host last sent for it, null for none. */
+  private sentComments = new Map<string, string | null>();
   /** The list version whose comment times were read, and whether a read runs or is owed. */
   private lastCommentsVersion: string | null | undefined = undefined;
   private readingComments = false;
@@ -522,6 +524,7 @@ class Board {
       const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || deferredKey(beads) !== this.drawnDeferred || this.leasesKey() !== this.drawnLeases || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
       if (!this.room) keepList(this.project, beads);
+      else this.keepSentComments(beads);
       this.stale = false;
       this.error = null;
       if (changed) this.render();
@@ -1845,8 +1848,18 @@ class Board {
   /** When the task last moved, its newest comment counted. On a guest's board that is as the host
    *  sent it with the tasks; a host's Yoke from before it sent them gives none, so there is no age. */
   private moved(b: Bead): number | null {
-    if (this.room) return b.last_comment === undefined ? null : lastMoved(b, b.last_comment);
+    if (this.room) return this.sentComments.has(b.id) ? lastMoved(b, this.sentComments.get(b.id)) : null;
     return this.ageUnknown.has(b.id) ? null : lastMoved(b, this.lastComments.get(b.id));
+  }
+
+  /** Take the comment times the host sent with the tasks. One it couldn't read keeps the time it had. */
+  private keepSentComments(beads: Bead[]) {
+    const had = this.sentComments;
+    this.sentComments = new Map();
+    for (const { id, last_comment } of beads) {
+      const at = last_comment === false ? had.get(id) : last_comment;
+      if (at !== undefined) this.sentComments.set(id, at);
+    }
   }
 
   /** Whether the host sends comment times with the tasks: without them a guest's board can tell no age. */
