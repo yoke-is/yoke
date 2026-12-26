@@ -49,7 +49,7 @@ import { emojiMenu } from "./emojiMenu";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
 import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
 import { pastedPill } from "./pastedPill";
-import { guestShutOut, isGuestIn, joinedIn, onServer, ownProjects, roleIn } from "../role";
+import { guestShutOut, isGuestIn, joinedIn, onServer, ownProjects } from "../role";
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 import { newMessageId } from "../messageIdLogic";
@@ -591,9 +591,7 @@ function withRef(id: string | undefined, text: string): string {
 /** Who the box writes to: the Concierge, by its name as it is now, or the agent a channel has instead. */
 function label(b: Built, p: Project) {
   const guest = isGuestIn(p.id);
-  // An invited Owner's steer would skip the host's Approve, so the host's app turns it down.
-  const canSteer = roleIn(p.id) === "host";
-  const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer ? ", ⌥↩ to steer one mid-task" : ""}`;
+  const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}`;
   // With no agent named, a message in a project on the server is to its people: it has no Concierge.
   const to = composerAgent(p)?.label ?? (onServer(p.id) ? p.name : conciergeName(p));
   const answered = placeOf(p.id) ? answering(p) : null;
