@@ -1021,6 +1021,40 @@ describe("after a slow redraw", () => {
     expect(box.scrollTop).toBe(300);
   });
 
+  it("keeps the older turns around a reader who leaves the end before a redraw made there is shown", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { box, size, lands, redraw, reader } = await shown(150);
+    layOut(box);
+    app.render.mockImplementation(() => { chatView(p as never); });
+    try {
+      const drawn = () => box.querySelectorAll('[data-msg^="t"]').length;
+      for (const second of [false, true]) {
+        chat.threads.set("w", thread(150));
+        size.height = 3000;
+        reader(2500); // Up a little: a page of older turns is drawn.
+        box.dispatchEvent(new Event("scroll"));
+        pass(400);
+        await Promise.resolve();
+        pass(200);
+        expect(drawn()).toBe(100);
+        size.height = 10_000;
+        reader(9900); // And back to the end, where a message comes in.
+        box.dispatchEvent(new Event("scroll"));
+        await redraw(1);
+        reader(9600);
+        box.dispatchEvent(new Event("scroll"));
+        if (second) await redraw(1);
+        let fewest = 100;
+        for (let i = 0; i < 6; i++) { pass(60); fewest = Math.min(fewest, drawn()); await Promise.resolve(); }
+        expect(lands(), String(second)).toBe(true);
+        expect(fewest, String(second)).toBe(100);
+      }
+    } finally {
+      app.render.mockReset();
+    }
+  });
+
   it("puts right a picture that grew above the reader while the page was too busy to at once", async () => {
     const { box, lands, redraw, reader } = await shown();
     let picture = 0;

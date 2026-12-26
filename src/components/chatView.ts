@@ -140,14 +140,15 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  (see `step`); `callOff` stops waiting for that. `pressed`: something in the thread is being
  *  pressed, whose redraw doesn't wait for a scroll to end. `filling` calls off the
  *  wait to draw older turns above a reader who left the end (see `fillAbove`). `slowAt`: when the last slow redraw ended.
- *  `places`: where the reader left each channel, by its id (see `changeChannel`). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; places: Map<string, Place>; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+ *  `places`: where the reader left each channel, by its id (see `changeChannel`). `drawn`: the window
+ *  of turns on the page, which `win` can be ahead of until the step. */
+interface Scroller { drawn?: ListWindow; el: HTMLElement; rail: Rail; top: number; win: ListWindow; places: Map<string, Place>; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
 /** What a redraw made, to go on the page in one step: `show` puts it there and answers with the
- *  message to go to, if one was asked for. */
-interface Next { show: () => string | null; refocus: boolean }
+ *  message to go to, if one was asked for. `first`: the oldest turn it draws. */
+interface Next { show: () => string | null; refocus: boolean; first: string | null }
 /** Where the reader was reading when New messages took the view to the end: its place
  *  (`anchor`, or `top` when that message is gone) and when it was left. */
 interface Back { anchor: Anchor; top: number; at: number }
@@ -469,6 +470,7 @@ export function chatView(p: Project): HTMLElement {
   }
   const start = windowStart(s.win, ids, wanted);
   const end = windowEnd(s.win, ids);
+  const onPage = { ...s.win };
   s.earlier ??= button("", () => earlier(s), "link chat-earlier");
   s.earlier.textContent = earlierLabel(s.win, start);
   s.later ??= button("", () => {
@@ -500,6 +502,7 @@ export function chatView(p: Project): HTMLElement {
     s.grown?.observe(s.el);
     noteUnseen(s, seen);
     s.seen = seen;
+    s.drawn = onPage;
     const rail = s.rail;
     const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
     // One in a thread is marked at the message its thread hangs from.
@@ -560,7 +563,7 @@ export function chatView(p: Project): HTMLElement {
     });
   } else {
     noteUnseen(s, seen);
-    s.next = { show, refocus: refocus || !!s.next?.refocus };
+    s.next = { show, refocus: refocus || !!s.next?.refocus, first: s.win.first };
     // After the rest of the window is drawn, so the time that takes counts as this redraw's.
     queueMicrotask(() => {
       // WebKit's layout after a redraw of the message box can move a reader near the end up. Left so,
@@ -1310,6 +1313,9 @@ function step(s: Scroller) {
   regrow(s);
   if (!next) return;
   rememberScroll(s, true);
+  // They left the end while the step waited, and it would take older turns away from around them:
+  // what they have on the page is drawn again instead, with what came in.
+  if (!s.win.atBottom && next.first !== s.win.first) return render();
   // Gone back to the end while the step waited, they follow it instead.
   if (s.win.atBottom) s.fromBottom = s.reading = null;
   else if (s.fromBottom !== null) readEarlier(s);
@@ -1486,6 +1492,16 @@ function fillAbove(s: Scroller) {
   });
 }
 
+/** The reader isn't at the end any more. A redraw made while they were holds only the newest turns:
+ *  one still waiting for its step hasn't taken the others off the page, so they stay. */
+function leaveEnd(s: Scroller) {
+  if (s.win.atBottom && s.next && s.drawn) {
+    const { first, shown, last } = s.drawn;
+    Object.assign(s.win, { first, shown, last });
+  }
+  s.win.atBottom = false;
+}
+
 function rememberScroll(s: Scroller, beforeLayoutChange = false) {
   const el = s.el;
   // Until the queued restore runs, a reattached box can report its reset position.
@@ -1500,7 +1516,8 @@ function rememberScroll(s: Scroller, beforeLayoutChange = false) {
   s.top = top;
   const atEnd = el.scrollHeight - top - height <= AT_END_PX;
   // The end of a window that stops short of the thread's end isn't the newest message.
-  s.win.atBottom = atEnd && !s.win.last;
+  if (atEnd && !s.win.last) s.win.atBottom = true;
+  else leaveEnd(s);
   s.pinned = atEnd ? s.top : null;
   if (s.win.atBottom) {
     s.unseen = false;
@@ -1536,7 +1553,7 @@ function scroller(id: string): Scroller {
       if (!(e.target as Element | null)?.closest?.("summary")) return;
       made.pinned = null;
       made.anchor = made.below = null;
-      made.win.atBottom = false;
+      leaveEnd(made);
       made.top = el.scrollTop;
     });
     // WebKit can give a picture above the reader its height after the redraw put them back: put
