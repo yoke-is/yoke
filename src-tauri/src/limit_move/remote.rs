@@ -495,7 +495,7 @@ impl Mover for Remote<'_> {
         let stuck = self.stuck.borrow().contains(&c.project);
         stuck
             .then(|| StayWhy::CantSwitch(self.host.clone()))
-            .or_else(|| self.live().cant_switch(c))
+            .or_else(|| super::role_and_text(self.b.store(), c))
     }
 
     fn release(&self, c: &Cook) -> Result<()> {
@@ -937,8 +937,11 @@ mod tests {
             let stop = stop(&rig);
             let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
             let e = super::super::move_back(&remote, &m).unwrap_err();
-            let why = format!("it is a {role} with its own instructions");
-            assert!(e.to_string().contains(&why), "{e}");
+            let why = format!(
+                "it is a {role} with its own instructions, and a new agent can't be given both."
+            );
+            assert!(e.to_string().ends_with(&why), "{e}");
+            assert_eq!(log_lines(&rig).len(), lines.len());
         }
     }
 

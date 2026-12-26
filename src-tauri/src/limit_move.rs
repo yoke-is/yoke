@@ -1014,8 +1014,9 @@ fn attempt(m: &dyn Mover, mut mv: Move, how: &str, now: i64) -> Result<Outcome> 
         }
         Ok(Applied::LeadPending) => Ok(Outcome::LeadPending),
         Ok(Applied::Waits) => Ok(Outcome::Nothing),
+        // The person hears why at once; the agent may not be at a limit at all.
+        Ok(Applied::Stays(why)) if how == "undo" => Err(failed(&why.words(None, None, true))),
         Ok(Applied::Stays(why)) => {
-            let words = why.words(None, None, mv.at_percent.is_some());
             let stay = Stay {
                 project: mv.project,
                 cook: mv.cook,
@@ -1026,9 +1027,6 @@ fn attempt(m: &dyn Mover, mut mv: Move, how: &str, now: i64) -> Result<Outcome> 
             };
             if let Err(e) = m.log_stay(&stay) {
                 eprintln!("yoke: couldn't log why {} stays: {e}", stay.cook);
-            }
-            if how == "undo" {
-                return Err(failed(&words));
             }
             // The next agent has its turn: this one is left out from here on.
             move_next(m, now, how)
@@ -2595,10 +2593,6 @@ impl Mover for Live<'_> {
         log_stay(self.b.store(), stay, now_secs(), &mut logged)
     }
 
-    fn cant_switch(&self, c: &Cook) -> Option<StayWhy> {
-        role_and_text(self.b.store(), c)
-    }
-
     /// Kitchen keeps a limit pause until it is released, which reports the ticket the agent held
     /// as interrupted; that ticket is sent to it again. Logged as a stay, which no move, Move back
     /// or retry counts.
@@ -2703,8 +2697,14 @@ fn replace(
     }
     // `kitchen hire` takes a role or own instructions, not both. Its own text wins, except where
     // Yoke picks agents by their role: a replacement without it would get none of that work.
-    if let Some(own) = own.ok().filter(|i| i.own) {
-        if let Some(role @ ("reviewer" | crate::autoscale::RESEARCHER)) = profile.role.as_deref() {
+    let picked = matches!(
+        profile.role.as_deref(),
+        Some("reviewer" | crate::autoscale::RESEARCHER)
+    );
+    let own = own.ok().filter(|i| i.own);
+    // On this Mac such an agent is replaced on its role, as the banner's plan says.
+    if let Some(own) = own.filter(|_| !(picked && p.is_local())) {
+        if let Some(role) = profile.role.as_deref().filter(|_| picked) {
             let key = agent_key(b.store(), &m.project, &m.cook);
             ROLE_AND_TEXT
                 .lock()
@@ -5239,6 +5239,51 @@ mod tests {
             let hired = rig.calls().iter().any(|c| c[0] == "hire");
             assert_eq!(matches!(result, Ok(Applied::Waits)), waits, "{percent}%");
             assert_eq!(hired, !waits, "{percent}%");
+        }
+    }
+
+    /// A hire takes a role or own instructions: Yoke picks a reviewer by its role, so it keeps that.
+    #[test]
+    fn an_agent_here_with_a_role_keeps_its_own_instructions_and_a_reviewer_its_role() {
+        use crate::bridge::tests::Rig;
+        use crate::store::LOCAL;
+        for (role, keeps_role) in [("eng", false), ("reviewer", true)] {
+            let rig = Rig::with_status(
+                r#"{"agents":[{"name":"eng","role":"eng","state":"idle","queued":0}],"tickets":[],"reports":[]}"#,
+            );
+            signed_in_claude(&rig);
+            rig.kitchen_cases(&format!(
+                r#"  status) case "$*" in *--full*) echo '{{"agents":[{{"agent":{{"name":"eng","role":"{role}"}}}}],"tickets":[],"reports":[]}}' ;; *) exit 99 ;; esac ;;"#
+            ));
+            let own = r#"{"name":"eng","instructions":"Only docs.\n"}"#;
+            std::fs::write(rig.dir.path().join("instructions.json"), own).unwrap();
+            let store = rig.bridge.store();
+            let chef = rig.project(LOCAL, "chef", rig.dir.path().to_str().unwrap());
+            let owner = crate::owners::current(&rig.bridge).unwrap();
+            crate::owners::hired(store, &chef.id, "eng", Some(owner)).unwrap();
+            crate::hired_on::hired(store, &chef.id, "eng", Some("work")).unwrap();
+            let stop = crate::stop::Stop::load(store.dir());
+            let live = Live {
+                b: &rig.bridge,
+                stop: &stop,
+                threads: None,
+            };
+            let m = Move {
+                project: chef.id.clone(),
+                from: "work".into(),
+                from_label: "Work".into(),
+                to: "claude-default".into(),
+                to_label: "This Mac".into(),
+                ..eng_to_work()
+            };
+            let _ = live.apply(&m, "button");
+            let calls = rig.calls();
+            let hire = (calls.iter())
+                .find(|c| c[0] == "hire" && c.last().unwrap() == "eng-moved")
+                .unwrap();
+            let has = |flag: &str| hire.iter().any(|a| a == flag);
+            let sent = (has("--role"), has("--instructions"));
+            assert_eq!(sent, (keeps_role, !keeps_role), "{role}: {hire:?}");
         }
     }
 
