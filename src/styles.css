@@ -136,6 +136,9 @@ input, select { font: inherit; color: inherit; }
 .side.collapsed .side-head { justify-content: center; margin: 10px 0 6px; }
 .side.collapsed .projects li > :not(.proj) { display: none; }
 .side.collapsed .projects li > .proj { position: relative; display: flex; justify-content: center; padding: 6px 0; }
+/* The open project: a border that contrasts with its icon (white round the light theme's dark ones, near-black round
+   the dark theme's light ones), then a thin line of ink, so it also stands out from the sidebar. */
+.side.collapsed .proj[aria-current="true"] .mono { box-shadow: 0 0 0 2px var(--white), 0 0 0 3.5px var(--ink); }
 .side.collapsed .proj .rail-dot { display: block; position: absolute; top: 3px; right: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 2px var(--side); }
 .side.collapsed .proj .rail-dot.mentioned { background: var(--mention); }
 .side.collapsed :is(.add, .account-row) { position: relative; justify-content: center; padding: 6px 0; gap: 0; }
@@ -533,8 +536,10 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .threads-row:hover { background: var(--side-hover); }
 .threads-row.current { background: var(--side-sel); font-weight: 600; }
 .threads-row .icon { flex: none; color: var(--muted); }
-/* In the one line the channels run in while sketching in a small window. */
-main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threads-row { width: auto; padding-block: 1px; }
+/* As wide as its words in the one line the channels run in, so they show beside it: in a small window
+   while sketching, and in the host's with the terminal open. */
+main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threads-row,
+.window:not(.compact-guest) > main.chat.narrow:has(> .term-drawer) .threads-row { width: auto; padding-block: 1px; }
 .compact-guest .threads-row { margin-bottom: 4px; }
 @media (pointer: coarse) { .compact-guest .threads-row { min-height: 44px; } }
 .threads-unread { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--ink); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
@@ -579,6 +584,10 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .channel-row-line ~ .channel-gone { flex: 1 1 100%; padding: 0 4px 2px 22px; }
 .channel-row-line ~ .channel-old { flex: 1 1 100%; padding: 0 4px 2px 22px; }
 .channel-people { flex: 0 0 auto; color: var(--faint); font-size: 11px; font-weight: 400; white-space: nowrap; }
+/* Beside a count there is less room: who the channel is for gives way first (the row's tooltip says it whole), then the name. */
+.channel-row:has(> :is(.channel-mentions, .channel-waiting)) > .channel-name { flex-basis: auto; }
+.channel-row:has(> :is(.channel-mentions, .channel-waiting)) > :is(.channel-people, .channel-agents) { flex-shrink: 1000; overflow: hidden; text-overflow: ellipsis; }
+.channel-row > :is(.channel-hash, .channel-mentions, .channel-waiting) { flex-shrink: 0; }
 .channel-pick { display: flex; align-items: center; gap: 6px; }
 .channel-error { margin: 6px 4px 0; color: var(--danger); font-size: 12px; }
 .channel-row-line { position: relative; flex: 1 1 100%; min-width: 0; display: flex; align-items: center; gap: 2px; }
@@ -1549,6 +1558,11 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 /* A project row's pill sits on its subtitle line, under the trash button. */
 .side .proj[data-shortcut]::after { right: 8px; bottom: 7px; }
 .side .add-proj[data-shortcut]::after { right: calc(100% + 6px); top: 50%; transform: translateY(-50%); }
+/* Folded, a pill is right of the rail, clear of its icon. Fixed, so the scrolling list can't cut it off, at its
+   control's height, which `levelPills` (src/components/sidebar.ts) keeps; half its width and half the rail move it out. */
+.side.collapsed [data-shortcut]::after { position: fixed; inset: auto; transform: translate(calc(50% + var(--side-w) / 2 + 4px), -50%); z-index: 20; }
+.side.collapsed [data-shortcut]:focus-visible::after { top: var(--pill-focus-visible-y); }
+.side.collapsed [data-shortcut]:hover::after { top: var(--pill-hover-y); }
 .app-bar [data-shortcut]::after, .sub-bar [data-shortcut]::after { left: 50%; top: calc(100% + 6px); transform: translateX(-50%); z-index: 20; }
 .view-toggle button:not([aria-pressed="true"]):hover { background: rgb(var(--tint) / 0.06); color: var(--ink); }
 .shortcut-sheet section { display: grid; gap: 6px; margin-top: 12px; }

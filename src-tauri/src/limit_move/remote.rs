@@ -84,7 +84,7 @@ pub fn remote_accounts(
 /// One account of the other Mac as the planner sees it. `dir` is empty only for its own login,
 /// which is how [`accounts::kitchen_meter`] tells its agents' readings apart. Whether it is
 /// signed in is asked just before a move ([`Mover::signed_in`]).
-fn view(
+pub(super) fn view(
     id: &str,
     label: &str,
     dir: &str,
@@ -848,7 +848,7 @@ mod tests {
                 &"refused".into(),
                 &"cant_switch".into(),
                 &"eng1 stayed paused on box: work: the swarm runtime on box can't start an agent on \
-                   another account yet. Updating it there lets Yoke move it."
+                   another account yet. Updating it there lets Yoke move it. It waits there for its limit to reset."
                     .into()
             )
         );
