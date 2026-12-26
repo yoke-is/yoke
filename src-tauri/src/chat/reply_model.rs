@@ -11,10 +11,12 @@ const LOOK_FOR_MS: u64 = 5 * 60 * 1000;
 /// Replies looked up in one read, the newest first.
 const AT_ONCE: usize = 20;
 
-/// `set -- KIND LOG SESSION [ID UNTIL]…`: for each pair, one line with the model of the latest turn
-/// that names message ID in something the agent itself wrote, no later than UNTIL (UTC), or an empty
-/// one. An agent's reply file carries the message's id, so that turn is the reply's. A later turn
-/// that names the message, such as one after the agent was restarted on another model, isn't.
+/// `set -- KIND LOG SESSION [ID UNTIL]…`: for each pair, one line with the model of the turns that
+/// name message ID in something the agent itself wrote, no later than UNTIL (UTC). An agent's reply
+/// file carries the message's id, so the reply's own turn is one of them. The line is empty when
+/// there are none, or when they ran on different models: a message can have several replies, a turn
+/// can name one it didn't write, and the log doesn't say reliably which turn wrote which. A turn
+/// after UNTIL, such as one after the agent was restarted on another model, doesn't count.
 /// Kitchen names no log for a Codex agent, which keeps its own under its session's id, in the
 /// folder of the account it runs on: the usual one, or one `kitchen.json` names. Only the end of a
 /// log is read: one can be over a gigabyte, and the reply is minutes old.
@@ -36,13 +38,17 @@ while [ $# -ge 2 ]; do
       if (!match($0, "\"" name "\":\"[^\"]*\"")) return ""
       return substr($0, RSTART + length(name) + 4, RLENGTH - length(name) - 5)
     }
+    function wrote(by) {
+      if (turns++ && by != model) mixed = 1
+      model = by
+    }
     { at = field("timestamp") }
     at == "" || at > until { next }
     kind == "codex" && index($0, "\"type\":\"turn_context\"") { turn = field("model"); next }
     !index($0, id) { next }
-    kind == "codex" { if (index($0, "_call\"")) model = turn; next }
-    index($0, "\"type\":\"assistant\"") { model = field("model") }
-    END { print model }'
+    kind == "codex" { if (index($0, "_call\"")) wrote(turn); next }
+    index($0, "\"type\":\"assistant\"") { wrote(field("model")) }
+    END { print mixed ? "" : model }'
   shift 2
 done
 "#;
@@ -315,6 +321,43 @@ mod tests {
     }
 
     #[test]
+    fn replies_to_one_message_by_different_models_go_unnamed() {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let rig = led_by(serde_json::json!({
+            "backend": "claude", "session": "s", "transcript": log.path()
+        }));
+        let p = rig.project(LOCAL, "local", "/");
+        let at = now_ms() - 60_000;
+        let lines = [
+            claude(at - 9_000, FABLE, "cat > ~/.yoke/replies/01MIXED.1.md"),
+            claude(at - 8_000, OPUS, "cat > ~/.yoke/replies/01MIXED.md"),
+            claude(at - 7_000, OPUS, "cat > ~/.yoke/replies/01SAME.1.md"),
+            claude(at - 6_000, OPUS, "cat > ~/.yoke/replies/01SAME.md"),
+        ];
+        std::fs::write(log.path(), lines.join("\n") + "\n").unwrap();
+        // A progress note is recorded together with the final reply when one read finds both.
+        let progress = |id: &str| Event::Reply {
+            id: id.into(),
+            at,
+            file: format!("{id}.1.md"),
+            seq: Some(1),
+            is_final: false,
+            text: "Checking.".into(),
+            from: None,
+        };
+        let events = [
+            asked("01MIXED", at - 20_000, &p.id, None),
+            asked("01SAME", at - 20_000, &p.id, None),
+            progress("01MIXED"),
+            answered("01MIXED", at),
+            progress("01SAME"),
+            answered("01SAME", at),
+        ];
+        let same = ("01SAME".to_string(), OPUS.to_string());
+        assert_eq!(noted(&rig, &p, &events), [same.clone(), same]);
+    }
+
+    #[test]
     fn a_codex_reply_is_named_by_the_model_its_turn_began_with() {
         let session = "01a2b2a6-aeae-7321";
         let rig = led_by(serde_json::json!({"backend": "codex", "session": session}));
@@ -327,7 +370,9 @@ mod tests {
         let lines = [
             codex(at - 9_000, "turn_context", turn("gpt-6.1-sol")),
             codex(at - 8_000, "response_item", call("01ONE")),
+            codex(at - 8_000, "response_item", call("01BOTH.1")),
             codex(at - 7_000, "turn_context", turn("gpt-6.1-luna")),
+            codex(at - 7_000, "response_item", call("01BOTH")),
             // Only what it was sent: the message that asks, not the agent's own answer.
             codex(
                 at - 6_000,
@@ -343,8 +388,10 @@ mod tests {
         let events = [
             asked("01ONE", at - 20_000, &p.id, None),
             asked("01TWO", at - 20_000, &p.id, None),
+            asked("01BOTH", at - 20_000, &p.id, None),
             answered("01ONE", at),
             answered("01TWO", at),
+            answered("01BOTH", at),
         ];
         let sol = [("01ONE".to_string(), "gpt-6.1-sol".to_string())];
         assert_eq!(noted(&rig, &p, &events), sol);
