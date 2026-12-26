@@ -1007,7 +1007,7 @@ fn host_response(e: &Event) -> Option<u64> {
     }
 }
 /// A reply holding this says the message it answers was room conversation, not for the agent.
-const ROOM_MARKER: &str = "<!-- yoke:room-conversation -->";
+pub(crate) const ROOM_MARKER: &str = "<!-- yoke:room-conversation -->";
 /// A message holding this asks the person something, wherever it stands, as `needsAnswer` in
 /// src/thread.ts decides.
 pub(crate) const NEEDS_ANSWER_MARKER: &str = "<!-- yoke:needs-answer -->";
@@ -1160,14 +1160,17 @@ fn feedback<'a>(
     e: &'a Event,
     names: &Names,
 ) -> Option<Feedback<'a>> {
-    let (quiet, urgent, to_person) = match e {
-        Event::Reply { text, .. } | Event::Posted { text, .. } => {
-            let (quiet, urgent, _) = feedback_markers(text);
-            let to_person = !copy_text(text).is_empty() && !asks_an_agent(text, names);
-            (quiet, urgent, to_person)
-        }
-        _ => (false, false, true),
+    // What a `route` line says came back is the question's own words, checked as they were.
+    let words = match e {
+        Event::Reply { text, .. } | Event::Posted { text, .. } => Some(text.as_str()),
+        Event::Route(r) => Some(question_routes::came_back(events, r)?),
+        _ => None,
     };
+    let (quiet, urgent, to_person) = words.map_or((false, false, true), |text| {
+        let (quiet, urgent, _) = feedback_markers(text);
+        let to_person = !copy_text(text).is_empty() && !asks_an_agent(text, names);
+        (quiet, urgent, to_person)
+    });
     let unconfirmed =
         matches!(e, Event::Posted { file, .. } if crate::chat::is_unconfirmed_file(file));
     if quiet || !to_person || unconfirmed || agents_delivery_error(events, e) {
@@ -1181,8 +1184,7 @@ fn feedback<'a>(
         Some(file) => format!("{}:{file}", q.id),
         None => q.id.clone(),
     };
-    if let Event::Route(r) = e {
-        let text = question_routes::came_back(events, r)?;
+    if let (Event::Route(r), Some(text)) = (e, words) {
         return Some(Feedback {
             key: format!("{ROUTE_KEY}{}:{}", key(&r.question), r.rev),
             at: r.at,
@@ -2035,6 +2037,43 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             assert_eq!(sent.len(), 1, "{sent:?}");
             assert_eq!(sent[0].1, "Yoke\nMerge it?");
         }
+    }
+
+    #[test]
+    fn a_question_for_another_agent_sends_no_away_text_when_it_comes_back() {
+        let s = setup();
+        let store = s.rig.bridge.store();
+        let mut projects = store.load_projects().unwrap().unwrap();
+        projects[0].chief = "Dragon".into();
+        store.save_projects(&projects).unwrap();
+        s.presence.set(Mode::Away, 1_000, false).unwrap();
+        let ask_and_return = |id: &str, at: u64, text: &str| {
+            let ask = Event::Posted {
+                id: id.into(),
+                at,
+                file: format!("{id}.md"),
+                text: format!("{NEEDS_ANSWER_MARKER}\n{text}"),
+                by_concierge: true,
+                answers: None,
+            };
+            add(&s, &ask);
+            for (rev, on, rule) in [(1, vec!["m7"], "accountable"), (2, vec!["host"], "left")] {
+                let on: Vec<_> = (on.iter())
+                    .map(|id| serde_json::json!({"id": id, "name": id}))
+                    .collect();
+                let route = serde_json::json!({"type": "route", "id": id, "at": at + rev, "rev": rev,
+                    "waiting_on": on, "why": {"rule": rule}, "since": at});
+                add(&s, &serde_json::from_value(route).unwrap());
+            }
+        };
+        ask_and_return("q1", 2_000, "For Dragon: Ship it?");
+        assert_eq!(tick(&s, 3_000, true).pending, 0);
+        assert!(sends(&s.plow).is_empty());
+        ask_and_return("q2", 4_000, "Ship it?");
+        tick(&s, 5_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].1, "Yoke\nShip it?");
     }
 
     #[test]

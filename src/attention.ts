@@ -105,13 +105,14 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
   }
   return routed(whole, viewer, out, (e, key) => {
     const t = byId.get(e.id);
-    return { who: e.type === "posted" ? concierge : (e.type === "reply" && e.from) || t?.label || concierge, message: spot(key, e.id) };
+    const agents = !readOnce(e, e.text, names, namesMe) && readOnce(e, e.text, forAgent, asksAgent);
+    return { who: e.type === "posted" ? concierge : e.from || t?.label || concierge, message: spot(key, e.id), ...(agents ? { forAgent: true as const } : {}) };
   });
 }
 
 /** `items`, with a question the Owner's app says waits on named people told to them alone: when it
  *  first goes to them, and again when it comes back to them. A mention in one stays. */
-function routed(events: ChatEvent[], viewer: Author, items: Item[], about: (e: ChatEvent & { id: string }, key: string) => { who: string; message: string }): Item[] {
+function routed(events: ChatEvent[], viewer: Author, items: Item[], about: (e: Extract<ChatEvent, { type: "reply" | "posted" }>, key: string) => Pick<Item, "who" | "message" | "forAgent">): Item[] {
   if (!events.some((e) => e.type === "route")) return items;
   const out = items.filter((i) => i.mentionsYou || !routeFor(events, i.key));
   for (const e of events) {

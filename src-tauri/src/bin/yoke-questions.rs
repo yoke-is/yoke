@@ -8,9 +8,8 @@ use yoke_lib::bridge::KitchenBridge;
 use yoke_lib::chat::{now_ms, Threads};
 use yoke_lib::question_count::{count, Look};
 use yoke_lib::room::HostRoom;
-use yoke_lib::stop::Stop;
 use yoke_lib::store::Store;
-use yoke_lib::{accountable, beads, channels};
+use yoke_lib::{accountable, beads, channels, stop};
 
 const USAGE: &str = "usage: yoke-questions --project NAME [--days N]";
 
@@ -32,7 +31,7 @@ fn main() {
     let name = name.unwrap_or_else(|| fail(&USAGE));
 
     let store = Store::new(Store::app_dir());
-    if Stop::load(store.dir()).is_stopped() {
+    if stop::is_saved(store.dir()).unwrap_or_else(|e| fail(&e)) {
         fail(&"Everything is stopped: Resume in Yoke before reading the project's tasks.");
     }
     let dir = store.dir().to_path_buf();
@@ -54,7 +53,7 @@ fn main() {
         .unwrap_or_else(|e| fail(&e))
         .through(&view, &events);
     let chosen = accountable::saved(&dir, &project.id).unwrap_or_else(|e| fail(&e));
-    let bridge = KitchenBridge::open(store);
+    let bridge = KitchenBridge::open_read_only(store).unwrap_or_else(|e| fail(&e));
     let beads = beads::list(&bridge, &project).unwrap_or_else(|e| fail(&e));
     let look = Look {
         events: &events,

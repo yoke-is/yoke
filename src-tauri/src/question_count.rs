@@ -22,7 +22,7 @@ use crate::arci_lists::Entry;
 use crate::beads::Bead;
 use crate::channels::{message_of, private_at, View, Written};
 use crate::chat::{Author, Event, Role};
-use crate::presence::{has_marker, NEEDS_ANSWER_MARKER};
+use crate::presence::{has_marker, NEEDS_ANSWER_MARKER, ROOM_MARKER};
 use crate::room::{Member, RoomRole};
 
 const HOUR: u64 = 3_600_000;
@@ -245,37 +245,105 @@ pub(crate) fn may_ask(e: &Event) -> bool {
     }
 }
 
-/// The marker with which an agent settles its question at `at`.
-fn settles(events: &[Event], at: usize) -> String {
-    let id = message_of(&events[at]).unwrap_or_default();
-    format!("<!-- yoke:resolved msg-{id} -->")
+/// The name Yoke's own notes in the agents' chat go by.
+const YOKE: &str = "Yoke";
+
+/// Whether a post's file is Yoke's own note that it holds the agents' thread, by the name only Yoke
+/// gives one (`isPauseNote` in src/thread.ts).
+fn is_pause_note(file: &str) -> bool {
+    (file.strip_prefix("agent-thread-paused-"))
+        .and_then(|f| f.strip_suffix(".md"))
+        .is_some_and(|f| f.len() == 16 && f.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
-fn settled_by(e: &Event, marker: &str) -> bool {
-    match e {
+/// Whose word a message is, so that only the one who asked a question can mark it settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Voice<'a> {
+    /// The agent a message went to; none for the lead.
+    Agent(Option<&'a str>),
+    Bot(&'a str),
+    /// An agent's line to another in the agents' chat.
+    Line(&'a str, &'a str),
+}
+
+/// Which agent each message went to; none for the lead.
+type Recipients<'a> = HashMap<&'a str, Option<&'a str>>;
+
+fn recipients(events: &[Event]) -> Recipients<'_> {
+    let mut to = Recipients::new();
+    for e in events {
+        match e {
+            Event::Sent { id, cook, .. } => to.entry(id).or_insert(cook.as_deref()),
+            Event::AgentChat { id, to: peer, .. } => to.entry(id).or_insert(Some(&peer.name)),
+            _ => continue,
+        };
+    }
+    to
+}
+
+/// Who said `e`, when it is an agent's or a bot's final word, as `finalWordBy` in src/thread.ts
+/// decides: Yoke's notes, progress and room conversation are no one's.
+fn final_word_by<'a>(e: &'a Event, recipients: &Recipients<'a>) -> Option<Voice<'a>> {
+    let (voice, text) = match e {
         Event::Reply {
+            id,
             text,
             is_final: true,
             ..
+        } => (Voice::Agent(*recipients.get(id.as_str())?), text),
+        Event::Posted { file, text, .. } if !is_pause_note(file) => (Voice::Agent(None), text),
+        Event::Bot {
+            alias, role, text, ..
+        } if role == "bot" => (Voice::Bot(alias), text),
+        Event::AgentChat {
+            from,
+            to,
+            text,
+            file,
+            reply_to,
+            is_final: true,
+            activity: None,
+            ..
+        } if file.is_some() || (reply_to.is_none() && from.name != YOKE) => {
+            (Voice::Line(&from.name, &to.name), text)
         }
+        _ => return None,
+    };
+    (!has_marker(text, ROOM_MARKER)).then_some(voice)
+}
+
+/// Tells whether a later message is the word of the agent that asked the question at `at` that it
+/// is settled.
+fn settles(events: &[Event], at: usize) -> impl Fn(&Event) -> bool + '_ {
+    let id = message_of(&events[at]).unwrap_or_default();
+    let marker = format!("<!-- yoke:resolved msg-{id} -->");
+    let recipients = recipients(events);
+    let asker = final_word_by(&events[at], &recipients);
+    move |e| {
+        let (Event::Reply { text, .. }
         | Event::Posted { text, .. }
-        | Event::AgentChat { text, .. } => text.contains(marker) && has_marker(text, marker),
-        _ => false,
+        | Event::Bot { text, .. }
+        | Event::AgentChat { text, .. }) = e
+        else {
+            return false;
+        };
+        text.contains(&marker)
+            && has_marker(text, &marker)
+            && asker.is_some()
+            && final_word_by(e, &recipients) == asker
     }
 }
 
-/// When an agent later said the question at `at` is settled.
+/// When the agent that asked the question at `at` later said it is settled.
 pub(crate) fn settled_at(events: &[Event], at: usize) -> Option<u64> {
-    let marker = settles(events, at);
-    let later = events[at + 1..].iter();
-    later
-        .filter(|e| settled_by(e, &marker))
+    let settled = settles(events, at);
+    (events[at + 1..].iter())
+        .find(|e| settled(e))
         .map(Event::at)
-        .next()
 }
 
 /// When the question at `at` stopped waiting, as the chat has it today: a person's next message (to
-/// that agent, for one asked in the agents' chat), or an agent's later word that it is settled.
+/// that agent, for one asked in the agents' chat), or its own agent's later word that it is settled.
 pub(crate) fn answered_at(events: &[Event], at: usize) -> Option<u64> {
     let of = match &events[at] {
         Event::AgentChat { from, .. } => Some(from.name.as_str()),
@@ -298,7 +366,7 @@ pub(crate) fn answered_at(events: &[Event], at: usize) -> Option<u64> {
             id, role, author, ..
         } => role == "me" && !id.starts_with("plow-outbox-") && person(author) && of.is_none(),
         Event::AgentChat { from, to, .. } if from.person => of.is_none_or(|agent| to.name == agent),
-        _ => settled_by(e, &settled),
+        _ => settled(e),
     };
     events[at + 1..].iter().find(|e| answers(e)).map(Event::at)
 }
@@ -348,9 +416,9 @@ impl<'a> Look<'a> {
 
     /// Whom the question at line `at` that names no task goes to: rules 4 and 5.
     pub(crate) fn for_reply<'b>(&self, at: usize) -> Found<'a, 'b> {
-        let asked = match &self.events[at] {
-            Event::Reply { id, .. } => crate::task_changes::message_author(self.events, id),
-            Event::Bot { id, .. } => self.events.iter().find_map(|e| match e {
+        let author = |id: &str| crate::task_changes::message_author(self.events, id);
+        let to_bot = |id: &str| {
+            self.events.iter().find_map(|e| match e {
                 Event::Bot {
                     id: of,
                     role,
@@ -358,7 +426,15 @@ impl<'a> Look<'a> {
                     ..
                 } if of == id && role == "me" => Some(author),
                 _ => None,
-            }),
+            })
+        };
+        let asked = match &self.events[at] {
+            Event::Reply { id, .. } => author(id),
+            Event::Bot { id, .. } => to_bot(id),
+            // A post can answer either kind of message.
+            Event::Posted {
+                answers: Some(id), ..
+            } => author(id).or_else(|| to_bot(id)),
             _ => None,
         };
         match asked {
@@ -653,6 +729,44 @@ mod tests {
             asked_by("m8", "Lee", "task-gone: which?"),
             (Rule::Else, "owner".into(), false)
         );
+    }
+
+    #[test]
+    fn a_post_that_answers_a_message_goes_to_who_wrote_it() {
+        let to_bot = json!({"type": "bot", "id": "b", "at": NOW - DAY, "alias": "ops", "role": "me", "from": "me", "text": "hi", "author": {"id": "m8", "name": "Lee", "role": "guest"}});
+        let case = |answers: &str, text: &str| {
+            let mut post = asks(text);
+            post["answers"] = json!(answers);
+            Case::new(vec![
+                sent("a", NOW - DAY, "m8", "Lee"),
+                sent("h", NOW - DAY, "host", "Dana"),
+                to_bot.clone(),
+                post,
+            ])
+        };
+        assert_eq!(case("a", "Which?").last(), (Rule::Asked, "m8", false));
+        assert_eq!(case("b", "Which?").last(), (Rule::Asked, "m8", false));
+        assert_eq!(case("h", "Which?").last(), (Rule::Asked, "owner", false));
+        assert_eq!(case("gone", "Which?").last(), (Rule::Else, "owner", false));
+        assert_eq!(
+            case("a", "task-t1: which?").last(),
+            (Rule::Picked, "m7", false)
+        );
+
+        // In a private channel, only when they can read it.
+        let mut private = case("a", "Which?");
+        let mut in_plans = |people: Value| {
+            let plans = json!({"id": "c1", "name": "Plans", "people": people});
+            let placed = ["a", "q"].map(|id| (id.to_string(), "c1".to_string()));
+            private.view = crate::channels::view_from(
+                &[serde_json::from_value(plans).unwrap()],
+                BTreeMap::from(placed),
+            );
+            let (rule, to, barred) = private.last();
+            (rule, to.to_string(), barred)
+        };
+        assert_eq!(in_plans(json!(["m8"])), (Rule::Asked, "m8".into(), false));
+        assert_eq!(in_plans(json!(["m7"])), (Rule::Asked, "owner".into(), true));
     }
 
     #[test]

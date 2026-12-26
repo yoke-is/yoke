@@ -3600,6 +3600,16 @@ async fn chat_send(
                 return Err(BridgeError::Invalid(why).into());
             }
         }
+        let private = match answers.is_some() || context.is_some() {
+            true => question_routes::asked_in_private(
+                b.store().dir(),
+                &id,
+                &t.load(&id).map_err(BridgeError::from)?,
+                answers.as_ref(),
+                context.as_deref(),
+            )?,
+            false => None,
+        };
         // Recorded in its channel before it goes out (`channels::send_placed`).
         let send = |message: Option<String>| {
             if let (true, Some(cook)) = (steer, cook.as_deref()) {
@@ -3629,14 +3639,15 @@ async fn chat_send(
             )
         };
         let dir = b.store().dir();
-        let placed = |message: Option<String>| match message {
-            Some(m) => {
+        let placed = |message: Option<String>| match (&private, message) {
+            (Some(asked), m) => send(Some(asked.place(dir, &id, m)?)),
+            (None, Some(m)) => {
                 if let Some(c) = channel.as_deref() {
                     channels::place(dir, &id, &m, c)?;
                 }
                 send(Some(m))
             }
-            None => channels::send_placed(dir, &id, channel.as_deref(), send),
+            (None, None) => channels::send_placed(dir, &id, channel.as_deref(), send),
         };
         // A press sends once: a retry under the same id, or the same words while the first
         // still waits, sends nothing more. A steer and Yoke's setup message aren't waited on.

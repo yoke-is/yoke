@@ -13759,6 +13759,109 @@ pub(crate) mod tests {
         assert_eq!(waits(&sous.events.borrow()), "answered by m1");
     }
 
+    /// A message's context that quotes the reply `file` to message `s1`, as the window writes one.
+    fn quoting(file: &str) -> String {
+        let quote =
+            serde_json::json!({"id": "s1", "source": format!("reply|s1|{file}"), "text": "Which?"});
+        format!("[Replying to]\n{quote}\n")
+    }
+
+    #[test]
+    fn who_couldnt_read_a_question_cant_read_the_owners_approval_once_its_channel_is_opened() {
+        let d = tempfile::tempdir().unwrap();
+        // Bo's channel, which Sam isn't in.
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+        let question = crate::question_routes::Question {
+            id: "s1".into(),
+            file: Some("Which?.md".into()),
+        };
+        let route = |rev: u32, ended: serde_json::Value| -> Event {
+            serde_json::from_value(
+                serde_json::json!({"type": "route", "id": "s1", "file": "Which?.md", "at": 3, "rev": rev,
+                "waiting_on": [{"id": "m2", "name": "Bo"}], "why": {"rule": "asked"}, "since": 3, "ended": ended}),
+            )
+            .unwrap()
+        };
+        let mut seq = 0;
+        let mut say = |new: &[Event]| round(&host_dir, &mut h, &mut g, &mut seq, new);
+        let open = route(1, serde_json::Value::Null);
+        say(&[said("s1", "plan it"), replied("s1", "Which?"), open]);
+        crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
+
+        // The Owner approves it: with the question's id, then from its quote alone, once settled.
+        let mut approve = |answers: Option<&crate::question_routes::Question>, words: &str| {
+            let events = crate::chat::Threads::new(&host_dir).load("P").unwrap();
+            let quote = quoting("Which?.md");
+            let asked = crate::question_routes::asked_in_private(
+                &host_dir,
+                "P",
+                &events,
+                answers,
+                Some(&quote),
+            );
+            let message = match asked.unwrap() {
+                Some(asked) => asked.place(&host_dir, "P", None).unwrap(),
+                None => crate::channels::place_new(&host_dir, "P", Some(&plans))
+                    .unwrap()
+                    .unwrap(),
+            };
+            say(&[said(&message, words), replied(&message, "On it")])
+        };
+        let sealed = [crate::room::CHANNEL; 2];
+        assert_eq!(approve(Some(&question), "Approved: Which?"), sealed);
+        let ended = serde_json::json!({"by": "m2", "how": "answered"});
+        crate::chat::Threads::new(&host_dir)
+            .add_from_server("P", &[route(2, ended)])
+            .unwrap();
+        let settled = approve(None, "Approved again: Which?");
+        assert!(settled.iter().all(|k| k == crate::room::CHANNEL));
+
+        // What is said there now is everyone's.
+        crate::channels::place(&host_dir, "P", "s9", &plans).unwrap();
+        let hello = [said("s9", "hello all")];
+        assert_eq!(
+            round(&host_dir, &mut h, &mut g, &mut seq, &hello),
+            ["event"]
+        );
+        assert_eq!(lines(&g), ["hello all"]);
+    }
+
+    #[test]
+    fn an_invited_persons_approval_stays_with_who_could_read_the_question() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans, sous, _) = question_for_sam(d.path());
+        let host_dir = d.path().join("host");
+        let question = (crate::question_routes::latest(&g.thread()).into_keys())
+            .next()
+            .unwrap()
+            .clone();
+        let quote = quoting(question.file.as_deref().unwrap());
+        let mut sent = 0;
+        // Approve in the Inbox names no channel, whether the question's is still private or not.
+        for opened in [false, true] {
+            if opened {
+                crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
+            }
+            let placed = |dir: &Path| crate::channels::view(dir, "P").unwrap().placed;
+            let before = placed(&host_dir);
+            let answers = Some(question.clone());
+            g.queue_to("Approved.", Some(&quote), None, None, None, None, answers)
+                .unwrap();
+            let (id, f) = g.unacked().pop().unwrap();
+            h.on_frame(relayed(vec![f], "m1", &mut sent).remove(0), &sous, &sam());
+            h.approve("m1", &id, &sous).1.unwrap();
+            let view = crate::channels::view(&host_dir, "P").unwrap();
+            let message = (view.placed.keys()).find(|m| !before.contains_key(*m));
+            let message = message.expect("placed in the question's channel");
+            let line = said(message, "Approved.");
+            let written = crate::channels::written(&host_dir, "P").unwrap();
+            let spell = crate::channels::private_at(&view, &written, usize::MAX, &line);
+            assert_eq!(spell.expect("private").people, ["m1"], "opened: {opened}");
+        }
+    }
+
     #[test]
     fn a_denied_or_withdrawn_answer_brings_the_question_back_to_the_owner() {
         for deny in [true, false] {

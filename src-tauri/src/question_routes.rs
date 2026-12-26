@@ -11,10 +11,13 @@
 //! An agent names the question's task with `<!-- yoke:about task-ab12 -->` on a line of its own.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::beads::Bead;
+use crate::bridge::Result;
+use crate::channels;
 use crate::chat::{Delivered, Event};
 use crate::question_count::{self, Found, Look, Rule};
 use crate::room::RoomRole;
@@ -521,19 +524,69 @@ pub fn answered_alone(events: &[Event], q: &Question, message: &str, now: u64) -
     (reached(events, message) == Some(true)).then(|| r.end(OWNER, "answered", now))
 }
 
-/// The open question a message's quote names, or whose Inbox card it was typed in, as the window
-/// writes them.
+/// The time its channel was private that a question was asked in.
+pub struct AskedIn {
+    pub channel: String,
+    /// Which time, counted from 0.
+    pub nth: usize,
+    /// Who could read it then, besides the Owner.
+    pub people: Vec<String>,
+}
+
+impl AskedIn {
+    /// Record `message` (a new id when none) as written then too, before it is sent: the id to
+    /// send it under.
+    pub fn place(&self, dir: &Path, project: &str, message: Option<String>) -> Result<String> {
+        let message = message.unwrap_or_else(crate::store::new_id);
+        channels::place_private(dir, project, &message, &self.channel, Some(self.nth))?;
+        Ok(message)
+    }
+}
+
+/// Where a message that answers `answers`, or whose `context` names a routed question, open or
+/// not, belongs: it can repeat the question's words, so it stays with whoever could read them
+/// though the channel has been opened since. None when that is everyone.
+pub fn asked_in_private(
+    dir: &Path,
+    project: &str,
+    events: &[Event],
+    answers: Option<&Question>,
+    context: Option<&str>,
+) -> Result<Option<AskedIn>> {
+    let quoted = || Some(named(events, context?)?.first()?.question.clone());
+    let Some(q) = answers.cloned().or_else(quoted) else {
+        return Ok(None);
+    };
+    let Some(at) = (events.iter()).position(|e| question_of(e).as_ref() == Some(&q)) else {
+        return Ok(None);
+    };
+    let view = channels::view(dir, project)?;
+    let written = channels::written(dir, project)?.through(&view, events);
+    Ok(
+        channels::private_at(&view, &written, at, &events[at]).map(|s| AskedIn {
+            channel: s.channel.id.clone(),
+            nth: s.nth,
+            people: s.people.to_vec(),
+        }),
+    )
+}
+
+/// The open question a message's context names.
 fn answered(events: &[Event], context: &str) -> Option<Route> {
+    let mut named = named(events, context)?.into_iter().rev();
+    named.find(|r| r.open()).cloned()
+}
+
+/// Where each question a message's quote names, or whose Inbox card it was typed in, stands, as
+/// the window writes them.
+fn named<'a>(events: &'a [Event], context: &str) -> Option<Vec<&'a Route>> {
     let start = context.find('{')?;
     let end = context.rfind('}')?;
     let v: serde_json::Value = serde_json::from_str(context.get(start..=end)?).ok()?;
     if let Some(card) = v["card"].as_str() {
         let id = card.strip_prefix("ask:")?.split_once(':')?.1;
-        let named = latest(events).into_values().rev();
-        return (named)
-            .into_iter()
-            .find(|r| r.open() && r.question.id == id)
-            .cloned();
+        let of = latest(events).into_values();
+        return Some(of.filter(|r| r.question.id == id).collect());
     }
     let mut source = v["source"].as_str()?.splitn(3, '|');
     let q = match (source.next()?, source.next()?, source.next()) {
@@ -547,7 +600,7 @@ fn answered(events: &[Event], context: &str) -> Option<Route> {
         }),
         _ => None,
     };
-    open_one(events, &q?)
+    Some(vec![*latest(events).get(&q?)?])
 }
 
 /// For an invited person's message that answers a question waiting on them: why it was theirs to
@@ -1110,6 +1163,31 @@ mod tests {
             json!({"type": "posted", "id": "d", "at": at, "file": "d.md", "by_concierge": true,
             "text": "<!-- yoke:resolved msg-q -->\nPicked one."}),
         );
+        d.look();
+        assert_eq!(d.on(), "resolved by agent");
+    }
+
+    #[test]
+    fn another_agents_word_that_it_is_settled_leaves_it_open() {
+        let mut d = Desk::asked();
+        let at = d.at;
+        let done = "<!-- yoke:resolved msg-q -->\nPicked one.";
+        let reply = |id: &str| {
+            json!({"type": "reply", "id": id, "at": at, "file": format!("{id}.md"), "seq": null,
+            "is_final": true, "text": done})
+        };
+        // The lead asked it. Finch, another agent, says it is settled: in the chat, then to wren.
+        d.add(json!({"type": "sent", "id": "f", "at": at, "text": "Go on.", "to": "p", "label": "finch", "cook": "finch"}));
+        d.add(reply("f"));
+        d.add(
+            json!({"type": "agent_chat", "id": "l", "at": at, "from": {"name": "finch", "project": "p"},
+            "to": {"name": "wren", "project": "p"}, "text": done, "is_final": true}),
+        );
+        assert_eq!(d.look(), 0);
+        assert_eq!(d.on(), "m7: accountable");
+        // The lead says so, answering another message.
+        d.says("s", "host", None);
+        d.add(reply("s"));
         d.look();
         assert_eq!(d.on(), "resolved by agent");
     }

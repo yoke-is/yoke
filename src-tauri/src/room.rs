@@ -2794,6 +2794,21 @@ impl HostRoom {
         };
         held.in_private = self.in_private(&held);
         held.spell = self.spell(&held);
+        if msg.answers.is_some() || held.context.is_some() {
+            match self.asked_in_private(msg.answers.as_ref(), held.context.as_deref(), sous) {
+                Ok(Some(asked)) if asked.people.iter().any(|p| p == member) => {
+                    held.channel = Some(asked.channel);
+                    held.in_private = true;
+                    held.spell = Some(asked.nth);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    eprintln!("yoke: reading where a room message's question was asked: {e}");
+                    let error = CHANNELS_UNREAD.into();
+                    return vec![self.finish(member, &id, Ack::Refused { error })];
+                }
+            }
+        }
         let m = match self.gate(&held, sous, members) {
             Ok(m) => m,
             Err(Shut::Unchecked) => {
@@ -3018,6 +3033,18 @@ impl HostRoom {
             eprintln!("yoke: a room message couldn't be recorded in its channel: {e}");
             CHANNELS_UNREAD.into()
         })
+    }
+
+    /// `question_routes::asked_in_private`, in the thread as this Mac has it.
+    fn asked_in_private(
+        &self,
+        answers: Option<&Question>,
+        context: Option<&str>,
+        sous: &dyn Sous,
+    ) -> Result<Option<question_routes::AskedIn>, String> {
+        let (dir, project) = (&self.store_dir, &self.room.project);
+        question_routes::asked_in_private(dir, project, &sous.saved_thread()?, answers, context)
+            .map_err(|e| e.to_string())
     }
 
     /// Whether the channel `h` names is private now; so when the channels can't be read.

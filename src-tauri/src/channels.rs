@@ -1439,15 +1439,29 @@ pub fn place_held(
     private: bool,
     nth: Option<usize>,
 ) -> Result<Option<String>> {
-    let message = place_new(dir, project, channel)?;
-    if let (Some(message), Some(channel), true) = (&message, channel, private) {
-        let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        let mut saved = load(dir, project)?;
-        let p = saved.private.entry(channel.into()).or_default();
-        p.note(nth.or(p.only()).unwrap_or(UNKNOWN), message.clone());
-        save(dir, project, &saved)?;
-    }
-    Ok(message)
+    let Some(channel) = channel.filter(|c| private && *c != GENERAL) else {
+        return place_new(dir, project, channel);
+    };
+    let message = crate::store::new_id();
+    place_private(dir, project, &message, channel, nth)?;
+    Ok(Some(message))
+}
+
+/// `place`, with `message` counted as written the `nth` time `channel` was private, whatever the
+/// channel is now.
+pub fn place_private(
+    dir: &Path,
+    project: &str,
+    message: &str,
+    channel: &str,
+    nth: Option<usize>,
+) -> Result<()> {
+    place(dir, project, message, channel)?;
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = load(dir, project)?;
+    let p = saved.private.entry(channel.into()).or_default();
+    p.note(nth.or(p.only()).unwrap_or(UNKNOWN), message.into());
+    save(dir, project, &saved)
 }
 
 /// The one time `channel` was private, if there was only one and that can be read.

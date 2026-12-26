@@ -115,4 +115,15 @@ describe("telling people", () => {
     expect(see(theirs, [asked, one, back], priya)).toEqual([undefined, 1]);
     expect(see(ours, [asked, one, back, ended], HOST)).toEqual([undefined, 0]);
   });
+  it("tells no one of a question for another agent, when it is asked or when it comes back", () => {
+    const known = { leads: ["Dragon"], agents: [], viewer: [] };
+    const told = (text: string, who: Author, after: ChatEvent[]) => {
+      const a = new Attention();
+      a.observe("p", [], who, { ...away, known });
+      return [a.observe("p", [{ ...asked, text } as ChatEvent, ...after], who, { ...away, known })?.body, a.count()];
+    };
+    const theirs = "<!-- yoke:needs-answer -->\nFor Dragon: Ship it?", people = "<!-- yoke:needs-answer -->\nShip it?";
+    expect([told(theirs, priya, [one]), told(theirs, HOST, [one, back])]).toEqual([[undefined, 0], [undefined, 0]]);
+    expect([told(people, priya, [one]), told(people, HOST, [one, back])]).toEqual([["Ship it?", 1], ["Ship it?", 1]]);
+  });
 });
