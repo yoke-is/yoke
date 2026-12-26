@@ -1205,7 +1205,11 @@ impl KitchenBridge {
         let program = self.tool(host, first)?;
         let mut full = vec![program.clone()];
         full.extend(rest.iter().cloned());
-        let script = if first == "kitchen" && rest.first().map(String::as_str) == Some("open") {
+        let starts_agents = matches!(
+            rest.first().map(String::as_str),
+            Some("open" | "resume-only")
+        );
+        let script = if first == "kitchen" && starts_agents {
             remote_resume_script(cwd, &full, timeout)
         } else {
             remote_script(cwd, &full)
@@ -3721,6 +3725,9 @@ fn remote_script(cwd: &str, argv: &[String]) -> String {
     )
 }
 
+/// What `remote_resume_script` says when it stops waiting for a start that may yet go through.
+pub(crate) const MAY_STILL_FINISH: &str = "may still finish";
+
 /// A one-shot GUI-domain job inherits the desktop audit session rather than SSH's.
 /// Keep its result separate from launchctl's output, and never fall back to SSH
 /// when the account has no desktop session. AbandonProcessGroup lets the detached
@@ -3744,7 +3751,7 @@ if [ "$(uname -s)" != Darwin ]; then
 fi
 domain="gui/$(id -u)"
 launchctl print "$domain" >/dev/null 2>&1 || {{
-  echo 'Resume requires a logged-in desktop session on the remote Mac. Log in to its desktop as the SSH account, then try Resume again.' >&2
+  echo 'Starting agents requires a logged-in desktop session on the remote Mac. Log in to its desktop as the SSH account, then try again.' >&2
   exit 1
 }}
 dir=$(umask 077; mktemp -d /tmp/yoke-resume.XXXXXXXX) || exit 1
@@ -3774,7 +3781,7 @@ loaded=true
 launchctl bootstrap "$domain" "$dir/job.plist" >&2 || exit 1
 while [ ! -f "$dir/result" ]; do
   if [ "$(date +%s)" -ge "$deadline" ]; then
-    echo 'Resume took too long to confirm and may still finish. Check its status before retrying.' >&2
+    echo 'Starting agents took too long to confirm and {MAY_STILL_FINISH}. Check its status before retrying.' >&2
     exit 1
   fi
   sleep 0.1
@@ -6041,6 +6048,19 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             Rig { dir, bridge }
         }
 
+        /// A second copy of Yoke, with an app folder of its own and the same Macs and tools.
+        pub(crate) fn another_yoke(&self) -> KitchenBridge {
+            let config = self.bridge.config.lock().unwrap().clone();
+            let d = self.dir.path();
+            let mut bridge = KitchenBridge::with_config(
+                Store::new(d.join("support-2")),
+                config,
+                d.join("control-2"),
+            );
+            bridge.local_home = Some(d.to_path_buf());
+            bridge
+        }
+
         /// Yoke already knows where `host` keeps its tools: where `box` does, with its kitchen at
         /// `kitchen` when given.
         pub(crate) fn tools_known_on(&self, host: &str, kitchen: Option<&str>) {
@@ -6143,7 +6163,7 @@ root=$(dirname "$0")
 printf '%s\n' "$1" >>"$root/lifecycle.log"
 case "$1" in
   suspend) exit 0 ;;
-  open)
+  open|resume-only)
     if [ "$GUI_SESSION" != yes ]; then echo 'Claude is not logged in' >&2; exit 1; fi
     command -v claude >/dev/null || exit 2
     printf '%s\n' "$@"
@@ -6158,6 +6178,17 @@ esac
         fs::write(d.join("claude"), "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(d.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
         rig
+    }
+
+    #[test]
+    fn a_remote_resume_only_runs_in_the_desktop_session() {
+        let rig = gui_rig();
+        fs::write(rig.dir.path().join("resume-success"), "").unwrap();
+        let out = rig
+            .bridge
+            .kitchen_call("box", "", &["resume-only", "--kitchen-id", "i1"])
+            .unwrap();
+        assert_eq!(out, "resume-only\n--kitchen-id\ni1\n");
     }
 
     #[test]

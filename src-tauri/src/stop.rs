@@ -95,6 +95,10 @@ pub struct KitchenStop {
     /// relaunch or an update shows its age.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_at: Option<u64>,
+    /// The project's name for this kitchen, when `name` is its id because a namesake has the row
+    /// under that name (`suspend_started`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called: Option<String>,
 }
 
 impl KitchenStop {
@@ -106,7 +110,14 @@ impl KitchenStop {
     fn names(&self, k: &KitchenRef) -> bool {
         self.host == k.host
             && !k.name.is_empty()
-            && (self.name == k.name || self.id.as_deref() == Some(k.name.as_str()))
+            && (self.name == k.name
+                || self.id.as_deref() == Some(k.name.as_str())
+                || self.called.as_deref() == Some(k.name.as_str()))
+    }
+
+    /// What the person is shown.
+    fn shown(&self) -> &str {
+        self.called.as_deref().unwrap_or(&self.name)
     }
 
     /// Resume reopens only what this stop suspended.
@@ -436,7 +447,13 @@ impl Stop {
         let kitchens = saved
             .as_ref()
             .map(|s| s.kitchens.clone())
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .map(|k| KitchenStop {
+                name: k.shown().to_string(),
+                ..k
+            })
+            .collect::<Vec<_>>();
         let checked = saved.as_ref().is_some_and(|s| s.checked);
         let kitchens_problem = saved.as_ref().and_then(|s| s.kitchens_problem.clone());
         let settled = self.passing.load(Ordering::SeqCst) == 0
@@ -453,7 +470,14 @@ impl Stop {
             kitchens_problem,
             not_reopened: reopening
                 .iter()
-                .filter_map(|e| Some(format!("{} on {}: {}", e.name, e.host, e.problem.as_ref()?)))
+                .filter_map(|e| {
+                    Some(format!(
+                        "{} on {}: {}",
+                        e.shown(),
+                        e.host,
+                        e.problem.as_ref()?
+                    ))
+                })
                 .collect(),
             not_reopened_at: reopening
                 .iter()
@@ -468,12 +492,12 @@ impl Stop {
         }
     }
 
-    /// Whether `k` (by name or id) is a kitchen this stop has suspended.
+    /// Whether `k` (by name or id) is a kitchen this stop has suspended, with any namesake it
+    /// also has a row for.
     pub fn suspended(&self, k: &KitchenRef) -> bool {
         self.saved().as_ref().is_some_and(|s| {
-            s.kitchens
-                .iter()
-                .any(|e| e.names(k) && e.result == Outcome::Suspended)
+            let mut rows = s.kitchens.iter().filter(|e| e.names(k)).peekable();
+            rows.peek().is_some() && rows.all(|e| e.result == Outcome::Suspended)
         })
     }
 
@@ -677,12 +701,14 @@ impl Stop {
                         result: Outcome::Pending,
                         problem: None,
                         failed_at: None,
+                        called: None,
                     });
                 }
             }
             let mut todo = Vec::new();
             for e in s.kitchens.iter_mut() {
-                if e.result != Outcome::Suspended && targets.iter().any(|t| e.is(t)) {
+                let asked = targets.iter().any(|t| e.is(t)) || e.called.is_some();
+                if e.result != Outcome::Suspended && asked {
                     e.result = Outcome::Pending;
                     e.problem = None;
                     todo.push(e.clone());
@@ -723,7 +749,9 @@ impl Stop {
                     // one-shot: one suspend per kitchen of this host
                     std::thread::scope(|scope| {
                         for m in mine {
-                            let info = pick(&listed, &m.name);
+                            // The id a listing gave it before, or else its name.
+                            let known = m.id.as_ref().and_then(|id| pick(&listed, id));
+                            let info = known.or_else(|| pick(&listed, &m.name));
                             // one-shot: suspends one kitchen, bounded by SUSPEND_TIMEOUT
                             scope.spawn(move || self.suspend_one(k, m, info));
                         }
@@ -844,6 +872,7 @@ impl Stop {
                         result: Outcome::Suspended,
                         problem: None,
                         failed_at: None,
+                        called: None,
                     });
                 }
             }
@@ -933,6 +962,61 @@ impl Stop {
         (!self.is_stopped() && !self.suspended(k)).then(f)
     }
 
+    /// A start of `k`, whose kitchen is `id`, that began before this stop may have brought it up
+    /// after the stop's pass found it down. While everything is stopped, ask its Mac about that id,
+    /// never about another kitchen with its name, and record the answer. None when nothing is
+    /// stopped.
+    pub fn suspend_started(&self, k: &KitchenRef, id: &str) -> Option<Outcome> {
+        let _turn = self.kitchen_turn.hold();
+        let row = {
+            let mut saved = self.saved();
+            let s = saved.as_mut()?;
+            // The pass may have taken a namesake for it. That one keeps its row, so Resume still
+            // reopens it, and this one gets a row by its id.
+            let other = |e: &KitchenStop| e.is(k) && e.id.as_deref().is_some_and(|i| i != id);
+            let called = s.kitchens.iter().any(other).then(|| k.name.clone());
+            let row = KitchenRef {
+                host: k.host.clone(),
+                name: if called.is_some() { id } else { &k.name }.to_string(),
+            };
+            // Down when the pass came, and up since: Resume reopens it if it is suspended now.
+            let before = match s.kitchens.iter().position(|e| e.is(&row)) {
+                Some(at) => s.kitchens.remove(at).before,
+                None => None,
+            };
+            let row = KitchenStop {
+                host: row.host,
+                name: row.name,
+                id: Some(id.into()),
+                before: before.filter(|b| *b == Before::Running),
+                result: Outcome::Pending,
+                problem: None,
+                failed_at: None,
+                called,
+            };
+            s.kitchens.push(row.clone());
+            self.save(&saved);
+            row
+        };
+        match self
+            .kitchens
+            .get()
+            .map(|kitchens| (kitchens, kitchens.list(&k.host)))
+        {
+            Some((kitchens, Ok(listed))) => {
+                let info = listed.into_iter().find(|i| i.id == id);
+                self.suspend_one(&**kitchens, &row, info);
+            }
+            Some((_, Err(e))) => {
+                self.record(&row, None, None, Outcome::Unreachable, Some(e.to_string()))
+            }
+            None => self.unanswered(),
+        }
+        let saved = self.saved();
+        let mut left = saved.as_ref()?.kitchens.iter();
+        left.find(|e| e.is(&row.kitchen())).map(|e| e.result)
+    }
+
     /// Hold the kitchen turn until the guard drops: a test's pause between a decision and the
     /// kitchen job that acts on it.
     #[cfg(test)]
@@ -965,7 +1049,7 @@ impl Stop {
                 self.dropped
                     .lock()
                     .unwrap()
-                    .push(format!("{} on {}", e.name, e.host));
+                    .push(format!("{} on {}", e.shown(), e.host));
                 self.reopened(e, Ok(()));
             } else {
                 self.reopened(e, Err(why));
@@ -2499,6 +2583,7 @@ mod tests {
                     result: Outcome::Pending,
                     problem: None,
                     failed_at: None,
+                    called: None,
                 },
                 KitchenStop {
                     host: "local".into(),
@@ -2508,6 +2593,7 @@ mod tests {
                     result: Outcome::Suspended,
                     problem: None,
                     failed_at: None,
+                    called: None,
                 },
             ],
         };
@@ -3046,6 +3132,7 @@ mod tests {
             result: Outcome::Suspended,
             problem: Some("can't reach box: ssh: Could not resolve hostname box".into()),
             failed_at: None,
+            called: None,
         };
         crate::store::write_json(&state.join(REOPEN_FILE), &vec![failed]).unwrap();
         let s = Arc::new(Stop::load(&state));
@@ -3058,6 +3145,76 @@ mod tests {
         assert!(s.state().not_reopened.is_empty());
         let log = std::fs::read_to_string(dir.path().join("kitchen.log")).unwrap();
         assert!(log.contains("open\0--kitchen-id\0i1\0--resume"), "{log:?}");
+    }
+
+    #[test]
+    fn a_started_kitchen_is_asked_about_by_its_id_beside_a_namesake() {
+        // The pass takes the namesake that runs, k2, for the project's kitchen.
+        let fake = Arc::new(Fake::with(
+            &[("local", "chef")],
+            &[(
+                "local",
+                vec![info("k2", "chef", true), info("k1", "chef", false)],
+            )],
+        ));
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("the pass ended", || s.state().settled);
+        assert_eq!(fake.calls(), ["suspend local k2"]);
+        // k1 comes up, and won't stop at first.
+        fake.hosts.lock().unwrap().get_mut("local").unwrap()[1].running = true;
+        fake.refuse.lock().unwrap().push("k1".into());
+        fake.calls.lock().unwrap().clear();
+        let chef = kref("local", "chef");
+        assert_eq!(s.suspend_started(&chef, "k1"), Some(Outcome::Running));
+        assert!(!s.suspended(&chef), "k1 still runs");
+        fake.refuse.lock().unwrap().clear();
+        s.stop("key");
+        until("Retry ended", || s.state().settled);
+        assert_eq!(fake.calls(), ["suspend local k1", "suspend local k1"]);
+        for row in s.state().kitchens {
+            let got = (row.name.as_str(), row.before, row.result);
+            assert_eq!(got, ("chef", Some(Before::Running), Outcome::Suspended));
+        }
+        assert!(s.suspended(&chef));
+        fake.calls.lock().unwrap().clear();
+        fake.refuse_reopen.lock().unwrap().push("k1".into());
+        s.resume(&[]).unwrap();
+        until("both were asked", || {
+            fake.calls().len() == 2 && s.kitchen_turn_free()
+        });
+        assert_eq!(fake.calls(), ["reopen local k1", "reopen local k2"]);
+        // One that wouldn't reopen is still the project's, and Retry reopens it.
+        let st = s.state();
+        assert!(st.left_suspended.is_empty(), "{:?}", st.left_suspended);
+        assert_eq!(st.not_reopened.len(), 1);
+        assert!(st.not_reopened[0].starts_with("chef on local"));
+        fake.refuse_reopen.lock().unwrap().clear();
+        s.retry_reopen().unwrap();
+        until("Retry reopened it", || s.state().not_reopened.is_empty());
+    }
+
+    #[test]
+    fn retry_asks_about_the_kitchen_that_was_started_once_its_mac_answers() {
+        let fake = Arc::new(Fake::with(&[("mini", "chef")], &[]));
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("the pass ended", || s.state().settled);
+        let chef = kref("mini", "chef");
+        assert_eq!(s.suspend_started(&chef, "k1"), Some(Outcome::Unreachable));
+        fake.hosts.lock().unwrap().insert(
+            "mini".into(),
+            vec![info("k2", "chef", true), info("k1", "chef", true)],
+        );
+        s.stop("key");
+        until("Retry ended", || s.state().settled);
+        assert_eq!(fake.calls(), ["suspend mini k1"]);
+        assert_eq!(
+            result_of(&s, "chef"),
+            (Some(Before::Running), Outcome::Suspended)
+        );
     }
 
     #[test]
