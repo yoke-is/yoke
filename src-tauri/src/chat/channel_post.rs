@@ -55,7 +55,9 @@ fn speaks_of_one(text: &str) -> bool {
 
 /// Where a post goes, and the post without the marker that says so. Only one marker, as written
 /// down for agents, counts; a start that speaks of one any other way is never taken for a post
-/// that names none, which General would show to everyone.
+/// that names none, which General would show to everyone. A channel's stands alone on its line:
+/// it ends at the first `-->`, so a channel's name that holds one, as people see it or as its #tag,
+/// is cut short there, and always leaves the rest of itself on that line.
 pub(super) fn split(text: &str) -> (Goes, String) {
     let (mut head, body) = markers(text);
     let mut goes = Goes::General;
@@ -69,7 +71,14 @@ pub(super) fn split(text: &str) -> (Goes, String) {
         };
         let place = named(CHANNEL).map(Goes::To);
         match place.or_else(|| named(ANSWERS).map(|m| Goes::Answers(message_id(&m).into()))) {
-            Some(place) if goes == Goes::General => goes = place,
+            Some(place) if goes == Goes::General => {
+                let past = &text[text.len() - body.len() - after.len()..];
+                let past = past.lines().next().unwrap_or_default();
+                if matches!(place, Goes::To(_)) && !past.trim().is_empty() {
+                    return (Goes::Unreadable, text.to_string());
+                }
+                goes = place;
+            }
             _ => rest.push_str(marker),
         }
         head = after;
@@ -85,30 +94,18 @@ pub(super) fn split(text: &str) -> (Goes, String) {
 }
 
 /// The id a message is named by, with or without its `msg-`.
-fn message_id(name: &str) -> &str {
+pub(super) fn message_id(name: &str) -> &str {
     name.strip_prefix("msg-").unwrap_or(name)
 }
 
-/// An agent-chat request to `channel`, or that answers a message, as the plain post it is. The
-/// chat shows a post as the Concierge's, so one from another agent says whose it is, on a line of
-/// its own so that a list or code block it starts with still draws.
-pub(super) fn plain(
-    channel: Option<&str>,
-    answers: Option<&str>,
-    from: Option<&str>,
-    text: &str,
-) -> String {
-    let places: String = [(CHANNEL, channel), (ANSWERS, answers)]
-        .into_iter()
-        .filter_map(|(open, name)| {
-            let name = name?.split_whitespace().collect::<Vec<_>>().join(" ");
-            Some(format!("{open}{name} {CLOSE}\n"))
-        })
-        .collect();
+/// An agent-chat request's text as a post. The chat shows a post as the Concierge's, so one from
+/// another agent says whose it is, on a line of its own so that a list or code block it starts
+/// with still draws.
+pub(super) fn signed(from: Option<&str>, text: &str) -> String {
     let (head, body) = markers(text);
     let by = from.map_or(String::new(), |from| format!("**{from}:**\n\n"));
     let body = body.trim_start();
-    format!("{places}{head}\n{by}{body}")
+    format!("{head}\n{by}{body}").trim_start().to_string()
 }
 
 /// Who a post by `cook` is from, in a reason it isn't posted.
@@ -153,6 +150,16 @@ pub(super) fn answered<'a>(
     Ok(Some(&channel.id))
 }
 
+/// A channel's name as a message's #tag writes it.
+fn tag(name: &str) -> String {
+    let words: Vec<_> = name
+        .trim()
+        .trim_start_matches('#')
+        .split_whitespace()
+        .collect();
+    words.join("-").to_lowercase()
+}
+
 /// The id of the channel a post by `cook` (the project's lead when None) that names `name` goes
 /// in, or why it isn't posted. A channel is named by its id, or by its name as a message's #tag
 /// is, whatever its case. An agent posts only in a channel that holds it. The reason names the
@@ -162,14 +169,6 @@ pub(super) fn find<'a>(
     name: &str,
     cook: Option<&str>,
 ) -> std::result::Result<&'a str, String> {
-    let tag = |s: &str| {
-        let words: Vec<_> = s
-            .trim()
-            .trim_start_matches('#')
-            .split_whitespace()
-            .collect();
-        words.join("-").to_lowercase()
-    };
     let by_id = view.channels.iter().find(|c| c.id == name);
     let mut named = view.channels.iter().filter(|c| tag(&c.name) == tag(name));
     let channel = match (by_id, named.next(), named.next()) {

@@ -7,6 +7,7 @@ import { beadReferences, referenceTokens } from "./beadReferenceLogic";
 import { conciergeName } from "./agentLogic";
 import { ALL_AGENTS } from "./groupMentionLogic";
 import type { AgentChat } from "./agentChatLogic";
+import { quotesImessage, withoutImessageMark } from "./imessageLogic";
 import { beadIdsIn } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
@@ -142,6 +143,8 @@ export interface Turn {
   cook?: string;
   /** The selection's context block, for a message sent from a drag. */
   context?: string;
+  /** It quotes the host's iMessage or an answer to one, so only they see it; `text` is without its mark. */
+  quotesImessage?: true;
   author: Author;
   /** The Concierge posted it unasked: `text` is empty and its one reply is the message. */
   posted?: boolean;
@@ -229,6 +232,10 @@ function buildTurns(events: ChatEvent[]): Turn[] {
   for (const e of events) {
     if (e.type === "sent") {
       const t: Turn = { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, replies: [], answered: e.author?.role === "notice", author: e.author ?? HOST };
+      if (t.author.role === "host" && quotesImessage(e.text)) {
+        t.text = readOnce(e, e.text, "unmarked", withoutImessageMark);
+        t.quotesImessage = true;
+      }
       if (e.context) t.context = e.context;
       if (e.cook) t.cook = e.cook;
       if (e.group_id) t.group_id = e.group_id;
@@ -363,7 +370,7 @@ export function waitingSince(t: Turn): number {
 }
 
 /** Whether Yoke still looks for `t`'s answer: for a day after it was sent or a person last asked. */
-const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at) < 24 * 3600 * 1000;
+export const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at) < 24 * 3600 * 1000;
 
 /** How long the oldest message a person sent `project`'s Concierge has waited for its answer, or
  *  null when none waits. Messages to one of its agents by name, steers and Yoke's notices aren't
@@ -1269,7 +1276,7 @@ function hostSpoke(e: ChatEvent): boolean {
 
 /** Whether `e` is a line Yoke sent under the host's name that the host didn't write: an unwatched
  *  setup message (src/components/keepImproving.ts) or the Concierge's handoff to a Plow chat
- *  (`plow-outbox-` in src-tauri/src/chat.rs). */
+ *  (`plow-outbox-` in PLOW_HANDOFF in src-tauri/src/audit.rs). */
 function yokeSentAsHost(e: ChatEvent): boolean {
   return (e.type === "sent" && !!e.unwatched) || (e.type === "bot" && e.role === "me" && e.id.startsWith("plow-outbox-"));
 }

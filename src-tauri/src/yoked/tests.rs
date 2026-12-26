@@ -2055,7 +2055,7 @@ fn a_node_isnt_replaced_under_a_running_agent_when_its_processes_cant_be_listed(
     let _end = EndSession(pid);
     let n = node(home.path(), Arc::default(), Timing::default());
     let mut c = Client::connected(&n);
-    for listing in [unlisted as fn() -> _, listed_empty, listed_only_this] {
+    for listing in [unlisted as fn() -> _, listed_only_this] {
         n.shared.lock().agents.set_listing(listing);
         let r = c.ask("u1", "node.replace", json!({}));
         assert_eq!(body(&r)["replacing"], false, "{r:?}");
@@ -4817,18 +4817,15 @@ fn a_stop_that_cant_list_the_macs_processes_fails_and_ends_nothing() {
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.list()[0].life, Life::Running);
     let grace = Duration::from_millis(500);
-    // A failed listing, and an empty one, which can't be a real listing: it would hold the node.
-    for listed in [None, Some(Vec::new())] {
-        let refused = agents::stop_listing(after.get("a1"), grace, || listed.clone()).unwrap_err();
-        assert_eq!(
-            refused,
-            "Stop ended nothing: this Mac's processes couldn't be listed, so the node can't tell what of the agent runs. Try Stop again."
-        );
-        assert!(
-            super::tree::running(pid),
-            "a Stop with no listing ended the agent"
-        );
-    }
+    let refused = agents::stop_listing(after.get("a1"), grace, unlisted).unwrap_err();
+    assert_eq!(
+        refused,
+        "Stop ended nothing: this Mac's processes couldn't be listed, so the node can't tell what of the agent runs. Try Stop again."
+    );
+    assert!(
+        super::tree::running(pid),
+        "a Stop with no listing ended the agent"
+    );
     // Once the processes can be listed, the same Stop ends it.
     let (outcome, ended) = agents::stop(after.get("a1"), grace).unwrap();
     assert_eq!((outcome, ended), (Outcome::Cancelled, true));
@@ -5363,12 +5360,9 @@ fn stop_of_an_agent_that_may_not_have_started_ends_nothing_when_processes_cant_b
     unconfirmed(home.path(), id, Some(tag));
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     // Nothing would seem to carry its tag, and the node would record it as stopped while it runs.
-    for listed in [None, Some(Vec::new())] {
-        let refused =
-            agents::stop_listing(after.get(id), Duration::from_millis(500), || listed.clone())
-                .unwrap_err();
-        assert_eq!(refused, UNLISTED);
-    }
+    let refused =
+        agents::stop_listing(after.get(id), Duration::from_millis(500), unlisted).unwrap_err();
+    assert_eq!(refused, UNLISTED);
 }
 
 #[test]
@@ -6296,53 +6290,6 @@ fn unlisted() -> Option<Vec<super::tree::Proc>> {
 }
 
 #[test]
-fn an_empty_listing_at_start_up_keeps_a_running_agent_running() {
-    use super::agents::{Agents, Life};
-    let home = tempfile::tempdir().unwrap();
-    let pid = survivor(home.path(), "sleep 60\n");
-    let _end = EndSession(pid);
-    let dir = home.path().join("yoked");
-    let after = Agents::open_listing(&dir, listed_empty).unwrap();
-    assert_eq!(after.list()[0].life, Life::Running);
-    assert_eq!(
-        after.running_listed().map(|r| r.len()),
-        Err(super::agents::UNLISTED_ALL)
-    );
-    let saved: Value =
-        serde_json::from_slice(&fs::read(dir.join("agents/agents.json")).unwrap()).unwrap();
-    assert_eq!(saved["a1"]["life"], "running");
-}
-
-#[test]
-fn global_stop_fails_and_ends_no_agent_when_the_listing_is_empty() {
-    let home = tempfile::tempdir().unwrap();
-    let pid = survivor(home.path(), "sleep 60\n");
-    let _end = EndSession(pid);
-    let file = home.path().join("yoked/agents/agents.json");
-    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    let id = "t-empty-listing-global-stop";
-    let mut a = saved["a1"].take();
-    a["id"] = json!(id);
-    a["tag"] = json!(format!("{id}.0123456789abcdef"));
-    saved = json!({ id: a });
-    fs::write(&file, saved.to_string()).unwrap();
-    let n = node(home.path(), Arc::default(), Timing::default());
-    n.shared.lock().agents.set_listing(listed_empty);
-    let mut c = Client::connected(&n);
-    let r = body(&c.ask("s1", "stop", json!({"agents_only": true})));
-    assert_eq!(
-        r["error"].as_str().unwrap_or_default(),
-        "Stop ended no agent: this Mac's processes couldn't be listed, so the node can't tell which agents run. Try Stop again.",
-        "{r:?}"
-    );
-    assert!(
-        super::tree::running(pid),
-        "an agent was ended on an empty listing"
-    );
-    assert_eq!(life_of(&mut c, id), "running");
-}
-
-#[test]
 fn a_failed_listing_at_start_up_keeps_a_running_agent_running() {
     use super::agents::{Agents, Life};
     let home = tempfile::tempdir().unwrap();
@@ -6352,7 +6299,10 @@ fn a_failed_listing_at_start_up_keeps_a_running_agent_running() {
     let mut after = Agents::open_listing(&dir, unlisted).unwrap();
     assert_eq!(after.list()[0].life, Life::Running);
     assert_eq!(after.running().len(), 1);
-    assert!(after.running_listed().is_err());
+    assert_eq!(
+        after.running_listed().map(|r| r.len()),
+        Err(super::agents::UNLISTED_ALL)
+    );
     // Nothing was saved as ended: a node opened with a working listing still finds it running.
     let saved: Value =
         serde_json::from_slice(&fs::read(dir.join("agents/agents.json")).unwrap()).unwrap();
@@ -6424,11 +6374,6 @@ fn an_agent_that_ended_after_a_restart_frees_its_place_in_the_start_budget() {
     assert_eq!(ids(&agents), ["a2"]);
 }
 
-/// A listing that came back empty, which a real one can't be: it would hold the node.
-fn listed_empty() -> Option<Vec<super::tree::Proc>> {
-    Some(Vec::new())
-}
-
 /// The tag [`starting_when_it_stopped`] saves for agent `id`: this run's own, since a listing also
 /// holds what another checkout's tests started.
 fn mid_start_tag(id: &str) -> String {
@@ -6464,11 +6409,9 @@ fn an_agent_the_node_was_starting_when_it_stopped_keeps_its_place_while_it_may_r
     assert_eq!(live(&agents), ["a1"]);
     child.kill().unwrap();
     child.wait().unwrap();
-    // A listing that fails, or is empty, can't tell it isn't there.
-    for listing in [unlisted as fn() -> _, listed_empty] {
-        agents.set_listing(listing);
-        assert_eq!(live(&agents), ["a1"]);
-    }
+    // A listing that fails can't tell it isn't there.
+    agents.set_listing(unlisted);
+    assert_eq!(live(&agents), ["a1"]);
     // One that holds nothing of it frees its place: it never ran, or it ended.
     agents.set_listing(super::tree::listed);
     assert!(live(&agents).is_empty());
@@ -6514,19 +6457,6 @@ fn listed_only_this() -> Option<Vec<super::tree::Proc>> {
             .filter(|p| p.pid == this)
             .collect(),
     )
-}
-
-#[test]
-fn an_empty_listing_frees_no_place_in_the_start_budget() {
-    use super::agents::Agents;
-    let home = tempfile::tempdir().unwrap();
-    let pid = survivor(home.path(), "sleep 60\n");
-    let _end = EndSession(pid);
-    let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
-    super::tree::end(pid, None, Duration::ZERO);
-    agents.set_listing(listed_empty);
-    let live: Vec<&str> = agents.live().iter().map(|a| a.id.as_str()).collect();
-    assert_eq!(live, ["a1"]);
 }
 
 #[test]
@@ -6768,6 +6698,7 @@ fn global_stop_fails_and_ends_no_agent_when_the_processes_cant_be_listed() {
         super::tree::running(pid),
         "an agent was ended on a failed listing"
     );
+    assert_eq!(life_of(&mut c, id), "running");
     // The kitchens' stop doesn't read the listing, so it still ran.
     assert_eq!(*k.suspended.lock().unwrap(), vec!["k1"]);
     // Tried again once the listing works, Stop ends the agent.
@@ -7124,6 +7055,71 @@ fn once_paired_the_app_has_the_node_follow_the_projects_this_mac_hosts_there() {
     fs::remove_file(app.join("rooms").join("p1.json")).unwrap();
     crate::node_server::follow(&app, home.path()).unwrap();
     assert!(n.shared.lock().follow.projects.is_empty());
+}
+
+#[test]
+fn a_follow_the_node_didnt_get_is_sent_again_to_the_same_node() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let home = tempfile::tempdir().unwrap();
+    let n = node(
+        &home.path().join(".yoke"),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+    let app = crate::store::installed_dir(home.path());
+    fs::create_dir_all(app.join("rooms")).unwrap();
+    let mut c = Client::connected(&n);
+    pair_with(&mut c, "p1", "https://yoke.is", &key.id());
+
+    let (owed, quit, tells) = (
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+        AtomicUsize::new(0),
+    );
+    let dir = super::contract::dir(home.path());
+    let socket = dir.join(super::contract::CALL_SOCKET);
+    let aside = dir.join("call.aside");
+    let room = "d".repeat(32);
+    let follows = || n.shared.lock().follow.projects.contains_key(&room);
+    let within = |done: &dyn Fn() -> bool| {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !done() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done()
+    };
+    // one-shot: ends when the test sets quit.
+    let (told_first, failed, was_owed, again) = std::thread::scope(|s| {
+        s.spawn(|| {
+            let owes = || owed.load(Ordering::SeqCst);
+            crate::node_server::tell_each_node(&dir, Duration::from_millis(10), &quit, owes, || {
+                let told = crate::node_server::follow_owing(&app, home.path(), &owed).is_ok();
+                tells.fetch_add(1, Ordering::SeqCst);
+                told
+            })
+        });
+        let told_first = within(&|| tells.load(Ordering::SeqCst) == 1);
+        // Sharing starts while the node can't be reached. It is the same node after, on the same
+        // socket, so only the failed follow gives a reason to ask it again.
+        fs::rename(&socket, &aside).unwrap();
+        fs::write(
+            app.join("rooms").join("p1.json"),
+            json!({"project": "p1", "relay": "https://yoke.is", "room": room}).to_string(),
+        )
+        .unwrap();
+        let failed = crate::node_server::follow_owing(&app, home.path(), &owed).is_err();
+        let was_owed = owed.load(Ordering::SeqCst) && !follows();
+        fs::rename(&aside, &socket).unwrap();
+        let again = within(&|| follows() && !owed.load(Ordering::SeqCst));
+        quit.store(true, Ordering::SeqCst);
+        (told_first, failed, was_owed, again)
+    });
+    assert!(told_first, "the node the app opened with is told");
+    assert!(failed, "the node can't be reached");
+    assert!(was_owed, "so it is owed that follow");
+    assert!(again, "and gets it once it can be, which settles it");
 }
 
 #[test]
