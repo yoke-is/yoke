@@ -2116,7 +2116,8 @@ fn session(
             Err(e) => return end(greeted, Err(e.to_string())),
         }
         if greeted {
-            while let Some(f) = out.next() {
+            // While the room is halted, what was queued before waits too.
+            while let Some(f) = out.next().filter(|_| lock().not_halted().is_ok()) {
                 if let Err(e) = ws.send(Message::text(
                     serde_json::to_string(f).expect("serializable"),
                 )) {
@@ -4228,7 +4229,14 @@ mod tests {
         room.relay = format!("http://{}", l.local_addr().unwrap());
         let url = socket_url(&room);
         let room = Mutex::new(h);
-        let (_tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        // Left over from before the lock.
+        let queued = Frame {
+            v: 1,
+            kind: "queued".into(),
+            ..Frame::default()
+        };
+        tx.send(queued).unwrap();
         let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
         let second = std::thread::scope(|s| {
             let relay = s.spawn(|| {
@@ -4245,7 +4253,7 @@ mod tests {
                 ws.get_ref()
                     .set_read_timeout(Some(Duration::from_secs(1)))
                     .unwrap();
-                // While it is locked, the host sends nothing sealed: no heartbeat either.
+                // While it is locked, the host sends nothing: no heartbeat, nor what was queued.
                 let quiet = ws.read();
                 assert!(matches!(quiet, Err(tungstenite::Error::Io(_))), "{quiet:?}");
                 locked.store(false, Ordering::SeqCst);
@@ -4282,6 +4290,7 @@ mod tests {
         });
         assert_eq!(second.iter().filter(|f| f.kind == "ack").count(), 1);
         assert!(second.iter().any(|f| f.kind == "presence"));
+        assert_eq!(second.iter().filter(|f| f.kind == "queued").count(), 1);
         assert_eq!(room.lock().unwrap().room.last_seq, 1);
     }
 

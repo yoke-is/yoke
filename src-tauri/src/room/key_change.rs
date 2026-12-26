@@ -169,7 +169,7 @@ impl HostRoom {
 
     /// For what the host does in the room by hand: an error with what to tell them while it is
     /// halted.
-    pub(super) fn not_halted(&self) -> Result<(), String> {
+    pub(crate) fn not_halted(&self) -> Result<(), String> {
         self.halted_now()
             .map_or(Ok(()), |h| Err(h.message().into()))
     }
