@@ -1,8 +1,10 @@
 # Settles claims two Macs made on one task, so this Mac's copy of the tracker pulls again. Called by
 # pull-next.sh, in the folder bd runs in, when a pull stops on a conflict; $1 is the name its
-# comments go under.
+# comments go under, $2 a file that is there from just before a settling until bd has worked out
+# again what is blocked. pull-next.sh calls this too when a pull works while that file is there.
 #
-# Exits 0 only when no conflict is left: it settled each one, or another agent here did meanwhile.
+# Exits 0 only when no conflict is left, whether it settled each one or another agent here did, and
+# what is blocked is right again.
 # One transaction merges the shared tracker, picks a side for each task it has a rule for, and
 # commits. Dolt refuses that commit while any other conflict is left, and the transaction then ends
 # with nothing changed.
@@ -17,8 +19,9 @@
 # A claim's time is that of the commit that last gave the task to the one who has it. started_at stays
 # at the first claim's when a task is given back and claimed again, and the claimed event's time is in
 # the Mac's own zone.
-as=${1:?name}
+as=${1:?name} mark=${2:?file}
 age=${YOKE_SETTLE_AFTER_S:-900}; case $age in '' | *[!0-9]*) age=900 ;; esac
+here=$PWD
 command -v dolt >/dev/null 2>&1 || exit 1
 b=$(bd where 2>/dev/null | head -n 1)
 cd "$b/embeddeddolt/$(jq -r '.dolt_database // empty' "$b/metadata.json" 2>/dev/null)/" 2>/dev/null && [ -d .dolt ] || exit 1
@@ -26,9 +29,20 @@ value() { dolt sql -r csv -q "$1" 2>/dev/null | sed -n 2p; }
 # Rows another process hasn't committed yet would go into this commit.
 [ "$(value 'SELECT COUNT(*) FROM dolt_status')" = 0 ] || exit 1
 tables() { dolt sql -r csv -q "SELECT \`table\` FROM dolt_preview_merge_conflicts_summary('main', 'origin/main')" 2>/dev/null; }
+# bd ready goes by a flag that bd's own pull works out again after a merge, and a merge here isn't its.
+finish() {
+  cd "$here" || exit 1
+  n=1
+  until bd recompute-blocked >/dev/null 2>&1 </dev/null; do
+    [ $n -lt 5 ] || exit 1
+    n=$((n + 1)); sleep 2
+  done
+  rm -f "$mark"
+  exit 0
+}
 in=$(tables) || exit 1
 case $in in
-  table) exit 0 ;; # Another agent here settled it since that pull.
+  table) finish ;; # Settled since that pull, or before it with the flag left to do.
   "table
 issues") ;;
   *) exit 1 ;;
@@ -65,19 +79,14 @@ SELECT CONCAT_WS('|', 'settled', id, IF(kept = 'our', their_assignee, our_assign
 DELETE FROM dolt_conflicts_issues WHERE our_id IN (SELECT id FROM settled WHERE kept IS NOT NULL);
 CALL DOLT_COMMIT('-A', '-m', 'Merge origin/main: claims on one task settled');
 COMMIT;"
+: > "$mark" || exit 1
 n=1
 until out=$(dolt sql -r csv -q "$sql" 2>&1); do
   # Another process has the tracker for a moment; anything else won't change.
-  case $out in *'is read only'* | *'is locked'*) [ $n -lt 5 ] || exit 1 ;; *) [ "$(tables)" = table ] && exit 0 || exit 1 ;; esac
+  case $out in *'is read only'* | *'is locked'*) [ $n -lt 5 ] || exit 1 ;; *) [ "$(tables)" = table ] && finish; exit 1 ;; esac
   n=$((n + 1)); sleep 2
 done
-cd "$OLDPWD" || exit 1
-# bd ready goes by a flag that bd's own pull works out again after a merge, and this merge wasn't its.
-flags='' n=1
-until bd recompute-blocked >/dev/null 2>&1 </dev/null; do
-  [ $n -lt 5 ] || { echo "Settled the claims, but bd recompute-blocked failed: run it, or bd ready may show a blocked task as free." >&2; flags=stale; break; }
-  n=$((n + 1)); sleep 2
-done
+cd "$here" || exit 1
 printf '%s\n' "$out" | tr -d '"' | grep '^settled|' | while IFS='|' read -r _ id lost holder _; do
   # Two agents of one name: nobody can be told apart to stop.
   [ "$holder" != "$lost" ] || continue
@@ -89,4 +98,4 @@ printf '%s\n' "$out" | tr -d '"' | grep '^settled|' | while IFS='|' read -r _ id
     n=$((n + 1)); sleep 2
   done
 done
-[ -z "$flags" ]
+finish

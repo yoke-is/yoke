@@ -574,7 +574,11 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// shared tracker may name someone else on it by then and a release here would conflict.
 /// A conflict that was here before the command began, such as two claims made by hand, is settled by
 /// `settle-claims.sh` where the app installed it, with none of this command's own claims in the way,
-/// and the pull is tried again. Only a pull that failed on a conflict gets that. What that script has no rule for stops the command as any failed
+/// and the pull is tried again. Only a pull that failed on a conflict gets that. After its merge bd
+/// must work out again which tasks are blocked, or `bd ready` offers a blocked one. That takes about
+/// 20 seconds on a large tracker, too long for every claim, so a file beside the script, one for each
+/// folder bd runs in, says it is owed: while it is there, whoever pulls has it done first or claims
+/// nothing. What that script has no rule for stops the command as any failed
 /// pull does, with nothing changed.
 /// Pushing before queuing means a command cut off between the two leaves a task claimed with no
 /// ticket until someone releases it; queuing first left two cooks on one task, which nothing
@@ -615,8 +619,9 @@ sync_or_why() {{ tracker_sync \"$1\" >\"$f\" 2>&1; r=$?; \
 case $r in 0|137|143) ;; *) sleep 2; [ \"$1\" = pull ] || tracker_sync pull >/dev/null 2>&1; tracker_sync \"$1\" >\"$f\" 2>&1; r=$?;; esac; \
 [ $r -ne 0 ] || return 0; \
 case $r in 137|143) why=\"no answer in ${{t}}s\";; *) why=$(awk 'NF && !/^hint:/ {{ l = $0 }} END {{ print l }}' \"$f\");; esac; why=${{why:-exit $r}}; return 1; }}; \
-pulled() {{ sync_or_why pull && return 0; was=$why; st=~/.yoke/keep-busy/settle-claims.sh; \
-case $why in *conflict*) ;; *) return 1;; esac; [ -f \"$st\" ] && limited sh \"$st\" \"$as\" && sync_or_why pull || {{ why=$was; return 1; }}; tracker_sync push >/dev/null 2>&1; return 0; }}; \
+pulled() {{ st=~/.yoke/keep-busy/settle-claims.sh; m=$st.$(pwd -P | cksum | tr -dc 0-9); \
+if sync_or_why pull; then [ -e \"$m\" ] || return 0; why='bd recompute-blocked failed'; fi; was=$why; \
+case $why in *conflict*|bd*) ;; *) return 1;; esac; [ -f \"$st\" ] && limited sh \"$st\" \"$as\" \"$m\" && sync_or_why pull || {{ why=$was; return 1; }}; tracker_sync push >/dev/null 2>&1; return 0; }}; \
 spent() {{ [ $(($(date +%s) - began)) -gt $1 ]; }}; \
 unsent() {{ [ -d \"$db\" ] && c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $as [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}') && [ -n \"$c\" ]; }}; \
 undo() {{ undone=no; unsent \"$1\" || return 1; for n in 1 2; do (cd \"$db\" && dolt sql -q \"CALL DOLT_REVERT('$c')\" >/dev/null 2>&1) && undone=yes && return 0; [ $n = 2 ] || sleep 2; done; return 1; }}; \
@@ -2938,6 +2943,15 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}\n{}",
         assert_eq!(owner, owners, "{out}");
     }
 
+    /// Puts a bd first on the PATH whose `command` always fails.
+    fn bd_without(command: &str) -> String {
+        format!(
+            "real=$(command -v bd); mkdir -p ../bin; \
+printf '#!/bin/sh\\ncase \" $* \" in *\" {command} \"*) exit 1;; esac\\nexec %s \"$@\"\\n' \"$real\" > ../bin/bd; \
+chmod +x ../bin/bd; PATH=\"$PWD/../bin:$PATH\";"
+        )
+    }
+
     const FERN: &str = "bd --actor fern update $ID --claim >/dev/null";
     const WREN: &str = "bd --actor wren update $ID --claim >/dev/null";
     const ASH: &str = "bd --actor ash update $ID --claim >/dev/null";
@@ -3033,6 +3047,30 @@ bd reopen $X >/dev/null && bd --actor fern update $ID --claim >/dev/null";
         assert_eq!(macs.tasks(), ["fern/in_progress", "/open"], "{out}");
     }
 
+    /// The merge is in by the time bd works out what is blocked. When that fails, or the settling is
+    /// cut off before it, later pulls work, and the next run still has it done first.
+    #[test]
+    fn what_is_blocked_is_worked_out_before_any_claim_after_a_settling() {
+        let mine = "X=$(bd create --title Other --type task --priority 4 --json | jq -r .id) && echo $X > ../x && \
+bd close $X >/dev/null && bd dolt push --remote origin >/dev/null 2>&1 && (cd ../b && bd dolt pull --remote origin >/dev/null 2>&1) && \
+bd reopen $X >/dev/null && bd --actor fern update $ID --claim >/dev/null";
+        let theirs = "bd dep add $SPARE $(cat ../x) >/dev/null && bd --actor wren update $ID --claim >/dev/null";
+        let Some(macs) = Macs::new(&[("a", mine), ("b", theirs)]) else {
+            return;
+        };
+        let set = format!("{OLD_ENOUGH} {}", bd_without("recompute-blocked"));
+        for why in ["merge conflicts in issues", "bd recompute-blocked failed"] {
+            let (code, out) = macs.take_next_with(&set, "");
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains(why), "{out}");
+            assert!(!out.contains("<ticket>"), "{out}");
+        }
+        let (code, out) = macs.take_next("");
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains(": Other (claimed from"), "{out}");
+        assert_eq!(macs.tasks(), ["fern/in_progress", "/open"], "{out}");
+    }
+
     /// Another agent here may still be sending its claim, and the other Mac's agent, whose claim did
     /// arrive, already has its ticket. So a claim of this Mac's isn't kept over it until it is old.
     #[test]
@@ -3057,11 +3095,7 @@ bd reopen $X >/dev/null && bd --actor fern update $ID --claim >/dev/null";
         let Some(macs) = Macs::new(&[("a", FERN), ("b", WREN)]) else {
             return;
         };
-        let set = format!(
-            "{OLD_ENOUGH} mkdir ../bin; real=$(command -v bd); \
-printf '#!/bin/sh\\ncase \"$*\" in *\" comment \"*) exit 1;; esac\\nexec %s \"$@\"\\n' \"$real\" > ../bin/bd; \
-chmod +x ../bin/bd; PATH=\"$PWD/../bin:$PATH\";"
-        );
+        let set = format!("{OLD_ENOUGH} {}", bd_without("comment"));
         let (code, out) = macs.take_next_with(&set, "");
         assert_eq!(code, 0, "{out}");
         assert!(
