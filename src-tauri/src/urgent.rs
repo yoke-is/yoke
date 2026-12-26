@@ -11,9 +11,9 @@ use crate::beads::{Bead, LastTimes};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::store::{read_json, write_json, Project};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// A list is offered when more tasks than this are Urgent.
 const MANY: usize = 10;
@@ -33,8 +33,13 @@ pub struct Row {
     pub id: String,
     /// Who had it; nobody when none.
     pub assignee: Option<String>,
-    /// When something last happened on it: a change or a comment.
+    /// When it was last edited or commented on.
     pub quiet_since: u64,
+    /// Its labels and what blocks it, which bd changes without a new update time.
+    #[serde(default)]
+    pub labels: BTreeSet<String>,
+    #[serde(default)]
+    pub blocked_by: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,11 +124,17 @@ pub struct Tracker<'a> {
     pub log: &'a dyn Fn(&str, Outcome),
 }
 
-static WORKING: Mutex<()> = Mutex::new(());
+/// Each project's lock, by its file, held across each step so two windows' presses don't overlap.
+static WORKING: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Default::default);
 
-/// Held across each step, so two windows' presses don't overlap.
-fn working() -> MutexGuard<'static, ()> {
-    WORKING.lock().unwrap_or_else(|e| e.into_inner())
+/// Run `f` with `project`'s lock held. One project's slow tracker holds up no other's.
+fn alone<T>(dir: &Path, project: &str, f: impl FnOnce() -> T) -> T {
+    let lock = {
+        let mut all = WORKING.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(all.entry(file(dir, project)).or_default())
+    };
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    f()
 }
 
 fn file(dir: &Path, project: &str) -> PathBuf {
@@ -190,6 +201,11 @@ fn rows_now(t: &Tracker, all: &[Bead], ids: &[String]) -> Vec<Row> {
                 id: b.id.clone(),
                 assignee: assignee(b),
                 quiet_since: touched(b, &comments)?,
+                labels: b.labels.iter().cloned().collect(),
+                blocked_by: (b.dependencies.iter())
+                    .filter(|d| d.dep_type == "blocks")
+                    .map(|d| d.depends_on_id.clone())
+                    .collect(),
             })
         })
         .collect()
@@ -199,14 +215,18 @@ fn ids(rows: &[Row]) -> Vec<String> {
     rows.iter().map(|r| r.id.clone()).collect()
 }
 
+/// The listed tasks still as they were listed: a row leaves once anything changes on its task.
+fn standing(t: &Tracker, all: &[Bead], saved: &Saved) -> Vec<Row> {
+    let current = rows_now(t, all, &ids(&saved.rows));
+    let listed = saved.rows.iter().filter(|r| current.contains(r));
+    listed.cloned().collect()
+}
+
 fn view(t: &Tracker, all: &[Bead], saved: &Saved) -> View {
     let now = (t.now)();
     let urgent = all.iter().filter(|b| is_urgent(b, now)).count();
     let rows = if urgent > MANY {
-        // A row leaves the list as soon as anything happens on its task.
-        let current = rows_now(t, all, &ids(&saved.rows));
-        let listed = saved.rows.iter().filter(|r| current.contains(r));
-        listed.cloned().collect()
+        standing(t, all, saved)
     } else {
         Vec::new()
     };
@@ -223,65 +243,68 @@ fn view(t: &Tracker, all: &[Bead], saved: &Saved) -> View {
 /// The project's list. A new one is made when the last is a day old, from `ids`, tasks the Board
 /// holds for no other reason: those that have been quiet long enough and weren't kept lately.
 pub fn look(dir: &Path, project: &str, ids: &[String], t: &Tracker) -> Result<View> {
-    let _working = working();
-    let (mut saved, all) = open(dir, project, t)?;
-    let now = (t.now)();
-    let urgent = all.iter().filter(|b| is_urgent(b, now)).count();
-    if urgent > MANY && saved.listed_at.is_none_or(|at| past(at, DAY, now)) {
-        saved.kept.retain(|_, at| !past(*at, KEEP, now));
-        let mut quiet = rows_now(t, &all, ids);
-        quiet.retain(|r| {
-            let long = if r.assignee.is_some() {
-                ASSIGNED_QUIET
-            } else {
-                UNCLAIMED_QUIET
-            };
-            !saved.kept.contains_key(&r.id)
-                && now
-                    .checked_sub(r.quiet_since)
-                    .is_some_and(|gone| gone >= long)
-        });
-        quiet.sort_by_key(|r| r.quiet_since);
-        let answered_lately = saved.answered_at.is_some_and(|at| !past(at, KEEP, now));
-        if !quiet.is_empty() && (quiet.len() >= WORTH_ASKING || !answered_lately) {
-            saved.listed_at = Some(now);
-            saved.answered_at = None;
-            saved.rows = quiet;
-            save(dir, project, &saved)?;
+    alone(dir, project, || {
+        let (mut saved, all) = open(dir, project, t)?;
+        let now = (t.now)();
+        let urgent = all.iter().filter(|b| is_urgent(b, now)).count();
+        if urgent > MANY && saved.listed_at.is_none_or(|at| past(at, DAY, now)) {
+            saved.kept.retain(|_, at| !past(*at, KEEP, now));
+            let mut quiet = rows_now(t, &all, ids);
+            quiet.retain(|r| {
+                let long = if r.assignee.is_some() {
+                    ASSIGNED_QUIET
+                } else {
+                    UNCLAIMED_QUIET
+                };
+                !saved.kept.contains_key(&r.id)
+                    && now
+                        .checked_sub(r.quiet_since)
+                        .is_some_and(|gone| gone >= long)
+            });
+            quiet.sort_by_key(|r| r.quiet_since);
+            let answered_lately = saved.answered_at.is_some_and(|at| !past(at, KEEP, now));
+            if !quiet.is_empty() && (quiet.len() >= WORTH_ASKING || !answered_lately) {
+                saved.listed_at = Some(now);
+                saved.answered_at = None;
+                saved.rows = quiet;
+                save(dir, project, &saved)?;
+            }
         }
-    }
-    Ok(view(t, &all, &saved))
+        Ok(view(t, &all, &saved))
+    })
 }
 
 /// Keep `ids` Urgent as the host: they leave the list, and aren't listed again for `KEEP`.
 pub fn keep(dir: &Path, project: &str, ids: &[String], t: &Tracker) -> Result<View> {
-    let _working = working();
-    let (mut saved, all) = open(dir, project, t)?;
-    let now = (t.now)();
-    let (kept, rest): (Vec<Row>, Vec<Row>) =
-        saved.rows.drain(..).partition(|r| ids.contains(&r.id));
-    saved.rows = rest;
-    if !kept.is_empty() {
-        for r in &kept {
-            saved.kept.insert(r.id.clone(), now);
+    alone(dir, project, || {
+        let (mut saved, all) = open(dir, project, t)?;
+        let now = (t.now)();
+        let (kept, rest): (Vec<Row>, Vec<Row>) =
+            saved.rows.drain(..).partition(|r| ids.contains(&r.id));
+        saved.rows = rest;
+        if !kept.is_empty() {
+            for r in &kept {
+                saved.kept.insert(r.id.clone(), now);
+            }
+            saved.answered(Kind::Kept, now, kept, BTreeMap::new());
         }
-        saved.answered(Kind::Kept, now, kept, BTreeMap::new());
-    }
-    let v = view(t, &all, &saved);
-    if v.rows.is_empty() {
-        saved.answered_at = Some(now);
-    }
-    save(dir, project, &saved)?;
-    Ok(v)
+        let v = view(t, &all, &saved);
+        if standing(t, &all, &saved).is_empty() {
+            saved.answered_at = Some(now);
+        }
+        save(dir, project, &saved)?;
+        Ok(v)
+    })
 }
 
 /// Find out from the tasks as just read what each change still in doubt did: log those made, and
 /// list again a task that is Urgent still. Says whether anything was in doubt.
 fn settle(saved: &mut Saved, all: &[Bead], t: &Tracker) -> bool {
     let mut settled = false;
+    let mut lowered_at = None;
     let mut back = Vec::new();
     for answer in &mut saved.answers {
-        let rows = &answer.rows;
+        let (rows, at) = (&answer.rows, answer.at);
         answer.tasks.retain(|id, outcome| {
             let restoring = *outcome == Outcome::Restoring;
             if !restoring && *outcome != Outcome::Unsure {
@@ -300,7 +323,10 @@ fn settle(saved: &mut Saved, all: &[Bead], t: &Tracker) -> bool {
                     saved.kept.insert(id.clone(), (t.now)());
                     Outcome::Restored
                 }
-                (1, _) => Outcome::Lowered,
+                (1, _) => {
+                    lowered_at = Some(at);
+                    Outcome::Lowered
+                }
                 _ => Outcome::Left,
             };
             if *outcome == Outcome::Restored || (*outcome == Outcome::Lowered && !restoring) {
@@ -316,6 +342,8 @@ fn settle(saved: &mut Saved, all: &[Bead], t: &Tracker) -> bool {
     if !back.is_empty() {
         saved.rows.append(&mut back);
         saved.answered_at = None;
+    } else if saved.rows.is_empty() {
+        saved.answered_at = saved.answered_at.or(lowered_at);
     }
     settled
 }
@@ -337,7 +365,8 @@ fn with(tasks: &BTreeMap<String, Outcome>, outcome: Outcome) -> Vec<String> {
 
 /// Ask for `ids` to be `priority`, then read them again to settle what became of them. `saved`
 /// already says they are in doubt, so a crash or a tracker that doesn't answer leaves that saved,
-/// and the next read settles it. Returns the tasks as read after it.
+/// and the next read settles it. Returns the tasks as read after it, which say whether the change
+/// was made whatever the tracker answered; none when they couldn't be read.
 fn change(
     dir: &Path,
     project: &str,
@@ -345,102 +374,121 @@ fn change(
     ids: &[String],
     priority: u8,
     t: &Tracker,
-) -> Result<Vec<Bead>> {
+) -> Result<Option<Vec<Bead>>> {
     save(dir, project, saved)?;
     let done = (t.set)(ids, priority);
-    let all = (t.list)()?;
+    if let Err(e) = &done {
+        crate::applog::write(&format!("changing Urgent tasks in {project}: {e}"));
+    }
+    let Ok(all) = (t.list)() else {
+        return Ok(None);
+    };
     settle(saved, &all, t);
     save(dir, project, saved)?;
-    done.map(|()| all)
+    let made = |id: &String| {
+        let mut named = all.iter().filter(|b| b.id == *id);
+        named.any(|b| b.priority == Some(priority.into()))
+    };
+    if !ids.iter().all(made) {
+        done?;
+    }
+    Ok(Some(all))
 }
 
 /// Lower the listed tasks named in `shown` to High, as the host. One that changed since it was
 /// listed is left.
 pub fn lower(dir: &Path, project: &str, shown: &[String], t: &Tracker) -> Result<View> {
-    let _working = working();
-    let (mut saved, all) = open(dir, project, t)?;
-    let (pressed, rest): (Vec<Row>, Vec<Row>) =
-        saved.rows.drain(..).partition(|r| shown.contains(&r.id));
-    if pressed.is_empty() {
-        return Err(BridgeError::Refused(
-            "This list has changed. Look at it again, then choose.".into(),
-        ));
-    }
-    saved.rows = rest;
-    let current = rows_now(t, &all, &ids(&pressed));
-    let mut tasks = BTreeMap::new();
-    for r in &pressed {
-        let same = current.contains(r);
-        let outcome = if same { Outcome::Unsure } else { Outcome::Left };
-        tasks.insert(r.id.clone(), outcome);
-    }
-    let to = with(&tasks, Outcome::Unsure);
-    let now = (t.now)();
-    saved.answered(Kind::Lowered, now, pressed, tasks);
-    let all = if to.is_empty() {
-        all
-    } else {
-        change(dir, project, &mut saved, &to, 1, t)?
-    };
-    let v = view(t, &all, &saved);
-    if v.rows.is_empty() {
-        saved.answered_at = Some(now);
-    }
-    save(dir, project, &saved)?;
-    Ok(v)
+    alone(dir, project, || {
+        let (mut saved, all) = open(dir, project, t)?;
+        let (pressed, rest): (Vec<Row>, Vec<Row>) =
+            saved.rows.drain(..).partition(|r| shown.contains(&r.id));
+        if pressed.is_empty() {
+            return Err(BridgeError::Refused(
+                "This list has changed. Look at it again, then choose.".into(),
+            ));
+        }
+        saved.rows = rest;
+        let current = rows_now(t, &all, &ids(&pressed));
+        let mut tasks = BTreeMap::new();
+        for r in &pressed {
+            let same = current.contains(r);
+            let outcome = if same { Outcome::Unsure } else { Outcome::Left };
+            tasks.insert(r.id.clone(), outcome);
+        }
+        let to = with(&tasks, Outcome::Unsure);
+        let now = (t.now)();
+        saved.answered(Kind::Lowered, now, pressed, tasks);
+        let after = if to.is_empty() {
+            None
+        } else {
+            change(dir, project, &mut saved, &to, 1, t)?
+        };
+        let all = after.unwrap_or(all);
+        let v = view(t, &all, &saved);
+        if standing(t, &all, &saved).is_empty() {
+            saved.answered_at = Some(now);
+        }
+        save(dir, project, &saved)?;
+        Ok(v)
+    })
 }
 
 /// Take back answer `id`. Tasks it lowered that are still High are Urgent again, and aren't listed
 /// for `KEEP`; kept ones are listed again. An answer stays while a task of it couldn't be made
 /// Urgent again.
 pub fn undo(dir: &Path, project: &str, id: u64, t: &Tracker) -> Result<View> {
-    let _working = working();
-    let now = (t.now)();
-    let there = |saved: &Saved| {
-        let mut answers = saved.answers.iter();
-        answers.position(|a| a.id == id && !past(a.at, DAY, now))
-    };
-    if there(&load(dir, project)?).is_none() {
-        return Err(BridgeError::Refused(
-            "There's nothing to undo here any more.".into(),
-        ));
-    }
-    let (mut saved, mut all) = open(dir, project, t)?;
-    // Settling can show that nothing was lowered after all.
-    let Some(i) = there(&saved) else {
-        return Ok(view(t, &all, &saved));
-    };
-    if saved.answers[i].kind == Kind::Kept {
-        let mut answer = saved.answers.remove(i);
-        for r in &answer.rows {
-            saved.kept.remove(&r.id);
+    alone(dir, project, || {
+        let now = (t.now)();
+        let there = |saved: &Saved| {
+            let mut answers = saved.answers.iter();
+            answers.position(|a| a.id == id && !past(a.at, DAY, now))
+        };
+        if there(&load(dir, project)?).is_none() {
+            return Err(BridgeError::Refused(
+                "There's nothing to undo here any more.".into(),
+            ));
         }
-        saved.rows.append(&mut answer.rows);
-        saved.answered_at = None;
-    } else {
-        let tasks = &mut saved.answers[i].tasks;
-        let mut to = with(tasks, Outcome::Lowered);
-        // One changed again since is left as it is.
-        to.retain(|id| all.iter().any(|b| b.id == *id && b.priority == Some(1)));
-        tasks.retain(|id, _| to.contains(id));
-        if to.is_empty() {
-            saved.answers.remove(i);
+        let (mut saved, mut all) = open(dir, project, t)?;
+        // Settling can show that nothing was lowered after all.
+        let Some(i) = there(&saved) else {
+            return Ok(view(t, &all, &saved));
+        };
+        if saved.answers[i].kind == Kind::Kept {
+            let mut answer = saved.answers.remove(i);
+            for r in &answer.rows {
+                saved.kept.remove(&r.id);
+            }
+            saved.rows.append(&mut answer.rows);
+            saved.answered_at = None;
         } else {
-            tasks.values_mut().for_each(|o| *o = Outcome::Restoring);
-            all = change(dir, project, &mut saved, &to, 0, t)?;
+            let tasks = &mut saved.answers[i].tasks;
+            for (id, outcome) in tasks.iter_mut().filter(|(_, o)| **o == Outcome::Lowered) {
+                let high = all.iter().any(|b| b.id == *id && b.priority == Some(1));
+                // One changed again since is left as it is.
+                *outcome = if high {
+                    Outcome::Restoring
+                } else {
+                    Outcome::Left
+                };
+            }
+            let to = with(tasks, Outcome::Restoring);
+            if !to.is_empty() {
+                all = change(dir, project, &mut saved, &to, 0, t)?.unwrap_or(all);
+            }
         }
-    }
-    save(dir, project, &saved)?;
-    Ok(view(t, &all, &saved))
+        save(dir, project, &saved)?;
+        Ok(view(t, &all, &saved))
+    })
 }
 
 /// Forget a removed project's list and what was kept.
 pub fn forget_project(dir: &Path, project: &str) -> std::io::Result<()> {
-    let _working = working();
-    match std::fs::remove_file(file(dir, project)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
+    alone(dir, project, || {
+        match std::fs::remove_file(file(dir, project)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    })
 }
 
 /// Whether `project`'s tasks are in Beads, on this Mac's own tracker.
@@ -510,6 +558,8 @@ mod tests {
         stops_after: Cell<Option<usize>>,
         /// Whether the tasks can't be read once a write is asked for.
         blind: Cell<bool>,
+        /// Whether a write that is made is answered with an error.
+        lies: Cell<bool>,
         /// The writes made before `blind` was set.
         seen: Cell<usize>,
     }
@@ -533,6 +583,7 @@ mod tests {
                 now: Cell::new(NOW),
                 stops_after: Cell::new(None),
                 blind: Cell::new(false),
+                lies: Cell::new(false),
                 seen: Cell::new(0),
             }
         }
@@ -546,7 +597,7 @@ mod tests {
                         b.updated_at = Some(stamp(self.now.get()));
                     });
                 }
-                if made < ids.len() {
+                if made < ids.len() || self.lies.get() {
                     return Err(BridgeError::Timeout("bd".into()));
                 }
                 Ok(())
@@ -676,6 +727,21 @@ mod tests {
         f.comments.borrow_mut().insert("t-2".into(), ago(0));
         f.edit("t-4", |b| b.assignee = Some("finch".into()));
         assert_eq!(super::ids(&f.read().rows), ["t-6"]);
+        // A label or a blocker counts too, though bd keeps the update time it had.
+        for change in [
+            (|b: &mut Bead| b.labels = vec!["needs-you".into()]) as fn(&mut Bead),
+            |b| {
+                let on = r#"[{"depends_on_id":"t-9","type":"blocks"}]"#;
+                b.dependencies = serde_json::from_str(on).unwrap();
+            },
+        ] {
+            let f = Fake::new(12);
+            f.offer(&["t-1", "t-2"]);
+            f.edit("t-1", change);
+            assert_eq!(super::ids(&f.read().rows), ["t-2"]);
+            f.lower(&["t-1", "t-2"]).unwrap();
+            assert_eq!(f.priority("t-1"), Some(0));
+        }
     }
 
     #[test]
@@ -694,10 +760,12 @@ mod tests {
         assert_eq!(f.priority("t-9"), Some(0));
         // One changed since is left as it is.
         f.edit("t-3", |b| b.priority = Some(2));
-        f.undo().unwrap();
+        let v = f.undo().unwrap();
+        assert_eq!(v.answers[0].tasks["t-3"], Outcome::Left);
         assert_eq!(f.logged(Outcome::Restored), ["t-1"]);
         assert_eq!((f.priority("t-1"), f.priority("t-3")), (Some(0), Some(2)));
-        assert!(f.undo().is_err(), "once");
+        f.undo().unwrap();
+        assert_eq!(f.writes.borrow().len(), 2, "there is no more to undo");
     }
 
     #[test]
@@ -726,11 +794,26 @@ mod tests {
     }
 
     #[test]
+    fn a_change_that_was_made_isnt_called_failed_whatever_the_tracker_answered() {
+        let f = Fake::new(12);
+        f.offer(&["t-1", "t-2"]);
+        f.lies.set(true);
+        let v = f.lower(&["t-1", "t-2"]).unwrap();
+        assert_eq!(
+            super::with(&v.answers[0].tasks, Outcome::Lowered),
+            ["t-1", "t-2"]
+        );
+        assert!(f.undo().unwrap().answers.is_empty());
+        assert_eq!(f.priority("t-1"), Some(0));
+    }
+
+    #[test]
     fn a_change_that_couldnt_be_read_back_is_settled_and_logged_by_the_next_look() {
         let f = Fake::new(13);
         f.offer(&["t-1"]);
         f.go_blind();
-        assert!(f.lower(&["t-1"]).is_err());
+        // It may well have been made, so it isn't called failed.
+        f.lower(&["t-1"]).unwrap();
         let saved = f.with(|d, _| load(d, "p")).unwrap();
         assert_eq!(saved.answers[0].tasks["t-1"], Outcome::Unsure);
         assert!(f.log.borrow().is_empty());
@@ -738,10 +821,17 @@ mod tests {
         assert_eq!(f.read().answers[0].tasks["t-1"], Outcome::Lowered);
         f.read();
         assert_eq!(f.logged(Outcome::Lowered), ["t-1"], "once");
+        // The list was answered, so a short new one waits its week.
+        f.later(DAY - HOUR);
+        assert_eq!(f.offer(&["t-2"]), [""; 0]);
+        f.later(HOUR);
+        assert_eq!(f.offer(&["t-2"]), [""; 0]);
+        f.now.set(NOW);
 
         // Its Undo the same way.
         f.go_blind();
-        assert!(f.undo().is_err());
+        let v = f.undo().unwrap();
+        assert_eq!(v.answers[0].tasks["t-1"], Outcome::Restoring);
         f.blind.set(false);
         assert!(f.read().answers.is_empty());
         assert_eq!(f.logged(Outcome::Restored), ["t-1"]);
@@ -845,6 +935,21 @@ mod tests {
         f.keep(&["t-1"]);
         f.later(7 * DAY);
         assert_eq!(f.offer(&["t-2"]), ["t-2"]);
+    }
+
+    #[test]
+    fn keeping_one_of_a_list_that_is_hidden_doesnt_answer_the_rest() {
+        let f = Fake::new(12);
+        f.offer(&["t-1", "t-2", "t-3"]);
+        for id in ["t-11", "t-12"] {
+            f.edit(id, |b| b.status = "closed".into());
+        }
+        assert!(f.keep(&["t-1"]).rows.is_empty());
+        for id in ["t-11", "t-12"] {
+            f.edit(id, |b| b.status = "open".into());
+        }
+        f.later(DAY);
+        assert_eq!(f.offer(&["t-1", "t-2"]), ["t-2"]);
     }
 
     #[test]

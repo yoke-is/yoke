@@ -47,7 +47,7 @@ export const tasksWord = (n: number) => `${n} task${n === 1 ? "" : "s"}`;
 export function rowWhy(row: UrgentRow, now = Date.now()): string {
   const days = Math.max(1, Math.floor((now - row.quiet_since) / 86_400_000));
   const who = row.assignee ? `Assigned to ${row.assignee}` : "Nobody has claimed it";
-  return `${who}; no update for ${days === 1 ? "a day" : `${days} days`}`;
+  return `${who}; no edit or comment for ${days === 1 ? "a day" : `${days} days`}`;
 }
 
 /** What an answer did, a sentence for each part, and whether there is anything to undo. */
@@ -57,10 +57,14 @@ export function answerWords(a: UrgentAnswer): { words: string; unsure: string[];
   const [lowered, left, restored] = [of("lowered"), of("left"), of("restored")];
   const unsure = [...of("unsure"), ...of("restoring")];
   const words = [
-    lowered.length || !(unsure.length || restored.length) ? `You lowered ${tasksWord(lowered.length)} from Urgent to High.` : "",
-    left.length ? `${tasksWord(left.length)} ${left.length === 1 ? "was" : "were"} left, having changed since.` : "",
-    restored.length && lowered.length ? `${tasksWord(restored.length)} ${restored.length === 1 ? "is" : "are"} Urgent again; press Undo for the rest.` : "",
+    lowered.length ? `You lowered ${tasksWord(lowered.length)} from Urgent to High.` : "",
+    restored.length ? `${tasksWord(restored.length)} ${restored.length === 1 ? "is" : "are"} Urgent again${lowered.length ? "; press Undo for the rest" : ""}.` : "",
+    left.length ? `${tasksWord(left.length)} ${left.length === 1 ? "was" : "were"} left as ${left.length === 1 ? "it is" : "they are"}, having changed since.` : "",
     unsure.length ? "Yoke couldn't check whether the last change to these went through, and will look again:" : "",
   ].filter(Boolean).join(" ");
   return { words, unsure, undo: lowered.length + unsure.length > 0 };
 }
+
+/** Whether the core still has to find out what a change did. */
+export const inDoubt = (view: UrgentView | null | undefined): boolean =>
+  !!view?.answers.some((a) => Object.values(a.tasks).some((o) => o === "unsure" || o === "restoring"));

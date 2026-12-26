@@ -3,7 +3,7 @@
 import { call, render } from "./app";
 import { loadBeadIds, notedBeads } from "./chat";
 import type { UiError } from "./logic";
-import { mayBeListed, MANY_URGENT, standing, urgentTasks, type UrgentAnswer, type UrgentRow, type UrgentView } from "./urgentLogic";
+import { inDoubt, mayBeListed, MANY_URGENT, standing, urgentTasks, type UrgentAnswer, type UrgentRow, type UrgentView } from "./urgentLogic";
 
 /** How often a project's list is read again: a quiet task stays quiet for days. */
 const EVERY = 5 * 60_000;
@@ -14,6 +14,13 @@ const busy = new Set<string>();
 const problems = new Map<string, string>();
 /** How many presses set each project's list: a read that began before one is older. */
 const pressed = new Map<string, number>();
+
+function take(project: string, view: UrgentView | null) {
+  if (view) views.set(project, view);
+  else views.delete(project);
+  // The next read of the tasks can say what a change in doubt did.
+  if (inDoubt(view)) lookedAt.delete(project);
+}
 
 /** Read the project's list again when it is time to. */
 export async function lookUrgent(project: string): Promise<void> {
@@ -31,14 +38,14 @@ export async function lookUrgent(project: string): Promise<void> {
   }
   if (pressed.get(project) !== before) return;
   const had = JSON.stringify(views.get(project) ?? null);
-  if (view) views.set(project, view);
-  else views.delete(project);
+  take(project, view);
   if (JSON.stringify(view) !== had) render();
 }
 
-/** After a read of the project's tasks: a list is worth reading only while many are Urgent. */
+/** After a read of the project's tasks: a list is worth reading only while many are Urgent, or
+ *  while a change is in doubt. */
 export function urgentTasksRead(project: string): void {
-  if (urgentTasks(notedBeads(project)).length > MANY_URGENT) void lookUrgent(project);
+  if (urgentTasks(notedBeads(project)).length > MANY_URGENT || inDoubt(views.get(project))) void lookUrgent(project);
 }
 
 /** How many of the project's tasks are Urgent, the listed ones, and the answers to undo. */
@@ -58,8 +65,7 @@ async function act(project: string, command: string, args: Record<string, unknow
   render();
   try {
     const view = await call<UrgentView | null>(command, { id: project, ...args });
-    if (view) views.set(project, view);
-    else views.delete(project);
+    take(project, view);
   } catch (e) {
     const { kind, message } = e as UiError;
     problems.set(project, kind === "refused" || kind === "stopped" ? message : "Couldn't save that. Try again.");
@@ -72,7 +78,7 @@ async function act(project: string, command: string, args: Record<string, unknow
     busy.delete(project);
   }
   render();
-  await lookUrgent(project);
+  if (problems.has(project)) await lookUrgent(project);
 }
 
 export function dismissUrgentProblem(project: string): void {

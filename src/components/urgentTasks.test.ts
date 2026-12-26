@@ -36,8 +36,8 @@ it("lists the quiet tasks with their reasons, and counts the card once", async (
   const { section, count } = await shown(view(["t-1", "t-2"]));
   expect(world.call).toHaveBeenCalledWith("urgent_look", { id: "p", beads: many(12).map((b) => b.id) });
   const text = section()!.textContent!;
-  expect(text).toContain("12 tasks in Orchard are Urgent. Nothing has happened on these 2 for a day or more.");
-  expect(text).toContain("Title of t-2Nobody has claimed it; no update for 2 days");
+  expect(text).toContain("12 tasks in Orchard are Urgent. These 2 haven't been edited or commented on for a day or more.");
+  expect(text).toContain("Title of t-2Nobody has claimed it; no edit or comment for 2 days");
   expect(count()).toBe(1);
   expect(section()!.querySelector(".inbox-count")!.textContent).toBe("1");
   // Drawing it changes nothing, however often.
@@ -84,6 +84,19 @@ it("says a press failed and leaves the list", async () => {
   expect(section()!.textContent).toContain("Lower 2 to High");
   press(section()!, "Dismiss");
   expect(section()!.querySelector("[role=alert]")).toBeNull();
+});
+
+it("looks again at a change that couldn't be checked, without calling it failed", async () => {
+  const { section } = await shown(view(["t-1"]));
+  const said = (o: "unsure" | "lowered") => view([], [{ id: 4, kind: "lowered", at: 1, rows: [], tasks: { "t-1": o } }]);
+  world.call.mockResolvedValueOnce(said("unsure"));
+  press(section()!, "Lower it to High");
+  await settled();
+  world.call.mockResolvedValueOnce(said("lowered"));
+  expect(section()!.textContent).toContain("Yoke couldn't check whether the last change to these went through, and will look again: t-1");
+  expect(section()!.querySelector("[role=alert]")).toBeNull();
+  await settled();
+  expect(section()!.textContent).toContain("You lowered 1 task from Urgent to High.");
 });
 
 it("a look that began before a press doesn't put its list back", async () => {

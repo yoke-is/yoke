@@ -30,8 +30,8 @@ try {
 
     await open('&urgent=12');
     await section.getByRole('button', { name: 'Lower 4 to High' }).waitFor();
-    assert.match(await section.textContent(), /12 tasks in .+ are Urgent\. Nothing has happened on these 4/);
-    assert.match(await section.textContent(), /Assigned to eng1; no update for 6 days/);
+    assert.match(await section.textContent(), /12 tasks in .+ are Urgent\. These 4 haven't been edited or commented on/);
+    assert.match(await section.textContent(), /Assigned to eng1; no edit or comment for 6 days/);
     const badge = Number(await page.locator('.inbox-badge').textContent());
     assert.equal(await says(), `${badge} waiting:`);
     await shot('list');

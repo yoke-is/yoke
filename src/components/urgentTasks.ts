@@ -35,7 +35,7 @@ function card(project: string, name: string): HTMLElement | null {
     return b;
   };
   return h("li", { class: "urgent-ask", "aria-label": name },
-    rows.length ? h("p", { class: "urgent-says" }, h("b", {}, `${urgent} tasks in ${name} are Urgent.`), ` Nothing has happened on ${one ? "this one" : `these ${rows.length}`} for a day or more.`) : h("p", { class: "urgent-says" }, h("b", {}, name)),
+    rows.length ? h("p", { class: "urgent-says" }, h("b", {}, `${urgent} tasks in ${name} are Urgent.`), one ? " This one hasn't been edited or commented on for a day or more." : ` These ${rows.length} haven't been edited or commented on for a day or more.`) : h("p", { class: "urgent-says" }, h("b", {}, name)),
     rows.length ? h("ul", { class: "urgent-rows" }, ...rows.map((r) => h("li", {},
       h("div", { class: "urgent-about" }, beadChip(r.id, project), h("span", { class: "urgent-title" }, beadTitle(project, r.id) ?? r.id), h("span", { class: "muted" }, rowWhy(r))),
       one ? null : (() => {
