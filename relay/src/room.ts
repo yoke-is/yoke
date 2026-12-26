@@ -627,13 +627,14 @@ export class Room extends DurableObject<RoomEnv> {
     // `made`. So a throw from here is a storage failure, which the Worker answers with a retry.
     if (!this.exists() || !this.meta("owner") || this.meta("owner") === user) return;
     // Invites waiting for their addresses go even with no membership left, read before the person
-    // row that holds those addresses.
-    const waiting = [...this.endInvitesTo(user), ...this.endInvitesAt(theirs)];
+    // row that holds those addresses. That row goes before `takeOut`, which would take an account
+    // email Clerk never verified for theirs.
+    const waiting = this.endInvitesAt([...this.keptAddresses(user), ...theirs]);
+    this.sql.exec("DELETE FROM people WHERE id = ?", user);
     const ended = this.takeOut(user, 4003, "revoked");
     // The host's app keeps its own list of who is in: it hears they left, by id, as from `/leave`.
     if (ended) this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, left: true });
     this.passing.delete(user);
-    this.sql.exec("DELETE FROM people WHERE id = ?", user);
     this.sql.exec("DELETE FROM join_requests WHERE id = ?", user);
     if (this.has("SELECT 1 FROM events LIMIT 0")) {
       this.sql.exec("UPDATE events SET data = json_remove(data, '$.name') WHERE kind = 'member' AND ref = ?", user);
@@ -642,14 +643,14 @@ export class Room extends DurableObject<RoomEnv> {
     if (ended) await this.schedule();
   }
 
-  /** The addresses of someone the room keeps none of, for the invites waiting for them: they aren't in it,
-   *  or it knows only their account email, as Clerk's team list gives no others. Clerk is asked only when
-   *  an invite waits here. Throws ClerkUnavailable. */
+  /** The addresses Clerk verified for someone the room keeps none of, for the invites waiting for them: they aren't in it,
+   *  or it knows only their account email, as Clerk's team list gives no others. That email when Clerk no
+   *  longer knows them. Clerk is asked only when an invite waits here. Throws ClerkUnavailable. */
   private async addressesOf(user: string, issuer: string | undefined): Promise<string[]> {
     if (!this.exists() || this.sql.exec("SELECT 1 FROM people WHERE id = ? AND addresses != '[]'", user).toArray().length) return [];
     if (!this.sql.exec("SELECT 1 FROM address_invites LIMIT 1").toArray().length) return [];
     const person = await profile(this.env, user, issuer);
-    return person ? [person.email.toLowerCase(), ...(person.addresses ?? [])] : [];
+    return person ? person.addresses ?? [] : this.accountEmail(user);
   }
 
   private eraseRoomKeyData(): void {
@@ -1158,8 +1159,9 @@ export class Room extends DurableObject<RoomEnv> {
        ON CONFLICT (id) DO UPDATE SET name = ?2, email = ?3, photo = ?4, share = ?5`,
       user, person.name, person.email, person.photo ?? null, id, Date.now(),
     );
-    // Without that note, deleting their account would leave the request here.
-    const noting = this.noteAsked(user).catch(() => false);
+    // Without that note, deleting their account would leave the request here. The alarm that runs it
+    // out is set in the same step as the row, so a restart while the note is made can't lose it.
+    const noting = Promise.all([this.schedule(), this.noteAsked(user)]).then(([, noted]) => noted, () => false);
     this.noting.set(user, noting);
     const noted = await noting;
     // In one step with dropping the request below: another ask of theirs waits for both.
@@ -1168,7 +1170,6 @@ export class Room extends DurableObject<RoomEnv> {
       if (!asked && this.exists()) this.sql.exec("DELETE FROM join_requests WHERE id = ?", user);
       return error("not_recorded", 503);
     }
-    if (!asked) await this.schedule();
     return json({ status: "requested" }, asked ? 200 : 201);
   }
 
@@ -1440,13 +1441,23 @@ export class Room extends DurableObject<RoomEnv> {
     return ended;
   }
 
-  /** Ends every invite waiting for an address the room keeps for `member`: their account email and
-   *  the verified addresses kept with them. The addresses whose invites it ended, for `unnote`. */
+  /** Ends every invite waiting for an address of `member`'s: the verified ones the room keeps or, where
+   *  it keeps none, their account email, which Clerk may not have verified. The addresses whose
+   *  invites it ended, for `unnote`. */
   private endInvitesTo(member: string): string[] {
-    return this.sql.exec<{ address: string }>(
-      "DELETE FROM address_invites WHERE address IN (SELECT lower(email) FROM people WHERE id = ?1 UNION SELECT value FROM people, json_each(people.addresses) WHERE people.id = ?1) RETURNING address",
-      member,
-    ).toArray().map((r) => r.address);
+    const kept = this.keptAddresses(member);
+    return this.endInvitesAt(kept.length ? kept : this.accountEmail(member));
+  }
+
+  /** The account email the room keeps for `member`, which Clerk may not have verified: for when nothing
+   *  says which addresses are theirs. */
+  private accountEmail(member: string): string[] {
+    return this.sql.exec<{ email: string }>("SELECT lower(email) AS email FROM people WHERE id = ?", member).toArray().map((r) => r.email);
+  }
+
+  /** The addresses the room keeps for `member`, each verified when Clerk was asked. */
+  private keptAddresses(member: string): string[] {
+    return this.sql.exec<{ value: string }>("SELECT value FROM people, json_each(people.addresses) WHERE people.id = ?", member).toArray().map((r) => r.value);
   }
 
   /** Ends the invites waiting for each of `addresses`, written as `inviteAddress` writes them. The
@@ -2000,7 +2011,7 @@ export class Room extends DurableObject<RoomEnv> {
     // Out even when Clerk can't say what other addresses they have: nothing would try again.
     const issuer = this.sql.exec<{ issuer: string }>("SELECT issuer FROM people WHERE id = ?", member).toArray()[0]?.issuer;
     const theirs = await this.addressesOf(member, issuer || undefined).catch((e) => {
-      if (e instanceof ClerkUnavailable) return [];
+      if (e instanceof ClerkUnavailable) return this.accountEmail(member);
       throw e;
     });
     await this.forget(member, theirs);

@@ -1,6 +1,6 @@
 // Someone who never joins a project: what its room learns about them on the way is not kept, or is
 // deleted with their account. Mostly older teams' rooms, which ask Clerk's team list about every caller.
-import { env, runInDurableObject } from "cloudflare:test";
+import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Directory } from "../src/mail";
 import { JOIN_REQUESTS_MAX } from "../src/room";
@@ -544,4 +544,111 @@ it("an ask whose note throws is told so, and neither one waiting for it nor the 
   expect((await first).status).toBe(503);
   expect(await waiting).toEqual({ status: 200, body: { status: "none" } });
   expect((await ask(p, ann)).status).toBe(201);
+});
+
+describe("a request to join whose room restarts while it is noted", () => {
+  /** Ann's request is written, and the room goes away before her directory answers. */
+  const cutShort = async () => {
+    const p = await shared(await project());
+    const ann = await onTeam("ann");
+    await runInDurableObject(p.stub, (room, ctx) => {
+      void ctx.storage.deleteAlarm();
+      vi.spyOn(room as unknown as { noteAsked(user: string): Promise<boolean> }, "noteAsked").mockImplementationOnce(() => new Promise(() => {}));
+    });
+    void ask(p, ann).catch(() => {});
+    await vi.waitFor(async () => expect(await kept(p, ann)).toEqual(["join_requests"]));
+    return { p, ann };
+  };
+  const restart = (p: Project) => runInDurableObject(p.stub, (room) => void (room as unknown as { noting: Map<string, unknown> }).noting.clear());
+
+  it("still runs out", async () => {
+    const { p, ann } = await cutShort();
+    await sql(p, "UPDATE join_requests SET created = 0");
+    expect(await runDurableObjectAlarm(p.stub), "an alarm is set").toBe(true);
+    expect(await kept(p, ann)).toEqual([]);
+  });
+
+  it("goes with their account, and still runs out, once they ask again", async () => {
+    const { p, ann } = await cutShort();
+    await restart(p);
+    await runInDurableObject(p.stub, (_, ctx) => ctx.storage.deleteAlarm());
+    expect((await ask(p, ann)).status).toBe(200);
+    expect(await runInDurableObject(p.stub, (_, ctx) => ctx.storage.getAlarm())).not.toBeNull();
+    await deleteAccount(ann);
+    expect(await kept(p, ann)).toEqual([]);
+  });
+});
+
+it("a request to join is run out by the room itself, with nothing else to wake it", async () => {
+  const p = await shared(await project());
+  const ann = await onTeam("ann");
+  await runInDurableObject(p.stub, (_, ctx) => ctx.storage.deleteAlarm());
+  expect((await ask(p, ann)).status).toBe(201);
+  await sql(p, "UPDATE join_requests SET created = 0");
+  expect(await runDurableObjectAlarm(p.stub)).toBe(true);
+  expect(await kept(p, ann)).toEqual([]);
+});
+
+describe("an account email Clerk never verified", () => {
+  /** Ann's account email is `mine@`, unverified, beside a verified one when `also`; an invite waits for each. */
+  const setUp = async (also: boolean, join: boolean) => {
+    const p = await shared(await project());
+    const ann = await onTeam("ann");
+    const mine = `mine-${ann.user}@example.com`.toLowerCase(), proven = `proven-${ann.user}@example.com`.toLowerCase();
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      if (!String(input instanceof Request ? input.url : input).endsWith(`/v1/users/${ann.user}`) || init?.method === "DELETE") return answer(input, init);
+      return Response.json({ id: ann.user, first_name: "Ann", primary_email_address_id: "m", email_addresses: [
+        { id: "m", email_address: mine, verification: { status: "unverified", strategy: "email_code" } },
+        ...(also ? [{ id: "p", email_address: proven, verification: { status: "verified", strategy: "email_code" } }] : []),
+      ] });
+    });
+    if (join) await p.join(ann, "viewer");
+    else expect((await ask(p, ann)).status).toBe(201);
+    for (const address of [mine, proven]) expect((await p.invite(address)).status).toBe(201);
+    return { p, ann, mine, proven, waiting: async () => (await sql<{ address: string }>(p, "SELECT address FROM address_invites ORDER BY address")).map((r) => r.address) };
+  };
+
+  it.each([
+    ["who asked to join", true, false], ["who joined", true, true],
+    ["who asked to join, with no verified address", false, false], ["who joined, with no verified address", false, true],
+  ])("ends no invite when the account of someone %s is deleted", async (_, also, join) => {
+    const { p, ann, mine, proven, waiting } = await setUp(also, join);
+    await deleteAccount(ann);
+    expect(await waiting()).toEqual(also ? [mine] : [mine, proven]);
+    expect(await sql(p, "SELECT id FROM people WHERE id = ?", ann.user)).toEqual([]);
+  });
+
+  it.each(["leave", "remove"])("ends no invite when someone with a verified one goes by %s", async (how) => {
+    const { p, ann, mine, waiting } = await setUp(true, true);
+    expect((how === "leave" ? await p.api(ann, "POST", "/leave") : await p.api(p.host, "DELETE", `/members/${ann.user}`)).status).toBe(204);
+    expect(await waiting()).toEqual([mine]);
+  });
+});
+
+it("a deletion gives up, touching nothing more, when a room goes on noting itself", async () => {
+  const p = await shared(await project());
+  const ann = await onTeam("ann");
+  expect((await ask(p, ann)).status).toBe(201);
+  const proto = await runInDurableObject(directory(ann), (d) => Object.getPrototypeOf(d) as { tryMarkDeleted(): Promise<boolean> });
+  let tries = 0;
+  // Past the limit it would say yes, so a deletion without one ends too, and is told apart.
+  const mark = vi.spyOn(proto, "tryMarkDeleted").mockImplementation(async () => ++tries > 5);
+  expect(await call(ann, "DELETE", "/api/account")).toEqual({ status: 502, body: { error: "joined_projects_failed" } });
+  expect(tries).toBe(5);
+  mark.mockRestore();
+  expect(await directory(ann).accountDeleted()).toBe(false);
+  await deleteAccount(ann);
+});
+
+it("a room that doesn't know its id takes only its own", async () => {
+  const [p, other] = [await shared(await project()), await project()];
+  const ann = await onTeam("ann");
+  await sql(p, "DELETE FROM meta WHERE k = 'room'");
+  const read = (room: string) => p.stub.fetch(`https://room/shares/${SHARE}/join`, { headers: { "x-yoke-room": room, authorization: `Bearer ${ann.token}` } });
+  const id = () => sql(p, "SELECT v FROM meta WHERE k = 'room'");
+  expect((await read(other.room)).status).toBe(200);
+  expect(await id()).toEqual([]);
+  expect((await read(p.room)).status).toBe(200);
+  expect(await id()).toEqual([{ v: p.room }]);
 });
