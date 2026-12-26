@@ -89,8 +89,8 @@ it.each(["agent-chat-log", null])("gives focus back in the panel the task was op
   const { chatTaskPanel } = await import("./chatTaskPanel");
   app.state.projects = [p];
   app.call.mockImplementation(async cmd => cmd === "beads_list" ? [task] : cmd === "bead_show" ? { bead: task, comments: [] } : null);
-  // The same question in the chat and in the agent log, drawn anew each time.
-  const draw = () => [null, "agent-chat-log"].map((name) => {
+  // The same question in the chat and in the agent log, drawn anew each time; the one it was opened from is last.
+  const draw = () => [from ? null : "agent-chat-log", from].map((name) => {
     const place = document.createElement(name ? "aside" : "main");
     if (name) place.dataset.panel = name;
     const message = document.createElement("div");
@@ -98,8 +98,8 @@ it.each(["agent-chat-log", null])("gives focus back in the panel the task was op
     message.append(beadChip(task.id, p.id));
     place.append(message);
     return place;
-  }).sort((a) => ((a.dataset.panel ?? null) === from ? 1 : -1));
-  const pillIn = (places: HTMLElement[]) => places.find((el) => (el.dataset.panel ?? null) === from)!.querySelector("button")!;
+  });
+  const pillIn = (places: HTMLElement[]) => places[1].querySelector("button")!;
   const before = draw();
   document.body.append(...before);
   pillIn(before).click();
