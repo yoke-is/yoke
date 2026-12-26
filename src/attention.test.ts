@@ -47,6 +47,41 @@ describe("itemsIn", () => {
     });
 });
 
+describe("what one agent asks another", () => {
+  // presence.rs reads the same cases, so Away and this Mac's banners leave out the same questions.
+  const f = JSON.parse(readFileSync(new URL("../test-fixtures/agent-addressed-posts.json", import.meta.url), "utf8")) as { host: string; leads: string[]; agents: string[]; cases: { name: string; text: string; notifies: boolean; host?: string }[] };
+  // The handles the app itself gives the person.
+  const knownTo = (host: string) => ({ leads: f.leads, agents: f.agents, viewer: [...personMentions("p", [{ name: host, self: true }], []).map((m) => m.handle), "all", "all-people"] });
+  const known = knownTo(f.host);
+  const news = (before: ChatEvent[], after: ChatEvent[], known = knownTo(f.host)) => {
+    const a = new Attention();
+    a.observe("p", before, HOST, { ...away, known });
+    return { a, banner: a.observe("p", after, HOST, { ...away, known }) };
+  };
+  it.each(f.cases)("$name", ({ text, notifies, host = f.host }) => {
+    for (const { a, banner } of [news([], [posted("p1", text)], knownTo(host)), news([sent("a")], [sent("a"), reply("a", text)], knownTo(host))]) {
+      expect(a.count()).toBe(notifies ? 1 : 0);
+      expect(!!banner).toBe(notifies);
+    }
+  });
+  it.each([
+    ["a zero-width joiner in the name", ["می\u200Cنا"], "For Dragon, می\u200Cنا: should we ship?"],
+    ["a joined emoji after the name", ["Ana"], "For Dragon, Ana 👩\u200D💻: should we ship?"],
+    ["a full stop in the name", ["John", "John-Q-Public"], "@Dragon, John Q. Public: should we ship?"],
+  ])("knows the viewer beside an agent: %s", (_, viewer, text) => {
+    const a = new Attention();
+    const known = { leads: ["Dragon"], agents: [], viewer };
+    a.observe("p", [], HOST, { ...away, known });
+    expect(a.observe("p", [posted("p1", text)], HOST, { ...away, known })).not.toBeNull();
+  });
+  it("stays no news once the agent it was for is gone", () => {
+    const events = [posted("p1", "@dune can you rebase #12?")];
+    const { a } = news([], events);
+    expect(a.observe("p", [...events], HOST, { ...away, known: { ...known, agents: [] } })).toBeNull();
+    expect(a.count()).toBe(0);
+  });
+});
+
 describe("firstLine", () => {
   it("takes the first line or heading as plain text, cut to fit", () => {
     expect(firstLine("\n## **Done**: the board pages now\n\nMore.")).toBe("Done: the board pages now");
@@ -197,7 +232,7 @@ describe("a mention in a channel that isn't on screen", () => {
     attention.mentionHandlesFrom(() => ["Mark"]);
     attention.channelsFrom(channels);
     const id = `c${++thread}`;
-    Object.assign(state, { role, projects: [{ id, name: "Site" }], selected: role === "host" ? id : null, joined: { room: id }, view: "chat" });
+    Object.assign(state, { role, projects: [{ id, name: "Site" }], selected: id, joined: role === "host" ? [] : [{ room: id }], view: "chat" });
     state.mode.kind = "view";
     const viewer: Author = role === "host" ? HOST : { id: "m-mark", name: "Mark", role: "guest" };
     attention.noteThread(id, [], viewer);
@@ -295,6 +330,21 @@ describe("a mention in a channel that isn't on screen", () => {
     expect(badge()).toBeUndefined();
   });
 
+  it.each(["general", "design"])("keeps an agent's posts in their recorded channels while %s is open", async (shown) => {
+    const { note, see } = await open("host");
+    channels.shown.mockReturnValue(shown);
+    placed.g = "general";
+    placed.d = "design";
+    note([posted("g", "@Mark general"), posted("d", "@Mark design")]);
+    const elsewhere = shown === "general" ? "Design review: @Mark design" : "General: @Mark general";
+    expect(toast.mock.calls).toEqual([[`Concierge mentioned you in #${elsewhere}`, { plain: true }]]);
+    see();
+    expect(badge()).toEqual({ count: 1 });
+    channels.shown.mockReturnValue(shown === "general" ? "design" : "general");
+    see();
+    expect(badge()).toEqual({ count: null });
+  });
+
   it("reads the channels again for a message with none recorded, and tells it once", async () => {
     const { note } = await open("host");
     let read = () => {};
@@ -367,7 +417,7 @@ describe("a mention in a channel that isn't on screen", () => {
     expect(toast).not.toHaveBeenCalled();
     channels.shown.mockReturnValue("design");
     note([said("a", "@Mark one"), said("b", "@Mark two"), posted("p", "@Mark three")]);
-    expect(toast.mock.calls).toEqual([["Concierge mentioned you in #General: @Mark three", { plain: true }]]);
+    await vi.waitFor(() => expect(toast.mock.calls).toEqual([["Concierge mentioned you in #General: @Mark three", { plain: true }]]));
   });
 });
 
