@@ -9081,18 +9081,26 @@ async fn agent_instructions(
 }
 
 /// Refused unless `cook` is the signed-in person's own agent (or has no recorded owner): only
-/// an agent's owner sets how freely it takes others' requests.
+/// an agent's owner sets how freely it takes others' requests. One recorded under an earlier
+/// account of theirs is their own when the usage-limit mover counts it so (`owners::stamp_mine`).
 fn own_agent(b: &bridge::KitchenBridge, id: &str, cook: &str) -> bridge::Result<()> {
-    let owners = owners::load(b.store())?;
-    let Some(owner) = owners.projects.get(id).and_then(|p| p.get(cook)) else {
+    let me = owners::current(b);
+    let mut st = bridge::KitchenStatus {
+        kitchen_id: String::new(),
+        agents: vec![bridge::AgentState {
+            name: cook.into(),
+            ..Default::default()
+        }],
+    };
+    owners::stamp_mine(b.store(), id, &mut st)?;
+    let Some(owner) = st.agents.pop().and_then(|a| a.owner) else {
         return Ok(());
     };
-    let me = owners::current(b);
     let mine = me
         .as_ref()
-        .is_some_and(|me| match (&owner.who.user_id, &me.user_id) {
+        .is_some_and(|me| match (&owner.user_id, &me.user_id) {
             (Some(x), Some(y)) => x == y,
-            (None, None) => owner.who.name == me.name,
+            (None, None) => owner.name == me.name,
             _ => false,
         });
     if mine {
@@ -9100,7 +9108,7 @@ fn own_agent(b: &bridge::KitchenBridge, id: &str, cook: &str) -> bridge::Result<
     } else {
         Err(bridge::BridgeError::Refused(format!(
             "Only {}, whose agent {cook} is, can change its autonomy.",
-            owner.who.name
+            owner.name
         )))
     }
 }
@@ -11144,6 +11152,93 @@ mod tests {
             matches!(&named, BridgeError::Invalid(m) if m.contains("https://my.server")),
             "{named:?}"
         );
+    }
+
+    #[test]
+    fn an_agents_autonomy_is_its_persons_who_may_have_said_an_earlier_account_was_theirs() {
+        use crate::owners::{claim, hired, tests::SIGNED_IN, Who};
+        let rig = crate::bridge::tests::Rig::new();
+        let store = rig.bridge.store();
+        let may = |cook: &str| match super::own_agent(&rig.bridge, "p", cook) {
+            Ok(()) => true,
+            Err(e) => {
+                assert!(e.to_string().contains("can change its autonomy"), "{e}");
+                false
+            }
+        };
+        // `old` is under their earlier account, the same address verified; `named` and `twin` are
+        // under accounts that only go by their address or name.
+        let me = crate::owners::tests::sign_in_again(store, "p", "old", "named");
+        let account = |id: &str| Who {
+            user_id: Some(id.into()),
+            ..me.clone()
+        };
+        hired(store, "p", "now", Some(me.clone())).unwrap();
+        hired(store, "p", "twin", Some(account("user_twin"))).unwrap();
+        let pat = Who {
+            name: "Pat".into(),
+            user_id: Some("user_pat".into()),
+        };
+        hired(store, "p", "pat", Some(pat)).unwrap();
+        let mac = Who {
+            user_id: None,
+            ..me.clone()
+        };
+        hired(store, "p", "mac", Some(mac)).unwrap();
+        assert!(may("now") && may("old") && may("unrecorded"));
+        assert!(!may("pat") && !may("mac"));
+
+        assert!(!may("named"), "not answered yet");
+        let answer = |yours| claim(store, "user_now", "user_other", yours).unwrap();
+        answer(Some(false));
+        assert!(!may("named"), "they said it isn't theirs");
+        // Their no stands though the same address is verified for that account later.
+        let file = store.dir().join("owners.json");
+        let before = crate::owners::load(store).unwrap();
+        let mut verified = before.clone();
+        let address = ("user_other".to_string(), "dro@example.com".to_string());
+        verified.accounts.extend([address]);
+        crate::store::write_json(&file, &verified).unwrap();
+        assert!(may("old") && !may("named"));
+        crate::store::write_json(&file, &before).unwrap();
+        answer(None);
+        assert!(!may("named"), "they took the answer back");
+        answer(Some(true));
+        assert!(may("named"));
+        assert!(!may("twin"), "a yes covers one account");
+        // The record still says which account it was.
+        let kept = crate::owners::load(store).unwrap().projects["p"]["named"].clone();
+        assert_eq!(kept.who.user_id.as_deref(), Some("user_other"));
+
+        // With an unverified address, the shared address proves nothing.
+        let edit = |change: &dyn Fn(&mut crate::auth::Person)| {
+            SIGNED_IN.with(|p| change(p.borrow_mut().as_mut().unwrap()));
+        };
+        edit(&|p| p.email_verified = false);
+        assert!(may("now") && !may("old"));
+
+        // Someone else of the same name signs in here: that yes was the first person's.
+        edit(&|p| {
+            p.user_id = "user_ana".into();
+            p.email = "ana@example.com".into();
+            p.email_verified = true;
+        });
+        assert!(!may("now") && !may("old") && !may("named"));
+        SIGNED_IN.with(|p| *p.borrow_mut() = None);
+
+        // With nobody signed in, only agents recorded so under this Mac's name.
+        for (cook, name) in [
+            ("this-mac", rig.bridge.host_author().name),
+            ("other-mac", "Someone else".into()),
+        ] {
+            let who = Who {
+                name,
+                user_id: None,
+            };
+            hired(store, "p", cook, Some(who)).unwrap();
+        }
+        assert!(may("this-mac") && !may("other-mac"));
+        assert!(!may("now") && !may("named"));
     }
 
     #[test]
