@@ -319,12 +319,17 @@ jobs:
   # The built web app in a real browser: its first page, the Mac banner, touch sizes and an invite
   # followed through sign-in, then someone invited by email, end to end in the built web app
   # against the real relay under `wrangler dev`, in Chromium and WebKit. Nothing else runs that
-  # last check, so a relay contract change that strands it can't land.
+  # last check, so a relay contract change that strands it can't land. It needs the relay and is the
+  # slowest, so it has a leg of its own, which a PR leaves to the merge queue.
   web-project:
     needs: changes
     if: needs.changes.outputs.web_project == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(github.event_name == 'pull_request' && '["app"]' || '["app", "project"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -348,6 +353,7 @@ jobs:
       - run: bash scripts/screenshots/install-chromium.sh webkit
       - run: npm run build:web
       - name: Web app checks
+        if: matrix.part == 'app'
         run: |
           failed=
           node dev/webMacBanner.check.mjs "$RUNNER_TEMP/web-app/banner" || failed="$failed webMacBanner"
@@ -358,12 +364,12 @@ jobs:
           node dev/webInvite.check.mjs || failed="$failed webInvite"
           [ -z "$failed" ] || { echo "::error::Failed:$failed"; exit 1; }
       - name: Web project check
-        if: github.event_name != 'pull_request'
+        if: matrix.part == 'project'
         run: node dev/webProject.check.mjs "$RUNNER_TEMP/web-project"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: queue-web-project-${{ github.sha }}
+          name: queue-web-project-${{ matrix.part }}-${{ github.sha }}
           path: |
             ${{ runner.temp }}/web-app
             ${{ runner.temp }}/web-project

@@ -2,6 +2,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
 import { room, beads } from "./boardTestFixtures";
+import { publishedPages } from "./pagePublicationLogic";
+import { taskMedia } from "./taskMediaLogic";
+import { turns, type ChatEvent } from "./thread";
 
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 
@@ -17,6 +20,31 @@ it("switches an unchanged task's local page to a newly shared build", async () =
   boardView(room, call, true, undefined, undefined, links);
   expect(el.querySelector(".page-origin")?.textContent).toBe("https://built.example.test");
   expect(el.querySelector<HTMLButtonElement>(".page-load")!.disabled).toBe(false);
+});
+
+it("shows a page in the description and in a related chat once, before and after it is published", async () => {
+  const fence = (data: object) => "```preview\n" + JSON.stringify(data) + "\n```";
+  const page = { id: "landing", url: "http://localhost:3000/", title: "Landing", revision: "r1" };
+  const bead = { ...beads[0], description: fence(page) };
+  let events: ChatEvent[] = [
+    { type: "sent", id: "m1", at: 1, to: "p", label: "Concierge", text: "Review demo-1" },
+    { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: fence(page) },
+  ];
+  const links = {
+    mentions: () => [], show: vi.fn(),
+    media: (id: string, sources: string[]) => taskMedia(turns(events), id, sources),
+    pageAccess: () => ({ publications: publishedPages(events) }),
+  };
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [bead] : { bead, comments: [] }) as never;
+  const el = boardView({ ...room, folder: "/work" }, call, false, undefined, undefined, links); document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull()); await openBead("demo-1");
+  const origins = () => [...el.querySelectorAll(".task-media .page-origin")].map((o) => o.textContent);
+  expect(origins()).toEqual(["http://localhost:3000"]);
+  events = [...events, { type: "posted", id: "published", at: 3, file: "yoke-preview/one.json", text: fence({ ...page, url: "https://built.example.test/", publishedFrom: page.url }) }];
+  boardView({ ...room, folder: "/work" }, call, false, undefined, undefined, links);
+  expect(origins()).toEqual(["https://built.example.test"]);
+  // The one kept is the chat's, which can take the person to its message.
+  expect(el.querySelector(".task-media .page-preview .msg-pill")).not.toBeNull();
 });
 
 it("shows task media above the discussion, enlarges it, and refreshes on chat-only updates", async () => {

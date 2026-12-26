@@ -149,6 +149,34 @@ async function run(engine, who) {
     assert.equal(await page.locator('.threads-list').count(), 0, 'a channel takes the place of the list');
     assert.equal(await page.locator('main .composer-wrap').count(), 1);
     assert.equal(await page.locator('.thread-box').getByText('Send it to me first').count(), 0, 'the reply went in launch, not General');
+    if (who === 'narrow') {
+      // On one line with the channels, the row takes only its words' width, so General shows beside it.
+      const beside = async (how) => {
+        const at = await page.evaluate(() => {
+          const box = (sel) => document.querySelector(`.channels ${sel}`).getBoundingClientRect();
+          const list = document.querySelector('.channels'), threads = box('.threads-row'), general = box('[data-channel="general"]');
+          const words = document.createRange();
+          const row = document.querySelector('.channels .threads-row');
+          const letters = document.createTreeWalker(row, NodeFilter.SHOW_TEXT).nextNode();
+          words.selectNodeContents(letters);
+          return { scrolled: list.scrollLeft, listRight: Math.round(list.getBoundingClientRect().right), row: Math.round(threads.width), spare: Math.round(threads.right - words.getBoundingClientRect().right),
+            gap: Math.round(general.left - threads.right), generalRight: Math.round(general.right), level: Math.abs(threads.top + threads.height / 2 - general.top - general.height / 2) < 3 };
+        });
+        assert.ok(at.level && at.scrolled === 0, `${how}: Threads and General share a line (${JSON.stringify(at)})`);
+        assert.ok(at.spare >= 0 && at.spare <= 12, `${how}: the Threads row is as wide as its words (${JSON.stringify(at)})`);
+        assert.ok(at.gap >= 0 && at.generalRight <= at.listRight, `${how}: General is in view beside it (${JSON.stringify(at)})`);
+      };
+      const terminal = page.locator('main .composer-wrap button[aria-label*="erminal"]');
+      await terminal.click();
+      await page.locator('main.chat.narrow > .term-drawer').waitFor();
+      await page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 20_000 });
+      if (out) await page.screenshot({ path: `${out}/terminal-${process.env.SHOT_TAG ?? 'now'}-${name}.png` });
+      await beside('terminal open');
+      await terminal.click();
+      await page.locator('.term-drawer').waitFor({ state: 'detached' });
+      await page.evaluate(() => document.querySelector('main.chat > .composer-wrap').classList.add('sketching'));
+      await beside('sketching');
+    }
     assert.deepEqual(errors, []);
     console.log(`${name}: ok`);
   } finally {

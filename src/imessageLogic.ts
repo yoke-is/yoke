@@ -32,9 +32,14 @@ export function hostOnlyIds(events: readonly ChatEvent[]): Set<string> {
 const known = new WeakMap<readonly ChatEvent[], Set<string>>();
 function readHostOnly(events: readonly ChatEvent[]): Set<string> {
   const ids = new Set(events.flatMap((e) => (e.type === "sent" && ((e.author?.role ?? "host") === "host" ? readOnce(e, e.text, "imessage", (t) => t.includes("<!-- yoke:imessage ")) : e.author?.role === "notice" && e.text.startsWith("<!-- yoke:imessage undelivered -->")) ? [e.id] : [])));
-  if (ids.size) for (const e of events) if (e.type === "agent_chat" && e.reply_to && ids.has(e.reply_to)) ids.add(e.id);
+  if (ids.size) for (const e of events) if (ids.has(lineAbout(e) ?? "")) ids.add(e.id);
   return ids;
 }
+
+/** The id of the message that `e`, a line with an id of its own, is about: an agent's or Yoke's line
+ *  about one, or Yoke's note that one may not have arrived (`unconfirmed_file` in src-tauri/src/chat.rs). */
+export const lineAbout = (e: ChatEvent): string | undefined =>
+  e.type === "agent_chat" ? e.reply_to : e.type === "posted" ? /^send-unconfirmed-(.+)\.md$/.exec(e.file)?.[1] : undefined;
 
 /** How many words in a row, the same as in a line only the host sees, make some words a copy of it. */
 const COPIED_WORDS = 5;

@@ -88,7 +88,7 @@ describe("live header", () => {
     expect(enterFailed("parse", "unexpected output: kitchen peek").text).toBe("Enter didn't go through (unexpected output: kitchen peek).");
     expect(enterFailed("failed", "kitchen press on imac: error: unexpected argument '--expect' found").text).toMatch(/^Enter didn't go through/);
     expect(enterFailed("failed", "kitchen press: the expected text is not on screen").text).toMatch(/^Enter wasn't pressed/);
-    expect(enterFailed("invalid", "No typed line to finish.").text).toBe("Enter didn't go through (No typed line to finish.).");
+    expect(enterFailed("invalid", "No typed line to finish.").text).toBe("Enter didn't go through (No typed line to finish).");
   });
 
   it("follows the bottom only when the reader is there", () => {

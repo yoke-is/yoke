@@ -3970,6 +3970,7 @@ mod tests {
                 file: "P0.md".into(),
                 text: "after the stop".into(),
                 by_concierge: false,
+                answers: None,
             }])
         }
         fn beads(&self) -> Result<serde_json::Value, String> {
