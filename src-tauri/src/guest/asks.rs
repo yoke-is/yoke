@@ -138,6 +138,24 @@ pub(super) trait OwnNode {
     fn stop(&self, run: &str) -> bool;
 }
 
+/// A room's messages for this person's agents, the ended ones' ids, and what they sent themselves.
+pub(super) type KeptAsks = (Vec<HeldAsk>, Vec<String>, Vec<OwnAsk>);
+
+/// End `runs`, the ones of a project this Mac is out of.
+pub(super) fn stop_runs(runs: Vec<String>) {
+    if runs.is_empty() {
+        return;
+    }
+    // one-shot: each run of this project's messages is stopped once.
+    std::thread::spawn(move || {
+        for run in runs {
+            if let Err(e) = crate::node_local::stop_agent(&crate::store::home(), &run) {
+                eprintln!("yoke: stopping an agent for a project this Mac left: {e}");
+            }
+        }
+    });
+}
+
 /// The node's id for the run that answers message `id` of `room`. The room is in it, so no other
 /// project's host can name this message and be given its answer.
 fn run_id(room: &str, id: &str) -> String {
@@ -344,6 +362,38 @@ impl GuestRoom {
             .collect()
     }
 
+    /// Take in the messages `from`, another copy of this project, holds for this person's agents, and
+    /// the ones that ended there. What was here before, for `put_asks_back`.
+    pub(super) fn take_asks(&mut self, from: &GuestRoom) -> KeptAsks {
+        let was = (
+            self.j.asks.clone(),
+            self.j.asks_ended.clone(),
+            self.j.own_asks.clone(),
+        );
+        for a in &from.j.asks {
+            let id = &a.ask.id;
+            if !self.j.asks_ended.contains(id) && !self.j.asks.iter().any(|b| b.ask.id == *id) {
+                let mut a = a.clone();
+                // Not said on this room's connection yet.
+                a.untell();
+                self.j.asks.push(a);
+            }
+        }
+        for id in &from.j.asks_ended {
+            if !self.j.asks_ended.contains(id) {
+                self.j.asks_ended.push(id.clone());
+            }
+        }
+        let over = self.j.asks_ended.len().saturating_sub(ENDED_KEPT);
+        self.j.asks_ended.drain(..over);
+        self.j.own_asks.extend(from.j.own_asks.iter().cloned());
+        was
+    }
+
+    pub(super) fn put_asks_back(&mut self, was: KeptAsks) {
+        (self.j.asks, self.j.asks_ended, self.j.own_asks) = was;
+    }
+
     /// The messages this person's window lists: the ones waiting for them or under way.
     pub(super) fn ask_views(&self) -> Vec<AskView> {
         (self.j.asks.iter())
@@ -461,7 +511,7 @@ impl Guest {
             return Err(OFFERS_STOPPED.into());
         }
         self.with(room, |r| r.answer_held(ask, yes))??;
-        self.wake();
+        self.wake(room);
         Ok(())
     }
 }
