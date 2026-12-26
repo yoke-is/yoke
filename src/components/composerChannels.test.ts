@@ -321,7 +321,7 @@ describe("spoken words, when their channel goes", () => {
     const took = async (a: Send) => ({ type: "sent", id: "m1", at: Date.now(), text: a.text, to: "p", label: "Builder", cook: "codex-1" });
     beforeEach(async () => {
       app.state.role = "host";
-      app.state.joined = null;
+      app.state.joined = [];
       app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }, { name: "codex-1", role: "eng", state: "busy", active: "t9" }] }]]);
       panel.channelsOf("p");
       await vi.advanceTimersByTimeAsync(10);
