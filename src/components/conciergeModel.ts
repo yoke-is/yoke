@@ -2,7 +2,7 @@
 
 import { state } from "../app";
 import { h } from "../dom";
-import { plainSentence } from "../logic";
+import { isUnconfirmed, plainSentence } from "../logic";
 import { isGuestIn } from "../role";
 import type { Call } from "../settings";
 import { settingsHelp } from "../settingsDetails";
@@ -59,13 +59,24 @@ export function conciergeModelSection(call: Call): HTMLElement | null {
     // Disabling it drops the keyboard's place, so that is put back.
     const focused = document.activeElement === select;
     select.disabled = true;
+    note.textContent = "Restarting the Concierge on it. This can take a minute…";
     try {
-      await call("set_concierge_model", { id: p.id, pick });
+      const switched = await call<"done" | "pending" | "down">("set_concierge_model", { id: p.id, pick });
       chosen = pick;
-      note.textContent = `Saved for ${p.name}. Its Concierge doesn't switch to it yet.`;
+      const label = LABELS[pick] ?? pick;
+      note.textContent = switched === "pending"
+        ? `${p.name}'s Concierge is still restarting on ${label}.`
+        : switched === "down"
+        ? `${p.name}'s Concierge is set to ${label}, but it isn't running. It will use it once it's started.`
+        : `${p.name}'s Concierge now runs on ${label}.`;
     } catch (e) {
+      // Nothing is shown as in force when nobody can say what is.
+      const unsure = isUnconfirmed(e);
+      if (unsure) chosen = "";
       select.value = chosen;
-      note.textContent = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't save that." });
+      note.textContent = unsure
+        ? "Yoke can't tell which model the Concierge is on now. Pick one again to be sure."
+        : plainSentence(call, e, { from: "the project's Mac", failed: "Yoke couldn't change the Concierge's model." });
     }
     select.disabled = false;
     if (focused) select.focus({ preventScroll: true });
@@ -80,6 +91,6 @@ export function conciergeModelSection(call: Call): HTMLElement | null {
     note,
     again,
     shared,
-    settingsHelp(`The model you want for ${p.name}'s Concierge. Yoke only saves the choice for now: the Concierge keeps running as it is. Each project keeps its own choice, except that projects with the same Concierge share one. What can't run on the project's Mac is greyed out, with the reason.`),
+    settingsHelp(`The model ${p.name}'s Concierge runs on. Picking another restarts the Concierge right away. It keeps its conversation and the messages waiting for it, and carries on with what it was doing. Each project keeps its own choice, except that projects with the same Concierge share one. What can't run on the project's Mac is greyed out, with the reason.`),
   );
 }
