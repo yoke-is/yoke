@@ -867,12 +867,13 @@ pub fn must_be_in(home: &Path, project: &str, agent: &str) -> Result<(), String>
     }
 }
 
-/// The ids and names of this Mac's node agents in `project` that may still run.
+/// The ids and names of this Mac's node agents in `project` that may still run, or why the node
+/// didn't say, as [`live_agents`] tells it.
 pub fn running_in(home: &Path, project: &str) -> Result<Vec<(String, String)>, String> {
     let text = |a: &Value, key: &str| a[key].as_str().unwrap_or_default().to_string();
-    Ok(list_agents(home, project)?
+    Ok(live_agents(home)?
         .iter()
-        .filter(|a| !ended(a))
+        .filter(|a| a["project"] == project)
         .map(|a| (text(a, "id"), text(a, "name")))
         .collect())
 }
@@ -1421,6 +1422,14 @@ mod tests {
         // With no node running there are none.
         let none = tempfile::tempdir().unwrap();
         assert_eq!(running_in(none.path(), "shared"), Ok(Vec::new()));
+        // One that died can have left some running.
+        let dead = tempfile::tempdir().unwrap();
+        let h = dead.path();
+        std::fs::create_dir_all(contract::dir(h)).unwrap();
+        drop(UnixListener::bind(contract::dir(h).join(contract::CALL_SOCKET)).unwrap());
+        std::fs::create_dir_all(plist_of(h).parent().unwrap()).unwrap();
+        std::fs::write(plist_of(h), "").unwrap();
+        assert_eq!(running_in(h, "shared"), Err(NOT_RUNNING.into()));
     }
 
     #[test]
