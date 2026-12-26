@@ -105,8 +105,9 @@ describe("the phone's chat", () => {
 
 describe("a message's Markdown on the phone", () => {
   it("shows markup as text and a link's address, with nothing to tap", () => {
-    const el = phoneMarkdown("**Done** <img src=x>\n\n- [the PR](https://example.com/1)\n- https://yoke.is");
+    const el = phoneMarkdown("**Done** ~~later~~ <img src=x>\n\n- [the PR](https://example.com/1)\n- https://yoke.is");
     expect(el.querySelector("strong")!.textContent).toBe("Done");
+    expect(el.querySelector("del")!.textContent).toBe("later");
     expect(el.querySelector("img, a")).toBeNull();
     expect([...el.querySelectorAll("li")].map((l) => l.textContent)).toEqual(["the PR (https://example.com/1)", "https://yoke.is"]);
   });

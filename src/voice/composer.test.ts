@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VoiceBackend, VoiceEvent } from "./backend";
 import { createVoiceComposer as makeComposer } from "./composer";
+import { parseMarkdown } from "../markdown";
 import { stopped } from "../stopSignal";
 import { SPEAK_TIP } from "./present";
 import { ROOM_NOTICE } from "./controller";
@@ -489,6 +490,598 @@ describe("the composer in a narrow window", () => {
       style.remove();
       vc.el.remove();
     }
+  });
+});
+
+describe("the format buttons", () => {
+  const mountRow = async () => {
+    const backend = { status: async () => ({ available: false }), onEvent: async () => () => {} } as unknown as VoiceBackend;
+    const vc = createVoiceComposer({ send: () => {}, backend, format: true, prefs: { get: () => null, set: () => {} } });
+    document.body.append(vc.el);
+    await flush();
+    return { vc, buttons: () => [...vc.el.querySelectorAll<HTMLButtonElement>(".vc-format button")] };
+  };
+
+  it("are off with the box", async () => {
+    const { vc, buttons } = await mountRow();
+    expect(buttons().map((b) => b.disabled)).toEqual(Array(7).fill(false));
+    vc.setDisabled(true);
+    expect(buttons().map((b) => b.disabled)).toEqual(Array(7).fill(true));
+  });
+
+  it("hold the send countdown on every press, one that changes nothing too", async () => {
+    const { vc, buttons } = await mountRow();
+    const held = vi.spyOn(vc.controller, "gesture");
+    const box = vc.el.querySelector<TextBox>(".vc-text")!;
+    box.focus();
+    box.value = "`code`";
+    box.setSelectionRange(2, 4);
+    buttons()[0].click();
+    expect(box.value).toBe("`code`");
+    expect(held).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a format still on, or left by the caret, without a space beside its mark", async () => {
+    const sent: string[] = [];
+    const backend = { status: async () => ({ available: false }), onEvent: async () => () => {} } as unknown as VoiceBackend;
+    const vc = createVoiceComposer({ send: (words) => void sent.push(words), backend, format: true, prefs: { get: () => null, set: () => {} } });
+    document.body.append(vc.el);
+    await flush();
+    const box = vc.el.querySelector<TextBox>(".vc-text")!;
+    const bold = vc.el.querySelector<HTMLButtonElement>(".vc-format button")!;
+    const type = (words: string) => {
+      const at = box.selectionStart!;
+      box.setRangeText(words, at, at, "end");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const send = async () => {
+      vc.controller.sendNow();
+      await flush();
+    };
+    bold.click();
+    type("ship it ");
+    await send();
+    bold.click();
+    type("Owner: ");
+    box.setSelectionRange(box.value.length, box.value.length);
+    type("Sam");
+    await send();
+    // Marks typed by hand go as written.
+    type("rm **/a **/b");
+    box.setSelectionRange(8, 8);
+    await send();
+    expect(sent).toEqual(["**ship it**", "**Owner:** Sam", "rm **/a **/b"]);
+    // Undo and Redo bring back where a format ends with the words, however they were changed.
+    const key = (k: string, shiftKey = false) => box.dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey, ctrlKey: true, bubbles: true, cancelable: true }));
+    const italic = vc.el.querySelectorAll<HTMLButtonElement>(".vc-format button")[1];
+    const changes: [string, () => void][] = [
+      ["a second format", () => italic.click()],
+      ["a second format and much typing", () => (italic.click(), Array.from({ length: 150 }, () => type("a ")))],
+      ["all deleted", () => (box.setSelectionRange(0, box.value.length), box.setRangeText("", 0, box.value.length, "end"))],
+      ["cut back", () => box.setRangeText("", 0, 9, "end")],
+    ];
+    for (const [change, make] of changes) {
+      bold.click();
+      type("mend it ");
+      const whole = box.value;
+      make();
+      const after = box.value;
+      expect(after, change).not.toBe(whole);
+      for (let n = 0; box.value !== whole && n < 200; n++) key("z");
+      expect(box.value, change).toBe(whole);
+      key("z", true);
+      key("z");
+      await send();
+      expect(sent.at(-1), change).toBe("**mend it**");
+    }
+    // An accent or word being composed leaves the step before it as it was.
+    for (const composed of ["é", "かな"]) {
+      bold.click();
+      type("mend it ");
+      const [whole, caret] = [box.value, box.selectionStart!];
+      box.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      const words = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+      let left = caret;
+      let node = words.nextNode() as Text;
+      while (left > node.data.length) {
+        left -= node.data.length;
+        node = words.nextNode() as Text;
+      }
+      node.insertData(left, composed);
+      box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertCompositionText" }));
+      box.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: composed }));
+      expect(box.value).toBe(`${whole.slice(0, caret)}${composed}${whole.slice(caret)}`);
+      key("z");
+      expect(box.value).toBe(whole);
+      await send();
+      expect(sent.at(-1), composed).toBe("**mend it**");
+    }
+    // So does the step a press made itself.
+    bold.click();
+    type("mend it ");
+    italic.click();
+    const pressed = box.value;
+    type("x");
+    key("z");
+    expect(box.value).toBe(pressed);
+    await send();
+    expect(sent.at(-1)).toBe("**mend it**");
+    // A list keeps following the format it is turned on beside, or in, or below.
+    const list = [...vc.el.querySelectorAll<HTMLButtonElement>(".vc-format button")].find((b) => /bullet/i.test(b.getAttribute("aria-label") ?? b.title))!;
+    const labelled = (rest: string) => {
+      bold.click();
+      type("Owner: ");
+      box.setSelectionRange(box.value.length, box.value.length);
+      type(rest);
+    };
+    labelled("Sam");
+    list.click();
+    await send();
+    expect(sent.at(-1)).toBe("- **Owner:** Sam");
+    bold.click();
+    type("ship it ");
+    list.click();
+    await send();
+    expect(sent.at(-1)).toBe("- **ship it** ".trim());
+    type("- one\n");
+    labelled("Sam");
+    box.setSelectionRange(5, 5);
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
+    await send();
+    expect(sent.at(-1)).toBe("- one\n- \n**Owner:** Sam");
+    // Cleared words take the marks around them along, and one Undo brings all of it back.
+    const remove = (from: number, to: number, put = "") => {
+      box.focus();
+      box.setSelectionRange(from, to);
+      document.getSelection()!.getRangeAt(0).deleteContents();
+      document.getSelection()!.collapseToStart();
+      if (put) {
+        document.getSelection()!.getRangeAt(0).insertNode(document.createTextNode(put));
+        document.getSelection()!.collapseToEnd();
+      }
+      box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: put ? "insertText" : "deleteContentBackward" }));
+    };
+    bold.click();
+    type("ship it");
+    const full = box.value;
+    remove(0, 9);
+    expect(box.value).toBe("");
+    key("z");
+    expect(box.value).toBe(full);
+    while (box.selectionStart) remove(box.selectionStart - 1, box.selectionStart);
+    type("hello");
+    await send();
+    expect(sent.at(-1)).toBe("hello");
+    // A format ended after a space, or left and tidied by the next press, is still whole.
+    bold.click();
+    type("ok ");
+    bold.click();
+    expect(box.value).toBe("**ok** ");
+    remove(2, 7);
+    expect(box.value).toBe("");
+    bold.click();
+    type("ok ");
+    box.setSelectionRange(7, 7);
+    type("so ");
+    italic.click();
+    expect(box.value).toBe("**ok** so **");
+    remove(0, 3);
+    expect(box.value).toBe("k so **");
+    remove(0, 7);
+    // Every format a press puts on a selection is followed: one on each line, or beside a space.
+    const pick = async (words: string, from: number, to: number, press: HTMLButtonElement, was: string) => {
+      box.setRangeText(words, 0, box.value.length, "end");
+      box.setSelectionRange(from, to);
+      press.click();
+      expect(box.value).toBe(was);
+    };
+    await pick("one\ntwo", 0, 7, bold, "**one**\n**two**");
+    remove(4, 12);
+    expect(box.value).toBe("ono");
+    await pick("ship it now", 0, 8, bold, "**ship it** now");
+    remove(8, 10);
+    expect(box.value).toBe("ship i now");
+    await pick("one\ntwo", 0, 7, bold, "**one**\n**two**");
+    box.setSelectionRange(5, 5);
+    type(" more ");
+    await send();
+    expect(sent.at(-1)).toBe("**one more** \n**two**");
+    // A list put on them all moves each one's marks along.
+    await pick("one\ntwo", 0, 7, bold, "**one**\n**two**");
+    list.click();
+    expect(box.value).toBe("- **one**\n- **two**");
+    box.setSelectionRange(7, 7);
+    type(" more ");
+    await send();
+    expect(sent.at(-1)).toBe("- **one more** \n- **two**");
+    for (const [one, two] of [[bold, italic], [italic, bold]]) {
+      box.setRangeText("ship", 0, box.value.length, "end");
+      box.setSelectionRange(0, 4);
+      one.click();
+      two.click();
+      expect(box.value).toBe("***ship***");
+      remove(6, 10);
+      expect(box.value).toBe("shi");
+      expect(box.selectionStart).toBe(3);
+      box.setRangeText("one\ntwo", 0, box.value.length, "end");
+      box.setSelectionRange(0, 7);
+      one.click();
+      two.click();
+      expect(box.value).toBe("***one***\n***two***");
+      remove(5, 19);
+      expect(box.value).toBe("on");
+      remove(0, 2);
+    }
+    // Two formats turned on with no words yet go together, whichever came first.
+    for (const [one, two] of [[bold, italic], [italic, bold]]) {
+      one.click();
+      two.click();
+      expect(box.value).toBe("******");
+      while (box.selectionStart) remove(box.selectionStart - 1, box.selectionStart);
+      expect(box.value).toBe("");
+    }
+    // Turning a second format on right after a word keeps where the first one ends.
+    bold.click();
+    type("ok");
+    italic.click();
+    expect(box.value).toBe("**ok****");
+    await send();
+    expect(sent.at(-1)).toBe("**ok**");
+    // So is each half of one a new line split, and both of two moved by a space typed first.
+    bold.click();
+    type("one two");
+    box.setSelectionRange(6, 6);
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
+    expect(box.value).toBe("**one**\n**two**");
+    remove(9, 10);
+    expect(box.value).toBe("**one**\ntwo");
+    remove(6, 8);
+    expect(box.value).toBe("onetwo");
+    remove(0, 6);
+    bold.click();
+    italic.click();
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+    expect(box.value).toBe(" ******");
+    remove(1, 4);
+    expect(box.value).toBe(" ");
+    bold.click();
+    italic.click();
+    while (box.selectionStart) remove(box.selectionStart - 1, box.selectionStart);
+    expect(box.value).toBe("");
+    // So do words typed over.
+    bold.click();
+    type("ship it");
+    remove(0, 6, "s");
+    expect(box.value).toBe("s it");
+    await send();
+    // Marks typed inside one that is on are part of its words.
+    bold.click();
+    for (const c of "a *b* ") type(c);
+    await send();
+    expect(sent.at(-1)).toBe("**a *b***");
+    // A list turned on beside marks typed by hand leaves them as written.
+    type("delete **/a **/b");
+    box.setSelectionRange(12, 12);
+    list.click();
+    await send();
+    expect(sent.at(-1)).toBe("- delete **/a **/b");
+    // So do a space and a new line typed among them.
+    const typed = (k: string, more: KeyboardEventInit = {}) => {
+      const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...more });
+      box.dispatchEvent(e);
+      if (!e.defaultPrevented) type(k === "Enter" ? "\n" : k);
+    };
+    type("*.js");
+    box.setSelectionRange(0, 0);
+    type("*");
+    typed(" ");
+    await send();
+    expect(sent.at(-1)).toBe("* *.js");
+    type("delete *.js *.ts");
+    box.setSelectionRange(12, 12);
+    typed("Enter", { shiftKey: true });
+    await send();
+    expect(sent.at(-1)).toBe("delete *.js \n*.ts");
+    type("- delete *.ts *.js");
+    box.setSelectionRange(14, 14);
+    typed("Enter", { shiftKey: true });
+    for (const c of "also *.css ") typed(c);
+    await send();
+    expect(sent.at(-1)).toBe("- delete *.ts \n- also *.css *.js");
+    // Another conversation's draft comes back with nothing left to follow.
+    bold.click();
+    type("Owner: ");
+    box.setSelectionRange(box.value.length, box.value.length);
+    type("Sam");
+    expect(await vc.controller.handOff()).toBe("**Owner:** Sam");
+    vc.el.remove();
+  });
+
+  it("sends words typed after a code block's fence on a line of their own, where they show", async () => {
+    const sent: string[] = [];
+    const backend = { status: async () => ({ available: false }), onEvent: async () => () => {} } as unknown as VoiceBackend;
+    const vc = createVoiceComposer({ send: (words) => void sent.push(words), backend, format: true, prefs: { get: () => null, set: () => {} } });
+    document.body.append(vc.el);
+    await flush();
+    const box = vc.el.querySelector<TextBox>(".vc-text")!;
+    for (const [draft, want] of [
+      ["```\nnpm ci\n``` then tell me", "```\nnpm ci\n```\nthen tell me"],
+      ["> ```\n> a\n> ```docs\nb", "> ```\n> a\n> ```\n> docs\nb"],
+      ["```\na\n```b\n~~~\nc\n~~~ d", "```\na\n```\nb\n~~~\nc\n~~~\nd"],
+      ["```js\na\n```", "```js\na\n```"],
+      // A name there was no mention in the box, so it isn't made one on the way out.
+      ["```\na\n``` @app look", "```\na\n``` @app look"],
+      ["```\na\n``` then this\n```\nb\n``` @app look", "```\na\n```\nthen this\n```\nb\n``` @app look"],
+      ["```\na\n````", "```\na\n````"],
+      // What a block was pasted with stays on its opening line. Only words no language has go above.
+      ['```js title="a b" twoslash\na\n```', '```js title="a b" twoslash\na\n```'],
+      ["```{r, echo=FALSE}\na\n```", "```{r, echo=FALSE}\na\n```"],
+      ["```これを実行してください\nnpm ci\n``` then this", "これを実行してください\n```\nnpm ci\n```\nthen this"],
+      ["> ``` 実行 `a`\n> a\n> ```", "> 実行 `a`\n> ```\n> a\n> ```"],
+      ["~~~実行\na\n~~~\nand\n```次\nb\n```", "実行\n~~~\na\n~~~\nand\n次\n```\nb\n```"],
+      ["```@実行\na\n```", "```@実行\na\n```"],
+      ["```title=図\na\n```", "```title=図\na\n```"],
+      ["```js // déjà vu\na\n```", "```js // déjà vu\na\n```"],
+      ["```\nnever closed", "```\nnever closed"],
+    ]) {
+      sent.length = 0;
+      box.setRangeText(draft, 0, box.value.length, "end");
+      vc.controller.sendNow();
+      await flush();
+      expect(sent).toEqual([want]);
+    }
+    // Typed there, they go to the next line at once, and one Undo takes them back out.
+    const put = (words: string) => {
+      box.focus();
+      const at = document.getSelection()!.getRangeAt(0);
+      at.insertNode(document.createTextNode(words));
+      document.getSelection()!.collapseToEnd();
+      box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+    };
+    for (const [draft, words, now] of [
+      ["```\nnpm ci\n```", "t", "```\nnpm ci\n```\nt"],
+      ["```\nnpm ci\n``` ", "@app", "```\nnpm ci\n```\n@app"],
+      ["> ```\n> a\n> ```", "t", "> ```\n> a\n> ```\n> t"],
+      ["```\nnpm ci\n```", " ", "```\nnpm ci\n``` "],
+      ["```", "js", "```js"],
+    ]) {
+      box.setRangeText(draft, 0, box.value.length, "end");
+      put(words);
+      expect(box.value).toBe(now);
+      expect(box.selectionStart).toBe(now.length);
+      expect(box.selectionEnd).toBe(now.length);
+      if (now === draft + words) continue;
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }));
+      expect(box.value).toBe(draft);
+    }
+    // Anywhere on a closed block's fences, words get a line of their own and the fence stays whole:
+    // above the opening one, where the chat reads only a language, and below the closing one.
+    for (const [draft, words, now] of [
+      ["```Run¦\nnpm ci\n```", " t", "Run t¦\n```\nnpm ci\n```"],
+      ["```App¦\nnpm ci\n```", ",", "App,¦\n```\nnpm ci\n```"],
+      ["```¦\nnpm ci\n```", "@", "@¦\n```\nnpm ci\n```"],
+      ["Hi\n> ``` Run¦\n> a\n> ```", " t", "Hi\n> Run t¦\n> ```\n> a\n> ```"],
+      // What a block was pasted with can be edited in place.
+      ['```js title="a¦.js"\na\n```', "b", '```js title="ab¦.js"\na\n```'],
+      ["```rust,ign¦\na\n```", "o", "```rust,igno¦\na\n```"],
+      ["```¦\nnpm ci\n```", "c++", "```c++¦\nnpm ci\n```"],
+      ["```js¦\nnpm ci\n```", " ", "```js ¦\nnpm ci\n```"],
+      // Right before the fence, they would break the block.
+      ["Hi\n¦```sh\nnpm ci\n```", "R", "Hi\nR¦\n```sh\nnpm ci\n```"],
+      ["> ¦```\n> a\n> ```", "R", "> R¦\n> ```\n> a\n> ```"],
+      ["¦```\nnpm ci\n```", "`", "`¦\n```\nnpm ci\n```"],
+      ["```¦\nnpm ci\n```", "`", "`¦\n```\nnpm ci\n```"],
+      ["``¦`\nls\n```", "R", "R¦\n```\nls\n```"],
+      ["```\nnpm ci\n```¦", "`", "```\nnpm ci\n```\n`¦"],
+      ["```\nls\n``¦`", "t", "```\nls\n```\nt¦"],
+      ["```\nls\n``¦`", " ", "```\nls\n```\n¦"],
+      ["> ```\n> ls\n> `¦``\nb", "t", "> ```\n> ls\n> ```\n> t¦\nb"],
+      ["```\nnpm ci\n\n¦```", "t", "```\nnpm ci\n\n```\nt¦"],
+      ["```\nnpm ci\n¦```", "npm test\n", "```\nnpm ci\nnpm test\n¦```"],
+      ["¦> ```\n> a\n> ```", "R", "> R¦\n> ```\n> a\n> ```"],
+      ["¦```\na\n```", ">", ">¦```\na\n```"],
+      ["```¦\nnpm ci\n```", "Please run:\nthen tell me", "Please run:\nthen tell me¦\n```\nnpm ci\n```"],
+      ["```¦\nnpm ci\n```", "Please run:\n", "Please run:¦\n```\nnpm ci\n```"],
+      ["```Olá¦\nnpm ci\n```", " ", "Olá ¦\n```\nnpm ci\n```"],
+      ["```js déjà¦\nnpm ci\n```", " x", "```js déjà x¦\nnpm ci\n```"],
+      ["¦```\nnpm ci\n```", " ", " ¦```\nnpm ci\n```"],
+      ["¦```\nnpm ci", "R", "R¦```\nnpm ci"],
+      ["Hi```¦\nnpm ci\n```", "j", "Hi```j¦\nnpm ci\n```"],
+      ["¦```a``` and\n```", "x", "x¦```a``` and\n```"],
+      // A block being closed further down keeps what its opening line already held.
+      ["```js title\nnpm ci¦\n```", " x", "```js title\nnpm ci x¦\n```"],
+      ["¦```js title\nnpm ci\n```", " ", " ¦```js title\nnpm ci\n```"],
+      // Unclosed, it is still being written; and code pasted with more than a language stays whole.
+      ["```js¦\nnpm ci", " t", "```js t¦\nnpm ci"],
+      ["¦", '```js title="a"\nnpm ci\n```', '```js title="a"\nnpm ci\n```¦'],
+    ]) {
+      const [text, at] = [draft.replace("¦", ""), draft.indexOf("¦")];
+      box.setRangeText(text, 0, box.value.length, "end");
+      box.setSelectionRange(at, at);
+      put(words);
+      expect(`${box.value.slice(0, box.selectionStart)}¦${box.value.slice(box.selectionEnd)}`).toBe(now);
+      if (now.replace("¦", "") === text.slice(0, at) + words + text.slice(at)) continue;
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }));
+      expect(box.value).toBe(text);
+    }
+    vc.el.remove();
+  });
+
+  it("gives words an input method puts on a code block's fences a line of their own", async () => {
+    const backend = { status: async () => ({ available: false }), onEvent: async () => () => {} } as unknown as VoiceBackend;
+    const vc = createVoiceComposer({ send: () => {}, backend, format: true, prefs: { get: () => null, set: () => {} } });
+    document.body.append(vc.el);
+    await flush();
+    const box = vc.el.querySelector<TextBox>(".vc-text")!;
+    for (const [draft, words, now] of [
+      ["¦```\nnpm ci\n```", "É", "É¦\n```\nnpm ci\n```"],
+      ["``¦`\nls\n```", "É", "É¦\n```\nls\n```"],
+      ["```\nnpm ci\n\n¦```", "これを", "```\nnpm ci\n\n```\nこれを¦"],
+      ["```\nn¦pm ci\n```", "é", "```\nné¦pm ci\n```"],
+    ]) {
+      const [text, at] = [draft.replace("¦", ""), draft.indexOf("¦")];
+      box.setRangeText(text, 0, box.value.length, "end");
+      box.focus();
+      box.setSelectionRange(at, at);
+      box.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+      const node = document.createTextNode("´");
+      document.getSelection()!.getRangeAt(0).insertNode(node);
+      box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertCompositionText", isComposing: true }));
+      node.data = words;
+      document.getSelection()!.collapse(node, words.length);
+      box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromComposition", isComposing: true }));
+      box.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: words }));
+      expect(`${box.value.slice(0, box.selectionStart)}¦${box.value.slice(box.selectionEnd)}`).toBe(now);
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }));
+      expect(box.value).toBe(text);
+    }
+    vc.el.remove();
+  });
+
+  it("leaves an empty last list item out of what is sent", async () => {
+    const sent: string[] = [];
+    const backend = { status: async () => ({ available: false }), onEvent: async () => () => {} } as unknown as VoiceBackend;
+    const vc = createVoiceComposer({ send: (words) => void sent.push(words), backend, format: true, prefs: { get: () => null, set: () => {} } });
+    document.body.append(vc.el);
+    await flush();
+    const box = vc.el.querySelector<TextBox>(".vc-text")!;
+    for (const [draft, want] of [
+      ["- milk\n- ", "- milk"],
+      ["1. milk\n2. ", "1. milk"],
+      ["1) milk\n2) ", "1) milk"],
+      ["* milk\n* ", "* milk"],
+      ["> - milk\n> - ", "> - milk"],
+      ["Here is the plan\n- ", "Here is the plan"],
+      ["1. milk\n- ", "1. milk"],
+      ["- ", "-"],
+      ["\n- ", "-"],
+      ["Which year?\n2024. ", "Which year?\n2024."],
+      ["1. How many?\n12. ", "1. How many?\n12."],
+      ["- milk\n- eggs", "- milk\n- eggs"],
+      ["1 -", "1 -"],
+    ]) {
+      sent.length = 0;
+      box.setRangeText(draft, 0, box.value.length, "end");
+      vc.controller.sendNow();
+      await flush();
+      expect(sent).toEqual([want]);
+    }
+    // Words kept for later stay as they were typed.
+    box.setRangeText("- milk\n- ", 0, box.value.length, "end");
+    expect(await vc.controller.handOff()).toBe("- milk\n- ");
+    vc.el.remove();
+  });
+
+  it("sends whatever a person does with them with no word lost and no mark showing", async () => {
+    const sent: string[] = [];
+    const backend = { status: async () => ({ available: false }), onEvent: async () => () => {} } as unknown as VoiceBackend;
+    const vc = createVoiceComposer({ send: (words) => void sent.push(words), backend, format: true, prefs: { get: () => null, set: () => {} } });
+    document.body.append(vc.el);
+    await flush();
+    const box = vc.el.querySelector<TextBox>(".vc-text")!;
+    const buttons = [...vc.el.querySelectorAll<HTMLButtonElement>(".vc-format button")].filter((b) => !/code/i.test(b.getAttribute("aria-label") ?? b.title));
+    expect(buttons).toHaveLength(5);
+    const key = (k: string, more: KeyboardEventInit = {}) => {
+      const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...more });
+      box.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    const type = (words: string) => {
+      for (const c of words) {
+        if (c === " " && key(" ")) continue;
+        const at = box.selectionStart;
+        box.setRangeText(c, at, at, "end");
+      }
+    };
+    let seed = 41;
+    const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const erase = (n: number) => {
+      const at = box.selectionStart;
+      if (!at) return;
+      box.focus();
+      box.setSelectionRange(Math.max(0, at - n), at);
+      document.getSelection()!.getRangeAt(0).deleteContents();
+      document.getSelection()!.collapseToStart();
+      box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }));
+    };
+    // The words are letters and a number: marks, list markers and spaces aside.
+    const wordsIn = (text: string) => text.replace(/\d+\.|[-*_~\s]/g, "");
+    const shown: string[] = [];
+    for (let i = 0; i < 150; i++) {
+      let said = "";
+      const did: string[] = [];
+      const steps = 3 + next(6);
+      for (let k = 0; k < steps; k++) {
+        const r = next(16);
+        if (r < 5) {
+          const word = `${next(4) ? "" : " "}w${k}${next(3) ? " " : ""}`;
+          type(word);
+          said += word.trim();
+          did.push(word);
+        } else if (r < 9) {
+          const b = buttons[next(buttons.length)];
+          const before = box.value;
+          b.click();
+          did.push(b.getAttribute("aria-label") ?? b.title);
+          // A press that only steps out of a format is no step of Undo.
+          if (box.value !== before && !next(3)) {
+            key("z", { ctrlKey: true });
+            did.push("undo");
+            if (next(2)) {
+              key("z", { ctrlKey: true, shiftKey: true });
+              did.push("redo");
+            }
+          }
+        } else if (r < 11) {
+          box.setSelectionRange(box.value.length, box.value.length);
+          did.push("end");
+        } else if (r > 13) {
+          const at = [...box.value.matchAll(/w\d/g)].map((m) => m.index);
+          if (!at.length) continue;
+          const [a, z] = [at[next(at.length)], at[next(at.length)]].sort((x, y) => x - y);
+          box.setSelectionRange(a, z + 2 + (box.value[z + 2] === " " ? next(2) : 0));
+          const b = buttons[next(buttons.length)];
+          b.click();
+          box.setSelectionRange(box.value.length, box.value.length);
+          did.push(`${b.getAttribute("aria-label") ?? b.title} on ${a}-${z}`);
+        } else if (r < 12) {
+          if (!key("Enter", { shiftKey: true })) type("\n");
+          did.push("line");
+        } else {
+          const n = 1 + next(6);
+          erase(n);
+          did.push(`erase ${n}`);
+          said = wordsIn(box.value);
+        }
+      }
+      if (!said || next(2)) {
+        type("last");
+        said += "last";
+      }
+      const draft = box.value;
+      vc.controller.sendNow();
+      await flush();
+      // A list turned on with no words yet is only its marker: a number's stays, and a bullet's when
+      // it is the whole message.
+      const got = (sent.at(-1) ?? "").replace(/(^|\n) *\d+\.$|^\s*-$/, "");
+      const words = parseMarkdown(got).map((b) => JSON.stringify(b)).join();
+      if (/[*_~]/.test(words) || wordsIn(got) !== said) shown.push(`${did.join("|")}: ${draft} => ${got}`);
+    }
+    expect(shown).toEqual([]);
+    vc.el.remove();
+  }, 30_000);
+
+  it("stop following the caret once the composer is gone", async () => {
+    const off = vi.spyOn(document, "removeEventListener");
+    const on = vi.spyOn(document, "addEventListener");
+    const { vc } = await mountRow();
+    const added = on.mock.calls.filter(([type]) => type === "selectionchange").map(([, heard]) => heard);
+    vc.destroy();
+    expect(added.length).toBeGreaterThan(0);
+    const gone = off.mock.calls.filter(([type]) => type === "selectionchange").map(([, heard]) => heard);
+    for (const heard of added) expect(gone).toContain(heard);
+    on.mockRestore();
+    off.mockRestore();
   });
 });
 

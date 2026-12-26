@@ -143,6 +143,29 @@ describe("the thread panel", () => {
     expect(target(birch, answer("a", 2, "This one."), asks, { ...post, id: "g", at: 7 }), "past what came after it").toBe("posted|f");
   });
 
+  it("judges a format in a thread by the agent the thread is with, before it has answered", async () => {
+    const real = await vi.importActual<typeof import("../voice/composer")>("../voice/composer");
+    let goesTo = (_: string): string => "unset";
+    vi.doMock("../voice/composer", () => ({ ...real, createVoiceComposer: (o: Parameters<typeof real.createVoiceComposer>[0]) => {
+      goesTo = o.goesTo ?? goesTo;
+      return real.createVoiceComposer(o);
+    } }));
+    try {
+      const { chat, to } = await start();
+      const now = Date.now();
+      const own = (name: string) => ({ cook: name, label: name });
+      app.state.status.set("p", { agents: ["birch", "hazel"].map((name) => ({ name, role: "eng", state: "idle", backend: "claude" })) });
+      // Hazel's question is the newest thing in the project, so a message in the channel would answer it.
+      chat.threads.set("p", [sent("a", now - 9000, "Which logo?", own("birch")), sent("h", now - 7000, "Fix it", own("hazel")), answer("h", now - 5000, "Which branch?")] as never);
+      await to("a");
+      write("Use the blue one.");
+      expect(document.querySelector(".composer-to")?.textContent).toBe("Goes to birch");
+      expect(goesTo("Use the blue one.").split("\n").filter(Boolean)).toEqual(["birch"]);
+    } finally {
+      vi.doUnmock("../voice/composer");
+    }
+  });
+
   it("sends what is written under a post to the agent the thread is with, before it has answered", async () => {
     const { chat, draw, to } = await start();
     const now = Date.now();

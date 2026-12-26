@@ -25,6 +25,7 @@ import {
   setArmed,
   type AutoSendState,
 } from "./upstream/autoSendTimer";
+import { endsInFence } from "./formatLogic";
 import { SEND_FAILED, toVoiceError, type MicAuth, type Unchecked, type VoiceBackend, type VoiceError, type VoiceEvent } from "./backend";
 
 export type Mode = "send" | "ptt" | "speak";
@@ -115,6 +116,8 @@ export interface ControllerOptions {
   /** The id of the thread a send goes to now, which the voice log names on the line of a
    *  countdown or push-to-talk release that sends, so the message can be found after. */
   thread?: () => string | undefined;
+  /** The draft as it is sent, when that isn't quite as it stands (spaces beside a format's marker), or as it is kept for later when the person leaves it unsent. */
+  asSent?: (draft: string, to: "send" | "keep") => string;
 }
 
 const MODE_KEY = "yoke.voice.mode";
@@ -239,6 +242,7 @@ export function joinTranscript(draft: string, text: string): string {
   const t = text.trim();
   if (!t) return draft;
   if (!draft.trim()) return t;
+  if (endsInFence(draft)) return `${draft.trimEnd()}\n${t}`;
   return /\s$/.test(draft) ? draft + t : `${draft} ${t}`;
 }
 
@@ -277,7 +281,7 @@ export class VoiceController {
   private destroyed = false;
 
   constructor(opts: ControllerOptions) {
-    this.o = { now: () => Date.now(), ...opts, inFront: opts.inFront ?? (() => true) };
+    this.o = { now: () => Date.now(), asSent: (draft) => draft, ...opts, inFront: opts.inFront ?? (() => true) };
     this.roomReplies = opts.roomReplies ?? { at: [] };
     const mode = (opts.prefs?.get(MODE_KEY) as Mode | null) ?? "send";
     this.s = {
@@ -618,7 +622,7 @@ export class VoiceController {
     } finally {
       this.handingOff = false;
     }
-    const draft = this.s.draft;
+    const draft = this.o.asSent(this.s.draft, "keep");
     this.s.draft = "";
     // Held words were heard in the old conversation.
     this.clearHeld();
@@ -1027,6 +1031,7 @@ export class VoiceController {
       if (this.s.draft.trim() || this.o.canSendEmpty?.()) this.sendQueued = true;
       return;
     }
+    this.s.draft = this.o.asSent(this.s.draft, "send");
     const text = this.s.draft.trim();
     if (!text && !this.o.canSendEmpty?.()) return;
     if (this.o.waits?.()) {

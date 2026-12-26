@@ -78,6 +78,8 @@ describe("parseMarkdown blocks", () => {
 
   it("gives a preview a message's words without its marks", () => {
     expect(previewWords("## Testing (ignore)\n> **A. The agent** ran `npm test`\n> ### Next")).toBe("Testing (ignore)\nA. The agent ran npm test\nNext");
+    expect(previewWords("~~old~~ **new**, ~/a and ~/b, a ~~ b ~~ c")).toBe("old new, ~/a and ~/b, a ~~ b ~~ c");
+    expect(previewWords("~~move ~/a to ~/b~~ and ~~~c~~~")).toBe("move ~/a to ~/b and ~~~c~~~");
     expect(previewWords("#1234, 2 * 3 * 4, a > b and snake_case")).toBe("#1234, 2 * 3 * 4, a > b and snake_case");
   });
 

@@ -55,13 +55,16 @@ type Key = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "shiftKey" | "ctrlKe
  *  ⌃K and friends belong to text fields and the terminal. */
 export function shortcutFor(e: Key): Shortcut | undefined {
   if (e.ctrlKey || e.altKey) return undefined;
-  return SHORTCUTS.find((s) => {
-    const c = parse(s.accel);
-    // A layout that types no Latin letter (Cyrillic, Greek) falls back to the key's position, as macOS menus do.
-    const latin = /^[a-z]$/i.test(e.key ?? "");
-    const same = c.letter && latin ? e.key.toLowerCase() === c.letter : c.code === e.code;
-    return same && c.meta === e.metaKey && c.shift === e.shiftKey;
-  });
+  return SHORTCUTS.find((s) => sameKey(s.accel, e) && parse(s.accel).meta === e.metaKey);
+}
+
+/** Whether `e` is `accel`'s key, with Shift or without as it says, whatever else is held. */
+export function sameKey(accel: string, e: Key): boolean {
+  const c = parse(accel);
+  // A layout that types no Latin letter (Cyrillic, Greek) falls back to the key's position, as macOS menus do.
+  const latin = /^[a-z]$/i.test(e.key ?? "");
+  const same = c.letter && latin ? e.key.toLowerCase() === c.letter : c.code === e.code;
+  return same && c.shift === e.shiftKey;
 }
 
 /** The project `step` places from `current` in sidebar order, wrapping at either end. */

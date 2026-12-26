@@ -9,10 +9,13 @@
 // is the box's own: the native history doesn't survive a redraw.
 
 export type Mark = "pill" | "code" | "tick" | "quote";
+/** How a run of the draft's words is formatted: `mark` is a format's own marker (`**`, `##`), `bullet`
+ *  a list's `-`. */
+export type Look = "strong" | "em" | "del" | "heading" | "mark" | "bullet";
 /** `agent`, on a pill, marks an agent's @name: what runs it (empty when not known), for its icon.
  *  `quote`: the run is in a quote's lines, drawn inside one `.vc-quote` with the runs beside it. A
- *  `quote` mark is a quote line's `>` marker. */
-export type Run = { text: string; mark?: Mark; agent?: string; quote?: boolean };
+ *  `quote` mark is a quote line's `>` marker. `looks`: the formats its words show in. */
+export type Run = { text: string; mark?: Mark; agent?: string; quote?: boolean; looks?: Look[] };
 /** The icon for what runs an agent, or null for none. */
 export type AgentIcon = (kind: string) => Node | null;
 
@@ -24,6 +27,13 @@ export interface TextBox extends HTMLDivElement {
   placeholder: string;
   setSelectionRange(start: number, end: number): void;
   setRangeText(words: string, start?: number, end?: number, select?: "select" | "start" | "end" | "preserve"): void;
+  /** Put `insert` in place of characters `start` to `end` and select `from` to `to`, as one step
+   *  whose Undo brings back the selection there was, and whose Redo this one. `join`: as part of the
+   *  last step. */
+  put(edit: { start: number; end: number; insert: string; from: number; to: number }, join?: boolean): void;
+  /** What the caller keeps with the words as they are now, which Undo and Redo bring back with
+   *  them. Undefined for words nothing was kept with. */
+  kept: unknown;
   /** Draw the words again, after what `marks` returns for them changed. */
   redraw(): void;
 }
@@ -51,6 +61,15 @@ export function runNodes(runs: readonly Run[], icon?: AgentIcon): Node[] {
   return nodes;
 }
 
+/** `r`'s words in their formats, or as plain text. */
+function dressed(r: Run): Node {
+  if (!r.looks?.length) return document.createTextNode(r.text);
+  const span = document.createElement("span");
+  span.className = r.looks.map((l) => `vc-is-${l}`).join(" ");
+  span.textContent = r.text;
+  return span;
+}
+
 function plainNodes(runs: readonly Run[], icon?: AgentIcon): Node[] {
   const nodes: Node[] = [];
   let code: HTMLElement | null = null;
@@ -66,7 +85,7 @@ function plainNodes(runs: readonly Run[], icon?: AgentIcon): Node[] {
         tick.className = "vc-tick";
         tick.textContent = r.text;
         code.append(tick);
-      } else code.append(r.text);
+      } else code.append(dressed(r));
       continue;
     }
     code = null;
@@ -100,7 +119,7 @@ function plainNodes(runs: readonly Run[], icon?: AgentIcon): Node[] {
       span.className = r.mark === "pill" ? "vc-mark" : "vc-quote-mark";
       span.textContent = r.text;
       nodes.push(span);
-    } else nodes.push(document.createTextNode(r.text));
+    } else nodes.push(dressed(r));
   }
   return nodes;
 }
@@ -141,7 +160,7 @@ const clamp = (n: number, max: number) => Math.max(0, Math.min(Number.isFinite(n
 const UNDO_JOIN_MS = 1000;
 
 /** A Mac's keys for Undo and Redo, or another system's. */
-const onMac = () => /Mac|iPhone|iPad/.test(navigator.userAgent);
+export const onMac = () => /Mac|iPhone|iPad/.test(navigator.userAgent);
 
 export function textBox(opts: { label: string; className?: string; marks?: (words: string) => Run[]; icon?: AgentIcon; mac?: boolean }): TextBox {
   const box = document.createElement("div") as unknown as TextBox;
@@ -156,7 +175,7 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
   let sel = { start: 0, end: 0 };
   let off = false;
   let composing = false;
-  type Step = { words: string; start: number; end: number; at: number; typing: boolean };
+  type Step = { words: string; start: number; end: number; at: number; typing: boolean; kept?: unknown };
   let undo: Step[] = [{ words: "", start: 0, end: 0, at: 0, typing: false }];
   let redo: Step[] = [];
 
@@ -280,14 +299,15 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     return true;
   };
   /** Put `insert` in place of characters `start` to `end`, as an edit Undo can take back. */
-  const edit = (insert: string, start: number, end: number, inputType: string, caret: "start" | "end" | "select" | "preserve" = "end") => {
+  const edit = (insert: string, start: number, end: number, inputType: string, caret: "start" | "end" | "select" | "preserve" | { start: number; end: number } = "end") => {
     takeComposition();
     const a = clamp(Math.min(start, end), words.length);
     const b = clamp(Math.max(start, end), words.length);
     const before = sel;
     words = words.slice(0, a) + insert + words.slice(b);
     const shift = (n: number) => (n <= a ? n : n >= b ? n + insert.length - (b - a) : a + insert.length);
-    sel = caret === "start" ? { start: a, end: a }
+    sel = typeof caret === "object" ? caret
+      : caret === "start" ? { start: a, end: a }
       : caret === "select" ? { start: a, end: a + insert.length }
       : caret === "preserve" ? { start: shift(before.start), end: shift(before.end) }
       : { start: a + insert.length, end: a + insert.length };
@@ -464,6 +484,13 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
         else box.removeAttribute("aria-disabled");
       },
     },
+    kept: {
+      get: () => undo[undo.length - 1].kept,
+      set: (k: unknown) => {
+        // While an input method composes, the last step still holds the words from before it.
+        if (!composing) undo[undo.length - 1].kept = k;
+      },
+    },
     placeholder: {
       get: () => box.dataset.placeholder ?? "",
       set: (p: unknown) => (box.dataset.placeholder = String(p ?? "")),
@@ -480,6 +507,14 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     takeComposition();
     syncSelection();
     edit(insert, start ?? sel.start, end ?? sel.end, "insertReplacementText", select === "preserve" ? "preserve" : select);
+  };
+  box.put = ({ start, end, insert, from, to }, join = false) => {
+    takeComposition();
+    syncSelection();
+    const last = undo[undo.length - 1];
+    if (last.words === words) undo[undo.length - 1] = { ...last, ...sel };
+    edit(insert, start, end, "insertReplacementText", { start: from, end: to });
+    if (join && undo.length > 2) undo.splice(-2, 1);
   };
   box.redraw = settle;
   draw();
