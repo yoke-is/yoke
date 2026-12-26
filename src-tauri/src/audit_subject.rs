@@ -2,11 +2,14 @@
 //! Each is what the project's own records say, or [`NOT_KNOWN`]: never a guess, so a record that
 //! can't be read is never turned into the host.
 //!
-//! The task is the one the message names (`task-ab12`, `epic-x2`), or the one named by the message
-//! an entry answers. Who is Accountable is worked out as the Board does (`accountable.rs`), down to
-//! the project's own Accountable person and then its host, when the entry is written. Who first
-//! asked is the person who wrote the first chat message the task's description cites; for a message
-//! about no task, whoever wrote it.
+//! The task is the one changed on the Board, the one the message names (`task-ab12`, `epic-x2`), or
+//! the one named by the message an entry answers. Who is Accountable is looked for in the Board's
+//! order (`accountable.rs`), down to the project's own Accountable person and then its host, when
+//! the entry is written. Who first asked is the person who wrote the first chat message the task's
+//! description cites; for a message about no task, whoever wrote it.
+//!
+//! An invited person is told only by room id. The Board also goes by a name where that is all a
+//! record has, which can mean someone else, so there the log says not known.
 //!
 //! The task list is the last one Yoke read. Nothing here runs `bd` or waits on another Mac: an
 //! entry is written while the project's thread is locked.
@@ -18,7 +21,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use regex::Regex;
 
-use crate::accountable::{self, MemberNames, PersonKey};
+use crate::accountable::{self, name_key, MemberNames};
 use crate::arci_lists::Entry;
 use crate::beads::Bead;
 use crate::chat::{Author, Event, Role, Threads};
@@ -31,6 +34,8 @@ pub const NOT_KNOWN: &str = "Not known";
 /// The words an entry is about, which may name a task, and who wrote them.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Said {
+    /// The id of the task itself, for a change made to it rather than words that name it.
+    pub task: Option<String>,
     pub text: String,
     /// What they had selected, sent ahead of the text: it names the task when the text names none.
     pub context: String,
@@ -144,6 +149,13 @@ pub fn said(e: &Event) -> Option<Said> {
             mid_work: true,
             ..Said::default()
         }),
+        Event::Reply { id, text, .. } => Some(Said {
+            text: text.clone(),
+            answers: Some(format!("message:{id}")),
+            // With no task named and the message gone, what the agent worked on isn't known.
+            mid_work: true,
+            ..Said::default()
+        }),
         Event::AgentChat {
             from,
             text,
@@ -166,12 +178,21 @@ pub fn said(e: &Event) -> Option<Said> {
             ..Said::default()
         }),
         Event::Bot {
-            role, text, author, ..
-        } if role == "me" => Some(Said {
-            text: text.clone(),
-            by: person(author),
-            ..Said::default()
-        }),
+            id,
+            role,
+            text,
+            author,
+            ..
+        } if role == "me" => {
+            // The Concierge's own handoff is saved with no role that says it is an agent's.
+            let handoff = id.starts_with(crate::audit::PLOW_HANDOFF);
+            Some(Said {
+                text: text.clone(),
+                by: person(author).filter(|_| !handoff),
+                mid_work: handoff,
+                ..Said::default()
+            })
+        }
         _ => None,
     }
 }
@@ -203,6 +224,10 @@ fn about<'b>(said: &Said, beads: Option<&'b [Bead]>) -> About<'b> {
     static OPENS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^\s*(?:@\S+\s+)?re: ((?:task|epic)-[0-9A-Za-z]+(?:\.[0-9]+)*)").expect("valid")
     });
+    if let Some(id) = &said.task {
+        let bead = beads.and_then(|beads| beads.iter().find(|b| b.id == *id));
+        return bead.map_or(About::Unsure, |b| About::Beads(vec![b]));
+    }
     let opens = OPENS.captures(&said.text).map(|c| c[1].to_string());
     let words = match &opens {
         Some(card) => card,
@@ -239,31 +264,76 @@ impl People {
         })
     }
 
+    /// The member with room id `id`, while they may be Accountable.
+    fn member(&self, id: &str) -> Option<Named> {
+        let choices = accountable::choices(&self.host, &self.members);
+        let found = choices.iter().find(|c| c.id() == Some(id))?;
+        Some(Named::new(found.name(), Some(id)))
+    }
+
+    /// Whether anyone invited goes by `name`, or once did.
+    fn invited(&self, name: &str) -> bool {
+        let names = self.names.values().flatten();
+        (self.members.iter().map(|m| &m.name))
+            .chain(names)
+            .any(|n| name_key(n) == name_key(name))
+    }
+
+    /// Whom `pick` means; none when they may not be Accountable now, which leaves the default. The
+    /// host has no room id and is saved by name, so that name is theirs while nobody else has it.
+    fn picked(&self, pick: &Entry) -> Option<Named> {
+        match pick {
+            Entry::Person { id, .. } => self.member(id),
+            Entry::Name(name) if name_key(name) == name_key(&self.host) && !self.invited(name) => {
+                Some(Named::new(&self.host, None))
+            }
+            Entry::Name(_) => Some(Named::unknown()),
+        }
+    }
+
     /// Who is Accountable for the project itself.
     fn project(&self) -> Named {
-        let choices = accountable::choices(&self.host, &self.members);
-        let p = accountable::project_accountable(&self.chosen, &self.host, &choices);
-        Named::new(&p.name, p.id.as_deref())
+        (self.chosen.get(accountable::PROJECT))
+            .and_then(|pick| self.picked(pick))
+            .unwrap_or_else(|| Named::new(&self.host, None))
     }
 
     fn accountable(&self, bead: &Bead, beads: &[Bead], authors: &Authors) -> Named {
-        let by_id = beads.iter().map(|b| (b.id.as_str(), b)).collect();
-        let found = accountable::accountable_for(
-            bead,
-            &by_id,
-            &self.chosen,
-            &self.host,
-            &self.members,
-            &self.names,
-            |id| match authors.get(id) {
-                Some(Wrote::Person(a)) => Some(a),
-                _ => None,
-            },
-        );
-        match &found.key {
-            PersonKey::Member(id) => Named::new(&found.name, Some(id)),
-            _ => Named::new(&found.name, None),
+        self.own(bead, beads, authors, &mut Vec::new())
+            .unwrap_or_else(|| self.project())
+    }
+
+    /// Who is Accountable for `bead` by its own records or its epic's, in the Board's order; none
+    /// when they leave it to the project. `seen` guards against a loop of parents.
+    fn own<'b>(
+        &self,
+        bead: &'b Bead,
+        beads: &'b [Bead],
+        authors: &Authors,
+        seen: &mut Vec<&'b str>,
+    ) -> Option<Named> {
+        seen.push(&bead.id);
+        if let Some(found) = self.chosen.get(&bead.id).and_then(|p| self.picked(p)) {
+            return Some(found);
         }
+        let epic = (bead.parent.as_deref())
+            .filter(|id| !seen.contains(id))
+            .and_then(|id| beads.iter().find(|b| b.id == id));
+        if let Some(found) = epic.and_then(|e| self.own(e, beads, authors, seen)) {
+            return Some(found);
+        }
+        // bd records only a name. One no person has is an agent's.
+        let creator = bead.created_by.as_deref().unwrap_or_default();
+        if !name_key(creator).is_empty()
+            && (name_key(creator) == name_key(&self.host) || self.invited(creator))
+        {
+            return Some(Named::unknown());
+        }
+        accountable::cited(&bead.description).find_map(|id| match authors.get(id)? {
+            Wrote::Person(a) if a.role == Role::Guest && !a.id.is_empty() => self.member(&a.id),
+            Wrote::Person(a) => Some(person(a, &self.host)),
+            Wrote::NoPerson => None,
+        })
     }
 }
 
@@ -414,16 +484,22 @@ impl<'a> Reader<'a> {
                 None => return Subject::unknown(),
             },
             (None, None) => Said {
+                task: (link.and_then(|l| l.strip_prefix("task:"))).map(str::to_string),
                 by: actor.cloned(),
                 ..Said::default()
             },
         };
         // An answer that names no task is about what it answers. The limit only guards a loop.
         for _ in 0..10 {
-            let named = accountable::names_a_bead(&words.text);
-            let Some(up) = words.answers.clone().filter(|_| !named) else {
+            let Some(up) = words.answers.clone() else {
                 break;
             };
+            if accountable::names_a_bead(&words.text) {
+                // Its names are of tasks in the project the message went to.
+                let to = self.linked(&up).and_then(|said| said.to);
+                words.to = words.to.or(to);
+                break;
+            }
             match self.linked(&up) {
                 Some(said) => words = said,
                 None => break,
@@ -432,9 +508,10 @@ impl<'a> Reader<'a> {
         let on = words.to.clone().unwrap_or_else(|| self.project.into());
         // Taken out while the messages are read, and put back.
         let people = (self.people.remove(&on)).unwrap_or_else(|| People::read(self.app_dir, &on));
-        let named = [&words.text, &words.context]
-            .iter()
-            .any(|t| accountable::names_a_bead(t));
+        let named = words.task.is_some()
+            || [&words.text, &words.context]
+                .iter()
+                .any(|t| accountable::names_a_bead(t));
         let beads = match self.tasks.remove(&on) {
             Some(read) => read,
             None if named => tasks_of(self.app_dir, &on),
@@ -784,6 +861,150 @@ mod tests {
         assert_eq!(
             entered(d, &t, sent("m3", "Do task-ex1", host())),
             ["task-ex1", "DROdio", "DROdio"]
+        );
+    }
+
+    #[test]
+    fn a_change_on_the_board_is_about_the_task_changed() {
+        let (d, _t) = project();
+        let d = d.path();
+        crate::audit::host_changed_task(d, "P", "yoke-ex1", 5);
+        assert_eq!(last(d), ["task-ex1", "Megan m-megan", "Megan m-megan"]);
+        crate::audit::host_changed_task(d, "P", "yoke-big", 6);
+        assert_eq!(last(d), ["epic-big", "Ana m-ana", "Ana m-ana"]);
+        // Only the whole id is that task, and one Yoke hasn't read has nobody's name.
+        for id in ["ex1", "other-ex1", "yoke-zz9"] {
+            crate::audit::host_changed_task(d, "P", id, 7);
+            assert_eq!(last(d), ["Not known", "Not known", "Not known"]);
+        }
+    }
+
+    /// Someone else let in to P's room.
+    fn join(d: &Path, id: &str, name: &str) {
+        let file = crate::room::path(d, "P");
+        let mut room: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let mut member = room["members"][0].clone();
+        member["id"] = json!(id);
+        member["name"] = json!(name);
+        room["members"].as_array_mut().unwrap().push(member);
+        crate::store::write_json(&file, &room).unwrap();
+    }
+
+    /// P's `ex1` with `by` as its creator and `description`, in place of the whole list.
+    fn only_task(d: &Path, by: Option<&str>, description: &str) {
+        let bead: Bead = serde_json::from_value(
+            json!({"id": "yoke-ex1", "issue_type": "task", "created_by": by, "description": description}),
+        )
+        .unwrap();
+        read_tasks_with(d, move |_| Some(vec![bead.clone()]));
+    }
+
+    #[test]
+    fn a_name_with_no_room_id_makes_nobody_accountable() {
+        let (d, t) = project();
+        let d = d.path();
+        let mut n = 0;
+        let mut ask = |text: &str| {
+            n += 1;
+            let [_, accountable, _] = entered(d, &t, sent(&format!("m{n}"), text, host()));
+            accountable
+        };
+        // A pick kept by name, for the task and for the project.
+        pick(d, json!({"yoke-ex1": "Megan", "": "Ana"}));
+        assert_eq!(ask("Do task-ex1"), "Not known");
+        assert_eq!(ask("Hello"), "Not known");
+        // One kept by name for its epic isn't passed over for the project's either.
+        pick(d, json!({"yoke-big": "Ben"}));
+        assert_eq!(ask("Do task-ex2"), "Not known");
+        pick(d, json!({}));
+        // bd's creator is a name, the host's too. An agent's leaves it to who asked.
+        for (by, who) in [
+            ("Ben", "Not known"),
+            ("drodio", "Not known"),
+            ("oak", "Megan m-megan"),
+        ] {
+            only_task(d, Some(by), "From msg-01MEGAN.");
+            assert_eq!(ask("Do task-ex1"), who, "{by}");
+        }
+        // A message whose invited author has no room id.
+        t.append("P", &[sent("01NAMED", "Please", guest("", "Megan"))])
+            .unwrap();
+        only_task(d, None, "From msg-01NAMED, then msg-01ANA.");
+        assert_eq!(ask("Do task-ex1"), "Not known");
+    }
+
+    #[test]
+    fn two_people_with_one_name_are_told_apart_by_room_id_or_not_at_all() {
+        let (d, t) = project();
+        let d = d.path();
+        let mut n = 0;
+        let mut ask = || {
+            n += 1;
+            let sent = sent(&format!("m{n}"), "Do task-ex1", host());
+            let [_, accountable, _] = entered(d, &t, sent);
+            accountable
+        };
+        join(d, "m-megan2", "Megan");
+        pick(d, json!({"yoke-ex1": "Megan"}));
+        assert_eq!(ask(), "Not known");
+        pick(d, json!({"yoke-ex1": {"id": "m-megan2", "name": "Megan"}}));
+        assert_eq!(ask(), "Megan m-megan2");
+        // The host is picked by name, which is theirs until someone invited has it too.
+        pick(d, json!({"yoke-ex1": "DROdio"}));
+        assert_eq!(ask(), "DROdio");
+        join(d, "m-dro", "drodio");
+        assert_eq!(ask(), "Not known");
+    }
+
+    #[test]
+    fn a_reply_that_names_a_task_is_about_that_task() {
+        let (d, t) = project();
+        let d = d.path();
+        let ex4 = ["task-ex4", "DROdio", "DROdio"];
+        t.append(
+            "P",
+            &[
+                sent("m1", "Go ahead", guest("m-megan", "Megan")),
+                sent("m2", "Start task-ex1", host()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(entered(d, &t, reply("m1", "Finished task-ex4")), ex4);
+        assert_eq!(entered(d, &t, reply("m2", "Finished task-ex4")), ex4);
+        // One that names none is about the message's.
+        assert_eq!(
+            entered(d, &t, reply("m2", "Finished")),
+            ["task-ex1", "Megan m-megan", "Megan m-megan"]
+        );
+        // The message went to another project, whose task by that name isn't this one's.
+        let mut elsewhere = sent("m3", "Go ahead", host());
+        if let Event::Sent { to, .. } = &mut elsewhere {
+            *to = "Q".into();
+        }
+        t.append("P", &[elsewhere]).unwrap();
+        assert_eq!(
+            entered(d, &t, reply("m3", "Finished task-ex1")),
+            ["Not known", "Not known", "Not known"]
+        );
+    }
+
+    #[test]
+    fn the_concierges_handoff_is_not_the_hosts_ask() {
+        let (d, t) = project();
+        let d = d.path();
+        let bot = |id: &str, from: &str| {
+            event(
+                json!({"type": "bot", "id": id, "at": 1, "alias": "ap", "role": "me", "from": from, "text": "@ap Look into this", "author": {"name": from}}),
+            )
+        };
+        assert_eq!(
+            entered(d, &t, bot("plow-outbox-a.md", "Concierge")),
+            ["Not known", "Not known", "Not known"]
+        );
+        assert_eq!(
+            entered(d, &t, bot("b1", "DROdio")),
+            ["Not known", "DROdio", "DROdio"]
         );
     }
 

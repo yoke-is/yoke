@@ -154,7 +154,7 @@ pub fn saved(dir: &Path, project: &str) -> Result<BTreeMap<String, Entry>> {
 
 pub type MemberNames = BTreeMap<String, Vec<String>>;
 
-fn name_key(name: &str) -> String {
+pub(crate) fn name_key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
@@ -363,36 +363,6 @@ pub fn default_for<'a>(
     prior_names: &MemberNames,
     author: impl Fn(&str) -> Option<&'a Author>,
 ) -> (DefaultPerson, bool) {
-    let top = &bead.id;
-    found_for(top, bead, by_id, chosen, host, members, prior_names, author)
-}
-
-/// Who is Accountable for `bead` now: its own pick while that person may be, else [`default_for`].
-pub fn accountable_for<'a>(
-    bead: &Bead,
-    by_id: &HashMap<&str, &Bead>,
-    chosen: &BTreeMap<String, Entry>,
-    host: &str,
-    members: &'a [Member],
-    prior_names: &MemberNames,
-    author: impl Fn(&str) -> Option<&'a Author>,
-) -> DefaultPerson {
-    // No bead has an empty id, so no pick is passed over.
-    found_for("", bead, by_id, chosen, host, members, prior_names, author).0
-}
-
-/// `top`: the bead whose own pick is passed over.
-#[allow(clippy::too_many_arguments)]
-fn found_for<'a>(
-    top: &str,
-    bead: &Bead,
-    by_id: &HashMap<&str, &Bead>,
-    chosen: &BTreeMap<String, Entry>,
-    host: &str,
-    members: &'a [Member],
-    prior_names: &MemberNames,
-    author: impl Fn(&str) -> Option<&'a Author>,
-) -> (DefaultPerson, bool) {
     let owner = || (host.to_string(), PersonKey::Host);
     let person = |name: &str, id: Option<&str>| -> Option<Found> {
         if id.is_none() && is_host(host, name) {
@@ -414,7 +384,7 @@ fn found_for<'a>(
         .filter(|p| p.id().is_some() || name_key(p.name()) != name_key(host))
         .and_then(|p| person(p.name(), p.id()));
     let walk = Walk {
-        top,
+        top: &bead.id,
         by_id,
         chosen,
         members,
