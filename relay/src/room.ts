@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { askedOf, ClerkUnavailable, countsForDomains, domainsSetUp, inviteAddress, membership, NotItsWord, profile, verifiedAt, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
+import { askedOf, ClerkUnavailable, countsForDomains, domainsSetUp, inviteAddress, knownAddresses, membership, NotItsWord, profile, verifiedAt, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { bytesExactly, jsonWithin } from "./body";
@@ -649,8 +649,7 @@ export class Room extends DurableObject<RoomEnv> {
   private async addressesOf(user: string, issuer: string | undefined): Promise<string[]> {
     if (!this.exists() || this.sql.exec("SELECT 1 FROM people WHERE id = ? AND addresses != '[]'", user).toArray().length) return [];
     if (!this.sql.exec("SELECT 1 FROM address_invites LIMIT 1").toArray().length) return [];
-    const person = await profile(this.env, user, issuer);
-    return person ? person.addresses ?? [] : this.accountEmail(user);
+    return await knownAddresses(this.env, user, issuer) ?? this.accountEmail(user);
   }
 
   private eraseRoomKeyData(): void {

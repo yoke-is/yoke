@@ -4,7 +4,7 @@ import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Directory } from "../src/mail";
 import { JOIN_REQUESTS_MAX } from "../src/room";
-import { addresses, call, clerk, gone, joinTeam, mockClerk, named, person, project, socket, type Msg, type Someone } from "./projectFixture";
+import { addresses, banned, call, clerk, gone, joinTeam, mockClerk, named, person, project, socket, type Msg, type Someone } from "./projectFixture";
 
 beforeEach(() => {
   mockClerk();
@@ -13,7 +13,7 @@ beforeEach(() => {
   vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
     new URL(input instanceof Request ? input.url : String(input)).origin === "https://sparkle.test" ? new Response(null, { status: 204 }) : answer(input, init));
 });
-afterEach(() => { vi.restoreAllMocks(); gone.clear(); named.clear(); addresses.clear(); });
+afterEach(() => { vi.restoreAllMocks(); gone.clear(); named.clear(); addresses.clear(); banned.clear(); });
 
 type Project = Awaited<ReturnType<typeof project>>;
 const SHARE = "7".repeat(32);
@@ -598,7 +598,7 @@ describe("an account email Clerk never verified", () => {
     const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
     vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
       if (!String(input instanceof Request ? input.url : input).endsWith(`/v1/users/${ann.user}`) || init?.method === "DELETE") return answer(input, init);
-      return Response.json({ id: ann.user, first_name: "Ann", primary_email_address_id: "m", email_addresses: [
+      return Response.json({ id: ann.user, first_name: "Ann", primary_email_address_id: "m", ...(banned.has(ann.user) && { banned: true }), email_addresses: [
         { id: "m", email_address: mine, verification: { status: "unverified", strategy: "email_code" } },
         ...(also ? [{ id: "p", email_address: proven, verification: { status: "verified", strategy: "email_code" } }] : []),
       ] });
@@ -617,6 +617,20 @@ describe("an account email Clerk never verified", () => {
     await deleteAccount(ann);
     expect(await waiting()).toEqual(also ? [mine] : [mine, proven]);
     expect(await sql(p, "SELECT id FROM people WHERE id = ?", ann.user)).toEqual([]);
+  });
+
+  it.each(["banned", "gone"])("is told apart from a verified one for someone Clerk calls %s", async (how) => {
+    const { p, ann, mine, proven, waiting } = await setUp(true, true);
+    await sql(p, "UPDATE people SET addresses = '[]' WHERE id = ?", ann.user);
+    if (how === "banned") banned.add(ann.user);
+    else {
+      // Deleted there, so the account email the room kept is all that says who they were.
+      const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+      vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
+        String(input instanceof Request ? input.url : input).endsWith(`/v1/users/${ann.user}`) ? Response.json({}, { status: 404 }) : answer(input, init));
+    }
+    await p.stub.forgetJoined(ann.user);
+    expect(await waiting()).toEqual([how === "banned" ? mine : proven]);
   });
 
   it.each(["leave", "remove"])("ends no invite when someone with a verified one goes by %s", async (how) => {
