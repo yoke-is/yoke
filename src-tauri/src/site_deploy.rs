@@ -3393,6 +3393,7 @@ pub(crate) mod tests {
         let (base, seen) = relay(vec![
             ("200 OK", r#"{"url":"https://a.workers.dev"}"#),
             ("409 Conflict", r#"{"error":"no_previous"}"#),
+            ("409 Conflict", r#"{"error":"verified_email_required"}"#),
             ("404 Not Found", r#"{"error":"nothing_live"}"#),
             ("403 Forbidden", r#"{"error":"blocked"}"#),
             (
@@ -3411,6 +3412,7 @@ pub(crate) mod tests {
             .starts_with("POST /api/deploys/01PROJECT/rollback "));
         for want in [
             "There's no earlier upload to roll back to.",
+            crate::ai::VERIFY_EMAIL,
             "This preview isn't live for the account you're logged in with. If another account deployed it, log in with that one to roll it back.",
             "Deploys are switched off for this account. Ask for help at yoke.is/support.",
             "This preview is paused because there weren't enough credits to renew it. Deploy it again once you have credits.",
