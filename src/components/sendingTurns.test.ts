@@ -53,3 +53,10 @@ it("draws what is attached as the thread does, never as raw paths or picture dat
   expect(drawn(alone)).toBe("data:image/png;base64,iVBORw0KGgo=");
   expect(alone.querySelector(".bubble")?.textContent).not.toMatch(/base64|Attached:/);
 });
+
+it("gives a message on its way from the open thread that thread's own page card", () => {
+  const card = "```preview\n" + JSON.stringify({ id: "landing", url: "https://example.test/work", title: "Landing page" }) + "\n```";
+  chat.sending.set("p", [{ id: "01E", at: 1, text: card, channel: "general" }]);
+  const scope = (place?: string) => JSON.parse(sendingTurns(p as never, undefined, place)[0].querySelector<HTMLElement>(".page-surface")!.dataset.pageKey!)[0];
+  expect([scope(), scope("thread:")]).toEqual(["p:01E:0", "p:thread:01E:0"]);
+});

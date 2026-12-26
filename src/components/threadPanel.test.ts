@@ -6,7 +6,9 @@ import { encodeReply, decodeReply } from "../replyLogic";
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 let next = 0;
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> =>
-  cmd === "chat_send" ? { type: "sent", id: `new${next++}`, at: Date.now(), text: a!.text, context: a!.context, to: "p", label: "AD" } : null);
+  cmd === "chat_send" ? { type: "sent", id: `new${next++}`, at: Date.now(), text: a!.text, context: a!.context, to: "p", label: "AD" }
+    // The page is never answered: happy-dom loads no frames.
+    : cmd === "page_preview_open" ? new Promise(() => {}) : null);
 const app = {
   call, render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), setMode: vi.fn(), initBeads: vi.fn(), showNotice: vi.fn(), statusWriter: vi.fn(), selectedProject: () => p,
   state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), rooms: new Map(), mode: { kind: "view" } },
@@ -104,6 +106,43 @@ describe("the thread panel", () => {
     expect(inPanel()).toEqual(["a", "a#0", "b", "b#0"]);
     expect(document.querySelector(".thread-panel .thread-count")!.textContent).toBe("3 replies");
     expect([...document.querySelectorAll<HTMLElement>(".thread [data-msg]")].map((m) => m.dataset.msg)).toEqual(["a", "z"]);
+  });
+
+  it("opens a page card's live page over the copy pressed, the thread's or the channel's", async () => {
+    const { chat, draw, to } = await start();
+    (await import("../stopSignal")).observeStop(false);
+    const card = "```preview\n" + JSON.stringify({ id: "landing", url: "https://example.test/work", title: "Landing page" }) + "\n```";
+    chat.threads.set("p", [
+      sent("a", 1, `Which one?\n\n${card}`), answer("a", 2, card),
+      sent("b", 3, "Nice", { context: encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one." }) }),
+    ] as never);
+    draw();
+    await to("a");
+    const cards = (at: string) => [...document.querySelectorAll<HTMLElement>(`${at} .page-preview`)];
+    const live = () => [".thread", ".thread-panel"].map((at) => cards(at).map((c) => c.querySelector(".page-surface")!.classList.contains("page-live")));
+    expect(live()).toEqual([[false], [false, false]]);
+    const load = (c: HTMLElement) => {
+      const b = c.querySelector<HTMLButtonElement>(".page-load")!;
+      b.focus();
+      b.click();
+    };
+    // The message's own card, then its answer's, which the channel leaves to the thread.
+    load(cards(".thread-panel")[0]);
+    expect(live()).toEqual([[false], [true, false]]);
+    expect(document.activeElement?.closest(".page-live-layer")).not.toBeNull();
+    load(cards(".thread-panel")[1]);
+    expect(live()).toEqual([[false], [true, true]]);
+    load(cards(".thread")[0]);
+    expect(live()).toEqual([[true], [true, true]]);
+    // One an agent posted.
+    chat.threads.set("p", [
+      { type: "posted", id: "o", at: 5, file: "o.md", text: card },
+      sent("r", 6, "Nice", { context: encodeReply({ id: "o", source: "posted|o|o.md", from: "AD", text: "This one." }) }),
+    ] as never);
+    await to("o");
+    expect(live()).toEqual([[false], [false]]);
+    load(cards(".thread-panel")[0]);
+    expect(live()).toEqual([[false], [true]]);
   });
 
   it("holds what an agent posts to answer a message in it, and a link to that post opens it there", async () => {
