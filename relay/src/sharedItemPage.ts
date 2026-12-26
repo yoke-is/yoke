@@ -72,10 +72,15 @@ textarea{width:100%;padding:.6rem .7rem;border:1px solid #cfcabf;border-radius:8
 button{justify-self:end;padding:.48rem 1rem;border:0;border-radius:6px;font:inherit;font-weight:600;color:#21201c;background:#ffb200;cursor:pointer}
 button:hover{background:#f0a400}
 button:focus-visible,textarea:focus-visible{outline:2px solid currentColor;outline-offset:2px}
-dialog{max-width:26rem;padding:1.5rem;border:1px solid #e1ded6;border-radius:1rem;color:inherit;background:#fff}
+dialog{max-width:min(26rem,100%);padding:1.5rem;border:1px solid #e1ded6;border-radius:1rem;color:inherit;background:#fff}
 dialog::backdrop{background:rgba(20,19,17,.45)}
-dialog h2{margin:0 0 .5rem;font-size:1.25rem}
+dialog h2{margin:0 0 .5rem;padding-right:1.75rem;font-size:1.25rem;line-height:1.3;overflow-wrap:anywhere}
+dialog .redacted{max-width:100%;overflow:hidden}
+dialog .close{position:absolute;top:1.2rem;right:.75rem;display:grid;place-items:center;width:2.25rem;height:2.25rem;padding:0;color:inherit;background:none}
+dialog .close:hover{background:rgba(127,127,127,.18)}
+dialog .close svg{width:1.125rem;height:1.125rem}
 .choices{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;margin-top:1rem}
+.choices:empty{display:none}
 .choices a{margin:0}
 .choices .primary{border-color:#ffb200;color:#21201c;background:#ffb200;font-weight:600;text-decoration:none}
 .choices .primary:hover{background:#f0a400}
@@ -158,11 +163,12 @@ const SEALED = "Open the link to read it. Its words are encrypted with a key onl
  * The card a chat app (Slack, iMessage) draws for a shared item's link. The item is sealed with a key
  * only the link's fragment holds, which no server sees, so by default the card can't name who shared
  * it or quote it: it says what the link is and why the words aren't shown. When the host turned on
- * the link's preview, its Mac sent a name and a redacted excerpt in plain text, and the card shows those.
+ * the link's preview, its Mac sent a name and a redacted excerpt in plain text, and the card shows those,
+ * both in the title: iMessage draws only a card's title and picture, never its description.
  */
 export function card(preview: SharePreview | null = null, sealed = SEALED): string {
-  const title = preview ? `Message from ${preview.name}` : "Shared with you on Yoke";
-  const description = preview ? preview.text : sealed;
+  const title = preview ? `${preview.name}: ${preview.text}` : "Shared with you on Yoke";
+  const description = preview ? "A message shared from Yoke." : sealed;
   return `<meta name="description" content="${attr(description)}">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Yoke">

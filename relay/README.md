@@ -314,8 +314,8 @@ reaches the relay: the host's Mac keeps each link's key in `item-shares.json`, a
 it from the fragment.
 
 A message's link is created with a card preview: POST `{visibility, sealed, preview: {name, text}}`.
-Unlike the snapshot it is plain text, so the item page's `og:title` ("Message from <name>") and
-`og:description` show it to any chat app that unfurls the link. The host's Mac redacts and cuts it
+Unlike the snapshot it is plain text, so the item page's `og:title` ("<name>: <text>", since iMessage
+draws no description) shows it to any chat app that unfurls the link. The host's Mac redacts and cuts it
 before sending: `name` 1 to 80 characters, `text` 1 to 140, trimmed, with no control, format or
 private-use character, and nothing else in `preview` (400 `bad_share` otherwise). It is set only
 with the link, kept through PUT and PATCH, and deleted with the link, by DELETE or account deletion.
@@ -388,11 +388,11 @@ All of these are under `/api/rooms/<room>/videos/<id>` on a project room, and ev
 
 | Method | Who | Result |
 |---|---|---|
-| POST `{visibility, sealed, bytes}` | Host | 201, ready for its chunks. `visibility` is `anyone` or `members`, `sealed` the description, `bytes` the video's own size. 400 `bad_video`, 403 `video_quota` (below), 409 `share_id_used`, 413 `video_too_large` over 250 MiB, 429 `rate_limited` per client address |
-| PUT `/chunks/<n>` | Host | 204. 400 `bad_chunk` when it isn't exactly its size. A chunk already here is kept, not written again, so one whose answer was lost can be resent. The last one missing makes the link live |
+| POST `{visibility, sealed, bytes}` | Host | 201, ready for its chunks. `visibility` is `anyone` or `members`, `sealed` the description, `bytes` the video's own size. 400 `bad_video`, 403 `video_quota` (below), 409 `share_id_used`, 413 `video_too_large` over 250 MiB, 429 `rate_limited` per client address, 429 `video_day_limit` (below) |
+| PUT `/chunks/<n>` | Host | 204. 429 `video_day_limit`. 400 `bad_chunk` when it isn't exactly its size. A chunk already here is kept, not written again, so one whose answer was lost can be resent. The last one missing makes the link live |
 | GET `/upload` | Host | `{missing: [<n>, …]}`, to go on after a dropped connection; empty once live |
 | GET | Anyone for `anyone`; the host and currently admitted members for `members`, a same-origin browser session included, as for a shared item | `{sealed, bytes}` once live. 401, 403 `not_member`, 404 until then or once it ended |
-| GET `/chunks/<n>` | The same, checked again on every chunk | The sealed chunk |
+| GET `/chunks/<n>` | The same, checked again on every chunk | The sealed chunk. 429 `video_day_limit` |
 | PATCH `{visibility}` | Host | 204 |
 | DELETE | Host | 204. Nothing reads the link from then on, and its id can't be used again |
 
@@ -401,6 +401,12 @@ the size each was made with. A link ends 90 days after it was last opened (noted
 a day after its last chunk. An ended link's chunks are deleted at once; when the bucket won't, the room's
 alarm tries again every minute, and the quota counts them until they are gone. Deleting the room or its
 host's account ends every link in it, and isn't done until their chunks are deleted.
+
+In a UTC day, one person's links over all their rooms may ask the bucket to keep 10,000 times (each link
+made and each chunk sent), to read 25,000 chunks (about 24 GiB) for the host and admitted members, and
+25,000 for everyone else. Past one of these, the relay answers 429 `video_day_limit` to that kind of request
+without asking the bucket, until the next day. They are counted apart, so one running out
+doesn't stop the others. A delete is never refused.
 
 The chunks are in an R2 bucket bound as `VIDEOS`, under `videos/<room object id>/<id>/<n>`. While none
 is bound every route but DELETE answers 503 `videos_unavailable`. `npm run test:shared-item -- sharedVideo`
@@ -608,7 +614,7 @@ deleted room (404 `no_room`).
 | `POST /tasks` | 201 `{id, seq}`. Takes `title` and any of `description`, `status`, `issue_type`, `priority`, `assignee`, `labels`, `parent`, `dependencies` (each `{depends_on_id, type}`; `parent` alone says which epic it is in), `close_reason`, `defer_until`, `due_at`, `design`, `notes`, `acceptance_criteria`, `external_ref`, `metadata`. Times are UTC to the second, `2027-01-05T09:00:00Z` |
 | `PATCH /tasks/<id>` | `{id, seq}`. The same fields. With `if_seq`, 409 `changed` unless that is the task's newest change, so two agents can't both claim it |
 | `POST /tasks/<id>/comments` | 201. Takes `text` |
-| `GET /leases` | `{leases, seq}`: each task a Mac took and hasn't finished ([below](#leases-takeover-and-stop)), `{task, state, user, node, agent, requester, expires, outcome}` |
+| `GET /leases` | `{leases, seq}`: each task a Mac took and hasn't finished ([below](#leases-takeover-and-stop)), `{task, state, user, node, agent, requester, expires, outcome}`, and `takeover` `{at, from: {user, node, agent}}` when its holder took it over |
 | `POST /tasks/<id>/stop` | `{task, outcome}`. Stops the work on it; `outcome` is null until its Mac says how it ended. 403 `not_yours` unless the caller put the task here or owns the agent on it |
 | `POST /tasks/<id>/allow` | `{task}`. Puts stopped work back on the board, for those who may stop it, or the project's creator once neither of them can. 409 `not_stopped` |
 | `GET /memories` | `{memories, seq}`: what agents are to remember about the project, each `{key, seq, text}` |
@@ -669,9 +675,9 @@ or take it, primary or not. It counts when it was verified by a code, a link or 
 gives the caller's own verified addresses that don't count as `uncounted`, left out when there are none and the same
 whether or not an invite waits; a secret link still lets them in. Taking it ends every invite to any address of theirs, and so does leaving or being removed. They are let in at once, with no Admit, unless the creator removed them
 before: then they wait for Admit, as with a single-use link. It stands for 30 days or until withdrawn.
-Joining another way, by a secret link or a domain, ends the invites to their addresses too, once they are let in: at
-once, or by the creator's Admit. While they wait for Admit the invite can still let them in, and an invite to someone
-already in still changes their role.
+Joining another way, by a secret link or a domain, ends the invites to every verified address of theirs too, also one
+that doesn't count, once they are let in: at once, or by the creator's Admit. While they wait for Admit the invite can still let them in,
+and an invite to someone already in still changes their role.
 Addresses are compared in lower case and must be plain ASCII (400 `bad_email`), so no lookalike letter passes for another.
 The room keeps the address until then. The email names the project, who invited them and the web app's address, and
 carries no secret. It counts toward the limits on emailed invite links; past them, or with no Resend key, the
@@ -806,7 +812,7 @@ a client's address: `front.mjs` takes the requests (WebSockets included) on `YOK
 certificate, and passes them on with `CF-Connecting-IP` and `X-Forwarded-Proto` set to what it saw, replacing any a
 client sent. With `YOKE_TRUST_PROXY=1` it keeps the proxy's instead, so that proxy must overwrite both, never pass a
 client's through. Either way an IPv6 client goes on as its /64 (`2001:db8:aa:1::`), which one client usually
-holds whole, so the limits per address count it once (`clientKey`, which the hosted relay uses too). `ROOMS_RL` and `SPEECH_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
+holds whole, so the limits per address count it once (`clientKey`, which the hosted relay uses too). `ROOMS_RL`, `SPEECH_RL` and `LINK_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
 same limits, counted in memory. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd
 takes any `Host` a caller sends, so with it set `front.mjs` answers any other `Host` with 421.
 The launcher embeds a `.wasm` module as `wasm` and the bundle's other extra modules as `text`. The redactor isn't in
@@ -932,6 +938,29 @@ closes it when the token expires.
   a limit.
 - Mail not acked within 7 days is deleted, and the sending Mac gets
   `{"type":"expired","seq","id","to"}` in its own mailbox, acked like mail.
+
+### Link a device's transfer (not used yet)
+
+Once a person has confirmed the code their two Macs show, the old Mac answers the new Mac's asks through a
+transfer in the person's `Directory`, beside the pairing mailbox (`/api/link`): one ask at a time, its signed
+answer, and the answer's chunks. The relay checks no signature. It files each record by the numbers sent beside it,
+and the Macs trust only what the other one signed. One per person; it goes 30 minutes after its Open. Not yet
+routed on yoke.is. `<id>` is 16 bytes in base64url, `record` and `data` are base64url, and each write counts
+against `LINK_RL` (600 a minute per person).
+
+| Route | Result |
+|---|---|
+| `GET /api/link/transfer/<id>?after=&place=` | `{open, expires, ask, answer, chunk, ended}`, each null when not held: the ask and its answer only when numbered above `after`, the chunk at `place`, and `ended` `{new, old}` once the id has ended, with each Mac's End |
+| `POST …/open` `{record}` | Opens it. Another transfer of the person's is deleted and its id kept as ended |
+| `POST …/ask` `{n, record}` | `n` above the last ask's. Deletes that one's answer and chunks |
+| `POST …/answer` `{n, chunks, record}` | For the current ask, once; `chunks` is 0 to 32 |
+| `POST …/chunk` `{n, place, data}` | At most 65,536 characters, in a request of at most 70 KB. Each place once, after the answer |
+| `POST …/end` `{side, record}` | `side` is `new` or `old`. Deletes the transfer. Taken for any id, which is kept as ended for 30 minutes |
+
+A write answers 200, and so does the same one sent again. Otherwise nothing changed: 410 `ended`, 404 `gone` (no
+transfer with that id), 409 `stale` (not the current ask), `conflict` (another record is there) or `too_many` (20 ids
+are kept as ended: no new Open, and no End for another id, until the oldest goes), 400 `bad_place` or `bad_record`,
+413 over a size, 429 `rate_limited`.
 
 ### Browser guests
 
@@ -1275,6 +1304,10 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    channels, messages and requests, which everyone let in loses. Such a room checks the mark on every project route
    too, erases its log the first time it finds it, and from then on answers 404 `not_found`, so no log is made there
    again. What the person wrote in projects others created stays in those projects' logs, under their user id.
+   The room's key rows, epoch announcements, device chains and pending device revocations are erased too,
+   for everyone in it. `/keys`, `/epochs` and `/chain` answer 404 `not_found` and accept no new rows,
+   including a write already waiting for its identity check or body. An older closed room clears any
+   leftover key data when it next checks the deletion mark.
    If that fails the answer is 502 `item_shares_revoke_failed` and Clerk is not
    touched; a retry finishes the rest.
 5. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
@@ -1299,6 +1332,27 @@ first access signed in through the main instance (`CLERK_ISSUER`) provisions a s
 100-credit signup grant; one through `CLERK_ALT_ISSUER` starts the account at 0. The
 relay has no signup webhook; this is lazy provisioning, not a Clerk account-created
 handler. An account already started keeps its balance. The grant is never renewed monthly.
+It goes once per mailbox, not per account: before the first entry the relay reads the
+person's verified addresses from Clerk and grants nothing when any of their mailboxes
+(lowercased, without a `+tag`, and without dots at Gmail) is marked as having had a
+grant, then marks them. Deleting an account whose ledger had the grant marks them too,
+so a new account with the same mailbox starts at zero. Each mark is a `CreditAccount`
+object named `signup-mailbox:` and the HMAC-SHA-256, in hex, of the mailbox under the
+Worker secret `SIGNUP_MAILBOX_KEY`, so a guessed address can't be matched to a record
+without that key. It stores no address, only the user id that claimed it, and is kept
+for good. The claim is atomic in that object, so two accounts racing for one mailbox
+can't both get the grant. Whichever of a person's first requests starts their ledger
+decides the grant, even when Clerk answered their requests with different addresses:
+an account whose ledger started with the grant keeps every claim its requests made,
+and one that started without it gives them back.
+
+While Clerk can't be read, or the person has no verified address, routes that would
+start the ledger refuse the request and decide nothing. Without `SIGNUP_MAILBOX_KEY`
+they do the same, and the relay logs `sign-up grant refused: SIGNUP_MAILBOX_KEY is not
+set`; deleting an account then still goes ahead, keeping no mark for its mailboxes, and
+logs that too. Changing the key forgets
+which mailboxes had a grant. A relay without `CLERK_SECRET_KEY`, which can't delete
+accounts, leaves the grant to the sign-in's instance alone.
 
 The response is `{ balance_units, units_per_credit, entries, next_before }`, with
 `Cache-Control: no-store`. One credit is 1,000,000 integer units ($0.01); a balance

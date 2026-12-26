@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer } from "./ownerAgentsLogic";
+import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, ownerAgentMentions, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer } from "./ownerAgentsLogic";
 
 describe("Owners' agents", () => {
   it("are grouped under each person, people by name, approved agents before waiting ones", () => {
@@ -58,16 +58,48 @@ describe("This Mac's own offered agents", () => {
 
   it("offer Withdraw while it's in or on its way, and Offer again once it's out", () => {
     const acts = (s: OwnerOffer["state"]) => offerActions(o("a", s));
-    expect(acts("waiting")).toEqual({ withdraw: true, offerAgain: false });
-    expect(acts("approved")).toEqual({ withdraw: true, offerAgain: false });
-    expect(acts("asking")).toEqual({ withdraw: true, offerAgain: false });
-    expect(acts("declined")).toEqual({ withdraw: false, offerAgain: true });
-    expect(acts("withdrawn")).toEqual({ withdraw: false, offerAgain: true });
-    expect(acts("refused")).toEqual({ withdraw: true, offerAgain: true });
+    expect(acts("waiting")).toEqual({ add: false, withdraw: true, offerAgain: false });
+    expect(acts("approved")).toEqual({ add: false, withdraw: true, offerAgain: false });
+    expect(acts("asking")).toEqual({ add: false, withdraw: true, offerAgain: false });
+    expect(acts("declined")).toEqual({ add: false, withdraw: false, offerAgain: true });
+    expect(acts("withdrawn")).toEqual({ add: false, withdraw: false, offerAgain: true });
+    expect(acts("refused")).toEqual({ add: false, withdraw: true, offerAgain: true });
     // Nothing to press while a Withdraw waits for the host; once it refused one, Withdraw tries again.
-    expect(acts("withdrawing")).toEqual({ withdraw: false, offerAgain: false });
-    expect(offerActions(o("a", "refused", "Withdraw didn't go through: try again", true))).toEqual({ withdraw: true, offerAgain: false });
+    expect(acts("withdrawing")).toEqual({ add: false, withdraw: false, offerAgain: false });
+    expect(offerActions(o("a", "refused", "Withdraw didn't go through: try again", true))).toEqual({ add: false, withdraw: true, offerAgain: false });
     // The host's Remove leaves Offer again.
-    expect(acts("removed")).toEqual({ withdraw: false, offerAgain: true });
+    expect(acts("removed")).toEqual({ add: false, withdraw: false, offerAgain: true });
+  });
+});
+
+describe("An Owner's agent's @name", () => {
+  const a = (name: string, owner: string, waiting?: boolean) => ({ member: `m-${owner}`, owner, name, runtime: "codex", waiting });
+  const handles = (list: ReturnType<typeof a>[], taken: string[] = []) => ownerAgentMentions(list, taken).map((m) => m.handle);
+
+  it("is its own name, said with whose it is", () => {
+    expect(ownerAgentMentions([a("finch", "Dana Ruiz")], []).map((m) => [m.handle, m.label, m.owned.member])).toEqual([["finch", "finch (Dana Ruiz's agent)", "m-Dana Ruiz"]]);
+  });
+
+  it("never takes a name the project's agents, people or another Owner's agent has", () => {
+    expect(handles([a("AD", "Dana Ruiz")], ["ad"])).toEqual(["AD-dana"]);
+    expect(handles([a("finch", "Dana Ruiz"), a("Finch", "Zoë Li")])).toEqual(["finch", "Finch-zoë"]);
+    expect(handles([a("finch", "Dana"), a("finch", "Dana Li"), a("finch", "Dana Wu")])).toEqual(["finch", "finch-dana"]);
+    expect(handles([a("finch", " ")], ["finch"])).toEqual([]);
+  });
+
+  it("is given to none that still waits for Approve", () => {
+    expect(handles([a("finch", "Dana", true)])).toEqual([]);
+  });
+});
+
+describe("An agent of this person's that only the host's list names", () => {
+  it("offers Add, and says it takes no messages until then", () => {
+    const o: OwnerOffer = { name: "kestrel", runtime: "claude", state: "approved", chosen: false };
+    expect(offerLine(o)).toBe("In this project, but it can't take messages until you add it from this Mac.");
+    expect(offerActions(o)).toEqual({ add: true, withdraw: true, offerAgain: false });
+    expect(offerActions({ ...o, state: "withdrawn" })).toEqual({ add: false, withdraw: false, offerAgain: true });
+    expect(offerActions({ ...o, chosen: true })).toEqual({ add: false, withdraw: true, offerAgain: false });
+    // An older Yoke doesn't say whether it was added.
+    expect(offerActions({ ...o, chosen: undefined }).add).toBe(false);
   });
 });
