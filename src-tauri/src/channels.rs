@@ -1179,7 +1179,8 @@ fn says(e: &crate::chat::Event) -> Option<&str> {
         Event::Reply { .. }
         | Event::Cancelled { .. }
         | Event::Reaction { .. }
-        | Event::AskedAgain { .. } => None,
+        | Event::AskedAgain { .. }
+        | Event::Delivery { .. } => None,
         _ => message_of(e),
     }
 }
@@ -1202,6 +1203,7 @@ pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
         | Event::Cancelled { id, .. }
         | Event::Reaction { id, .. }
         | Event::AskedAgain { id, .. }
+        | Event::Delivery { id, .. }
         | Event::AgentChat { id, .. }
         | Event::Posted { id, .. } => Some(id),
     }
@@ -1777,6 +1779,7 @@ mod tests {
             file: "f".into(),
             text: "unasked".into(),
             by_concierge: false,
+            answers: None,
         };
         assert_eq!(
             private_of(&v, &reply("m1")).map(|c| &c.id),

@@ -2,7 +2,8 @@
 //! `audit/<project>.jsonl` in Yoke's own folder. Every event the project's
 //! thread records is entered here as it is written (`Threads::append`), chat
 //! messages and agent replies included, and the approval gate enters each
-//! request, approval, denial and automatic approval with `record`.
+//! request, approval, denial and automatic approval with `record`. A task the host changes on the
+//! Board is entered with `host_changed_task`.
 //!
 //! An entry says who acted, which agent and whose agent it is, who is
 //! Accountable for the project, who asked, the approval in force, the kind of
@@ -23,7 +24,7 @@
 //! happened in it.
 
 use crate::auth;
-use crate::chat::{Author, Event, Role, Threads};
+use crate::chat::{Author, Delivered, Event, Role, Threads};
 use crate::owners;
 use crate::store::{read_json, Config};
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,12 @@ use std::sync::Mutex;
 
 /// Appends from different threads of the app must not interleave or chain off the same line.
 static WRITE: Mutex<()> = Mutex::new(());
+
+/// What the id of a message the Concierge itself hands to a Plow agent starts with.
+pub(crate) const PLOW_HANDOFF: &str = "plow-outbox-";
+
+/// The kind of an entry for a task the host changed on the Board.
+pub(crate) const TASK: &str = "task";
 
 /// What the project keeps entries for. Nothing deletes them yet.
 pub const RETENTION: &str = "keep";
@@ -198,7 +205,7 @@ pub fn hash(text: &str) -> String {
 
 /// The log's file. A project id is letters and digits only, as a thread's is, so no id can
 /// name a file outside `audit/`.
-fn path(app_dir: &Path, project: &str) -> io::Result<PathBuf> {
+pub(crate) fn path(app_dir: &Path, project: &str) -> io::Result<PathBuf> {
     if project.is_empty() || !project.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -354,6 +361,21 @@ fn record_as(
     f.write_all(buf.as_bytes())
 }
 
+/// Enter that the host changed `task` on the Board. The change is already made, so a failed write
+/// is noted and doesn't fail it.
+pub(crate) fn host_changed_task(app_dir: &Path, project: &str, task: &str, at: u64) {
+    let host = Actor {
+        name: host_name(app_dir).unwrap_or_else(|| "The Owner".into()),
+        kind: "person".into(),
+        id: None,
+    };
+    let mut f = Fact::new(at, TASK, format!("{} changed a task", host.name), host);
+    f.link = Some(format!("task:{task}"));
+    if let Err(e) = record(app_dir, project, &[f]) {
+        crate::applog::write(&format!("audit log for {project} not written: {e}"));
+    }
+}
+
 /// `project`'s log, oldest first, and where its chain first breaks.
 pub fn read(app_dir: &Path, project: &str) -> io::Result<Log> {
     let file = path(app_dir, project)?;
@@ -399,7 +421,11 @@ pub fn read(app_dir: &Path, project: &str) -> io::Result<Log> {
 #[serde(rename_all = "snake_case")]
 pub enum Words {
     /// Its words, with images by reference as the window's copy of a thread has them.
-    Text(String),
+    Text {
+        words: String,
+        /// Only the host sees it, by the rule that keeps it from guests and the phone.
+        host_only: bool,
+    },
     /// The person deleted it before any agent replied.
     Deleted,
     /// The thread doesn't have it: it was never sent on, or its line is gone.
@@ -440,12 +466,16 @@ pub fn words(app_dir: &Path, threads: &Threads, project: &str, entry: &str) -> i
         (["message", _] | [], Event::Sent { id: m, .. } | Event::Steered { id: m, .. }) => m == id,
         _ => false,
     };
+    // The whole thread: a note about a message has its own id, so the lines naming that needn't hold it.
+    let thread = threads.load(project)?;
+    let private = crate::chat::private_ids(&thread);
     let mut found = Words::Missing;
     for (at, mut e) in threads.naming(project, id)? {
         if matches!(&e, Event::Cancelled { id: c, deleted: true, .. } if c == id) {
             return Ok(Words::Deleted);
         }
         if is_it(&e) {
+            let host_only = crate::chat::host_only(&e, &private);
             crate::chat::refer_images(&mut e, project, at);
             if let Event::Sent { text, .. }
             | Event::Steered { text, .. }
@@ -454,7 +484,10 @@ pub fn words(app_dir: &Path, threads: &Threads, project: &str, entry: &str) -> i
             | Event::AgentChat { text, .. }
             | Event::Bot { text, .. } = e
             {
-                found = Words::Text(text);
+                found = Words::Text {
+                    words: text,
+                    host_only,
+                };
             }
         }
     }
@@ -542,7 +575,10 @@ pub fn from_event(e: &Event) -> Fact {
                 *at,
                 kind,
                 format!("{} wrote to {}", from.name, to.name),
-                Actor::agent(&from.name),
+                Actor {
+                    kind: if from.person { "person" } else { "agent" }.into(),
+                    ..Actor::agent(&from.name)
+                },
             );
             f.agent = Some(from.name.clone());
             f.requester = Some(from.name.clone());
@@ -573,7 +609,12 @@ pub fn from_event(e: &Event) -> Fact {
         } => {
             let (actor, action) = if role == "me" {
                 (
-                    Actor::person(author),
+                    // The Concierge's own handoffs carry no role that says it is an agent.
+                    if id.starts_with(PLOW_HANDOFF) {
+                        Actor::agent(&author.name)
+                    } else {
+                        Actor::person(author)
+                    },
                     format!("{} wrote to @{alias}", author.name),
                 )
             } else {
@@ -685,6 +726,23 @@ pub fn from_event(e: &Event) -> Fact {
             f.link = Some(format!("message:{id}"));
             f
         }
+        Event::Delivery { id, at, state, .. } => {
+            let how = match state {
+                Delivered::Saved => "A message was saved, to go to its agent",
+                Delivered::Sending => "A message was on its way to its agent",
+                Delivered::Queued => "A message was queued for its agent",
+                Delivered::Unconfirmed => "A message may not have reached its agent",
+                Delivered::Refused => "A message couldn't be queued for its agent",
+            };
+            let yoke = Actor {
+                name: "Yoke".into(),
+                kind: "yoke".into(),
+                id: None,
+            };
+            let mut f = Fact::new(*at, "delivery", how.into(), yoke);
+            f.link = Some(format!("message:{id}"));
+            f
+        }
     }
 }
 
@@ -738,7 +796,42 @@ mod tests {
     }
 
     fn text(t: &str) -> Words {
-        Words::Text(t.into())
+        Words::Text {
+            words: t.into(),
+            host_only: false,
+        }
+    }
+
+    #[test]
+    fn a_message_and_what_is_about_it_say_whether_only_the_host_sees_them() {
+        let dro = serde_json::json!({"id": "", "name": "DROdio", "role": "host"});
+        let lines = |id: &str, words: &str| {
+            events(&[
+                serde_json::json!({"type": "sent", "id": id, "at": 1, "text": words, "to": "p", "label": "P", "author": dro}),
+                serde_json::json!({"type": "reply", "id": id, "at": 2, "file": format!("{id}.md"), "seq": null, "is_final": true, "text": format!("Answer to {id}")}),
+                serde_json::json!({"type": "reaction", "id": format!("r-{id}"), "at": 3, "target": format!("reply|{id}|{id}.md"), "emoji": "👍", "on": true, "author": dro}),
+                serde_json::json!({"type": "agent_chat", "id": format!("c-{id}"), "at": 4, "from": {"name": "Yoke", "project": "p"}, "to": {"name": "you", "project": "p"}, "text": "It waits.", "reply_to": id}),
+            ])
+        };
+        let marked = format!(
+            "{} {{}} Private. -->\nBook it",
+            crate::chat::IMESSAGE_MARK.trim_end()
+        );
+        let mut thread = lines("own", &marked);
+        thread.extend(lines("open", "Ship it"));
+        let only: Vec<_> = words_of(&thread, &[])
+            .into_iter()
+            .map(|w| match w {
+                Words::Text { host_only, .. } => host_only,
+                other => panic!("no words: {other:?}"),
+            })
+            .collect();
+        assert_eq!(only, [true, true, true, true, false, false, false, false]);
+        // The window reads these names.
+        assert_eq!(
+            serde_json::to_value(text("Hi")).unwrap(),
+            serde_json::json!({"text": {"words": "Hi", "host_only": false}})
+        );
     }
 
     #[test]
@@ -748,7 +841,7 @@ mod tests {
             serde_json::json!({"type": "sent", "id": "m1", "at": 1, "text": "Ship it", "to": "p", "label": "P", "author": dro}),
             serde_json::json!({"type": "reply", "id": "m1", "at": 2, "file": "m1.1.md", "seq": 1, "is_final": false, "text": "On it"}),
             serde_json::json!({"type": "reply", "id": "m1", "at": 3, "file": "m1.md", "seq": null, "is_final": true, "text": "Shipped"}),
-            serde_json::json!({"type": "reaction", "id": "r1", "at": 4, "target": "reply|m1|m1.md", "emoji": "👍", "on": true, "author": dro}),
+            serde_json::json!({"type": "reaction", "id": "r1", "at": 4, "target": "reply|m1|m1.1.md", "emoji": "👍", "on": true, "author": dro}),
             serde_json::json!({"type": "agent_chat", "id": "c1", "at": 5, "from": {"name": "oak", "project": "p"}, "to": {"name": "elm", "project": "p"}, "text": "Review m1"}),
         ]);
         let mut approval = gated(
@@ -767,7 +860,7 @@ mod tests {
                 text("Ship it"),
                 text("On it"),
                 text("Shipped"),
-                text("Shipped"),
+                text("On it"),
                 text("Review m1"),
                 text("Ship it"),
                 Words::Missing,
@@ -795,7 +888,7 @@ mod tests {
         let thread = events(&[
             serde_json::json!({"type": "sent", "id": "m1", "at": 1, "text": format!("Look\n![shot]({png})"), "to": "p", "label": "P"}),
         ]);
-        let Words::Text(said) = &words_of(&thread, &[])[0] else {
+        let Words::Text { words: said, .. } = &words_of(&thread, &[])[0] else {
             panic!("no words")
         };
         assert!(

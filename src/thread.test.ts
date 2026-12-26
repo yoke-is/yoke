@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, oldestWaiting, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
+import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, oldestWaiting, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey, drawnPlaces, goneFrom } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -365,6 +365,47 @@ describe("turns", () => {
     // A poll that predates the cancel keeps it.
     const cancel: ChatEvent = { type: "cancelled", id: "A", at: 5 };
     expect(mergePolled([sent], [sent, cancel]).thread).toEqual([sent, cancel]);
+  });
+
+  it("drops an answer deleted on the project's server, and keeps the others", () => {
+    const answer = (n: string): ChatEvent => ({ type: "reply", id: "a", at: 2, file: `server:${n}`, seq: null, is_final: true, text: n });
+    const all: ChatEvent[] = [{ type: "sent", id: "a", at: 1, text: "how?", to: "I", label: "AP" }, answer("gone"), answer("kept"), { type: "cancelled", id: "a/server:gone", at: 4, deleted: true }];
+    expect(turns(all).map((t) => t.replies.map((r) => r.text))).toEqual([["kept"]]);
+  });
+
+  it("drops a reviewer's edit of a Concierge post with the post, or on its own", () => {
+    const post = (id: string, text: string): ChatEvent => ({ type: "posted", id, at: 1, file: `${id}.md`, text });
+    const shownFirst = "_Shown before review._\n\nas posted";
+    const both = [post("p", shownFirst), post("e", "_Reviewer edit: shorter_\n\nas edited\n\nReply check for msg-p.")];
+    const without = (id: string): ChatEvent[] => [...both, { type: "cancelled", id, at: 4, deleted: true }];
+    const shown = (events: ChatEvent[]) => turns(events).map((t) => t.replies.map((r) => r.text));
+    expect(shown(both)[0][0]).toContain("as edited");
+    expect(shown(without("e"))).toEqual([[shownFirst]]);
+    expect(shown(without("p"))).toEqual([]);
+    expect(both.map(goneFrom(without("p")))).toEqual([true, true]);
+    expect(both.map(goneFrom(without("e")))).toEqual([false, true]);
+    // The deleted edit isn't drawn as the post it corrected.
+    expect(drawnPlaces(without("e")).map((d) => d.edit)).toEqual([false, false, false]);
+  });
+
+  it("keeps a message answered whose answer was deleted on the project's server", () => {
+    const sent: ChatEvent = { type: "sent", id: "a", at: 1, text: "how?", to: "I", label: "AP" };
+    const answer: ChatEvent = { type: "reply", id: "a", at: 2, file: "r1.md", seq: 0, is_final: true, text: "a secret" };
+    const all = turns([sent, answer, { type: "cancelled", id: "a/r1.md", at: 9, deleted: true }]);
+    expect(all[0].replies).toEqual([]);
+    expect(waitState(all[0], 20 * 60_000)).toBe("answered");
+    expect(oldestWaiting(all, "I", 20 * 60_000)).toBe(null);
+    expect(canDelete(all, HOST, 100)).toBe(false);
+    // One that only said it was under way answered nothing.
+    const under = turns([sent, { ...answer, is_final: false }, { type: "cancelled", id: "a/r1.md", at: 9, deleted: true }]);
+    expect(under[0].answered).toBe(false);
+  });
+
+  it("drops a reviewer's edit of an answer with the answer", () => {
+    const reply = (file: string, text: string): ChatEvent => ({ type: "reply", id: "a", at: 2, file, seq: 0, is_final: true, text });
+    const events: ChatEvent[] = [{ type: "sent", id: "a", at: 1, text: "how?", to: "I", label: "AP" }, reply("r1.md", "_Shown before review._\n\na secret"), reply("r2.md", "_Reviewer edit: shorter_\n\nthe secret\n\n<!-- yoke:reviews r1.md -->"), { type: "cancelled", id: "a/r1.md", at: 9, deleted: true }];
+    expect(turns(events).map((t) => t.replies)).toEqual([[]]);
+    expect(events.slice(0, 3).map(goneFrom(events))).toEqual([false, true, true]);
   });
 
   it("drops a message its sender deleted, for everyone, and only that one", () => {
@@ -1094,6 +1135,33 @@ describe("oldestWaiting", () => {
     // Asked for again by a person since, it waits once more, as long as it has.
     const again = { type: "asked_again", id: "old", at: 24.5 * 3600_000, resent: false, ticket: "t1" } as ChatEvent;
     expect(oldestWaiting(turns([sent("old", 0), again]), "Y", 25 * 3600_000)).toBe(25 * 3600_000);
+  });
+});
+
+describe("how far sending a message has got", () => {
+  const sent: ChatEvent = { type: "sent", id: "m1", at: 1, text: "Hi", to: "p", label: "Desk", cook: "desk" };
+  const step = (state: "saved" | "sending" | "queued", extra: object = {}): ChatEvent => ({ type: "delivery", id: "m1", at: 2, attempt: 1, state, ...extra });
+
+  it("draws one message, still waiting, whatever step it is at", () => {
+    const [t, ...more] = turns([sent, step("saved"), step("sending"), step("queued", { ticket: "t1" })]);
+    expect(more).toEqual([]);
+    expect(t).toMatchObject({ id: "m1", text: "Hi", label: "Desk", cook: "desk", answered: false });
+  });
+  it("waits on the lead when the agent it was for had left", () => {
+    const [t] = turns([sent, step("queued", { ticket: "t1", lead: "AD" })]);
+    expect(t.label).toBe("AD");
+    expect(t.cook).toBeUndefined();
+  });
+  it("waits on nobody once it couldn't be sent, until its words go again", () => {
+    const refused: ChatEvent = { type: "delivery", id: "m1", at: 2, attempt: 1, state: "refused" };
+    const lead: ChatEvent = { type: "sent", id: "m1", at: 1, text: "Hi", to: "p", label: "AD" };
+    const waits = (events: ChatEvent[]) => oldestWaiting(turns(events), "p", 11);
+    expect(waits([lead, step("saved")])).toBe(10);
+    expect(waits([lead, step("saved"), refused])).toBeNull();
+    expect(waits([lead, step("saved"), refused, step("queued", { attempt: 2, ticket: "t1" })])).toBe(10);
+  });
+  it("tells steps saved in the same millisecond apart", () => {
+    expect(eventKey(step("saved"))).not.toBe(eventKey(step("sending")));
   });
 });
 
