@@ -326,6 +326,28 @@ describe("the thread panel", () => {
     expect(document.querySelector(".thread-panel [data-msg='a#0']")).toBe(picture);
   });
 
+  it("marks a question in a thread answered under the answer that asks it, without sending anything", async () => {
+    const none = globalThis.localStorage;
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => void saved.set(k, v), removeItem: (k: string) => void saved.delete(k) });
+    try {
+      const { chat, to } = await start();
+      chat.threads.set("p", [...events.slice(0, 3), events[4], answer("b", 6, "<!-- yoke:needs-answer -->\nWhich blue?")] as never);
+      await to("a");
+      const under = () => document.querySelector(".thread-panel [data-msg='b#0']")!.nextElementSibling;
+      expect(under()?.textContent).toBe("Mark answered");
+      expect(document.querySelector(".thread .mark-answered"), "the channel shows the thread's line instead").toBeNull();
+      under()!.querySelector<HTMLButtonElement>(".mark-answered")!.click();
+      expect(under()?.textContent).toBe("Marked answered, nothing sent · Undo");
+      expect(JSON.parse(saved.get("yoke.answered")!)).toEqual({ host: { p: ["reply|b|b.md"] } });
+      under()!.querySelector<HTMLButtonElement>(".mark-answered-undo")!.click();
+      expect(under()?.textContent).toBe("Mark answered");
+      expect(sends()).toEqual([]);
+    } finally {
+      vi.stubGlobal("localStorage", none);
+    }
+  });
+
   it("holds its own words, apart from the channel's and another thread's", async () => {
     const { to } = await start();
     write("for the channel");

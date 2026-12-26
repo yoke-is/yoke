@@ -33,7 +33,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiErro
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, markKey, waitingKeys, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -78,6 +78,7 @@ import { isReaction } from "../imageFeedbackLogic";
 import type { ImageTools } from "./messageImage";
 import { sentAttachments, sketchId, type SentFile } from "../attachLogic";
 import { sentAttachmentStrip } from "./attachmentTile";
+import { answeredIn, setAnswered } from "../answeredAsks";
 import { editSketch } from "./attachments";
 import { openChatScreenshot } from "./chatScreenshot";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
@@ -342,6 +343,7 @@ const inCardOnly = (t: Turn) => saidInCard(t)
 function askWindowOnly(p: Project, now = Date.now()): Set<string> {
   const asked = threadTurns(p.id).filter((t) => isSelectionBlock(t.context) && (t.answered || t.cancelled || now - t.at < SLOW_MS)).map((t) => t.id);
   if (!asked.length) return new Set();
+  // One marked answered stays in the chat, which is where its Undo is.
   const waiting = new Set(waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)).map((e) => e.id));
   return new Set(asked.filter((id) => !waiting.has(id)));
 }
@@ -449,7 +451,7 @@ export function chatView(p: Project): HTMLElement {
   // A message asked for from elsewhere is drawn even when it is older than the window.
   // So is a Concierge question (a reply, post or bot line) still waiting on the person: its event
   // id is its turn's id. Waiting agent lines are placed separately (see `chatMessages`).
-  const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p));
+  const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p), answeredIn(viewer, p.id));
   const wanted = asks.filter((e) => e.type !== "agent_chat").map((e) => threads.top(e.id));
   for (const key of answerIds) wanted.push(threads.top(key));
   // So is the first message of a thread where the viewer's own didn't go.
@@ -634,7 +636,7 @@ export function threadsView(p: Project): HTMLElement {
   if (!main.isConnected) now.drawn = new Set();
   const all = myThreads(p);
   const answerIds = new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
-  const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
+  const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p), answeredIn(viewerIn(p.id), p.id));
   const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(t, answerIds) || listedUnread(p, t));
   for (const t of shown) now.drawn.add(t.root.id);
   // Replies waiting to be read aloud are the channel's, which is off screen.
@@ -749,7 +751,7 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   }
   // Routine agent traffic lives in the agent-to-agent chat log; only lines waiting on this viewer stay here.
   const stored = chat.threads.get(p.id) ?? [];
-  const shown = new Map(agentChatLog(projectChatEvents(stored, viewerIn(p.id), writableAgents(p))).map((e) => [e.id, e]));
+  const shown = new Map(agentChatLog(projectChatEvents(stored, viewerIn(p.id), writableAgents(p), answeredIn(viewerIn(p.id), p.id))).map((e) => [e.id, e]));
   const asks = agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id)).map((e) => shown.get(e.id) ?? e);
   done();
   return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
@@ -1078,6 +1080,8 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     // each photo loads after those are first drawn.
     isGuestIn(p.id) ? rosterKey(p.id) : photoKey(roomMembers(p) ?? []),
     !!photoAt(joinedIn(p.id)?.host?.photo),
+    // The questions the viewer marked answered: each one's control or note changes with them.
+    identity(answeredIn(viewerIn(p.id), p.id)),
     // The viewer's own, on theirs.
     ownSpeakerKey(viewerIn(p.id)),
   ]);
@@ -1144,7 +1148,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id, ...only },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()),
-      h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
+      h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), markAnsweredButton(p, eventKey(e)), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
   }
   // Reuse the native disclosure: its open state and keyboard focus survive polling redraws.
   const key = JSON.stringify([chatPreferencePerson(), e.id]);
@@ -1198,12 +1202,41 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
       stops();
     }
   }
+  // A question the viewer marked answered leaves the chat for this log, which offers its Undo.
+  summary.querySelector(".marked-answered")?.remove();
+  const marked = settledBy === undefined && needsAnswer(e.text) ? markedAnsweredNote(p, eventKey(e), "span") : null;
+  if (marked) {
+    summary.append(marked);
+    stops();
+  }
   const body = row.querySelector<HTMLElement>(".agent-chat-body")!;
   const controls = row;
   const draw = () => body.replaceChildren(h("div", { class: "who" }, where ? h("span", {}, where) : null, ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`), ...[agentRequestControls(p, e, controls)].filter((n): n is HTMLElement => n !== null));
   row.ontoggle = () => { stops(); if (row!.open) draw(); else body.replaceChildren(); };
   if (row.open) draw(); else body.replaceChildren();
   return withContext(row, context);
+}
+
+/** "Mark answered", for a question still waiting on the viewer that the chat draws as `key`: it
+ *  stops counting as waiting (and its agent's mark with it) on this Mac, and nothing is sent. */
+function markAnsweredButton(p: Project, key: string): HTMLElement | null {
+  const viewer = viewerIn(p.id);
+  const answered = answeredIn(viewer, p.id);
+  if (!waitingKeys(chat.threads.get(p.id) ?? [], viewer, writableAgents(p), answered).has(key)) return null;
+  return withContext(button("Mark answered", () => {
+    setAnswered(viewer, p.id, key, true);
+    render();
+  }, "link mark-answered"), controlContext("Stop counting this question as waiting, without sending its agent anything", p));
+}
+
+/** That the viewer marked the question above answered, with Undo; nothing when they didn't. */
+function markedAnsweredNote(p: Project, key: string, tag: "div" | "span" = "div"): HTMLElement | null {
+  const viewer = viewerIn(p.id);
+  if (!answeredIn(viewer, p.id).has(key)) return null;
+  return h(tag, { class: tag === "div" ? "working note marked-answered" : "agent-chat-settled marked-answered" }, "Marked answered, nothing sent · ", button("Undo", () => {
+    setAnswered(viewer, p.id, key, false);
+    render();
+  }, "link mark-answered-undo"));
 }
 
 /** That the question above was settled by its own agent, with the message that settled it. */
@@ -1778,6 +1811,11 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     out.push(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
     const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
     if (settledBy !== undefined) out.push(settledNote(p, settledBy));
+    else if (r.isFinal && needsAnswer(r.text)) {
+      const mark = markAnsweredButton(p, markKey(r));
+      const marked = mark ? h("div", { class: "working note mark-answered-row" }, mark) : markedAnsweredNote(p, markKey(r));
+      if (marked) out.push(marked);
+    }
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => (msg.isConnected ? msg : inThreadPanel(replyKey) ?? msg).querySelector(":scope > .reply-body"), readAloudVoice));
     return out;
   };

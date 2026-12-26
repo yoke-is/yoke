@@ -9,6 +9,7 @@ import { asksByAsker, CONCIERGE, type AgentAsk } from "../thread";
 import type { LightColor } from "../agentLogic";
 import type { AgentState, Project } from "../logic";
 import { viewerIn } from "../role";
+import { answeredIn } from "../answeredAsks";
 
 /** The bead an agent works on, and what the board says of it. */
 export function taskFacts(project: string, a: Pick<AgentState, "name" | "active">): { bead: string | null } & TaskFacts {
@@ -24,7 +25,7 @@ function beadFacts(project: string, bead: string): { bead: string } & TaskFacts 
 /** The questions `a` asked in `p`'s chat that wait on the viewer's answer, oldest first: the
  *  Concierge's for the project's sous, else those in answer to messages sent to `a`. */
 export function questionsOf(p: Project, a: Pick<AgentState, "name" | "role">): readonly AgentAsk[] {
-  const by = asksByAsker(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
+  const by = asksByAsker(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p), answeredIn(viewerIn(p.id), p.id));
   return by.get(a.role === "sous" ? CONCIERGE : a.name) ?? [];
 }
 

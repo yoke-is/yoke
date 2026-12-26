@@ -1101,6 +1101,55 @@ describe("a question asked about a selection", () => {
     expect(chatView(p as never).textContent).toContain("Want me to raise it to Senior?");
   });
 
+  it("keeps one whose question the person marked answered, with its Undo", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const { contextBlock } = await import("../drag/selection");
+    const { NEEDS_ANSWER_MARKER } = await import("../thread");
+    app.state.projects = [p];
+    const block = contextBlock([{ kind: "region", text: "Autonomy level" }], "Settings");
+    chat.threads.set("p", [
+      { type: "sent", id: "m2", at: 2, text: "Tell me about this.", to: "p", label: "Concierge", context: block },
+      { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nWant me to raise it to Senior?` },
+    ]);
+    try {
+      chatView(p as never).querySelector<HTMLButtonElement>(".mark-answered")!.click();
+      const marked = chatView(p as never);
+      expect(marked.textContent).toContain("Tell me about this.");
+      expect(marked.textContent).toContain("Want me to raise it to Senior?");
+      expect(marked.querySelector(".marked-answered")?.textContent).toBe("Marked answered, nothing sent · Undo");
+      marked.querySelector<HTMLButtonElement>(".mark-answered-undo")!.click();
+      expect(chatView(p as never).querySelector(".mark-answered")?.textContent).toBe("Mark answered");
+    } finally {
+      localStorage.removeItem("yoke.answered");
+    }
+  });
+
+  it("stops counting on its channel in the Threads list too, once marked answered", async () => {
+    const { chat } = await import("../chat");
+    const { chatView, threadsView } = await import("./threadTestHelpers");
+    const { closeThreadList, listThreads } = await import("../threadOpen");
+    const { NEEDS_ANSWER_MARKER } = await import("../thread");
+    app.state.projects = [p];
+    chat.threads.set("p", [
+      { type: "sent", id: "m2", at: 2, text: "Tell me about this.", to: "p", label: "Concierge" },
+      { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nWant me to raise it to Senior?` },
+    ]);
+    const waiting = () => {
+      listThreads("p");
+      return threadsView(p as never).querySelector(".channel-waiting")?.textContent;
+    };
+    try {
+      expect(waiting()).toBe("1");
+      closeThreadList();
+      chatView(p as never).querySelector<HTMLButtonElement>(".mark-answered")!.click();
+      expect(waiting()).toBeUndefined();
+    } finally {
+      closeThreadList();
+      localStorage.removeItem("yoke.answered");
+    }
+  });
+
   it("shows one still unanswered past the wait, where the chat offers to ask again", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./threadTestHelpers");

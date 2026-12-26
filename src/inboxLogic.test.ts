@@ -27,6 +27,10 @@ describe("inboxOf", () => {
     expect(inbox.replies.map((i) => [i.key, i.who, i.text])).toEqual([["s1", "AD", "Shipped it."]]);
     expect(inbox.answer[0].projectName).toBe("P");
     expect(inboxCount(inbox)).toBe(4);
+    // A question the viewer marked answered isn't waiting on them any more.
+    const marked = inboxOf([{ ...project("p", ["fern"]), answered: new Set(["posted|p1"]) }], new Map([["p", events]]), HOST, ["DROdio"], after(0));
+    expect(marked.answer).toEqual([]);
+    expect(inboxCount(marked)).toBe(3);
   });
 
   it("leaves out answers to a question asked about a selection, read in its Ask window, but not a question they ask you", () => {
