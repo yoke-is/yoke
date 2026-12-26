@@ -461,6 +461,10 @@ describe("a Mac in two shared projects at once", TESTS, () => {
     press("main", "Leave project");
     await waitFor(() => expect(texts(".projects .name-text")).toEqual(["Harbor", "Comet"]));
     expect(asked.filter((a) => a.cmd === "guest_leave").map((a) => a.args)).toEqual([{ id: ROOM }]);
+    // Its unsent words go with it, and only its.
+    const { forgetBox } = await import("./boxDrafts");
+    expect(vi.mocked(forgetBox).mock.calls.at(-1)).toEqual([ROOM]);
+    expect(forgetBox).not.toHaveBeenCalledWith(OTHER);
     await launch();
     expect(texts(".projects .name-text")).toEqual(["Harbor", "Comet"]);
     await open("Comet");

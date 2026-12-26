@@ -477,7 +477,9 @@ describe("the sidebar's Leave", () => {
     app.call.mockResolvedValue(null);
     guestLeaveButton(rocket as never)!.click();
     expect(document.querySelector("dialog")).toBeNull();
+    const { forgetBox } = await import("./boxDrafts");
     await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("guest_leave", { id: "r" }));
+    await vi.waitFor(() => expect(forgetBox).toHaveBeenCalledWith("r"));
   });
   it("isn't there for a project the guest didn't join", async () => {
     const { guestLeaveButton } = await import("./guest");

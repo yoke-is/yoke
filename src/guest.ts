@@ -20,6 +20,7 @@ import { channelGone, channelName, channelTurns } from "./components/channelsPan
 import { dropScrollers, showInChat, time } from "./components/chatView";
 import { ownSpeaker } from "./components/messageFace";
 import { dropComposers, editAgain } from "./components/composer";
+import { forgetBox } from "./boxDrafts";
 import { openJobs } from "./components/dialogs";
 import { callOwner, admittedOwner, isGuestIn, joinedIn, onServer, shutOut, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
@@ -944,6 +945,7 @@ async function leaveRoom(room: string): Promise<"left" | "reloading" | "failed">
   render();
   try {
     await call("guest_leave", { id: room });
+    forgetBox(room);
     forgetCardDrafts(room);
     if (browserGuest || (state.role === "guest" && state.joined.length === 1)) {
       location.reload();

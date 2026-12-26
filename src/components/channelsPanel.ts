@@ -236,6 +236,9 @@ export const currentChannel = (project: string): string => chosen.get(project) ?
 export const channelGone = (project: string, channel: string): boolean =>
   !(known(project) ?? ONLY_GENERAL).channels.some((c) => c.id === channel);
 
+/** Whether the project's channels were read, so one that isn't among them is gone. */
+export const channelsRead = (project: string): boolean => (isGuestIn(project) ? guestShared(project) !== null : views.has(project));
+
 /** The name of a channel, as last read once it is gone. */
 export const channelName = (project: string, channel: string): string =>
   known(project)?.channels.find((c) => c.id === channel)?.name ?? names.get(project)?.get(channel) ?? "that channel";
@@ -266,7 +269,7 @@ export const UNPLACED = "";
 
 /** Whether the message box holds such a sketch, and settling where it goes; told by the
  *  attachments, which own it, so a sketch taken out of the box stops being asked about. */
-let unplaced: { attached(project: string): boolean; place(project: string): void } = { attached: () => false, place: () => {} };
+let unplaced: { attached(project: string): boolean; place(project: string, channel: string): void } = { attached: () => false, place: () => {} };
 export const trackUnplaced = (t: typeof unplaced) => void (unplaced = t);
 
 /** Something in the message box was written in `channel`. */
@@ -280,6 +283,9 @@ export const isWritten = (project: string) => written.has(project);
 
 /** The channels what the message box holds was written in. */
 export const channelsWritten = (project: string): readonly string[] => written.get(project) ?? [];
+
+/** Whether what is kept under `key` still needs the person to say where it goes, for the box in `channel`. */
+export const undecided = (key: string, channel: string) => channelsWritten(key).some((c) => c !== channel) || unplaced.attached(key);
 
 /** The message box holds nothing: what is written next is for the channel on screen. */
 export const boxEmptied = (project: string) => void written.delete(project);
@@ -442,13 +448,18 @@ export function showChannel(project: string, channel: string) {
   render();
 }
 
-/** The person chose `channel`: the chat shows it, and what they are writing goes there. */
+/** The person chose `channel` for what the message box holds. */
+export function chooseFor(project: string, channel: string) {
+  if (written.has(project)) written.set(project, [channel]);
+  unplaced.place(project, channel);
+  choose(project, channel);
+}
+
+/** The person went to `channel`: the chat shows it, and what they were writing stays for its own. */
 export function choose(project: string, channel: string) {
   if (channel !== currentChannel(project) || waitingWords(project)) leaving(project);
   closeThreadList();
   chosen.set(project, channel);
-  if (written.has(project)) written.set(project, [channel]);
-  unplaced.place(project);
   if (settings?.project === project && settings.channel !== channel) shutSettings();
   render();
 }
