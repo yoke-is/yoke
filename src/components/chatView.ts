@@ -459,12 +459,11 @@ export function chatView(p: Project): HTMLElement {
     const root = notSent(m) ? threads.goesTo(m.context) : null;
     if (root) wanted.push(root);
   }
-  // So is each unopened message that @-mentions the viewer, so its blue mark can be drawn.
+  // An unopened message that @-mentions the viewer isn't: it can be thousands of messages back, and
+  // each redraw costs about as much as what it draws. Its mark waits at the rail's end (`show`).
   const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
-  for (const t of mentioned) wanted.push(threads.top(t.id));
-  // So is each of the host's messages Yoke has stopped asking about unanswered, for its red mark.
+  // Nor is a message Yoke has stopped asking about unanswered, which stays so however old it gets.
   const unanswered = unansweredMarks(p, turns);
-  for (const { t } of unanswered) wanted.push(threads.top(t.id));
   // The place New messages left stays drawn while its mark can take the reader back there.
   const backId = s.back?.anchor.key.split("#")[0];
   if (backId) wanted.push(threads.top(backId));
@@ -517,18 +516,40 @@ export function chatView(p: Project): HTMLElement {
       const el = near(key);
       return el ? [{ el, label: `Needs you: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) }] : [];
     });
+    const mentionTick = (el: RailAnswer["el"], t: Turn, more = 0): RailAnswer => ({ el, mention: true, label: `Mentions you: ${firstLine(t.text, 160)}${more ? ` (and ${more} more ${el === "start" ? "above" : "below"})` : ""}`, open: () => {
+      markOpened(browserStore(), p.id, mentionKey(t));
+      showInChat(p.id, t.id);
+    } });
+    const above: { at: number; t: Turn }[] = [], below: typeof above = [];
     for (const t of mentioned) {
       const el = near(t.id);
-      if (el) ticks.push({ el, mention: true, label: `Mentions you: ${firstLine(t.text, 160)}`, open: () => {
-        markOpened(browserStore(), p.id, mentionKey(t));
-        showInChat(p.id, t.id);
-      } });
+      if (el) ticks.push(mentionTick(el, t));
+      else {
+        const at = ids.indexOf(threads.top(t.id));
+        if (at >= 0) (at < start ? above : below).push({ at, t });
+      }
     }
-    for (const { t, tries, started } of unanswered) {
-      const el = near(t.id);
-      if (el) ticks.push({ el, unanswered: true, label: `No ${started ? "finished " : ""}answer when Yoke stopped asking, despite ${tries} retries: ${firstLine(t.text, 160)}`, open: () => showInChat(p.id, t.id) });
+    const unansweredTick = (el: RailAnswer["el"], { t, tries, started }: Unanswered, more = 0): RailAnswer => ({ el, unanswered: true, label: `No ${started ? "finished " : ""}answer when Yoke stopped asking, despite ${tries} retries: ${firstLine(t.text, 160)}${more ? ` (and ${more} more ${el === "start" ? "above" : "below"})` : ""}`, open: () => showInChat(p.id, t.id) });
+    const redAbove: { at: number; u: Unanswered }[] = [], redBelow: typeof redAbove = [];
+    for (const u of unanswered) {
+      const el = near(u.t.id);
+      if (el) ticks.push(unansweredTick(el, u));
+      else {
+        const at = ids.indexOf(threads.top(u.t.id));
+        if (at >= 0) (at < start ? redAbove : redBelow).push({ at, u });
+      }
     }
-    ticks.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+    ticks.sort((a, b) => (a.el as HTMLElement).compareDocumentPosition(b.el as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+    // One mark for all of those past an end, for the nearest: a mark each would push the others from
+    // where their messages are.
+    above.sort((a, b) => b.at - a.at);
+    below.sort((a, b) => a.at - b.at);
+    if (above.length) ticks.unshift(mentionTick("start", above[0].t, above.length - 1));
+    if (below.length) ticks.push(mentionTick("end", below[0].t, below.length - 1));
+    redAbove.sort((a, b) => b.at - a.at);
+    redBelow.sort((a, b) => a.at - b.at);
+    if (redAbove.length) ticks.unshift(unansweredTick("start", redAbove[0].u, redAbove.length - 1));
+    if (redBelow.length) ticks.push(unansweredTick("end", redBelow[0].u, redBelow.length - 1));
     rail.update(prompts, ticks);
     // Reading a mention clears it, as opening its mark does.
     watchMentions = () => watchMentionsRead(s.el, mentioned.flatMap((t) => {
@@ -1919,9 +1940,11 @@ function askedAgainNote(t: Turn, name: string, grouped: boolean, trying: boolean
   return [h("div", { class: "working note asked-again", title: how }, `${who}Asked again at ${time(at)}`)];
 }
 
+interface Unanswered { t: Turn; tries: number; started: boolean }
+
 /** The host's messages with no answer once Yoke has stopped asking, once each: one to several agents
  *  is one mark. Only those whose own line says so (`triesLine`), so the two always agree. */
-function unansweredMarks(p: Project, turns: readonly Turn[]): { t: Turn; tries: number; started: boolean }[] {
+function unansweredMarks(p: Project, turns: readonly Turn[]): Unanswered[] {
   if (roleIn(p.id) !== "host" || onServer(p.id)) return [];
   const viewer = viewerIn(p.id);
   const now = Date.now();
