@@ -6073,6 +6073,15 @@ exit 5
             help,
             private("PHONE", imessage_text(&from, "My PIN?")),
             private("QUOTES", format!("{IMESSAGE_QUOTED} x -->\nThat one.")),
+            // Yoke's note about the host's iMessage doesn't say it is private.
+            Event::Posted {
+                id: "NOTE".into(),
+                at: 2,
+                file: unconfirmed_file("PHONE"),
+                text: unconfirmed_note("AD"),
+                by_concierge: false,
+                answers: None,
+            },
         ];
         t.append(&p.id, &before).unwrap();
         let owners = |id: &str| {
@@ -6086,6 +6095,7 @@ exit 5
             ("<!-- yoke:answers msg-NONE -->", unknown("NONE")),
             ("<!-- yoke:answers msg-GONE -->", unknown("GONE")),
             ("<!-- yoke:answers msg-HELP -->", unknown("HELP")),
+            ("<!-- yoke:answers msg-NOTE -->", unknown("NOTE")),
             ("<!-- yoke:answers msg-PHONE -->", owners("PHONE")),
             ("<!-- yoke:answers msg-QUOTES -->", owners("QUOTES")),
             (

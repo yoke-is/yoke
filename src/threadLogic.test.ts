@@ -54,11 +54,6 @@ describe("threads", () => {
     expect(["r", "s"].map(t.top)).toEqual(["r", "s"]);
   });
 
-  it("puts what an agent posts in answer to Yoke's note that a message may not have arrived in that message's thread", () => {
-    const note = { type: "posted", id: "n", at: 2, file: "send-unconfirmed-a.md", text: "Yoke couldn't confirm that AD got this message." };
-    expect(under(threads(sent("a", 1), note, posted("p", 3, "n"), sent("b", 4, of("p"))))).toEqual({ a: ["p", "b"] });
-  });
-
   it("puts a post under an invited person's message even when their Mac's clock is ahead", () => {
     expect(under(threads(sent("a", 9, { author: sam }), posted("p", 3, "a")))).toEqual({ a: ["p"] });
   });

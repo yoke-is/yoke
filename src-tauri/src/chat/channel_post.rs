@@ -127,6 +127,9 @@ pub(super) fn answered<'a>(
         |e: &Event| matches!(e, Event::Cancelled { id: gone, deleted: true, .. } if gone == id);
     // Help's talk is the host's own and has no threads.
     let message = events.iter().find(|e| match e {
+        // A note that a send may not have arrived is a detail of that message, and says neither who
+        // may see it nor its channel.
+        Event::Posted { file, .. } if super::is_unconfirmed_file(file) => false,
         Event::Sent { id: m, .. } | Event::Posted { id: m, .. } | Event::Steered { id: m, .. } => {
             m == id
         }
