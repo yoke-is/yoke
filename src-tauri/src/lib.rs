@@ -11836,6 +11836,7 @@ mod tests {
         let keep = crate::sketch_history::Keep {
             id: None,
             name: "Bigger logo".into(),
+            note: String::new(),
             kind: crate::sketch_history::Kind::Draft,
             scene: r#"{"type":"excalidraw","elements":[{"id":"a"}],"files":{}}"#.into(),
         };
@@ -14072,6 +14073,7 @@ mod tests {
         let kept = crate::sketch::Draft {
             scene: r#"{"type":"excalidraw","elements":[],"files":{}}"#.into(),
             note: "Move the heading".into(),
+            name: String::new(),
             channel: None,
             entry: None,
         };

@@ -43,8 +43,9 @@ try {
   await sketch.locator('.sketch-history-item').first().waitFor();
   assert.deepEqual(await names(), ['Open attached sketch Bigger logo']);
   await drawBox(200, 'o');
-  await sketch.locator('input[aria-label="Sketch note"]').fill('Red button');
-  await sketch.getByRole('button', { name: 'Keep draft' }).click();
+  await sketch.locator('input[aria-label="Sketch note"]').fill('Make it red');
+  await sketch.locator('input[aria-label="Sketch name"]').fill('Red button');
+  await sketch.getByRole('button', { name: 'Save as draft' }).click();
   await page.waitForTimeout(800);
 
   await open();

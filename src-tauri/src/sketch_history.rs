@@ -35,6 +35,9 @@ pub enum Kind {
 pub struct Entry {
     pub id: String,
     pub name: String,
+    /// None in an entry kept before sketches had names, whose `name` is the note it had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub kind: Kind,
     /// When it was last kept, in milliseconds since the epoch.
     pub at: u64,
@@ -142,6 +145,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 pub struct Keep {
     pub id: Option<String>,
     pub name: String,
+    pub note: String,
     pub kind: Kind,
     pub scene: String,
 }
@@ -153,6 +157,7 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
     let Keep {
         id,
         name,
+        note,
         kind,
         scene,
     } = keep;
@@ -163,9 +168,9 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
             "A sketch thumbnail must be a PNG under 512 KB.".into(),
         ));
     }
-    if name.len() > MAX_NAME {
+    if name.len() > MAX_NAME || note.len() > MAX_NAME {
         return Err(BridgeError::Invalid(
-            "Keep the sketch name under 4,000 bytes.".into(),
+            "Keep the sketch name and note under 4,000 bytes each.".into(),
         ));
     }
     if let Some(id) = &id {
@@ -197,7 +202,7 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
         .and_then(|_| {
             let mut index = read_index(&dir)?;
             index.retain(|e| e.id != id);
-            index.insert(0, entry(&id, name.trim(), kind, now));
+            index.insert(0, entry(&id, name.trim(), note.trim(), kind, now));
             Ok(crate::store::write_json(&dir.join("index.json"), &index)?)
         });
     if let Err(error) = written {
@@ -209,13 +214,14 @@ pub fn put(root: &Path, project: &str, keep: Keep, thumb: &[u8], now: u64) -> Re
         }
         return Err(error);
     }
-    Ok(entry(&id, name.trim(), kind, now))
+    Ok(entry(&id, name.trim(), note.trim(), kind, now))
 }
 
-fn entry(id: &str, name: &str, kind: Kind, at: u64) -> Entry {
+fn entry(id: &str, name: &str, note: &str, kind: Kind, at: u64) -> Entry {
     Entry {
         id: id.into(),
         name: name.into(),
+        note: Some(note.into()),
         kind,
         at,
     }
@@ -485,6 +491,7 @@ mod tests {
         let keep = Keep {
             id,
             name: name.into(),
+            note: String::new(),
             kind,
             scene: scene.into(),
         };
@@ -559,6 +566,37 @@ mod tests {
             Some("data:image/png;base64,iVBORw0KGgp0aHVtYg==")
         );
         assert_eq!(listed[0].entry.at, 3);
+    }
+
+    #[test]
+    fn keeps_a_note_beside_the_name_and_lists_an_entry_kept_before_there_was_one() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = folder(root.path(), "p").unwrap();
+        let old = r#"[{"id":"01JF0000000000000000000000","name":"Move it","kind":"draft","at":1}]"#;
+        fs::write(dir.join("index.json"), old).unwrap();
+        let named = Keep {
+            id: None,
+            name: "Header".into(),
+            note: " Make it wider ".into(),
+            kind: Kind::Draft,
+            scene: drawn("a"),
+        };
+        put(root.path(), "p", named.clone(), PNG, 2).unwrap();
+        let kept: Vec<_> = (list(root.path(), "p").unwrap().into_iter())
+            .map(|l| (l.entry.name, l.entry.note))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("Header".to_string(), Some("Make it wider".to_string())),
+                ("Move it".to_string(), None)
+            ]
+        );
+        let long = Keep {
+            note: "x".repeat(4001),
+            ..named
+        };
+        assert!(put(root.path(), "p", long, PNG, 3).is_err());
     }
 
     #[test]
@@ -720,7 +758,7 @@ mod tests {
         assert!(refused
             .unwrap_err()
             .to_string()
-            .contains("under 4,000 bytes"));
+            .contains("under 4,000 bytes each"));
         let id = "01JF0000000000000000000000".to_string();
         keep(
             root.path(),
@@ -1056,7 +1094,7 @@ mod tests {
         remove(root, "p", &id, "Ada", 10).unwrap();
         let before = log(root);
         let full = || Err(BridgeError::Invalid("The disk is full.".into()));
-        let gone = entry(&id, "logo", Kind::Draft, 1);
+        let gone = entry(&id, "logo", "", Kind::Draft, 1);
         assert!(logged(&dir, 11, "Ada", "restore", &gone, full).is_err());
         assert_eq!(log(root), before);
     }

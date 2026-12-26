@@ -3906,13 +3906,13 @@ mockIPC(async (cmd, args) => {
       return JSON.parse(localStorage.getItem(`yoke-mock-sketches-${a.id}`) ?? "[]").map(({ scene: _, ...item }: { scene: string }) => item);
     case "sketch_history_keep": {
       const key = `yoke-mock-sketches-${a.id}`;
-      const keep = a.keep as unknown as { id: string | null; name: string; kind: string; scene: string };
+      const keep = a.keep as unknown as { id: string | null; name: string; note: string; kind: string; scene: string };
       const list = JSON.parse(localStorage.getItem(key) ?? "[]") as { id: string; kind: string }[];
       // As the core does, an attached or a removed entry isn't written over: Undo still needs a removed one.
       const gone = JSON.parse(localStorage.getItem(`yoke-mock-sketches-removed-${a.id}`) ?? "[]") as { id: string }[];
       const fixed = list.some((e) => e.id === keep.id && e.kind === "attached") || gone.some((e) => e.id === keep.id);
       const id = keep.id && !fixed ? keep.id : `01MOCK${String(Date.now()).padStart(20, "0")}`;
-      const entry = { id, name: keep.name.trim(), kind: keep.kind, at: Date.now() };
+      const entry = { id, name: keep.name.trim(), note: keep.note.trim(), kind: keep.kind, at: Date.now() };
       localStorage.setItem(key, JSON.stringify([{ ...entry, scene: keep.scene, thumb: `data:image/png;base64,${a.thumb}` }, ...list.filter((e) => e.id !== id)]));
       return entry;
     }

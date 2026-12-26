@@ -5,7 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { heldAt, placeOf } from "../threadOpen";
 import { Paperclip, SquareDashed, X } from "lucide";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/adapter";
-import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type RemovedSketch, type SketchDraft, type SketchHistoryItem } from "./inlineSketch";
+import { openInlineSketch, discardSketch, draftInProgress, dropSketches, namedAs, sketchInProgress, type RemovedSketch, type SketchDraft, type SketchHistory, type SketchHistoryItem } from "./inlineSketch";
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
 import { keepAttachedSketch } from "./keepInLibrary";
@@ -252,7 +252,7 @@ async function capture(p: Project, to: Spot) {
   }
 }
 
-/** What a sketch without a note is called. */
+/** What a sketch without a name or a note is called. */
 const UNNAMED = "Sketch feedback";
 /** A sketch's draft as this Mac keeps it, with the chat channel it was drawn in. */
 type KeptDraft = SketchDraft & { channel?: string };
@@ -266,8 +266,17 @@ export function moveSketch(id: string, thread: string) {
   const at = sketchedIn.get(id);
   if (at) sketchedIn.set(id, { ...at, thread });
 }
-/** What a sketch is called, attached or kept in the Library. */
-const sketchName = (draft: SketchDraft) => draft.note.trim() || UNNAMED;
+/** What a sketch's attached picture and its Library snapshot are named: the sketch's name, else its note. */
+export const sketchName = (draft: SketchDraft) => draft.name?.trim() || draft.note.trim() || UNNAMED;
+/** Project `id`'s sketch history on this Mac. */
+const sketchHistory = (id: string): SketchHistory => ({
+  list: () => call<SketchHistoryItem[]>("sketch_history", { id }),
+  keep: async (keep, thumb) => call<{ id: string }>("sketch_history_keep", { id, keep, thumb: await blobToBase64(thumb) }),
+  scene: entry => call<string>("sketch_history_scene", { id, entry }),
+  remove: entry => call("sketch_history_remove", { id, entry }),
+  restore: entry => call("sketch_history_restore", { id, entry }),
+  removed: () => call<RemovedSketch[]>("sketch_history_removed", { id }),
+});
 
 let canvasAdapter: () => Promise<CanvasAdapter> = loadAdapter;
 /** Test hook: the canvas editor the Canvas dialog draws with. */
@@ -278,13 +287,15 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
 /** Whether `f` is the picture or the drawing of sketch `sketch`. */
 const isSketch = (f: DraftAttachment, sketch: string) => !!f.path?.includes(`Sketch-${sketch}.`);
 
-/** Open the attached sketch `sketch` in the editor again, with its drawing and its note (`name`).
+/** Open the attached sketch `sketch` in the editor again, with its drawing, name and note;
+ *  `title` is what its picture is called.
  *  Attaching the new version takes the place of the old one when that is still in the composer. */
-export async function editSketch(p: Project, sketch: string, name: string) {
+export async function editSketch(p: Project, sketch: string, title: string) {
   const { channel, thread } = here(p);
   try {
     const scene = await call<string>("sketch_scene", { id: p.id, sketch });
-    await draw(p, scene, channel, { sketch, note: name === UNNAMED ? "" : name, thread });
+    const said = title === UNNAMED ? { name: "", note: "" } : await namedAs(sketchHistory(p.id), title, scene);
+    await draw(p, scene, channel, { sketch, ...said, thread });
   } catch (e) {
     notes.set(heldAt(p.id, thread), { kind: "error", text: `Couldn't open that sketch: ${why(e)}` });
     render();
@@ -295,8 +306,8 @@ export async function editSketch(p: Project, sketch: string, name: string) {
  *  `start` is a scene to draw over (a picture to annotate) in place of a blank canvas; a sketch
  *  already under way is kept and shown instead. True when the canvas is opening on `start` (the inline
  *  sketch reports a later failure to load in its own status line). `from`: the attached sketch
- *  `start` is the drawing of, its note, and the thread whose box it was opened in. */
-export async function draw(p: Project, start?: string, channel = currentChannel(p.id), from?: { sketch: string; note: string; thread: string }): Promise<boolean> {
+ *  `start` is the drawing of, its name and note, and the thread whose box it was opened in. */
+export async function draw(p: Project, start?: string, channel = currentChannel(p.id), from?: { sketch: string; name: string; note: string; thread: string }): Promise<boolean> {
   const to = { channel, thread: from?.thread ?? placeOf(p.id) };
   if (viewing(p.id)) {
     notes.set(p.id, { kind: "error", text: "Viewers can't attach sketches." });
@@ -324,8 +335,8 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       // Asked again after the read: the open sketch may have been drawn on meanwhile.
       const kept = sketchInProgress(p.id) || await load().then(draftInProgress).catch(() => true) || sketchInProgress(p.id);
       if (!kept) discardSketch(p.id);
-      if (kept) notes.set(heldAt(p.id, to.thread), { kind: "error", text: `Attach the sketch you started first, or clear it and its note, then ${from ? "edit this one" : "annotate the image"}.` });
-      else seed = { scene: start, note: from?.note ?? "" };
+      if (kept) notes.set(heldAt(p.id, to.thread), { kind: "error", text: `Attach the sketch you started first, or clear it, its name and its note, then ${from ? "edit this one" : "annotate the image"}.` });
+      else seed = { scene: start, note: from?.note ?? "", name: from?.name ?? "" };
       // A new version of a sketch whose channel nobody knows is one too.
       if (seed && from && attached(heldAt(p.id, to.thread)).some((f) => isSketch(f, from.sketch) && unplaced.has(first(f)))) drewIn(p.id, UNPLACED);
     }
@@ -339,14 +350,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         const kept: KeptDraft | null = draft && drawnIn && drawnIn !== UNPLACED ? { ...draft, channel: drawnIn } : draft;
         return call("sketch_draft", { id: p.id, draft: kept, clear: draft === null });
       },
-      history: {
-        list: () => call<SketchHistoryItem[]>("sketch_history", { id: p.id }),
-        keep: async (keep, thumb) => call<{ id: string }>("sketch_history_keep", { id: p.id, keep, thumb: await blobToBase64(thumb) }),
-        scene: entry => call<string>("sketch_history_scene", { id: p.id, entry }),
-        remove: entry => call("sketch_history_remove", { id: p.id, entry }),
-        restore: entry => call("sketch_history_restore", { id: p.id, entry }),
-        removed: () => call<RemovedSketch[]>("sketch_history_removed", { id: p.id }),
-      },
+      history: sketchHistory(p.id),
       reopened: () => {
         replaces = undefined;
         // The history doesn't say which channel a past sketch was drawn in.
