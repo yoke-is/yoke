@@ -902,7 +902,7 @@ pub fn text_with_image_notice(text: &str, notice: &str) -> String {
 
 /// Keep the renderer's fence token and matching closer rules for text-only copies: a fence of
 /// three or more marks closes on a line starting with at least as many.
-fn page_references(text: &str) -> String {
+pub(crate) fn page_references(text: &str) -> String {
     static OPEN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let open = OPEN.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})\s*([^\s`]*)").unwrap());
     let mut output = String::new();

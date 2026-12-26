@@ -444,9 +444,13 @@ it("strips hidden parts in time linear in the text, whatever it holds", () => {
     (n: number) => "data:".repeat(n),
     (n: number) => "<!-- ".repeat(n),
     (n: number) => "![a](data:" + "x".repeat(n),
+    (n: number) => "](data:\"(".repeat(n),
+    (n: number) => "](<data:x> \"".repeat(n),
+    (n: number) => "](data:" + "(a)".repeat(n) + "(",
+    (n: number) => "](data:" + "\\)".repeat(n) + "](data:\"" + "\\\"".repeat(n),
     (n: number) => "\n\nAttached:\n" + "- /a\n".repeat(n) + "x",
   ];
-  const sizes = [30_000, 12_000, 12_000, 12_000, 60_000, 12_000];
+  const sizes = [30_000, 12_000, 12_000, 12_000, 60_000, 6_000, 5_000, 20_000, 14_000, 12_000];
   const timed = (text: string, times: number) => {
     const at = performance.now();
     for (let i = 0; i < times; i++) hidden(text);
