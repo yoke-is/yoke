@@ -2,7 +2,9 @@
 .reply-quote .reply-quote-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .reply-quote-from { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
 /* The quoted words carry the amber bar every quote does (DESIGN.md, No left-edge accent bars). */
-.reply-quote-text { padding-left: 10px; border-left: 3px solid var(--amber); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin-top: 5px; line-height: 1.4; }
+.reply-quote-text { padding-left: 10px; border-left: 3px solid var(--amber); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; max-height: calc(3 * 1.4em + 6px); overflow: hidden; margin-top: 5px; line-height: 1.4; }
+/* Quoted headings, lists and tables keep the quote's small size. Its max-height is those three lines: a table or code isn't counted as lines. */
+.reply-quote-text :is(p, ul, ol, table, .md-quote, .md-heading) { margin: 0 0 2px; font-size: inherit; line-height: inherit; max-width: none; }
 .reply-cancel { margin-left: auto; }
 .message-menu-id { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--rule); }
 .message-menu-id .msg-pill { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }

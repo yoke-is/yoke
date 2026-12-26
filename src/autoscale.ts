@@ -38,7 +38,7 @@ export function autoscaleSection(call: Call): HTMLElement {
   enabled.addEventListener("change", () => { void run("autoscale_set", { enabled: enabled.checked }); });
   undo.addEventListener("click", () => { void run("autoscale_undo"); });
   refresh.addEventListener("click", () => { void run("autoscale_state"); });
-  section.append(title, label, settingsHelp("Across your Macs, Yoke mixes signed-in Codex and Claude agents within each Mac's CPU and memory budget. It changes one agent at a time, waits ten idle minutes before retiring its own agents, and leaves your other agents alone. Stop pauses staffing. Autonomy must allow medium-risk actions. Undo switches staffing off; an agent that is busy, kept or has a follow-up message Yoke may still have to send again cannot be retired."), note, undo, refresh);
+  section.append(title, label, settingsHelp("Across your Macs, Yoke mixes signed-in Codex and Claude agents within each Mac's CPU and memory budget. It changes one agent at a time, waits ten idle minutes before retiring its own agents, and leaves your other agents alone. Stop pauses staffing. Autonomy must allow medium-risk actions. Undo switches staffing off; an agent that is busy, kept or, for up to a day, has a follow-up message Yoke may still have to send again cannot be retired."), note, undo, refresh);
   void run("autoscale_state");
   return section;
 }

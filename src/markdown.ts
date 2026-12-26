@@ -1,8 +1,10 @@
 // A small, safe Markdown subset for chat messages: paragraphs, bullet and
-// numbered lists, tables, fenced code, `>` quotes, headings (shown bold), bold, italic, inline
+// numbered lists, tables, fenced code, `>` quotes, headings, bold, italic, inline
 // code, http(s) links, links to a document in the project's folder, and bare domains such as yoke.is.
 // It produces a tree of plain strings, never HTML, so
 // the renderer only ever creates text nodes: markup in a message shows as text.
+
+import { trimSpace } from "./whiteSpace";
 
 export type Inline =
   | { kind: "text"; text: string }
@@ -18,6 +20,8 @@ export type Block =
   | TableBlock
   | { kind: "image"; src: string; alt: string }
   | { kind: "p"; inline: Inline[] }
+  /** `level`: how many `#` it was written with, 1 to 6. */
+  | { kind: "heading"; level: number; inline: Inline[] }
   | { kind: "ul"; items: Inline[][] }
   | { kind: "ol"; start: number; items: Inline[][] }
   /** `lang`: the fence's language tag (```sh), when it has one. */
@@ -37,25 +41,31 @@ export function safeHref(href: string): string | null {
   }
 }
 
+/** The line a file's path points at (`:12`, `:12:4`, `:12-20`). */
+const LINE = /(?::\d+){1,2}(?:-\d+)?$/;
+
 /**
- * The path a link's destination names when it is a Markdown or text document's: from the project's
- * folder, or absolute. Null for any scheme, a hidden name, a ".." or another kind of file, and for
- * a web address without a scheme (yoke.is/robots.txt) that has one of DOMAIN_ENDINGS; a folder
- * named like one is written ./yoke.is/. Whether the file may be read is the core's to decide
+ * The path a link's destination names when it is a file's: from the project's folder, or absolute,
+ * without the line it points at. Null for any scheme, a hidden name, a ".." or a name with no
+ * ending, and for an email or a web address without a scheme (yoke.is/robots.txt) that has one of
+ * DOMAIN_ENDINGS; a folder named like one is written ./yoke.is/. Whether the file may be read is the core's to decide
  * (`document.rs`).
  */
 export function docPath(dest: string): string | null {
-  if (dest.length > 1024 || /^[a-z][a-z0-9+.-]*:/i.test(dest)) return null;
-  DOMAIN.lastIndex = 0;
-  const site = DOMAIN.exec(dest);
-  if (site && dest[site[0].length] === "/") return null;
+  const file = dest.replace(/#.*$/, "").replace(LINE, "");
+  if (dest.length > 1024 || /^[a-z][a-z0-9+.-]*:/i.test(file)) return null;
+  DOMAIN.lastIndex = file.split("/")[0].lastIndexOf("@") + 1;
+  const site = DOMAIN.exec(file);
+  if (site && /^(?:\/|$)/.test(file.slice(DOMAIN.lastIndex))) return null;
+  // Site endings chat doesn't link, and which no text file has.
+  if (/^[^/]*\.(?:app|jp)(?:\/|$)/i.test(file)) return null;
   let path: string;
   try {
-    path = decodeURIComponent(dest.replace(/#.*$/, "")).replace(/^\.\//, "");
+    path = decodeURIComponent(file).replace(/^\.\//, "");
   } catch {
     return null;
   }
-  if (/[\\?\x00-\x1f\x7f-\x9f]/.test(path) || !/\.(?:md|markdown|txt)$/i.test(path)) return null;
+  if (/[\\?\x00-\x1f\x7f-\x9f]/.test(path) || !/\.[a-z][a-z0-9]*$/i.test(path)) return null;
   const names = path.replace(/^\//, "").split("/");
   return names.some((n) => !n || n.startsWith(".") || n === "~") ? null : path;
 }
@@ -156,8 +166,8 @@ const DOMAIN = new RegExp(`(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:${DOMA
 const DOMAIN_AFTER = /[\p{L}\p{N}.@/_\\-]/u;
 
 // A fence closes on a line of at least as many of its marks, so a longer fence can hold a shorter one.
-const FENCE = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/;
-const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
+const FENCE = /^\p{White_Space}*(`{3,}|~{3,})\s*([^\s`]*)/u;
+const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*(\d{1,9})[.)]\s+(.*)$/;
 /** A quote line: up to three spaces, `>`, then a space before its words or nothing after it. A
@@ -201,13 +211,20 @@ export function codeFenceMarker(line: string): string | undefined {
   return FENCE.exec(line)?.[1];
 }
 
-/** `words` after `prefix`: on the next line when they open with a quote, list item or code fence, which draw only at a line's start. */
+/** `words` after `prefix`: on the next line when they open with a heading, quote, list item or code fence, which draw only at a line's start. */
 export function afterPrefix(prefix: string, words: string): string {
   const first = words.split("\n", 1)[0];
-  return [prefix, words].filter(Boolean).join(QUOTE.test(first) || FENCE.test(first) || listItem(first) ? "\n" : " ");
+  return [prefix, words].filter(Boolean).join(HEADING.test(first) || QUOTE.test(first) || FENCE.test(first) || listItem(first) ? "\n" : " ");
 }
 
-export const closesCodeFence = (line: string, marker: string) => line.trim().startsWith(marker);
+/** `text` with the heading and quote marks that open its lines taken off, for words shown where only a line's own words fit. */
+export const withoutLineMarks = (text: string): string => text.replace(/^[ \t]*(?:(?:#{1,6}|>)(?:[ \t]+|$))+/gm, "");
+
+/** `text` as a preview shows it, drawn as plain text: without its heading, quote, bold, italic and code marks. */
+export const previewWords = (text: string): string =>
+  withoutLineMarks(text).replace(/(?<![*\\])(\*{1,3})(?![\s*])([^*\n]*[^\s*])\1(?!\*)/g, "$2").replace(/(`+)([^`\n]+)\1/g, "$2");
+
+export const closesCodeFence = (line: string, marker: string) => trimSpace(line).startsWith(marker);
 
 /** A stretch of a draft that shows as code once sent: its backticks or fence lines (`tick`), or the code they hold. */
 export type CodeRange = { start: number; end: number; kind: "tick" | "code" };
@@ -367,7 +384,7 @@ function parseBlocks(src: string, depth: number): Block[] {
       continue;
     }
     // A host's thread names its images by reference (chatImages.ts), with their data URL's length.
-    const image = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.(\d+)(?:\.\d+\.\d+)?)\)$/.exec(line.trim());
+    const image = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.(\d+)(?:\.\d+\.\d+)?)\)$/.exec(trimSpace(line));
     if (image) {
       flushPara();
       flushList();
@@ -414,7 +431,7 @@ function parseBlocks(src: string, depth: number): Block[] {
     if (heading) {
       flushPara();
       flushList();
-      blocks.push({ kind: "p", inline: [{ kind: "strong", children: parseInline(heading[1] ?? "") }] });
+      blocks.push({ kind: "heading", level: (heading[1] ?? "#").length, inline: parseInline(heading[2] ?? "") });
       continue;
     }
     const item = listItem(line);
@@ -522,7 +539,8 @@ function linkAt(scan: Scan, at: number): Link | null {
     dest = m && to ? { end: b + 1 + m[0].length, to } : null;
     scan.dests.set(b, dest);
   }
-  if (!dest) return null;
+  // A picture named by its path isn't drawn, and stays as written.
+  if (!dest || ("path" in dest.to && scan.s[at - 1] === "!")) return null;
   let link = scan.links.get(at);
   if (!link) {
     link = { length: dest.end - at, label: scan.s.slice(at + 1, b), to: dest.to };
