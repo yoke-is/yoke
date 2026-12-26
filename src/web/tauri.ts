@@ -132,13 +132,16 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     if (!matchesRoom(id)) throw { kind: 'room_changed', message: 'The project changed. Open the intended project and try again.' };
     return room;
   };
+  let unheard: { room: string } | null = null;
   const forgotten = (id: string, joinId?: string) => {
     const open = room?.record.room === id ? room : recoveries.get(id);
     if (open && open.record.join_id !== joinId) return;
     if (open === room) room = null;
     open?.stop();
     recoveries.delete(id);
-    emit('guest-forgotten', { room: id });
+    // A saved join can be refused while the page still starts, so the reason waits for its listener.
+    const gone = { room: id, ...(open?.refused && { why: open.refused }) };
+    if ('why' in gone && !listeners.get('guest-forgotten')?.size) unheard = gone; else emit('guest-forgotten', gone);
     emit('guest-changed');
   };
   /** Removes the copy kept here from when a project was on a Mac, or it would be listed again once
@@ -174,7 +177,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       const named = event.author?.role === 'host' && name ? { ...event, author: { ...event.author, name } } : event;
       return named.type === 'sent' ? { ...named, to: record?.room } : named;
     });
-  const drop = () => { server?.stop(); server = null; mine = null; asking = null; room?.stop(); room = null; for (const pending of recoveries.values()) pending.stop(); recoveries.clear(); emit('guest-changed'); };
+  const drop = () => { unheard = null; server?.stop(); server = null; mine = null; asking = null; room?.stop(); room = null; for (const pending of recoveries.values()) pending.stop(); recoveries.clear(); emit('guest-changed'); };
   async function openStored(record: GuestRoom['record'], person: string, select = true, wait = true) {
     if (!trusted.includes(record.relay)) throw new Error('This project uses an untrusted server. Ask the owner for a new link.');
     if (room && room.sub === person && sameJoin(room.record, record)) return room;
@@ -299,6 +302,9 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       }
       case 'guest_join': {
         const link = parseLink(args.link, relay, trusted, true);
+        // A saved join finishes by itself on the next load, so none is saved until the sign-in works.
+        if (!records.some(saved => saved.room === link.room && saved.member && !saved.secret)) await env.token();
+        if (person !== sub()) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
         const { record, existing } = await store.stageJoin(person, { ...link, ...(link.key_token ? { key_ask: newSecret() } : {}), name: String(args.name ?? '') });
         if (existing) {
           // A pending POST may have landed: hello recovers it before any retry of the invite.
@@ -428,7 +434,9 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     }
     return result as T;
   }
-  return { invoke, drop, check, recoverPending, listen: async (name: string, fn: (e: { payload: unknown }) => void) => { const set = listeners.get(name) ?? new Set(); listeners.set(name, set); set.add(fn); return () => { set.delete(fn); }; }, dispose: () => { drop(); channel?.close(); if (typeof window !== 'undefined') { window.removeEventListener('pageshow', lifecycle); document.removeEventListener('visibilitychange', lifecycle); } } };
+  return { invoke, drop, check, recoverPending, listen: async (name: string, fn: (e: { payload: unknown }) => void) => { const set = listeners.get(name) ?? new Set(); listeners.set(name, set); set.add(fn);
+    if (name === 'guest-forgotten' && unheard) { fn({ payload: unheard }); unheard = null; }
+    return () => { set.delete(fn); }; }, dispose: () => { drop(); channel?.close(); if (typeof window !== 'undefined') { window.removeEventListener('pageshow', lifecycle); document.removeEventListener('visibilitychange', lifecycle); } } };
 }
 
 type Bridge = ReturnType<typeof createGuestBridge>;

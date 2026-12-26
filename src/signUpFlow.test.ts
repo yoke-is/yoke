@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { invitedTo } from '../relay/src/sign-in-client.js';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { beginEmail, resumeParam, resumeUrl, verifyEmail, ensureOrganization, errorCode, mountEmailPage, mountExistingSession, passProtectCheck, fitTurnstile, usableName } from '../relay/src/sign-in-client.js';
@@ -289,6 +290,40 @@ describe('which way the page opens', () => {
     }
     document.querySelector<HTMLAnchorElement>('.switch')!.click();
     expect(document.querySelector('button')!.textContent).toBe('Log in');
+  });
+  it('names the project an invite is for, and says either way in works', async () => {
+    const said = () => { const line = document.querySelector<HTMLElement>('.invited')!; return line.hidden ? null : line.textContent; };
+    const invited = page.replace('</h1>', '</h1><p class="invited" hidden></p>');
+    const attempt = { supportedFirstFactors: [{ strategy: 'email_code', emailAddressId: 'e' }], prepareFirstFactor: vi.fn() };
+    const open = (hash: string) => { location.hash = hash; document.body.innerHTML = invited; mountEmailPage({ client: { signIn: { create: vi.fn().mockResolvedValue(attempt) } } } as any, config); };
+    open("#invited=Dana's%20Garden");
+    expect(said()).toBe("You're invited to Dana's Garden. Sign up or log in to join: use your email address, whether or not you have an account.");
+    // On the code step the email address is behind them.
+    document.querySelector<HTMLInputElement>('input')!.value = 'dana@example.test';
+    document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(document.querySelector('input[name="code"]')).not.toBeNull());
+    expect(said()).toBeNull();
+    open('');
+    expect(said()).toBeNull();
+    // Pressing Log in on the way here still opens on Log in, and a reload keeps the invite's words.
+    open('#log-in&invited=Garden');
+    expect([document.querySelector('button')!.textContent, said()?.slice(0, 26), location.hash]).toEqual(['Log in', "You're invited to Garden. ", '#invited=Garden']);
+    location.hash = '#invited=';
+    document.body.innerHTML = invited;
+    mountExistingSession({ user: { firstName: 'Sam' }, session: { id: 's' } }, config);
+    expect(said()).toBe("You're invited to a project. Continue to join it with this account.");
+  });
+  it('shows an invite\'s name as plain words, whatever the address holds', () => {
+    expect(invitedTo('#log-in')).toBeNull();
+    expect(invitedTo('#invited=%E0%A4%A')).toBe('');
+    for (const unseen of ['%E2%80%8B', '%E2%80%8D', '%C2%AD%20%E2%81%A0', '%EF%B8%8F', '%E3%85%A4', '%E2%A0%80', `${'%E2%80%8B'.repeat(60)}Garden`]) expect(invitedTo(`#invited=${unseen}`), unseen).toBe('');
+    expect(invitedTo(`#invited=${encodeURIComponent('Gar\u202eden\n')}`)).toBe('Garden');
+    expect(invitedTo(`#invited=${encodeURIComponent('👨‍👩‍👧 می‌خواهم')}`)).toBe('👨‍👩‍👧 می‌خواهم');
+    expect(invitedTo(`#invited=${'x'.repeat(70)}`)).toBe(`${'x'.repeat(60)}…`);
+    location.hash = `#invited=${encodeURIComponent('<b>Bold</b>')}`;
+    document.body.innerHTML = page.replace('</h1>', '</h1><p class="invited" hidden></p>');
+    mountEmailPage({ client: {} } as any, config);
+    expect(document.querySelector('.invited b')!.innerHTML).toBe('&lt;b&gt;Bold&lt;/b&gt;');
   });
   it('heads the page Log in for someone who pressed Log in, and goes back to the plain heading on Sign up', () => {
     location.hash = '#log-in';
@@ -781,6 +816,20 @@ describe('asking someone with no name for one', () => {
     submit();
     await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1));
     expect(clerk.user.update).toHaveBeenCalledWith({ firstName: 'Ludwig', lastName: 'van Beethoven' });
+  });
+
+  it('keeps saying which invite it is for while it asks, until they go on', async () => {
+    history.replaceState(null, '', '/sign-in#invited=Garden');
+    const clerk = signedIn();
+    document.body.innerHTML = page.replace('<p role', '<p class="invited" hidden></p><p role');
+    mountExistingSession(clerk, config);
+    submit();
+    await vi.waitFor(() => expect(input()).not.toBeNull());
+    const line = document.querySelector<HTMLElement>('.invited')!;
+    expect([line.hidden, line.textContent]).toEqual([false, "You're invited to Garden. Continue to join it with this account."]);
+    input()!.value = 'Ada';
+    submit();
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1));
   });
 
   it('asks right after an email code too, and then which team', async () => {

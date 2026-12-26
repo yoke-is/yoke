@@ -15,6 +15,9 @@ type Id = string | null | undefined;
 /** The joined room of project `id`, if this Mac joined it. */
 export const joinedIn = (id: Id): GuestView | undefined => (id ? state.joined?.find((v) => v.room === id) : undefined);
 
+/** The room this browser is still joining, which its project list doesn't have yet. */
+export const pendingJoin = (): GuestView | undefined => (browserGuest ? state.joined?.find((v) => !v.member) : undefined);
+
 /** Whether this window has a guest's layout and controls. The web app always does, also before a project is open. */
 export const guestWindow = () => browserGuest || state.role === "guest";
 

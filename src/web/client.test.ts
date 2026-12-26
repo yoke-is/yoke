@@ -97,6 +97,21 @@ it('carries only the chosen trusted invitation to the OAuth callback and reads i
   s.client.dispose();
 });
 
+it("tells the sign-in page which project the invite is for, in the part of its address no server is sent", async () => {
+  const s = await setup();
+  const invite = `${cfg.relay}/join/${'a'.repeat(32)}#k=${encode(new Uint8Array(32))}&i=test`;
+  const page = (how = {}) => new Promise<URL>(resolve => { s.env.navigate = url => resolve(new URL(url)); void s.client.invoke('auth_sign_in', how); });
+  expect((await page()).hash).toBe('');
+  for (const [name, hash] of [["Dana's Garden", "#invited=Dana's%20Garden"], ['', '#invited='], [`a${'🌱'.repeat(80)}`, `#invited=a${'%F0%9F%8C%B1'.repeat(59)}`]]) {
+    await s.client.invoke('web_prepare_invite', { link: `${invite}&n=${encodeURIComponent(name)}` });
+    const at = await page();
+    expect(at.hash).toBe(hash);
+    expect((await page({ logIn: true })).hash).toBe(`#log-in&${hash.slice(1)}`);
+    expect(at.href.slice(0, -at.hash.length)).not.toMatch(/invited|Garden|%F0|i=test/);
+  }
+  s.client.dispose();
+});
+
 it('carries a link nobody pressed Join on apart from one to join, and reads it once', async () => {
   const s = await setup();
   const invite = `${cfg.relay}/join/${'a'.repeat(32)}#k=${encode(new Uint8Array(32))}&i=test`;
@@ -157,6 +172,211 @@ it('does not resume an invite after its sign-in prompt was canceled', async () =
   s.client.dispose();
 });
 
+it('saves no join while the sign-in service is down', async () => {
+  const { encode } = await import('./seal');
+  const store = await BrowserStore.open(new IDBFactory(), 'join-while-down');
+  await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
+  const session = new Map([['yoke.sub', 'A'], ['yoke.refresh', 'refresh']]);
+  const authEnv: WebAuthEnv = { session: { getItem: k => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); }, removeItem: k => { session.delete(k); } }, channel: null, navigate: () => {}, now: () => 1000,
+    fetch: (async () => new Response('', { status: 500 })) as typeof fetch };
+  const transport = { fetch: (async () => { throw new Error('nothing is asked of the relay'); }) as typeof fetch, socket: () => { throw new Error('no socket'); }, persist: async () => {}, changed: () => {}, now: () => 1000 };
+  const client = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
+  const link = `${cfg.relay}/join/${'c'.repeat(32)}#k=${encode(new Uint8Array(32))}&i=single-use`;
+  await expect(client.invoke('guest_join', { link, name: 'someone' })).rejects.toMatchObject({ message: "Yoke's sign-in service isn't working right now. Try again in a minute." });
+  expect(await store.rooms('A')).toEqual([]);
+  // A project this browser already has opens from what it kept.
+  const room = 'c'.repeat(32);
+  await store.write('A', { room, relay: cfg.relay, key: encode(new Uint8Array(32)), name: 'Alice', member: 'member-A' });
+  expect(await client.invoke('guest_join', { link, name: 'someone' })).toMatchObject({ room, member: 'member-A' });
+  client.dispose(); store.db.close();
+});
+
+it('keeps the reason a saved join was refused for until the page listens', async () => {
+  const { encode } = await import('./seal');
+  const room = 'c'.repeat(32), store = await BrowserStore.open(new IDBFactory(), 'refused-early');
+  await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
+  await store.write('A', { room, relay: cfg.relay, key: encode(new Uint8Array(32)), name: 'Alice', secret: 'used' });
+  const session = new Map([['yoke.sub', 'A'], ['yoke.refresh', 'refresh']]);
+  const authEnv: WebAuthEnv = { session: { getItem: k => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); }, removeItem: k => { session.delete(k); } }, channel: null, navigate: () => {}, now: () => 1000,
+    fetch: (async () => new Response(JSON.stringify({ access_token: `h.${btoa(JSON.stringify({ sub: 'A' }))}.s`, refresh_token: 'refresh', expires_in: 3600 }))) as typeof fetch };
+  const sockets: WebSocket[] = [];
+  const transport = { fetch: (async (url: string) => url.endsWith('/redeem') ? new Response('{}', { status: 403 }) : new Response(JSON.stringify({ projects: [], invites: [] }))) as typeof fetch,
+    socket: () => { const socket = { close: () => {}, send: () => {} } as unknown as WebSocket; sockets.push(socket); return socket; }, persist: async () => {}, changed: () => {}, now: () => 1000 };
+  const client = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
+  await expect.poll(() => sockets.length).toBe(1);
+  sockets[0].onclose!({ code: 4003, reason: 'not a member' } as CloseEvent);
+  await expect.poll(async () => (await store.rooms('A')).length).toBe(0);
+  expect(await client.invoke('app_mode')).toMatchObject({ rooms: [] });
+  const heard: unknown[] = [];
+  await client.listen('guest-forgotten', ({ payload }) => heard.push(payload));
+  expect(heard).toEqual([{ room, why: "This invite was already used, or isn't valid. Ask the owner for a new link." }]);
+  await client.listen('guest-forgotten', ({ payload }) => heard.push(payload));
+  expect(heard).toHaveLength(1);
+  client.dispose(); store.db.close();
+});
+
+it('says a waiting join is in trouble only while it waits, and gives a reason only when refused', async () => {
+  const { encode } = await import('./seal');
+  const room = 'c'.repeat(32), store = await BrowserStore.open(new IDBFactory(), 'join-in-trouble');
+  await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
+  await store.write('A', { room, relay: cfg.relay, key: encode(new Uint8Array(32)), name: 'Alice', secret: 'used' });
+  const session = new Map([['yoke.sub', 'A'], ['yoke.refresh', 'refresh']]);
+  const authEnv: WebAuthEnv = { session: { getItem: k => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); }, removeItem: k => { session.delete(k); } }, channel: null, navigate: () => {}, now: () => 1000,
+    fetch: (async () => new Response(JSON.stringify({ access_token: `h.${btoa(JSON.stringify({ sub: 'A' }))}.s`, refresh_token: 'refresh', expires_in: 3600 }))) as typeof fetch };
+  const sockets: WebSocket[] = [];
+  const transport = { fetch: (async (url: string) => url.endsWith('/redeem') ? new Response('{}', { status: 503 }) : new Response(JSON.stringify({ projects: [], invites: [] }))) as typeof fetch,
+    socket: () => { const socket = { close: () => {}, send: () => {} } as unknown as WebSocket; sockets.push(socket); return socket; }, persist: async () => {}, changed: () => {}, now: () => 1000 };
+  const client = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
+  await expect.poll(() => sockets.length).toBe(1);
+  sockets[0].onclose!({ code: 4003, reason: 'not a member' } as CloseEvent);
+  const trouble = "Yoke couldn't join this project yet. Trying again…";
+  await expect.poll(async () => (await client.invoke<{ problem: string | null }>('guest_view')).problem).toBe(trouble);
+  // The invite had been taken after all: the next hello finishes the join.
+  await expect.poll(() => sockets.length, { timeout: 5000 }).toBe(2);
+  sockets[1].onmessage!({ data: JSON.stringify({ type: 'hello', member: 'member-A', host: 'host', admitted: true, access: 'collaborator' }) } as MessageEvent);
+  await expect.poll(async () => client.invoke('guest_view')).toMatchObject({ member: 'member-A', problem: null });
+  client.dispose();
+
+  // The sign-in service is down when a waiting join is tried again.
+  await store.write('A', { room, relay: cfg.relay, key: encode(new Uint8Array(32)), name: 'Alice', secret: 'waiting' });
+  const down = await createWebClient(cfg, { ...authEnv, fetch: (async () => new Response('', { status: 500 })) as typeof fetch }, transport, [cfg.relay], async () => true, store);
+  await expect.poll(async () => (await down.invoke<{ problem: string | null }>('guest_view')).problem).toBe(trouble);
+  const link = `${cfg.relay}/join/${room}#k=${encode(new Uint8Array(32))}&i=waiting`;
+  await expect(down.invoke('guest_join', { link, name: 'Alice' })).rejects.toMatchObject({ message: "Yoke's sign-in service isn't working right now. Try again in a minute." });
+  // Another tab gives the join up: nothing was refused.
+  const heard: unknown[] = [];
+  await down.listen('guest-forgotten', ({ payload }) => heard.push(payload));
+  await store.removePending('A', (await store.rooms('A'))[0]);
+  await down.invoke('guest_view');
+  expect(heard).toEqual([{ room }]);
+  down.dispose(); store.db.close();
+}, 15_000);
+
+it('goes on when another tab used the invite first, and says when the relay is out of reach or the project is gone', async () => {
+  const { encode } = await import('./seal');
+  const room = 'c'.repeat(32), store = await BrowserStore.open(new IDBFactory(), 'join-elsewhere');
+  await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
+  await store.write('A', { room, relay: cfg.relay, key: encode(new Uint8Array(32)), name: 'Alice', secret: 'used' });
+  const session = new Map([['yoke.sub', 'A'], ['yoke.refresh', 'refresh']]);
+  const authEnv: WebAuthEnv = { session: { getItem: k => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); }, removeItem: k => { session.delete(k); } }, channel: null, navigate: () => {}, now: () => 1000,
+    fetch: (async () => new Response(JSON.stringify({ access_token: `h.${btoa(JSON.stringify({ sub: 'A' }))}.s`, refresh_token: 'refresh', expires_in: 3600 }))) as typeof fetch };
+  const sockets: WebSocket[] = [];
+  let used = async () => {};
+  const transport = { fetch: (async (url: string) => {
+    if (!url.endsWith('/redeem')) return new Response(JSON.stringify({ projects: [], invites: [] }));
+    await used();
+    return new Response('{}', { status: 403 });
+  }) as typeof fetch,
+    socket: () => { const socket = { close: () => {}, send: () => {} } as unknown as WebSocket; sockets.push(socket); return socket; }, persist: async () => {}, changed: () => {}, now: () => 1000 };
+  const client = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
+  await expect.poll(() => sockets.length).toBe(1);
+  const problem = async () => (await client.invoke<{ problem: string | null }>('guest_view')).problem;
+  sockets[0].onclose!({ code: 1006, reason: '' } as CloseEvent);
+  await expect.poll(problem).toBe("Yoke couldn't join this project yet. Trying again…");
+  await expect.poll(() => sockets.length, { timeout: 5000 }).toBe(2);
+  // Another tab joins with the same invite while this one is being told it was used.
+  used = async () => { await store.commitJoin('A', (await store.rooms('A'))[0], { access: 'viewer', admitted: true, member: 'member-A', name: 'Alice' }); };
+  const forgotten: unknown[] = [];
+  await client.listen('guest-forgotten', ({ payload }) => forgotten.push(payload));
+  sockets[1].onclose!({ code: 4003, reason: 'not a member' } as CloseEvent);
+  await expect.poll(async () => client.invoke('guest_view'), { timeout: 5000 }).toMatchObject({ member: 'member-A', problem: null });
+  await expect.poll(() => sockets.length, { timeout: 8000 }).toBe(3);
+  expect(forgotten).toEqual([]);
+  client.dispose();
+
+  // A newer invite to the same project was opened meanwhile.
+  await store.write('A', { room, relay: cfg.relay, key: encode(new Uint8Array(32)), name: 'Alice', secret: 'waiting', fallback: { secret: 'newer', key: encode(new Uint8Array(32)) } });
+  const gone = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
+  await expect.poll(() => sockets.length).toBe(4);
+  sockets[3].onclose!({ code: 4005, reason: '' } as CloseEvent);
+  await expect.poll(async () => (await store.rooms('A')).length).toBe(0);
+  await gone.invoke('guest_view');
+  const whys: unknown[] = [];
+  await gone.listen('guest-forgotten', ({ payload }) => whys.push(payload));
+  expect(whys).toEqual([{ room, why: "This project can't be opened any more. Ask the owner for a new link." }]);
+  gone.dispose();
+
+  // Someone the relay knows but won't let in now may be let in later, so the join is kept.
+  await store.write('A', { room, relay: cfg.relay, key: encode(new Uint8Array(32)), name: 'Alice', secret: 'waiting' });
+  const out = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
+  await expect.poll(() => sockets.length).toBe(5);
+  sockets[4].onclose!({ code: 4004, reason: 'not a member' } as CloseEvent);
+  await expect.poll(async () => (await out.invoke<{ problem: string | null }>('guest_view')).problem).toBe("Your Yoke account can't open this project now. Ask the owner.");
+  expect(await store.rooms('A')).toHaveLength(1);
+  out.dispose();
+
+  // The relay says the project is gone when it is asked to join, too: there is nothing to try again.
+  await store.removePending('A', (await store.rooms('A'))[0]);
+  const early = await createWebClient(cfg, authEnv, { ...transport, fetch: (async () => Response.json({ error: 'no_room' }, { status: 404 })) as typeof fetch }, [cfg.relay], async () => true, store);
+  await expect(early.invoke('guest_join', { link: `${cfg.relay}/join/${room}#k=${encode(new Uint8Array(32))}&i=waiting`, name: 'Alice' })).rejects.toThrow("This project can't be opened any more. Ask the owner for a new link.");
+  expect(await store.rooms('A')).toEqual([]);
+  early.dispose();
+
+  // Another tab was refused first, and has already let the join go.
+  await store.write('A', { room, relay: cfg.relay, key: encode(new Uint8Array(32)), name: 'Alice', secret: 'waiting' });
+  used = async () => { await store.removePending('A', (await store.rooms('A'))[0]); };
+  const second = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
+  await expect.poll(() => sockets.length).toBe(6);
+  sockets[5].onclose!({ code: 4003, reason: 'not a member' } as CloseEvent);
+  await expect.poll(async () => (await store.rooms('A')).length).toBe(0);
+  const told: unknown[] = [];
+  await second.listen('guest-forgotten', ({ payload }) => told.push(payload));
+  await expect.poll(async () => { await second.invoke('guest_view'); return told; }).toEqual([{ room, why: "This invite was already used, or isn't valid. Ask the owner for a new link." }]);
+  second.dispose(); store.db.close();
+}, 20_000);
+
+for (const answer of ['hello', 'unauthorized', 'nothing', 'joined elsewhere', 'joined elsewhere, keyed'] as const) it(`asks whether it is in before giving up a used invite (${answer})`, async () => {
+  const { encode } = await import('./seal');
+  const room = 'c'.repeat(32), key = encode(new Uint8Array(32)), store = await BrowserStore.open(new IDBFactory(), `used-by-me-${answer}`);
+  await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
+  const session = new Map([['yoke.sub', 'A'], ['yoke.refresh', 'refresh']]);
+  const authEnv: WebAuthEnv = { session: { getItem: k => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); }, removeItem: k => { session.delete(k); } }, channel: null, navigate: () => {}, now: () => 1000,
+    fetch: (async () => new Response(JSON.stringify({ access_token: `h.${btoa(JSON.stringify({ sub: 'A' }))}.s`, refresh_token: 'refresh', expires_in: 3600 }))) as typeof fetch };
+  // Another tab tries too, and the relay took this person in on that try, whose answer hasn't come.
+  // Or they had joined with this invite in another app, and nothing else was tried here.
+  const transport = { fetch: (async (url: string) => {
+    if (!url.endsWith('/redeem')) return Response.json({ projects: [], invites: [] });
+    if (!answer.startsWith('joined elsewhere')) await store.updateRoom('A', (await store.rooms('A'))[0], record => { record.tries = (record.tries ?? 0) + 1; });
+    return Response.json({ error: 'invite_used_or_unknown' }, { status: 403 });
+  }) as typeof fetch,
+    socket: () => {
+      const socket = { close: () => {}, send: () => {
+        if (answer === 'hello' || answer.startsWith('joined elsewhere')) socket.onmessage!({ data: JSON.stringify({ type: 'hello', member: 'member-A', host: 'host', admitted: false, access: 'viewer' }) } as MessageEvent);
+        else socket.onclose!({ code: answer === 'nothing' ? 1006 : 4001, reason: answer === 'nothing' ? '' : 'unauthorized' } as CloseEvent);
+      } } as unknown as WebSocket;
+      setTimeout(() => socket.onopen?.({} as Event));
+      return socket;
+    }, persist: async () => {}, changed: () => {}, now: () => 1000 };
+  const client = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
+  const joining = client.invoke('guest_join', { link: `${cfg.relay}/join/${room}#${answer === 'joined elsewhere' ? `w=${key}` : `k=${key}`}&i=spent`, name: 'Alice' });
+  if (answer === 'hello' || answer === 'joined elsewhere, keyed') {
+    await joining;
+    await expect.poll(async () => (await store.rooms('A'))[0]).toMatchObject({ room, key, member: 'member-A' });
+  } else if (answer !== 'nothing') {
+    await expect(joining).rejects.toThrow('This invite was already used');
+    expect(await store.rooms('A')).toEqual([]);
+  } else {
+    // It couldn't be asked, so the join is kept for another try.
+    await expect(joining).rejects.toThrow("Yoke couldn't join this project just now. Try again.");
+    expect(await store.rooms('A')).toHaveLength(1);
+  }
+  client.dispose(); store.db.close();
+});
+
+it('keeps a newer invite when the one before it is refused', async () => {
+  const store = await BrowserStore.open(new IDBFactory(), 'newer-invite');
+  await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
+  const link = { room: 'c'.repeat(32), relay: cfg.relay, key: 'key', name: 'Alice' };
+  const { record } = await store.stageJoin('A', { ...link, secret: 'first' });
+  await store.stageJoin('A', { ...link, secret: 'second' });
+  expect(await store.removePending('A', record)).toBe(false);
+  expect(await store.rooms('A')).toHaveLength(1);
+  // With the project itself gone, no invite to it is any use.
+  expect(await store.removePending('A', record, true)).toBe(true);
+  expect(await store.rooms('A')).toEqual([]);
+  store.db.close();
+});
+
 for (const recovery of ['hello', 'not-member']) it(`recovers a pending join after reloading the whole client (${recovery})`, async () => {
   const { encode } = await import('./seal');
   const factory = new IDBFactory(), database = 'reload-pending';
@@ -177,7 +397,7 @@ for (const recovery of ['hello', 'not-member']) it(`recovers a pending join afte
   const room = 'c'.repeat(32), key = encode(new Uint8Array(32));
   const link = `${cfg.relay}/join/${room}#k=${key}&i=single-use`;
   const before = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
-  await expect(before.invoke('guest_join', { link, name: 'Alice' })).rejects.toThrow('response lost');
+  await expect(before.invoke('guest_join', { link, name: 'Alice' })).rejects.toThrow("Yoke couldn't join this project just now. Try again.");
   expect(redeems).toBe(1); before.dispose(); store.db.close();
   const reopened = await BrowserStore.open(factory, database);
   const after = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, reopened);

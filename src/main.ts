@@ -11,7 +11,7 @@ import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
 import { addOrJoin, becomeGuest, finishCreate, landInBrowser, laterView, setBrowserStart, webStartShown, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome, invitations, loadInvitations } from "./guest";
 import { waitingRoom } from "./components/waitingRoom";
-import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut, guestWindow } from "./role";
+import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut, guestWindow, pendingJoin } from "./role";
 import { browserGuest } from "./platform";
 import { startTheme } from "./theme";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
@@ -226,6 +226,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   if (!taskRequest) clearChatTask();
   const waiting = p && guest && (state.view === "board" || state.view === "library") ? waitingRoom(p, state.view) : null;
   let main: HTMLElement;
+  const joining = pendingJoin();
   const stays = mainStays(came);
   if (stays) main = drawn!.main;
   else if (state.mode.kind === "settings") {
@@ -241,7 +242,8 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     main = h(
       "main",
       { class: "empty" },
-      h("p", {}, state.loaded ? "No projects." : "Loading…"),
+      h("p", {}, !state.loaded ? "Loading…"
+        : joining ? joining.problem ?? "Opening your project…" : "No projects."),
       state.loaded ? button("Add project", () => setMode({ kind: "add" }), "btn primary") : null,
       // The way back to installing tools and opening a first kitchen.
       state.loaded && !browserGuest ? button("Set up this Mac", () => void startSetup(), "link") : null,

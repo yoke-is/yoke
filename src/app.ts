@@ -10,7 +10,7 @@ import { ensureBeadIds, loadThreads } from "./chat";
 import { Arrival, SAVED_MS, SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
-import { callOwner, isGuestIn } from "./role";
+import { callOwner, isGuestIn, pendingJoin } from "./role";
 import { kitchenWorded } from "./kitchenWords";
 import { logLeftOut, plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 import { closeThreadList, openThread } from "./threadOpen";
@@ -273,6 +273,12 @@ export function showNotice(msg: string) {
 interface SwarmReport { projects: Project[]; ready: Project[]; failed: string[]; blocked: string[]; message: string | null }
 let swarmNotice: string | null = null;
 let projectLoad = 0;
+/** Keeps the selection on a listed project. A join still finishing isn't listed yet: the window
+ *  waits on that one, unless the person has picked another project meanwhile. */
+function selectListed() {
+  if (state.projects.some((p) => p.id === state.selected)) return;
+  state.selected = pendingJoin()?.room ?? state.projects[0]?.id ?? null;
+}
 export async function loadProjects() {
   const generation = ++projectLoad;
   try {
@@ -280,7 +286,7 @@ export async function loadProjects() {
     if (generation !== projectLoad) return;
     state.projects = projects;
     state.loaded = true;
-    if (!projects.some(p => p.id === state.selected)) state.selected = projects[0]?.id ?? null;
+    selectListed();
     // A project this Mac joined has its swarm on the host's Mac: nothing here to check, and the
     // reports below list only this Mac's own.
     const joined = projects.filter((p) => isGuestIn(p.id));
@@ -323,7 +329,7 @@ export async function loadProjects() {
     if (generation !== projectLoad) return;
     state.projects = projects;
     state.loadError = null;
-    if (!state.projects.some((p) => p.id === state.selected)) state.selected = state.projects[0]?.id ?? null;
+    selectListed();
   } catch (e) {
     state.loadError = e as UiError;
   }
