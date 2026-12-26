@@ -162,8 +162,15 @@ fn yokes_own_setup_message_and_a_send_that_failed_are_not_timed() {
     let p = rig.project("local", "local", "/");
     let app_dir = rig.bridge.store().dir().to_path_buf();
     let t = Threads::new(&app_dir);
-    t.send_setup_from_host(&rig.bridge, &p.id, &p, "Keep improving is now on", None)
-        .unwrap();
+    t.send_setup_from_host(
+        &rig.bridge,
+        &p.id,
+        &p,
+        "Keep improving is now on",
+        None,
+        None,
+    )
+    .unwrap();
     let down = rig.project("down", "remote", "/");
     t.send(&rig.bridge, &down.id, &down, "hello").unwrap_err();
     assert_eq!(lines(&app_dir), Vec::<Value>::new());

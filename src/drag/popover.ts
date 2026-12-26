@@ -134,7 +134,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       showWhere();
       throw { kind: "send", message: `${channelName(p.id, was)} is gone, or you’re not in it any more.` };
     }
-    if (await sendMessage(p, text, block, true, undefined, [], to)) {
+    if (await sendMessage(p, text, block, true, undefined, [], to, undefined, "drag-popover")) {
       refresh();
       return;
     }

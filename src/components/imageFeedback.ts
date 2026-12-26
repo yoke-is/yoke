@@ -41,13 +41,13 @@ export function imageTools(p: Project, key: string): ImageTools {
     const chosen = latest?.source === ref.source && latest.image === index;
     let sending = false;
     /** Send `text` as a reply quoting this image; `what` names it in the error a failed send shows. */
-    const reply = async (text: string, what: string) => {
+    const reply = async (text: string, what: "reaction" | "choice") => {
       if (sending) return;
       sending = true;
       buttons.forEach((b) => (b.disabled = true));
       let sent = false;
       try {
-        sent = (await sendMessage(p, text, encodeReply(ref), false, text, [], true)) === true;
+        sent = (await sendMessage(p, text, encodeReply(ref), false, text, [], true, undefined, `image-${what}`)) === true;
       } catch (e) {
         console.error(`${what} failed`, e);
       } finally {

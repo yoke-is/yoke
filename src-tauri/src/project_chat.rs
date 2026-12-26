@@ -869,6 +869,7 @@ fn set_aside(
 /// A line of Yoke's own in the thread, for the host alone.
 fn tell(threads: &Threads, project: &str, text: &str) -> Result<(), String> {
     let line = Event::Sent {
+        source: None,
         id: crate::store::new_id(),
         at: crate::chat::now_ms(),
         text: text.to_string(),
@@ -1348,6 +1349,7 @@ fn incoming(
         _ => to.clone().unwrap_or_default(),
     };
     Event::Sent {
+        source: None,
         id: format!("{FROM_SERVER}{id}"),
         at,
         text,

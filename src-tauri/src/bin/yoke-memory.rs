@@ -115,6 +115,7 @@ fn sample() -> Vec<Event> {
         let at = start + i as u64 * 300_000;
         let id = new_id();
         out.push(Event::Sent {
+            source: None,
             ticket: None,
             group_id: None,
             unwatched: false,

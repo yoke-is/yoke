@@ -58,6 +58,7 @@ describe("an image's feedback toolbar", () => {
     expect(text).toBe("👍");
     expect(help).toBe(false);
     expect(decodeReply(context)).toMatchObject({ id: "m1", source, image: 2, text: "[Image 2: After]" });
+    expect(sendMessage.mock.calls[0]).toHaveProperty("8", "image-reaction");
   });
 
   it("shows the reactions already recorded on the image, with the viewer's own pressed", async () => {
@@ -145,6 +146,7 @@ describe("an image's feedback toolbar", () => {
     expect(recipient).toBe("Option B");
     expect(help).toBe(false);
     expect(decodeReply(context)).toMatchObject({ id: "m1", source, image: 2, option: "B", text: "[Option B, image 2: Dark header]" });
+    expect(sendMessage.mock.calls[0]).toHaveProperty("8", "image-choice");
   });
 
   it("shows the viewer's choice pressed, and doesn't send it twice", async () => {

@@ -152,6 +152,7 @@ mod tests {
             ticket: None,
             group_id: None,
             unwatched: false,
+            source: None,
         };
         audit::record(d, project, &[audit::from_event(&e)]).unwrap();
     }

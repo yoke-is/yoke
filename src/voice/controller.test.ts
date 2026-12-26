@@ -472,6 +472,23 @@ describe("hands-free sends (yoke-07q)", () => {
     expect(sent).toEqual([""]);
   });
 
+  it("a queued send keeps how it was started when an empty press follows it", async () => {
+    const fb = fakeBackend();
+    const finish: (() => void)[] = [];
+    let attached = true;
+    const sent: unknown[] = [];
+    const c = new VoiceController({ backend: fb.backend, send: (_t, how) => (sent.push(how), new Promise<void>((r) => finish.push(r))), canSendEmpty: () => attached, prefs: prefs("send") });
+    await c.init();
+    c.sendNow("send-button");
+    c.sendNow("enter");
+    attached = false;
+    c.sendNow("return");
+    attached = true;
+    finish[0]();
+    await flush();
+    expect(sent).toEqual(["send-button", "enter"]);
+  });
+
   it("a failed send of only an attachment leaves the draft empty and says why", async () => {
     const fb = fakeBackend();
     const c = new VoiceController({ backend: fb.backend, send: () => Promise.reject(new Error("offline")), canSendEmpty: () => true, prefs: prefs("send") });

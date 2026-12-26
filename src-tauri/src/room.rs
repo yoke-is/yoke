@@ -6953,8 +6953,9 @@ pub(crate) fn fit_event(mut e: Event) -> Option<Event> {
             *text = crate::chat::unconfirmed_note(label);
         }
     }
-    if let Event::Sent { ticket, .. } = &mut e {
+    if let Event::Sent { ticket, source, .. } = &mut e {
         *ticket = None;
+        *source = None;
     }
     // A ticket's link is for whoever filed it.
     crate::help_tickets::clean(&mut e);
@@ -8125,6 +8126,7 @@ pub(crate) mod tests {
             let n = self.sent.borrow().len();
             self.sent.borrow_mut().push((text.into(), author.clone()));
             Ok(Event::Sent {
+                source: None,
                 ticket: None,
                 group_id: None,
                 unwatched: false,
@@ -8167,6 +8169,7 @@ pub(crate) mod tests {
                 .borrow_mut()
                 .push((cook.into(), text.into(), author.clone()));
             Ok(Event::Sent {
+                source: None,
                 id: message.unwrap_or_else(|| format!("C{n}")),
                 at: 0,
                 text: text.into(),
@@ -10188,8 +10191,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_messages_ticket_id_stays_off_the_room() {
+    fn a_messages_ticket_id_and_source_stay_off_the_room() {
         let e = Event::Sent {
+            source: Some("composer-enter".into()),
             id: "01M".into(),
             at: 5,
             text: "hi".into(),
@@ -10202,10 +10206,16 @@ pub(crate) mod tests {
             group_id: None,
             unwatched: false,
         };
-        let Some(Event::Sent { ticket, text, .. }) = fit_event(e) else {
+        let Some(Event::Sent {
+            ticket,
+            text,
+            source,
+            ..
+        }) = fit_event(e)
+        else {
             panic!("expected the message")
         };
-        assert_eq!((ticket, text.as_str()), (None, "hi"));
+        assert_eq!((ticket, text.as_str(), source), (None, "hi", None));
     }
 
     #[test]
@@ -13688,6 +13698,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
         let sent = |text: String| Event::Sent {
+            source: None,
             ticket: None,
             group_id: None,
             unwatched: false,
@@ -14017,6 +14028,7 @@ pub(crate) mod tests {
         *sous.picks.borrow_mut() = Some(d.path().to_path_buf());
         let mut h = admitted(d.path(), &sous);
         *sous.events.borrow_mut() = vec![Event::Sent {
+            source: None,
             ticket: None,
             group_id: None,
             unwatched: false,

@@ -1020,6 +1020,7 @@ pub(crate) mod tests {
 
         fn sent_to(&self, to: &Project, id: &str, ticket: &str, unwatched: bool) {
             self.add(Event::Sent {
+                source: None,
                 id: id.into(),
                 at: self.sent,
                 text: "Fix the login page".into(),
@@ -1139,6 +1140,7 @@ pub(crate) mod tests {
     fn a_requeued_message_waits_for_the_replacement_and_cancels_to_it() {
         let s = Swarm::on(LOCAL);
         s.add(Event::Sent {
+            source: None,
             id: "m1".into(),
             at: s.sent,
             text: "Fix the login page".into(),
@@ -1197,6 +1199,7 @@ pub(crate) mod tests {
     fn a_note_that_an_imessage_waits_quotes_its_words_without_the_mark_and_stays_with_the_host() {
         let s = Swarm::on(LOCAL);
         s.add(Event::Sent {
+            source: None,
             id: "m1".into(),
             at: s.sent,
             text: from_imessage("Book the clinic"),
@@ -1690,6 +1693,7 @@ pub(crate) mod tests {
         ] {
             let s = Swarm::on(LOCAL);
             s.add(Event::Sent {
+                source: None,
                 id: "m1".into(),
                 at: s.sent,
                 text: "Fix the login page, then tell the whole team about it".into(),
@@ -1970,6 +1974,7 @@ pub(crate) mod tests {
             deleted: false,
         });
         s.add(Event::Sent {
+            source: None,
             id: "m2".into(),
             at: s.sent,
             text: "Sent before Yoke kept tickets".into(),

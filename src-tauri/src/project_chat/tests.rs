@@ -312,6 +312,7 @@ pub(crate) const ASKED: &str = "01HOSTMESSAGE0000000000001";
 
 pub(crate) fn host_message(id: &str, text: &str, cook: Option<&str>) -> Event {
     Event::Sent {
+        source: None,
         id: id.into(),
         at: crate::chat::now_ms(),
         text: text.into(),
@@ -981,6 +982,7 @@ fn a_message_to_several_agents_is_posted_once_and_each_answer_names_it() {
             unwatched,
             ..
         } => Event::Sent {
+            source: None,
             id,
             at,
             text,
@@ -1122,6 +1124,7 @@ fn an_answer_to_a_message_from_before_the_move_stays_here() {
             unwatched,
             ..
         } => Event::Sent {
+            source: None,
             id,
             at,
             text,
