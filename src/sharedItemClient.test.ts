@@ -329,6 +329,126 @@ it("sends nothing after a later sign-in once the reader closed the prompt with i
   expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
 });
 
+const nameless = json({ error: "name_needed" }, 409);
+const accountCalls = () => requests.filter((r) => r.url === "/api/account");
+const joinPosts = () => requests.filter((r) => r.url === JOIN && r.method === "POST");
+const nameBox = () => dialog().querySelector<HTMLInputElement>('input[name="name"]');
+const nameError = () => dialog().querySelector('[role="alert"]')!.textContent;
+const NAME_FIRST = "Add your name on the shared item page to send the request.";
+const REQUESTED = "Requested: the owner and Admins will see it in Yoke.";
+
+/** A reader with no name has pressed Request to join, and the prompt now asks for one. */
+async function askedForName(...after: typeof answers) {
+  await signedInNonMember("none", nameless, ...after);
+  pressPost();
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(nameBox()).not.toBeNull());
+}
+function saveAs(name: string) {
+  nameBox()!.value = name;
+  button("Save and request")!.click();
+}
+
+it("asks a reader whose account has no name for one, saves it, then sends the same request", async () => {
+  await askedForName(json({ name: "Nora Quill", photo: null }), json({ status: "requested" }, 201));
+  expect(dialog().querySelector("h2")!.textContent).toBe("Add your name to ask to join");
+  expect(status()).toBe(NAME_FIRST);
+  saveAs("  ");
+  expect(nameError()).toBe("Enter a name.");
+  expect(accountCalls()).toEqual([]);
+  saveAs(" Nora Quill ");
+  await vi.waitFor(() => expect(status()).toBe(REQUESTED));
+  expect(accountCalls()).toEqual([{ url: "/api/account", method: "PATCH", body: '{"name":"Nora Quill"}' }]);
+  expect(joinPosts().map((r) => r.body)).toEqual(['{"asks_name":true}', '{"asks_name":true}']);
+  expect(calls.slice(-2).map((c) => c.token)).toEqual(["member-session", "member-session"]);
+  expect(nameBox()).toBeNull();
+  expect(button("Request to join")).toBeUndefined();
+  expect(document.querySelector(".account")!.textContent).toContain("Nora Quill");
+  expect(document.querySelector<HTMLTextAreaElement>(".reply textarea")!.value).toBe("Can I help?");
+});
+
+it("asks for a name from the members-only page's Request to join too, and takes the button away once sent", async () => {
+  answers = [membersOnly, notMemberOf, json({ status: "none" }), nameless, json({ name: "Nora" }), json({ status: "requested" }, 201)];
+  await open();
+  await vi.waitFor(() => expect(link("Sign up or log in")).toBeDefined());
+  signIn(link("Sign up or log in")!);
+  await vi.waitFor(() => expect(button("Request to join")).toBeDefined());
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(dialog().open).toBe(true));
+  saveAs("Nora");
+  await vi.waitFor(() => expect(status()).toBe(REQUESTED));
+  expect(button("Request to join")).toBeUndefined();
+});
+
+it.each([
+  ["its X", () => closeButton()!.click()],
+  ["Esc", () => { dialog().dispatchEvent(new Event("cancel")); dialog().close(); }],
+])("sends nothing once the reader closes the question for a name with %s", async (_how, close) => {
+  await askedForName();
+  nameBox()!.value = "Nora";
+  close();
+  await new Promise((r) => setTimeout(r, 20));
+  expect(dialog().open).toBe(false);
+  expect(accountCalls()).toEqual([]);
+  expect(joinPosts()).toHaveLength(1);
+});
+
+it("doesn't send the request, or ask again, when the reader closes the prompt while something is on its way", async () => {
+  let answer!: (r: Response) => void;
+  const held = () => new Promise<Response>((r) => { answer = r; });
+  // While the name is being saved.
+  await askedForName(held);
+  saveAs("Nora");
+  await vi.waitFor(() => expect(accountCalls()).toHaveLength(1));
+  closeButton()!.click();
+  answer(json({ name: "Nora" })(null) as Response);
+  await vi.waitFor(() => expect(status()).toBe("Your name is saved, but the request wasn't sent."));
+  expect(joinPosts()).toHaveLength(1);
+  // While the relay is working out that there is no name.
+  answers = [held];
+  pressPost();
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(joinPosts()).toHaveLength(2));
+  closeButton()!.click();
+  answer(nameless(null) as Response);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(dialog().open).toBe(false);
+});
+
+it("says why a name wasn't saved, keeps what was typed, and lets the reader try again", async () => {
+  const bad = "Type a name people can see, up to 40 characters and not an email address.";
+  await askedForName(
+    json({ error: "bad_name" }, 400), json({ error: "name_refused" }, 422), json({ error: "rate_limited" }, 429),
+    json({ error: "identity_unavailable" }, 503), () => { throw new TypeError("offline"); },
+    json({ name: "" }), nameless, json({ name: "Nora" }), json({ error: "requests_full" }, 429),
+  );
+  for (const said of [
+    bad, bad, "Too many tries just now. Wait a minute, then try again.", "Couldn't save your name. Try again.",
+    "Couldn't save your name. Check your connection and try again.",
+    // Saved, but still nothing others can see: the question stays, without starting over.
+    bad,
+    "This project has too many requests waiting. Ask the person who sent you this link to add you.",
+  ]) {
+    saveAs("nora@example.com");
+    expect(nameError()).toBe("");
+    await vi.waitFor(() => expect(nameError()).toBe(said));
+    expect(nameBox()!.value).toBe("nora@example.com");
+    expect(button("Save and request")!.disabled).toBe(false);
+  }
+});
+
+it("asks for a sign-in again when it ran out before the name was saved, then for the name with what was typed", async () => {
+  await askedForName(json({ error: "unauthorized" }, 401), notMember, json({ status: "none" }), nameless);
+  saveAs("Nora");
+  await vi.waitFor(() => expect(nameError()).toBe("Your sign-in here expired, so your name wasn't saved. Log in again in the new tab."));
+  expect(again()).toHaveLength(1);
+  expect(again()[0].closest("dialog")).toBe(dialog());
+  signIn(again()[0]);
+  await vi.waitFor(() => expect(joinPosts()).toHaveLength(2));
+  await vi.waitFor(() => expect(nameBox()?.value).toBe("Nora"));
+  expect(accountCalls()).toHaveLength(1);
+});
+
 it("tells a reader who is waiting to be let in so, when their request finds them already listed", async () => {
   await signedInNonMember("none", json({ error: "already_member" }, 409), json({ status: "waiting" }));
   const prompt = pressPost();
@@ -748,6 +868,33 @@ it("a reply written after the sign-in's token ran out posts with a fresh one fro
   postButton().click();
   await vi.waitFor(() => expect(sent()).toEqual(["Written minutes later", "And one more"]));
   expect(asks).toHaveLength(1);
+  tab.close();
+});
+
+it.each([
+  ["the same account's fresh token saves it and sends the request", "user_1"],
+  ["another account's fresh token isn't used", "user_2"],
+])("a name typed after the sign-in's token ran out: %s", async (_what, account) => {
+  const first = sessionToken(5);
+  const fresh = sessionToken(60, account);
+  answers = [() => new Response(JSON.stringify({ sealed: (globalThis as { __seal?: string }).__seal }), { status: 200 }), notMember, json({ status: "none" })];
+  await open();
+  await vi.waitFor(() => expect(link("Open in browser")).toBeDefined());
+  const tab = new BroadcastChannel("yoke-item-share:" + link("Open in browser")!.getAttribute("href")!.split("/").at(-1));
+  const done = new Promise((r) => tab.addEventListener("message", (event) => {
+    if (event.data?.done) r(null);
+    if (event.data?.ask) tab.postMessage({ ask: event.data.ask, fresh });
+  }));
+  tab.postMessage({ token: first });
+  await done;
+  answers = [nameless, json({ name: "Nora" }), json({ status: "requested" }, 201)];
+  pressPost();
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(nameBox()).not.toBeNull());
+  saveAs("Nora");
+  await vi.waitFor(() => expect(status()).toBe(REQUESTED));
+  const used = account === "user_1" ? fresh : first;
+  expect(calls.slice(-2).map((c) => c.token)).toEqual([used, used]);
   tab.close();
 });
 

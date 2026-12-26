@@ -1232,7 +1232,7 @@ relay keeps no copy, apart from what a room knows of its members (above).
 | Route | Result |
 |---|---|
 | `GET /api/account` | 200 `{name, photo}`: `name` is empty when the person never set one, `photo` is `null` without one. `needs_name: true` when others see no name for them (below), so the app should ask |
-| `PATCH /api/account` `{name}` | 200 `{name, photo}`. 1 to 40 characters, with something to see in each word, no invisible characters but joiners and variation selectors and no email address in it, in a body of at most 1 KB (400 `bad_name`). The first word is Clerk's first name and the rest its last name. The answer is the name Clerk then holds, which is another one if its settings drop part of it |
+| `PATCH /api/account` `{name}` | 200 `{name, photo}`. 1 to 40 characters, with something to see in each word, no invisible characters but joiners and variation selectors and no email address in it, in a body of at most 1 KB (400 `bad_name`). The first word is Clerk's first name and the rest its last name. The answer is the name Clerk then holds, which is another one if its settings drop part of it. The shared item page's browser session, sent to this relay's sign-in origin and pinned to it, will do too, here only, so the page can ask someone with no name for one before their request to join |
 | `PUT /api/account/photo` | 200 `{name, photo}`. The body is the JPEG itself, at most 1 MB: 415 `bad_photo`, 413 `photo_too_large` |
 | `DELETE /api/account/photo` | 200 `{name, photo: null}` |
 

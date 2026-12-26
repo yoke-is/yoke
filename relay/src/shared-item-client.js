@@ -9,12 +9,14 @@ const banner = document.querySelector('.banner');
 const unavailable = 'This shared item is unavailable. Ask the person who sent the link for a new one.';
 const REQUESTED = 'Requested: the owner and Admins will see it in Yoke.';
 const WAITING = 'Waiting for the owner to let you in.';
+const NAME_FIRST = 'Add your name on the shared item page to send the request.';
+const BAD_NAME = 'Type a name people can see, up to 40 characters and not an email address.';
 
 /** A signed-in reader who isn't a member: their session, where they stand with the project (`none`,
  *  `requested` or `waiting`, or null before it is read), and whether a Request to join waits on a
- *  fresh sign-in because the session had expired, its standing's read while one is under way, and how
- *  many times the reader closed the join prompt. */
-const asker = { token: null, standing: null, retry: false, reading: null, dismissals: 0 };
+ *  fresh sign-in because the session had expired, its standing's read while one is under way, how
+ *  many times the reader closed the join prompt, and the name they last typed there. */
+const asker = { token: null, standing: null, retry: false, reading: null, dismissals: 0, typed: '' };
 
 /** Whether the item was redacted on the host's Mac (its snapshot says `floor` or `full`): only then are
  *  placeholders in its words drawn as blurs, so no one can forge one in a link that hides nothing. */
@@ -695,6 +697,7 @@ async function offerRequest(token, button) {
     const ask = document.createElement('button');
     ask.type = 'button';
     ask.className = 'primary';
+    ask.dataset.ask = '';
     ask.textContent = 'Request to join';
     ask.addEventListener('click', async () => {
       ask.disabled = true;
@@ -706,15 +709,37 @@ async function offerRequest(token, button) {
   }
 }
 
+/** `token`, or a fresh one of the same account from the sign-in tab when it is about to run out:
+ *  another account signed in since in that tab isn't taken for the one signed in here. */
+async function renewed(token) {
+  if (lastsAnother(token, 30)) return token;
+  const fresh = await freshSession();
+  const account = claims(token)?.sub;
+  return fresh && typeof account === 'string' && claims(fresh)?.sub === account ? fresh : token;
+}
+
+/** The request waits on a fresh sign-in: one link to it, where the reader can reach it: in the
+ *  prompt while it is open, which makes the page behind it inert. */
+function signInAgain() {
+  asker.retry = true;
+  for (const old of document.querySelectorAll('a[data-again]')) old.remove();
+  const again = linkTo(signInHref(currentKey), 'Log in again');
+  again.dataset.signIn = '';
+  again.dataset.again = '';
+  if (join.open) join.querySelector('.choices')?.prepend(again);
+}
+
 /** Ask the owners to let this reader in. Returns what to tell them. An expired session sends them
- *  to sign in again, and the request goes once it comes back, unless they closed the prompt meanwhile. */
-async function requestToJoin() {
+ *  to sign in again, and the request goes once it comes back, unless they closed the prompt meanwhile.
+ *  An account with no name is asked for one first, unless one was `named` just now. */
+async function requestToJoin(named = false) {
   const dismissals = asker.dismissals;
   let response;
   try {
     response = await fetch(joinPath(), {
       method: 'POST', cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
-      headers: { authorization: 'Bearer ' + asker.token },
+      headers: { authorization: 'Bearer ' + asker.token, 'content-type': 'application/json' },
+      body: JSON.stringify({ asks_name: true }),
     });
   } catch {
     return 'Couldn\'t send the request. Check your connection and try again.';
@@ -726,15 +751,13 @@ async function requestToJoin() {
   }
   if (response.status === 401) {
     if (asker.dismissals !== dismissals) return 'Your sign-in here expired, so the request wasn\'t sent.';
-    asker.retry = true;
-    // One link, where the reader can reach it: in the prompt while it is open, which makes the
-    // page behind it inert.
-    for (const old of document.querySelectorAll('a[data-again]')) old.remove();
-    const again = linkTo(signInHref(currentKey), 'Log in again');
-    again.dataset.signIn = '';
-    again.dataset.again = '';
-    if (join.open) join.querySelector('.choices')?.prepend(again);
+    signInAgain();
     return 'Your sign-in here expired. Log in again in the new tab, and the request goes then.';
+  }
+  if (error === 'name_needed') {
+    if (named) return BAD_NAME;
+    if (asker.dismissals === dismissals) askForName();
+    return NAME_FIRST;
   }
   // Listed already: whether admitted or still waiting for the owner, the relay says on a read.
   if (error === 'already_member') {
@@ -748,6 +771,81 @@ async function requestToJoin() {
   if (error === 'rate_limited') return 'Too many requests to join from this network. Try again later.';
   if (response.status === 404) return unavailable;
   return 'Couldn\'t send the request. Try again.';
+}
+
+/** Ask a reader whose account has no name for one, in the join prompt, save it to their account and
+ *  send the request: without it the owner couldn't tell who is asking. Closing the prompt sends nothing. */
+function askForName() {
+  const { dismissals } = asker;
+  const heading = el('h2', null, 'Add your name to ask to join');
+  heading.id = 'join-title';
+  const input = document.createElement('input');
+  Object.assign(input, { name: 'name', autocomplete: 'name', maxLength: 40, value: asker.typed });
+  const said = el('p', 'name-error');
+  said.setAttribute('role', 'alert');
+  const save = el('button', 'primary', 'Save and request');
+  const choices = el('div', 'choices', save);
+  const form = el('form', null,
+    el('p', null, 'The owner and Admins see it with your request, and so does everyone in a project you join or share later. It is saved to your Yoke account.'),
+    el('label', 'name-field', 'Name', input), said, choices);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    asker.typed = input.value.trim();
+    said.textContent = asker.typed ? '' : 'Enter a name.';
+    if (!asker.typed) return input.focus();
+    save.disabled = input.readOnly = true;
+    let answer = await saveName(asker.typed, dismissals);
+    // null: saved, and the prompt is still open for the same account.
+    if (answer === null) answer = await requestToJoin(true);
+    save.disabled = input.readOnly = false;
+    if (standingNote()) {
+      status.textContent = standingNote();
+      actions.querySelector('button[data-ask]')?.remove();
+      if (form.isConnected && join.open) {
+        askToJoin(currentKey, true);
+        join.querySelector('.close').focus();
+      }
+    } else if (asker.dismissals !== dismissals) status.textContent = answer;
+    else said.textContent = answer;
+  });
+  join.replaceChildren(heading, form, closeButton());
+  if (!join.open) join.showModal();
+  input.focus();
+  status.textContent = NAME_FIRST;
+}
+
+/** Saves `name` to the reader's account. Null once saved with the request still wanted, or what to tell them. */
+async function saveName(name, dismissals) {
+  const from = asker.token;
+  const token = await renewed(from);
+  if (asker.dismissals !== dismissals) return NAME_FIRST;
+  // Signed in again meanwhile: that sign-in sends the request itself.
+  if (asker.token !== from) return NAME_FIRST;
+  asker.token = token;
+  let response;
+  try {
+    response = await fetch('/api/account', {
+      method: 'PATCH', cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+  } catch {
+    return 'Couldn\'t save your name. Check your connection and try again.';
+  }
+  const kept = await response.json().catch(() => ({}));
+  if (response.ok) {
+    if (asker.token !== token) return NAME_FIRST;
+    showAccount(kept?.name);
+    return asker.dismissals === dismissals ? null : 'Your name is saved, but the request wasn\'t sent.';
+  }
+  if (response.status === 401 && asker.dismissals === dismissals) {
+    signInAgain();
+    return 'Your sign-in here expired, so your name wasn\'t saved. Log in again in the new tab.';
+  }
+  if (response.status === 400 || response.status === 422) return BAD_NAME;
+  if (response.status === 429) return 'Too many tries just now. Wait a minute, then try again.';
+  return 'Couldn\'t save your name. Try again.';
 }
 
 function offerApp(target) {
@@ -896,12 +994,8 @@ async function post(key) {
   button.disabled = true;
   replyNote('Sending…');
   try {
-    if (!lastsAnother(session, 30)) {
-      // Only the account that signed in here posts: another one signed in since in that tab doesn't.
-      const fresh = await freshSession();
-      const account = claims(session)?.sub;
-      if (fresh && typeof account === 'string' && claims(fresh)?.sub === account) session = fresh;
-    }
+    // Only the account that signed in here posts.
+    session = await renewed(session);
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
     let response = await sendReply({ id, sealed: encodeBase64Url(new Uint8Array([...iv, ...cipher])) });
@@ -1018,6 +1112,12 @@ function askToJoin(key, signedIn) {
     }
     choices.append(signUp, logIn);
   }
+  // The X is last, so the prompt opens with its first action focused.
+  join.replaceChildren(heading, ...(signedIn ? [why] : []), choices, closeButton());
+  if (!join.open) join.showModal();
+}
+
+function closeButton() {
   const close = document.createElement('button');
   close.type = 'button';
   close.className = 'close';
@@ -1027,9 +1127,7 @@ function askToJoin(key, signedIn) {
     dismissJoin();
     join.close();
   });
-  // The X is last, so the prompt opens with its first action focused.
-  join.replaceChildren(heading, ...(signedIn ? [why] : []), choices, close);
-  join.showModal();
+  return close;
 }
 
 /** The reader turned the prompt down (its X, or Esc): a request waiting on a fresh sign-in goes
