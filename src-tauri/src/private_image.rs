@@ -1,7 +1,7 @@
 //! Private disk images: encrypted APFS sparse bundles in Yoke's data folder that open only while the
 //! account they belong to is signed in. A moved project has one per account; an account's direct
 //! messages have one of their own, whose key belongs to the account and not to a project, so losing a
-//! project doesn't lose them. Nothing here moves a file into an image or deletes one outside it.
+//! project doesn't lose them. [`move_in`] copies files into them; nothing deletes one outside.
 //!
 //! Each image has a random key, kept in the Keychain. What is in an image may be the only copy, so a
 //! key is deleted only when it is known to be from a making that never finished: an image that can't
@@ -10,6 +10,8 @@
 //! Making one is a fixed series of steps ([`Step`]). A stop at any of them, a kill included, leaves
 //! either nothing or a whole image whose key opens it, once [`settle`] has run, which happens at the
 //! start of every [`make`] and [`open`] and should run at launch.
+
+pub mod move_in;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -210,8 +212,8 @@ impl Disk for Hdiutil {
         let last: &[&str] = if force { &["-force"] } else { &[] };
         match Self::run(&["detach", "-quiet"], &[at], last, None) {
             Ok(()) => Ok(()),
-            // EBUSY: a program holds a file open there.
-            Err((Some(16), _)) if !force => Err(Closing::Busy),
+            // EBUSY: a program holds a file open there, or macOS itself is looking at the volume.
+            Err((Some(16), _)) => Err(Closing::Busy),
             Err((_, e)) => Err(Closing::Failed(e)),
         }
     }
@@ -338,19 +340,24 @@ impl Place {
     /// Hold this image for one maker, opener or closer at a time, in this Yoke or another process.
     /// It lets go when dropped, a kill included.
     fn hold(&self) -> Result<Held, String> {
+        self.hold_as("lock", IN_USE)
+    }
+
+    /// Holds the file beside the image that ends in `name`; `taken` is said when another has it.
+    fn hold_as(&self, name: &str, taken: &str) -> Result<Held, String> {
         use std::os::fd::AsRawFd;
         private_folder(self.bundle.parent().expect("in a folder"))?;
         let lock = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(self.bundle.with_extension("lock"))
+            .open(self.bundle.with_extension(name))
             .map_err(|e| format!("couldn't hold the image: {e}"))?;
         // SAFETY: flock on a descriptor this function owns.
         match unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } {
             0 => Ok(Held(lock)),
             _ => Err(match std::io::Error::last_os_error() {
-                e if e.kind() == std::io::ErrorKind::WouldBlock => IN_USE.into(),
+                e if e.kind() == std::io::ErrorKind::WouldBlock => taken.into(),
                 e => format!("couldn't hold the image: {e}"),
             }),
         }
@@ -359,6 +366,7 @@ impl Place {
 
 /// A held image. Dropping it lets go at once, also of a copy of the file that a child forked
 /// meanwhile still has.
+#[derive(Debug)]
 struct Held(std::fs::File);
 
 impl Drop for Held {
@@ -407,12 +415,19 @@ fn folder_id(private: &Path) -> Result<String, String> {
 }
 
 fn read_id(file: &Path) -> Result<String, String> {
-    let id = std::fs::read_to_string(file)
-        .map_err(|e| format!("couldn't read {}: {e}", file.display()))?;
-    match id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()) {
-        true => Ok(id),
-        false => Err(format!("{} can't be read as an id", file.display())),
+    match id_in(file) {
+        Ok(Some(id)) => Ok(id),
+        Ok(None) => Err(format!("{} can't be read as an id", file.display())),
+        Err(e) => Err(format!("couldn't read {}: {e}", file.display())),
     }
+}
+
+/// The id `file` holds, a line break an editor added aside, or `None` when what it holds isn't one.
+fn id_in(file: &Path) -> std::io::Result<Option<String>> {
+    let held = std::fs::read(file)?;
+    let id = held.trim_ascii();
+    let whole = id.len() == 32 && id.iter().all(u8::is_ascii_hexdigit);
+    Ok(whole.then(|| String::from_utf8_lossy(id).into_owned()))
 }
 
 /// `id` in a file of its own in `private`, on the disk, to be given its name.
@@ -433,17 +448,34 @@ fn flush_names(folder: &Path) -> Result<(), String> {
         .map_err(|e| format!("couldn't flush {}: {e}", folder.display()))
 }
 
-/// Keeps `id`'s copy ([`MADE`]), for good. A copy of another id may be the last word on what names
-/// the keys of the images here, so it is never written over; a damaged one is.
-fn note_made(private: &Path, id: &str) -> Result<(), String> {
-    let copy = private.join(MADE);
-    if there(&copy)? && read_id(&copy).is_ok_and(|kept| kept != id) {
-        return Err(format!(
-            "{} names different keys than {}: put back the right one from a backup",
-            private.join("id").display(),
-            copy.display()
-        ));
+/// Refuses when `id`'s copy ([`MADE`]) is of another id, or can't be read and so may be: it may be the
+/// last word on what names the keys of the images here. A damaged one names nothing.
+fn check_copy(private: &Path, id: &str) -> Result<(), String> {
+    let (file, copy) = (private.join("id"), private.join(MADE));
+    if !there(&copy)? {
+        return Ok(());
     }
+    let (id_at, copy_at) = (file.display(), copy.display());
+    let (why, now) = match id_in(&copy) {
+        Ok(Some(kept)) if kept != id => (
+            format!("{id_at} names different keys than {copy_at}"),
+            format!("put the right one back in {id_at}, from there or from a backup"),
+        ),
+        Err(e) => (
+            format!("couldn't read {copy_at}: {e}"),
+            "make it readable, and don't delete it".into(),
+        ),
+        Ok(_) => return Ok(()),
+    };
+    Err(format!(
+        "{why}. The right id may still be in {copy_at}: {now}"
+    ))
+}
+
+/// Keeps `id`'s copy ([`MADE`]), for good, unless [`check_copy`] refuses.
+fn note_made(private: &Path, id: &str) -> Result<(), String> {
+    check_copy(private, id)?;
+    let copy = private.join(MADE);
     (write_id(private, id)?.persist(&copy))
         .map_err(|e| format!("couldn't keep {}: {}", copy.display(), e.error))?;
     flush_names(private)
@@ -596,6 +628,8 @@ fn steps(
 ) -> Result<(), String> {
     // Read once: were it lost partway, what is made here still goes by one id.
     let folder = folder_id(&place.private)?;
+    // Before any key is saved: one under the wrong id would stay once the right id is back.
+    check_copy(&place.private, &folder)?;
     let id = format!("{folder}/{}", place.whose);
     let making_id = format!("{id}/making");
     let key = new_key()?;
@@ -717,7 +751,21 @@ fn first_in(dir: &Path) -> std::io::Result<Option<String>> {
 /// Closes `bundle`, open at `place` or not, and locks its folder. What `hdiutil` says doesn't settle
 /// it, since it can be given up on partway or after closing the image all the same: closed is when
 /// nothing is open there, the folder is locked, and the image isn't left unlocked on the Mac.
+///
+/// Even a forced one can be told the volume is busy, for a moment after it opened, sometimes with
+/// the volume out of its folder already: then what is left to do is tried again, ten times.
 fn unmount(place: &Place, disk: &dyn Disk, bundle: &Path, force: bool) -> Result<(), Closing> {
+    let mut tries = if force { 10 } else { 0 };
+    loop {
+        match unmount_once(place, disk, bundle, force) {
+            Err(Closing::Busy) if tries > 0 => tries -= 1,
+            done => return done,
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+fn unmount_once(place: &Place, disk: &dyn Disk, bundle: &Path, force: bool) -> Result<(), Closing> {
     let said = match disk.mounted(&place.at) {
         true => disk.detach(&place.at, force),
         false => Ok(()),
@@ -777,7 +825,8 @@ fn check_mark(place: &Place) -> Result<(), Mark> {
 }
 
 /// Close the image. Without `force` it stays open while a program uses a file in it
-/// ([`Closing::Busy`]); with it, those programs' next read or write fails and the image closes.
+/// ([`Closing::Busy`]); with it, those programs' next read or write fails and the image closes,
+/// unless macOS goes on saying it is busy.
 pub fn close(place: &Place, disk: &dyn Disk, force: bool) -> Result<(), Closing> {
     let _held = place.hold().map_err(|e| match e == IN_USE {
         true => Closing::InUse,

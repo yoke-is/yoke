@@ -17,7 +17,6 @@ vi.mock("./inboxView", () => ({
 }));
 const lights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
 vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: (p: { id: string }) => lights.get(p.id) ?? null }));
-vi.mock("./allocation", () => ({ allocationBadge: () => null, shareLabel: () => null, syncAllocation: () => {} }));
 vi.mock("../commandPalette", () => ({ commandPaletteButton: () => null }));
 vi.mock("./accountMenu", () => ({ accountMenu: () => null }));
 

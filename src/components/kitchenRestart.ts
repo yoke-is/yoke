@@ -25,11 +25,15 @@ export function announceRestarts(root: ParentNode) {
     line.remove();
     said.delete(failure);
   }
-  for (const note of root.querySelectorAll<HTMLElement>(".restart-failed")) {
+  for (const note of root.querySelectorAll<HTMLElement>(".restart-failed, .restart-unseen")) {
     const failure = note.dataset.failure!;
     if (!said.has(failure)) said.set(failure, live.appendChild(h("p", {}, note.firstElementChild!.textContent!)));
   }
 }
+
+/** A failed restart where its note isn't drawn, for `announceRestarts` alone: nothing of it shows. */
+export const restartUnseen = (p: Project, r: Restart & { state: "failed" }, says = RESTART_FAILED): HTMLElement =>
+  h("div", { class: "restart-unseen", hidden: "", "data-failure": failureKey(p.id, r.details) }, h("p", {}, says));
 
 /** The agents panel's note while Yoke starts a project's agents again, or after it couldn't: plain
  *  words, a Try again, and kitchen's own error only under Details; or that they aren't running. `says` words it for agents that
