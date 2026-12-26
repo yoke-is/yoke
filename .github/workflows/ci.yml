@@ -540,6 +540,7 @@ jobs:
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh
           bash scripts/tests/forbidden-names.test.sh
+          bash scripts/tests/voice-tests.test.sh
           npx vitest run scripts/
       - name: Restore bundled tmux
         if: matrix.ui && matrix.rust
