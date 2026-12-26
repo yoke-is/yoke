@@ -612,6 +612,29 @@ describe("attachment thumbnails", () => {
     expect(revealed).toEqual(["/private/var/folders/x/deck.pdf"]);
   });
 
+  it("open a sketch from its name, else its picture, with Finder one more click away", async () => {
+    const revealed: string[] = [];
+    useReveal(async (path) => { revealed.push(path); });
+    const edit = vi.fn();
+    const strip = document.body.appendChild(sentAttachmentStrip(files(), "p", true, "m", undefined, undefined, (f) => (f.name === "Screenshot-1.png" ? edit : undefined)));
+    const [sketch, pdf] = strip.querySelectorAll<HTMLButtonElement>("button.attach-caption");
+    expect([sketch.title, pdf.title]).toEqual(["Open Screenshot-1.png in the sketch editor", "Show deck.pdf in Finder"]);
+    sketch.click();
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".image-dialog")).toBeNull();
+    // Its drawing can't be read.
+    edit.mock.calls[0][0]();
+    expect(document.querySelector(".image-dialog img")?.getAttribute("src")).toBe(page(1));
+    expect(revealed).toEqual([]);
+    document.querySelector<HTMLButtonElement>(".viewer-reveal")!.click();
+    await flush();
+    expect(document.querySelector(".image-dialog")).toBeNull();
+    expect(revealed).toEqual(["/private/var/folders/x/Screenshot-1.png"]);
+    pdf.click();
+    await flush();
+    expect(revealed[1]).toBe("/private/var/folders/x/deck.pdf");
+  });
+
   it("show a guest the file names as plain text, with nothing to click", () => {
     const strip = sentAttachmentStrip(files(), "p", false);
     expect(seen(strip)).not.toContain("/private");

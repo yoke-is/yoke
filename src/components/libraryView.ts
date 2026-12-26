@@ -13,6 +13,8 @@ import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMe
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
+import { editSketch } from "./attachments";
+import { openViewer } from "./attachmentViewer";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
 import { withHelpAsk } from "./helpAsk";
 import { beadChip } from "./beadChip";
@@ -288,6 +290,29 @@ async function openItem(p: Project, item: LibraryItem) {
     s.downloaded = undefined;
     s.error = `Couldn't open ${item.title}: ${why(e)}`;
   }
+  render();
+}
+
+/** Open a picture inside Yoke: a sketch in the sketch editor while its drawing is on this Mac, any
+ *  other picture large over the window. */
+async function openPicture(p: Project, item: LibraryItem) {
+  const s = shelf(p.id);
+  const here = () => onScreen === p.id;
+  try {
+    const sketch = item.mime === "image/png" ? await call<string | null>("library_sketch", { id: p.id, item: item.id }) : null;
+    if (!here()) return;
+    if (sketch) {
+      setView("chat");
+      return await editSketch(p, sketch, item.title);
+    }
+    const { mime, data } = await call<{ mime: string; data: string }>("library_content", { id: p.id, item: item.id });
+    if (!here()) return;
+    openViewer({ name: item.title, picture: `data:${mime};base64,${data}` }, () => document.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(`library-name:${item.id}`)}"]`));
+    s.error = undefined;
+  } catch (e) {
+    s.error = `Couldn't open ${item.title}: ${why(e)}`;
+  }
+  s.downloaded = undefined;
   render();
 }
 
@@ -1005,9 +1030,9 @@ function card(p: Project, i: LibraryItem): HTMLElement {
   const title = i.url
     ? button(i.title, () => openLink(i.url!), "lib-name link")
     : i.file && roleIn(p.id) === "host"
-      ? focusKeyed(button(i.title, () => void (i.opens ? openItem(p, i) : downloadItem(p, i)), "lib-name link"), `library-name:${i.id}`)
+      ? focusKeyed(button(i.title, () => void (previewOf(i) === "image" ? openPicture : i.opens ? openItem : downloadItem)(p, i), "lib-name link"), `library-name:${i.id}`)
       : h("span", { class: "lib-name" }, i.title);
-  title.setAttribute("title", i.file && !i.url && !i.opens && roleIn(p.id) === "host" ? `Download ${i.title}` : i.title);
+  title.setAttribute("title", i.file && !i.url && !i.opens && previewOf(i) !== "image" && roleIn(p.id) === "host" ? `Download ${i.title}` : i.title);
   const e = shelf(p.id).editing;
   if (e?.id === i.id) return h("li", { class: "lib-item editing", "data-kind": i.kind }, editor(p, i, e));
   const on = focused?.project === p.id && focused.item === i.id;

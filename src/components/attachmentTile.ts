@@ -33,6 +33,8 @@ export interface Tile {
   view?: OpenImage;
   /** For a sketch: opens its drawing in the sketch editor. */
   edit?: () => void;
+  /** For a sent sketch: shows its file in Finder. */
+  reveal?: () => void;
 }
 
 export function attachmentTile(t: Tile): HTMLElement {
@@ -67,7 +69,7 @@ export function attachmentTile(t: Tile): HTMLElement {
     const msg = tile.closest("[data-msg]")?.getAttribute("data-msg");
     const scope = msg ? `[data-msg="${CSS.escape(msg)}"]` : ".vc-box";
     const opener = () => (open.isConnected || !t.path ? open : [...document.querySelectorAll<HTMLElement>(`${scope} .attach-tile`)].find((x) => x.dataset.path === t.path)?.querySelector<HTMLElement>(".attach-open") ?? null);
-    const viewed = { name: t.name, picture, ...(t.pdf ? { pdf: { path: t.path } } : {}), ...(t.edit ? { edit: t.edit } : {}) };
+    const viewed = { name: t.name, picture, ...(t.pdf ? { pdf: { path: t.path } } : {}), ...(t.edit ? { edit: t.edit } : {}), ...(t.reveal ? { reveal: t.reveal } : {}) };
     if (t.view) t.view(viewed, opener, step);
     else openViewer(viewed, opener, undefined, step);
   };
@@ -86,20 +88,25 @@ export function useReveal(r: Reveal) {
   reveal = r;
 }
 
+function showInFinder(path: string) {
+  reveal(path).catch((e: Partial<UiError>) => {
+    // Stop's refusal and "not on this Mac" are written for the person; anything else isn't.
+    toast(e?.kind === "stopped" || e?.kind === "refused" ? e.message ?? "" : "Finder couldn't show that file.");
+  });
+}
+
+/** Opens a sketch's drawing in the sketch editor; `orElse` runs instead when it can't be read. */
+type Edit = (orElse?: () => void) => void;
+
 /** A picture's file name under its thumbnail: for the host, a link that shows the file in
- *  Finder; for a guest, or a file with no path, just the name. */
-function caption(f: SentFile, host: boolean, msg?: string, i = 0): HTMLElement {
+ *  Finder, or opens a sketch (`open`) in Yoke; for a guest, or a file with no path, just the name. */
+function caption(f: SentFile, host: boolean, msg?: string, i = 0, open?: () => void): HTMLElement {
   const path = f.path;
   if (!host || !path) return h("span", { class: "attach-caption", title: f.name }, f.name);
-  const link = h("button", { type: "button", class: "attach-caption link", title: `Show ${f.name} in Finder` }, f.name) as HTMLButtonElement;
+  const link = h("button", { type: "button", class: "attach-caption link", title: open ? `Open ${f.name} in the sketch editor` : `Show ${f.name} in Finder` }, f.name) as HTMLButtonElement;
   // A redraw builds the name anew; keepingFocus hands focus to the one with the same key.
   if (msg) link.dataset.focusKey = `attach:${msg}\n${i}\n${path}`;
-  link.addEventListener("click", () => {
-    reveal(path).catch((e: Partial<UiError>) => {
-      // Stop's refusal and "not on this Mac" are written for the person; anything else isn't.
-      toast(e?.kind === "stopped" || e?.kind === "refused" ? e.message ?? "" : "Finder couldn't show that file.");
-    });
-  });
+  link.addEventListener("click", open ?? (() => showInFinder(path)));
   return link;
 }
 
@@ -109,16 +116,25 @@ function caption(f: SentFile, host: boolean, msg?: string, i = 0): HTMLElement {
  *  file's path: only its name shows. `keep`: the button that keeps a file in the Library.
  *  `viewScreenshot` receives the kept image, independent of the source file. `edit`: what opens a
  *  file's drawing in the sketch editor, when it is a sketch. */
-export function sentAttachmentStrip(files: SentFile[], project: string, host = false, msg?: string, keep?: (f: SentFile) => HTMLElement | null, viewScreenshot?: OpenImage, edit?: (f: SentFile) => (() => void) | undefined): HTMLElement {
+export function sentAttachmentStrip(files: SentFile[], project: string, host = false, msg?: string, keep?: (f: SentFile) => HTMLElement | null, viewScreenshot?: OpenImage, edit?: (f: SentFile) => Edit | undefined): HTMLElement {
+  const sent = (f: SentFile, i: number) => {
+    const { path } = f;
+    const draw = edit?.(f);
+    const tile = attachmentTile({
+      project, name: f.name, picture: f.picture!, pdf: f.pdf, path, actions: keep?.(f),
+      view: isCapturedScreenshot(f) ? viewScreenshot : undefined,
+      edit: draw && (() => draw()), reveal: draw && path ? () => showInFinder(path) : undefined,
+    });
+    // A sketch whose drawing is gone still opens here, as its picture.
+    const open = draw && (() => draw(() => tile.querySelector<HTMLElement>(".attach-open")!.click()));
+    return h("div", { class: "attach-sent" }, tile, caption(f, host, msg, i, open));
+  };
   return h(
     "div",
     { class: "attach-strip sent" },
     ...files.map((f, i) =>
       f.picture
-        ? h("div", { class: "attach-sent" }, attachmentTile({
-          project, name: f.name, picture: f.picture, pdf: f.pdf, path: f.path, actions: keep?.(f),
-          view: isCapturedScreenshot(f) ? viewScreenshot : undefined, edit: edit?.(f),
-        }), caption(f, host, msg, i))
+        ? sent(f, i)
         : h("span", { class: "attach-chip", title: f.name }, icon(f.pdf ? FileText : File, 14), h("span", { class: "attach-name" }, f.name), keep?.(f) ?? null),
     ),
   );
