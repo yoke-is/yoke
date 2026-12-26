@@ -12,7 +12,8 @@ import { Arrival, SAVED_MS, SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
 import { callOwner, isGuestIn } from "./role";
-import { plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
+import { kitchenWorded } from "./kitchenWords";
+import { logLeftOut, plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 import { closeThreadList, openThread } from "./threadOpen";
 
 export interface KitchenInfo {
@@ -230,7 +231,8 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
     called(cmd, result);
     return result;
   } catch (e) {
-    const error = toUiError(e);
+    const error = kitchenWorded(toUiError(e));
+    if (error.details) logLeftOut(invoke, error.kind, error.details);
     // Joining and opening are about a project other than the one on screen.
     const room = cmd === "guest_join" || cmd === "guest_open" ? null : args.id ?? (cmd.startsWith("guest_") && state.joined?.length === 1 ? state.joined[0].room : null);
     throw typeof room === "string" ? { ...error, message: callOwner(error.message, room) } : error;

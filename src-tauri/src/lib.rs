@@ -6,6 +6,7 @@ pub mod accountable;
 pub mod accounts;
 mod activity;
 pub mod adapters;
+mod addressed;
 pub mod agent_autonomy;
 pub mod agent_models;
 pub mod agent_sessions;
@@ -293,7 +294,6 @@ const HOST_ONLY: &[&str] = &[
     "worker_setup",
     "worker_trust",
     // The host's own project kitchens.
-    "retry_kitchen_restart",
     "stop_retry_reopen",
     "stop_suspended_kitchens",
     // The host's window keeps the room's canvases and their files.
@@ -1132,10 +1132,11 @@ impl From<auth::AuthError> for UiError {
                 message: SIGN_IN_UNAVAILABLE.into(),
             };
         }
-        // An account action's own words are written to be shown; the UI shows nothing else verbatim.
+        // An account action's own words are written to be shown, as is a refusal naming the
+        // server a sign-in isn't for; the UI shows nothing else verbatim.
         let kind = match e {
             auth::AuthError::Cancelled => "cancelled",
-            auth::AuthError::Account(_) => "account",
+            auth::AuthError::Account(_) | auth::AuthError::NotCovered(_) => "account",
             _ => "auth",
         };
         UiError {
@@ -1261,7 +1262,8 @@ async fn auth_delete_account(
         r.signing_out(|| {
             auth::delete_account(
                 &expected_user,
-                |token| yoke_account::delete(&relay::base(), token, &erases),
+                &relay::base(),
+                |server, token| yoke_account::delete(server, token, &erases),
                 |user| memory_store::clear_deleted(&store, user),
             )
         })
@@ -1273,8 +1275,9 @@ async fn auth_delete_account(
 #[tauri::command]
 async fn auth_projects(expected_user: String) -> R<serde_json::Value> {
     on_auth(move || {
-        let token = auth::token_of(&expected_user)?;
-        yoke_account::projects(&relay::base(), &token).map_err(auth::AuthError::Account)
+        let base = relay::base();
+        let token = auth::token_of(&expected_user, &base)?;
+        yoke_account::projects(&base, &token).map_err(auth::AuthError::Account)
     })
     .await
 }
@@ -1284,15 +1287,21 @@ async fn auth_projects(expected_user: String) -> R<serde_json::Value> {
 /// switch to another account and back during a read never shows one account's to the other.
 #[tauri::command]
 async fn support_dm_list(expected_user: String, after: u64) -> R<serde_json::Value> {
-    on_auth(move || support_dm::list_as(support_dm::SITE, auth::token_of(&expected_user), after))
-        .await
+    on_auth(move || {
+        support_dm::list_as(
+            support_dm::SITE,
+            auth::token_of(&expected_user, support_dm::SITE),
+            after,
+        )
+    })
+    .await
 }
 
 /// Who is in Yoke's customer success group, by handle and name.
 #[tauri::command]
 async fn support_dm_team(expected_user: String) -> R<serde_json::Value> {
     on_auth(move || {
-        let token = auth::token_of(&expected_user)?;
+        let token = auth::token_of(&expected_user, support_dm::SITE)?;
         support_dm::team(support_dm::SITE, &token).map_err(auth::AuthError::Account)
     })
     .await
@@ -1308,7 +1317,7 @@ async fn support_dm_send(
     message: String,
 ) -> R<serde_json::Value> {
     on_auth(move || {
-        let token = auth::token_of(&expected_user)?;
+        let token = auth::token_of(&expected_user, support_dm::SITE)?;
         match (conversation, to) {
             (Some(id), _) => support_dm::reply(support_dm::SITE, &token, id, &message),
             (None, Some(to)) => support_dm::write(support_dm::SITE, &token, &to, &message),
@@ -1328,7 +1337,7 @@ async fn support_dm_block(
     on: bool,
 ) -> R<serde_json::Value> {
     on_auth(move || {
-        let token = auth::token_of(&expected_user)?;
+        let token = auth::token_of(&expected_user, support_dm::SITE)?;
         support_dm::block(support_dm::SITE, &token, conversation, on)
             .map_err(auth::AuthError::Account)
     })
@@ -1344,8 +1353,9 @@ async fn auth_project_read(
     since: u64,
 ) -> R<serde_json::Value> {
     on_auth(move || {
-        let token = auth::token_of(&expected_user)?;
-        yoke_account::project_part(&relay::base(), &token, &project, &part, since)
+        let base = relay::base();
+        let token = auth::token_of(&expected_user, &base)?;
+        yoke_account::project_part(&base, &token, &project, &part, since)
             .map_err(auth::AuthError::Account)
     })
     .await
@@ -1372,8 +1382,8 @@ async fn auth_save_export(b: State<'_, Bridge>, name: String, text: String) -> R
 async fn auth_photo(expected_user: String) -> R<Option<String>> {
     on_auth(move || {
         let unread = || "Your photo couldn't be loaded.".to_string();
-        let person = auth::read_profile(&expected_user, |token| {
-            yoke_account::profile(&relay::base(), token).map_err(|_| unread())
+        let person = auth::read_profile(&expected_user, &relay::base(), |server, token| {
+            yoke_account::profile(server, token).map_err(|_| unread())
         })?;
         let Some(photo) = person.photo else {
             return Ok(None);
@@ -1387,9 +1397,14 @@ async fn auth_photo(expected_user: String) -> R<Option<String>> {
 /// The signed-in person's access token for support on yoke.is: None when no one is signed in, an
 /// error in fixed words when the sign-in couldn't be checked.
 fn support_token() -> Result<Option<String>, String> {
-    match auth::access_token() {
+    support_answer(auth::access_token_for(support_api::SITE))
+}
+
+fn support_answer(token: Result<String, auth::AuthError>) -> Result<Option<String>, String> {
+    match token {
         Ok(t) => Ok(Some(t)),
         Err(auth::AuthError::SignedOut | auth::AuthError::NotConfigured(_)) => Ok(None),
+        Err(e @ auth::AuthError::NotCovered(_)) => Err(e.to_string()),
         Err(e) => {
             eprintln!("yoke: support couldn't check the saved sign-in: {e}");
             Err(SIGN_IN_UNCHECKED.into())
@@ -1459,8 +1474,8 @@ async fn support_team() -> R<Vec<support_api::Member>> {
 async fn auth_set_name(g: GuestState<'_>, expected_user: String, name: String) -> R<auth::Person> {
     let g = g.inner().clone();
     on_auth(move || {
-        let person = auth::edit_profile(&expected_user, |token| {
-            yoke_account::set_name(&relay::base(), token, &name)
+        let person = auth::edit_profile(&expected_user, &relay::base(), |server, token| {
+            yoke_account::set_name(server, token, &name)
         })?;
         // The room they joined hears of it now, not when it next asks Clerk.
         g.profile_changed();
@@ -1478,8 +1493,8 @@ async fn auth_set_photo(g: GuestState<'_>, expected_user: String, jpeg: String) 
         // Unreadable base64 reads as no picture, which is refused like any other non-JPEG.
         let jpeg = base64::engine::general_purpose::STANDARD.decode(jpeg);
         let jpeg = jpeg.unwrap_or_default();
-        let person = auth::edit_profile(&expected_user, |token| {
-            yoke_account::set_photo(&relay::base(), token, &jpeg)
+        let person = auth::edit_profile(&expected_user, &relay::base(), |server, token| {
+            yoke_account::set_photo(server, token, &jpeg)
         })?;
         g.profile_changed();
         Ok(person)
@@ -1491,8 +1506,8 @@ async fn auth_set_photo(g: GuestState<'_>, expected_user: String, jpeg: String) 
 async fn auth_remove_photo(g: GuestState<'_>, expected_user: String) -> R<auth::Person> {
     let g = g.inner().clone();
     on_auth(move || {
-        let person = auth::edit_profile(&expected_user, |token| {
-            yoke_account::remove_photo(&relay::base(), token)
+        let person = auth::edit_profile(&expected_user, &relay::base(), |server, token| {
+            yoke_account::remove_photo(server, token)
         })?;
         g.profile_changed();
         Ok(person)
@@ -2409,7 +2424,7 @@ fn deploy_preview(
     };
     let project = preview_project(b.store(), id)?.id;
     // Whose deploy this is, before any wait in which someone else can sign in.
-    let settled = account.settle().map_err(site_deploy::no_token);
+    let settled = account.settle(relay).map_err(site_deploy::no_token);
     let by = account.by();
     // Behind any change already under way, so only a later one counts as made after this deploy.
     let pressed = {
@@ -2657,7 +2672,7 @@ fn roll_back_preview(
         return Err(err);
     }
     // Whose roll back this is, before any wait in which someone else can sign in.
-    let settled = account.settle();
+    let settled = account.settle(relay);
     let by = account.by();
     let _changes = preview_cleanup::changing();
     let project = preview_project(b.store(), id)?;
@@ -3061,10 +3076,14 @@ async fn kitchen_status(
 
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
 /// starting its agents again (`restarting`), or that it couldn't (`restart_failed`), or that they
-/// aren't running (`not_running`), both with kitchen's words as the message, which the
-/// window keeps out of its own.
+/// aren't running, saved (`not_running`) or closed with none saved (`kitchen_closed`), each of these
+/// with kitchen's words as the message, which the window keeps out of its own.
 fn revive_error(down: kitchen_revive::Down) -> UiError {
     match down {
+        kitchen_revive::Down::Error(e) if kitchen_revive::not_open(&e).is_some() => UiError {
+            kind: "kitchen_closed".into(),
+            message: e.to_string(),
+        },
         kitchen_revive::Down::Error(e) => e.into(),
         kitchen_revive::Down::Starting => UiError {
             kind: "restarting".into(),
@@ -3079,21 +3098,6 @@ fn revive_error(down: kitchen_revive::Down) -> UiError {
             message: problem,
         },
     }
-}
-
-/// Try again on a kitchen Yoke couldn't start again by itself: why it didn't, or nothing.
-#[tauri::command]
-async fn retry_kitchen_restart(
-    b: State<'_, Bridge>,
-    s: State<'_, Arc<stop::Stop>>,
-    id: String,
-) -> R<Option<String>> {
-    let (stop, bridge) = (Arc::clone(s.inner()), Arc::clone(b.inner()));
-    blocking(&b, move |b| {
-        let kitchen = b.store().get_project(&id)?.kitchen;
-        Ok(kitchen_revive::retry(&bridge, &stop, &kitchen).err())
-    })
-    .await
 }
 
 #[tauri::command]
@@ -4565,7 +4569,7 @@ async fn log_link_make(
     let links = Arc::clone(links.inner());
     let unstopped = stop.unstopped_since();
     // one-shot: the upload the person pressed
-    tauri::async_runtime::spawn_blocking(move || links.make(auth::access_token, unstopped))
+    tauri::async_runtime::spawn_blocking(move || links.make(auth::access_token_for, unstopped))
         .await
         .unwrap_or_else(|_| Err("Couldn't make the link. Try again.".into()))
         .map_err(|message| UiError {
@@ -7681,7 +7685,7 @@ async fn room_link_lasts(
     on_rooms(r, move |r| r.link_lasts(&id, &link, lasts)).await
 }
 
-/// The project room's secret links, for the role cards, and its invite history: every invite
+/// The project room's live secret links, to copy, and its invite history: every invite
 /// made, newest first, with who made it, its role, expiry, whether it was used or revoked, and
 /// who joined through it. One read of the relay's invites, so the two agree. Each link names
 /// the project `name` for the join page.
@@ -8183,6 +8187,134 @@ async fn item_share_create(
         )
     })
     .await
+}
+
+/// Makes the secret links agents ask for through the outbox as the Share dialog makes the host's:
+/// same room, same sealing, same record on this Mac, so the dialog shows and revokes them.
+struct AgentLinks {
+    rooms: Arc<rooms::Rooms>,
+    shares: Arc<item_shares::Shares>,
+    bridge: Arc<KitchenBridge>,
+    stop: Arc<stop::Stop>,
+    guest: Arc<guest::Guest>,
+}
+
+/// Said to an agent whose item has a link that isn't the one asked for: changing the host's own
+/// link is the host's to do.
+const OTHER_LINK: &str = "it already has a link with other settings, or one still being changed. The owner can see and change it from its Secret link button";
+
+impl AgentLinks {
+    /// What the window would send for the item: who the project's names are now.
+    fn words(&self, ask: &chat::LinkAsk) -> ItemShareWords {
+        let host = share_host_name(&self.bridge);
+        let store = self.bridge.store();
+        let project = store.get_project(&ask.project).ok();
+        let roster = (project.as_ref())
+            .and_then(|p| self.bridge.status(p).ok())
+            .map_or(Vec::new(), |s| s.agents);
+        let renamed = (agents::load_aliases(store).ok())
+            .and_then(|mut a| a.projects.remove(&ask.project))
+            .unwrap_or_default();
+        let agents = (roster.into_iter())
+            .map(|a| {
+                let shown = match &project {
+                    Some(p) if a.role == "sous" => Some(chat::lead_name(p).to_string()),
+                    _ => renamed.get(&a.name).cloned(),
+                };
+                let names = [Some(a.name), shown].into_iter().flatten().collect();
+                (names, a.backend)
+            })
+            .collect();
+        let members: Vec<_> = (self.rooms.members(&ask.project).into_iter())
+            .filter(|m| !m.name.trim().is_empty())
+            .collect();
+        let own = self.bridge.host_author().name;
+        let mut handled: Vec<_> = (!own.is_empty())
+            .then_some((own, None))
+            .into_iter()
+            .collect();
+        let admitted = members.iter().filter(|m| m.admitted);
+        handled.extend(admitted.map(|m| (m.name.clone(), m.photo.clone())));
+        ItemShareWords {
+            title: format!("Message from {}", ask.author),
+            text: ask.text.clone(),
+            who: Some(item_share_mentions::table(agents, &handled)),
+            author: Some(ask.author.clone()),
+            // Everyone the room lists, let in yet or not: Hide sensitive data hides them all.
+            people: Some(
+                (members.into_iter())
+                    .map(|m| m.name)
+                    .filter(|n| *n != host)
+                    .collect(),
+            ),
+        }
+    }
+
+    fn made(&self, ask: &chat::LinkAsk) -> Result<chat::LinkMade, String> {
+        let (id, target) = (ask.project.as_str(), &ask.target);
+        let may_send = || !self.stop.is_stopped() && self.guest.hosts(id);
+        let as_asked = |link: &item_shares::LinkView| link.is_as_asked(ask.visibility, ask.hide);
+        let (mut existing, mut hide) = (false, ask.hide);
+        if let Some((room, _)) = self.rooms.item_share_room(id, false, &may_send)? {
+            if let Some(link) = self.shares.get(id, target, &room)? {
+                if !as_asked(&link) {
+                    return Err(OTHER_LINK.into());
+                }
+                existing = true;
+                // It changes nothing for members, but another one would replace an address the
+                // host copied whose item is still to go.
+                hide = link.hide;
+            }
+        }
+        let snapshot = item_share_snapshot(&self.bridge, id, target, self.words(ask))?;
+        let (room, api) = (self.rooms.item_share_room(id, true, &may_send)?)
+            .ok_or("this project’s sharing is unavailable")?;
+        let link = self.shares.create(
+            id,
+            target,
+            &snapshot,
+            ask.visibility,
+            hide,
+            &room,
+            &api,
+            &may_send,
+        )?;
+        // The host may have made or changed it since it was read above.
+        if !as_asked(&link) {
+            return Err(OTHER_LINK.into());
+        }
+        Ok(chat::LinkMade {
+            url: link.url,
+            existing,
+            owner_only: self.rooms.item_links_apart(id)?,
+        })
+    }
+}
+
+impl chat::Links for AgentLinks {
+    fn find(
+        &self,
+        project: &str,
+        kind: item_shares::Kind,
+        named: &str,
+    ) -> Result<item_shares::Target, String> {
+        item_share_snapshots::find_item(&self.bridge, project, kind, named)
+    }
+
+    fn make(&self, ask: &chat::LinkAsk) -> Result<chat::LinkMade, chat::LinkRefusal> {
+        if !self.guest.hosts(&ask.project) {
+            return Err(chat::LinkRefusal::No(
+                "only the project's owner's Mac makes its links".into(),
+            ));
+        }
+        self.made(ask).map_err(|why| {
+            if self.stop.is_stopped() {
+                chat::LinkRefusal::Stopped
+            } else {
+                chat::LinkRefusal::No(why)
+            }
+        })
+    }
 }
 
 /// The card preview a message's link is made with: its sender and opening words, redacted and cut
@@ -8900,6 +9032,28 @@ fn node_pairing_held() -> Result<std::sync::MutexGuard<'static, ()>, BridgeError
     }
 }
 
+/// Why a node command has no sign-in to use. One that couldn't be checked (offline, or the
+/// Keychain refused) isn't signed out: signing in again wouldn't help. One that isn't for the
+/// server says so.
+fn node_sign_in(e: auth::AuthError) -> BridgeError {
+    match e {
+        auth::AuthError::SignedOut | auth::AuthError::NotConfigured(_) => {
+            BridgeError::Invalid(node_server::SIGN_IN_FIRST.into())
+        }
+        auth::AuthError::NotCovered(_) => BridgeError::Invalid(e.to_string()),
+        _ => BridgeError::Refused(format!("{SIGN_IN_UNCHECKED} Try again.")),
+    }
+}
+
+/// Run `ask` with the person's access token. Its error reaches the window with no "command
+/// failed: " before it; the window leaves out one that holds the system's own text.
+fn with_node_sign_in<T>(
+    token: Result<String, auth::AuthError>,
+    ask: impl FnOnce(&str) -> Result<T, String>,
+) -> Result<T, BridgeError> {
+    ask(&token.map_err(node_sign_in)?).map_err(BridgeError::Refused)
+}
+
 /// Pair this Mac's node with the signed-in person on Yoke's server, after they confirm with
 /// Touch ID or their password at the node's prompt: the server's id for it. Undo is
 /// [`node_unpair`].
@@ -8907,16 +9061,18 @@ fn node_pairing_held() -> Result<std::sync::MutexGuard<'static, ()>, BridgeError
 async fn node_pair(b: State<'_, Bridge>) -> R<String> {
     blocking(&b, move |b| {
         let _held = node_pairing_held()?;
-        let signed_in = || BridgeError::Invalid(node_server::SIGN_IN_FIRST.into());
-        let person = auth::person().ok().flatten().ok_or_else(signed_in)?;
-        let token = auth::access_token().map_err(|_| signed_in())?;
+        let person = auth::person()
+            .and_then(|p| p.ok_or(auth::AuthError::SignedOut))
+            .map_err(node_sign_in)?;
         let (base, home) = (relay::base(), store::home());
-        let ends = node_server::Live {
-            base: &base,
-            token: &token,
-            home: &home,
-        };
-        let node = node_server::pair(&ends, &person.user_id).map_err(BridgeError::Failed)?;
+        let node = with_node_sign_in(auth::access_token_for(&base), |token| {
+            let ends = node_server::Live {
+                base: &base,
+                token,
+                home: &home,
+            };
+            node_server::pair(&ends, &person.user_id)
+        })?;
         if let Err(e) = node_server::record(b.store().dir(), "paired", &person.user_id, &node) {
             applog::write(&format!("pairing not noted in node-pairing.jsonl: {e}"));
         }
@@ -8937,14 +9093,9 @@ async fn node_pair(b: State<'_, Bridge>) -> R<String> {
 async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
     blocking(&b, move |b| {
         let _held = node_pairing_held()?;
-        let signed_in = || BridgeError::Invalid(node_server::SIGN_IN_FIRST.into());
-        // Signed in but offline, or the Keychain refused: signing in again wouldn't help.
-        let unchecked = |e| match e {
-            auth::AuthError::SignedOut => signed_in(),
-            _ => BridgeError::Refused(format!("{SIGN_IN_UNCHECKED} Try again.")),
-        };
-        let person = auth::person().map_err(unchecked)?.ok_or_else(signed_in)?;
-        let token = auth::access_token().map_err(unchecked)?;
+        let person = auth::person()
+            .and_then(|p| p.ok_or(auth::AuthError::SignedOut))
+            .map_err(node_sign_in)?;
         let home = store::home();
         // The node's own pairing, which it read with its signature check: server.json alone
         // could name another of the person's Macs, and Unpair would revoke that one.
@@ -8958,6 +9109,7 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
             )
             .into());
         }
+        let token = auth::access_token_for(&server).map_err(node_sign_in)?;
         node_server::unpair(&server, &token, &home, &node).map_err(BridgeError::Refused)?;
         if let Err(e) = node_server::record(b.store().dir(), "unpaired", &person.user_id, &node) {
             applog::write(&format!("unpairing not noted in node-pairing.jsonl: {e}"));
@@ -8978,12 +9130,12 @@ fn node_paired() -> Option<bool> {
 #[tauri::command]
 async fn node_macs(b: State<'_, Bridge>) -> R<Vec<node_server::Mac>> {
     blocking(&b, move |_| {
-        let token = auth::access_token()
-            .map_err(|_| BridgeError::Invalid(node_server::SIGN_IN_FIRST.into()))?;
-        let dir = yoked::contract::dir(&store::home());
-        let this = yoked::pairing::Paired::unverified(&dir).map(|p| p.node);
-        node_server::macs(&relay::base(), &token, this.as_deref())
-            .map_err(|e| BridgeError::Failed(e).into())
+        let base = relay::base();
+        let macs = with_node_sign_in(auth::access_token_for(&base), |token| {
+            let this = node_local::this_node(&yoked::contract::dir(&store::home()));
+            node_server::macs(&base, token, this.as_deref())
+        })?;
+        Ok(macs)
     })
     .await
 }
@@ -10067,6 +10219,13 @@ pub fn run() {
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
     storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
+    threads.make_links_with(Arc::new(AgentLinks {
+        rooms: Arc::clone(&rooms),
+        shares: Arc::clone(&item_shares),
+        bridge: Arc::clone(&bridge),
+        stop: Arc::clone(&stop),
+        guest: Arc::clone(&guest),
+    }));
     let live_streams = Arc::new(streams::Streams::new(store_dir.clone()));
     let link_store = Arc::new(log_link::LogLinks::new(store_dir.clone()));
     // A stop the server never confirmed before Yoke quit, or a start a crash left half made, ends
@@ -10784,7 +10943,6 @@ pub fn run() {
             remove_project,
             list_kitchens,
             kitchen_status,
-            retry_kitchen_restart,
             has_beads,
             bd_init,
             kitchens_overview,
@@ -11187,6 +11345,55 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_kitchen_that_is_down_reaches_the_window_by_kind() {
+        use super::{kitchen_revive::Down, BridgeError};
+        let kind = |down| super::revive_error(down).kind;
+        let hint = "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open";
+        assert_eq!(
+            [
+                kind(Down::NotRunning(format!("{hint} --resume in /x"))),
+                kind(Down::Error(BridgeError::Failed(format!("{hint} in /x")))),
+                kind(Down::Error(BridgeError::Failed("ERR_KITCHEN busy".into()))),
+            ],
+            ["not_running", "kitchen_closed", "failed"]
+        );
+    }
+
+    #[test]
+    fn a_sign_in_refused_for_its_server_reaches_the_window_in_its_own_words() {
+        let e = super::UiError::from(super::auth::AuthError::NotCovered(
+            "https://my.server".into(),
+        ));
+        assert_eq!(e.kind, "account");
+        assert!(
+            e.message.contains("isn't for https://my.server"),
+            "{}",
+            e.message
+        );
+    }
+
+    #[test]
+    fn support_names_a_server_the_sign_in_is_not_for_and_has_no_one_when_signed_out() {
+        use super::{auth::AuthError, support_answer};
+        let refused = AuthError::NotCovered("https://yoke.is".into());
+        assert_eq!(
+            support_answer(Err(refused.clone())),
+            Err(refused.to_string())
+        );
+        assert_eq!(support_answer(Err(AuthError::SignedOut)), Ok(None));
+    }
+
+    #[test]
+    fn a_node_action_refused_for_its_server_names_it() {
+        use super::{auth::AuthError, node_sign_in, BridgeError};
+        let named = node_sign_in(AuthError::NotCovered("https://my.server".into()));
+        assert!(
+            matches!(&named, BridgeError::Invalid(m) if m.contains("https://my.server")),
+            "{named:?}"
+        );
+    }
+
+    #[test]
     fn the_stream_stop_retry_backs_off_and_starts_over_for_new_work() {
         let waits: Vec<u64> =
             std::iter::successors(Some(30), |w| Some(super::next_stream_retry(*w, false)))
@@ -11225,7 +11432,7 @@ mod tests {
         let asked = std::sync::Arc::new(AtomicUsize::new(0));
         let token: crate::relay::Token = {
             let asked = std::sync::Arc::clone(&asked);
-            std::sync::Arc::new(move || {
+            std::sync::Arc::new(move |_| {
                 asked.fetch_add(1, Ordering::SeqCst);
                 Ok("tok".into())
             })
@@ -11304,6 +11511,384 @@ mod tests {
     }
 
     use super::{guest_may, UiError, GUEST_SAFE, HOST_ONLY};
+
+    /// A hosted project with a room on a stand-in relay, whose agents' links the app makes.
+    struct LinkDesk {
+        home: tempfile::TempDir,
+        bridge: std::sync::Arc<crate::bridge::KitchenBridge>,
+        threads: crate::chat::Threads,
+        shares: std::sync::Arc<crate::item_shares::Shares>,
+        p: crate::store::Project,
+        room: crate::room::Room,
+        relay: String,
+        requests: std::sync::mpsc::Receiver<String>,
+    }
+
+    impl LinkDesk {
+        const ROOM: &'static str = "0123456789abcdef0123456789abcdef";
+
+        /// `members` are who the room lists, let in.
+        fn new(members: &[&str]) -> LinkDesk {
+            use std::io::Write as _;
+            use std::sync::{mpsc, Arc};
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let relay = format!("http://{}", l.local_addr().unwrap());
+            let (seen, requests) = mpsc::channel();
+            std::thread::spawn(move || {
+                for socket in l.incoming() {
+                    let mut socket = socket.unwrap();
+                    let request = crate::relay::read_whole(&mut socket);
+                    let reply = crate::relay::json_reply("201 Created", "");
+                    let _ = socket.write_all(reply.as_bytes());
+                    if seen.send(request).is_err() {
+                        return;
+                    }
+                }
+            });
+            let rig = crate::bridge::tests::Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[
+                    {"name":"sous","role":"sous","state":"idle","backend":"claude"},
+                    {"name":"eng1","role":"eng","state":"idle","backend":"codex"}]}"#,
+            );
+            // Its tasks are what `list.json` beside it says.
+            let folder = rig.dir.path().join("project");
+            std::fs::create_dir_all(folder.join(".beads")).unwrap();
+            std::fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
+            let folder = folder.to_str().unwrap();
+            let p = rig.project(crate::store::LOCAL, "ad", folder);
+            let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
+            let crate::bridge::tests::Rig { dir: home, bridge } = rig;
+            let bridge = Arc::new(bridge);
+            let dir = bridge.store().dir().to_path_buf();
+            let mut room = crate::room::new_room(&p.id, &relay, Self::ROOM, "org_1", 0);
+            room.members = (members.iter())
+                .map(|name| crate::room::Member {
+                    id: format!("user_{}", name.len()),
+                    name: name.to_string(),
+                    admitted: true,
+                    ..Default::default()
+                })
+                .collect();
+            crate::room::HostRoom::new(&dir, room.clone()).unwrap();
+            let shares = Arc::new(crate::item_shares::Shares::new(dir.clone()));
+            let threads = crate::chat::Threads::new(&dir);
+            threads.make_links_with(Arc::new(super::AgentLinks {
+                rooms: Arc::new(crate::rooms::Rooms::at(&dir, Arc::clone(&bridge), &relay)),
+                shares: Arc::clone(&shares),
+                bridge: Arc::clone(&bridge),
+                stop: Arc::new(crate::stop::Stop::load(&dir)),
+                guest: Arc::new(crate::guest::Guest::new(dir)),
+            }));
+            LinkDesk {
+                home,
+                bridge,
+                threads,
+                shares,
+                p,
+                room,
+                relay,
+                requests,
+            }
+        }
+
+        /// The owner, Pat, writes `text` as message `id`.
+        fn say(&self, id: &str, text: &str) {
+            let event = serde_json::json!({
+                "type": "sent", "id": id, "at": crate::chat::now_ms(), "text": text,
+                "to": self.p.id, "label": "AD",
+                "author": crate::chat::Author { name: "Pat".into(), ..Default::default() },
+            });
+            let event = serde_json::from_value(event).unwrap();
+            self.threads.append(&self.p.id, &[event]).unwrap();
+        }
+
+        /// What an agent finds beside its request `file` for `what`, asked for in message `m2`: the
+        /// link's note, and why there is none.
+        fn ask(&self, file: &str, what: &str) -> (Option<String>, Option<String>) {
+            let outbox = self.home.path().join(".yoke/outbox").join(&self.p.id);
+            std::fs::create_dir_all(&outbox).unwrap();
+            let body = format!(r#"{{"from":"AD","asked":"msg-m2",{what}}}"#);
+            let text = format!("<!-- yoke:secret-link -->\n{body}");
+            std::fs::write(outbox.join(file), text).unwrap();
+            self.threads.outbox(&self.bridge, &self.p.id).unwrap();
+            let beside = |kind: &str| {
+                std::fs::read_to_string(outbox.join("sent").join(format!("{file}.{kind}"))).ok()
+            };
+            (beside("link"), beside("why"))
+        }
+
+        fn request(&self) -> String {
+            let soon = std::time::Duration::from_secs(4);
+            self.requests.recv_timeout(soon).unwrap()
+        }
+    }
+
+    /// The JSON the relay was sent in `request`.
+    fn sent_to_relay(request: &str) -> serde_json::Value {
+        serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
+    }
+
+    /// The snapshot in what the relay was sent, opened with the key of `url`.
+    fn opened_with(url: &str, sent: &serde_json::Value) -> serde_json::Value {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine as _};
+        use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+        let key = B64.decode(url.split_once("#k=").unwrap().1).unwrap();
+        let mut sealed = B64.decode(sent["sealed"].as_str().unwrap()).unwrap();
+        let nonce = Nonce::try_assume_unique_for_key(&sealed[..12]).unwrap();
+        let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key).unwrap());
+        let plain = key.open_in_place(nonce, Aad::empty(), &mut sealed[12..]);
+        serde_json::from_slice(plain.unwrap()).unwrap()
+    }
+
+    /// An agent's outbox file, read by the app's own code, puts one sealed message on the relay for
+    /// members only and gives the agent the link that opens it: the one the Share dialog then shows.
+    #[test]
+    fn an_agents_outbox_file_makes_the_link_the_share_dialog_shows() {
+        use crate::item_shares::{Kind, Target, Visibility};
+        let d = LinkDesk::new(&[]);
+        d.say("m1", "Ship it on Friday");
+        d.say("m2", "Make me a link to that anyone can open");
+        let (link, why) = d.ask("a.md", r#""message":"msg-m1""#);
+        assert_eq!(why, None);
+        let url = link.unwrap().lines().next().unwrap().to_string();
+        let room = LinkDesk::ROOM;
+        assert!(url.starts_with(&format!("{}/s/{room}/", d.relay)));
+        let request = d.request();
+        assert!(request.starts_with(&format!("POST /api/rooms/{room}/shares/")));
+        let key = url.split_once("#k=").unwrap().1;
+        assert!(!request.contains(key), "the key stays here");
+        let sent = sent_to_relay(&request);
+        assert_eq!(sent["visibility"], "members");
+        let plain = opened_with(&url, &sent);
+        assert_eq!(plain["text"], "Ship it on Friday");
+        assert_eq!(plain["title"], "Message from Pat");
+
+        // What the Share dialog reads for that message.
+        let target = Target {
+            kind: Kind::Message,
+            id: "m1".into(),
+        };
+        let shown = || d.shares.get(&d.p.id, &target, &d.room).unwrap().unwrap();
+        assert!(shown().url == url && shown().visibility == Visibility::Members);
+
+        // Asked again, the same link; asked wider, the host's link is left as it is.
+        let (again, _) = d.ask("b.md", r#""message":"msg-m1""#);
+        assert_eq!(again.unwrap().lines().next(), Some(url.as_str()));
+        let (wider, why) = d.ask("c.md", r#""message":"msg-m1","visibility":"anyone""#);
+        assert_eq!(wider, None);
+        assert!(why
+            .unwrap()
+            .contains("already has a link with other settings"));
+        assert!(shown().url == url && shown().visibility == Visibility::Members);
+        assert!(
+            d.requests.try_recv().is_err(),
+            "nothing more went to the relay"
+        );
+        let log = d
+            .bridge
+            .store()
+            .dir()
+            .join(format!("audit/{}.jsonl", d.p.id));
+        let log = std::fs::read_to_string(log).unwrap();
+        assert_eq!(log.matches("made a secret link to msg-m1").count(), 1);
+        assert_eq!(
+            log.matches("was given the secret link to msg-m1").count(),
+            1
+        );
+        assert!(!log.contains("#k="));
+    }
+
+    /// An address the owner has copied, whose item hasn't gone yet, is the one the agent is given,
+    /// though the owner had Hide off: it changes nothing for members.
+    #[test]
+    fn an_agent_is_given_the_address_the_owner_already_copied() {
+        use crate::item_shares::{Kind, Target, Visibility};
+        let d = LinkDesk::new(&[]);
+        d.say("m1", "Ship it on Friday");
+        d.say("m2", "Make me a link to that");
+        let target = Target {
+            kind: Kind::Message,
+            id: "m1".into(),
+        };
+        let snapshot = crate::item_share_snapshots::message_snapshot(
+            &target,
+            "Message from Pat".into(),
+            "Ship it on Friday".into(),
+        )
+        .unwrap();
+        let api = crate::relay::Api::with_token(
+            &d.room,
+            std::sync::Arc::new(|_| Ok("host-token".into())),
+        );
+        let copied = (d.shares)
+            .address(
+                &d.p.id,
+                &target,
+                &snapshot,
+                Visibility::Members,
+                false,
+                &d.room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        assert!(copied.sending);
+        let (link, why) = d.ask("a.md", r#""message":"msg-m1""#);
+        assert_eq!(why, None);
+        assert_eq!(link.unwrap().lines().next(), Some(copied.url.as_str()));
+        let request = d.request();
+        assert!(request.starts_with("POST "), "sent, not revoked: {request}");
+    }
+
+    /// A link anyone can open, made by the app for an agent, hides the project's people however the
+    /// message names them, in the sealed item and in the card chat apps show, and not its agents.
+    #[test]
+    fn an_agents_link_for_anyone_hides_the_projects_people() {
+        let d = LinkDesk::new(&["Dana Whitfield"]);
+        crate::agents::set_alias(d.bridge.store(), &d.p.id, "eng1", "Rowan").unwrap();
+        // Someone the owner hasn't let in yet is hidden too.
+        let mut room = d.room.clone();
+        room.members.push(crate::room::Member {
+            id: "user_w".into(),
+            name: "Marcus Oyelaran".into(),
+            ..Default::default()
+        });
+        crate::room::HostRoom::new(d.bridge.store().dir(), room).unwrap();
+        d.say(
+            "m1",
+            "Dana Whitfield said yes, Marcus Oyelaran too. Ask Dana, @dana-whitfield, @AD or @Rowan",
+        );
+        d.say("m2", "Make me a link to that anyone can open");
+        let (link, why) = d.ask("a.md", r#""message":"msg-m1","visibility":"anyone""#);
+        assert_eq!(why, None);
+        let link = link.unwrap();
+        assert!(link.contains("anyone with it can open, with sensitive data hidden"));
+        let sent = sent_to_relay(&d.request());
+        assert_eq!(sent["visibility"], "anyone");
+        let plain = opened_with(link.lines().next().unwrap(), &sent);
+        for (what, shown) in [
+            ("the item", plain.to_string()),
+            ("the card", sent.to_string()),
+        ] {
+            let low = shown.to_lowercase();
+            for name in ["dana", "whitfield", "marcus", "oyelaran"] {
+                assert!(!low.contains(name), "{name} in {what}: {shown}");
+            }
+        }
+        let text = plain["text"].as_str().unwrap();
+        assert!(text.contains("@AD or @Rowan"), "{plain}");
+        let drawn = serde_json::json!([
+            { "name": "AD", "agent": "claude" }, { "name": "Rowan", "agent": "codex" }
+        ]);
+        assert_eq!(
+            plain["mentions"], drawn,
+            "the lead and a renamed agent, as shown"
+        );
+        assert!(
+            sent.to_string().contains("said yes"),
+            "the card has its words: {sent}"
+        );
+    }
+
+    /// Tasks and epics are found in the project's own tracker by the ids people see, each as what
+    /// it is.
+    #[test]
+    fn an_agents_link_finds_a_task_or_an_epic_by_the_id_people_see() {
+        let d = LinkDesk::new(&[]);
+        let beads = r#"[{"id":"yoke-7k2","title":"Paint it","status":"open","issue_type":"task"},
+            {"id":"yoke-e01","title":"The house","status":"open","issue_type":"epic"}]"#;
+        std::fs::write(d.home.path().join("list.json"), beads).unwrap();
+        d.say("m2", "Send me secret links to those");
+        for (n, (what, title)) in [
+            (r#""task":"task-7k2""#, "Paint it"),
+            (r#""epic":"epic-e01""#, "The house"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (link, why) = d.ask(&format!("ok{n}.md"), what);
+            assert_eq!(why, None, "{what}");
+            let link = link.unwrap();
+            let plain = opened_with(link.lines().next().unwrap(), &sent_to_relay(&d.request()));
+            assert_eq!(plain["title"], title);
+        }
+        for (n, (what, said)) in [
+            (
+                r#""task":"epic-e01""#,
+                r#"there is no task "epic-e01" in this project"#,
+            ),
+            (
+                r#""task":"task-e01""#,
+                r#"there is no task "task-e01" in this project"#,
+            ),
+            (
+                r#""task":"yoke-e01""#,
+                r#"there is no task "yoke-e01" in this project"#,
+            ),
+            (
+                r#""epic":"task-7k2""#,
+                r#"there is no epic "task-7k2" in this project"#,
+            ),
+            (
+                r#""task":"task-nope""#,
+                r#"there is no task "task-nope" in this project"#,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (link, why) = d.ask(&format!("no{n}.md"), what);
+            assert_eq!(link, None, "{what}");
+            assert_eq!(
+                why.unwrap(),
+                format!("No link was made: {said}.\n"),
+                "{what}"
+            );
+        }
+    }
+
+    /// On a Mac that joined someone's project, an agent gets no link to anything in it.
+    #[test]
+    fn an_agent_gets_no_link_in_a_project_someone_else_hosts() {
+        use crate::chat::{LinkAsk, LinkRefusal, Links};
+        use crate::item_shares::{Kind, Shares, Target, Visibility};
+        use std::sync::Arc;
+        let d = tempfile::tempdir().unwrap();
+        let (guest, dir) = crate::guest::tests::host_that_joined(d.path());
+        let joined = crate::guest::tests::ROOM;
+        assert!(
+            guest.hosts("01JF0000000000000000000000"),
+            "it hosts its own"
+        );
+        let store = crate::store::Store::new(dir.clone());
+        let bridge = Arc::new(crate::bridge::KitchenBridge::open_unresolved(store));
+        let links = super::AgentLinks {
+            rooms: Arc::new(crate::rooms::Rooms::at(
+                &dir,
+                Arc::clone(&bridge),
+                "http://127.0.0.1:9",
+            )),
+            shares: Arc::new(Shares::new(dir.clone())),
+            bridge,
+            stop: Arc::new(crate::stop::Stop::load(&dir)),
+            guest: Arc::new(guest),
+        };
+        let ask = LinkAsk {
+            project: joined.into(),
+            target: Target {
+                kind: Kind::Message,
+                id: "m1".into(),
+            },
+            visibility: Visibility::Members,
+            hide: true,
+            author: "Pat".into(),
+            text: "Ship it".into(),
+        };
+        let said = links.make(&ask).err();
+        let want = "only the project's owner's Mac makes its links";
+        assert_eq!(said, Some(LinkRefusal::No(want.into())));
+        assert!(!dir.join("item-shares.json").exists());
+    }
 
     #[test]
     fn undoing_an_add_closes_what_the_project_shared_and_undoing_a_move_doesnt() {
@@ -12349,6 +12934,38 @@ mod tests {
     }
 
     #[test]
+    fn a_node_command_that_fails_reaches_the_window_in_its_own_words() {
+        use crate::auth::AuthError;
+        let shown = |token: Result<String, AuthError>, answer: Result<(), String>| {
+            let e = super::with_node_sign_in(token, |_| answer).unwrap_err();
+            UiError::from(e).message
+        };
+        assert_eq!(
+            shown(
+                Ok("t".into()),
+                Err("Your account has as many Macs paired as it can hold.".into())
+            ),
+            "Your account has as many Macs paired as it can hold."
+        );
+        for e in [AuthError::SignedOut, AuthError::NotConfigured("x".into())] {
+            assert_eq!(
+                shown(Err(e), Ok(())),
+                "Sign up or log in to Yoke first, then try again."
+            );
+        }
+        for e in [
+            AuthError::Failed("couldn't reach Clerk (Network Error)".into()),
+            AuthError::Refused("temporarily_unavailable".into()),
+        ] {
+            assert_eq!(
+                shown(Err(e), Ok(())),
+                "Couldn't reach sign-in. Try again.",
+                "still signed in"
+            );
+        }
+    }
+
+    #[test]
     fn only_an_account_actions_own_words_are_marked_fit_to_show() {
         let shown = UiError::from(crate::auth::AuthError::Account("Try again.".into()));
         assert_eq!(
@@ -12607,7 +13224,9 @@ mod tests {
         ),
         before_upload: impl FnOnce(&std::sync::Arc<crate::stop::Stop>),
     ) -> (super::R<crate::site_deploy::Entry>, usize) {
-        let account = crate::site_deploy::DeployAccount::holding("test-token");
+        // For any server: the stand-in relay starts later.
+        let source = std::sync::Arc::new(|_: &str| Ok("test-token".to_string()));
+        let account = crate::site_deploy::DeployAccount::asking(source, || None);
         deploy_as(&account, during, before_upload)
     }
 
@@ -12679,7 +13298,7 @@ mod tests {
         let now = std::sync::Arc::new(std::sync::Mutex::new(Ok(token_for("user_a", 1))));
         let asked = std::sync::Arc::clone(&now);
         let account = DeployAccount::asking(
-            std::sync::Arc::new(move || asked.lock().unwrap().clone()),
+            std::sync::Arc::new(move |_: &str| asked.lock().unwrap().clone()),
             || None,
         );
         deploy_as(&account, |_, _, _| *now.lock().unwrap() = later, |_| {})
@@ -12732,7 +13351,7 @@ mod tests {
         let (base, seen) = sites::relay(vec![up]);
         let now = std::sync::Arc::new(std::sync::Mutex::new(press));
         let asked = std::sync::Arc::clone(&now);
-        let source = std::sync::Arc::new(move || asked.lock().unwrap().clone());
+        let source = std::sync::Arc::new(move |_: &str| asked.lock().unwrap().clone());
         let account = DeployAccount::asking(source, known);
         let build = rig.bridge.preview_build(&project.id);
         let entry = std::thread::scope(|scope| {
@@ -12802,10 +13421,14 @@ mod tests {
     type Answer = Result<String, String>;
     type SignIn = std::sync::Arc<std::sync::Mutex<Answer>>;
 
-    /// An account that answers as `now` says, which this launch hasn't loaded anyone for.
-    fn account_of(now: &SignIn) -> crate::site_deploy::DeployAccount {
-        let asked = std::sync::Arc::clone(now);
-        let source = std::sync::Arc::new(move || asked.lock().unwrap().clone());
+    /// An account that answers as `now` says, which this launch hasn't loaded anyone for. It may
+    /// only be asked for `server`'s token.
+    fn account_of(now: &SignIn, server: &str) -> crate::site_deploy::DeployAccount {
+        let (asked, server) = (std::sync::Arc::clone(now), server.to_string());
+        let source = std::sync::Arc::new(move |s: &str| {
+            assert_eq!(s, server, "asked for another server's token");
+            asked.lock().unwrap().clone()
+        });
         crate::site_deploy::DeployAccount::asking(source, || None)
     }
 
@@ -12818,7 +13441,7 @@ mod tests {
         let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
         let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
         let now = std::sync::Arc::new(std::sync::Mutex::new(press));
-        let account = account_of(&now).named(std::sync::Arc::new(|| {
+        let account = account_of(&now, &base).named(std::sync::Arc::new(|| {
             Some(("user_a".into(), "Ana".into()))
         }));
         let write = rig.bridge.preview_write(&project.id);
@@ -12874,7 +13497,7 @@ mod tests {
         let rig = crate::bridge::tests::Rig::new();
         let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
         let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
-        let source = std::sync::Arc::new(|| -> Result<String, String> {
+        let source = std::sync::Arc::new(|_: &str| -> Result<String, String> {
             panic!("the sign-in was asked for")
         });
         let account = crate::site_deploy::DeployAccount::asking(source, || None);
@@ -12909,7 +13532,7 @@ mod tests {
         );
         let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
         let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
-        let account = account_of(now).named(person);
+        let account = account_of(now, &base).named(person);
         let entry = super::deploy_preview(
             &rig.bridge,
             &stop,
@@ -13059,7 +13682,7 @@ mod tests {
         let (project, folder) = slow_worker(&rig, "chef");
         let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
         let (base, seen) = sites::relay(vec![sites::HOSTS_WORKERS, sites::HOSTS_WORKERS, up]);
-        let account = DeployAccount::holding("test-token");
+        let account = DeployAccount::holding("test-token", &base);
         std::thread::scope(|scope| {
             let deploy = || {
                 super::deploy_preview(
@@ -13109,7 +13732,7 @@ mod tests {
                 sites::HOSTS_WORKERS,
                 ("200 OK", r#"{"url":"https://chef.workers.dev"}"#),
             ]);
-            let account = DeployAccount::holding("test-token");
+            let account = DeployAccount::holding("test-token", &base);
             let entry = super::deploy_preview(
                 &rig.bridge,
                 &stop,
@@ -13148,7 +13771,7 @@ mod tests {
         let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
         let (project, folder) = slow_worker(&rig, "chef");
         std::fs::write(folder.path().join("go"), "").unwrap();
-        let account = DeployAccount::holding("test-token");
+        let account = DeployAccount::holding("test-token", "http://127.0.0.1:9");
         let build = rig.bridge.preview_build(&project.id);
         std::thread::scope(|scope| {
             let building = build.lock().unwrap();
@@ -13201,7 +13824,7 @@ mod tests {
         let (project, folder) = slow_worker(&rig, "chef");
         let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
         let (base, _seen) = sites::relay(vec![sites::HOSTS_WORKERS, up, sites::HOSTS_WORKERS, up]);
-        let account = DeployAccount::holding("test-token");
+        let account = DeployAccount::holding("test-token", &base);
         let builds = || {
             std::fs::read_to_string(folder.path().join("started"))
                 .map_or(0, |text| text.lines().count())

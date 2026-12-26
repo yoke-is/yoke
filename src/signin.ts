@@ -11,6 +11,7 @@ import { lostProjects, lostWith, readLost, type Lost } from "./components/lostPr
 import { agreement } from "./projectExportLogic";
 import { browserGuest } from "./platform";
 import { connectionsRunning } from "./stopSignal";
+import { plainWords } from "./logic";
 
 /** What the Sign in step says when this build can't sign in; the reason is in the log. */
 export const UNAVAILABLE = "Sign-in isn't available yet. We'll turn it on soon.";
@@ -284,10 +285,9 @@ function pairingLine(a: NonNullable<typeof account>): HTMLElement | null {
   return null;
 }
 
-/** Why an unpair failed, in the backend's words when they are written to be shown. */
+/** Why an unpair failed, in the backend's words unless they hold the system's own text. */
 function unpairFailure(a: NonNullable<typeof account>, e: unknown): string {
-  const err = e as Partial<UiError> | null;
-  const why = err && ["refused", "invalid", "stopped", "host_only"].includes(err.kind ?? "") && err.message ? err.message : "Try again.";
+  const why = plainWords(call, e, { from: "This Mac's Yoke node", failed: "" }).trim();
   return `Couldn't unpair this Mac, so Yoke didn't ${a.action === "signout" ? "sign you out" : "remove it"}. ${why}`;
 }
 

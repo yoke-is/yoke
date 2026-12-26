@@ -18,6 +18,7 @@ describe("log rows", () => {
   const row = (text: string, activity?: AgentChat["activity"]) => logRow({ ...agent, text, activity }, known);
 
   it("takes a ticket's task out of the text it opens with, by its id or its shown name", () => {
+    expect(row("## Testing\nNow")).toEqual({ task: null, text: "Testing Now" });
     expect(row("yoke-7k2.4: Detect **when** speech starts", "ticket")).toEqual({ task: "yoke-7k2.4", text: "Detect when speech starts" });
     expect(row("task-7k2.4 · Detect speech", "ticket")).toEqual({ task: "yoke-7k2.4", text: "Detect speech" });
   });

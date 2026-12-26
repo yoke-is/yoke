@@ -16,10 +16,10 @@ import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut, guestWin
 import { browserGuest } from "./platform";
 import { startTheme } from "./theme";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
-import { button, h, keepingFocus, mount } from "./dom";
+import { button, focusKeyed, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
-import { agentsPanel, agentsPanelOpener } from "./components/agentsPanel";
+import { agentsPanel, agentsPanelOpener, foldedRestarts } from "./components/agentsPanel";
 import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogPanel";
 import { deployView } from "./components/deployView";
 import { shippedView } from "./components/shippedView";
@@ -69,7 +69,7 @@ import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, upgradeNoticeDue, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
-import { copyLogsModal } from "./components/copyLogs";
+import { copyLogsModal, offerCopyLogs } from "./components/copyLogs";
 import { shortClipModal } from "./components/shortClip";
 import { announceRestarts } from "./components/kitchenRestart";
 import { dialogOverlay } from "./components/dialogs";
@@ -117,6 +117,7 @@ function guestPaneButton(pane: GuestPane, target: HTMLElement) {
       render();
     }, "guest-pane-toggle");
     toggle.setAttribute("aria-controls", target.id);
+    focusKeyed(toggle, `guest-${pane}`);
     guestPaneButtons.set(pane, toggle);
   }
   toggle.setAttribute("aria-expanded", String(guestPane === pane));
@@ -152,10 +153,17 @@ function settled<T extends HTMLElement | null>(parts: Map<string, HTMLElement>, 
   return part as T;
 }
 
+/** When the last draw had the window's parts ready and began putting them on the page. */
+let builtAt = 0;
+
 function render(came?: ReadonlySet<string>) {
   const began = performance.now();
+  let building = 0;
   keepingScroll(root, () => {
+    const start = performance.now();
+    builtAt = 0;
     renderWindow(came);
+    building = (builtAt || performance.now()) - start;
     const p = state.selected ?? "none";
     const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : inSetup() ? "setup" : ["settings", "add", "inbox", "people"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
     const main = root.querySelector<HTMLElement>("main");
@@ -170,7 +178,7 @@ function render(came?: ReadonlySet<string>) {
     }
   });
   announceRestarts(root);
-  noteDraw(performance.now() - began, chat.threads.get(state.selected ?? "")?.length ?? 0);
+  noteDraw(performance.now() - began, chat.threads.get(state.selected ?? "")?.length ?? 0, building, document.hidden);
 }
 
 /** The setup checklist fills the window, but for Settings and Add project: an invite link opens the second. */
@@ -311,9 +319,9 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   guestRoute = route;
   const nav = compact ? sidebar((go) => {
     dismissGuestProjects();
-    // Project and Library navigation render synchronously before focus returns to the header.
-    go();
+    // The drawer closes, so focus goes to the header's button; what `go` opens (a dialog) can take it from there.
     focusGuestPane("projects");
+    go();
   }, dismissGuestProjects, true) : settled(parts, "sidebar", came, sidebar());
   // The fold's button is part of the bar before it is compared with the last draw's.
   const freshBar = toolbar();
@@ -362,7 +370,10 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // restored afterward, and detaching the chat's thread resets its scroll and stops the reader's.
   const frame = root.querySelector<HTMLElement>(":scope > div.window") ?? h("div", {});
   frame.className = className;
-  mount(frame, [...beforeDialog, dialog, ...afterDialog]);
+  // Folded away, the panel draws no note of a failed restart, so `announceRestarts` reads these.
+  const unseen = folded && p ? foldedRestarts(p) : [];
+  builtAt = performance.now();
+  mount(frame, [...beforeDialog, dialog, ...afterDialog, ...unseen]);
   mount(root, [...top, frame]);
   drawn = { showing: showing(), main, parts };
   notePlace();
@@ -414,6 +425,7 @@ function start() {
   if (!browserGuest) {
     void startUsage();
     offerSupportDm(clearForSupport);
+    offerCopyLogs();
     startSupportPolling(() => signedInPerson()?.user_id ?? null);
   }
   startHandsPolling();
