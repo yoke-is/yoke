@@ -63,7 +63,8 @@ async function run(engine) {
       await page.waitForFunction(() => document.querySelectorAll('.thread [data-msg]').length > 60);
       await page.waitForTimeout(400);
       await wheel(8, STEP_PX);
-      assert.ok((await at()).fromEnd <= 1, `${engine.name()}: back at the end`);
+      // A slow machine is still scrolling when the last wheel event returns.
+      await page.waitForFunction(() => { const t = document.querySelector('.thread'); return t.scrollHeight - t.clientHeight - t.scrollTop <= 1; });
       await arrives(++n);
       await go();
       const before = await reading();
