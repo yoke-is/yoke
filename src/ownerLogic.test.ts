@@ -116,6 +116,21 @@ describe("agents grouped by person", () => {
     expect(ownerGroups(list, me("user_dro", "DROdio"), true)).toHaveLength(3);
   });
 
+  it("takes agents added while nobody was signed in out of the viewer's group once an answer says they aren't theirs", () => {
+    const mac = { name: "DROdio", this_mac: true };
+    const split = (owner: AgentOwner, viewer: ReturnType<typeof me> | null) =>
+      ownerGroups([a("sous", dro, "sous"), a("fern", owner)], viewer).map((g) => [g.you, g.agents.map((x) => x.name)]);
+    const together = [[true, ["sous", "fern"]]];
+    // Until they answer, and after a yes, they stay with the viewer's own.
+    expect(split({ ...mac, ask: "user_dro", ask_as: "this-mac:5-5" }, me("user_dro", "DROdio"))).toEqual(together);
+    expect(split({ ...mac, same_as: "user_dro" }, me("user_dro", "DROdio"))).toEqual(together);
+    const refused = { ...mac, not_mine: "user_dro" };
+    expect(split(refused, me("user_dro", "DROdio"))).toEqual([[true, ["sous"]], [false, ["fern"]]]);
+    // The answer is about that person only, not the next one to sign in, nor nobody.
+    expect(split(refused, me("user_next", "Next"))).toEqual([[true, ["fern"]], [false, ["sous"]]]);
+    expect(split(refused, null)).toEqual([[true, ["fern"]], [false, ["sous"]]]);
+  });
+
   it("keeps two people who share a name apart by their sign-in", () => {
     const other = { name: "DROdio", user_id: "user_other", this_mac: false };
     expect(ownerGroups([a("a", dro), a("b", other)], null)).toHaveLength(2);
