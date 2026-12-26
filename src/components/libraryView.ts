@@ -8,7 +8,7 @@ import { blobToBase64, fromBase64, toBase64 } from "../base64";
 import { button, focusKeyed, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
 import { browserGuest } from "../platform";
-import { callOwner, isGuestIn, roleIn } from "../role";
+import { callOwner, isGuestIn, joinedIn, roleIn } from "../role";
 import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
@@ -860,12 +860,12 @@ function memoryConfirmation(p: Project, item: LibraryItem): HTMLElement {
 function rights(p: Project) {
   // The web app only reads the Library.
   if (browserGuest) return { add: false, edit: false, remove: false };
-  return libraryRights(roleIn(p.id), state.joined?.access);
+  return libraryRights(roleIn(p.id), joinedIn(p.id)?.access);
 }
 
 /** Whether this window offers Edit and Remove on `i`. */
 function changes(p: Project, i: LibraryItem): boolean {
-  return !browserGuest && mayChange(roleIn(p.id), state.joined?.access, i);
+  return !browserGuest && mayChange(roleIn(p.id), joinedIn(p.id)?.access, i);
 }
 
 function readContent(p: Project, i: LibraryItem) {
@@ -1140,7 +1140,7 @@ export function libraryView(p: Project): HTMLElement {
     ),
     may.add ? adderPanel(p, s) : null,
     s.memoryItem && memoryAllowed(p) ? memoryConfirmation(p, s.memoryItem) : null,
-    isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, callOwner(may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Admin you can also edit and remove items." : may.add && state.joined?.access === "lead" ? "Kept on the project owner's Mac. What you add is saved there under your name; as a Team lead you can also edit and remove what neither an Admin nor the owner added." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac.", p.id)) : null,
+    isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, callOwner(may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Admin you can also edit and remove items." : may.add && joinedIn(p.id)?.access === "lead" ? "Kept on the project owner's Mac. What you add is saved there under your name; as a Team lead you can also edit and remove what neither an Admin nor the owner added." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac.", p.id)) : null,
     ...status,
     libraryViews(views),
     body,

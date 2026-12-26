@@ -18,6 +18,11 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 const bar = () => document.querySelector<HTMLElement>(".screen-video-bar");
 const bubble = () => document.querySelector<HTMLElement>(".camera-bubble");
 const box = () => bar()!.querySelector<HTMLInputElement>(".camera-toggle input")!;
+const press = () => bar()!.querySelector<HTMLButtonElement>(".camera-press")!;
+/** Whether the icon button and the checkbox both say the camera is `on`. */
+const says = () => [press().getAttribute("aria-pressed"), press().title, box().checked];
+const ON = ["true", "Turn camera off", true];
+const OFF = ["false", "Turn camera on", false];
 const place = () => [bubble()!.style.left, bubble()!.style.top];
 const pressStop = () => bar()!.querySelector<HTMLButtonElement>(".screen-video-stop")!.click();
 const say = vi.fn();
@@ -217,6 +222,48 @@ it("doesn't ask for the camera when it is off, and Camera in the bar turns it on
   box().click();
   expect(bubble()).toBeNull();
   expect(allOff()).toBe(true);
+});
+
+it("turns the camera off and on with the icon in the bar, which always agrees with the checkbox", async () => {
+  await record();
+  expect(says()).toEqual(ON);
+  press().click();
+  expect(says()).toEqual(OFF);
+  expect(bubble()).toBeNull();
+  expect(allOff()).toBe(true);
+  press().click();
+  await flush();
+  expect(says()).toEqual(ON);
+  expect(bubble()).not.toBeNull();
+  // Turned off from the checkbox, then from the bubble's own ×.
+  box().click();
+  expect(says()).toEqual(OFF);
+  box().click();
+  await flush();
+  expect(says()).toEqual(ON);
+  bubble()!.querySelector<HTMLButtonElement>(".camera-bubble-off")!.click();
+  expect(says()).toEqual(OFF);
+  // Refused by macOS: neither stays on.
+  answer = async () => { throw new Error("NotAllowedError"); };
+  press().click();
+  await flush();
+  expect(says()).toEqual(OFF);
+  expect(bar()!.textContent).toContain(DENIED);
+});
+
+it("can't press the icon once Stop is pressed, while the file saves", async () => {
+  let saved!: (v: unknown) => void;
+  save = () => new Promise((r) => (saved = r));
+  await record();
+  press().click();
+  pressStop();
+  expect(press().disabled).toBe(true);
+  press().click();
+  await flush();
+  expect(says()).toEqual(OFF);
+  expect(cameras).toHaveLength(1);
+  saved({ path: "/tmp/v.mp4", early: false });
+  await flush();
 });
 
 it("turns the camera off when the start is refused", async () => {

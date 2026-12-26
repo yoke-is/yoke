@@ -15,7 +15,7 @@ fn main() {
         eprintln!("Set YOKE_PREVIEW_TOKEN to a staging test account access token.");
         std::process::exit(64);
     }
-    let token: Token = Arc::new(move || Ok(secret.clone()));
+    let token: Token = Arc::new(move |_| Ok(secret.clone()));
     let base = std::env::var("YOKE_PREVIEW_RELAY")
         .unwrap_or_else(|_| "https://relay-staging.yoke.is".to_owned());
     if !["https://relay-staging.yoke.is", "https://yoke.is"].contains(&base.as_str()) {
