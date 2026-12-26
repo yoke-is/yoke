@@ -454,21 +454,23 @@ describe('the window reloads as soon as a leave returns', () => {
     try {
       await new Promise(resolve => setTimeout(resolve, 20));
       expect(f.left).not.toHaveBeenCalled();
+      // Another project saved here is no newer join of this one.
+      await f.store.write(f.sub, { room: 'b'.repeat(32), relay: f.relay, key: 'key', name: 'A', member: 'm', join_id: 'other' });
       f.renew();
       await f.leaving;
       expect(f.told()).toBe(1);
     } finally { f.end(); }
   });
 
-  it('but the relay hears of no leave once another tab has joined the project again', async () => {
+  it.each(['is joining', 'has joined'])('but the relay hears of no leave once another tab %s the project again', async (how) => {
     const f = await waitingRoom();
     try {
-      const again = await f.store.stageJoin(f.sub, { room: f.room, relay: f.relay, key: 'key', name: 'A', secret: 'a new invite' });
+      const { record } = await f.store.stageJoin(f.sub, { room: f.room, relay: f.relay, key: 'key', name: 'A', secret: 'a new invite' });
+      const again = how === 'is joining' ? record : await f.store.commitJoin(f.sub, record, { member: 'm', name: 'A', access: 'viewer', admitted: true });
       f.renew();
       await f.leaving;
       expect(f.told()).toBe(0);
-      expect(again.existing).toBe(false);
-      expect(await f.store.rooms(f.sub)).toEqual([again.record]);
+      expect(await f.store.rooms(f.sub)).toEqual([again]);
     } finally { f.end(); }
   });
 
@@ -587,9 +589,9 @@ describe('projects on the server', () => {
     let person = 'A';
     const store = await BrowserStore.open(new IDBFactory());
     await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
-    const net = { list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, refusal: 'not_invited', asked: [] as unknown[], finish: 200, org: 200, leave: 200, socket: null as WebSocket | null, calls: [] as string[] };
+    const net = { token: async (): Promise<void> => {}, list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, refusal: 'not_invited', asked: [] as unknown[], finish: 200, org: 200, leave: 200, left: async (): Promise<void> => {}, socket: null as WebSocket | null, calls: [] as string[] };
     const bridge = createGuestBridge(store, {
-      token: async () => person, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now(),
+      token: async () => { await net.token(); return person; }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now(),
       socket: () => (net.socket = { send() {}, close() {} } as unknown as WebSocket),
       fetch: (async (url: string, init?: RequestInit) => {
         net.calls.push(`${init?.method ?? 'GET'} ${url.slice('https://yoke.is'.length)} ${init?.body ?? ''}`.trim());
@@ -604,7 +606,7 @@ describe('projects on the server', () => {
         if (url.endsWith('/name')) return Response.json({ seq: 2 });
         const path = url.slice('https://yoke.is/api/projects'.length);
         if (!path) return Response.json(await net.list());
-        if (path.endsWith('/leave')) return Response.json({}, { status: net.leave });
+        if (path.endsWith('/leave')) { await net.left(); return Response.json({}, { status: net.leave }); }
         if (path.endsWith('/join')) {
           net.asked.push(JSON.parse(String(init?.body)));
           return Response.json(net.join === 201 ? { role: 'viewer', admitted: true } : { error: net.refusal }, { status: net.join });
@@ -808,6 +810,26 @@ describe('projects on the server', () => {
       expect(closed).toHaveBeenCalledOnce();
       expect(await other.invoke('guest_view')).toBeNull();
     } finally { other.dispose(); f.end(); }
+  });
+
+  it.each(['its sign-in token', "the server's answer"])('a leave still waiting for %s spares a join another tab makes meanwhile', async (wait) => {
+    const f = await serverBridge();
+    f.net.list = async () => ({ projects: [{ ...garden, admitted: true, onServer: true }], invites: [] });
+    try {
+      await f.bridge.invoke('guest_open', { room: garden.project });
+      const again = async () => {
+        const { record } = await f.store.stageJoin('A', { room: garden.project, relay: 'https://yoke.is', key: 'key', name: 'Alice', secret: 'a new invite' });
+        await f.store.commitJoin('A', record, { member: 'mem-a', name: 'Alice', access: 'viewer', admitted: true });
+      };
+      let joined: Promise<void> | undefined;
+      f.net[wait === 'its sign-in token' ? 'token' : 'left'] = () => joined ??= again();
+      await f.bridge.invoke('guest_leave', { id: garden.project });
+      expect(joined).toBeDefined();
+      expect(await kept(f)).toEqual([garden.project]);
+      // A request already sent can't be taken back, and it went out before that join.
+      expect(f.net.calls.filter(c => c.includes('/leave'))).toHaveLength(wait === 'its sign-in token' ? 0 : 1);
+      expect(await f.bridge.invoke('guest_view', {})).toBeNull();
+    } finally { f.end(); }
   });
 
   it("keeps the saved copy, and the project open, when the server doesn't take the leave", async () => {
