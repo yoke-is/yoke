@@ -742,7 +742,8 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
 export function focusKept(el: HTMLElement, place: string): HTMLElement {
   const seen = new Map<string, number>();
   for (const c of el.querySelectorAll<HTMLElement>("button, a[href], summary")) {
-    if (c.dataset.focusKey) continue;
+    // One marked here before is marked again: a pill that came since can stand before it.
+    if (c.dataset.focusKey && !c.dataset.focusKey.startsWith("line:")) continue;
     // A task's or pull request's pill says its state too, which can change while it has focus.
     const name = c.closest<HTMLElement>("[data-bead-id]")?.dataset.beadId ?? c.querySelector(".pr-label")?.textContent ?? c.getAttribute("aria-label") ?? c.textContent ?? "";
     const n = seen.get(name) ?? 0;

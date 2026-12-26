@@ -268,6 +268,21 @@ it.each([
   }
 });
 
+it.each(["before", "after"])("marks a pill that comes late, %s one with the same words, as a new draw would", async (where) => {
+  const { focusKept } = await import("./chatView");
+  const { h } = await import("../dom");
+  const button = () => h("button", {}, "#12");
+  const [early, late, own] = [button(), button(), button()];
+  own.dataset.focusKey = "own";
+  const line = focusKept(h("p", {}, early, own), "x");
+  early[where as "before"](late);
+  focusKept(line, "x");
+  const fresh = focusKept(h("p", {}, button(), button()), "x");
+  expect([...line.querySelectorAll("button")].filter((b) => b !== own).map((b) => b.dataset.focusKey)).toEqual([...fresh.children].map((b) => (b as HTMLElement).dataset.focusKey));
+  expect(new Set([early, late, own].map((b) => b.dataset.focusKey)).size).toBe(3);
+  expect(own.dataset.focusKey).toBe("own");
+});
+
 it("clears red needs-you state when the viewer answers, leaving the line collapsed in the log", async () => {
   const { chat } = await import("../chat");
   const { chatView } = await import("./threadTestHelpers");
