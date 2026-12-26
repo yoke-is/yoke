@@ -1221,8 +1221,8 @@ describe("tasks that concern the guest", () => {
 });
 
 describe("pending turns", () => {
-  // The names a message can @-mention are asked for as it is drawn.
-  beforeEach(() => void app.call.mockResolvedValue(null));
+  // Drawing a message reads who its @-mentions can name.
+  beforeEach(() => { app.call.mockResolvedValue(null); });
 
   // A guest's reply waits in the room outbox until the host acknowledges it; while it waits it
   // still shows the message it quotes, not an empty selection line.
@@ -1257,6 +1257,14 @@ describe("pending turns", () => {
     expect(filed.querySelector(".attach-strip.sent img")?.getAttribute("src")).toBe(picture);
     expect(filed.textContent).toBe("Lookshot.png");
     expect(filed.querySelector("button.attach-caption")).toBeNull();
+  });
+
+  it("draws a queued message's heading and bold, as it will show once sent", () => {
+    app.state.role = "guest";
+    app.state.joined = [view({ room: "p", admitted: true, host_online: false, outbox: [{ id: "o1", at: 1, text: "## Testing\n**now**" }] })];
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const bubble = pendingTurns(project as never)[0].querySelector(".bubble")!;
+    expect([bubble.querySelector("h4")?.textContent, bubble.querySelector("strong")?.textContent, bubble.textContent]).toEqual(["Testing", "now", "Testingnow"]);
   });
 
   it("names the channel a message was written for once that channel is gone", () => {
@@ -1466,6 +1474,32 @@ describe("a guest the host shut out leaves on their own", () => {
     await flush();
     expect(app.call).not.toHaveBeenCalledWith("guest_leave", { id: "r" });
     expect(app.state.joined).toHaveLength(1);
+  });
+
+  it("leaving one of two projects drops its unsent card words and no other's, once it has left; leaving the last does before the reload", async () => {
+    const { cardDraft, keepCardDraft } = await import("./cardDrafts");
+    for (const id of ["r", "r2"]) keepCardDraft(id, "demo-1", `Half a thought in ${id}`);
+    const saved = () => ["r", "r2"].map((id) => [cardDraft(id, "demo-1"), stored.has(`yoke.card-drafts.${id}`)]);
+    const both = [["Half a thought in r", true], ["Half a thought in r2", true]];
+    app.state.joined = [view({ removed: true, revoked: true }), view({ room: "r2", admitted: true })];
+    let stopped = true, lastRemoved = false;
+    app.call.mockImplementation(async (cmd: string, args?: { id: string }) => {
+      if (cmd === "guest_leave" && stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to leave the project." };
+      if (cmd !== "guest_view") return cmd === "chat_history" ? [] : null;
+      return args?.id === "r2" ? view({ room: "r2", admitted: !lastRemoved, removed: lastRemoved, revoked: lastRemoved }) : view({ removed: true, revoked: true });
+    });
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(saved()).toEqual(both);
+    stopped = false;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect((app.state.joined as { room: string }[]).map((v) => v.room)).toEqual(["r2"]));
+    expect(saved()).toEqual([["", false], both[1]]);
+    expect(reload).not.toHaveBeenCalled();
+    lastRemoved = true;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(saved()).toEqual([["", false], ["", false]]);
   });
 
   it("a leave that fails says why, keeps no note, and is tried again at the next refresh", async () => {
