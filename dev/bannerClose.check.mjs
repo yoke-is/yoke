@@ -1,16 +1,20 @@
 // Headless check of the banners' close controls: the usage warning at its limit closes and stays
 // closed after a reload, and a closed paused-agents warning keeps its Move paused agents button.
-//   python3 scripts/check-ui.py -- node dev/bannerClose.check.mjs OUT_DIR
-import { chromium } from 'playwright-core';
+//   python3 scripts/check-ui.py -- node dev/bannerClose.check.mjs OUT_DIR   (ENGINE=webkit for WebKit)
+import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
-const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+const browser = process.env.ENGINE === 'webkit' ? await webkit.launch({ headless: true })
+  : await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
+  // The mock's limits reset two hours after each load, and a new reset time shows a closed warning again.
+  await page.clock.setFixedTime(new Date());
   const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
+  // WebKit reports the mock's own data poll as an error when a reload cuts it off.
+  page.on('pageerror', (e) => { if (!/beads\.local\.json.*access control/.test(e.message)) errors.push(e.message); });
   const open = async (query) => {
     await page.goto(`${process.env.YOKE_MOCK_URL}?${query}`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
@@ -25,6 +29,8 @@ try {
     assert.equal(await page.locator('.limit-bar').count(), 0, 'the closed usage warning is gone');
     await page.reload();
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    // Long enough for the limits to be read, which draws the warning if it wasn't kept closed.
+    await page.waitForTimeout(3000);
     assert.equal(await page.locator('.limit-bar').count(), 0, 'and stays closed after a reload');
     await page.evaluate(() => localStorage.removeItem('yoke.dismissed-banners'));
 
