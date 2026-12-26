@@ -186,8 +186,7 @@ fn off_that_could_not_be_saved_is_saved_later_and_never_sends_after_a_restart() 
     assert_eq!((v.on, v.ask), (false, false));
 }
 
-/// The folder takes no new file, so a save fails, while one in it can still be deleted: what a full
-/// disk does.
+/// The folder takes no new file, so a save fails, while one in it can still be emptied or deleted.
 #[cfg(target_os = "macos")]
 fn refuse_new_files(dir: &Path, refuse: bool) {
     let mut chmod = std::process::Command::new("/bin/chmod");
@@ -199,30 +198,41 @@ fn refuse_new_files(dir: &Path, refuse: bool) {
     assert!(chmod.arg(dir).status().unwrap().success());
 }
 
+/// Sharing is on, with something counted and waiting.
+#[cfg(target_os = "macos")]
+fn sharing(dir: &Path, day: &Now) -> Usage {
+    std::fs::write(dir.join("projects.json"), "[]").unwrap();
+    let u = open(dir, true, "0.1.36");
+    u.launch(day, false);
+    u.noted(true, day, false).unwrap();
+    u.set(true, day, false).unwrap();
+    u.count(Feature::Board, day, false);
+    u
+}
+
 #[cfg(target_os = "macos")]
 #[test]
-fn off_that_could_not_be_saved_after_an_on_never_sends_after_a_restart() {
+fn off_holds_after_a_restart_when_no_new_file_can_be_made() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("projects.json"), "[]").unwrap();
     let day = now(T, "2027-03-01");
-    let u = open(dir.path(), true, "0.1.36");
-    u.launch(&day, false);
-    u.noted(true, &day, false).unwrap();
-    u.set(true, &day, false).unwrap();
-    u.count(Feature::Board, &day, false);
+    let u = sharing(dir.path(), &day);
     refuse_new_files(dir.path(), true);
-    u.set(false, &day, false).unwrap_err();
+    assert_eq!(u.set(false, &day, false), Ok(false), "it is saved");
     assert_eq!(send(&u, &day), None);
-    refuse_new_files(dir.path(), false);
-    // Yoke quits before it could be saved.
     let later = now(T + 86_400, "2027-03-02");
     let next = open(dir.path(), true, "0.1.36");
+    let v = next.view();
+    assert_eq!((v.on, v.ask), (false, false));
+    refuse_new_files(dir.path(), false);
     next.launch(&later, false);
     next.count(Feature::Chat, &later, false);
     assert_eq!(send(&next, &later), None);
-    assert!(next.view().ask, "the note shows again");
-    // What was counted before "off" is gone, also once sharing goes on after the note.
+    // On again starts over, and says it was turned off before.
     next.set(true, &later, false).unwrap();
+    assert_eq!(
+        next.saved().waiting[0].what,
+        What::FirstCounted { why: Why::Reset }
+    );
     assert_eq!(
         send(&next, &later).unwrap(),
         ["app_first_counted", "app_launched"]
@@ -231,20 +241,49 @@ fn off_that_could_not_be_saved_after_an_on_never_sends_after_a_restart() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn off_that_is_on_disk_stays_there_when_saving_it_again_fails() {
+fn off_that_can_neither_be_saved_nor_empty_the_file_shows_the_note_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let day = now(T, "2027-03-01");
+    let u = sharing(dir.path(), &day);
+    let file = dir.path().join(FILE);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    refuse_new_files(dir.path(), true);
+    u.set(false, &day, false).unwrap_err();
+    assert_eq!(send(&u, &day), None);
+    refuse_new_files(dir.path(), false);
+    let later = now(T + 86_400, "2027-03-02");
+    let next = open(dir.path(), true, "0.1.36");
+    next.launch(&later, false);
+    next.count(Feature::Chat, &later, false);
+    assert_eq!(send(&next, &later), None);
+    assert!(next.view().ask, "the note shows again");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn off_that_is_on_disk_stays_as_it_is_when_saving_it_again_fails() {
     let dir = tempfile::tempdir().unwrap();
     let day = now(T, "2027-03-01");
     let u = open(dir.path(), true, "0.1.36");
     u.set(true, &day, false).unwrap();
-    refuse_new_files(dir.path(), true);
-    u.set(false, &day, false).unwrap_err();
-    refuse_new_files(dir.path(), false);
-    // The next hour's look saves it.
-    assert_eq!(send(&u, &day), None);
+    let file = dir.path().join(FILE);
+    // Off is pressed while a batch is on its way, with a folder in the file's place.
+    let result = u.send_once(&day, &|| false, &|_| {
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        u.set(false, &day, false).unwrap_err();
+        std::fs::remove_dir(&file).unwrap();
+        Sent::Taken
+    });
+    assert_eq!(result, Some(Sent::Taken));
+    // The end of that send saved it.
+    let kept = std::fs::read(&file).unwrap();
     refuse_new_files(dir.path(), true);
     // "Try again" is still on screen from the first time.
-    u.set(false, &day, false).unwrap_err();
+    assert_eq!(u.set(false, &day, false), Ok(false));
     refuse_new_files(dir.path(), false);
+    assert_eq!(std::fs::read(&file).unwrap(), kept);
     let v = open(dir.path(), true, "0.1.36").view();
     assert_eq!((v.on, v.ask), (false, false));
 }
