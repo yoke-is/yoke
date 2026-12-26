@@ -1368,9 +1368,10 @@ pub(super) fn answer(
     }
     if allow {
         shared.confirm.confirm(&reason(&folder, &project, remote))?;
+        // The prompt can stay open a long time.
+        goes_now(shared, &project);
     }
     let mut s = shared.lock();
-    // The prompt can stay open a long time.
     if !s
         .backup
         .asked(&project, remote, wip.public(&project).as_deref(), allow)

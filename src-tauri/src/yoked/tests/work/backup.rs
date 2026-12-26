@@ -2859,3 +2859,27 @@ fn a_no_given_while_everything_is_stopped_outlasts_the_look_that_was_under_way()
     wait_for("the look to end", &|| !shared.lock().backup.looking());
     assert!(r.why().contains("You chose not to"), "{}", r.shown());
 }
+
+#[test]
+fn a_yes_isnt_taken_for_a_remote_set_back_while_the_prompt_was_open() {
+    let mut r = project(public, NEVER_AGAIN);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let one = commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    assert_eq!(r.may_go("y1", true)["ok"], true);
+    s.sees(&r, "t-1", &one);
+    let before = git(&a.folder, &["config", "remote.origin.url"]);
+    let other = r.at("other.git").to_string_lossy().into_owned();
+    git(&a.folder, &["remote", "set-url", "origin", &other]);
+    commit(&a.folder, "two");
+    s.sees_why(&mut r, "haven't said yet");
+    let (folder, back) = (a.folder.clone(), before.clone());
+    *r.n.confirm.during.lock().unwrap() = Some(Box::new(move || {
+        git(&folder, &["remote", "set-url", "origin", &back]);
+    }));
+    let yes = json!({"project": r.room, "remote": other, "allow": true});
+    assert_ne!(body(&r.c.ask("y2", "work.public", yes))["ok"], true);
+    assert_eq!(r.shown()["public"], json!(before), "its yes stands");
+}
