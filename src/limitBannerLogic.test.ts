@@ -558,6 +558,17 @@ describe("usageStillClosed", () => {
     expect(usageStillClosed("not json", at(1798327855))).toBe(false);
     expect(usageStillClosed("null", at(1798327855))).toBe(false);
   });
+
+  const key = (name: string, resets: number) => limitBanner([acct("codex-default", "Main", null, { provider: "codex", meter: { windows: [{ name, used_percent: 100, resets_at: resets }], plan: null, as_of: NOW, source: "kitchen" } })], NOW)!.key!;
+  it("shows the next window again, however short the windows are", () => {
+    expect(usageStillClosed(key("1m", NOW + 30), key("1m", NOW + 31)), "the same window").toBe(true);
+    expect(usageStillClosed(key("1m", NOW + 30), key("1m", NOW + 90)), "the next one-minute window").toBe(false);
+    expect(usageStillClosed(key("1m", NOW + 30), key("1m", NOW + 35)), "past the drift").toBe(false);
+  });
+  it("shows a different window again, however close its reset time is", () => {
+    expect(usageStillClosed(key("5h", NOW + HOUR), key("7d", NOW + HOUR + 30))).toBe(false);
+    expect(usageStillClosed(key("5h", NOW + HOUR), key("7d", NOW + HOUR + 1))).toBe(false);
+  });
 });
 
 describe("the usage warning's key", () => {
