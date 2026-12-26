@@ -2020,8 +2020,9 @@ fn session(
                 return end(greeted, Err(e.to_string()));
             }
         }
-        // With Library parts to send, only take what has already arrived.
-        let sending = greeted && !out.library.is_empty();
+        // With Library parts to send, only take what has already arrived. While the room is
+        // halted they wait, and so does this.
+        let sending = greeted && !out.library.is_empty() && lock().not_halted().is_ok();
         let wait = if sending {
             Duration::from_millis(1)
         } else {
@@ -4192,9 +4193,11 @@ mod tests {
 
     #[test]
     fn a_room_whose_keychain_locks_says_nothing_and_reads_what_it_skipped_after_the_unlock() {
-        struct Lockable(Arc<AtomicBool>);
+        use std::sync::atomic::AtomicUsize;
+        struct Lockable(Arc<AtomicBool>, Arc<AtomicUsize>);
         impl crate::device::Vault for Lockable {
             fn get(&self) -> Result<Option<Vec<u8>>, String> {
+                self.1.fetch_add(1, Ordering::SeqCst);
                 match self.0.load(Ordering::SeqCst) {
                     true => Err("locked".into()),
                     false => Ok(None),
@@ -4215,7 +4218,9 @@ mod tests {
         let mut h = host_room(d.path());
         h.admit("m1", &sous, &sam()).1.unwrap();
         let locked = Arc::new(AtomicBool::new(false));
-        crate::room::tests::with_device_keys(&mut h, Lockable(Arc::clone(&locked)));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let vault = Lockable(Arc::clone(&locked), Arc::clone(&reads));
+        crate::room::tests::with_device_keys(&mut h, vault);
         locked.store(true, Ordering::SeqCst);
         let frames = [send(
             &h,
@@ -4231,20 +4236,27 @@ mod tests {
         let room = Mutex::new(h);
         let (tx, rx) = mpsc::channel();
         // Left over from before the lock.
-        let queued = Frame {
-            v: 1,
-            kind: "queued".into(),
-            ..Frame::default()
-        };
-        tx.send(queued).unwrap();
+        for body in ["queued", "lib-queued"] {
+            let f = Frame {
+                body: Some(body.into()),
+                ..Frame::default()
+            };
+            tx.send(f).unwrap();
+        }
         let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
-        let second = std::thread::scope(|s| {
+        let last = std::thread::scope(|s| {
             let relay = s.spawn(|| {
                 // Also when an assert here fails, or `run` would never end.
                 let _end = End(&stop);
-                let (tcp, _) = l.accept().unwrap();
-                let mut ws = tungstenite::accept(tcp).unwrap();
-                ws.read().unwrap();
+                let accept = || {
+                    let (tcp, _) = l.accept().unwrap();
+                    let mut ws = tungstenite::accept(tcp).unwrap();
+                    ws.read().unwrap();
+                    ws
+                };
+                // A lost connection sorts the Library part from the rest.
+                drop(accept());
+                let mut ws = accept();
                 let hello =
                     serde_json::json!({"v": 1, "type": "hello", "member": "host", "seq": 1});
                 ws.send(Message::text(hello.to_string())).unwrap();
@@ -4254,8 +4266,11 @@ mod tests {
                     .set_read_timeout(Some(Duration::from_secs(1)))
                     .unwrap();
                 // While it is locked, the host sends nothing: no heartbeat, nor what was queued.
+                let before = reads.load(Ordering::SeqCst);
                 let quiet = ws.read();
+                let read = reads.load(Ordering::SeqCst) - before;
                 assert!(matches!(quiet, Err(tungstenite::Error::Io(_))), "{quiet:?}");
+                assert!(read < 100, "{read} Keychain reads in a second");
                 locked.store(false, Ordering::SeqCst);
                 let until = Instant::now() + Duration::from_secs(60);
                 loop {
@@ -4272,7 +4287,7 @@ mod tests {
                         Ok(_) => {}
                     }
                 }
-                serve(&l, "host-2", 0, &frames, 1)
+                serve(&l, "host-3", 0, &frames, 1)
             });
             run(
                 &room,
@@ -4288,9 +4303,12 @@ mod tests {
             );
             relay.join().unwrap()
         });
-        assert_eq!(second.iter().filter(|f| f.kind == "ack").count(), 1);
-        assert!(second.iter().any(|f| f.kind == "presence"));
-        assert_eq!(second.iter().filter(|f| f.kind == "queued").count(), 1);
+        assert_eq!(last.iter().filter(|f| f.kind == "ack").count(), 1);
+        assert!(last.iter().any(|f| f.kind == "presence"));
+        for body in ["queued", "lib-queued"] {
+            let sent = last.iter().filter(|f| f.body.as_deref() == Some(body));
+            assert_eq!(sent.count(), 1, "{body}");
+        }
         assert_eq!(room.lock().unwrap().room.last_seq, 1);
     }
 
