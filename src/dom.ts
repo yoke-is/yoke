@@ -56,7 +56,11 @@ export function keepingFocus(f: () => void, moved = false) {
   if (now && now !== document.body) return;
   if (!(el instanceof HTMLElement) || el === document.body) return focusAwaited();
   const back = focusAgain(el);
-  if (back === el && field && caret) field.setSelectionRange(caret[0], caret[1]);
+  if (field && caret) {
+    // A new field that holds the same text keeps the place the person was typing at.
+    if (back === el) field.setSelectionRange(caret[0], caret[1]);
+    else if (back instanceof HTMLTextAreaElement && back.value === field.value) back.setSelectionRange(caret[0], caret[1]);
+  }
   if (!back && !moved) awaitEnabled(el.dataset.focusKey);
 }
 
