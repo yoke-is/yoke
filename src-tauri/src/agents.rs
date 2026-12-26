@@ -663,13 +663,7 @@ fn hire_in(
         k.host.clone()
     };
     // On a saved account the runtime's own login doesn't matter: only that it is installed.
-    let script = format!(
-        "set -- {} {} {}\n{HIRE_CHECK}",
-        sh_quote(backend),
-        sh_quote(folder),
-        if account.is_some() { "account" } else { "''" }
-    );
-    let out = b.run_script(&k.host, &script)?;
+    let out = hire_check(b, &k.host, backend, folder, account.is_some())?;
     if out.code == Some(SIGNED_OUT) && project.is_local() && backend == "claude" {
         // Host setup's sign-in runs the same claude the check found, wherever it is installed.
         if let Some(found) = out.stdout.lines().find_map(|l| l.strip_prefix("runtime=")) {
@@ -772,6 +766,39 @@ fn hire_in(
         return Err(e);
     }
     Ok(Hire::Hired)
+}
+
+/// Runs [`HIRE_CHECK`] on `host`.
+fn hire_check(
+    b: &KitchenBridge,
+    host: &str,
+    backend: &str,
+    folder: &str,
+    account: bool,
+) -> Result<crate::exec::Output> {
+    let script = format!(
+        "set -- {} {} {}\n{HIRE_CHECK}",
+        sh_quote(backend),
+        sh_quote(folder),
+        if account { "account" } else { "''" }
+    );
+    b.run_script(host, &script)
+}
+
+/// Why `backend` can't run on `host`'s own login, in a few words to put after its name; `None`
+/// when it can, or when it doesn't say.
+pub(crate) fn cant_run(
+    b: &KitchenBridge,
+    host: &str,
+    backend: &str,
+    place: &str,
+) -> Result<Option<String>> {
+    // "/" is always there, so only the runtime is asked about.
+    Ok(match hire_check(b, host, backend, "/", false)?.code {
+        Some(NO_RUNTIME) => Some(format!("not installed on {place}")),
+        Some(SIGNED_OUT) => Some(format!("not signed in on {place}")),
+        _ => None,
+    })
 }
 
 /// The fixable problem [`HIRE_CHECK`]'s exit `code` names, if any.
@@ -2076,6 +2103,35 @@ mod tests {
             .unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+    }
+
+    #[test]
+    fn the_concierge_picker_greys_out_what_its_mac_cant_run() {
+        let rig = Rig::new();
+        runtimes(&rig);
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let unavailable = || -> Vec<(&str, Option<String>)> {
+            let offer = crate::concierge_model::offer(&rig.bridge, &p).unwrap();
+            let picks = offer.picks.into_iter();
+            picks.map(|x| (x.id, x.unavailable)).collect()
+        };
+        let codex = ("codex", Some("can't run a Concierge yet".to_string()));
+        let claude = |why: Option<&str>| {
+            ["default", "opus", "fable"]
+                .map(|id| (id, why.map(String::from)))
+                .to_vec()
+        };
+        let with_codex = |mut picks: Vec<(&'static str, Option<String>)>| {
+            picks.push(codex.clone());
+            picks
+        };
+        assert_eq!(unavailable(), with_codex(claude(None)));
+        std::fs::write(rig.dir.path().join("signed-out"), "").unwrap();
+        let out = Some("not signed in on this Mac");
+        assert_eq!(unavailable(), with_codex(claude(out)));
+        // A runtime that can't say where it stands isn't greyed out.
+        std::fs::write(rig.dir.path().join("old-cli"), "").unwrap();
+        assert_eq!(unavailable(), with_codex(claude(None)));
     }
 
     /// The last kitchen call, a hire, with its instructions file's temporary path as `FILE`.

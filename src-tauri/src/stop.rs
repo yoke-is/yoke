@@ -1230,6 +1230,9 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),
     ("set_environment", "change the project environment"),
+    // Asks Claude Code and Codex, on the project's Mac, whether they are signed in.
+    ("concierge_model", "check what the Concierge can run on"),
+    ("set_concierge_model", "change what the Concierge runs on"),
     ("set_improving", "change Keep improving"),
     ("setup_install", "install setup tools"),
     ("setup_open", "add a project"),

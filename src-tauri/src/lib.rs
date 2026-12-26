@@ -41,6 +41,7 @@ pub mod chat;
 pub mod claude_pointer;
 mod codex_update;
 mod concierge_brief;
+pub mod concierge_model;
 pub mod control;
 pub mod deploy;
 pub mod desktop;
@@ -379,6 +380,7 @@ const HOST_ONLY: &[&str] = &[
     "chat_interrupt",
     "claude_pointer_offer",
     "codex_accounts",
+    "concierge_model",
     "dismiss_project_action",
     "ensure_project_swarms",
     "epic_deploy_target_set",
@@ -450,6 +452,7 @@ const HOST_ONLY: &[&str] = &[
     "set_agent_alias",
     "set_bot_alias",
     "set_chief",
+    "set_concierge_model",
     "set_default_instructions",
     "set_environment",
     "set_front_desk",
@@ -1996,6 +1999,25 @@ async fn set_front_desk(b: State<'_, Bridge>, id: String, cook: Option<String>) 
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
         Ok(b.set_front_desk(&project, cook.as_deref())?)
+    })
+    .await
+}
+
+/// What Settings offers for a project's Concierge to run on, and what it is on now.
+#[tauri::command]
+async fn concierge_model(b: State<'_, Bridge>, id: String) -> R<concierge_model::Offer> {
+    blocking(&b, move |b| {
+        Ok(concierge_model::offer(b, &b.store().get_project(&id)?)?)
+    })
+    .await
+}
+
+/// Save what a project's Concierge runs on: the id of one of [`concierge_model`]'s picks.
+#[tauri::command]
+async fn set_concierge_model(b: State<'_, Bridge>, id: String, pick: String) -> R<()> {
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(concierge_model::choose(b.store(), &project, &pick)?)
     })
     .await
 }
@@ -10835,6 +10857,8 @@ pub fn run() {
             set_chief,
             front_desks,
             set_front_desk,
+            concierge_model,
+            set_concierge_model,
             set_improving,
             remove_project,
             list_kitchens,

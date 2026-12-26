@@ -1,0 +1,101 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it, vi } from "vitest";
+
+const state = { role: "host", projects: [{ id: "site", name: "Site" }] as object[], selected: "site" as string | null };
+vi.mock("../app", () => ({ call: vi.fn(), state }));
+const guest = vi.hoisted(() => ({ is: false }));
+vi.mock("../role", () => ({ isGuestIn: () => guest.is }));
+
+const offer = (over = {}) => ({
+  picks: [
+    { id: "default", unavailable: null },
+    { id: "opus", unavailable: null },
+    { id: "fable", unavailable: null },
+    { id: "codex", unavailable: "can't run a Concierge yet" },
+  ],
+  chosen: "opus",
+  shared_with: [] as string[],
+  ...over,
+});
+const call = vi.fn(async (..._a: unknown[]): Promise<unknown> => null);
+
+async function section() {
+  const { conciergeModelSection } = await import("./conciergeModel");
+  const el = conciergeModelSection(call as never);
+  if (el) document.body.replaceChildren(el);
+  return el;
+}
+async function loaded() {
+  const el = (await section())!;
+  const select = el.querySelector("select")!;
+  await vi.waitFor(() => expect(select.disabled).toBe(false));
+  return { el, select, status: el.querySelector("[role=status]")! };
+}
+const pick = (select: HTMLSelectElement, id: string) => {
+  select.value = id;
+  select.dispatchEvent(new Event("change"));
+};
+
+beforeEach(() => {
+  call.mockReset();
+  call.mockImplementation(async (cmd) => (cmd === "concierge_model" ? offer() : null));
+  guest.is = false;
+  state.selected = "site";
+});
+
+it("shows the project's pick, and greys out what its Mac can't run, saying why", async () => {
+  const { select } = await loaded();
+  expect(call).toHaveBeenCalledWith("concierge_model", { id: "site" });
+  expect(select.value).toBe("opus");
+  expect([...select.options].map((o) => [o.textContent, o.disabled])).toEqual([
+    ["Claude Code's default model", false],
+    ["Claude Opus", false],
+    ["Claude Fable", false],
+    ["Codex: can't run a Concierge yet", true],
+  ]);
+});
+
+it("saves a pick for the open project and keeps the keyboard's place", async () => {
+  const { select, status } = await loaded();
+  select.focus();
+  pick(select, "fable");
+  await vi.waitFor(() => expect(status.textContent).toBe("Saved for Site."));
+  expect(call).toHaveBeenLastCalledWith("set_concierge_model", { id: "site", pick: "fable" });
+  expect(select.value).toBe("fable");
+  expect(document.activeElement).toBe(select);
+});
+
+it("goes back to the saved pick when a save fails", async () => {
+  const { select, status } = await loaded();
+  call.mockRejectedValueOnce({ kind: "invalid", message: "Yoke can't run a Concierge on that. Pick another." });
+  pick(select, "fable");
+  await vi.waitFor(() => expect(status.textContent).toContain("Pick another"));
+  expect(select.value).toBe("opus");
+  expect(select.disabled).toBe(false);
+});
+
+it("names the projects a change also reaches", async () => {
+  call.mockImplementation(async () => offer({ shared_with: ["Docs", "Mail"] }));
+  const { el } = await loaded();
+  expect(el.textContent).toContain("This also changes Docs, Mail: same Concierge.");
+});
+
+it("offers another try when the check fails, and nothing to pick until then", async () => {
+  call.mockRejectedValueOnce({ kind: "failed", message: "ssh: x" });
+  const el = (await section())!;
+  const again = [...el.querySelectorAll("button")].find((b) => b.textContent === "Try again")!;
+  await vi.waitFor(() => expect(again.hidden).toBe(false));
+  expect(el.querySelector("select")!.disabled).toBe(true);
+  again.click();
+  await vi.waitFor(() => expect(el.querySelector("select")!.disabled).toBe(false));
+  expect(again.hidden).toBe(true);
+});
+
+it("isn't shown with no project open, or in someone else's", async () => {
+  state.selected = null;
+  expect(await section()).toBeNull();
+  state.selected = "site";
+  guest.is = true;
+  expect(await section()).toBeNull();
+  expect(call).not.toHaveBeenCalled();
+});
