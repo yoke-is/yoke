@@ -2392,7 +2392,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
 top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt {busy_checks} ] && idle=5.0%; \
 for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
 df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \"/dev/disk3s5 1 1 ${{DF_KIB:-104857600}} 84% /\"; }}; \
-bd() {{ here=; [ \"${{PWD##*/}}\" != 'my tasks' ] || here='in tasks: '; case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'blocked --json') return;; 'ready --unassigned') echo \"${{here}}ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
+bd() {{ here=; [ \"${{PWD##*/}}\" != 'my tasks' ] || here='in tasks: '; case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"${{here}}ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
 'where ') return 1;; 'dolt remote') case '{broken}' in alone) echo 'No remotes configured.';; unlisted) return 1;; *) echo 'origin               file:///tracker';; esac; return;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
 echo \"${{here}}bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep {hang}; \
 [ \"$1\" = dolt ] && [ '{broken}' = \"once $2\" ] && [ $(grep -c \"^bd dolt $2\" \"$BD_LOG\") = 1 ] && {{ echo 'database is locked by another dolt process' >&2; return 1; }}; \
@@ -2418,11 +2418,16 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
             .env("BD_LOG", log.path())
             .output()
             .unwrap();
+        // `bd blocked` only reads, so like the other reads it isn't part of what was done.
+        let mut done = std::fs::read_to_string(log.path()).unwrap();
+        done = (done.split_inclusive('\n'))
+            .filter(|line| !line.ends_with("bd blocked --json\n"))
+            .collect();
         (
             out.status.code().unwrap(),
             String::from_utf8(out.stdout).unwrap()
                 + &String::from_utf8(out.stderr).unwrap()
-                + &std::fs::read_to_string(log.path()).unwrap(),
+                + &done,
         )
     }
 
