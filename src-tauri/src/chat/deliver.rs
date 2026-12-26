@@ -106,7 +106,8 @@ impl Drop for Turn<'_> {
 /// How a message that is in the thread stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fate {
-    /// Sent, or saved and about to be.
+    /// Sent, or saved and about to be. One to people is, once it is in the thread they read, and
+    /// counts against its sender's day as any other.
     Sent,
     /// It couldn't be sent after a restart, and the thread says so.
     NotSent,
