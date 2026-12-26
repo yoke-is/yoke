@@ -1377,7 +1377,11 @@ fn over_http(
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let at = format!("http://{}", listener.local_addr().unwrap());
+    let addr = listener.local_addr().unwrap();
+    // An open connection keeps the port from every other test once the stand-in stops listening.
+    let _near = std::net::TcpStream::connect(addr).unwrap();
+    let (_far, _) = listener.accept().unwrap();
+    let at = format!("http://{addr}");
     let end = if body.is_some() { "Water" } else { "\r\n\r\n" };
     // one-shot: a local stand-in with one response per expected request
     std::thread::spawn(move || {
