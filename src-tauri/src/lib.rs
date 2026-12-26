@@ -1,4 +1,5 @@
 pub mod log_link;
+pub mod usage;
 
 pub mod account_launch;
 pub mod account_signin;
@@ -176,7 +177,6 @@ mod transcripts;
 pub mod unblock_replacement;
 pub mod unblocker;
 pub mod updater;
-pub mod usage;
 #[cfg(feature = "voice")]
 pub mod voice;
 pub mod voices;
