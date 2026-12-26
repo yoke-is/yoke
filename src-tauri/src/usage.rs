@@ -359,7 +359,7 @@ pub struct Usage {
     os: u32,
     saved: Mutex<Saved>,
     launched: AtomicBool,
-    /// "Off" holds for this run but isn't on disk yet.
+    /// "Off" holds for this run but isn't on disk yet. Any save that works clears it.
     unsaved: AtomicBool,
 }
 
@@ -418,7 +418,16 @@ impl Usage {
     }
 
     fn keep(&self, s: &Saved) -> std::io::Result<()> {
-        write_json(&self.dir.join(FILE), s)
+        write_json(&self.dir.join(FILE), s)?;
+        self.unsaved.store(false, SeqCst);
+        Ok(())
+    }
+
+    /// Off without a new file, for when one can't be made: an empty file reads as off.
+    fn empty(&self) -> std::io::Result<()> {
+        (std::fs::OpenOptions::new().write(true).truncate(true))
+            .open(self.dir.join(FILE))?
+            .sync_all()
     }
 
     pub fn view(&self) -> View {
@@ -519,10 +528,19 @@ impl Usage {
         } else if !stopped {
             self.begin(&mut next, now);
         }
-        let kept = self.keep(&next);
+        let mut kept = self.keep(&next);
+        if kept.is_err() && !on {
+            // The file may still say on, which the next launch would go by.
+            let off_on_disk = s.choice == Some(false) && !self.unsaved.load(SeqCst);
+            kept = if off_on_disk { Ok(()) } else { self.empty() };
+            if kept.is_err() {
+                // Without it the next launch shows the note again, and nothing goes before then.
+                let _ = std::fs::remove_file(self.dir.join(FILE));
+            }
+            self.unsaved.store(kept.is_err(), SeqCst);
+        }
         // An "on" that failed too leaves an earlier "off" still to be saved.
         if kept.is_ok() || !on {
-            self.unsaved.store(kept.is_err(), SeqCst);
             *s = next;
         } else {
             self.launched.store(launched, SeqCst);
@@ -597,8 +615,8 @@ impl Usage {
     ) -> Option<Sent> {
         let (id, version, batch) = {
             let mut s = self.saved();
-            if self.unsaved.load(SeqCst) && self.keep(&s).is_ok() {
-                self.unsaved.store(false, SeqCst);
+            if self.unsaved.load(SeqCst) {
+                let _ = self.keep(&s);
             }
             if stopped() || !self.on(&s) {
                 return None;
