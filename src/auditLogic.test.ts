@@ -22,6 +22,11 @@ describe("audit log rows", () => {
     });
   });
 
+  it("dates an entry whose time was written in seconds as the day it happened", () => {
+    const rows = auditRows({ broken_at: null, entries: [entry({ at: 1798239600 }), entry({ at: 1798239600123 })] });
+    expect(rows.map((r) => new Date(r.at).toISOString())).toEqual(["2026-12-25T23:00:00.123Z", "2026-12-25T23:00:00.000Z"]);
+  });
+
   it("names the agent's owner once when the agent itself acted", () => {
     const [row] = auditRows({ broken_at: null, entries: [entry({ actor: { name: "dragon", kind: "agent" }, agent: "dragon", agent_owner: { name: "DROdio" } })] });
     expect(row.who).toBe("By dragon · DROdio's agent");

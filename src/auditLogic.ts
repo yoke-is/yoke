@@ -166,6 +166,10 @@ export function linkText(link: string | undefined): string {
   return `${word} ${id}`;
 }
 
+/** An entry's time in milliseconds. Yoke once wrote some entries' times in seconds, and the log's
+ *  lines can't be changed: a number this small is 1973 or earlier in milliseconds. */
+const inMs = (at: number) => (at < 1e11 ? at * 1000 : at);
+
 export function auditRows(log: AuditLog, projectName: (id: string) => string | undefined = () => undefined): AuditRow[] {
   // A reply names an agent of the project its message went to.
   const sent = new Map(log.entries.filter((e) => e.kind === "message" || e.kind === "notice").map((e) => [e.link, placed(e, projectName).elsewhere]));
@@ -181,7 +185,7 @@ export function auditRows(log: AuditLog, projectName: (id: string) => string | u
     const elsewhere = at.elsewhere || (e.kind === "reply" && sent.get(e.link) === true) || offers(e) || offered.has(e.link);
     // Older steers and interruptions, and agents' own chat, keep only the agent's name.
     const unsure = !!message?.agents || (e.kind === "reply" ? !sent.has(e.link) : ["steer", "interrupt"].includes(e.kind) && at.action === e.action);
-    return { id: e.id, at: e.at, ...at, actionRuns: actionRuns(e, at.action), whoRuns: by, elsewhere, unsure, who, terms, link: linkText(e.link), message, words: !!message && e.kind !== "interrupt", byAgent };
+    return { id: e.id, at: inMs(e.at), ...at, actionRuns: actionRuns(e, at.action), whoRuns: by, elsewhere, unsure, who, terms, link: linkText(e.link), message, words: !!message && e.kind !== "interrupt", byAgent };
   }).reverse();
 }
 

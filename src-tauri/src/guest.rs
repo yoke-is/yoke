@@ -10498,6 +10498,9 @@ pub(crate) mod tests {
             said,
             ["Sam brought their own agent builder, which runs on their Mac"]
         );
+        // In milliseconds: in seconds, the window dates it January 1970.
+        let at = audit.entries[0].at;
+        assert!(at > 1_700_000_000_000, "{at}");
         let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
         assert!(
             log.contains(r#""undo":"remove the agent builder""#),
