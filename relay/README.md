@@ -1295,7 +1295,8 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    remembers it when their project list drops it. So is a room they asked to join from a shared item: it notes
    itself there as it takes the request, and answers 503 `not_recorded`, keeping no new request, when it can't.
    In each of these rooms an invite waiting for one of their addresses goes too: the addresses the room keeps, or, where it keeps none,
-   the ones Clerk lists. Once the directory is marked
+   the ones Clerk calls verified, for a banned or locked account too. A room whose note in a joiner's directory failed tries
+   again every 30 seconds: they are listed, or, if they deleted their account meanwhile, taken out then. Once the directory is marked
    deleted (step 4) no room takes them in again: one that lets them in as the mark lands takes them out and answers
    403 `not_member`.
    A room never takes out its own creator this way. Each room leaves the list once done; if one

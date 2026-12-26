@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { askedOf, ClerkUnavailable, countsForDomains, domainsSetUp, inviteAddress, membership, NotItsWord, profile, verifiedAt, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
+import { askedOf, ClerkUnavailable, countsForDomains, domainsSetUp, inviteAddress, membership, NotItsWord, profile, verifiedAddresses, verifiedAt, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { bytesExactly, jsonWithin } from "./body";
@@ -303,6 +303,10 @@ type JoinStatus = (typeof JOIN_STATUSES)[number];
 const JOIN_REQUESTS_TABLE =
   "CREATE TABLE IF NOT EXISTS join_requests (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, photo TEXT, share TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', created INTEGER NOT NULL)";
 
+/** Members whose own directory may not list this room yet, each with when to try again. Until it does,
+ *  deleting their account wouldn't reach what the room keeps of them. */
+const UNLISTED_TABLE = "CREATE TABLE IF NOT EXISTS unlisted (id TEXT PRIMARY KEY, due INTEGER NOT NULL)";
+
 /** Always empty: a room that has it keeps nobody's details in `people` but its creator's and members'.
  *  A table, since looking for one on each wake reads no row. */
 const UNJOINED_DROPPED_TABLE = "CREATE TABLE IF NOT EXISTS unjoined_dropped (id TEXT PRIMARY KEY)";
@@ -386,6 +390,7 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec(DEVICE_CHAIN_TABLE);
     this.sql.exec(ADDRESS_INVITES_TABLE);
     this.sql.exec(DOMAINS_TABLE);
+    this.sql.exec(UNLISTED_TABLE);
     // An older relay kept the details of whoever it asked Clerk about, in the project or not. Once: it
     // reads every person.
     if (!this.has("SELECT 1 FROM unjoined_dropped LIMIT 0")) {
@@ -519,6 +524,7 @@ export class Room extends DurableObject<RoomEnv> {
       ${DEVICE_CHAIN_TABLE};
       ${ADDRESS_INVITES_TABLE};
       ${DOMAINS_TABLE};
+      ${UNLISTED_TABLE};
       ${UNJOINED_DROPPED_TABLE};
     `);
     this.initBacklog();
@@ -643,13 +649,13 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** The addresses of someone the room keeps none of, for the invites waiting for them: they aren't in it,
-   *  or it knows only their account email, as Clerk's team list gives no others. Clerk is asked only when
-   *  an invite waits here. Throws ClerkUnavailable. */
+   *  or it knows only their account email, as Clerk's team list gives no others. A banned or locked person's
+   *  too: their token can still delete the account. Clerk is asked only when an invite waits here. Throws
+   *  ClerkUnavailable. */
   private async addressesOf(user: string, issuer: string | undefined): Promise<string[]> {
     if (!this.exists() || this.sql.exec("SELECT 1 FROM people WHERE id = ? AND addresses != '[]'", user).toArray().length) return [];
     if (!this.sql.exec("SELECT 1 FROM address_invites LIMIT 1").toArray().length) return [];
-    const person = await profile(this.env, user, issuer);
-    return person ? [person.email.toLowerCase(), ...(person.addresses ?? [])] : [];
+    return (await verifiedAddresses(this.env, user, issuer)).flatMap((address) => inviteAddress(address) ?? []);
   }
 
   private eraseRoomKeyData(): void {
@@ -1419,8 +1425,10 @@ export class Room extends DurableObject<RoomEnv> {
     const had = this.access(member);
     // The chain here, before the membership check: one kept from a leave still ends at a removal
     // that comes after it.
-    if (chain === "forget") forgetMemberKeys(this.sql, member, "forget");
-    else noteChainDomain(this.sql, member);
+    if (chain === "forget") {
+      forgetMemberKeys(this.sql, member, "forget");
+      this.sql.exec("DELETE FROM unlisted WHERE id = ?", member);
+    } else noteChainDomain(this.sql, member);
     if (!this.sql.exec("DELETE FROM members WHERE id = ?", member).rowsWritten) return null;
     // An invite still waiting for an address of theirs would let them straight back in from another account.
     const ended = this.endInvitesTo(member);
@@ -1984,17 +1992,29 @@ export class Room extends DurableObject<RoomEnv> {
     }));
   }
 
+  /** Has the alarm list this room for `member` unless `listFor` does first. Not in a room that doesn't
+   *  know its own id: it can't be listed until someone connects. */
+  private listLater(member: string) {
+    if (this.meta("room")) this.sql.exec("INSERT OR REPLACE INTO unlisted (id, due) VALUES (?, ?)", member, Date.now() + RETRY_MS);
+  }
+
   /** Notes this project in someone's own list. Missing it costs them a line there, never access, and
-   *  it is noted again whenever they connect. False, taking them out, when they deleted their account:
-   *  nothing else would. */
+   *  it is noted again by the alarm, or when they connect if that is sooner. False, taking them out,
+   *  when they deleted their account: nothing else would. */
   private async listFor(member: string): Promise<boolean> {
     const room = this.meta("room");
     if (!room) return true;
     try {
       // Only a plain no: a directory still on older code, as a deploy rolls out, answers nothing.
-      if (await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(member)).noteProject(room) !== false) return true;
+      if (await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(member)).noteProject(room) !== false) {
+        // The alarm set for it goes back to what else is due. The room may have been deleted meanwhile.
+        if (this.exists() && this.sql.exec("DELETE FROM unlisted WHERE id = ?", member).rowsWritten) await this.schedule();
+        return true;
+      }
     } catch (e) {
       console.error("listing a project failed:", e);
+      this.listLater(member);
+      await this.schedule();
       return true;
     }
     // Out even when Clerk can't say what other addresses they have: nothing would try again.
@@ -2385,6 +2405,8 @@ export class Room extends DurableObject<RoomEnv> {
       "INSERT INTO members (id, created, role, invite, domain, came) VALUES (?1, ?2, ?3, ?4, ?6, ?7) ON CONFLICT (id) DO UPDATE SET role = ?3, invite = ?4, domain = ?6, admitted = CASE WHEN ?5 THEN 0 ELSE admitted END",
       member, Date.now(), role, invite.id, hold ? 1 : 0, domain, domain ? `${by}:${domain}` : by,
     );
+    // With the row above, so a room that restarts before it is listed still gets to it.
+    this.listLater(member);
     const admitted = !hold && (by !== "link" || was?.admitted === 1);
     // However they came in, once they are in, an invite still waiting for an address of theirs would
     // show the creator someone already here as invited. Someone still waiting for Admit keeps theirs,
@@ -2570,10 +2592,15 @@ export class Room extends DurableObject<RoomEnv> {
     return due + CLEANUP_SLACK_MS;
   }
 
-  /** Wakes for the earliest of: an auth deadline, a token's expiry, a membership due to be asked again, stored data to prune. */
+  private unlistedDue(): number {
+    return this.sql.exec<{ due: number | null }>("SELECT min(due) AS due FROM unlisted").one().due ?? Infinity;
+  }
+
+  /** Wakes for the earliest of: an auth deadline, a token's expiry, a membership due to be asked again,
+   *  a member to list, stored data to prune. */
   private async schedule() {
     const now = Date.now();
-    let next = this.exists() ? Math.min(this.cleanupDue(), this.videos.due(), this.openLog()?.due() ?? Infinity) : Infinity;
+    let next = this.exists() ? Math.min(this.cleanupDue(), this.videos.due(), this.openLog()?.due() ?? Infinity, this.unlistedDue()) : Infinity;
     for (const ws of this.ctx.getWebSockets()) {
       // A socket already closing needs no wake-up, and its passed deadline would loop the alarm.
       if (ws.readyState !== WebSocket.OPEN) continue;
@@ -2606,7 +2633,10 @@ export class Room extends DurableObject<RoomEnv> {
     // After the sockets, so a slow directory never holds them up; before anything below can throw,
     // as a retried alarm finds the invites already gone.
     await this.unnote(ranOut);
-    if (this.exists()) await this.videos.sweep();
+    if (this.exists()) {
+      await this.videos.sweep();
+      for (const { id } of this.sql.exec<{ id: string }>("SELECT id FROM unlisted WHERE due <= ?", now).toArray()) await this.listFor(id);
+    }
     for (const [user, issuer] of recheck) {
       // Told to try again unless they are out: they may be let in with another sign-in.
       let end: [number, string] = [4004, "not a member"];

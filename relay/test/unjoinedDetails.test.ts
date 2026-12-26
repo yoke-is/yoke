@@ -1,10 +1,10 @@
 // Someone who never joins a project: what its room learns about them on the way is not kept, or is
 // deleted with their account. Mostly older teams' rooms, which ask Clerk's team list about every caller.
-import { env, runInDurableObject } from "cloudflare:test";
+import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Directory } from "../src/mail";
-import { JOIN_REQUESTS_MAX } from "../src/room";
-import { addresses, call, clerk, gone, joinTeam, mockClerk, named, person, project, socket, type Msg, type Someone } from "./projectFixture";
+import { JOIN_REQUESTS_MAX, RETRY_MS } from "../src/room";
+import { addresses, banned, call, clerk, gone, joinTeam, mockClerk, named, person, project, socket, type Msg, type Someone } from "./projectFixture";
 
 beforeEach(() => {
   mockClerk();
@@ -13,7 +13,7 @@ beforeEach(() => {
   vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
     new URL(input instanceof Request ? input.url : String(input)).origin === "https://sparkle.test" ? new Response(null, { status: 204 }) : answer(input, init));
 });
-afterEach(() => { vi.restoreAllMocks(); gone.clear(); named.clear(); addresses.clear(); });
+afterEach(() => { vi.restoreAllMocks(); banned.clear(); gone.clear(); named.clear(); addresses.clear(); });
 
 type Project = Awaited<ReturnType<typeof project>>;
 const SHARE = "7".repeat(32);
@@ -367,6 +367,121 @@ it("a member who connects once their account is deleted is taken out, and one wh
   await new Promise((r) => setTimeout(r, 50));
   expect(await sql(p, "SELECT id FROM members")).toEqual([{ id: bo.user }]);
   s.ws.close();
+});
+
+describe.each(["banned", "locked"])("deleting the account of someone Clerk has %s", (state) => {
+  it("ends the invites waiting for their verified addresses, and nobody else's", async () => {
+    const p = await team();
+    const ann = await onTeam("ann");
+    expect((await ask(p, ann)).status).toBe(201);
+    for (const email of [`${ann.user}@example.com`, "ann@work.test", "not-hers@work.test"]) expect((await p.invite(email)).status).toBe(201);
+    addresses.set(ann.user, [
+      { id: "w", email_address: "Ann@Work.test", verification: { status: "verified" } },
+      { id: "x", email_address: "not-hers@work.test", verification: { status: "unverified" } },
+    ]);
+    if (state === "banned") banned.add(ann.user);
+    else named.set(ann.user, { first_name: "Ann", locked: true } as { first_name: string });
+    await deleteAccount(ann);
+    expect(await sql(p, "SELECT address FROM address_invites")).toEqual([{ address: "not-hers@work.test" }]);
+    expect(await held(p, ann)).toEqual([]);
+  });
+});
+
+describe("a member whose own list couldn't be reached as they joined", () => {
+  const listed = (who: Someone) => runInDurableObject(directory(who), (_, ctx) => ctx.storage.sql.exec<{ room: string }>("SELECT room FROM listed").toArray().map((r) => r.room));
+  const unlisted = async (p: Project) => (await sql<{ id: string }>(p, "SELECT id FROM unlisted")).map((r) => r.id);
+  /** A member `who` let in while their directory failed, with the room's next try due. */
+  const joined = async () => {
+    const p = await project();
+    const ann = await person("ann");
+    const { body } = await p.rooms("POST", "/invites", { role: "viewer", reusable: true });
+    const proto = await runInDurableObject(directory(ann), (d) => Object.getPrototypeOf(d) as { noteProject(room: string): Promise<boolean> });
+    const failing = vi.spyOn(proto, "noteProject").mockRejectedValue(new Error("storage"));
+    const from = Date.now();
+    expect((await call(ann, "POST", `/api/rooms/${p.room}/redeem`, { invite: body.secret })).body).toMatchObject({ admitted: true });
+    expect(await listed(ann)).toEqual([]);
+    const alarm = await runInDurableObject(p.stub, (_, ctx) => ctx.storage.getAlarm());
+    expect(alarm).toBeGreaterThanOrEqual(from + RETRY_MS);
+    expect(alarm).toBeLessThanOrEqual(Date.now() + RETRY_MS);
+    const retry = async () => {
+      await sql(p, "UPDATE unlisted SET due = 0");
+      await runDurableObjectAlarm(p.stub);
+    };
+    return { p, ann, failing, retry };
+  };
+
+  it("is listed by a later try, so their account's deletion reaches the room", async () => {
+    const { p, ann, failing, retry } = await joined();
+    await retry();
+    expect(await sql(p, "SELECT id FROM unlisted WHERE due > ?", Date.now())).toEqual([{ id: ann.user }]);
+    failing.mockRestore();
+    await retry();
+    expect(await listed(ann)).toEqual([p.room]);
+    expect(await unlisted(p)).toEqual([]);
+    await deleteAccount(ann);
+    expect(await held(p, ann)).toEqual([]);
+  });
+
+  it("is taken out by that try when they deleted their account first", async () => {
+    const { p, ann, failing, retry } = await joined();
+    failing.mockRestore();
+    await deleteAccount(ann);
+    expect(await held(p, ann)).not.toEqual([]);
+    await retry();
+    expect(await held(p, ann)).toEqual([]);
+  });
+
+  it("is tried again too when it is a connection that couldn't list them", async () => {
+    const { p, ann } = await joined();
+    // As a member let in before the room kept this.
+    await sql(p, "DELETE FROM unlisted");
+    await runInDurableObject(p.stub, (_, ctx) => ctx.storage.deleteAlarm());
+    const s = await socket(p.room, ann, 0, false);
+    await vi.waitFor(async () => expect(await unlisted(p)).toEqual([ann.user]));
+    expect(await runInDurableObject(p.stub, (_, ctx) => ctx.storage.getAlarm())).toBeLessThanOrEqual(Date.now() + RETRY_MS);
+    s.ws.close();
+  });
+
+  it("is forgotten with a removal", async () => {
+    const { p, ann } = await joined();
+    expect((await p.rooms("DELETE", `/members/${ann.user}`)).status).toBe(204);
+    expect(await unlisted(p)).toEqual([]);
+  });
+
+  /** Someone joining, whose directory answers only once `answer` is called. */
+  const joining = async (moved = true) => {
+    const p = await project({ moved });
+    const ann = await person("ann");
+    const { body } = await p.rooms("POST", "/invites", { role: "viewer", reusable: true });
+    const proto = await runInDurableObject(directory(ann), (d) => Object.getPrototypeOf(d) as { noteProject(room: string): Promise<boolean> });
+    let answers = false;
+    const noting = vi.spyOn(proto, "noteProject").mockImplementation(async () => {
+      while (!answers) await new Promise((r) => setTimeout(r, 5));
+      return true;
+    });
+    const redeemed = call(ann, "POST", `/api/rooms/${p.room}/redeem`, { invite: body.secret });
+    await vi.waitFor(() => expect(noting).toHaveBeenCalled());
+    return { p, ann, redeemed, answer: () => { answers = true; } };
+  };
+
+  it("is tried again even when the room restarts before it is listed", async () => {
+    const { p, ann, redeemed, answer } = await joining();
+    // What a restart here would leave: the member to list, and the alarm that does it.
+    expect(await unlisted(p)).toEqual([ann.user]);
+    expect(await runInDurableObject(p.stub, (_, ctx) => ctx.storage.getAlarm())).toBeLessThanOrEqual(Date.now() + RETRY_MS);
+    answer();
+    expect((await redeemed).status).toBe(201);
+    expect(await unlisted(p)).toEqual([]);
+  });
+
+  it("isn't logged as a failure when the project is deleted meanwhile", async () => {
+    const logged = vi.spyOn(console, "error");
+    const { p, redeemed, answer } = await joining(false);
+    expect((await call(p.host, "DELETE", `/api/rooms/${p.room}`)).status).toBe(204);
+    answer();
+    expect((await redeemed).status).toBe(201);
+    expect(logged).not.toHaveBeenCalled();
+  });
 });
 
 it("a deleted member's other addresses are asked of the Clerk instance that knew them", async () => {
