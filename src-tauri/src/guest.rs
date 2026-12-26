@@ -2203,10 +2203,17 @@ impl GuestRoom {
         let me = self.j.member.clone();
         let key = self.opening(body, f.seq);
         match dm::open(&key, sender, &self.j.room, from, &me, body) {
-            // Words and receipts are history. The rest is done, not only shown, so it takes the
-            // newest key: the host's app sends again what still stands.
+            // Words and receipts are history, and a Halt only ends work: it holds even when the
+            // host's app isn't there to say it again. The rest takes the newest key, and the
+            // host's app sends again what still stands.
             Ok(s)
-                if earlier && !matches!(s, dm::Sealed::Message(_) | dm::Sealed::Receipt { .. }) =>
+                if earlier
+                    && !matches!(
+                        s,
+                        dm::Sealed::Message(_)
+                            | dm::Sealed::Receipt { .. }
+                            | dm::Sealed::Halt { .. }
+                    ) =>
             {
                 eprintln!("yoke: a notice from {from:?} under an earlier key was passed over")
             }

@@ -545,7 +545,7 @@ fn a_members_frame_under_the_new_key_doesnt_end_what_the_host_sent_under_the_old
 }
 
 /// Everything the host's app can have Sam's Mac do by direct message, one after the other, each
-/// with whether it was done.
+/// with whether it was done: ask, stop, heard, channels, move.
 fn notices(p: &mut Pair, key: &RoomKey, mut reach: impl FnMut(&mut Pair, Frame)) -> [bool; 5] {
     use crate::dm::{Ask, Sealed};
     let (from, to) = (HOST_ID.to_string(), SAM.to_string());
@@ -641,6 +641,8 @@ fn what_the_host_has_a_mac_do_is_done_under_the_newest_key_only() {
     // Until the key changes, this one is the newest.
     assert_eq!(notices(&mut p, &old, Pair::reach_guest), [true; 5]);
 
+    // A Stop said before the change holds, in its place in the room's order.
+    let stop_only = [false, true, false, false, false];
     // The cutoff leaves every place used here open to reading.
     p.h.room.last_seq = 1000;
     p.h.revoke("m2", &p.relay).unwrap();
@@ -649,13 +651,13 @@ fn what_the_host_has_a_mac_do_is_done_under_the_newest_key_only() {
     let rows = std::mem::take(&mut kept.rows);
     p.g.take_keys(kept);
     assert!(p.g.behind(), "the change is known, its key isn't yet");
-    assert_eq!(notices(&mut p, &old, Pair::reach_guest), [false; 5]);
+    assert_eq!(notices(&mut p, &old, Pair::reach_guest), stop_only);
     p.g.take_keys(KeptKeys {
         epochs: Vec::new(),
         rows,
     });
     assert!(!p.g.behind());
-    assert_eq!(notices(&mut p, &old, Pair::reach_guest), [false; 5]);
+    assert_eq!(notices(&mut p, &old, Pair::reach_guest), stop_only);
     // What was said before the change is still read, and what it passed over isn't sent again.
     let f = p.dm(&old, "dm-before", HOST_ID);
     p.reach_guest(f);
