@@ -39,7 +39,7 @@ import { boxEmptied, channelName, channelsOf, channelsWritten, choose, currentCh
 import { emojiMenu } from "./emojiMenu";
 import { mentionMenu } from "./mentionMenu";
 import { pastedPill } from "./pastedPill";
-import { guestShutOut, isGuestIn, onServer, roleIn } from "../role";
+import { guestShutOut, isGuestIn, joinedIn, onServer, roleIn } from "../role";
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 import { newMessageId } from "../messageIdLogic";
@@ -94,7 +94,7 @@ let waitingSends = 0;
 let lettingGo = false;
 export function hasComposerDrafts(): boolean {
   // A Viewer's composer shows no draft, so none holds anything up.
-  if (state.role === "guest" && state.joined?.access === "viewer") return false;
+  if (state.role === "guest" && !!state.joined?.length && state.joined.every((v) => v.access === "viewer")) return false;
   // A message sent before the box was lent out is still only in its send until it goes or comes back.
   return hasSketchDrafts() || hasReplies() || switching || lettingGo || waitingSends > 0 || going.size > 0 || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
 }
@@ -148,17 +148,24 @@ function toChannel(p: Project) {
 /** The one on its way from each project. */
 const going = new Map<string, Going>();
 
+/** Files, pastes and task mentions not already going out can be sent without words. */
+function canSendEmpty(id: string | undefined): boolean {
+  if (!id) return false;
+  const g = going.get(id);
+  return !!pastes.get(id)?.some((x) => !g?.pasted.includes(x))
+    || !!taskMentions.get(id)?.some((x) => !g?.mentions.includes(x))
+    || messageFor(id, "").sent.some((x) => !g?.sent.includes(x));
+}
+
 /** Whether project `id`'s next message carries something besides its words; what a message on its
  *  way carries isn't the next one's. */
 function carries(id: string | undefined): boolean {
   if (!id) return false;
   const g = going.get(id);
   const reply = replyFor(id);
-  return !!pastes.get(id)?.some((x) => !g?.pasted.includes(x))
-    || !!taskMentions.get(id)?.some((x) => !g?.mentions.includes(x))
+  return canSendEmpty(id)
     || (refs.has(id) && refs.get(id) !== g?.about)
-    || (!!reply && reply !== g?.reply)
-    || messageFor(id, "").sent.some((x) => !g?.sent.includes(x));
+    || (!!reply && reply !== g?.reply);
 }
 /** The project the box's words, spoken ones included, belong to until it has let them all go. */
 let wordsOf: string | null = null;
@@ -216,7 +223,7 @@ function shutOutNote(): HTMLElement {
 /** `place`: the thread to write in. The one box moves to the open thread, so the channel says so. */
 export function composer(p: Project, place = ""): HTMLElement {
   if (guestShutOut(p.id)) return shutOutNote();
-  if (isGuestIn(p.id) && state.joined?.access === "viewer") return viewOnly(p);
+  if (isGuestIn(p.id) && joinedIn(p.id)?.access === "viewer") return viewOnly(p);
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   if (!place && openThread(p.id)) {
     const back = button(`Message ${channelName(p.id, currentChannel(p.id))} instead`, () => {
@@ -743,7 +750,7 @@ function build(): Built {
     tools: browserGuest ? [emoji.button] : [...attach, terminal, emoji.button],
     above: h("div", { class: "above-slot" }, ref, pasted, strip),
     // A drawing or screenshot alone is a message.
-    canSendEmpty: () => !!current && (messageFor(current.id, "").sent.length > 0 || !!taskMentions.get(current.id)?.length || !!pastes.get(current.id)?.length),
+    canSendEmpty: () => canSendEmpty(current?.id),
     waits: () => !!current && !!waitingWords(current.id),
     place: () => (wordsOf ? currentChannel(wordsOf) : undefined),
     onWords: (channel) => {
@@ -975,9 +982,11 @@ function build(): Built {
       const kind = (e as InputEvent).inputType ?? "";
       const back = kind.startsWith("history") ? wroteAs.get(now) : undefined;
       const kept = keptOf(before, now);
+      // An emoji for its name, or a tool's rewrite: made from what was there, whatever letters stay.
+      const rewritten = kind === "insertReplacementText" && !!before.trim() && !!now.trim();
       wroteAs.set(before, channelsWritten(p.id));
       // Nothing of what was there is left.
-      if ((back || !kept) && !carries(p.id)) boxEmptied(p.id);
+      if ((back || !(kept || rewritten)) && !carries(p.id)) boxEmptied(p.id);
       if (back) back.forEach((channel) => wroteIn(p.id, channel));
       // Taking words out writes nothing.
       else if (now.trim() && (kept < now.length || !isWritten(p.id))) wroteIn(p.id);

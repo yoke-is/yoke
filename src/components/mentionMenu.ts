@@ -22,7 +22,7 @@ import { channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
-import { isGuestIn, ownProjects } from "../role";
+import { isGuestIn, joinedIn, ownProjects } from "../role";
 import { browserGuest } from "../platform";
 import { signedInPerson } from "../signin";
 import { supportChoices, supportMentionAction, supportTeamNow, type SupportMember } from "../supportTeam";
@@ -141,7 +141,7 @@ function choicesFor(p: Project, query: string, leading: boolean, data: MenuData)
   // A message to an Owner's own agent goes to it alone: an invited person's starts with its name.
   const owned: Choice[] = limitedChannel(p.id) || (guest && !leading) ? [] : knownMentions(p).filter(isOwnerAgentMention)
     .filter((m) => mentionKey(m.handle).startsWith(mentionKey(query)))
-    .map((m) => ({ kind: "agents", insert: `@${m.handle} `, name: `@${m.handle}`, detail: guest && m.owned.member === state.joined?.member ? "Your agent" : whoseAgent(m.owned) }));
+    .map((m) => ({ kind: "agents", insert: `@${m.handle} `, name: `@${m.handle}`, detail: guest && m.owned.member === joinedIn(p.id)?.member ? "Your agent" : whoseAgent(m.owned) }));
   // Anyone can mention the project's other people, anywhere in a message; it doesn't send to them.
   // A guest's message goes to one agent, so a guest is offered only the group of people.
   // Yoke's customer success group: a pick opens a conversation with them beside the chat and writes

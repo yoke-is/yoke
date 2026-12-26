@@ -80,7 +80,7 @@ it("sends an invited person's message to the agent they name further in, not to 
   const held = { ...beads[0], assignee: "otter" };
   const sends: Record<string, unknown>[] = [];
   const joined = { room: "p", member: "m9", name: "Sam", host: null, access: "collaborator", admitted: true, connected: true, outbox: [] };
-  app.state.joined = joined;
+  app.state.joined = [joined];
   app.call.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
     if (cmd === "beads_list") return [held];
     if (cmd === "guest_view") return joined;
@@ -114,14 +114,14 @@ async function cardWithOwnerAgents(role: "host" | "guest") {
   const owner_agents = ["drake", "wren"].map((name) => ({ member: "m-dana", owner: "Dana", name, runtime: "codex" }));
   const joined = { room: "p", member: "m9", name: "Sam", host: null, access: "collaborator", admitted: true, connected: true, outbox: [] };
   const state = app.state as Record<string, unknown>;
-  state.joined = role === "guest" ? joined : null;
+  state.joined = role === "guest" ? [joined] : null;
   state.relayUp = true;
   app.state.status.set("p", { ...roster, owner_agents });
   const sends: unknown[][] = [];
   app.call.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
     if (cmd === "beads_list") return [held];
     if (cmd === "bead_show") return { bead: held, comments: [] };
-    if (cmd === "guest_view") return state.joined;
+    if (cmd === "guest_view") return role === "guest" ? joined : null;
     if (cmd === "room_view") return { members: [], links: [], held: [], owner_agents };
     if (cmd === "owner_agent_ask") sends.push([args.agent, args.text]);
     if (cmd === "chat_send") sends.push([args.cook, args.text]);
@@ -203,7 +203,7 @@ it("says on a server project's card where a request to an agent stands, and noth
   const { messageStatus } = await import("./chatView");
   const { chat } = await import("../chat");
   const server = { requests: {} as Record<string, { state: string }>, mine: false, people: [], at: "yoke.is" };
-  app.state.joined = { room: "p", member: "m9", name: "Sam", host: null, server, access: "collaborator", admitted: true };
+  app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: null, server, access: "collaborator", admitted: true }];
   const sent = { type: "sent", at: Date.now(), to: "p", text: "re: task-1 look?", author: { id: "m9", name: "Sam", role: "guest" } };
   chat.threads.set("p", [{ ...sent, id: "ask", label: "Dragon", cook: "Dragon" }, { ...sent, id: "talk", label: "Yoke" }] as never);
   const says = (id: string) => {
