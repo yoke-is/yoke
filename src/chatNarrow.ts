@@ -7,14 +7,16 @@ export const NARROW_CHAT = 568;
 const narrow = new WeakMap<HTMLElement, boolean>();
 
 /** Marks the chat `.narrow` while it is under NARROW_CHAT wide. Call it after each draw of the
- *  chat: the draw resets the chat's classes, and this puts the mark back from the last width the
- *  observer saw, so it never flickers. */
+ *  chat: it sets the mark from the last width the observer saw. The draw keeps the mark on
+ *  meanwhile (see chatView), so it never flickers. */
 export function markNarrowChat(main: HTMLElement): void {
   if (!main.classList.contains("chat")) return;
   if (!narrow.has(main)) {
     narrow.set(main, false);
-    if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => {
-      const now = main.clientWidth < NARROW_CHAT;
+    if (typeof ResizeObserver !== "undefined") new ResizeObserver(([{ contentRect }]) => {
+      // The width it is told, not measured: in WebKit measuring here can correct a size just
+      // reported, which it raises as a "ResizeObserver loop" error.
+      const now = contentRect.width < NARROW_CHAT;
       if (now === narrow.get(main)) return;
       narrow.set(main, now);
       main.classList.toggle("narrow", now);

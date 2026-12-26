@@ -10,6 +10,16 @@ export interface SharingDomain {
   joined: number;
 }
 
+/** What `room_domains` answers for a project on the server. */
+export interface SharingDomains {
+  domains: SharingDomain[];
+  /** The server counts no sign-in for domains, so no one can join through one. */
+  not_set_up: boolean;
+}
+
+/** In place of the form then. The core says the same when it refuses to add one (`domains.rs`). */
+export const NOT_SET_UP = "Sharing with a domain isn't set up on this server. Invite people by email instead.";
+
 /** What the host typed, as the relay will store it for an ordinary name: trimmed, lowercase,
  *  without a leading `@` or a trailing dot. Empty when nothing is typed. */
 export function typedDomain(typed: string): string {

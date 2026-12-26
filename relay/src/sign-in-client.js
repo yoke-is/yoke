@@ -137,7 +137,8 @@ export function resumeUrl(value, issuer, client, mac, web) {
   // The desktop app's loopback listener (RFC 8252), on whichever port it was given.
   const loopback = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/callback$/.exec(one('redirect_uri') ?? '');
   const returnsToMac = !!loopback && Number(loopback[1]) <= 65535;
-  const returnsToApp = returnsToMac || one('redirect_uri') === 'is.yoke.ios://oauth/callback';
+  // The iPhone app's own URL scheme, or the yoke.is address only it can claim (iOS 17.4 and newer).
+  const returnsToApp = returnsToMac || ['is.yoke.ios://oauth/callback', 'https://yoke.is/signed-in/iphone'].includes(one('redirect_uri'));
   const forMac = !!mac && mac !== client && one('client_id') === mac;
   const forWeb = !!web && web !== client && web !== mac && one('client_id') === web;
   if (!allowed || url.protocol !== 'https:' || url.username || url.password ||
@@ -163,13 +164,20 @@ const BLOCKED = new Set(['action_blocked']);
  *  minutes: another client's sign-in in this tab still asks, and picks a team where it must. */
 const CONTINUE = 'yoke-sign-in-continue';
 const clientOf = (next) => (next ? new URL(next).searchParams.get('client_id') : null);
-function rememberContinue(clerk, next) {
-  try { sessionStorage.setItem(CONTINUE, JSON.stringify({ session: clerk.session?.id, client: clientOf(next), at: Date.now() })); } catch { /* storage off: ask as before */ }
+/** What a continue is for: the client `next` resumes, or with nothing to resume this page's own
+ *  home. A home whose sign-in uses the relay's own client (`homeClient`, the web app's) counts as that
+ *  client, so a Continue on yoke.is carries into the web app's sign-in; no other home does. */
+const continueFor = (next, config) => (next ? clientOf(next) : config.homeClient ?? `home:${config.home}`);
+function rememberContinue(clerk, next, config) {
+  try { sessionStorage.setItem(CONTINUE, JSON.stringify({ session: clerk.session?.id, client: continueFor(next, config), at: Date.now() })); } catch { /* storage off: ask as before */ }
 }
-function takeContinue(clerk, next) {
+function takeContinue(clerk, next, config) {
   let saved = null;
   try { saved = JSON.parse(sessionStorage.getItem(CONTINUE) ?? 'null'); sessionStorage.removeItem(CONTINUE); } catch { return false; }
-  return !!clerk.session?.id && saved?.session === clerk.session.id && (saved.client ?? null) === clientOf(next) && Date.now() - saved.at < 120000;
+  const target = continueFor(next, config);
+  // A saved continue that names nothing matches nothing: it asks again.
+  return !!clerk.session?.id && saved?.session === clerk.session.id && typeof saved.client === 'string' && !!target &&
+    saved.client === target && Date.now() - saved.at < 120000;
 }
 
 /** Whether `next` resumes one of Yoke's own clients with Clerk's consent screen off (the Mac's, the
@@ -215,6 +223,47 @@ async function pickTeam(clerk, root, proceed) {
   return true;
 }
 
+/** Whether others can see anything in `name`: the same rule as `personName` in text.ts, which this
+ *  page can't import. An email address isn't a name. */
+export function usableName(name) {
+  if (/[^\s@]+@[^\s@]+/.test(name)) return false;
+  return /[\p{L}\p{N}\p{P}\p{S}]/u.test(name.replace(/[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, ''));
+}
+
+/** Ask someone whose account has no name for one, save it, then `proceed`. A name that can't be saved
+ *  never keeps them out: they go on without it. Says whether it asked. */
+function askName(clerk, root, proceed) {
+  const { firstName, lastName, username } = clerk.user;
+  if ([[firstName, lastName].filter(Boolean).join(' '), username ?? ''].some(usableName)) return false;
+  const previous = root.querySelector('form'), form = previous.cloneNode(false);
+  previous.replaceWith(form);
+  root.querySelector('h1').textContent = 'What should we call you?';
+  const error = root.querySelector('[role="alert"]');
+  const label = root.createElement('label'), input = root.createElement('input');
+  label.textContent = 'Your name, as others will see it';
+  input.name = 'name'; input.required = true; input.setAttribute('autocomplete', 'name');
+  label.append(input);
+  const button = root.createElement('button'); button.type = 'submit'; button.textContent = 'Continue';
+  form.append(label, button);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (button.disabled) return;
+    const name = input.value.trim().replace(/\s+/g, ' ');
+    error.textContent = name.includes('@') && !usableName(name) ? 'Type a name rather than an email address.'
+      : !usableName(name) ? 'Type a name people can see.' : [...name].length > 40 ? 'Use at most 40 characters.' : '';
+    if (error.textContent) { input.focus(); return; }
+    button.disabled = true;
+    const [first, ...rest] = name.split(' ');
+    try { await clerk.user.update({ firstName: first, lastName: rest.join(' ') }); }
+    catch (failure) { console.warn('Yoke sign-in:', errorCode(failure)); }
+    try { await proceed(); }
+    catch { error.textContent = 'Could not continue. Try again.'; }
+    finally { button.disabled = false; }
+  });
+  settle(root); input.focus();
+  return true;
+}
+
 /** Show the page itself again after "Signing you in…" (see sign-in.html). */
 export function settle(root = document) { root.documentElement.classList.remove('resuming'); }
 
@@ -235,12 +284,16 @@ export function mountExistingSession(clerk, config, root = document) {
       await ensureOrganization(clerk);
       const proceed = async () => {
         // An automatic continue never re-arms itself, so a bounce that keeps coming back stops at this screen.
-        if (pressed) rememberContinue(clerk, next);
+        if (pressed) rememberContinue(clerk, next, config);
         await clerk.redirectWithAuth(next ?? config.home);
       };
-      // An automatic continue comes straight back from a pick already made, so only a press asks.
-      if (pressed && skipsConsent(next, config) && await pickTeam(clerk, root, proceed)) return;
-      await proceed();
+      // An automatic continue comes straight back from answers already given, so only a press asks.
+      const onward = async () => {
+        if (pressed && skipsConsent(next, config) && await pickTeam(clerk, root, proceed)) return;
+        await proceed();
+      };
+      if (pressed && askName(clerk, root, onward)) return;
+      await onward();
     }
     catch { settle(root); error.textContent = 'Could not prepare project access. Try again or use a different account.'; }
     finally { button.disabled = false; }
@@ -252,7 +305,7 @@ export function mountExistingSession(clerk, config, root = document) {
     catch { error.textContent = 'Could not switch accounts. Try again.'; }
   });
   // Going straight on keeps "Signing you in…" up; otherwise ask.
-  if (takeContinue(clerk, next)) go(false); else settle(root);
+  if (takeContinue(clerk, next, config)) go(false); else settle(root);
 }
 
 export function mountEmailPage(clerk, config, root = document) {
@@ -277,10 +330,12 @@ export function mountEmailPage(clerk, config, root = document) {
     result = value;
     if (value.status === 'complete' && value.createdSessionId) {
       await clerk.setActive({ session: value.createdSessionId });
-      const proceed = async () => { rememberContinue(clerk, next); await clerk.redirectWithAuth(next ?? config.home); };
+      const proceed = async () => { rememberContinue(clerk, next, config); await clerk.redirectWithAuth(next ?? config.home); };
+      const picking = () => skipsConsent(next, config) && pickTeam(clerk, root, proceed);
       try {
         await ensureOrganization(clerk);
-        if (skipsConsent(next, config) && await pickTeam(clerk, root, proceed)) return;
+        if (askName(clerk, root, async () => { if (!await picking()) await proceed(); })) return;
+        if (await picking()) return;
       }
       catch {
         mountExistingSession(clerk, config, root);

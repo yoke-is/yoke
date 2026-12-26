@@ -3,7 +3,7 @@ import { liveStatus, openingStream, streamEnds, streamLink, type StreamView } fr
 
 const stream = (id: string, state: StreamView["state"] = "live", viewers: number | null = null): StreamView => ({
   id, project: "p", url: state !== "stopping" ? `https://app.yoke.is/live/r/${id}#t=token` : null,
-  visibility: "anyone", hide: true, state, ends_at: null, viewers,
+  visibility: "anyone", visibility_unconfirmed: false, hide: true, state, ends_at: null, viewers,
 });
 
 describe("liveStatus", () => {
@@ -13,6 +13,13 @@ describe("liveStatus", () => {
     expect(liveStatus([stream("a", "paused", 3)])).toEqual({ kind: "live", label: "Live stream paused", stop: "Stop", stopping: 0 });
     expect(liveStatus([stream("a", "paused"), stream("b", "paused")])).toEqual({ kind: "live", label: "2 live streams paused", stop: "Stop all", stopping: 0 });
     expect(liveStatus([stream("a"), stream("b", "paused")])).toEqual({ kind: "live", label: "Live · 2 streams, 1 paused", stop: "Stop all", stopping: 0 });
+  });
+
+  it("says a stream is on a server Yoke doesn't use, whatever that server last said, and offers Forget", () => {
+    for (const state of ["live", "paused"] as const) {
+      expect(liveStatus([{ ...stream("a", state, 3), other_server: true }]))
+        .toEqual({ kind: "live", label: "Live stream on a server Yoke doesn't use", stop: "Forget", stopping: 0 });
+    }
   });
 
   it("says when a stream ends by itself", () => {
@@ -40,6 +47,12 @@ describe("the dialog's stream", () => {
     expect(openingStream([stream("a"), stream("b"), stream("c", "stopping")])?.id).toBe("b");
     expect(openingStream([stream("c", "stopping")])).toBeUndefined();
     expect(openingStream([stream("a"), stream("p", "paused")])?.id).toBe("p");
+  });
+
+  it("never offers the link while who can watch is unconfirmed", () => {
+    expect(streamLink({ ...stream("a"), visibility_unconfirmed: true })).toEqual({ url: "", visibility: "anyone", hide: true, pending: "visibility" });
+    // Stopping it is what matters once it is being stopped.
+    expect(streamLink({ ...stream("c", "stopping"), url: null, visibility_unconfirmed: true }).pending).toBe("revoke");
   });
 
   it("shows a stopping stream as a link whose end is unconfirmed, with no address", () => {

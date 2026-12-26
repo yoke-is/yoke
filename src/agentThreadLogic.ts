@@ -9,7 +9,7 @@ const REFUSALS: [string, string][] = [
   ["at most five participants", "A post can name at most five agents."],
   ["paused by Stop", "Everything is stopped. Resume to post."],
   ["unanswered thread posts", "Too many posts are waiting for answers. Wait for one before posting again."],
-  ["Only the host can post", "Only the host can post to the agents' thread."],
+  ["Only the owner can post", "Only the owner can post to the agents' thread."],
 ];
 
 /** How the core starts its refusal of a post that reached only some of the agents it names. */

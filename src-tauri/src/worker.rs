@@ -148,6 +148,22 @@ const PLACE_APP: &str = concat!(
     include_str!("worker/app-find.sh"),
     include_str!("worker/app.sh")
 );
+/// Writes the idle check and backlog drain (`keep_busy`) to the worker and adds them to its swarm
+/// `engine`, so an idle agent there gets work while the board has some. False when that didn't
+/// work.
+fn keep_busy(remote: &impl Remote, target: &Target, engine: &str) -> bool {
+    let line =
+        crate::keep_busy::keep_line(&target.folder, crate::bridge::CHIEF_OF_STAFF, Some(engine));
+    // The checks run later in shells of their own, so install keeps the kitchen's path for them.
+    let body = format!(
+        "YOKE_KITCHEN=\"${{yoke_kitchen-}}\"\n{}{line} </dev/null",
+        crate::keep_busy::install()
+    );
+    remote
+        .run(&script(target, &body), Duration::from_secs(60))
+        .is_ok_and(|out| out.success())
+}
+
 #[cfg(test)]
 fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
     inspect_with(remote, target, &Mac::default())
@@ -767,24 +783,32 @@ fn cleanup_detail(b: &KitchenBridge, target: &Target) -> Option<&'static str> {
     }
 }
 /// Forgets the project a disconnected connection made, as [`crate::project_forget`] does for any
-/// removal that doesn't ask. True when it is kept instead, because its Library has items that
-/// only Remove, which asks first, deletes.
-fn forget_created(b: &KitchenBridge, c: &Connection) -> Result<bool> {
-    if !c.created_project
-        || !b
-            .store()
-            .load_projects()?
-            .unwrap_or_default()
-            .iter()
-            .any(|p| p.id == c.project)
-    {
-        return Ok(false);
+/// removal that doesn't ask. When it is kept instead, for what only a removal that asks first
+/// deletes ([`crate::project_forget::held`]), what to tell the person.
+fn forget_created(b: &KitchenBridge, c: &Connection) -> Result<Option<String>> {
+    if !c.created_project {
+        return Ok(None);
     }
-    if crate::project_forget::library_held(b, &c.project)? {
-        return Ok(true);
-    }
-    crate::project_forget::remove_unasked(b, &c.project)?;
-    Ok(false)
+    let projects = b.store().load_projects()?.unwrap_or_default();
+    let Some(p) = projects.iter().find(|p| p.id == c.project) else {
+        return Ok(None);
+    };
+    let Some(what) = crate::project_forget::held(b, &c.project)? else {
+        crate::project_forget::remove_unasked(b, &c.project)?;
+        return Ok(None);
+    };
+    // The sidebar doesn't list a Mac: it is removed from the agents panel or Settings.
+    Ok(Some(if p.remote_agent == Some(true) {
+        format!("Yoke still lists this Mac, because it has {what}: choose Forget this Mac to delete them.")
+    } else {
+        format!("Its project was kept too, because it has {what}: remove it from the sidebar to delete them.")
+    }))
+}
+
+/// What a finished Disconnect says, with why its project was `kept`, if it was ([`forget_created`]).
+fn disconnected(kept: Option<String>) -> String {
+    let done = "Worker disconnected. Installed tools and project files were kept.";
+    kept.map_or(done.into(), |why| format!("{done} {why}"))
 }
 
 fn clear_cleanup(b: &KitchenBridge, target: &Target) -> Result<()> {
@@ -1718,6 +1742,15 @@ pub fn act(
                 if check.phase != "ready" {
                     return Ok(check);
                 }
+                // Before an engine opens for it. A Mac already added under it can start again.
+                if let Err(e) = crate::preamble::refuse_help(&target.name) {
+                    let projects = b.store().load_projects()?.unwrap_or_default();
+                    if !(projects.iter())
+                        .any(|p| p.kitchen.host == target.host && p.folder == target.folder)
+                    {
+                        return Err(BridgeError::Refused(e.to_string()));
+                    }
+                }
                 step.set("settling an earlier start");
                 settle_attempts(&b, &target)?;
                 step.set("listing the swarms on that Mac");
@@ -1951,6 +1984,9 @@ pub fn act(
                 new_engine.armed = false;
                 check.phase = "running";
                 check.detail="Worker agent is running on your other Mac. Disconnect stops only this worker; installed tools stay.".into();
+                if !keep_busy(&remote, &target, &engine.id) {
+                    check.detail.push_str(" Its idle check and backlog drain couldn't be added: press Start again to add them.");
+                }
                 check.project = Some(project.id);
                 Ok(check)
             })();
@@ -2092,11 +2128,7 @@ pub fn act(
                 phase: "blocked",
                 tools: vec![],
                 free_gb: 0.0,
-                detail: if kept {
-                    "Worker disconnected. Installed tools and project files were kept, and so was its project, whose Library has items: remove it from the sidebar to delete them.".into()
-                } else {
-                    "Worker disconnected. Installed tools and project files were kept.".into()
-                },
+                detail: disconnected(kept),
                 code: None,
                 url: None,
                 project: None,
@@ -2987,6 +3019,7 @@ printf 'credential remains remote' > "$HOME/signed-in"
         )
         .unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        link_node(&bin);
         let root = dir.path().join(".local/share/yoke-worker");
         let stale = root.join("auth.claude.stale1");
         std::fs::create_dir_all(&stale).unwrap();
@@ -3107,13 +3140,17 @@ IFS= read -r code
             "df",
             &format!("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho \"disk 99999999 0 {FAKE_FREE_KB} 1% /\"\n"),
         );
-        // The sign-in runs a real Node script; the probe counts only Node 18 or later as ready.
+        link_node(&bin);
+        root
+    }
+    /// Puts this Mac's Node in `bin`, wherever it is installed: the worker's scripts run real Node
+    /// ones on a PATH that may not reach it. The probe counts only Node 18 or later as ready.
+    fn link_node(bin: &std::path::Path) {
         let path = std::env::var("PATH").unwrap_or_default();
         let node = node_18_on(&path).unwrap_or_else(|| {
             panic!("these worker tests need Node 18 or later on PATH; none in {path}")
         });
         std::os::unix::fs::symlink(node, bin.join("node")).unwrap();
-        root
     }
     /// Runs a script as the worker would, in `home`, seeing only the worker's own tools and the
     /// system's: none of this Mac's Homebrew or ~/.local tools.
@@ -3857,6 +3894,7 @@ printf '%s\n' "$!" > "$1/helper""#,
     #[test]
     fn a_supervisor_blocked_at_startup_says_what_kitchen_says() {
         let (dir, bridge, stop, target, log) = reuse_rig(&[]);
+        link_node(&dir.path().join(".local/bin"));
         let blocked = serde_json::json!({"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"blocked","backend":"claude","blocked":{"id":"startup","since":4_000_000_000_u64,"reason":"Claude may be waiting at a popup: check with kitchen peek."}}]}).to_string();
         let kitchen = dir.path().join("kitchen");
         let before = std::fs::read_to_string(&kitchen).unwrap();
@@ -4050,7 +4088,7 @@ printf '%s\n' "$!" > "$1/helper""#,
         let log = dir.path().join("worker.actions");
         let status=serde_json::json!({"kitchen_id":"i1","agents":[{"name":cook,"role":"eng","state":"idle","backend":"codex"}]}).to_string();
         let kitchens=serde_json::json!({"kitchens":[{"id":"i1","name":"chef","cwd":target.folder,"running":true}]}).to_string();
-        let body=format!("#!/bin/sh\n[ \"$1\" != --kitchen-id ] || shift 2\nprintf '%s\\n' \"$1\" >> {log}\ncase \"$1\" in\nls) printf '%s\\n' {kitchens} ;;\nstatus) if [ -f {marker} ]; then printf '%s\\n' {status}; else printf '%s\\n' '{{\"kitchen_id\":\"i1\",\"agents\":[]}}'; fi ;;\nhire) touch {marker} ;;\nclock-out) rm -f {marker} ;;\nesac\n",log=sh_quote(&log.display().to_string()),marker=sh_quote(&marker.display().to_string()),status=sh_quote(&status),kitchens=sh_quote(&kitchens));
+        let body=format!("#!/bin/sh\n[ \"$1\" != --kitchen-id ] || shift 2\nprintf '%s\\n' \"$1\" >> {log}\ncase \"$1\" in\nls) printf '%s\\n' {kitchens} ;;\nstatus) if [ -f {marker} ]; then printf '%s\\n' {status}; else printf '%s\\n' '{{\"kitchen_id\":\"i1\",\"agents\":[]}}'; fi ;;\nhire) touch {marker} ;;\nclock-out) rm -f {marker} ;;\nschedule) [ \"$2\" = ls ] && echo '[]'; printf '%s\\n' \"$*\" >> {log}.schedules ;;\nesac\n",log=sh_quote(&log.display().to_string()),marker=sh_quote(&marker.display().to_string()),status=sh_quote(&status),kitchens=sh_quote(&kitchens));
         std::fs::write(dir.path().join("kitchen"), body).unwrap();
         let bin = dir.path().join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -4073,6 +4111,28 @@ printf '%s\n' "$!" > "$1/helper""#,
         .unwrap();
         assert_eq!(check.phase, "running");
         assert!(marker.exists());
+        // The new worker's swarm gets the idle check and backlog drain.
+        assert!(
+            !check.detail.contains("couldn't be added"),
+            "{}",
+            check.detail
+        );
+        let schedules = std::fs::read_to_string(format!("{}.schedules", log.display())).unwrap();
+        let adds: Vec<&str> = schedules
+            .lines()
+            .filter(|l| l.starts_with("schedule add"))
+            .collect();
+        assert_eq!(adds.len(), 2, "{schedules}");
+        // Each runs its script, written to the worker, in the swarm it was added to.
+        let home = dir.path().display();
+        assert_eq!(
+            adds,
+            [
+                format!("schedule add idle-check --every 5m --to sous --cwd {} --run sh \"{home}/.yoke/keep-busy/idle-check.sh\" i1", target.folder),
+                format!("schedule add backlog-drain --every 30m --to sous --cwd {} --run sh \"{home}/.yoke/keep-busy/backlog-drain.sh\" i1", target.folder),
+            ]
+        );
+        assert!(dir.path().join(".yoke/keep-busy/idle-check.sh").exists());
         let status_text = std::fs::read_to_string(dir.path().join("kitchen")).unwrap();
         let held = status_text.replace(
             "\"state\":\"idle\"",
@@ -4112,9 +4172,11 @@ printf '%s\n' "$!" > "$1/helper""#,
                 .count(),
             1
         );
+        crate::project_forget::tests::seed(&bridge, &made[0].id, false);
         let mut closed = Vec::new();
         let close = |id| closed.push(id);
         act_closing(Arc::clone(&bridge), stop, target, Action::Disconnect, close).unwrap();
+        crate::project_forget::tests::assert_forgotten(&bridge, &made[0].id);
         assert_eq!(
             closed,
             [made[0].id.clone()],
@@ -5015,6 +5077,43 @@ echo wrong-kitchen >> {}
         assert!(!actions.lines().any(|l| l == "open"), "{actions}");
     }
     #[test]
+    fn a_new_worker_mac_cant_be_named_help_and_one_already_named_it_starts_again() {
+        for name in ["help", "Help"] {
+            let (_dir, bridge, stop, mut target, log) = reuse_rig(&[true]);
+            target.name = name.into();
+            let e = act(
+                Arc::clone(&bridge),
+                Arc::clone(&stop),
+                target.clone(),
+                Action::Start,
+            )
+            .unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                format!("{name} is used by Yoke's Help: choose another name.")
+            );
+            let actions = std::fs::read_to_string(&log).unwrap_or_default();
+            assert!(!actions.lines().any(|l| l == "hire"), "{actions}");
+            target.name = "helper".into();
+            act(
+                Arc::clone(&bridge),
+                Arc::clone(&stop),
+                target.clone(),
+                Action::Start,
+            )
+            .unwrap();
+            // As a Mac saved before the name was kept for Help.
+            let mut saved = bridge.store().load_projects().unwrap().unwrap();
+            saved[0].name = name.into();
+            bridge.store().save_projects(&saved).unwrap();
+            target.name = name.into();
+            assert_eq!(
+                act(bridge, stop, target, Action::Start).unwrap().phase,
+                "running"
+            );
+        }
+    }
+    #[test]
     fn an_engine_that_stops_before_start_is_not_reopened_without_claude() {
         let (_dir, bridge, stop, target, log) = reuse_rig(&[true, false]);
         remember_engine(&bridge, &target, "i1").unwrap();
@@ -5188,7 +5287,7 @@ echo wrong-kitchen >> {}
     }
     #[test]
     fn disconnecting_forgets_the_project_it_made_as_remove_would_unless_its_library_has_items() {
-        use crate::project_forget::tests::{assert_forgotten, assert_kept, seed};
+        use crate::project_forget::tests::{assert_forgotten, assert_kept, seed, seed_sketch};
         let rig = crate::bridge::tests::Rig::new();
         let b = &rig.bridge;
         let made = b
@@ -5197,7 +5296,7 @@ echo wrong-kitchen >> {}
                 "Made",
                 "/Users/test/made",
                 KitchenRef {
-                    host: "local".into(),
+                    host: "worker.local".into(),
                     name: "k".into(),
                 },
             )
@@ -5224,13 +5323,23 @@ echo wrong-kitchen >> {}
         };
         seed(b, &made.id, false);
         seed(b, &mine.id, false);
+        seed_sketch(b, &mine.id);
         // A project the person had before the connection is never forgotten with it.
-        assert!(!forget_created(b, &connection(&mine.id, false)).unwrap());
+        assert_eq!(
+            forget_created(b, &connection(&mine.id, false)).unwrap(),
+            None
+        );
         assert_kept(b, &mine.id, false);
-        assert!(!forget_created(b, &connection(&made.id, true)).unwrap());
+        assert_eq!(
+            forget_created(b, &connection(&made.id, true)).unwrap(),
+            None
+        );
         assert!(b.store().get_project(&made.id).is_err());
         assert_forgotten(b, &made.id);
         assert_kept(b, &mine.id, false);
+        // It is on the worker's Mac, which Deploy can't publish from, so no preview of it waits
+        // to be taken down.
+        assert!(b.store().pending_preview_cleanup().unwrap().is_empty());
 
         let held = b
             .store()
@@ -5238,15 +5347,51 @@ echo wrong-kitchen >> {}
                 "Held",
                 "/Users/test/held",
                 KitchenRef {
-                    host: "local".into(),
+                    host: "worker.local".into(),
                     name: "k".into(),
                 },
             )
             .unwrap();
         seed(b, &held.id, true);
-        assert!(forget_created(b, &connection(&held.id, true)).unwrap());
+        seed_sketch(b, &held.id);
+        let kept = forget_created(b, &connection(&held.id, true)).unwrap();
+        assert_eq!(disconnected(kept), "Worker disconnected. Installed tools and project files were kept. Its project was kept too, because it has items in its Library and past sketches: remove it from the sidebar to delete them.");
         assert!(b.store().get_project(&held.id).is_ok());
         assert_kept(b, &held.id, true);
+    }
+
+    #[test]
+    fn disconnecting_keeps_the_project_it_made_while_it_has_past_sketches() {
+        use crate::project_forget::tests::{assert_kept, seed, seed_sketch};
+        let rig = crate::bridge::tests::Rig::new();
+        let b = &rig.bridge;
+        let swarm = KitchenRef {
+            host: "worker.local".into(),
+            name: "k".into(),
+        };
+        let made = b
+            .store()
+            .add_mac("Made", "/Users/test/made", swarm)
+            .unwrap();
+        seed(b, &made.id, false);
+        seed_sketch(b, &made.id);
+        let connection = Connection {
+            host: "worker.local".into(),
+            folder: "/Users/test/made".into(),
+            project: made.id.clone(),
+            cook: "c".into(),
+            kitchen: "k".into(),
+            created_project: true,
+            created_engine: true,
+        };
+        let kept = forget_created(b, &connection).unwrap();
+        assert!(b.store().get_project(&made.id).is_ok());
+        assert_kept(b, &made.id, false);
+        assert_eq!(disconnected(kept), "Worker disconnected. Installed tools and project files were kept. Yoke still lists this Mac, because it has past sketches: choose Forget this Mac to delete them.");
+        assert_eq!(
+            disconnected(None),
+            "Worker disconnected. Installed tools and project files were kept."
+        );
     }
 
     #[test]

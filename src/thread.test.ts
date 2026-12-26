@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, oldestWaiting, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
+import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, oldestWaiting, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey, drawnPlaces, goneFrom } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -300,6 +300,19 @@ describe("turns", () => {
       });
     });
 
+    it("drops an earlier version's notice that no reviewer came, and keeps the answer it was about", () => {
+      const gone = "<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.";
+      const shown = turns([
+        sent,
+        reply("A.md", 5, "_Shown before review._\n\nDone."),
+        reply("review-a.md", 6, `${gone}\n\n<!-- yoke:reviews A.md -->`),
+        { type: "posted", id: "P1", at: 7, file: "p.md", text: "_Shown before review._\n\nDeployed." },
+        { type: "posted", id: "reviewp", at: 8, file: "review-p.md", text: `${gone}\n\nReply check for msg-P1.` },
+        { type: "posted", id: "P2", at: 9, file: "q.md", text: "Unreviewed: its reviewer is unavailable. That is the text dana saw." },
+      ]);
+      expect(shown.flatMap((t) => t.replies.map((r) => stripMarkers(r.text)))).toEqual(["Done.", "Deployed.", "Unreviewed: its reviewer is unavailable. That is the text dana saw."]);
+    });
+
     it("folds an edit of a posted message into that message", () => {
       const out = turns([
         { type: "posted", id: "P1", at: 3, file: "p.md", text: "_Shown before review._\n\nDeployed." },
@@ -352,6 +365,47 @@ describe("turns", () => {
     // A poll that predates the cancel keeps it.
     const cancel: ChatEvent = { type: "cancelled", id: "A", at: 5 };
     expect(mergePolled([sent], [sent, cancel]).thread).toEqual([sent, cancel]);
+  });
+
+  it("drops an answer deleted on the project's server, and keeps the others", () => {
+    const answer = (n: string): ChatEvent => ({ type: "reply", id: "a", at: 2, file: `server:${n}`, seq: null, is_final: true, text: n });
+    const all: ChatEvent[] = [{ type: "sent", id: "a", at: 1, text: "how?", to: "I", label: "AP" }, answer("gone"), answer("kept"), { type: "cancelled", id: "a/server:gone", at: 4, deleted: true }];
+    expect(turns(all).map((t) => t.replies.map((r) => r.text))).toEqual([["kept"]]);
+  });
+
+  it("drops a reviewer's edit of a Concierge post with the post, or on its own", () => {
+    const post = (id: string, text: string): ChatEvent => ({ type: "posted", id, at: 1, file: `${id}.md`, text });
+    const shownFirst = "_Shown before review._\n\nas posted";
+    const both = [post("p", shownFirst), post("e", "_Reviewer edit: shorter_\n\nas edited\n\nReply check for msg-p.")];
+    const without = (id: string): ChatEvent[] => [...both, { type: "cancelled", id, at: 4, deleted: true }];
+    const shown = (events: ChatEvent[]) => turns(events).map((t) => t.replies.map((r) => r.text));
+    expect(shown(both)[0][0]).toContain("as edited");
+    expect(shown(without("e"))).toEqual([[shownFirst]]);
+    expect(shown(without("p"))).toEqual([]);
+    expect(both.map(goneFrom(without("p")))).toEqual([true, true]);
+    expect(both.map(goneFrom(without("e")))).toEqual([false, true]);
+    // The deleted edit isn't drawn as the post it corrected.
+    expect(drawnPlaces(without("e")).map((d) => d.edit)).toEqual([false, false, false]);
+  });
+
+  it("keeps a message answered whose answer was deleted on the project's server", () => {
+    const sent: ChatEvent = { type: "sent", id: "a", at: 1, text: "how?", to: "I", label: "AP" };
+    const answer: ChatEvent = { type: "reply", id: "a", at: 2, file: "r1.md", seq: 0, is_final: true, text: "a secret" };
+    const all = turns([sent, answer, { type: "cancelled", id: "a/r1.md", at: 9, deleted: true }]);
+    expect(all[0].replies).toEqual([]);
+    expect(waitState(all[0], 20 * 60_000)).toBe("answered");
+    expect(oldestWaiting(all, "I", 20 * 60_000)).toBe(null);
+    expect(canDelete(all, HOST, 100)).toBe(false);
+    // One that only said it was under way answered nothing.
+    const under = turns([sent, { ...answer, is_final: false }, { type: "cancelled", id: "a/r1.md", at: 9, deleted: true }]);
+    expect(under[0].answered).toBe(false);
+  });
+
+  it("drops a reviewer's edit of an answer with the answer", () => {
+    const reply = (file: string, text: string): ChatEvent => ({ type: "reply", id: "a", at: 2, file, seq: 0, is_final: true, text });
+    const events: ChatEvent[] = [{ type: "sent", id: "a", at: 1, text: "how?", to: "I", label: "AP" }, reply("r1.md", "_Shown before review._\n\na secret"), reply("r2.md", "_Reviewer edit: shorter_\n\nthe secret\n\n<!-- yoke:reviews r1.md -->"), { type: "cancelled", id: "a/r1.md", at: 9, deleted: true }];
+    expect(turns(events).map((t) => t.replies)).toEqual([[]]);
+    expect(events.slice(0, 3).map(goneFrom(events))).toEqual([false, true, true]);
   });
 
   it("drops a message its sender deleted, for everyone, and only that one", () => {
@@ -553,6 +607,14 @@ describe("queuedBehind", () => {
   it("doesn't blame a request the lead already handed off", () => {
     const receipt: ChatEvent = { type: "reply", id: "b", at: 2, file: "b.1.md", seq: 1, is_final: false, text: "<!-- yoke:front-desk-receipt -->\nHanded to Build" };
     expect(queuedBehind(turns([sent("b", 2), receipt, sent("c", 3, sam)]), mine("c", 3), sam, 10)).toBeNull();
+    // Back with the lead only after Sam's was sent, it is behind Sam's.
+    const found: ChatEvent = { type: "reply", id: "b", at: 4, file: "found.md", seq: null, is_final: false, text: "Found it", from: "researcher-1" };
+    expect(queuedBehind(turns([sent("b", 2), receipt, sent("c", 3, sam), found]), mine("c", 3), sam, 10)).toBeNull();
+    expect(queuedBehind(turns([sent("b", 2), receipt, found, sent("c", 5, sam)]), mine("c", 5), sam, 10)?.id).toBe("b");
+    // Its ten minutes count from the findings.
+    const late = [sent("b", 2), receipt, { ...found, at: 15 * MIN }, sent("c", 16 * MIN, sam)];
+    expect(queuedBehind(turns(late), mine("c", 16 * MIN), sam, 17 * MIN)?.id).toBe("b");
+    expect(queuedBehind(turns(late), mine("c", 16 * MIN), sam, 26 * MIN)).toBeNull();
   });
 
   it("doesn't blame a stale message: one past the 10 minutes the thread calls slow, or one the agent has moved past", () => {
@@ -1056,9 +1118,23 @@ describe("oldestWaiting", () => {
     ];
     expect(oldestWaiting(turns(events), "Y", now)).toBe(45 * 60_000);
   });
+  it("doesn't count a message a researcher is on, until its findings leave the lead to answer", () => {
+    const note = (file: string, more: object) => ({ type: "reply", id: "asked", at: 1, file, seq: null, is_final: false, ...more }) as ChatEvent;
+    const passed = [sent("asked", 0), note("asked.1.md", { text: "<!-- yoke:front-desk-receipt -->@researcher-1 is on it." })];
+    expect(oldestWaiting(turns(passed), "Y", now)).toBeNull();
+    const found = [...passed, note("found.md", { text: "A test timed out.", from: "researcher-1" })];
+    expect(oldestWaiting(turns(found), "Y", now)).toBe(now);
+    // The lead's own ten minutes start with the findings.
+    const late = [...passed, note("found.md", { text: "A test timed out.", from: "researcher-1", at: now - 1 })];
+    expect(waitState(turns(late)[0]!, now)).toBe("working");
+    expect(waitState(turns(late)[0]!, now + 10 * 60_000)).toBe("slow");
+  });
   it("is null when nothing waits, and leaves out a message left a day ago", () => {
     expect(oldestWaiting([], "Y", now)).toBeNull();
     expect(oldestWaiting(turns([sent("old", 0)]), "Y", 25 * 3600_000)).toBeNull();
+    // Asked for again by a person since, it waits once more, as long as it has.
+    const again = { type: "asked_again", id: "old", at: 24.5 * 3600_000, resent: false, ticket: "t1" } as ChatEvent;
+    expect(oldestWaiting(turns([sent("old", 0), again]), "Y", 25 * 3600_000)).toBe(25 * 3600_000);
   });
 });
 
@@ -1097,6 +1173,9 @@ describe("Yoke's notes that a message didn't get through", () => {
     const shown = reply("m0", true, { text: "_Shown before review._\n\nThe tests pass." });
     const edit = reply("m0", true, { file: "edit.md", text: "_Reviewer edit: shorter_\n\nTests pass.\n\n<!-- yoke:reviews m0.true.md -->" });
     expect(waiting(other, sent("m1", "fern"), shown, idle("m1"), edit)).toBe(1);
+    // Nor is an earlier version's notice that no reviewer came.
+    const gone = reply("m0", true, { file: "gone.md", text: "<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.\n\n<!-- yoke:reviews m0.true.md -->" });
+    expect(waiting(other, sent("m1", "fern"), shown, idle("m1"), gone)).toBe(1);
   });
 
   it("keeps a message whose ticket was cut short waiting after its agent answers another", () => {
@@ -1141,5 +1220,28 @@ describe("Yoke's notes that a message didn't get through", () => {
     expect(waiting(...all, sent("n0", "fern", { group_id: "h" }), ...notes, idle("n0"))).toBe(2);
     const posts = [request("r0", "fern", { thread: "t" }), request("r1", "basil", { thread: "t" })];
     expect(waiting(...posts, lost("r0"), lost("r1"))).toBe(1);
+  });
+});
+
+describe("an earlier version's notice that no reviewer came, after the viewer answered", () => {
+  const gone = "<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.";
+  const question = `${NEEDS_ANSWER_MARKER}\n_Shown before review._\n\nMerge it?`;
+  const mine = (id: string, at: number): ChatEvent => ({ type: "sent", id, at, text: "go", to: "p", label: "AD" });
+  it.each<[string, ChatEvent[]]>([
+    ["a reply", [
+      mine("m", 1),
+      { type: "reply", id: "m", at: 2, file: "m.md", seq: null, is_final: true, text: question },
+      mine("yes", 3),
+      { type: "reply", id: "m", at: 4, file: "review-h.md", seq: null, is_final: true, text: `${gone}\n\n<!-- yoke:reviews m.md -->` },
+    ]],
+    ["a post", [
+      { type: "posted", id: "P", at: 2, file: "p.md", text: question },
+      mine("yes", 3),
+      { type: "posted", id: "reviewh", at: 4, file: "review-h.md", text: `${gone}\n\nReply check for msg-P.` },
+    ]],
+  ])("doesn't ask %s's question again", (_, events) => {
+    expect(waitingAsks(events, HOST, new Set())).toEqual([]);
+    // Without the answer it still waits, once.
+    expect(waitingAsks(events.filter((e) => e.id !== "yes"), HOST, new Set())).toHaveLength(1);
   });
 });

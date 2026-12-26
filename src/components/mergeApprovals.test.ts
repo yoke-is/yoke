@@ -24,12 +24,13 @@ vi.mock("../chat", () => ({
   beadTitle: (p: string, id: string) => (world.beads[p] as Bead[] | undefined)?.find((b) => b.id === id)?.title,
   beadPriority: (p: string, id: string) => (world.beads[p] as Bead[] | undefined)?.find((b) => b.id === id)?.priority,
 }));
-vi.mock("./hands", () => ({ handsCount: () => world.hands.length, handsTaskIds: () => new Set(world.hands), handsSection: () => null, markTaskHandled: (_p: string, id: string) => (world.hands.includes(id) ? world.handled : null) }));
+vi.mock("./hands", () => ({ handledTaskIds: () => new Set<string>(), handsCount: () => world.hands.length, handsTaskIds: () => new Set(world.hands), handsSection: () => null, markTaskHandled: (_p: string, id: string) => (world.hands.includes(id) ? world.handled : null) }));
 vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => ((world.beads[p] ?? []) as Bead[]).filter((b) => b.labels.includes("needs-you")).map((b) => b.id) }));
 vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), ownHandles: () => [], selfHandles: () => [] }));
 const card = vi.hoisted(() => ({ openInboxCard: vi.fn() }));
 vi.mock("./inboxCard", () => card);
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: () => false }));
+vi.mock("../statusLights", () => ({ lightOf: () => null, lightBesidesInbox: () => null }));
 vi.mock("../room", () => ({ heldRequests: () => [], answerHeld: vi.fn() }));
 
 const bead = (id: string, title: string, priority = 2): Bead => ({ id, title, description: "", status: "blocked", issue_type: "task", priority, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });

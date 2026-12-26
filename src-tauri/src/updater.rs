@@ -255,7 +255,34 @@ pub async fn update_restart<R: Runtime>(
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
-    app.restart()
+    let bundle = std::env::current_exe().ok().and_then(|exe| bundle_of(&exe));
+    match bundle.map(|b| reopen_after(std::process::id(), &b, OPEN).spawn()) {
+        Some(Ok(_)) => app.exit(0),
+        _ => app.restart(),
+    }
+    Ok(())
+}
+
+const OPEN: &str = "/usr/bin/open";
+
+/// Opens `app` with `open` once process `pid` has quit. `AppHandle::restart` opens the new copy
+/// while the old one still runs; the Dock then has two Yokes, and gives the new one an icon of
+/// its own at the end instead of the one the person keeps there.
+fn reopen_after(pid: u32, app: &Path, open: &str) -> Command {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    // A second try, in case macOS still counts the old copy as running.
+    const WAIT: &str = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.1; done
+"$2" -g "$3" || { sleep 1; "$2" -g "$3"; }"#;
+    let mut sh = Command::new("/bin/sh");
+    sh.args(["-c", WAIT, "sh", &pid.to_string(), open])
+        .arg(app)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        // Outlives the app's own process group.
+        .process_group(0);
+    sh
 }
 
 /// Download and vet a release newer than this app, unless it is the one already staged.
@@ -482,6 +509,36 @@ mod tests {
         );
         assert_eq!(p("/repo/src-tauri/target/debug/yoke"), None);
         assert_eq!(p("/yoke"), None);
+    }
+
+    #[test]
+    fn the_updated_app_opens_only_once_the_old_copy_has_quit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("yoke-reopen-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Stands in for `open`: refuses the first time, and notes what it was asked each time.
+        let (open, opened) = (dir.join("open"), dir.join("opened"));
+        let script = "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/opened\"\n[ $(wc -l < \"$(dirname \"$0\")/opened\") -gt 1 ]\n";
+        std::fs::write(&open, script).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut old = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let app = Path::new("/Applications/My Yoke.app");
+        let mut waiting = reopen_after(old.id(), app, open.to_str().unwrap())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        let early = opened.exists();
+        old.kill().unwrap();
+        old.wait().unwrap();
+        assert!(!early, "opened while the old copy was still running");
+        assert!(waiting.wait().unwrap().success());
+        assert_eq!(
+            std::fs::read_to_string(&opened).unwrap(),
+            "-g /Applications/My Yoke.app\n-g /Applications/My Yoke.app\n"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

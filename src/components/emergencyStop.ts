@@ -7,8 +7,8 @@ let dismiss: (() => void) | undefined;
 /** Close a stale confirmation when the keyboard or another device has already stopped work. */
 export function dismissEmergencyStop() { dismiss?.(); }
 
-/** The click path asks once; the native modal keeps focus and blocks the background. */
+/** ⌘⇧. and the app menu's Emergency Stop… ask once; the native modal keeps focus and blocks the background. */
 export function confirmEmergencyStop(onStop: () => void) {
-  const from = document.querySelector<HTMLElement>(".stop-act");
+  const from = document.activeElement as HTMLElement | null;
   dismiss = confirmDialog({ look: "emergency-stop", art: illustration, title: "Stop all agent work?", yes: "Stop everything", from, act: onStop }) ?? dismiss;
 }
