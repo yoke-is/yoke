@@ -4,6 +4,8 @@ import { boardView, openBead, stopBoard } from "./board";
 
 const project = { id: "p", name: "Project", folder: "/project", kitchen: { host: "local", name: "project" } };
 const task = { id: "demo-1", title: "A task", status: "open", issue_type: "task", assignee: null, labels: [], dependencies: [] };
+const app = vi.hoisted(() => ({ state: { joined: { access: "viewer" } } }));
+vi.mock("./app", () => app);
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 async function setup(over = {}, fail = false, guest = false) {
   let bead = { ...task, ...over };
@@ -24,7 +26,7 @@ async function setup(over = {}, fail = false, guest = false) {
   await vi.waitFor(() => expect(el.querySelector(".card, .epic")).not.toBeNull());
   await openBead("demo-1");
   await vi.waitFor(() => expect(el.querySelector(".drawer .arci-rows")).not.toBeNull());
-  return { el, call, tell, start: () => el.querySelector<HTMLButtonElement>("button.start-task")! };
+  return { el, call, tell, setTask: (over: Record<string, unknown>) => { bead = { ...bead, ...over }; }, start: () => el.querySelector<HTMLButtonElement>("button.start-task")! };
 }
 
 it("Start now is greyed while nobody is Responsible, and says to pick someone", async () => {
@@ -100,7 +102,53 @@ it.each([{ assignee: "cook", status: "in_progress" }, { assignee: "cook", status
 });
 
 it("explains that only the host can start a shared task", async () => {
+  app.state.joined.access = "viewer";
   const { start, el } = await setup({}, false, true);
   expect(start().disabled).toBe(true);
-  expect(el.textContent).toContain("Only the project owner can start this task");
+  expect(el.textContent).toContain("Only an Admin can start this task");
+});
+
+it.each([null, "eng1"])("an invited Owner starts a shared task through the host (Responsible: %s)", async (assignee) => {
+  app.state.joined.access = "owner";
+  const { start, call, tell, el } = await setup({ assignee }, false, true);
+  await vi.waitFor(() => expect(start()?.disabled).toBe(false));
+  start().click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("guest_start_task", { id: "p", bead: "demo-1" }));
+  expect(call.mock.calls.some(([cmd]) => cmd === "bead_write")).toBe(false);
+  expect(tell).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(el.textContent).toContain("Asked the Concierge to start task-1"));
+  expect(el.querySelector('[data-column="backlog"] [data-bead="demo-1"]')).not.toBeNull();
+});
+
+it("keeps an Owner's Start disabled through the reply and until the task starts", async () => {
+  app.state.joined.access = "owner";
+  const { start, call, el, setTask } = await setup({}, false, true);
+  const original = call.getMockImplementation()!;
+  let accept!: () => void;
+  call.mockImplementation(((cmd: string, args?: Record<string, unknown>) => cmd === "guest_start_task"
+    ? new Promise<void>((resolve) => { accept = resolve; }) : original(cmd, args)) as never);
+  await vi.waitFor(() => expect(start().disabled).toBe(false));
+  start().click();
+  await vi.waitFor(() => expect(call.mock.calls.filter(([cmd]) => cmd === "guest_start_task")).toHaveLength(1));
+  expect(start().disabled).toBe(true);
+  start().click();
+  expect(call.mock.calls.filter(([cmd]) => cmd === "guest_start_task")).toHaveLength(1);
+  accept();
+  await vi.waitFor(() => expect(el.textContent).toContain("Asked the Concierge"));
+  expect(start().disabled).toBe(true);
+  expect(start().textContent).toBe("Start requested");
+  start().click();
+  expect(call.mock.calls.filter(([cmd]) => cmd === "guest_start_task")).toHaveLength(1);
+  setTask({ status: "in_progress", assignee: "eng1" });
+  await vi.waitFor(() => expect(start()).toBeNull(), { timeout: 6000 });
+  setTask({ status: "open" });
+  await vi.waitFor(() => expect(start()?.disabled).toBe(false), { timeout: 6000 });
+}, 20_000);
+
+it.each(["viewer", "collaborator", "lead"])("%s cannot start a shared task", async (access) => {
+  app.state.joined.access = access;
+  const { start, call } = await setup({}, false, true);
+  expect(start().disabled).toBe(true);
+  start().click();
+  expect(call.mock.calls.some(([cmd]) => cmd === "guest_start_task")).toBe(false);
 });

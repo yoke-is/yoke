@@ -520,6 +520,7 @@ class Board {
       // card shows that can change while the list doesn't needs its key here or a `tickAges` read.
       const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || deferredKey(beads) !== this.drawnDeferred || this.leasesKey() !== this.drawnLeases || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
+      for (const id of this.requestedStarts) if (!beads.some((b) => b.id === id && b.status === "open")) this.requestedStarts.delete(id);
       if (!this.room) keepList(this.project, beads);
       this.stale = false;
       this.error = null;
@@ -670,7 +671,8 @@ class Board {
       this.call<{ host?: unknown; people?: unknown; choices?: unknown; chosen?: unknown; chosen_ids?: unknown; defaults?: unknown; project?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
       import("./app").then((m) => m.state?.joined?.find((v) => v.room === this.project.id)?.access, () => undefined),
     ]);
-    const before = JSON.stringify([this.roomAccountable, this.accountable]);
+    const before = JSON.stringify([this.roomAccountable, this.accountable, this.roomOwner]);
+    this.roomOwner = access === "owner";
     if (!sent || typeof sent.host !== "string" || !Array.isArray(sent.people)) this.roomAccountable = null;
     else {
       const people = sent.people.filter((n): n is string => typeof n === "string");
@@ -684,7 +686,7 @@ class Board {
         this.accountable = picks;
       }
     }
-    return JSON.stringify([this.roomAccountable, this.accountable]) !== before;
+    return JSON.stringify([this.roomAccountable, this.accountable, this.roomOwner]) !== before;
   }
 
   /** Tasks whose assignee is being saved: their picker waits, so the one before is always what bd holds. */
@@ -2714,8 +2716,10 @@ class Board {
     return why ? h("p", { class: "muted start-availability", role: "status" }, why) : null;
   }
 
-  /** Tasks whose Start now is moving them to In progress, so a second press waits for the first. */
+  /** Tasks whose Start request is in flight, so a second press waits for the first. */
   private readonly starting = new Set<string>();
+  private readonly requestedStarts = new Set<string>();
+  private roomOwner = false;
 
   /** Who has the task, and for an unassigned one a way to start it. */
   private assigneeRow(b: Bead, worker?: Worker): Node | string {
@@ -2729,6 +2733,9 @@ class Board {
       const start = this.startRow(b);
       return h("div", { class: "assignee-row" }, pick, start);
     }
+    if (this.room && b.status === "open" && b.issue_type !== "epic" && !this.onCards.get(b.id)?.length) {
+      return h("div", { class: "assignee-row" }, worker ? taskAgent(worker, b.assignee ?? undefined) : b.assignee || nobody(), this.startRow(b));
+    }
     if (b.assignee && (worker || this.roster().some((name) => name.toLowerCase() === b.assignee?.trim().toLowerCase()))) {
       return worker ? taskAgent(worker, b.assignee) : h("span", { class: "task-agent" }, b.assignee);
     }
@@ -2737,15 +2744,14 @@ class Board {
     return this.startRow(b);
   }
 
-  /** Start now moves a task to In progress. A task can't go In progress until someone is
-   *  Responsible for it, so until then the button is greyed and says why. */
+  /** The host starts an assigned task; an invited Admin asks the host's Concierge to start it. */
   private startRow(b: Bead): Node {
-    const why = this.room ? callOwner("Only the project owner can start this task.") : b.assignee?.trim() ? "" : NOBODY_RESPONSIBLE;
-    const start = h("button", { type: "button", class: "start-task btn primary" }, "Start now");
-    start.disabled = !!why || this.starting.has(b.id);
+    const why = this.room ? (this.roomOwner ? "" : "Only an Admin can start this task.") : b.assignee?.trim() ? "" : NOBODY_RESPONSIBLE;
+    const start = h("button", { type: "button", class: "start-task btn primary" }, this.requestedStarts.has(b.id) ? "Start requested" : "Start now");
+    start.disabled = !!why || this.starting.has(b.id) || this.requestedStarts.has(b.id);
     if (why) start.title = why;
     start.addEventListener("click", async () => {
-      if (this.starting.has(b.id)) return;
+      if (this.starting.has(b.id) || this.requestedStarts.has(b.id)) return;
       const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
       if (columnOf(b, byId) === "blocked") {
         this.toast(`Can't start ${this.label(b)}: ${blockedWhy(b, byId)}.`);
@@ -2755,7 +2761,13 @@ class Board {
       this.starting.add(b.id);
       this.render();
       try {
-        await this.move(b, "in_progress");
+        if (this.room) {
+          await this.call("guest_start_task", { id: this.project.id, bead: b.id });
+          this.requestedStarts.add(b.id);
+          this.toast(`Asked the Concierge to start ${this.label(b)}. It shows In progress once its work starts.`);
+        } else await this.move(b, "in_progress");
+      } catch (e) {
+        this.toast(`Start request for ${this.label(b)}: ${plainWords(this.call, e)}`);
       } finally {
         this.starting.delete(b.id);
         this.render();

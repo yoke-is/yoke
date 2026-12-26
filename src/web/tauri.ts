@@ -374,6 +374,12 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = null;
         break;
       }
+      case 'guest_start_task': {
+        const destination = commandRoom(args.id);
+        if (!destination) throw new Error('Open a project first.');
+        result = await destination.startTask(String(args.bead));
+        break;
+      }
       case 'owner_agent_ask': {
         const destination = commandRoom(args.id);
         if (!destination) throw new Error('Open a project first.');

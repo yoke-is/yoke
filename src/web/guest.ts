@@ -13,6 +13,7 @@ import { isCanvasCursor, isCanvasCursorFromHost, isCanvasPart } from '../canvas/
 
 const HOST_ASK_TIMEOUT = 20_000;
 const HOST_NO_ANSWER = "The owner's Yoke didn't answer. It has to be open and online for this; try again.";
+const START_NO_ANSWER = "The owner's Yoke didn't answer, so the start request may still have gone. Check the task and chat before starting it again.";
 const MEMBER_OWNER_ONLY = "Only an Admin can see who's here.";
 type AskAck = { status?: unknown; reply?: unknown; error?: unknown };
 /** A connection that ends this soon after the host was told something may have lost it. */
@@ -89,7 +90,7 @@ export class GuestRoom {
   private heartbeat?: ReturnType<typeof setInterval>; private heard = 0; private sent = new Set<string>();
   private frames = Promise.resolve(); private inbox: { ws: WebSocket; data: string }[] = []; private rejoin = false; private recovered = false;
   /** What this person asked the host's app and it hasn't answered. */
-  private asks = new Map<string, { owner: boolean; answered: (ack?: AskAck) => void; fail: (why: Error) => void }>();
+  private asks = new Map<string, { owner: boolean; noAnswer: string; answered: (ack?: AskAck) => void; fail: (why: Error) => void }>();
   private library = new LibraryAsks();
   private dmRelay = false; private readsLost = false;
   private canvasParts: Part[] = [];
@@ -443,6 +444,15 @@ export class GuestRoom {
       unreadable: "The owner's Yoke didn't send a readable member list. Try again." });
   }
 
+  /** Start a shared task; a missing confirmation must not invite a duplicate request. */
+  async startTask(bead: string): Promise<void> {
+    await this.askHost({ do: 'start_task', bead }, value => value === 'task_started' ? true : undefined,
+      { owner: true, ownerOnly: "Only an Admin can start a task.", noAnswer: START_NO_ANSWER,
+        tooOld: "The owner's Yoke needs an update before an Admin can start a task.",
+        failed: "The owner's Yoke couldn't start this task. Check the task and chat before starting it again.",
+        unreadable: "The owner's Yoke didn't confirm the start request. Check the task before trying again." });
+  }
+
   /** Joins public channel `channel`, or leaves it, which undoes it (`set_joined` in guest.rs). */
   async setJoined(channel: string, join: boolean) {
     // The relay carries no ask of a Viewer's.
@@ -456,14 +466,15 @@ export class GuestRoom {
   }
 
   /** Asks the host's app to do `ask` for this person and gives what `read` makes of its answer,
-   *  sealed with a key only the two hold. `owner`: the host does it only for an Owner. */
-  private async askHost<T>(ask: object, read: (answer: any) => T | undefined, { owner = false, tooOld, failed, unreadable }: { owner?: boolean; tooOld: string; failed: string; unreadable: string }): Promise<T> {
+   *  sealed with a key only the two hold. `owner`: the host does it only for an Admin. */
+  private async askHost<T>(ask: object, read: (answer: any) => T | undefined, { owner = false, ownerOnly = MEMBER_OWNER_ONLY, noAnswer, tooOld, failed, unreadable }: { owner?: boolean; ownerOnly?: string; noAnswer?: string; tooOld: string; failed: string; unreadable: string }): Promise<T> {
+    const unanswered = noAnswer ?? HOST_NO_ANSWER;
     if (!await this.save() || this.stopped) throw new RoomChangedError();
-    if (owner && this.record.access !== 'owner') throw new Error(MEMBER_OWNER_ONLY);
+    if (owner && this.record.access !== 'owner') throw new Error(ownerOnly);
     const key = parseKey(this.record.key);
     if (!this.record.admitted || this.waiting() || !key) throw new Error('Wait for the owner to let you in first.');
     const socket = this.socket;
-    if (!this.connected || this.removed || !this.host || socket?.readyState !== WebSocket.OPEN) throw new Error(HOST_NO_ANSWER);
+    if (!this.connected || this.removed || !this.host || socket?.readyState !== WebSocket.OPEN) throw new Error(unanswered);
     const id = crypto.randomUUID().replace(/-/g, '');
     const replyKey = crypto.getRandomValues(new Uint8Array(32));
     const request = new TextEncoder().encode(JSON.stringify({ ask, reply: encodeBytes(replyKey) }));
@@ -472,7 +483,7 @@ export class GuestRoom {
       const end = () => { this.asks.delete(id); clearTimeout(timer); };
       const fail = (why: Error) => { end(); reject(why); };
       const answered = (ack?: AskAck) => {
-        if (!this.record.admitted || (owner && this.record.access !== 'owner')) return fail(new Error(owner ? MEMBER_OWNER_ONLY : HOST_NO_ANSWER));
+        if (!this.record.admitted || (owner && this.record.access !== 'owner')) return fail(new Error(noAnswer ?? (owner ? ownerOnly : HOST_NO_ANSWER)));
         if (ack?.status === 'refused' || ack?.status === 'failed') {
           const reason = typeof ack.error === 'string' ? ack.error : '';
           return fail(new Error(reason.startsWith('not a message')
@@ -490,16 +501,16 @@ export class GuestRoom {
         end();
         resolve(result);
       };
-      const timer = setTimeout(() => fail(new Error(HOST_NO_ANSWER)), HOST_ASK_TIMEOUT);
-      this.asks.set(id, { owner, answered, fail });
+      const timer = setTimeout(() => fail(new Error(unanswered)), HOST_ASK_TIMEOUT);
+      this.asks.set(id, { owner, noAnswer: unanswered, answered, fail });
       try { socket.send(JSON.stringify({ v: 1, type: 'send', body })); }
-      catch { fail(new Error(HOST_NO_ANSWER)); }
+      catch { fail(new Error(unanswered)); }
     });
   }
 
-  /** Ends the asks still waiting, or only those an Owner's role is needed for. */
+  /** Ends the asks still waiting, or only those an Admin's role is needed for. */
   private cancelAsks(owners = false) {
-    for (const ask of [...this.asks.values()]) if (!owners || ask.owner) ask.fail(new Error(HOST_NO_ANSWER));
+    for (const ask of [...this.asks.values()]) if (!owners || ask.owner) ask.fail(new Error(ask.noAnswer));
   }
 
   /** Whether this guest's link had no room key and the host's app hasn't handed it over yet. */

@@ -131,6 +131,100 @@ it.each([
   } finally { f.bridge.dispose(); f.store.db.close(); }
 });
 
+it('sends an Owner’s Board start to the host and waits for its confirmation', async () => {
+  const f = await rosterBridge('owner', true);
+  f.send.mockImplementation(text => {
+    const { id, plain } = open(f.key, 'guest', 'send', f.room, JSON.parse(text).body);
+    const request = JSON.parse(new TextDecoder().decode(plain));
+    expect(request.ask).toEqual({ do: 'start_task', bead: 'demo-1' });
+    const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+    const reply = seal(parseKey(request.reply)!, 'host', 'answer', f.room, id, bytes('task_started'));
+    f.frame({ type: 'ack', from: f.host, seq: 1, body: seal(f.key, 'host', 'ack', f.room, id,
+      bytes({ id, ack: { status: 'answered', reply } })) });
+  });
+  try {
+    await expect(f.bridge.invoke('guest_start_task', { id: f.room, bead: 'demo-1' })).resolves.toBeUndefined();
+    expect(f.send).toHaveBeenCalledOnce();
+    await expect(f.bridge.invoke('guest_start_task', { id: 'another-room', bead: 'demo-1' })).rejects.toMatchObject({ kind: 'room_changed' });
+    expect(f.send).toHaveBeenCalledOnce();
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
+it('takes a Board start’s confirmation that arrives among other frames', async () => {
+  const f = await rosterBridge('owner', true);
+  f.send.mockImplementation(text => {
+    const { id, plain } = open(f.key, 'guest', 'send', f.room, JSON.parse(text).body);
+    const request = JSON.parse(new TextDecoder().decode(plain));
+    const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+    const reply = seal(parseKey(request.reply)!, 'host', 'answer', f.room, id, bytes('task_started'));
+    const beads = (seq: number, status: string) => f.frame({ type: 'beads', from: f.host, seq,
+      body: seal(f.key, 'host', 'beads', f.room, `b${seq}`, bytes({ beads: [{ id: 'demo-1', title: 'A task', status }], omitted: 0 })) });
+    beads(1, 'open');
+    f.frame({ type: 'ack', from: f.host, seq: 2, body: seal(f.key, 'host', 'ack', f.room, id,
+      bytes({ id, ack: { status: 'answered', reply } })) });
+    beads(3, 'in_progress');
+  });
+  try {
+    await expect(f.bridge.invoke('guest_start_task', { id: f.room, bead: 'demo-1' })).resolves.toBeUndefined();
+    expect(f.send).toHaveBeenCalledOnce();
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
+it.each([['viewer', true], ['collaborator', true], ['lead', true], ['owner', false]] as const)(
+  'does not send a Board start for %s (admitted: %s)', async (access, admitted) => {
+    const f = await rosterBridge(access, admitted);
+    try {
+      await expect(f.bridge.invoke('guest_start_task', { id: f.room, bead: 'demo-1' })).rejects.toThrow();
+      expect(f.send).not.toHaveBeenCalled();
+    } finally { f.bridge.dispose(); f.store.db.close(); }
+  });
+
+it('an interrupted Board start says it may have gone, rather than inviting a resend', async () => {
+  const f = await rosterBridge('owner', true);
+  f.send.mockImplementation(() => {
+    f.frame({ type: 'hello', host: f.host, member: 'me', admitted: true, access: 'viewer' });
+  });
+  try {
+    await expect(f.bridge.invoke('guest_start_task', { id: f.room, bead: 'demo-1' }))
+      .rejects.toThrow('Check the task and chat before starting it again.');
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
+it('keeps a permitted channel join alive when loss of Admin access interrupts Start', async () => {
+  const f = await rosterBridge('owner', true);
+  const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+  f.frame({ type: 'dm', from: f.host, seq: 1, body: seal(f.key, 'host', 'dm', f.room, 'channels', bytes({
+    kind: 'channels', from: f.host, to: 'me', keys: {},
+    shared: { channels: [{ id: 'c-eng', name: 'engineering', at: 1, joined: [] }], names: {}, placed: {} },
+  })) });
+  const joined = async () => (await f.bridge.invoke<any>('guest_view')).channels?.channels.find((c: any) => c.id === 'c-eng')?.joined;
+  await vi.waitFor(async () => expect(await joined()).toEqual([]));
+  const requests = new Map<string, { id: string; reply: string }>();
+  f.send.mockImplementation(text => {
+    const frame = JSON.parse(text);
+    if (frame.type !== 'send') return;
+    const { id, plain } = open(f.key, 'guest', 'send', f.room, frame.body);
+    const request = JSON.parse(new TextDecoder().decode(plain));
+    requests.set(request.ask.do, { id, reply: request.reply });
+  });
+  try {
+    const started = f.bridge.invoke('guest_start_task', { id: f.room, bead: 'demo-1' }).then(() => null, error => error);
+    const joining = f.bridge.invoke('guest_channel_join', { id: f.room, channel: 'c-eng', join: true })
+      .then(value => ({ value }), error => ({ error }));
+    await vi.waitFor(() => expect([...requests.keys()].sort()).toEqual(['join_channel', 'start_task']));
+    f.frame({ type: 'hello', host: f.host, member: 'me', admitted: true, access: 'collaborator' });
+    expect((await started)?.message).toContain('Check the task and chat before starting it again.');
+    const request = requests.get('join_channel')!;
+    const reply = seal(parseKey(request.reply)!, 'host', 'answer', f.room, request.id,
+      bytes({ channel: { channel: 'c-eng', joined: true } }));
+    f.frame({ type: 'ack', from: f.host, seq: 2, body: seal(f.key, 'host', 'ack', f.room, request.id,
+      bytes({ id: request.id, ack: { status: 'answered', reply } })) });
+    await expect(joining).resolves.toEqual({ value: null });
+    expect(await joined()).toEqual(['me']);
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
+
 it('names the project’s people from its tasks, before and after the host’s own name comes with the agents', async () => {
   const f = await rosterBridge('owner', true);
   let seq = 0;
