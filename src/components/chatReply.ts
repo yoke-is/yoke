@@ -17,6 +17,8 @@ export interface ReplyThread {
   /** Whether a reply here opens a thread; Help's messages have none. */
   thread?: boolean;
   show: (anchor: string) => void;
+  /** Drawn in the open thread, not the channel. */
+  inPanel?: boolean;
 }
 
 document.documentElement.style.setProperty("--reply-icon", maskUrl(ThreadIcon));
@@ -34,7 +36,7 @@ export function replyActions(
   const words = thread.thread === false ? "Reply" : "Reply in thread";
   reply.setAttribute("aria-label", words);
   reply.dataset.tip = words;
-  return [reply, ...(share ? [share] : []), msgMenu(text, { key, show: thread.show }, addToLibrary, remove)];
+  return [reply, ...(share ? [share] : []), msgMenu(text, { key, show: thread.show, inPanel: thread.inPanel }, addToLibrary, remove)];
 }
 
 /** Persisted quotes remain readable even when their source has left the loaded history. */

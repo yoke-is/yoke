@@ -326,6 +326,37 @@ describe("the thread panel", () => {
     expect(document.querySelector(".thread-panel [data-msg='a#0']")).toBe(picture);
   });
 
+  it("keeps an open menu open, and focus in it, when a new message comes, not in the channel's copy", async () => {
+    const { chat, draw, to } = await start();
+    const { keepingFocus } = await import("../dom");
+    await to("a");
+    const menu = (at: string) => document.querySelector<HTMLDetailsElement>(`${at} [data-msg='a'] details.msg-menu`)!;
+    const item = (at: string) => [...menu(at).querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Draft in Codex")!;
+    // The channel's copy was opened before, so it has the same items.
+    menu(".thread").open = true;
+    menu(".thread").dispatchEvent(new Event("toggle"));
+    menu(".thread").open = false;
+    const was = menu(".thread-panel");
+    was.open = true;
+    was.dispatchEvent(new Event("toggle"));
+    item(".thread-panel").focus();
+    chat.threads.set("p", [...events, { ...answer("b", 6, "One more thing."), file: "b2.md" }] as never);
+    keepingFocus(draw);
+    expect(inPanel()).toHaveLength(5);
+    expect(menu(".thread-panel")).not.toBe(was);
+    expect([menu(".thread-panel").open, menu(".thread").open]).toEqual([true, false]);
+    expect(document.activeElement).toBe(item(".thread-panel"));
+    // Closed, with focus on its button: that stays in the thread too.
+    menu(".thread-panel").open = false;
+    menu(".thread-panel").querySelector("summary")!.focus();
+    chat.threads.set("p", [...events, { ...answer("b", 6, "One more thing."), file: "b2.md" }, { ...answer("b", 7, "And another."), file: "b3.md" }] as never);
+    const before = menu(".thread-panel");
+    keepingFocus(draw);
+    expect(menu(".thread-panel")).not.toBe(before);
+    expect(menu(".thread-panel").open).toBe(false);
+    expect(document.activeElement).toBe(menu(".thread-panel").querySelector("summary"));
+  });
+
   it("holds its own words, apart from the channel's and another thread's", async () => {
     const { to } = await start();
     write("for the channel");

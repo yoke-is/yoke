@@ -8,7 +8,7 @@ import { repliesLabel } from "../threadLogic";
 import { closeThreadList, dropThread, markThreadRead, openThread } from "../threadOpen";
 import { channelName, currentChannel } from "./channelsPanel";
 import { ThreadIcon } from "./icons";
-import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./chatView";
+import { SHOWN_MS, openMenuIn, threadMessages, threadSecretLink, watchMentions } from "./chatView";
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
 import { sidePanel } from "./sidePanel";
@@ -105,7 +105,9 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
     if (link) d.panel.querySelector(".side-panel-close")!.before(link);
     d.link = link;
   }
+  const reopen = openMenuIn(d.list);
   mount(d.list, [...top, d.line, ...rest]);
+  reopen();
   mount(d.box, [composer(p, open.root)]);
   redrawListen(d.list);
   // Once the panel is on the page.

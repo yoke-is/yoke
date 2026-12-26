@@ -97,7 +97,7 @@ import { chatHidden, chatShown, readNewReply } from "./readAloudSwitch";
 import { copyButton, copyableReply } from "./copyButton";
 import { withImages } from "../chatImages";
 import { icon, iconButton } from "./icons";
-import { msgMenu } from "./msgMenu";
+import { msgMenu, openAgain } from "./msgMenu";
 import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
 import { openAudit, openDialog, openJobs, openLinear } from "./dialogs";
 import { ArrowDown, Trash2 } from "lucide";
@@ -490,7 +490,9 @@ export function chatView(p: Project): HTMLElement {
   const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...(answersInThread(t) ? [] : t.replies.map((r) => r.key))])) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
   const show = (): string | null => {
+    const reopen = openMenuIn(col);
     mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), activityProblem(p), sendProblem(p)]));
+    reopen();
     placeHelpEmails(col);
     redrawListen(col);
     if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
@@ -870,7 +872,7 @@ export function threadMessages(p: Project, root: string): { top: Node[]; replies
   const { groups, threads } = channelThreads(p);
   const first = groups.find(([t]) => t.id === root);
   if (!first) return null;
-  drawing = { project: p.id, threads };
+  drawing = { project: p.id, threads, inPanel: true };
   const { draw, done } = keeper(p, `${p.id}|thread`, knownMentions(p, "host"));
   const replies = threads.under.get(root) ?? [];
   const top: Node[] = [];
@@ -955,7 +957,7 @@ function quotesItsThread(p: Project, t: Turn): boolean {
 }
 
 /** The threads of the messages being drawn. */
-let drawing: { project: string; threads: Threads } | null = null;
+let drawing: { project: string; threads: Threads; /** In the open thread, not the channel. */ inPanel?: boolean } | null = null;
 
 /** What a turn's build did besides making nodes, done again each draw it is kept. */
 type Replay = (prompts: RailPrompt[]) => void;
@@ -1019,6 +1021,20 @@ function sameAsBefore(col: HTMLElement, nodes: Child[]): Child[] {
     const i = like?.findIndex((c) => c.isEqualNode(n)) ?? -1;
     return i < 0 ? n : like!.splice(i, 1)[0];
   });
+}
+
+/** Notes the message whose ⋯ menu is open in `col`. Called after a redraw, the function returned
+ *  opens the menu again if the redraw drew that message anew. */
+export function openMenuIn(col: HTMLElement): () => void {
+  const menu = col.querySelector<HTMLDetailsElement>("details.msg-menu[open]");
+  const message = menu?.closest<HTMLElement>("[data-msg]");
+  if (!menu || !message) return () => {};
+  const id = anchorId(message);
+  return () => {
+    if (col.contains(menu)) return;
+    const now = [...col.querySelectorAll<HTMLElement>("[data-msg]")].find((m) => anchorId(m) === id)?.querySelector<HTMLDetailsElement>("details.msg-menu");
+    if (now) openAgain(now);
+  };
 }
 
 /** Whether two draws of a turn made the same nodes. */
@@ -1639,6 +1655,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     choose: (ref) => replyTo(p, ref),
     thread: !isHelpTurn(t),
     show: (key) => showInChat(p.id, key),
+    inPanel: drawing?.inPanel,
   };
   // A posted message has no asker: it is this project's Concierge speaking.
   const target = t.posted ? p : state.projects.find((x) => x.id === t.to);
