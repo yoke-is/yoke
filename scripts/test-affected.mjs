@@ -155,6 +155,7 @@ export function pick(files, read, changed, diff = "") {
     integration: changed.filter(integrationTest),
     binaries: changed.some(isBinary),
     relay: [...reached].some(isRelay),
+    selfhost: changed.some((f) => f.startsWith("relay/selfhost/") || /^relay\/(?:wrangler\.toml|src\/.+\.js|scripts\/(?:package-selfhost|selfhost-local)\.mjs)$/.test(f)),
     phone: changed.some(isPhone),
     checks: checksFor(files, read, changed, diff),
     untested: changed.filter((f) => ![runsAllUi, runsAllRust, isBinary, isRelay, isPhone, isTested].some((is) => is(f))),
@@ -317,6 +318,7 @@ function main() {
   if (picked.voice.length) console.log(`Rust modules in the voice build: ${picked.voice.join(" ")}`);
   for (const args of integration) console.log(`Rust integration tests: ${args.join(" ")}`);
   if (picked.relay) console.log("Relay: all of its tests");
+  if (picked.relay && picked.selfhost) console.log("Self-hosted server: package and end-to-end tests");
   const left = [...picked.voiceLeftToCi.map((m) => `${m} (needs the voice build)`), ...(picked.phone ? ["src-tauri-ios (needs the phone page built)"] : [])];
   if (left.length) console.log(`Also use ${changed.length === 1 ? "it" : "them"}, but left to CI: ${left.join(", ")}`);
   if (picked.untested.length) console.log(`No test found for: ${picked.untested.join(" ")}`);
@@ -375,6 +377,7 @@ function main() {
   if (picked.relay && !hasPackages(join(root, "relay"))) cantRun("relay tests", installAdvice(root, "relay/"));
   else if (picked.relay) {
     run("relay tests", "relay", "../scripts/slot.sh", ["--", "npm", "test"]);
+    if (picked.selfhost) run("self-hosted server", "relay", "../scripts/slot.sh", ["--", "npm", "run", "test:selfhost"]);
     if (failed.includes("relay tests") && lacksWasmTarget(root)) advice.push(WASM_ADVICE);
   }
   if (picked.rust === "all") cargo("Rust tests", usual);
