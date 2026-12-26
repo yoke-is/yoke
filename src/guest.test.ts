@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { h } from "./dom";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), setView: vi.fn(), select: vi.fn(), loadProjects: vi.fn(async () => {}), state: { role: "guest", joined: null as unknown, selected: null as string | null, projects: [] as unknown[], status: new Map(), beads: new Map(), relayUp: true } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), setView: vi.fn(), select: vi.fn(), loadProjects: vi.fn(async () => {}), state: { role: "guest", mode: { kind: "view" }, joined: [] as unknown[], selected: null as string | null, projects: [] as unknown[], status: new Map(), beads: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 const platform = vi.hoisted(() => ({ browser: false }));
@@ -28,7 +29,7 @@ beforeEach(async () => {
   platform.browser = false;
   setup.roleAtSetup = "";
   for (const key of Object.keys(app.state)) delete (app.state as Record<string, unknown>)[key];
-  Object.assign(app.state, { role: "guest", joined: null, selected: null, projects: [], status: new Map(), beads: new Map(), relayUp: true });
+  Object.assign(app.state, { role: "guest", mode: { kind: "view" }, joined: [], selected: null, projects: [], status: new Map(), beads: new Map(), relayUp: true });
   for (const mock of [app.call, app.render, app.setMode, app.select]) mock.mockReset();
   ({ addOrJoin, browserMacBanner, guestAddProject, guestBanner, pendingTurns, welcome } = await import("./guest"));
   ({ resetClosedBanners } = await import("./components/bannerClose"));
@@ -48,6 +49,8 @@ afterEach(() => {
   for (const [target, type, listener, options] of added.splice(0)) target.removeEventListener(type, listener, options as never);
 });
 
+/** The joined project on screen, as `view` names its room. */
+const HERE = { id: "r", name: "Rocket" } as never;
 const view = (over: object) => ({ room: "r", member: "m1", name: "Sam", connected: true, host_online: false, admitted: false, removed: false, problem: null, omitted_beads: 0, outbox: [], ...over });
 
 describe("the web app's first screen", () => {
@@ -66,6 +69,197 @@ describe("the web app's first screen", () => {
     const listed = welcome(() => {});
     expect(listed.querySelector(".web-no-projects")).toBeNull();
     expect(listed.textContent).toContain("Rocket");
+  });
+});
+
+describe("the web app's window once signed in", () => {
+  const onMac = { id: "mac", name: "Flower shop", on_mac: true, kitchen: { host: "Dana's Mac" }, subtitle: "later" };
+  const onServer = { id: "srv", name: "Garden", kitchen: { host: "" } };
+  beforeEach(() => { platform.browser = true; Object.assign(app.state, { role: "fresh" }); sessionStorage.clear(); });
+
+  it("lands on a project still on a Mac, with its one line and no start page", async () => {
+    const { landInBrowser, laterView, webStartShown } = await import("./guest");
+    app.state.projects = [onMac];
+    expect(webStartShown()).toBe(true);
+    landInBrowser();
+    expect(app.state.selected).toBe("mac");
+    expect(webStartShown()).toBe(false);
+    expect(laterView(onMac as never).textContent).toContain("This project is still on Dana's Mac. It opens fully here once it moves to Yoke's server.");
+  });
+
+  it("offers the list instead when one on the server could be opened, and the first step with none", async () => {
+    const { landInBrowser, webStartShown } = await import("./guest");
+    app.state.projects = [onMac, onServer];
+    landInBrowser();
+    expect(app.state.selected).toBeNull();
+    expect(webStartShown()).toBe(true);
+    app.state.projects = [];
+    landInBrowser();
+    expect(app.state.selected).toBeNull();
+    expect(webStartShown()).toBe(true);
+  });
+
+  it("shows Create and Join when the sidebar asks, also with a project open", async () => {
+    const { webStartShown } = await import("./guest");
+    Object.assign(app.state, { role: "guest", projects: [onServer], selected: "srv" });
+    expect(webStartShown()).toBe(false);
+    Object.assign(app.state, { mode: { kind: "add" } });
+    expect(webStartShown()).toBe(true);
+    const page = welcome(() => {});
+    expect([...page.querySelectorAll(".web-choice strong")].map((b) => b.textContent)).toEqual(["Create project", "Join project"]);
+    expect(page.textContent).not.toContain("Garden");
+  });
+
+  it.each(["fresh", "guest"])("goes back to the project from Add project's Join step, which starts over next time (%s)", async (role) => {
+    const { webStartShown } = await import("./guest");
+    Object.assign(app.state, { role, projects: [onMac], selected: "mac", mode: { kind: "add" } });
+    expect(webStartShown()).toBe(true);
+    [...welcome(() => {}).querySelectorAll<HTMLButtonElement>(".web-choice")].find((b) => b.textContent!.includes("Join project"))!.click();
+    expect(welcome(() => {}).querySelector("textarea[name=link]")).not.toBeNull();
+    app.state.mode = { kind: "view" };
+    expect(webStartShown()).toBe(false);
+    app.state.mode = { kind: "add" };
+    expect(webStartShown()).toBe(true);
+    expect(welcome(() => {}).querySelector("textarea[name=link]")).toBeNull();
+  });
+
+  it("keeps a Mac project picked while another was still opening", async () => {
+    const { openBrowserRoom, showLater } = await import("./guest");
+    app.state.projects = [onMac, onServer];
+    let opened!: (v: unknown) => void;
+    app.call.mockImplementation((cmd: string) => cmd === "guest_open" ? new Promise((r) => (opened = r)) : Promise.resolve(null));
+    const opening = openBrowserRoom("srv");
+    await vi.waitFor(() => expect(opened).toBeDefined());
+    showLater("mac");
+    opened(view({ room: "srv" }));
+    await opening;
+    expect(app.state.selected).toBe("mac");
+    expect(app.select).not.toHaveBeenCalled();
+  });
+
+  it("opens the Mac project on screen once it has moved to the server, and leaves one that hasn't", async () => {
+    const { loadInvitations } = await import("./guest");
+    Object.assign(app.state, { projects: [onMac], selected: "mac" });
+    let listed: object = onMac;
+    app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [], failed: false } : cmd === "list_projects" ? [listed] : cmd === "guest_open" ? view({ room: "mac" }) : null);
+    await loadInvitations();
+    expect(app.call.mock.calls.map((c) => c[0])).not.toContain("guest_open");
+    listed = { ...onMac, on_mac: undefined };
+    app.state.mode = { kind: "add" };
+    await loadInvitations();
+    expect(app.call.mock.calls.map((c) => c[0])).not.toContain("guest_open");
+    app.state.mode = { kind: "view" };
+    await loadInvitations();
+    await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("mac"));
+    expect(app.call).toHaveBeenCalledWith("guest_open", { room: "mac" });
+  });
+
+  it("opens a moved project with another one open, and tries again after an open that failed", async () => {
+    const { loadInvitations } = await import("./guest");
+    Object.assign(app.state, { role: "guest", joined: [view({ room: "srv" })], projects: [onServer, onMac], selected: "mac" });
+    app.loadProjects.mockImplementationOnce(async () => void (app.state.projects = [onServer, { ...onMac, on_mac: undefined }]));
+    let refuse = true;
+    const opens = () => app.call.mock.calls.filter((c) => c[0] === "guest_open").length;
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "guest_open" && refuse) throw { kind: "failed", message: "no answer" };
+      return cmd === "web_invites" ? { invites: [], failed: false } : cmd === "guest_open" ? view({ room: "mac" }) : null;
+    });
+    await loadInvitations();
+    await vi.waitFor(() => expect(opens()).toBe(1));
+    refuse = false;
+    await new Promise((r) => setTimeout(r));
+    await loadInvitations();
+    await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("mac"));
+    app.state.selected = "mac";
+    await loadInvitations();
+    expect(opens()).toBe(2);
+  });
+
+  it("keeps a Create left for sign-in while still signed out, also when the window comes back to the front", async () => {
+    const { loadInvitations } = await import("./guest");
+    sessionStorage.setItem("yoke.web.createAfterSignIn", String(Date.now()));
+    app.state.projects = [onMac];
+    app.state.selected = "mac";
+    app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [], failed: false } : cmd === "list_projects" ? [{ ...onMac, on_mac: undefined }] : null);
+    await loadInvitations();
+    expect(sessionStorage.getItem("yoke.web.createAfterSignIn")).not.toBeNull();
+  });
+
+  it("says the projects couldn't be loaded when only their own read fails", async () => {
+    const { loadInvitations, noneListed } = await import("./guest");
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_projects") throw { kind: "auth", message: "Your browser account changed. Try again." };
+      return cmd === "web_invites" ? { invites: [], failed: false } : null;
+    });
+    await loadInvitations();
+    expect(noneListed()).toBe("Couldn't load your projects");
+  });
+
+  it("goes on to naming a new project after sign-in, over the project the window opened on, once", async () => {
+    const { finishCreate } = await import("./guest");
+    app.call.mockImplementation(async (cmd: string) => cmd === "auth_person" ? { user_id: "u", name: "Sam Rivera", email: "", org: null, org_name: null } : null);
+    await (await import("./signin")).loadPerson();
+    Object.assign(app.state, { role: "guest", joined: [view({ room: "srv" })], projects: [onServer], selected: "srv" });
+    finishCreate();
+    expect(app.setMode).not.toHaveBeenCalled();
+    sessionStorage.setItem("yoke.web.createAfterSignIn", String(Date.now()));
+    finishCreate();
+    expect(app.setMode.mock.calls).toEqual([[{ kind: "add" }]]);
+    app.state.mode = { kind: "add" };
+    expect(welcome(() => {}).querySelector("input[name=project-name]")).not.toBeNull();
+    expect(sessionStorage.getItem("yoke.web.createAfterSignIn")).toBeNull();
+    finishCreate();
+    expect(app.setMode).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists the projects when only the window's first read of them failed", async () => {
+    const { loadInvitations } = await import("./guest");
+    app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [], failed: false } : cmd === "list_projects" ? [onMac] : null);
+    app.render.mockClear();
+    await loadInvitations();
+    expect(app.state.projects).toEqual([onMac]);
+    expect(app.state.selected).toBe("mac");
+    expect(app.render).toHaveBeenCalled();
+  });
+
+  it("lists the projects, not an empty start, once a list that couldn't be read can be", async () => {
+    const { loadInvitations, noneListed, webStartShown } = await import("./guest");
+    let failed = true;
+    app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [], failed } : cmd === "list_projects" ? (failed ? [] : [onMac]) : null);
+    await loadInvitations();
+    expect(noneListed()).toBe("Couldn't load your projects");
+    failed = false;
+    await loadInvitations();
+    expect(app.state.projects).toEqual([onMac]);
+    expect(app.state.selected).toBe("mac");
+    expect(webStartShown()).toBe(false);
+    expect(noneListed()).toBe("No projects yet");
+  });
+
+  it("opens Add project on its two choices after an emailed invite is taken from the Join step", async () => {
+    const { invitations, loadInvitations } = await import("./guest");
+    const invite = { project: "srv", name: "Garden", role: "viewer", host: "Hana" };
+    app.call.mockImplementation(async (cmd: string) => cmd === "web_invites" ? { invites: [invite], failed: false } : cmd === "web_accept_invite" ? view({ room: "srv" }) : cmd === "auth_person" ? { user_id: "u", name: "Sam Rivera", email: "", org: null, org_name: null } : null);
+    await (await import("./signin")).loadPerson();
+    await loadInvitations();
+    const start = vi.fn();
+    [...welcome(start).querySelectorAll<HTMLButtonElement>(".web-choice")].find((b) => b.textContent!.includes("Join project"))!.click();
+    expect(welcome(start).querySelector("textarea[name=link]")).not.toBeNull();
+    const row = document.createElement("div");
+    row.append(...[invitations(start)].flat().filter((x): x is HTMLElement => !!x));
+    [...row.querySelectorAll("button")].find((b) => b.textContent === "Join")!.click();
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    expect([...welcome(start).querySelectorAll(".web-choice strong")].map((b) => b.textContent)).toEqual(["Create project", "Join project"]);
+  });
+
+  it("starts the window when the first project opens, and only then", async () => {
+    const { openBrowserRoom, setBrowserStart, watchGuest } = await import("./guest");
+    const start = vi.fn(() => watchGuest());
+    setBrowserStart(start);
+    app.call.mockImplementation(async (cmd: string) => cmd === "guest_open" ? view({ room: "srv" }) : null);
+    await openBrowserRoom("srv");
+    await openBrowserRoom("srv");
+    expect(start).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -265,7 +459,7 @@ describe("the sidebar's Leave", () => {
   const rocket = { id: "r", name: "Rocket", folder: "", kitchen: { host: "the owner's Mac", name: "k" }, chief: "" };
   it("asks before a guest still in the project leaves", async () => {
     const { guestLeaveButton } = await import("./guest");
-    app.state.joined = view({ admitted: true, host_online: true });
+    app.state.joined = [view({ admitted: true, host_online: true })];
     const b = guestLeaveButton(rocket as never)!;
     document.body.append(b);
     expect(b.getAttribute("aria-label")).toBe("Leave Rocket");
@@ -278,16 +472,16 @@ describe("the sidebar's Leave", () => {
   });
   it("leaves at once when the host already removed the guest", async () => {
     const { guestLeaveButton } = await import("./guest");
-    app.state.joined = view({ removed: true });
+    app.state.joined = [view({ removed: true })];
     app.state.selected = "r";
     app.call.mockResolvedValue(null);
     guestLeaveButton(rocket as never)!.click();
     expect(document.querySelector("dialog")).toBeNull();
-    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("guest_leave", {}));
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("guest_leave", { id: "r" }));
   });
   it("isn't there for a project the guest didn't join", async () => {
     const { guestLeaveButton } = await import("./guest");
-    app.state.joined = view({ admitted: true });
+    app.state.joined = [view({ admitted: true })];
     expect(guestLeaveButton({ ...rocket, id: "other" } as never)).toBeNull();
   });
 });
@@ -296,7 +490,7 @@ describe("a project waiting to let this person in", () => {
   const rocket = { id: "r", name: "Rocket" } as never;
   const said = async (over: object, where: "chat" | "board" | "library" = "chat") => {
     const { waitingRoom } = await import("./components/waitingRoom");
-    app.state.joined = view({ host_online: true, access: "viewer", ...over });
+    app.state.joined = [view({ room: "r", host_online: true, access: "viewer", ...over })];
     return waitingRoom(rocket, where)?.textContent ?? null;
   };
   const words = "Waiting to be let inYou've joined Rocket. The person who shared it still has to let you in. Its chat and Board show here once they do. There's nothing more for you to do.";
@@ -317,6 +511,15 @@ describe("a project waiting to let this person in", () => {
     expect(guestBanner(rocket)?.querySelector("span")?.textContent).toBe("Waiting for the owner to let you in.");
     chat.threads.delete("r");
   });
+  it("is about the project on screen alone, when this Mac is in another that let them in", async () => {
+    const { waitingRoom } = await import("./components/waitingRoom");
+    const inRoom = view({ room: "in", admitted: true, host_online: true });
+    for (const both of [[inRoom, view({ room: "r", host_online: true })], [view({ room: "r", host_online: true }), inRoom]]) {
+      app.state.joined = both;
+      expect(waitingRoom(rocket, "board")?.textContent).toBe(words);
+      expect(waitingRoom({ id: "in", name: "Apollo" } as never, "board")).toBeNull();
+    }
+  });
   it("keeps a lost connection's own notice", async () => {
     expect(await said({ connected: false })).toBe(words);
     expect(guestBanner(rocket)?.querySelector("span")?.textContent).toBe("Can't reach the project right now. Messages you send wait here and go when it's back.");
@@ -334,93 +537,96 @@ describe("a project waiting to let this person in", () => {
 
 describe("guest banner", () => {
   it("tells a guest whose host deleted the room that it is gone, not that they were removed", () => {
-    const said = () => guestBanner()?.querySelector("span")?.textContent;
-    app.state.joined = view({ removed: true, deleted: true });
-    expect(said()).toBe("The owner stopped sharing this project. Leave it to join another.");
-    app.state.joined = view({ removed: true });
-    expect(said()).toBe("The owner removed you from this project. Leave it to join another.");
-    app.state.joined = view({ removed: true, left_org: true });
-    expect(said()).toBe("This project no longer lets your Yoke account in. Ask the owner for a new link, or leave it to join another.");
+    const said = () => guestBanner(HERE)?.querySelector("span")?.textContent;
+    app.state.joined = [view({ removed: true, deleted: true })];
+    expect(said()).toBe("The owner stopped sharing this project. Leave it to take it off your projects.");
+    app.state.joined = [view({ removed: true })];
+    expect(said()).toBe("The owner removed you from this project. Leave it to take it off your projects.");
+    app.state.joined = [view({ removed: true, left_org: true })];
+    expect(said()).toBe("This project no longer lets your Yoke account in. Ask the owner for a new link, or leave it.");
   });
   it("offers Leave inside the notice once the guest is shut out, and only then", () => {
-    const leave = () => [...(guestBanner()?.querySelectorAll("button") ?? [])].map((b) => b.textContent).filter((t) => t === "Leave project");
+    const leave = () => [...(guestBanner(HERE)?.querySelectorAll("button") ?? [])].map((b) => b.textContent).filter((t) => t === "Leave project");
     for (const out of [{ removed: true }, { removed: true, deleted: true }, { removed: true, left_org: true }]) {
-      app.state.joined = view(out);
+      app.state.joined = [view(out)];
       expect([out, leave()]).toEqual([out, ["Leave project"]]);
-      expect([...guestBanner()!.querySelectorAll("button")].find((b) => b.textContent === "Leave project")!.classList.contains("danger")).toBe(true);
+      expect([...guestBanner(HERE)!.querySelectorAll("button")].find((b) => b.textContent === "Leave project")!.classList.contains("danger")).toBe(true);
     }
-    app.state.joined = view({ admitted: true, host_online: false });
+    app.state.joined = [view({ admitted: true, host_online: false })];
     expect(leave()).toEqual([]);
   });
   it("can't be closed while it is the guest's way out", () => {
-    app.state.joined = view({ removed: true });
-    expect(guestBanner()!.querySelector('[aria-label="Close this notice"]')).toBeNull();
+    app.state.joined = [view({ removed: true })];
+    expect(guestBanner(HERE)!.querySelector('[aria-label="Close this notice"]')).toBeNull();
   });
   it("shows with its Leave even when an older build saved it closed", async () => {
-    stored.set("yoke.dismissed-banners", JSON.stringify({ "guest:r": "The owner removed you from this project. Leave it to join another." }));
+    stored.set("yoke.dismissed-banners", JSON.stringify({ "guest:r": "The owner removed you from this project. Leave it to take it off your projects." }));
     vi.resetModules();
     ({ guestBanner } = await import("./guest"));
-    app.state.joined = view({ removed: true });
-    expect([...guestBanner()!.querySelectorAll("button")].map((b) => b.textContent)).toContain("Leave project");
+    app.state.joined = [view({ removed: true })];
+    expect([...guestBanner(HERE)!.querySelectorAll("button")].map((b) => b.textContent)).toContain("Leave project");
     stored.delete("yoke.dismissed-banners");
   });
   it("tells a guest signed in as another account so, not that the host removed them or that the project is out of reach", () => {
-    app.state.joined = view({ other_account: true, connected: false });
-    expect(guestBanner()?.textContent).toBe("You joined this project as another Yoke account. Log in as that account, ask the owner for a new invite, or leave it to join another.");
+    app.state.joined = [view({ other_account: true, connected: false })];
+    expect(guestBanner(HERE)?.textContent).toBe("You joined this project as another Yoke account. Log in as that account, ask the owner for a new invite, or leave it.");
     // Removed, or the room gone, is what holds whatever else is set.
     // Shut out, the banner also offers Leave project: compare the message on its own.
-    const message = () => guestBanner()?.querySelector("span")?.textContent;
-    const leave = () => [...(guestBanner()?.querySelectorAll("button") ?? [])].some((b) => b.textContent === "Leave project");
-    app.state.joined = view({ other_account: true, removed: true });
-    expect(message()).toBe("The owner removed you from this project. Leave it to join another.");
+    const message = () => guestBanner(HERE)?.querySelector("span")?.textContent;
+    const leave = () => [...(guestBanner(HERE)?.querySelectorAll("button") ?? [])].some((b) => b.textContent === "Leave project");
+    app.state.joined = [view({ other_account: true, removed: true })];
+    expect(message()).toBe("The owner removed you from this project. Leave it to take it off your projects.");
     expect(leave()).toBe(true);
-    app.state.joined = view({ other_account: true, removed: true, deleted: true });
-    expect(message()).toBe("The owner stopped sharing this project. Leave it to join another.");
+    app.state.joined = [view({ other_account: true, removed: true, deleted: true })];
+    expect(message()).toBe("The owner stopped sharing this project. Leave it to take it off your projects.");
     expect(leave()).toBe(true);
   });
   it("tells a guest the project isn't letting in so, without saying the host removed them", () => {
-    app.state.joined = view({ not_let_in: true, connected: false });
-    expect(guestBanner()?.textContent).toBe("This project isn't letting your Yoke account in. Yoke keeps trying. Ask the owner for a new invite, or leave it to join another.");
+    app.state.joined = [view({ not_let_in: true, connected: false })];
+    expect(guestBanner(HERE)?.textContent).toBe("This project isn't letting your Yoke account in. Yoke keeps trying. Ask the owner for a new invite, or leave it.");
   });
-  it("tells a guest waiting for Admit so, not that the host is offline", () => {
-    // Before Admit the relay forwards nothing from the host, presence included.
-    app.state.joined = view({ admitted: false, host_online: false });
-    expect(guestBanner()?.textContent).toContain("Waiting for the owner to let you in");
-    app.state.joined = view({ admitted: true, host_online: false });
-    expect(guestBanner()?.textContent).toContain("Owner offline");
-    app.state.joined = view({ admitted: true, host_online: true });
-    expect(guestBanner()).toBeNull();
+  it("tells a guest waiting for Admit so, not that the host is offline", async () => {
+    // Before Admit the relay forwards nothing from the host, presence included. An empty chat says so itself.
+    const { chat } = await import("./chat");
+    chat.threads.set("r", [{ type: "sent", id: "a", at: 1, text: "Hi", to: "r", label: "" }] as never);
+    app.state.joined = [view({ admitted: false, host_online: false })];
+    expect(guestBanner(HERE)?.textContent).toContain("Waiting for the owner to let you in");
+    app.state.joined = [view({ admitted: true, host_online: false })];
+    expect(guestBanner(HERE)?.textContent).toContain("Owner offline");
+    app.state.joined = [view({ admitted: true, host_online: true })];
+    expect(guestBanner(HERE)).toBeNull();
+    chat.threads.delete("r");
   });
   it("says who is offline once it knows the owner's name", () => {
-    app.state.joined = view({ admitted: true, host_online: false, host: { name: "Lena Ortiz" } });
-    expect(guestBanner()?.textContent).toContain("Lena Ortiz is offline. Messages you send wait");
+    app.state.joined = [view({ admitted: true, host_online: false, host: { name: "Lena Ortiz" } })];
+    expect(guestBanner(HERE)?.textContent).toContain("Lena Ortiz is offline. Messages you send wait");
   });
   it("closes with its x until it says something else", () => {
-    app.state.joined = view({ admitted: true, host_online: false });
-    guestBanner()!.querySelector<HTMLButtonElement>('[aria-label="Close this notice"]')!.click();
-    expect(guestBanner()).toBeNull();
-    app.state.joined = view({ admitted: true, host_online: false, connected: false });
-    expect(guestBanner()?.textContent).toContain("Can't reach the project");
+    app.state.joined = [view({ admitted: true, host_online: false })];
+    guestBanner(HERE)!.querySelector<HTMLButtonElement>('[aria-label="Close this notice"]')!.click();
+    expect(guestBanner(HERE)).toBeNull();
+    app.state.joined = [view({ admitted: true, host_online: false, connected: false })];
+    expect(guestBanner(HERE)?.textContent).toContain("Can't reach the project");
     stored.delete("yoke.dismissed-banners");
   });
 
   it("shows a closed notice again when the host goes offline again after coming back", () => {
     // All clear first: what the test above closed in this window is forgotten.
-    app.state.joined = view({ admitted: true, host_online: true });
-    expect(guestBanner()).toBeNull();
-    app.state.joined = view({ admitted: true, host_online: false });
-    guestBanner()!.querySelector<HTMLButtonElement>('[aria-label="Close this notice"]')!.click();
-    expect(guestBanner()).toBeNull();
-    app.state.joined = view({ admitted: true, host_online: true });
-    expect(guestBanner()).toBeNull();
-    app.state.joined = view({ admitted: true, host_online: false });
-    expect(guestBanner()?.textContent).toContain("Owner offline");
-    app.state.joined = view({ admitted: true, connected: false });
-    guestBanner()!.querySelector<HTMLButtonElement>('[aria-label="Close this notice"]')!.click();
-    app.state.joined = view({ admitted: true, host_online: true });
-    guestBanner();
-    app.state.joined = view({ admitted: true, connected: false });
-    expect(guestBanner()?.textContent).toContain("Can't reach the project");
+    app.state.joined = [view({ admitted: true, host_online: true })];
+    expect(guestBanner(HERE)).toBeNull();
+    app.state.joined = [view({ admitted: true, host_online: false })];
+    guestBanner(HERE)!.querySelector<HTMLButtonElement>('[aria-label="Close this notice"]')!.click();
+    expect(guestBanner(HERE)).toBeNull();
+    app.state.joined = [view({ admitted: true, host_online: true })];
+    expect(guestBanner(HERE)).toBeNull();
+    app.state.joined = [view({ admitted: true, host_online: false })];
+    expect(guestBanner(HERE)?.textContent).toContain("Owner offline");
+    app.state.joined = [view({ admitted: true, connected: false })];
+    guestBanner(HERE)!.querySelector<HTMLButtonElement>('[aria-label="Close this notice"]')!.click();
+    app.state.joined = [view({ admitted: true, host_online: true })];
+    guestBanner(HERE);
+    app.state.joined = [view({ admitted: true, connected: false })];
+    expect(guestBanner(HERE)?.textContent).toContain("Can't reach the project");
     stored.delete("yoke.dismissed-banners");
   });
 });
@@ -629,10 +835,11 @@ describe("choosing to host", () => {
     const { becomeGuest } = await import("./guest");
     app.state.role = "fresh";
     becomeGuest(room);
-    const hostButton = () => guestAddProject(start).querySelector("button")!;
+    const addForms = (f: () => void) => h("div", {}, ...guestAddProject(f));
+    const hostButton = () => addForms(start).querySelector<HTMLButtonElement>("button.btn")!;
     app.call.mockRejectedValueOnce({ kind: "failed", message: "disk full" });
     hostButton().click();
-    await vi.waitFor(() => expect(guestAddProject(start).textContent).toContain("disk full"));
+    await vi.waitFor(() => expect(addForms(start).textContent).toContain("disk full"));
     expect(stored.has("yoke.setupPending")).toBe(false);
     expect(hostButton().disabled).toBe(false);
 
@@ -641,13 +848,13 @@ describe("choosing to host", () => {
     hostButton().click();
     // Quitting now still resumes setup at the next launch.
     expect(stored.get("yoke.setupPending")).toBe("1");
-    expect(guestAddProject(start).textContent).not.toContain("disk full");
+    expect(addForms(start).textContent).not.toContain("disk full");
     expect(hostButton().textContent).toBe("Setting up…");
     expect(hostButton().disabled).toBe(true);
     done();
     await vi.waitFor(() => expect(start).toHaveBeenCalled());
     expect(setup.roleAtSetup).toBe("host"); // its first render is the checklist, not the welcome screen
-    expect(app.state.joined).toBe(room);
+    expect(app.state.joined).toEqual([room]);
     expect(viewerIn(room.room)).toMatchObject({ role: "guest", id: room.member });
     expect(chat.viewer.role).toBe("host");
     expect(app.call.mock.calls.some(([command]) => command === "add_project")).toBe(false);
@@ -690,7 +897,7 @@ describe("an invite link Yoke was opened with", () => {
 
   it("fills the Join form on a hosting Mac's Add project screen, above its own form, and joins only on the person's click", async () => {
     const { takeJoinLink } = await import("./guest");
-    Object.assign(app.state, { role: "host", joined: null });
+    Object.assign(app.state, { role: "host", joined: [] });
     app.call.mockReset();
     app.call.mockResolvedValue(undefined);
     app.call.mockResolvedValueOnce("yoke://join/abc#k=key&i=secret");
@@ -703,63 +910,26 @@ describe("an invite link Yoke was opened with", () => {
     expect(screen.at(-1)).toBe(own);
   });
 
-  it("says which project to leave for which, on either kind of Mac, and leaves the form alone", async () => {
-    const { takeJoinLink } = await import("./guest");
-    welcome(() => {}).querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value = "typed";
-    Object.assign(app.state, { joined: view({}), projects: [{ id: "r", name: "Rocket" }] });
-    // A link whose path doesn't read is refused as before, with nothing kept; a long name is cut short.
-    const long = "x".repeat(60);
-    for (const [role, link, name] of [["guest", "yoke://join/abc#k=key&i=secret", "another project"], ["host", `yoke://join/${long}/owner/${"b".repeat(32)}#k=key&i=secret`, `${"x".repeat(40)}…`], ["host", `yoke://join/harbor-two/owner/${"b".repeat(32)}#k=key&i=secret`, "harbor two"]]) {
-      app.state.role = role;
+  it("puts an invite to another project in the Join form while this Yoke is in one, on either kind of Mac", async () => {
+    const { takeJoinLink, guestAddProject, addOrJoin } = await import("./guest");
+    const link = `yoke://join/harbor-two/owner/${"b".repeat(32)}#k=key&i=secret`;
+    for (const role of ["guest", "host"]) {
+      Object.assign(app.state, { role, joined: [view({})], projects: [{ id: "r", name: "Rocket" }] });
       app.setMode.mockClear();
       document.querySelector(".toast")?.remove();
       app.call.mockReset();
       app.call.mockResolvedValue(undefined);
       app.call.mockResolvedValueOnce(link);
       await takeJoinLink();
-      expect(document.querySelector(".toast")?.textContent).toContain(`You're still in Rocket. Leave it to join ${name}.`);
-      // A hosting Mac goes to its Add project screen, where the Leave button is.
-      expect(app.setMode.mock.calls).toEqual(role === "host" ? [[{ kind: "add" }]] : []);
-      expect(document.querySelector(".toast")?.textContent).not.toContain("x".repeat(41));
+      expect(app.setMode.mock.calls).toEqual([[{ kind: "add" }]]);
+      expect(document.querySelector(".toast")).toBeNull();
+      const [form] = role === "guest" ? guestAddProject(() => {}) : addOrJoin(document.createElement("form"));
+      expect(form.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe(link);
+      expect(form.textContent).not.toContain("Leave");
+      // Joining is still the person's click, and nothing they are in is left for it.
+      expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link", "log_ui"]);
+      expect(app.state.joined).toEqual([view({})]);
     }
-    expect(welcome(() => {}).querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe("typed");
-    // An unreadable link on a hosting Mac keeps nothing, and drops the offer an earlier one made.
-    app.setMode.mockClear();
-    app.call.mockReset();
-    app.call.mockResolvedValue(undefined);
-    app.call.mockResolvedValueOnce("yoke://join/abc#k=key&i=secret");
-    await takeJoinLink();
-    expect(app.setMode).not.toHaveBeenCalled();
-    expect(addOrJoin(document.createElement("form"))[1].textContent).toContain("Leave Rocket to join another.");
-  });
-
-  it("on a hosting Mac, offers to leave the joined project and then fills in the invite that came", async () => {
-    const { takeJoinLink } = await import("./guest");
-    const link = `yoke://join/harbor-two/owner/${"b".repeat(32)}#k=key&i=secret`;
-    Object.assign(app.state, { role: "host", joined: view({ room: "r" }), selected: "r", projects: [{ id: "r", name: "Rocket" }] });
-    app.call.mockReset();
-    app.call.mockResolvedValue(undefined);
-    app.call.mockResolvedValueOnce(link);
-    await takeJoinLink();
-    const own = document.createElement("form");
-    const [offer] = addOrJoin(own);
-    expect(offer.textContent).toContain("You're still in Rocket. You can be in one shared project at a time: leave it to join harbor two.");
-    expect(offer.querySelector("textarea")).toBeNull();
-    app.setMode.mockClear();
-    // Leaving asks first, as Leave in the project's own chat does.
-    offer.querySelector<HTMLButtonElement>("button")!.click();
-    expect(app.call.mock.calls.some((c) => c[0] === "guest_leave")).toBe(false);
-    const confirm = addOrJoin(own)[0];
-    expect(confirm.textContent).toContain("Leave? To come back, you'd need a secret link the owner hasn't revoked, or a new invite.");
-    expect([...confirm.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Leave project")!.classList.contains("danger")).toBe(true);
-    [...confirm.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Leave project")!.click();
-    await vi.waitFor(() => expect(app.setMode).toHaveBeenCalledWith({ kind: "add" }));
-    expect(app.call.mock.calls.some((c) => c[0] === "guest_leave")).toBe(true);
-    expect(app.state.joined).toBeNull();
-    // Joining is still the person's click, on the invite they opened.
-    const form = addOrJoin(own)[0];
-    expect(form.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe(link);
-    expect(app.call.mock.calls.some((c) => c[0] === "guest_join")).toBe(false);
   });
 
   it("logs the room and what it did with the link, never the key, secret or token", async () => {
@@ -768,7 +938,7 @@ describe("an invite link Yoke was opened with", () => {
     const logged = [];
     for (const [role, joined] of [["fresh", null], ["host", null], ["host", "another"], ["guest", "another"], ["guest", room]]) {
       app.state.role = role!;
-      app.state.joined = joined && view({ room: joined });
+      app.state.joined = joined ? [view({ room: joined })] : [];
       app.call.mockReset();
       app.call.mockResolvedValue(undefined);
       app.call.mockResolvedValueOnce(`yoke://join/${room}#i=secret&w=token&k=key`);
@@ -778,8 +948,8 @@ describe("an invite link Yoke was opened with", () => {
     expect(logged).toEqual([
       "invite link for room 01234567: put in the Join form",
       "invite link for room 01234567: put in the Join form",
-      "invite link for room 01234567: refused, this Yoke is already a guest",
-      "invite link for room 01234567: refused, this Yoke is already a guest",
+      "invite link for room 01234567: put in the Join form",
+      "invite link for room 01234567: put in the Join form",
       "invite link for room 01234567: already joined, so opened the project",
     ]);
     expect(app.select).toHaveBeenCalledWith(room);
@@ -788,7 +958,7 @@ describe("an invite link Yoke was opened with", () => {
   it("opens the joined project from a readable deep link and logs its room prefix", async () => {
     const { takeJoinLink } = await import("./guest");
     const room = "0123456789abcdef0123456789abcdef";
-    Object.assign(app.state, { role: "guest", joined: view({ room }), projects: [{ id: room, name: "Studio" }] });
+    Object.assign(app.state, { role: "guest", joined: [view({ room })], projects: [{ id: room, name: "Studio" }] });
     document.querySelector(".toast")?.remove();
     app.select.mockClear();
     app.call.mockReset();
@@ -809,7 +979,7 @@ describe("an invite link Yoke was opened with", () => {
     const room = "0123456789abcdef0123456789abcdef";
     const link = `yoke://join/studio/owner/${room}#i=secret&w=token`;
     const open = async (over: object) => {
-      Object.assign(app.state, { role: "host", joined: view({ room, ...over }), projects: [{ id: room, name: "Studio" }] });
+      Object.assign(app.state, { role: "host", joined: [view({ room, ...over })], projects: [{ id: room, name: "Studio" }] });
       document.querySelector(".toast")?.remove();
       document.querySelector("dialog")?.remove();
       app.select.mockClear();
@@ -825,7 +995,7 @@ describe("an invite link Yoke was opened with", () => {
       expect(ask.textContent).toContain("Rejoin Studio?");
       expect(joins()).toEqual([]);
       [...ask.querySelectorAll("button")].find((b) => b.textContent === "Rejoin")!.click();
-      await vi.waitFor(() => expect(app.state.joined).toEqual(view({ room })));
+      await vi.waitFor(() => expect(app.state.joined).toEqual([view({ room })]));
       expect(joins()).toEqual([["guest_join", expect.objectContaining({ link })]]);
       await new Promise((r) => setTimeout(r));
     }
@@ -834,7 +1004,7 @@ describe("an invite link Yoke was opened with", () => {
     app.call.mockImplementation(async () => Promise.reject({ message: "This invite was already used." }));
     [...ask.querySelectorAll("button")].find((b) => b.textContent === "Rejoin")!.click();
     await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toBe("This invite was already used."));
-    expect(app.state.joined).toMatchObject({ not_let_in: true });
+    expect(app.state.joined).toMatchObject([{ not_let_in: true }]);
     // A room that is gone takes no invite.
     expect(await open({ removed: true, deleted: true })).toBeNull();
     expect(document.querySelector(".toast")?.textContent).toContain("Studio no longer lets you in. Leave it from the top of its chat, then ask the owner for a new invite.");
@@ -846,7 +1016,7 @@ describe("an invite link Yoke was opened with", () => {
       const { takeJoinLink } = await import("./guest");
       const room = "0123456789abcdef0123456789abcdef";
       for (const [fragment, said] of [["k=key&i=secret", "To come back, leave it from the top of its chat, then open this link again."], ["i=secret&w=token", "Studio no longer lets you in."]]) {
-        Object.assign(app.state, { role: "host", joined: view({ room, removed: true }), projects: [{ id: room, name: "Studio" }] });
+        Object.assign(app.state, { role: "host", joined: [view({ room, removed: true })], projects: [{ id: room, name: "Studio" }] });
         app.call.mockReset();
         app.call.mockResolvedValue(undefined);
         app.call.mockResolvedValueOnce(`yoke://join/studio/owner/${room}#${fragment}`);
@@ -915,7 +1085,7 @@ describe("a room forgotten in another browser tab", () => {
       const oldProject = { id: "r", folder: "" };
       const keptProject = { id: "next", folder: "" };
       const joined = view({ room: selected });
-      Object.assign(app.state, { role: "guest", selected, joined, projects: [oldProject, keptProject], status: new Map([["r", "loading"], ["next", "loading"]]), beads: new Map([["r", true], ["next", true]]) });
+      Object.assign(app.state, { role: "guest", selected, joined: [joined], projects: [oldProject, keptProject], status: new Map([["r", "loading"], ["next", "loading"]]), beads: new Map([["r", true], ["next", true]]) });
       app.call.mockReset();
       app.call.mockResolvedValue(null);
       chat.threads.set("r", []);
@@ -930,7 +1100,7 @@ describe("a room forgotten in another browser tab", () => {
       expect(app.state.projects).toEqual([keptProject]);
       expect(app.state.role).toBe(roleAfter);
       expect(app.state.selected).toBe(selectionAfter);
-      expect(app.state.joined).toBe(selectionAfter ? joined : null);
+      expect(app.state.joined).toEqual(selectionAfter ? [joined] : []);
       expect([...app.state.status.keys()]).toEqual(["next"]);
       expect([...app.state.beads.keys()]).toEqual(["next"]);
       expect(chat.threads.has("r")).toBe(false);
@@ -967,7 +1137,7 @@ describe("tasks that concern the guest", () => {
     watchGuest();
     vi.useFakeTimers();
     stored.clear();
-    Object.assign(app.state, { projects: [], mode: { kind: "view" }, joined: view({ admitted: true }) });
+    Object.assign(app.state, { projects: [], mode: { kind: "view" }, joined: [view({ admitted: true })] });
     app.call.mockReset();
     app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ admitted: true }) : []));
   });
@@ -1031,7 +1201,7 @@ describe("tasks that concern the guest", () => {
       return [];
     });
     const drawn: unknown[] = [];
-    app.render.mockImplementation(() => void drawn.push([chat.threads.get("r")?.length, (app.state.joined as { channels?: unknown }).channels]));
+    app.render.mockImplementation(() => void drawn.push([chat.threads.get("r")?.length, (app.state.joined as { channels?: unknown }[])[0].channels]));
     frame();
     await vi.advanceTimersByTimeAsync(0);
     expect(drawn).toEqual([[1, channels]]);
@@ -1042,25 +1212,36 @@ describe("tasks that concern the guest", () => {
     app.call.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     frame();
     const next = view({ room: "next", admitted: true });
-    app.state.joined = next;
+    app.state.joined = [next];
     finish(view({ admitted: true }));
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(app.state.joined).toBe(next);
+    expect(app.state.joined).toEqual([next]);
     expect(asked()).toEqual([]);
   });
 });
 
 describe("pending turns", () => {
+  // Drawing a message reads who its @-mentions can name.
+  beforeEach(() => { app.call.mockResolvedValue(null); });
+
   // A guest's reply waits in the room outbox until the host acknowledges it; while it waits it
   // still shows the message it quotes, not an empty selection line.
   it("shows a queued reply's quote", () => {
     app.state.role = "guest";
     const context = encodeReply({ id: "msg-1", source: "e1", from: "AD", text: "Can we ship Friday?" });
-    app.state.joined = view({ admitted: true, host_online: false, outbox: [{ id: "o1", at: 1, text: "Yes, Friday works", context }] });
+    app.state.joined = [view({ room: "p", admitted: true, host_online: false, outbox: [{ id: "o1", at: 1, text: "Yes, Friday works", context }] })];
     const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
     const el = pendingTurns(project as never)[0];
     expect(el.textContent).toContain("Can we ship Friday?");
     expect(el.textContent).not.toContain("Selected:");
+  });
+
+  it("draws a queued message's heading and bold, as it will show once sent", () => {
+    app.state.role = "guest";
+    app.state.joined = [view({ room: "p", admitted: true, host_online: false, outbox: [{ id: "o1", at: 1, text: "## Testing\n**now**" }] })];
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const bubble = pendingTurns(project as never)[0].querySelector(".bubble")!;
+    expect([bubble.querySelector("h4")?.textContent, bubble.querySelector("strong")?.textContent, bubble.textContent]).toEqual(["Testing", "now", "Testingnow"]);
   });
 
   it("names the channel a message was written for once that channel is gone", () => {
@@ -1068,10 +1249,10 @@ describe("pending turns", () => {
     const channels = (list: object[]) => ({ channels: [{ id: "general", name: "General", at: 0 }, ...list], placed: {}, names: {} });
     const outbox = [{ id: "o1", at: 1, text: "Our secret", channel: "c1", ack: { status: "refused", error: "That channel is gone. Choose another one." } }];
     const project = { id: "gone", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
-    app.state.joined = view({ room: "gone", admitted: true, outbox, channels: channels([{ id: "c1", name: "secret", at: 1 }]) });
+    app.state.joined = [view({ room: "gone", admitted: true, outbox, channels: channels([{ id: "c1", name: "secret", at: 1 }]) })];
     // In its own channel, so not in General, where the chat is.
     expect(pendingTurns(project as never)).toEqual([]);
-    app.state.joined = view({ room: "gone", admitted: true, outbox, channels: channels([]) });
+    app.state.joined = [view({ room: "gone", admitted: true, outbox, channels: channels([]) })];
     const said = pendingTurns(project as never)[0].textContent;
     expect(said).toContain("Our secret");
     expect(said).toContain("Written for secret, not for this channel. Not sent: That channel is gone.");
@@ -1081,7 +1262,7 @@ describe("pending turns", () => {
     app.state.role = "guest";
     const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
     for (const error of ["the host declined it", "the owner declined it"]) {
-      app.state.joined = view({ admitted: true, outbox: [{ id: "o1", at: 1, text: "Ship it", ack: { status: "refused", error } }] });
+      app.state.joined = [view({ room: "p", admitted: true, outbox: [{ id: "o1", at: 1, text: "Ship it", ack: { status: "refused", error } }] })];
       expect(pendingTurns(project as never)[0].textContent).toContain("Not sent: the owner declined it");
     }
   });
@@ -1092,13 +1273,13 @@ describe("pending turns", () => {
     const m = { id: "o1", at: 1, text: "@finch check the page", agent: { member: "m-dana", name: "finch" } };
     const row = () => pendingTurns(project as never)[0];
     const press = (name: string) => [...row().querySelectorAll("button")].find((b) => b.textContent === name);
-    Object.assign(app.state, { projects: [project], selected: "r", joined: view({ admitted: true, access: "collaborator", host_online: true, outbox: [{ ...m, ack: null }] }) });
+    Object.assign(app.state, { projects: [project], selected: "r", joined: [view({ admitted: true, access: "collaborator", host_online: true, outbox: [{ ...m, ack: null }] })] });
     app.call.mockResolvedValue(null);
     document.body.replaceChildren(composer(project as never));
     const box = () => document.querySelector<HTMLTextAreaElement>(".vc-text")!;
     expect(press("Edit")).toBeUndefined();
     const refused = { ...m, ack: { status: "refused", error: "finch isn't in this project any more." } };
-    app.state.joined = view({ admitted: true, access: "collaborator", host_online: true, outbox: [refused] });
+    app.state.joined = [view({ admitted: true, access: "collaborator", host_online: true, outbox: [refused] })];
     box().value = "Something new";
     box().dispatchEvent(new Event("input", { bubbles: true }));
     // After other words it would no longer start with its agent's name, and go to the Concierge.
@@ -1114,11 +1295,11 @@ describe("pending turns", () => {
     expect(app.call).toHaveBeenCalledWith("guest_dismiss", { id: "r", msg: "o1" });
     // Someone with no box to put them in gets none, and the project's own agents' messages stay as they were.
     for (const shut of [{ access: "viewer" }, { access: "collaborator", removed: true }]) {
-      app.state.joined = view({ admitted: true, outbox: [refused], ...shut });
+      app.state.joined = [view({ admitted: true, outbox: [refused], ...shut })];
       expect(press("Edit")).toBeUndefined();
       expect(press("Dismiss")).toBeDefined();
     }
-    app.state.joined = view({ admitted: true, access: "collaborator", outbox: [{ ...refused, agent: undefined }] });
+    app.state.joined = [view({ admitted: true, access: "collaborator", outbox: [{ ...refused, agent: undefined }] })];
     expect(press("Edit")).toBeUndefined();
   });
 
@@ -1129,7 +1310,7 @@ describe("pending turns", () => {
     chat.viewer = { id: "m1", name: "Sam", role: "guest" };
     const now = Date.now();
     chat.threads.set("p", [{ type: "sent", id: "d1", at: now - 60_000, text: "Ship it", to: "p", label: "Concierge", author: { id: "", name: "DROdio", role: "host" } }]);
-    app.state.joined = view({ admitted: true, host_online: true, outbox: [{ id: "o1", at: now, text: "Can I help?", ack: { status: "held" } }] });
+    app.state.joined = [view({ room: "p", admitted: true, host_online: true, outbox: [{ id: "o1", at: now, text: "Can I help?", ack: { status: "held" } }] })];
     const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
     const line = pendingTurns(project as never)[0].querySelector(".working")!.textContent;
     expect(line).toBe("Waiting for the owner's approval");
@@ -1139,7 +1320,7 @@ describe("pending turns", () => {
     app.state.role = "guest";
     const now = Date.now();
     const error = "app has taken 50 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.";
-    app.state.joined = view({ admitted: true, host_online: true, outbox: [{ id: "o1", at: now, text: "Can I help?", ack: { status: "held", error } }] });
+    app.state.joined = [view({ room: "p", admitted: true, host_online: true, outbox: [{ id: "o1", at: now, text: "Can I help?", ack: { status: "held", error } }] })];
     const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
     const line = pendingTurns(project as never)[0].querySelector(".working")!.textContent;
     expect(line).toBe("Waiting: app has taken 50 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.");
@@ -1154,7 +1335,7 @@ describe("pending turns", () => {
   ])("a %s message from a %s can be cancelled: %s", async (status, access, offered) => {
     const outbox = [{ id: "o1", at: 1, text: "Can I help?", ack: { status } }];
     Object.assign(app.state, { mode: { kind: "view" } });
-    app.state.joined = view({ room: "p", access, admitted: status === "held", host_online: true, outbox });
+    app.state.joined = [view({ room: "p", access, admitted: status === "held", host_online: true, outbox })];
     const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
     const cancel = () => [...pendingTurns(project as never)[0].querySelectorAll("button")].find((b) => b.textContent === "Cancel this message");
     expect(!!cancel()).toBe(offered);
@@ -1172,14 +1353,14 @@ describe("pending turns", () => {
 describe("an invited person's facts", () => {
   it("name them by their role, never as a guest", async () => {
     const { guestFacts } = await import("./guest");
-    app.state.joined = view({ access: "collaborator", admitted: true });
-    expect(guestFacts().querySelector("dd")!.textContent).toBe("Sam · Collaborator");
-    app.state.joined = view({ access: "lead", admitted: true });
-    expect(guestFacts().querySelector("dd")!.textContent).toBe("Sam · Team lead");
-    app.state.joined = view({ access: "auditor" as never, admitted: true });
-    expect(guestFacts().querySelector("dd")!.textContent).toBe("Sam · Auditor");
-    app.state.joined = view({});
-    expect(guestFacts().querySelector("dd")!.textContent).toBe("Sam, invited to this project");
+    app.state.joined = [view({ access: "collaborator", admitted: true })];
+    expect(guestFacts(HERE).querySelector("dd")!.textContent).toBe("Sam · Collaborator");
+    app.state.joined = [view({ access: "lead", admitted: true })];
+    expect(guestFacts(HERE).querySelector("dd")!.textContent).toBe("Sam · Team lead");
+    app.state.joined = [view({ access: "auditor" as never, admitted: true })];
+    expect(guestFacts(HERE).querySelector("dd")!.textContent).toBe("Sam · Auditor");
+    app.state.joined = [view({})];
+    expect(guestFacts(HERE).querySelector("dd")!.textContent).toBe("Sam, invited to this project");
   });
 });
 
@@ -1212,11 +1393,11 @@ describe("a guest the host shut out leaves on their own", () => {
   it("leaves a project the host removed them from, and says who removed them from what", async () => {
     // A Mac that also hosts stays open, so the project leaves its sidebar in place.
     app.state.role = "host";
-    app.state.joined = view({ removed: true, revoked: true, host: { name: "DROdio" } });
+    app.state.joined = [view({ removed: true, revoked: true, host: { name: "DROdio" } })];
     watchGuest();
     await vi.waitFor(() => expect(toasts()).toHaveLength(1));
-    expect(app.call).toHaveBeenCalledWith("guest_leave", {});
-    expect(app.state.joined).toBeNull();
+    expect(app.call).toHaveBeenCalledWith("guest_leave", { id: "r" });
+    expect(app.state.joined).toEqual([]);
     expect((app.state.projects as { id: string }[]).map((p) => p.id)).toEqual(["own"]);
     expect(app.state.selected).toBe("own");
     expect(toasts()).toEqual(["DROdio removed you from Hooli."]);
@@ -1227,35 +1408,35 @@ describe("a guest the host shut out leaves on their own", () => {
 
   it("leaves when the host stops sharing or deletes the project, and says so", async () => {
     app.state.role = "host";
-    app.state.joined = view({ removed: true, deleted: true, host: { name: "DROdio" } });
+    app.state.joined = [view({ removed: true, deleted: true, host: { name: "DROdio" } })];
     watchGuest();
     await vi.waitFor(() => expect(toasts()).toHaveLength(1));
-    expect(app.call).toHaveBeenCalledWith("guest_leave", {});
+    expect(app.call).toHaveBeenCalledWith("guest_leave", { id: "r" });
     expect(toasts()).toEqual(["DROdio stopped sharing Hooli."]);
   });
 
   it("leaves when the removal arrives while Yoke is open", async () => {
     app.state.role = "host";
-    app.state.joined = view({ admitted: true, host_online: true });
+    app.state.joined = [view({ admitted: true, host_online: true })];
     app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ removed: true, revoked: true }) : null));
     watchGuest();
     await flush();
-    expect(app.call).not.toHaveBeenCalledWith("guest_leave", {});
+    expect(app.call).not.toHaveBeenCalledWith("guest_leave", { id: "r" });
     changed();
     await vi.waitFor(() => expect(toasts()).toHaveLength(1));
-    expect(app.call).toHaveBeenCalledWith("guest_leave", {});
+    expect(app.call).toHaveBeenCalledWith("guest_leave", { id: "r" });
     expect(toasts()).toEqual(["The owner removed you from Hooli."]);
   });
 
   it("in a guest's own window, leaves, starts over, and then tells them once", async () => {
     // Removed while Yoke was closed: the saved room still says so when it opens again.
-    app.state.joined = view({ removed: true, revoked: true, host: { name: "DROdio" } });
+    app.state.joined = [view({ removed: true, revoked: true, host: { name: "DROdio" } })];
     watchGuest();
     await vi.waitFor(() => expect(reload).toHaveBeenCalled());
-    expect(app.call).toHaveBeenCalledWith("guest_leave", {});
+    expect(app.call).toHaveBeenCalledWith("guest_leave", { id: "r" });
     expect(toasts(), "nothing shown in the window that reloads").toEqual([]);
     // The window that comes back is in no project, and says why the one it was in is gone, once.
-    app.state.joined = null;
+    app.state.joined = [];
     tellShutOut();
     expect(toasts()).toEqual(["DROdio removed you from Hooli."]);
     document.querySelector(".toast")!.remove();
@@ -1265,16 +1446,42 @@ describe("a guest the host shut out leaves on their own", () => {
 
   it("stays when the project no longer lets their account in: signing in to the right one fixes that", async () => {
     app.state.role = "host";
-    app.state.joined = view({ removed: true, left_org: true });
+    app.state.joined = [view({ removed: true, left_org: true })];
     watchGuest();
     await flush();
-    expect(app.call).not.toHaveBeenCalledWith("guest_leave", {});
-    expect(app.state.joined).not.toBeNull();
+    expect(app.call).not.toHaveBeenCalledWith("guest_leave", { id: "r" });
+    expect(app.state.joined).toHaveLength(1);
+  });
+
+  it("leaving one of two projects drops its unsent card words and no other's, once it has left; leaving the last does before the reload", async () => {
+    const { cardDraft, keepCardDraft } = await import("./cardDrafts");
+    for (const id of ["r", "r2"]) keepCardDraft(id, "demo-1", `Half a thought in ${id}`);
+    const saved = () => ["r", "r2"].map((id) => [cardDraft(id, "demo-1"), stored.has(`yoke.card-drafts.${id}`)]);
+    const both = [["Half a thought in r", true], ["Half a thought in r2", true]];
+    app.state.joined = [view({ removed: true, revoked: true }), view({ room: "r2", admitted: true })];
+    let stopped = true, lastRemoved = false;
+    app.call.mockImplementation(async (cmd: string, args?: { id: string }) => {
+      if (cmd === "guest_leave" && stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to leave the project." };
+      if (cmd !== "guest_view") return cmd === "chat_history" ? [] : null;
+      return args?.id === "r2" ? view({ room: "r2", admitted: !lastRemoved, removed: lastRemoved, revoked: lastRemoved }) : view({ removed: true, revoked: true });
+    });
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(saved()).toEqual(both);
+    stopped = false;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect((app.state.joined as { room: string }[]).map((v) => v.room)).toEqual(["r2"]));
+    expect(saved()).toEqual([["", false], both[1]]);
+    expect(reload).not.toHaveBeenCalled();
+    lastRemoved = true;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(saved()).toEqual([["", false], ["", false]]);
   });
 
   it("a leave that fails says why, keeps no note, and is tried again at the next refresh", async () => {
     app.state.role = "host";
-    app.state.joined = view({ removed: true, revoked: true });
+    app.state.joined = [view({ removed: true, revoked: true })];
     let stopped = true;
     app.call.mockImplementation(async (cmd: string) => {
       if (cmd === "guest_leave" && stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to leave the project." };
@@ -1288,20 +1495,34 @@ describe("a guest the host shut out leaves on their own", () => {
     stopped = false;
     window.dispatchEvent(new Event("focus"));
     await vi.waitFor(() => expect(toasts()).toEqual(["The owner removed you from Hooli."]));
-    expect(app.state.joined).toBeNull();
+    expect(app.state.joined).toEqual([]);
+  });
+
+  it("keeps a project joined again while its leave waited, and doesn't say the host removed them", async () => {
+    app.state.role = "host";
+    app.state.joined = [view({ removed: true, revoked: true })];
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "guest_leave") throw { kind: "failed", message: "You joined this project again, so Yoke didn't leave it." };
+      return cmd === "guest_view" ? view({ admitted: true }) : null;
+    });
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toEqual(["You joined this project again, so Yoke didn't leave it."]));
+    expect(app.state.joined).toMatchObject([{ room: "r" }]);
+    expect(app.state.projects).toContainEqual(expect.objectContaining({ id: "r" }));
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
   });
 
   it("leaves again when a room it rejoined removes it again", async () => {
     app.state.role = "host";
-    app.state.joined = view({ removed: true, revoked: true });
+    app.state.joined = [view({ removed: true, revoked: true })];
     watchGuest();
-    await vi.waitFor(() => expect(app.state.joined).toBeNull());
+    await vi.waitFor(() => expect(app.state.joined).toEqual([]));
     // Invited back to the same room, then removed again.
     app.state.projects = [hooli, { id: "own", name: "Mine" }];
-    app.state.joined = view({ removed: true, revoked: true });
+    app.state.joined = [view({ removed: true, revoked: true })];
     app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ removed: true, revoked: true }) : null));
     changed();
-    await vi.waitFor(() => expect(app.state.joined).toBeNull());
+    await vi.waitFor(() => expect(app.state.joined).toEqual([]));
     expect(app.call.mock.calls.filter(([cmd]) => cmd === "guest_leave")).toHaveLength(2);
   });
 
@@ -1310,32 +1531,32 @@ describe("a guest the host shut out leaves on their own", () => {
     app.state.projects = [{ id: "own", name: "Mine" }];
     let loaded!: () => void;
     app.loadProjects.mockImplementationOnce(() => new Promise<void>((r) => (loaded = r)));
-    app.state.joined = view({ removed: true, revoked: true });
+    app.state.joined = [view({ removed: true, revoked: true })];
     watchGuest();
     await vi.waitFor(() => expect(loaded).toBeDefined());
     // Left meanwhile (the person's own Leave, which this window saw through).
-    app.state.joined = null;
+    app.state.joined = [];
     loaded();
     await flush();
-    expect(app.call).not.toHaveBeenCalledWith("guest_leave", {});
+    expect(app.call).not.toHaveBeenCalledWith("guest_leave", { id: "r" });
     expect(toasts()).toEqual([]);
     expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
   });
 
   it("stays when the relay only stopped letting this account in (which a sign-in to another account also gets)", async () => {
     app.state.role = "host";
-    app.state.joined = view({ removed: true });
+    app.state.joined = [view({ removed: true })];
     watchGuest();
     changed();
     await flush();
-    expect(app.call).not.toHaveBeenCalledWith("guest_leave", {});
-    expect(app.state.joined).not.toBeNull();
+    expect(app.call).not.toHaveBeenCalledWith("guest_leave", { id: "r" });
+    expect(app.state.joined).toHaveLength(1);
     expect(toasts()).toEqual([]);
   });
 
   it("at the next start, doesn't tell of a leave that never went through", () => {
     stored.set("yoke.guest.shutOutNote", JSON.stringify({ room: "r", note: "DROdio removed you from Hooli." }));
-    app.state.joined = view({ removed: true, revoked: true });
+    app.state.joined = [view({ removed: true, revoked: true })];
     tellShutOut();
     expect(toasts()).toEqual([]);
     expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();

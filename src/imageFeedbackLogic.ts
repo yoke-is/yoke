@@ -7,8 +7,30 @@ import type { Author, Turn } from "./thread";
 export type Reaction = "up" | "down";
 export const REACTION_TEXT: Record<Reaction, string> = { up: "👍", down: "👎" };
 
-/** `message` narrowed to its `image`th image (from 1). */
+/** An option's letter at the start of a caption, A to H: "Option B", "B", "B: Dark header", "(C) …",
+ *  "D. …", "E — …". A capital alone before other words ("A photo of …") is no option. */
+const OPTION = /^\s*(?:option\s+([A-H])(?![\p{L}\p{N}])|\(([A-H])\)|([A-H])(?=\s*$|\s*[:.)](?:\s|$)|\s+[-–—]))\s*[:.)\-–—,]?\s*/iu;
+/** A caption that compares options: a joiner right after the first letter, then another option
+ *  ("Option A vs Option B", "A and B", "A/B split"). Only after "option" may a letter be lower case,
+ *  so "Option B, a darker header" and "Option B: like Option A" each still name one. */
+const COMPARES = /^\s*(?:[Oo]ption\s+[A-Ha-h]|\(?[A-H]\)?)\s*(?:and|or|vs\.?|versus|&|\/|,)\s*(?:[Oo]ption\s+[A-Ha-h]|\(?[A-H]\)?)(?![\p{L}\p{N}])/u;
+
+/** The option a caption names, and the rest of the caption, or null when it names none. */
+export function captionOption(alt: string): { option: string; rest: string } | null {
+  const m = OPTION.exec(alt);
+  const letter = m?.[1] ?? m?.[2] ?? m?.[3];
+  // Only "Option x" may be lower case: a bare "a." or "(b)" is as likely a list mark as a choice.
+  if (!m || !letter || (!m[1] && letter !== letter.toUpperCase())) return null;
+  return COMPARES.test(alt) ? null : { option: letter.toUpperCase(), rest: alt.slice(m[0].length).trim() };
+}
+
+/** What a person sends to choose an option: the reply quoting its image carries the letter too. */
+export const choiceText = (option: string) => `Option ${option}`;
+
+/** `message` narrowed to its `image`th image (from 1), naming the option its caption gives. */
 export function imageReference(message: ReplyReference, image: number, alt: string): ReplyReference {
+  const named = captionOption(alt);
+  if (named) return { ...message, image, option: named.option, text: `[Option ${named.option}, image ${image}${named.rest ? `: ${named.rest}` : ""}]` };
   return { ...message, image, text: `[Image ${image}${alt.trim() ? `: ${alt.trim()}` : ""}]` };
 }
 
@@ -39,6 +61,17 @@ export function imageReactions(all: Turn[], source: string, image: number, viewe
   }
   const values = [...latest.values()];
   return { up: values.filter((r) => r === "up").length, down: values.filter((r) => r === "down").length, mine: latest.get(who(viewer)) ?? null };
+}
+
+/** The image the viewer last chose as an option in the message `id` names, across all of its replies, or null. */
+export function chosenImage(all: Turn[], id: string, viewer: Author): { source: string; image: number; option: string } | null {
+  let chosen: { source: string; image: number; option: string } | null = null;
+  for (const t of all) {
+    if (t.cancelled || t.posted || who(t.author) !== who(viewer)) continue;
+    const ref = decodeReply(t.context);
+    if (ref?.id === id && ref.option && ref.image !== undefined && t.text.trim() === choiceText(ref.option)) chosen = { source: ref.source, image: ref.image, option: ref.option };
+  }
+  return chosen;
 }
 
 /** A short FNV-1a digest of `text`, so two different pictures don't share a canvas file id. */

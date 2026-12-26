@@ -9,11 +9,16 @@
 //! 10 seconds ([`retry_gap`]), each counted from the last ask, until the agent answers, the message
 //! is cancelled, its agent is interrupted, or the retries run out about a day after it was sent.
 //! A person's Ask again starts the gaps over.
-//! On its own it only reminds an agent that has the message, or sends the words again when the
-//! swarm says their delivery failed, or a pause cut off the turn on them, and the agent is free to
-//! take them now. It sends nothing while delivery isn't known, the agent is paused, held or was
-//! interrupted, a helper has the message, or a reply to it waits to be read. An interrupted one
-//! waits for a person's Ask again. A retry whose own send fails is tried again after the gap that
+//! On its own it only reminds an agent that has the message, paused or held ones included, or
+//! sends the words again when the swarm says their delivery failed, or a pause cut off the turn on
+//! them, and the agent is free to take them now. An agent that replied, with a progress note even,
+//! has the message; otherwise [`pickup::holding`] says, and nothing goes while it can't tell. That
+//! includes an interrupted message, which waits for a person's Ask again, one a pause cut off while
+//! its agent is still paused or held, and the lead's while it is paused or held after its turn
+//! started (its ticket completes as the turn starts). Nothing goes while a helper has the message
+//! either. An automatic retry also waits while a reply to the message waits to be read, or replies
+//! can't be looked for, and one to another Mac while its agent's screen reports a blocked state,
+//! shows a prompt, or can't be read. A retry whose own send fails is tried again after the gap that
 //! follows. Once a copy of the words arrived before a pause cut it off, or may have arrived, they
 //! say from then on that they may be a second copy (known limit: not after Yoke restarts, which
 //! forgets it).
@@ -61,6 +66,26 @@ pub(super) struct Held {
     /// Its agent is stopped at a prompt; Yoke goes on once that is answered. As of `looked`.
     prompt: bool,
     looked: u64,
+    /// How many times in a row sending it, saved but never sent, failed.
+    unsent: u8,
+}
+
+impl Held {
+    /// Whether it isn't to be looked at yet at `now`.
+    pub(super) fn waits(&self, now: u64) -> bool {
+        now < self.until
+    }
+
+    /// Leaves it for [`HELD_MS`] from `now`.
+    pub(super) fn hold(&mut self, now: u64) {
+        self.until = now + HELD_MS;
+    }
+
+    /// Leaves it after another failed send: twice as long each time, up to about an hour.
+    pub(super) fn back_off(&mut self, now: u64) {
+        self.until = now + (HELD_MS << self.unsent.min(7));
+        self.unsent = self.unsent.saturating_add(1);
+    }
 }
 
 /// The wait before retry `retries + 1`, or `None` when there is none.
@@ -117,9 +142,8 @@ impl Threads {
         text: &str,
         context: Option<&str>,
     ) -> Result<Event> {
-        let _active = self
-            .agent_enter(thread, message)
-            .map_err(|_| BridgeError::Invalid(BEING_UPDATED.into()))?;
+        let _turn = (self.take_turn(thread, message)?)
+            .ok_or_else(|| BridgeError::Invalid(BEING_UPDATED.into()))?;
         let events = self.load(thread)?;
         // Only Yoke's own retries are ever held back.
         let asked = self
@@ -321,7 +345,7 @@ impl Threads {
         retry: u8,
         now: u64,
     ) -> Result<bool> {
-        let Ok(_active) = self.agent_enter(thread, message) else {
+        let Some(_turn) = self.take_turn(thread, message)? else {
             return Ok(false);
         };
         let still = self.open_index(thread, |index| index.retries_due(now))?;
@@ -368,16 +392,23 @@ impl Threads {
         look: bool,
         now: u64,
     ) -> Result<Option<Event>> {
-        let Some((to, at, author, cook, ticket)) = events.iter().find_map(|e| match e {
+        let Some((to, at, author, cook, private)) = events.iter().find_map(|e| match e {
             Event::Sent {
                 id,
                 to,
                 at,
+                text,
+                context,
                 author,
                 cook,
-                ticket,
                 ..
-            } if id == message => Some((to, *at, author, cook.as_deref(), ticket.as_deref())),
+            } if id == message => Some((
+                to,
+                *at,
+                author,
+                cook.as_deref(),
+                private_to_host(e).then_some((text.as_str(), context.as_deref())),
+            )),
             _ => None,
         }) else {
             return Err(BridgeError::Invalid(
@@ -399,9 +430,14 @@ impl Threads {
                 "that message is already answered or cancelled".into(),
             ));
         }
-        let project = bridge.store().get_project(to)?;
+        let mut project = bridge.store().get_project(to)?;
+        let (text, context) = match private {
+            Some(stored) => stored,
+            None => (text, context),
+        };
         // The latest ticket its words went with, and the agent holding it after any move.
-        let ticket = latest_ticket(events, message).or(ticket.map(str::to_owned));
+        let went_with = ticket_of(events, message).map(str::to_owned);
+        let ticket = went_with.clone();
         let route = (ticket.as_deref())
             .and_then(|t| crate::limit_move::ticket_route(bridge.store(), to, t));
         let agent = route
@@ -456,14 +492,32 @@ impl Threads {
         if look {
             return Ok(None);
         }
+        // The host's iMessage: its words, or a reminder quoting them, go only to a swarm whose
+        // screens Memory never reads, as the message itself did. The project may have changed
+        // swarms since. They go as the thread holds them, with the mark that says they're private.
+        if private.is_some() {
+            project = match bridge.hold_imessage_session(&project) {
+                Ok(pinned) => pinned,
+                // Nothing went, so a later try may still send it.
+                Err(e) if retry.is_some() => {
+                    self.set_stuck(thread, message, true, now);
+                    eprintln!("yoke: asking again for {message} in {thread} waits: {e}");
+                    return Ok(None);
+                }
+                Err(e) => return Err(e),
+            };
+        }
         // Last, as everything above takes a while: an answer may have come since the poll that led
         // here. One written from now until the ticket is queued doesn't stop it, and its agent is
         // asked once more for what it has answered.
         if retry.is_some() && !no_reply_waits(bridge, &project, events, message) {
             return Ok(None);
         }
+        let earlier = deliver::handoff_of(events, message);
+        let never_went =
+            earlier.is_some_and(|h| matches!(h.state, Delivered::Saved | Delivered::Refused));
         // Not known to have failed, the copy that went before may be with the agent, or was.
-        if matches!(holding, pickup::Holding::Unknown | pickup::Holding::CutOff) {
+        if matches!(holding, pickup::Holding::Unknown | pickup::Holding::CutOff) && !never_went {
             self.may_have_arrived(thread, message);
         }
         let maybe_sent = {
@@ -472,7 +526,16 @@ impl Threads {
                 .is_some_and(|held| held.maybe_sent)
         };
         let (resent, words) = if has {
-            (false, reminder(message, at, now, text))
+            let mut words = reminder(message, at, now, imessage_words(text));
+            if private.is_some() {
+                let kept = if text.starts_with(super::IMESSAGE_QUOTED) {
+                    super::IMESSAGE_QUOTES_PRIVATE
+                } else {
+                    IMESSAGE_PRIVATE
+                };
+                words = format!("{words}\n\n{kept}");
+            }
+            (false, words)
         } else if maybe_sent {
             (true, format!("{MAYBE_SENT}\n\n{text}"))
         } else {
@@ -483,6 +546,21 @@ impl Threads {
         // The reminder is Yoke's word about the person's message, not a message from them: sent as
         // theirs, it would count as their new ask wherever their messages are kept apart (a
         // waiting list keeps one entry per message id, which the reminder's words would replace).
+        let attempt = earlier.map_or(1, |h| h.attempt) + 1;
+        if resent {
+            // Saved first: words found at this step after a restart may have gone, and aren't sent
+            // a second time.
+            self.note(
+                thread,
+                &[deliver::delivery(
+                    message,
+                    attempt,
+                    Delivered::Sending,
+                    None,
+                )],
+            )?;
+            deliver::step("resending");
+        }
         let sent = bridge.send_ticket_in_thread(
             &project,
             &agent,
@@ -495,17 +573,46 @@ impl Threads {
             false,
         );
         // Lost after the ticket command ran, the words may have been queued.
-        if resent
-            && matches!(
-                sent,
-                Err(BridgeError::Unconfirmed(_)
-                    | BridgeError::Unreachable(_)
-                    | BridgeError::Timeout(_))
-            )
-        {
+        let maybe = matches!(
+            sent,
+            Err(BridgeError::Unconfirmed(_) | BridgeError::Timeout(_))
+        );
+        if resent && maybe {
             self.may_have_arrived(thread, message);
         }
-        let sent = sent?;
+        let sent = match sent {
+            Ok(sent) => sent,
+            Err(e) => {
+                if resent {
+                    // The copy that went before is again the one that counts, when there is one.
+                    let state = match earlier {
+                        _ if went_with.is_some() => Delivered::Queued,
+                        Some(h) if !maybe => h.state,
+                        _ => Delivered::Unconfirmed,
+                    };
+                    // Nothing said so yet of one that never went before.
+                    if never_went && state == Delivered::Unconfirmed {
+                        let label = (events.iter()).find_map(|e| match e {
+                            Event::Sent { id, label, .. } if id == message => Some(label.as_str()),
+                            _ => None,
+                        });
+                        self.unconfirmed(
+                            thread,
+                            events,
+                            message,
+                            label.unwrap_or(&agent),
+                            attempt,
+                        )?;
+                    } else {
+                        self.restore(thread, message, attempt, state, went_with)?;
+                    }
+                }
+                return Err(e);
+            }
+        };
+        if resent {
+            deliver::step("resent");
+        }
         // A retry is Yoke's doing, not the person's: it never counts as them writing.
         let author = match retry {
             Some(_) => notice,
@@ -522,8 +629,16 @@ impl Threads {
             retry,
             author,
         };
-        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(err) = self.append(thread, std::slice::from_ref(&e)) {
+        let mut lines = vec![e.clone()];
+        if resent {
+            lines.push(deliver::delivery(
+                message,
+                attempt,
+                Delivered::Queued,
+                sent.ticket_id(),
+            ));
+        }
+        if let Err(err) = self.note(thread, &lines) {
             // They went, and the thread doesn't know it.
             if resent {
                 self.may_have_arrived(thread, message);
@@ -579,19 +694,6 @@ fn reminder_waits(
         Ok(status) => matches!(status.as_deref(), Some("queued" | "delivering")),
         Err(_) => true,
     }
-}
-
-/// The ticket `message`'s words last went with when they were sent again.
-fn latest_ticket(events: &[Event], message: &str) -> Option<String> {
-    events.iter().rev().find_map(|e| match e {
-        Event::AskedAgain {
-            id,
-            resent: true,
-            ticket,
-            ..
-        } if id == message => ticket.clone(),
-        _ => None,
-    })
 }
 
 fn replied_to(events: &[Event], message: &str) -> bool {
@@ -687,6 +789,181 @@ mod tests {
                 "{status}"
             );
         }
+    }
+
+    /// The host's iMessage m1 in the thread, delivered as t0.
+    fn imessage(s: &Swarm) {
+        let from = FromImessage {
+            chat: "c1".into(),
+            message: "i1".into(),
+            sent: None,
+        };
+        private_message(s, imessage_text(&from, "Book the clinic"));
+    }
+
+    /// The host's message m1 in the thread, delivered as t0.
+    fn private_message(s: &Swarm, text: String) {
+        s.add(Event::Sent {
+            id: "m1".into(),
+            at: s.sent,
+            text,
+            to: s.project.id.clone(),
+            label: "AP".into(),
+            cook: None,
+            context: Some("the quoted form".into()),
+            author: Author::default(),
+            ticket: Some("t0".into()),
+            group_id: None,
+            unwatched: false,
+        });
+    }
+
+    #[test]
+    fn asking_again_about_an_imessage_marks_the_swarm_it_goes_to_and_says_it_is_private() {
+        for status in ["queued", "failed"] {
+            let s = Swarm::on(LOCAL);
+            imessage(&s);
+            s.says(&[("sous", idle())], &[("t0", "sous", status)]);
+            // The swarm the project uses now, which was never handed an iMessage.
+            s.rig.kitchen_cases(
+                r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#,
+            );
+            assert!(s.rig.bridge.config().imessage_swarms.is_empty());
+            let e = ask(&s).unwrap();
+            assert_eq!(resent(&e), status == "failed");
+            assert_eq!(s.rig.bridge.config().imessage_swarms, ["i9"], "{status}");
+            let sent = tickets(&s);
+            assert_eq!(sent.len(), 1, "{status}");
+            // To that swarm by its id alone, with the thread's words, not the window's.
+            assert!(sent[0].contains("--kitchen-id i9"), "{status}: {}", sent[0]);
+            assert!(sent[0].contains("Book the clinic"), "{status}");
+            assert!(sent[0].contains(IMESSAGE_PRIVATE), "{status}");
+            assert!(!sent[0].contains("Fix the login page"), "{status}");
+            // What it quoted goes again with its words.
+            assert_eq!(
+                sent[0].contains("the quoted form"),
+                status == "failed",
+                "{status}"
+            );
+            // The line that records it stays with the host, as the message does.
+            let thread = s.threads.load(&s.project.id).unwrap();
+            assert!(host_only(&e, &private_ids(&thread)), "{status}");
+            assert!(!host_only(&e, &Default::default()), "{status}");
+        }
+    }
+
+    #[test]
+    fn yokes_own_retry_of_an_imessage_marks_its_swarm_only_when_it_goes() {
+        let ls = r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#;
+        // Delivery isn't known, so nothing goes, and that swarm's sessions stay as they were.
+        let s = Swarm::on(LOCAL);
+        imessage(&s);
+        s.says(&[("sous", idle())], &[]);
+        s.rig.kitchen_cases(ls);
+        assert_eq!(retries(&s, 0, 120), Vec::<u64>::new());
+        assert!(s.rig.bridge.config().imessage_swarms.is_empty());
+        for status in ["queued", "failed"] {
+            let s = Swarm::on(LOCAL);
+            imessage(&s);
+            s.says(&[("sous", idle())], &[("t0", "sous", status)]);
+            s.rig.kitchen_cases(ls);
+            assert_eq!(retries(&s, 0, 10), vec![10], "{status}");
+            assert_eq!(s.rig.bridge.config().imessage_swarms, ["i9"], "{status}");
+            let sent = tickets(&s);
+            assert!(sent[0].contains("--kitchen-id i9"), "{status}: {}", sent[0]);
+            assert!(sent[0].contains("Book the clinic"), "{status}");
+            assert!(sent[0].contains(IMESSAGE_PRIVATE), "{status}");
+            let thread = s.threads.load(&s.project.id).unwrap();
+            let seen = crate::chat::shown(&thread);
+            let line = seen.last().unwrap();
+            assert!(matches!(line, Event::AskedAgain { retry: Some(1), .. }));
+            assert!(host_only(line, &private_ids(&thread)), "{status}");
+        }
+    }
+
+    #[test]
+    fn an_imessage_sent_again_as_a_maybe_second_copy_stays_private() {
+        let s = Swarm::on(LOCAL);
+        imessage(&s);
+        s.says(&[("sous", idle())], &[("t0", "sous", "paused")]);
+        s.rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#,
+        );
+        assert_eq!(retries(&s, 0, 10), vec![10]);
+        let sent = tickets(&s);
+        assert!(sent[0].contains(MAYBE_SENT), "{}", sent[0]);
+        assert!(sent[0].contains("Book the clinic"));
+        assert!(sent[0].contains(IMESSAGE_PRIVATE));
+        assert!(sent[0].contains("--kitchen-id i9"), "{}", sent[0]);
+        assert_eq!(s.rig.bridge.config().imessage_swarms, ["i9"]);
+        // The waiting folder is shared with whichever swarm the project uses next.
+        assert!(crate::waiting::kept(s.rig.bridge.store().dir(), "m1").is_none());
+    }
+
+    #[test]
+    fn a_retry_of_an_imessage_held_at_a_prompt_leaves_its_swarm_unmarked() {
+        let s = Swarm::on("box");
+        imessage(&s);
+        s.says(&[("sous", idle())], &[("t0", "sous", "delivered")]);
+        s.rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#,
+        );
+        let screen = |lines: &[&str]| {
+            let peek = serde_json::json!({"state": "idle", "lines": lines});
+            fs::write(s.rig.dir.path().join("peek.json"), peek.to_string()).unwrap();
+        };
+        screen(&["Do you want to proceed?", "❯ 1. Yes", "  2. No (esc)"]);
+        assert_eq!(retries(&s, 0, 120), Vec::<u64>::new());
+        assert!(s.rig.bridge.config().imessage_swarms.is_empty());
+        screen(&["Ready"]);
+        assert_eq!(retries(&s, 150, 150), vec![150]);
+        assert_eq!(s.rig.bridge.config().imessage_swarms, ["i9"]);
+    }
+
+    #[test]
+    fn yokes_own_retry_of_an_imessage_waits_out_a_swarm_that_cant_be_marked() {
+        let s = Swarm::on(LOCAL);
+        imessage(&s);
+        s.says(&[("sous", idle())], &[("t0", "sous", "failed")]);
+        s.rig.kitchen_cases("  ls) exit 1 ;;");
+        assert_eq!(retries(&s, 0, 120), Vec::<u64>::new());
+        assert!(asking(&s, 120).is_empty(), "the window doesn't say it is");
+        assert!(ask(&s).is_err(), "asked by hand, it says so");
+        s.rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#,
+        );
+        assert_eq!(retries(&s, 150, 150), vec![150]);
+        assert_eq!(asking(&s, 151), ["m1"]);
+        assert_eq!(s.rig.bridge.config().imessage_swarms, ["i9"]);
+    }
+
+    #[test]
+    fn a_reminder_of_a_message_that_quotes_an_imessage_still_lets_the_agent_do_what_it_asks() {
+        let s = Swarm::on(LOCAL);
+        private_message(
+            &s,
+            format!("{IMESSAGE_QUOTED} {IMESSAGE_QUOTES_PRIVATE} -->\nGo ahead"),
+        );
+        s.says(&[("sous", idle())], &[("t0", "sous", "queued")]);
+        s.rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#,
+        );
+        assert!(!resent(&ask(&s).unwrap()));
+        let sent = tickets(&s);
+        assert!(sent[0].contains("--kitchen-id i9"), "{}", sent[0]);
+        assert!(sent[0].contains("Go ahead"));
+        assert!(sent[0].contains(IMESSAGE_QUOTES_PRIVATE));
+        assert!(!sent[0].contains(IMESSAGE_PRIVATE));
+    }
+
+    #[test]
+    fn an_imessage_isnt_asked_about_again_in_a_swarm_that_cant_be_marked() {
+        let s = Swarm::on(LOCAL);
+        imessage(&s);
+        s.says(&[("sous", idle())], &[("t0", "sous", "failed")]);
+        s.rig.kitchen_cases(r#"  ls) echo '{"kitchens":[]}' ;;"#);
+        assert!(ask(&s).is_err());
+        assert!(tickets(&s).is_empty());
     }
 
     #[test]
@@ -939,6 +1216,28 @@ mod tests {
         fs::write(s.rig.dir.path().join("on-status"), "").unwrap();
         fs::remove_file(s.rig.dir.path().join(".yoke/replies/m1.md")).unwrap();
         assert_eq!(went(&s, [20, 40]), vec![40]);
+    }
+
+    #[test]
+    fn an_imessages_retry_held_back_for_a_reply_goes_private_once_none_waits() {
+        let s = Swarm::on(LOCAL);
+        imessage(&s);
+        s.says(&[("sous", idle())], &[("t0", "sous", "failed")]);
+        s.rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#,
+        );
+        replies_at_status(&s, "m1.md", "Booked.");
+        assert_eq!(went(&s, [10]), Vec::<u64>::new());
+        assert!(tickets(&s).is_empty());
+        // The swarm was settled before the last look for a reply, so it is marked though nothing went.
+        assert_eq!(s.rig.bridge.config().imessage_swarms, ["i9"]);
+        fs::write(s.rig.dir.path().join("on-status"), "").unwrap();
+        fs::remove_file(s.rig.dir.path().join(".yoke/replies/m1.md")).unwrap();
+        assert_eq!(went(&s, [20, 40]), vec![40]);
+        let sent = tickets(&s);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("--kitchen-id i9"), "{}", sent[0]);
+        assert!(sent[0].contains(IMESSAGE_PRIVATE));
     }
 
     #[test]
@@ -1285,7 +1584,7 @@ mod tests {
     }
 
     #[test]
-    fn words_the_waiting_list_sent_again_say_so_when_they_go_once_more() {
+    fn words_the_waiting_list_sent_again_are_reminded_of_not_sent_once_more() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
         failed(&s);
@@ -1297,15 +1596,17 @@ mod tests {
         settle(1);
         settle(2);
         assert_eq!(tickets(&s).len(), 1);
-        // The lead took that copy, and the list lets go of it. The thread knows only t0.
+        // The lead took that copy, and the list lets go of it. The thread knows it went as t1.
         s.says(
             &[("sous", idle())],
             &[("t0", "sous", "failed"), ("t1", "sous", "completed")],
         );
         settle(3);
         settle(5);
+        let thread = s.threads.load(&s.project.id).unwrap();
+        assert_eq!(ticket_of(&thread, "m1"), Some("t1"));
         assert_eq!(retries(&s, 300, 300), vec![300]);
-        assert!(tickets(&s)[1].contains(MAYBE_SENT));
+        assert!(tickets(&s)[1].contains("Reminder: msg-m1"));
     }
 
     /// `m1` is with the waiting list, having joined the queued ticket t0.
@@ -1491,7 +1792,7 @@ mod tests {
     }
 
     #[test]
-    fn words_that_went_but_could_not_be_recorded_say_so_when_they_go_again() {
+    fn words_whose_sending_cannot_be_recorded_do_not_go_until_it_can() {
         use std::os::unix::fs::PermissionsExt;
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
@@ -1499,11 +1800,13 @@ mod tests {
         let thread = (s.rig.bridge.store().dir()).join(format!("threads/{}.jsonl", s.project.id));
         let writable = |mode| fs::set_permissions(&thread, fs::Permissions::from_mode(mode));
         writable(0o400).unwrap();
-        assert_eq!(retries(&s, 10, 10), vec![10]);
+        assert_eq!(retries(&s, 10, 10), Vec::<u64>::new());
+        assert!(tickets(&s).is_empty());
         writable(0o600).unwrap();
         assert_eq!(retry_lines(&s), Vec::<u8>::new());
         assert_eq!(retries(&s, 20, 30), vec![30]);
-        assert!(tickets(&s)[1].contains(MAYBE_SENT));
+        // It never went before.
+        assert!(!tickets(&s)[0].contains(MAYBE_SENT));
     }
 
     #[test]
