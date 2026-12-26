@@ -135,6 +135,7 @@ pub(crate) fn about_message(e: &Event) -> Option<&str> {
         | Event::AskedAgain { id, .. }
         | Event::Delivery { id, .. } => Some(id),
         Event::AgentChat { reply_to, .. } => reply_to.as_deref(),
+        Event::Posted { file, .. } => unconfirmed_id(file),
         // `message|id`, `reply|id|file` or `posted|id`.
         Event::Reaction { target, .. } => target.split('|').nth(1),
         _ => None,
@@ -166,7 +167,9 @@ pub(crate) fn stays_with_host(events: &[Event], key: &str) -> bool {
 fn quotes_private(events: &[Event], text: &str, context: Option<&str>) -> bool {
     let ids = private_ids(events);
     let notes = events.iter().filter_map(|e| match e {
-        Event::AgentChat { id, .. } if host_only(e, &ids) => Some(id.as_str()),
+        Event::AgentChat { id, .. } | Event::Posted { id, .. } if host_only(e, &ids) => {
+            Some(id.as_str())
+        }
         _ => None,
     });
     ids.iter()
@@ -1971,12 +1974,7 @@ impl Threads {
                     id: crate::store::new_id(),
                     at: now_ms(),
                     file: unconfirmed_file(&id),
-                    // It notifies: only the person can check before sending it again.
-                    text: format!(
-                        "{}{}",
-                        crate::reply_review::URGENT_MARKER,
-                        unconfirmed_note(&label)
-                    ),
+                    text: unconfirmed_note(&label),
                     by_concierge: false,
                 })
             }
@@ -3638,9 +3636,22 @@ fn desk_label(project: &Project) -> String {
     }
 }
 
-/// The file name of the note that message `id` may not have arrived.
+/// The file name of the note that message `id` may not have arrived. The note is a detail of that
+/// message (`unconfirmedSend` in src/thread.ts), never a post people see.
 pub(crate) fn unconfirmed_file(id: &str) -> String {
-    format!("send-unconfirmed-{id}.md")
+    format!("{UNCONFIRMED}{id}.md")
+}
+
+const UNCONFIRMED: &str = "send-unconfirmed-";
+
+/// Whether `file` is that of a note that a message may not have arrived.
+pub(crate) fn is_unconfirmed_file(file: &str) -> bool {
+    file.starts_with(UNCONFIRMED)
+}
+
+/// The message a note in `file` is about, when it is one named by `unconfirmed_file`.
+fn unconfirmed_id(file: &str) -> Option<&str> {
+    file.strip_prefix("send-unconfirmed-")?.strip_suffix(".md")
 }
 
 pub(crate) fn unconfirmed_note(label: &str) -> String {
@@ -5291,7 +5302,7 @@ mod tests {
         assert!(
             matches!(&thread[..], [Event::Sent { id: sent, .. }, Event::Posted { file, text, .. }]
                 if sent == id && file == &format!("send-unconfirmed-{id}.md")
-                    && text.starts_with("<!-- yoke:urgent -->\nYoke couldn't confirm")
+                    && text.starts_with("Yoke couldn't confirm")
                     && !text.contains("supervisor response uses kitchen format")
                     && text.contains("before sending it again")),
             "{thread:?}"
@@ -5302,6 +5313,33 @@ mod tests {
             .list()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn the_note_that_an_imessage_may_not_have_arrived_stays_with_the_host() {
+        let from = FromImessage {
+            chat: "c1".into(),
+            message: "i1".into(),
+            sent: None,
+        };
+        for (text, stays) in [
+            (imessage_text(&from, "Book the clinic"), true),
+            ("Ship the login page".to_string(), false),
+        ] {
+            let rig = crate::bridge::tests::Rig::new();
+            let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+            let t = Threads::new(rig.bridge.store().dir());
+            fs::write(rig.dir.path().join("ticket-reply-unreadable"), "").unwrap();
+            t.send(&rig.bridge, &p.id, &p, &text).unwrap();
+            let thread = t.load(&p.id).unwrap();
+            let [Event::Sent { .. }, note @ Event::Posted { id, .. }] = &thread[..] else {
+                panic!("{thread:?}")
+            };
+            assert_eq!(host_only(note, &private_ids(&thread)), stays, "{note:?}");
+            // So does the host's message that quotes the note.
+            let about = format!("Did this go? msg-{id}");
+            assert_eq!(quotes_private(&thread, &about, None), stays);
+        }
     }
 
     #[test]
