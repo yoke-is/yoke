@@ -30,8 +30,9 @@ export type CodeAction = (text: string, lang: string | undefined) => HTMLElement
 /** `literal` restores source text in links and captions that bypass inline decoration. `agent`:
  *  an agent wrote it, so a bare `#1234` there is taken for a pull request to confirm, in bold
  *  and in list items too, even where nothing says "PR". `folder`: where `text` is itself a document,
- *  its folder with a final slash, which its links to other documents start from. */
-export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null, literal: (text: string) => string = (t) => t, agent = false, folder = ""): HTMLElement[] {
+ *  its folder with a final slash, which its links to other documents start from. Parsed blocks can
+ *  be supplied when the caller keeps them with a source event. */
+export function markdown(text: string | readonly Block[], decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null, literal: (text: string) => string = (t) => t, agent = false, folder = ""): HTMLElement[] {
   const prose = (xs: Inline[]): string => xs.map(x => x.kind === "text" ? x.text : x.kind === "strong" || x.kind === "em" ? prose(x.children) : "").join(" ");
   const inl = (xs: Inline[]): Child[] => {
     const context = saysPr(literal(prose(xs)));
@@ -59,7 +60,7 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
     const items = b.items.map((it) => h("li", {}, ...inl(it)));
     return b.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(b.start) }, ...items);
   };
-  const rendered = parseMarkdown(text).map((b, index) => draw(b, index));
+  const rendered = (typeof text === "string" ? parseMarkdown(text) : text).map((b, index) => draw(b, index));
   const grouped: HTMLElement[] = [];
   for (let i = 0; i < rendered.length;) {
     if (!rendered[i].classList.contains("message-media")) { grouped.push(rendered[i++]); continue; }

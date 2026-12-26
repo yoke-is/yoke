@@ -83,6 +83,23 @@ it("keeps image bytes out of comment and evidence prose while showing their pict
   expect(el.querySelector(".card-comment .text")?.textContent).toBe("Comment");
 });
 
+it.each([
+  "data:image/png;base64,YQ==",
+  "data:image/png;base64,broken!",
+  "data:image/svg+xml;base64,PHN2Zz4=",
+  "![shot](data:image/png;base64,broken!)",
+])("keeps legacy image text out of both task prose paths: %s", async (image) => {
+  const bead = { ...beads[0], description: `Evidence\n\n${image}` };
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [bead] : { bead, comments: [{ author: "Sam", text: `Comment\n\n${image}`, created_at: null }] }) as never;
+  const el = boardView({ ...room, folder: "/work" }, call, false);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+  await openBead("demo-1");
+  expect(el.querySelector(".desc")?.textContent).toContain("Evidence");
+  expect(el.querySelector(".card-comment .text")?.textContent).toContain("Comment");
+  expect(el.querySelector(".desc")?.textContent).not.toContain("data:image/");
+  expect(el.querySelector(".card-comment .text")?.textContent).not.toContain("data:image/");
+});
+
 it("preserves existing description and comment prose when there are no pictures", async () => {
   const prose = "## Title\nsecond line\n\n- item\nsnake_case /tmp/a_b.md *literal*";
   const bead = { ...beads[0], description: prose };
