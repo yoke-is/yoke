@@ -602,6 +602,11 @@ pub struct Room {
     /// member might have been out, and those Try again released after it, by member and device id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     key_missed: Vec<(String, String)>,
+    /// The devices a key change under way at a connect had sent rows to by then, until the next
+    /// change begins: the relay's word of who left before that connect, which drops their rows,
+    /// comes after it, and after the change if that ended meanwhile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sent_before: Vec<(String, String)>,
     /// Devices, by member and device id, whose addition waited for the Keychain until a key
     /// change or Try again released it, and whose countersignature the relay doesn't have yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -755,6 +760,7 @@ impl Room {
         r.rekey |= !r.missing.is_empty();
         r.taken_out.extend(r.missing.drain(..).map(|(m, _)| m));
         r.outs_read.clear();
+        r.sent_before.clear();
         r.name_sent = None;
         r
     }
@@ -1695,10 +1701,6 @@ pub struct HostRoom {
     /// People let in whose leave came while the member list couldn't be read: until a list
     /// read with no removal racing it says whether they are still in, their messages wait.
     unchecked_leaves: Vec<String>,
-    /// The devices a key change had sent rows to before this connection, when it ended as the
-    /// connection began: the relay's word of who left before that, which drops their rows, comes
-    /// after.
-    sent_before: Vec<(String, String)>,
     /// People `drop_waiting_not_in` took out this session. The relay's frame saying they left with
     /// their sharing domain comes after its list, and names only their id.
     dropped_waiting: Vec<Member>,
@@ -1896,7 +1898,6 @@ impl HostRoom {
             asks_sent: BTreeSet::new(),
             changes: 0,
             unchecked_leaves: Vec::new(),
-            sent_before: Vec::new(),
             dropped_waiting: Vec::new(),
             offered: std::collections::HashMap::new(),
             store_dir: app_dir.to_path_buf(),
@@ -2225,13 +2226,14 @@ impl HostRoom {
                 self.channel_relay = f.channels == Some(true);
                 self.me = f.member.clone().filter(|m| !m.is_empty());
                 self.wait_again_for_the_missing(crate::chat::now_ms() / 1000);
-                let change = self.room.key_change.as_ref();
-                let sent = change.map(|c| c.sent.clone()).unwrap_or_default();
+                // Before the change goes on, so the write that ends it keeps them too.
+                if let Some(c) = &self.room.key_change {
+                    self.room.sent_before = c.sent.clone();
+                }
                 // Each connect tries the room's key change again, from where it stopped.
                 if let Err(e) = self.drive_key_change(members, crate::chat::now_ms() / 1000) {
                     eprintln!("yoke: changing the room's key: {e}");
                 }
-                self.sent_before = sent;
                 return Vec::new();
             }
             // At migration epoch 0 proves nothing (§8), and see `frozen` for the rest. The seq
@@ -2239,10 +2241,14 @@ impl HostRoom {
             _ if self.frozen() => {
                 if f.kind == "member" {
                     self.lost_track();
-                    // How someone left is the relay's word at any epoch, and a key change under
-                    // way must know it.
-                    if f.from.as_deref() == Some(RELAY) && f.left == Some(true) {
-                        self.how_they_left(&f);
+                    // Who left, how, and who is back is the relay's word at any epoch, and a key
+                    // change under way must know it.
+                    if f.from.as_deref() == Some(RELAY) {
+                        if f.left == Some(true) {
+                            self.how_they_left(&f);
+                        } else {
+                            self.back_in(&f);
+                        }
                         self.persist();
                     }
                 }
@@ -7694,6 +7700,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         // migrated like any other once key changes start.
         migrated: false,
         key_missed: Vec::new(),
+        sent_before: Vec::new(),
         unsent_additions: Vec::new(),
         rekey: false,
         taken_out: Vec::new(),

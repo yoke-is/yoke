@@ -209,10 +209,10 @@ impl HostRoom {
         if let Some(c) = &mut self.room.key_change {
             c.sent.retain(|(m, _)| m != id);
         } else {
-            let lost = self.sent_before.iter().filter(|(m, _)| m == id);
+            let lost = self.room.sent_before.iter().filter(|(m, _)| m == id);
             self.room.key_missed.extend(lost.cloned());
         }
-        self.sent_before.retain(|(m, _)| m != id);
+        self.room.sent_before.retain(|(m, _)| m != id);
         if f.taken_out != Some(true) && f.left_domain.is_none() {
             return;
         }
@@ -227,6 +227,16 @@ impl HostRoom {
             self.room.outs_read.extend(f.seq);
         }
         self.taken_out(id);
+    }
+
+    /// The relay's frame `f`, read while the room is frozen, says someone is in: they can go missing
+    /// from its list again. Someone back after a removal isn't in until the host admits them.
+    pub(super) fn back_in(&mut self, f: &Frame) {
+        let Some(id) = &f.member else { return };
+        let removed = self.room.revoked.contains(id) || self.room.returned.contains(id);
+        if f.admitted == Some(true) && f.returning != Some(true) && !removed {
+            self.note_listed(id);
+        }
     }
 
     /// Whether `member` may have been taken out: their devices are sent nothing until that is known.
@@ -473,6 +483,7 @@ impl HostRoom {
         room.rekey = false;
         room.taken_out.clear();
         room.key_missed = rows.missed;
+        room.sent_before.clear();
         let changed = chains
             .change(
                 &keys.key,
