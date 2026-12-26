@@ -133,6 +133,11 @@ fn named(history: &[Event], cook: &str, moved: &BTreeSet<String>) -> Vec<u64> {
                 id,
                 ticket: Some(t),
                 ..
+            }
+            | Event::Delivery {
+                id,
+                ticket: Some(t),
+                ..
             } if moved.contains(t) => Some(id.as_str()),
             _ => None,
         })
@@ -497,6 +502,25 @@ mod tests {
                 .unwrap();
             writeln!(log, "{event}").unwrap();
         }
+    }
+
+    #[test]
+    fn a_message_a_move_gave_the_agent_counts_by_the_ticket_its_delivery_names() {
+        let line = |json: serde_json::Value| serde_json::from_value::<Event>(json).unwrap();
+        let history = [
+            line(
+                serde_json::json!({"type": "sent", "id": "m1", "at": 1, "text": "hi", "to": "P", "label": "AD"}),
+            ),
+            line(
+                serde_json::json!({"type": "delivery", "id": "m1", "at": 2, "attempt": 1, "state": "queued", "ticket": "t1"}),
+            ),
+            line(
+                serde_json::json!({"type": "reply", "id": "m1", "at": 3, "file": "m1.md", "seq": null, "is_final": true, "text": "Opened https://github.com/yoke-is/yoke/pull/12"}),
+            ),
+        ];
+        let moved = BTreeSet::from(["t1".to_string()]);
+        assert_eq!(named(&history, "ph-74", &moved), [12]);
+        assert!(named(&history, "ph-74", &BTreeSet::new()).is_empty());
     }
 
     #[test]
