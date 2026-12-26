@@ -101,7 +101,9 @@ fn plain_sentences(words: &str) -> Vec<&str> {
     if NO.is_match(words) {
         return Vec::new();
     }
-    words.split(['.', '!', '?', '\n']).map(str::trim).collect()
+    // The dot in `task-760w.1` ends nothing.
+    static END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!?]+(?:\s|$)|\n").unwrap());
+    END.split(words).map(str::trim).collect()
 }
 
 /// What a sentence of the host's asks for, when the whole of it is a request for a link anyone can
@@ -123,10 +125,10 @@ fn public_link_request(sentence: &str) -> Option<bool> {
     Some(request.name("off").is_some())
 }
 
-/// `request` as a whole sentence, where `{hail}` stands for a greeting and a name before it, and
+/// `request` as a whole sentence, where `{hail}` stands for a greeting and an @name before it, and
 /// `{do}` for those and "can you" or the like.
 fn whole(request: &str) -> Regex {
-    let hail = r"(?:@?[\w-]+,\s+)?(?:(?:hi|hey|hello|ok|okay|yes|please|pls|and|then|now|also|@[\w-]+)[\s,]+)*";
+    let hail = r"(?:(?:hi|hey|hello|ok|okay|yes|please|pls|and|then|now|also|@[\w-]+)[\s,]+)*";
     let you = r"(?:(?:(?:can|could|would|will)\s+you|(?:i\s+(?:need|want)|i['’]d\s+like)\s+you\s+to)\s+(?:please\s+)?)?";
     let request = (request.replace("{do}", &format!("{hail}{you}"))).replace("{hail}", hail);
     Regex::new(&format!(

@@ -310,7 +310,8 @@ fn only_plain_words_for_a_public_link_widen_one() {
         "Thanks! I’d like a link anyone can open, please",
         "Send me a public link to it",
         "I need you to make a public link",
-        "AD, send me a public link to the big launch epic please",
+        "@AD, send me a public link to the big launch epic please",
+        "Send me a link to task-760w.1 that anyone can open",
         "Send me a public link to it and turn off Hide sensitive data",
     ] {
         assert!(asks_for_anyone(yes), "{yes}");
@@ -338,6 +339,8 @@ fn only_plain_words_for_a_public_link_widen_one() {
         "Make the link public page go away",
         "I like the public link",
         "Will we need a public link?",
+        "Eventually, we want a public link",
+        "Later, make the link public",
         "Send me a public link, or a private one",
         "Send me a link saying anyone can open the door",
     ] {
@@ -347,6 +350,10 @@ fn only_plain_words_for_a_public_link_widen_one() {
         "Make a public link with Hide sensitive data off"
     ));
     assert!(asks_to_show("Turn off Hide sensitive data on it"));
+    assert!(asks_to_show(
+        "Send me a public link to task-760w.1 and turn off Hide sensitive data."
+    ));
+    assert!(!asks_to_show("Later, turn off Hide sensitive data"));
     assert!(asks_to_show(
         "Send me a public link to it and turn off Hide sensitive data"
     ));
