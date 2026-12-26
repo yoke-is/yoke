@@ -697,6 +697,8 @@ export class Room extends DurableObject<RoomEnv> {
     const asked = askedOf(this.env, issuer);
     if (!fresh && row?.role && row.issuer === asked && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
     const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
+    // Deleted while Clerk answered: no tables are left to read or write.
+    if (!this.exists()) return null;
     // Read again: a guest who left or was removed while Clerk answered must not be written back.
     if (gone()) return null;
     // Let in by a domain: only while they still hold a mailbox there. Clerk unreachable throws, and they
@@ -1731,6 +1733,8 @@ export class Room extends DurableObject<RoomEnv> {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
     }
+    // Deleted while Clerk was being asked.
+    if (!this.exists()) return error("no_room", 404);
     if (!person) return error(wanted !== undefined ? "not_at_domain" : "not_member", 403);
     if (await this.ownerDeleted()) return error("not_invited", 403);
     // No await from here until they are let in, so a withdrawn invite or a Remove that landed meanwhile counts.
@@ -2253,6 +2257,8 @@ export class Room extends DurableObject<RoomEnv> {
         throw e;
       }
     } else caller = await this.teamCaller(request, body.asks_name);
+    // Deleted while Clerk was being asked.
+    if (!this.exists()) return error("no_room", 404);
     if (caller instanceof Response) return caller;
     const member = caller.user;
     if (member === this.meta("owner")) return error("is_host", 409);
