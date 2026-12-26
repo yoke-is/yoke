@@ -36,6 +36,14 @@ try {
   assert.equal(await page.evaluate(() => { const r = document.querySelector('.inline-sketch').getBoundingClientRect(); return [[r.width / 2, r.height / 2], [2, 2], [r.width - 2, 2], [2, r.height - 2], [r.width - 2, r.height - 2]].every(([x, y]) => document.elementFromPoint(x, y)?.closest('.inline-sketch')); }), true, 'nothing sits over the sketch, centre or corners');
   assert.equal(await sketch.locator('.excalidraw').getAttribute('data-mark'), 'first-mount', 'same editor, not remounted');
   await page.screenshot({ path: `${out}/2-expanded.png` });
+  // Laid over the chat, as in a narrow window, the thread still takes the sketch above everything else.
+  const layer = () => page.locator('.thread-panel').evaluate((el) => [document.documentElement.classList.contains('thread-over'), getComputedStyle(el).zIndex]);
+  assert.deepEqual(await layer(), [false, '60'], 'the thread beside the chat');
+  await page.setViewportSize({ width: 900, height: 1000 });
+  await page.locator('html.thread-over').waitFor({ state: 'attached' });
+  assert.deepEqual(await layer(), [true, '60'], 'the thread laid over the chat');
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.locator('html:not(.thread-over)').waitFor({ state: 'attached' });
   // aria-modal holds for the keyboard too: Tab never lands on a control hidden behind the sketch.
   await sketch.locator('input[aria-label="Sketch note"]').focus();
   for (let i = 0; i < 60; i++) {

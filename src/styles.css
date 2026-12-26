@@ -1124,12 +1124,21 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .window > .side-panel, .window:not(.compact-guest) > .side-panel.thread-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - 64px)); }
 .window > .side-panel { z-index: 7; }
 /* A wide panel lies over the view's right side instead of squeezing it to a strip. */
-.window.side-open:not(.compact-guest) > main { min-width: min(320px, calc((100vw - var(--side-w, 232px)) / 2)); }
-/* A thread is laid over the chat where a task's details go (board.css), at the same width. */
-.window > .side-panel.thread-panel { position: absolute; top: var(--bar-h); right: 0; bottom: 0; z-index: 20; width: var(--side-panel-w, max(420px, 50vw)); max-width: calc(100vw - var(--side-w, 232px)); box-shadow: -8px 0 24px rgb(var(--shade) / 0.08); }
-.thread-panel::before { content: ""; position: absolute; top: 0; bottom: 0; right: 100%; width: calc(100vw - var(--side-w, 232px) - 100%); background: rgb(var(--shade) / 0.10); pointer-events: none; }
-.window.compact-guest > .side-panel.thread-panel { grid-area: auto; width: 100%; max-width: none; }
-.compact-guest .thread-panel::before { display: none; }
+.window:is(.side-open, .thread-open):not(.compact-guest) > main { min-width: min(320px, calc((100vw - var(--side-w, 232px)) / 2)); }
+/* A thread is a column beside the chat, in the place of whatever panel was there, which stays laid
+   out under it so it comes back as it was. */
+:root:not(.thread-over) .window.thread-open:not(.compact-guest) { grid-template-columns: var(--side-w, 232px) minmax(0, 1fr) auto; }
+:root:not(.thread-over) .window.thread-open:not(.compact-guest):has(> aside.panel) { --rail-gap: 8px; }
+:root:not(.thread-over) .window.thread-open:not(.compact-guest) > main { grid-area: -2 / 2; }
+:root:not(.thread-over) .window.thread-open:not(.compact-guest) > .thread-panel { grid-area: -2 / 3; }
+:root:not(.thread-over) .window.thread-open:not(.compact-guest) > :is(aside.panel, .side-panel:not(.thread-panel)) { grid-area: -2 / 3; width: auto; min-width: 0; max-width: none; contain: inline-size; visibility: hidden; }
+.window > .side-panel.thread-panel { width: var(--side-panel-w, min(clamp(420px, 36vw, 640px), calc(100vw - var(--side-w, 232px) - 360px))); }
+/* A sketch needs the room its tools take. */
+:root:not(.thread-over) .window > .side-panel.thread-panel:has(.composer-wrap.sketching) { width: var(--side-panel-w, min(max(420px, 50vw), calc(100vw - var(--side-w, 232px) - 360px))); }
+/* With no room for both (panes.ts), it is laid over the chat where a task's details go (board.css). */
+.thread-over .window.thread-open:not(.compact-guest) > .side-panel.thread-panel { position: absolute; top: calc(var(--bar-h) + var(--arrival-h, 0px)); right: 0; bottom: 0; z-index: 20; width: var(--side-panel-w, max(420px, 50vw)); box-shadow: -8px 0 24px rgb(var(--shade) / 0.08); }
+.thread-over .window:not(.compact-guest) > .thread-panel::before { content: ""; position: absolute; top: 0; bottom: 0; right: 100%; width: calc(100vw - var(--side-w, 232px) - 100%); background: rgb(var(--shade) / 0.10); pointer-events: none; }
+.window.compact-guest > .side-panel.thread-panel { width: 100%; max-width: none; }
 .thread-panel .side-panel-body { display: flex; flex-direction: column; min-height: 0; overflow: visible; padding: 0; }
 .thread-panel .thread-list { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 4px 18px 16px; }
 /* A sketch in the message box gives way as in the channel, keeping a few lines of the thread. */

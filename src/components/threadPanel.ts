@@ -1,4 +1,4 @@
-// A reply thread, laid over the right of the chat where a task's details go: the message it hangs
+// A reply thread, beside the chat (over it in a window too narrow for both): the message it hangs
 // from, what answers it, and the message box, which writes in the thread while it is open.
 import { render, state } from "../app";
 import { onReaderScroll, READER_MS, whenStill } from "../scrollStill";
@@ -69,7 +69,7 @@ function make(key: string, beside: string): Drawn {
   return { key, panel, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, link: null, count: -1, beside };
 }
 
-/** The open thread of `p`, over its chat. `beside`: the side panel on screen, if any; another one
+/** The open thread of `p`, beside its chat. `beside`: the side panel on screen, if any; another one
  *  opened since takes the thread's place. */
 export function threadPanel(p: Project, beside: string): HTMLElement | null {
   const open = openThread(p.id);

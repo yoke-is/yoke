@@ -57,7 +57,7 @@ try {
     assert.equal(await bar.locator('strong').textContent(), 'DROdio', 'it stays over the chat');
     await page.screenshot({ path: `${out}/${width}-3-chat${tag}.png` });
     await page.locator('main.chat [data-msg="a"]').waitFor();
-    // A thread opens over the chat's right, under the strip, so Back stays in reach.
+    // A thread opens beside the chat, or over its right when narrow, under the strip, so Back stays in reach.
     await page.evaluate(async () => {
       const app = await import('/src/app.ts');
       (await import('/src/components/chatView.ts')).openThreadOf(app.selectedProject(), 'a');
@@ -74,6 +74,11 @@ try {
       };
     });
     assert.deepEqual(edge, { gap: 0, back: true }, 'an open thread starts under the strip');
+    const tall = await page.evaluate(() => ['main', '.thread-panel', '.side'].map((s) => {
+      const r = document.querySelector(`.window > ${s}`).getBoundingClientRect();
+      return [s, r.top, r.bottom];
+    }));
+    assert.deepEqual(tall, [['main', 100, 620], ['.thread-panel', 100, 620], ['.side', 0, 620]], 'the chat and its thread reach the bottom');
     await bar.getByRole('button', { name: 'Back to Inbox' }).click();
     await list.waitFor();
     await page.waitForTimeout(500);
