@@ -157,7 +157,8 @@ pub(crate) fn stays_with_host(events: &[Event], key: &str) -> bool {
     let ids = private_ids(events);
     ids.contains(id)
         || events.iter().any(|e| {
-            matches!(e, Event::AgentChat { id: note, .. } if note == id) && host_only(e, &ids)
+            matches!(e, Event::AgentChat { id: note, .. } | Event::Posted { id: note, .. } if note == id)
+                && host_only(e, &ids)
         })
 }
 

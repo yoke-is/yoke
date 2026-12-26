@@ -1353,7 +1353,8 @@ pub fn private_at<'a>(
     noted.or_else(|| written.now(channel))
 }
 
-/// The message `e` is the words of; none for an answer to one, or a change of one.
+/// The message `e` is the words of; none for an answer to one, a change of one, or Yoke's note
+/// about one.
 fn says(e: &crate::chat::Event) -> Option<&str> {
     use crate::chat::Event;
     match e {
@@ -1361,6 +1362,7 @@ fn says(e: &crate::chat::Event) -> Option<&str> {
         | Event::Cancelled { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. } => None,
+        Event::Posted { .. } if crate::chat::about_message(e).is_some() => None,
         _ => message_of(e),
     }
 }
@@ -1371,7 +1373,8 @@ pub fn added_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Channe
     (view.channels.iter()).find(|c| &c.id == placed)
 }
 
-/// The message thread event `e` belongs to; something posted unasked is its own.
+/// The message thread event `e` belongs to; something posted unasked is its own, and Yoke's note
+/// about a message is that message's.
 pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
     use crate::chat::Event;
     match e {
@@ -1384,8 +1387,8 @@ pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
         | Event::Reaction { id, .. }
         | Event::AskedAgain { id, .. }
         | Event::Delivery { id, .. }
-        | Event::AgentChat { id, .. }
-        | Event::Posted { id, .. } => Some(id),
+        | Event::AgentChat { id, .. } => Some(id),
+        Event::Posted { id, .. } => crate::chat::about_message(e).or(Some(id)),
     }
 }
 
@@ -1585,6 +1588,38 @@ mod tests {
         place(d.path(), "p1", "m2", &c.id).unwrap();
         assert!(private(1, &answer("m1")).is_some());
         assert_eq!(private(2, &answer("m2")), None);
+    }
+
+    #[test]
+    fn a_message_only_yokes_note_is_there_for_when_its_channel_opens_stays_private() {
+        use crate::chat::Event;
+        let d = tempfile::tempdir().unwrap();
+        let ana = Some(vec!["m1".to_string()]);
+        let (c, _) = add(d.path(), "p1", "Plans", None, ana, "Ana").unwrap();
+        place(d.path(), "p1", "s1", &c.id).unwrap();
+        let note = Event::Posted {
+            id: "n1".into(),
+            at: 0,
+            file: crate::chat::unconfirmed_file("s1"),
+            text: crate::chat::unconfirmed_note("Concierge"),
+            by_concierge: false,
+            answers: None,
+        };
+        crate::chat::Threads::new(d.path())
+            .add_from_server("p1", std::slice::from_ref(&note))
+            .unwrap();
+        set_people(d.path(), "p1", &c.id, None, "Ana").unwrap();
+        let v = view(d.path(), "p1").unwrap();
+        let w = written(d.path(), "p1").unwrap();
+        // What comes for the message once its channel is open, its own words still not there.
+        let cancel = Event::Cancelled {
+            id: "s1".into(),
+            at: 1,
+            deleted: false,
+        };
+        for (at, e) in [(0, &note), (1, &cancel)] {
+            assert_eq!(private_at(&v, &w, at, e).unwrap().people, ["m1"], "{e:?}");
+        }
     }
 
     #[test]
@@ -2012,6 +2047,21 @@ mod tests {
         assert_eq!(private_of(&post("p1")), None, "names none: General");
         assert_eq!(private_of(&reply("m2")), None, "a channel for everyone");
         assert_eq!(private_of(&reply("m3")), None, "not placed: General");
+        let note = |about: &str| Event::Posted {
+            id: "n1".into(),
+            at: 0,
+            file: crate::chat::unconfirmed_file(about),
+            text: crate::chat::unconfirmed_note("Concierge"),
+            by_concierge: false,
+            answers: None,
+        };
+        assert_eq!(
+            private_of(&note("m1")),
+            Some(private.id.clone()),
+            "with the message it is about"
+        );
+        assert_eq!(added_of(&v, &note("m2")).map(|c| &c.id), Some(&open.id));
+        assert_eq!(added_of(&v, &note("m3")), None, "its message is in General");
     }
 
     #[test]

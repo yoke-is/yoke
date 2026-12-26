@@ -286,7 +286,7 @@ fn message(
     }
     let dir = bridge.store().dir();
     let view = crate::channels::view(dir, &project.id)?;
-    let written = crate::channels::written(dir, &project.id)?;
+    let written = crate::channels::written(dir, &project.id)?.through(&view, events);
     if crate::channels::private_at(&view, &written, at, event).is_some() {
         return Ok(Err(
             "that message is in a private channel, so only the owner can share it, from its Secret link button".into(),

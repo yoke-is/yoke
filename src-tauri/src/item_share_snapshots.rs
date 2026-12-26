@@ -639,6 +639,7 @@ mod tests {
             serde_json::json!({"type": "agent_chat", "id": id, "at": 3, "from": peer("Yoke"),
                 "to": peer("you"), "text": "It waits.", "reply_to": about})
         };
+        let post = |id: &str, file: &str| serde_json::json!({"type": "posted", "id": id, "at": 4, "file": file, "text": "Posted."});
         let from = crate::chat::FromImessage {
             chat: "c1".into(),
             message: "m1".into(),
@@ -651,9 +652,13 @@ mod tests {
             sent("quoting", &quoting),
             reply("quoting"),
             note("about-own", "own"),
+            post("unsure-own", "send-unconfirmed-own.md"),
+            post("unsure-quoting", "send-unconfirmed-quoting.md"),
             sent("plain", "Ship it"),
             reply("plain"),
             note("about-plain", "plain"),
+            post("unsure-plain", "send-unconfirmed-plain.md"),
+            post("update", "own.md"),
         ]
         .map(|e| format!("{e}\n"));
         let file = dir.join("threads").join(format!("{}.jsonl", p.id));
@@ -681,12 +686,22 @@ mod tests {
             "quoting",
             "quoting#0",
             "about-own",
+            "unsure-own",
+            "unsure-quoting",
             "thread-own",
             "thread-quoting",
+            "thread-unsure-own",
         ] {
             assert_eq!(share(id).err().as_deref(), Some(MESSAGE_PRIVATE), "{id}");
         }
-        for id in ["plain", "plain#0", "about-plain", "thread-plain"] {
+        for id in [
+            "plain",
+            "plain#0",
+            "about-plain",
+            "unsure-plain",
+            "update",
+            "thread-plain",
+        ] {
             assert_eq!(share(id).unwrap().text, "Thanks", "{id}");
         }
         // A thread that can't be read may hold a private one.
