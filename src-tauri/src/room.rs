@@ -4407,6 +4407,27 @@ impl HostRoom {
         )]
     }
 
+    /// The Sends to agents that are in the thread already, since Yoke quit while sending them:
+    /// their senders hear how they stand. Call it before `take_canvas`, as the window writes a
+    /// snapshot and a comment for each it is offered.
+    pub fn settle_canvases(&mut self, sous: &dyn Sous) -> Vec<Frame> {
+        let mut frames = Vec::new();
+        for h in self.room.asking.clone() {
+            let Some(ack) = self.went_as(&h, sous) else {
+                continue;
+            };
+            (self.room.asking).retain(|a| !(a.member == h.member && a.id == h.id));
+            if matches!(ack, Ack::Refused { .. }) {
+                self.owed.borrow_mut().extend(h.spent);
+            }
+            frames.push(self.finish(&h.member, &h.id, ack));
+        }
+        if !frames.is_empty() {
+            self.persist();
+        }
+        frames
+    }
+
     /// Canvas parts and the newest cursors from guests since the last call.
     pub fn take_canvas(&mut self) -> HostTake {
         self.take_canvas_at(std::time::Instant::now())
@@ -4477,20 +4498,6 @@ impl HostRoom {
         let h = self.room.asking[at].clone();
         let mut spent = h.spent.clone();
         self.offered.remove(&(h.member.clone(), h.id.clone()));
-        // Yoke quit while sending it, and the thread had it: whatever the window says now.
-        if let Some(ack) = self.went_as(&h, sous) {
-            self.room.asking.remove(at);
-            let result = match &ack {
-                Ack::Refused { error } => {
-                    self.owed.borrow_mut().extend(spent);
-                    Err(error.clone())
-                }
-                _ => Ok(()),
-            };
-            let frame = self.finish(member, id, ack);
-            self.persist();
-            return (vec![frame], result);
-        }
         let (frames, result) = match (answer, self.member(member).cloned()) {
             (Err(error), _) => (
                 vec![self.finish(
@@ -15554,10 +15561,9 @@ pub(crate) mod tests {
     #[test]
     fn a_canvas_send_yoke_quit_while_sending_goes_once_and_counts_only_if_it_went() {
         // Whether the thread had it before Yoke quit, whether it couldn't go after, whether the
-        // window has a snapshot the second time, and whether it went.
+        // window has a snapshot if asked again, and whether it went.
         let cases = [
             (true, false, true, true),
-            (true, false, false, true),
             (true, true, true, false),
             (false, false, true, true),
             (false, false, false, false),
@@ -15571,13 +15577,21 @@ pub(crate) mod tests {
             // Its sender's Yoke sends it again before this one has read the tasks.
             let again = ask(&h, 2, "a1", "b-1");
             assert!(h.on_frame(again, &sous, &sam()).is_empty(), "{case}");
-            assert_eq!(h.take_canvas().asks.len(), 1, "{case}");
-            let answer = match snapshot {
-                true => Ok(("s".into(), false)),
-                false => Err("no".into()),
-            };
-            let (out, result) = h.canvas_answered("m1", "a1", answer, &sous);
-            assert_eq!(result.is_ok(), went, "{case}");
+            let mut out = h.settle_canvases(&sous);
+            // Only one that isn't in the thread is asked of the window again.
+            let asks = h.take_canvas().asks.len();
+            assert_eq!(
+                (out.len(), asks),
+                if saved { (1, 0) } else { (0, 1) },
+                "{case}"
+            );
+            if !saved {
+                let answer = match snapshot {
+                    true => Ok(("s".into(), false)),
+                    false => Err("no".into()),
+                };
+                out = h.canvas_answered("m1", "a1", answer, &sous).0;
+            }
             match &acks(&h, &out)[..] {
                 [Ack::Sent { .. }] => assert!(went, "{case}"),
                 [Ack::Refused { .. }] => assert!(!went, "{case}"),
