@@ -736,6 +736,7 @@ impl Threads {
                         crate::reply_review::URGENT_MARKER,
                     ),
                     by_concierge: false,
+                    answers: None,
                 },
             ],
         )
@@ -750,6 +751,7 @@ fn maybe_sent_note(id: &str, label: &str) -> Event {
         file: unconfirmed_file(id),
         text: unconfirmed_note(label),
         by_concierge: false,
+        answers: None,
     }
 }
 
