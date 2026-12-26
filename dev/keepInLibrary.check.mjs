@@ -130,6 +130,18 @@ try {
   await page.locator('.vc-text').first().press('Enter');
   const plan = page.locator('.msg.me').last();
   await plan.locator('.attach-strip.sent').waitFor();
+  // Nor of one whose panel was opened in a channel for everyone, once it is drawn on here.
+  await page.locator('.channel-row[data-channel="general"]').click();
+  await page.getByRole('button', { name: 'Draw on a canvas', exact: true }).click();
+  await sketch.locator('.excalidraw').waitFor();
+  await page.locator('.channel-row[data-channel="c-design"]').click();
+  await sketch.getByLabel('Sketch note', { exact: true }).fill('Started elsewhere');
+  await stroke();
+  await snapshot.click();
+  await page.getByText("Couldn't keep Started elsewhere.png in the Library: This sketch may be from a private channel").waitFor();
+  await sketch.getByRole('button', { name: 'Discard sketch', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Discard sketch', exact: true }).click();
+  await sketch.waitFor({ state: 'detached' });
   // Open to everyone from here on: only what was written before stays out.
   await page.locator('.channel-settings').click();
   await settings.locator('.channel-access-public').click();

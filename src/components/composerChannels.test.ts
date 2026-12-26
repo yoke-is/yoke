@@ -1369,6 +1369,33 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     expect(await kept()).toEqual({ drawn: { channel: null }, message: undefined });
   });
 
+  it("a sketch started in an open channel is a private one's once it is drawn on there", async () => {
+    panel.choose("p", "general");
+    draw();
+    await canvas();
+    change({ text: scene, empty: false });
+    expect(await kept()).toEqual({ drawn: { channel: "general" }, message: undefined });
+    panel.showChannel("p", "c1");
+    change({ text: scene, empty: false });
+    // Back before the draft is saved: it is still what was drawn in private.
+    panel.showChannel("p", "general");
+    expect(await kept()).toEqual({ drawn: { channel: "c1" }, message: undefined });
+    [...document.querySelectorAll<HTMLButtonElement>(".inline-sketch-actions button")].find((b) => b.textContent === "Keep draft")!.click();
+    await flush();
+    expect(keptSketch).toMatchObject({ channel: "c1" });
+  });
+
+  it("a picture for the Library asked for in a private channel is that channel's, before the editor tells of the stroke", async () => {
+    panel.choose("p", "general");
+    draw();
+    await canvas();
+    change({ text: scene, empty: false });
+    panel.showChannel("p", "c1");
+    expect(await kept()).toEqual({ drawn: { channel: "c1" }, message: undefined });
+    [...document.querySelectorAll<HTMLButtonElement>(".inline-sketch-actions button")].find((b) => b.textContent === "Keep draft")!.click();
+    await flush();
+  });
+
   it("a picture for the Library names the message its sketch came from, after a restart and once attached again too", async () => {
     const answer = call.getMockImplementation()!;
     const id = "01JF0000000000000000000001";

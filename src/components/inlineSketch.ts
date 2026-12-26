@@ -26,6 +26,8 @@ export interface SketchHistory {
 }
 export interface SketchIO {
   load(): Promise<SketchDraft | null>;
+  /** The drawing or its note has just changed; `save` follows once it settles. */
+  drawing?(): void;
   save(draft: SketchDraft | null): Promise<unknown>;
   attach(draft: SketchDraft, png: Blob): Promise<void>;
   /** Put a picture of `draft` in the project's Library; it says how that went itself. */
@@ -407,6 +409,7 @@ class Sketch {
   private persist(immediate = false, given?: SketchDraft) {
     clearTimeout(this.timer);
     if (!this.editor || this.disposed || this.discarding) return;
+    this.io.drawing?.();
     this.status.textContent = "Keeping draft on this Mac…";
     const draft = given ?? this.draft();
     const at = this.revision;
