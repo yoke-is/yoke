@@ -75,6 +75,57 @@ pub fn known(table: Vec<Mention>) -> Vec<Mention> {
     kept
 }
 
+/// The window's table (`mentionTable` in `src/itemSharePublisher.ts`), for a link made without it:
+/// each agent's names with the kind that runs it, then the handles of `people` (a name and a
+/// photo's address), leaving out one an agent goes by and a first name two people share.
+pub fn table(
+    agents: Vec<(Vec<String>, Option<String>)>,
+    people: &[(String, Option<String>)],
+) -> Vec<Mention> {
+    let mut out: Vec<Mention> = Vec::new();
+    let mut add = |m: Mention| {
+        let key = m.name.to_lowercase();
+        if !key.is_empty() && !out.iter().any(|k| k.name.to_lowercase() == key) {
+            out.push(m);
+        }
+    };
+    for (names, backend) in agents {
+        let backend = backend.unwrap_or_default().trim().to_lowercase();
+        let kind = (AGENT_KINDS.into_iter())
+            .find(|k| {
+                (backend.strip_prefix(k)).is_some_and(|r| r.is_empty() || r.starts_with(['-', ' ']))
+            })
+            .unwrap_or_default();
+        for name in names {
+            add(Mention {
+                name,
+                agent: Some(kind.into()),
+                photo: None,
+            });
+        }
+    }
+    // Each one's whole name, then their first name. A whole name comes before anyone's first name.
+    let handles: Vec<Vec<String>> = (people.iter())
+        .map(|(name, _)| crate::mention::handles(name))
+        .collect();
+    for part in 0..2 {
+        for ((_, photo), own) in people.iter().zip(&handles) {
+            let Some(handle) = own.get(part) else {
+                continue;
+            };
+            let same = handles.iter().filter(|h| h.get(part) == Some(handle));
+            if same.count() == 1 {
+                add(Mention {
+                    name: handle.clone(),
+                    agent: None,
+                    photo: photo.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
 /// Whether `text` holds `@name` as a mention, in any case: not inside a word, a path or an
 /// address, and not followed by more of a name (a `.` that goes on into a word included).
 fn mentions(text: &str, name: &str) -> bool {
@@ -136,6 +187,49 @@ mod tests {
             agent: None,
             photo: photo.map(Into::into),
         }
+    }
+
+    #[test]
+    fn a_table_made_here_names_agents_and_people_as_the_windows_does() {
+        let agents = vec![
+            (
+                vec!["eng1".to_string(), "Sam".into()],
+                Some("Claude-Code".to_string()),
+            ),
+            (vec!["eng2".to_string()], Some("something".into())),
+        ];
+        let photo = Some("https://img.clerk.com/a".to_string());
+        let people = [
+            ("Dana Whitfield".to_string(), photo.clone()),
+            ("Kim Lee".into(), None),
+            ("Kim Roe".into(), None),
+            ("Sam".into(), None),
+        ];
+        let got: Vec<_> = (table(agents, &people).into_iter())
+            .map(|m| (m.name, m.agent, m.photo))
+            .collect();
+        // Someone whose whole name is Kim is @kim, whoever else's first name it is.
+        let two = [("Kim Lee".to_string(), None), ("Kim".into(), None)];
+        let names: Vec<_> = table(Vec::new(), &two)
+            .into_iter()
+            .map(|m| m.name)
+            .collect();
+        assert_eq!(names, ["kim-lee", "kim"]);
+        let person = |name: &str, photo: &Option<String>| (name.to_string(), None, photo.clone());
+        let agent = |name: &str, kind: &str| (name.to_string(), Some(kind.to_string()), None);
+        assert_eq!(
+            got,
+            [
+                agent("eng1", "claude"),
+                agent("Sam", "claude"),
+                agent("eng2", ""),
+                // Two people's first name is Kim, and Sam is an agent.
+                person("dana-whitfield", &photo),
+                person("kim-lee", &None),
+                person("kim-roe", &None),
+                person("dana", &photo),
+            ]
+        );
     }
 
     #[test]

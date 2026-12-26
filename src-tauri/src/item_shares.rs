@@ -174,6 +174,17 @@ pub struct LinkView {
     pub sending: bool,
 }
 
+impl LinkView {
+    /// Whether this link, as it stands, is the one asked for: for that audience, hiding what was
+    /// asked, with nothing about it unconfirmed or left from before Hide did all it does now.
+    pub fn is_as_asked(&self, visibility: Visibility, hide: bool) -> bool {
+        self.visibility == visibility
+            && self.pending.is_none()
+            && (visibility == Visibility::Members
+                || (self.hide == hide && !self.made_before && !self.ids_shown))
+    }
+}
+
 /// A link for anyone that still shows its item's original text, for the host to revoke.
 #[derive(Serialize)]
 pub struct MadeBefore {
