@@ -48,11 +48,11 @@ it("reads the node again every 5 seconds while it shows, and redraws only on a c
   expect(reads()).toBe(3);
 });
 
-it("draws nothing for a read that leaves the section empty, whether or not the node answered", async () => {
+it("draws nothing for a read that leaves the section empty, or that was refused before the node was asked", async () => {
   const { nodeAgents } = await import("./nodeAgents");
   // While the project's swarm is being prepared the read fails, then it answers with no agents.
   app.call.mockImplementationOnce(async () => {
-    throw new Error("being prepared");
+    throw { kind: "preparing", message: "This project's swarm is being prepared. Try again shortly." };
   });
   document.body.append(nodeAgents(p)!);
   await settle();
@@ -63,6 +63,27 @@ it("draws nothing for a read that leaves the section empty, whether or not the n
   listed.agents = [{ id: "a1", name: "Atlas", life: "running", at: 1 }];
   await vi.advanceTimersByTimeAsync(5_000);
   expect(app.render).toHaveBeenCalledTimes(1);
+});
+
+it("says the agents couldn't be read while a node that never listed any doesn't answer", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  app.call.mockImplementationOnce(async () => {
+    throw { kind: "failed", message: "This Mac's Yoke node isn't running." };
+  });
+  document.body.append(nodeAgents(p)!);
+  await settle();
+  expect(app.render).toHaveBeenCalledTimes(1);
+  document.body.replaceChildren(nodeAgents(p)!);
+  const section = () => document.querySelector<HTMLElement>(".node-agents")!;
+  expect(section().hidden).toBe(false);
+  expect(section().textContent).toContain("couldn't be read, so some may still be running");
+  expect(section().querySelector(".node-agent")).toBeNull();
+
+  // Back, with no agents: nothing to say.
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(app.render).toHaveBeenCalledTimes(2);
+  document.body.replaceChildren(nodeAgents(p)!);
+  expect(section().hidden).toBe(true);
 });
 
 it("doesn't keep saying Running once the node stops answering", async () => {

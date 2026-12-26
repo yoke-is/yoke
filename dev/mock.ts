@@ -3790,6 +3790,7 @@ mockIPC(async (cmd, args) => {
         raced: 0,
       };
     case "node_agents":
+      if (params.get("nodeagents") === "failed") throw { kind: "failed", message: "This Mac's Yoke node isn't running." };
       return mockNodeAgents.filter((n) => n.project === a.id);
     // A project moved to its server: its bd copy, as the app's last pass left it.
     case "bd_mirror_now":

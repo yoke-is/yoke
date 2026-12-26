@@ -9,7 +9,8 @@ import type { Project, UiError } from "../logic";
 import { nodeLife, stoppable, type NodeAgent } from "../nodeAgentsLogic";
 
 const READ_EVERY_MS = 5_000;
-const read = new Map<string, { at: number; agents: NodeAgent[]; unanswered?: boolean }>();
+/** The last read of each project. `failed`: the Mac asked and couldn't read them. */
+const read = new Map<string, { at: number; agents: NodeAgent[]; unanswered?: boolean; failed?: boolean }>();
 const reading = new Set<string>();
 const next = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -19,11 +20,12 @@ const showing = (project: string) =>
   typeof document !== "undefined" &&
   [...document.querySelectorAll<HTMLElement>(".node-agents")].some((e) => e.dataset.project === project);
 
-/** What the section shows of `project`'s last read. With no agents it is hidden, whether nothing is
- *  read yet, the node didn't answer or it runs none. */
+/** What the section shows of `project`'s last read. With no agents it is hidden when nothing is read
+ *  yet or the node runs none; a read that failed says so, since agents may still run. */
 const shown = (project: string) => {
   const got = read.get(project);
-  return got?.agents.length ? JSON.stringify([got.agents, !!got.unanswered]) : "";
+  if (!got?.agents.length) return got?.failed ? "failed" : "";
+  return JSON.stringify([got.agents, !!got.unanswered]);
 };
 
 async function load(project: string) {
@@ -32,10 +34,10 @@ async function load(project: string) {
   try {
     const agents = await call<NodeAgent[] | null>("node_agents", { id: project });
     read.set(project, { at: Date.now(), agents: Array.isArray(agents) ? agents : [] });
-  } catch {
+  } catch (e) {
     // The node can't be asked now: keep what was read, with Stop, but not its states, and ask
-    // again later.
-    read.set(project, { at: Date.now(), agents: read.get(project)?.agents ?? [], unanswered: true });
+    // again later. Other kinds, as while the project's swarm is being prepared, never asked.
+    read.set(project, { at: Date.now(), agents: read.get(project)?.agents ?? [], unanswered: true, failed: (e as UiError | null)?.kind === "failed" });
   } finally {
     reading.delete(project);
     if (shown(project) !== before) render(SOON);
@@ -47,7 +49,7 @@ async function load(project: string) {
   }
 }
 
-/** This Mac's node agents in `p`, hidden when it has none. Read again every few seconds while it
+/** This Mac's node agents in `p`, or that they couldn't be read; hidden when it has none. Read again every few seconds while it
  *  shows. */
 export function nodeAgents(p: Project): HTMLElement | null {
   if (isGuestIn(p.id) || p.kitchen.host !== "local") return null;
@@ -58,9 +60,13 @@ export function nodeAgents(p: Project): HTMLElement | null {
     "div",
     { class: "node-agents", "data-project": p.id },
     h("h3", {}, "On this Mac's node"),
-    h("ul", {}, ...agents.map((a) => row(p, a, !!got?.unanswered))),
+    agents.length
+      ? h("ul", {}, ...agents.map((a) => row(p, a, !!got?.unanswered)))
+      : got?.failed
+        ? h("p", { class: "note" }, "These agents couldn't be read, so some may still be running. Yoke keeps trying.")
+        : null,
   );
-  el.hidden = !agents.length;
+  el.hidden = !shown(p.id);
   return el;
 }
 

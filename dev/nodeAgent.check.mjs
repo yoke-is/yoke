@@ -59,6 +59,12 @@ try {
   await maybe.filter({ hasText: 'Stopped' }).waitFor();
   await page.locator('.node-agents').screenshot({ path: `${out}/7-stopped.png` });
 
+  // A node that died can't list its agents, and they can outlive it.
+  await page.goto(`${process.env.YOKE_MOCK_URL}?nodeagents=failed`);
+  await page.locator('html[data-mock-ready]').waitFor();
+  await page.locator('.node-agents', { hasText: "couldn't be read" }).waitFor();
+  await page.locator('.node-agents').screenshot({ path: `${out}/8-unread.png` });
+
   assert.deepEqual(errors, []);
   console.log('node agent check: ok');
 } finally {
