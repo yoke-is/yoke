@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { pagePreview } from "./pagePreview";
+import { keepingFocus } from "../dom";
 import { stopped } from "../stopSignal";
 import type { PageMedia } from "../pageMediaLogic";
 const page: PageMedia={kind:"page",id:"landing",src:"https://example.test/work",alt:"Landing page",snapshot:"data:image/png;base64,YQ=="};
@@ -89,6 +90,39 @@ it("says the page was requested on load and gives the redirect hint only when it
  expect(status.textContent).toMatch(/^Unavailable · redirects to another site may be blocked/);expect(root.querySelector("img")?.src).toBe(page.snapshot);
 });
 
+it("moves focus to the same button of the live page, and back to the card's when the page goes",async()=>{
+ const io=access();const root=pagePreview(page,io);document.body.append(root);
+ const layer=()=>document.querySelector<HTMLElement>(".page-live-layer")!;
+ const press=(from:HTMLElement,text:string)=>{const b=action(from,text);b.focus();b.click();};
+ let open:(src:string)=>void=()=>{};io.frame.mockImplementationOnce(()=>new Promise(resolve=>{open=resolve;}));
+ press(root,"Load live page");
+ expect(document.activeElement).toBe(action(layer(),"Reload"));
+ open("/isolated-preview-token");await flush();
+ expect(action(layer(),"Load live page").hidden).toBe(true);
+ expect(document.activeElement).toBe(action(layer(),"Reload"));
+ // A second Enter leaves the page live.
+ (document.activeElement as HTMLElement).click();await flush();expect(layer().querySelector("iframe")).not.toBeNull();
+ press(layer(),"Snapshot");expect(layer()).toBeNull();
+ expect(document.activeElement).toBe(action(root,"Snapshot"));
+ press(root,"Reload");await flush();
+ expect(document.activeElement).toBe(action(layer(),"Reload"));
+ io.frame.mockRejectedValueOnce(new Error("refused"));press(layer(),"Reload");await flush();
+ expect(layer()).toBeNull();expect(document.activeElement).toBe(action(root,"Reload"));
+ press(root,"Expand");press(layer(),"Load live page");await flush();
+ expect(document.activeElement).toBe(action(layer(),"Reload"));
+ press(layer(),"Close preview");expect(document.activeElement).toBe(action(layer(),"Expand"));
+ press(layer(),"Expand");press(layer(),"Snapshot");press(layer(),"Close preview");
+ expect(layer()).toBeNull();expect(document.activeElement).toBe(action(root,"Expand"));
+});
+
+it("leaves focus where it is when the live page goes and focus is elsewhere",async()=>{
+ const box=document.createElement("textarea");const root=pagePreview(page,access());document.body.append(root,box);
+ action(root,"Load live page").focus();action(root,"Load live page").click();await flush();
+ box.focus();
+ document.querySelector(".page-live-layer iframe")!.dispatchEvent(new Event("error"));
+ expect(document.querySelector(".page-live-layer")).toBeNull();expect(document.activeElement).toBe(box);
+});
+
 it("stops the previous frame before a delayed reload",async()=>{
  const io=access();const root=pagePreview(page,io);document.body.append(root);
  action(root,"Load live page").click();await flush();expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).not.toBeNull();
@@ -118,4 +152,20 @@ it("keeps a live browsing context through message redraws",async()=>{
  expect(action(app,"Load live page").hidden).toBe(true);
  await vi.waitFor(()=>expect(action(app,"Load live page").hidden).toBe(true));
  expect(document.querySelector(".page-live-layer iframe")).toBe(frame);expect(io.frame).toHaveBeenCalledTimes(1);
+});
+
+it("gives focus back to the same button of the same card once redrawn, also when the page was just published",()=>{
+ const local={...page,src:"http://localhost:3000/",source:{task:"t",message:"m1#2"}};
+ const io={...access(),deploy:vi.fn(async()=>{}),show:vi.fn(),scope:"second"};
+ const other={...io,scope:"first"};
+ document.body.append(pagePreview(local,other),pagePreview(local,io));
+ const buttons=()=>[...document.querySelectorAll<HTMLButtonElement>(".page-preview:last-child button")];
+ expect(buttons()).toHaveLength(7);
+ const published=[{...local,src:"https://published.example.test/",publishedFrom:local.src}];
+ for(const publications of [[],published])for(let i=0;i<buttons().length;i++){
+   const was=buttons()[i];was.focus();
+   keepingFocus(()=>document.body.replaceChildren(pagePreview(local,other),pagePreview(local,{...io,publications})));
+   expect(was.isConnected).toBe(false);
+   expect(document.activeElement).toBe(buttons()[i]);
+ }
 });
