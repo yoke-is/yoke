@@ -115,6 +115,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'room_task_changes': return null;
       case 'guest_leave':
         if (!p.view().removed) await p.write('POST', '/leave', {});
+        channel?.postMessage({ project: p.id, person: p.sub });
         if (server === p) server = null;
         p.stop(); mine = null;
         return undefined;
@@ -135,6 +136,16 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     if (open === room) room = null;
     open?.stop();
     recoveries.delete(id);
+    emit('guest-forgotten', { room: id });
+    emit('guest-changed');
+  };
+  /** The person left a server project in another tab. */
+  const leftElsewhere = (id: string) => {
+    // A copy this tab has open from when the project was on a Mac isn't the one left.
+    if (room?.record.room === id) return;
+    if (server?.id === id) { server.stop(); server = null; }
+    // The list held, or on its way, can be from before the leave.
+    mine = null; asking = null;
     emit('guest-forgotten', { room: id });
     emit('guest-changed');
   };
@@ -197,6 +208,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     if (person === sub()) verifyRooms(records);
   }
   if (channel) channel.onmessage = ({ data }) => {
+    if (typeof data?.project === 'string') { if (data.person && data.person === sub()) leftElsewhere(data.project); return; }
     if (typeof data?.room !== 'string' || (data.join_id !== undefined && typeof data.join_id !== 'string')) return;
     const person = sub();
     void store.rooms(person).then(records => {
