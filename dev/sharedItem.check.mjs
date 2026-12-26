@@ -332,51 +332,6 @@ try {
   assert.equal(await outsider.getByRole("button", { name: "Request to join" }).count(), 0, "already asked: no second request");
   await outsider.screenshot({ path: join(directory, "already-requested.png") });
 
-  // Someone whose account has no name is asked for one first: closing the question sends nothing.
-  const nora = await (await browserAs(browser, browserNameless)).newPage();
-  // The relay sends Clerk a name only over https, which the fake one doesn't speak, so a name the relay
-  // would save is carried there from here (relay/test/profile.test.ts covers the relay's own save).
-  await nora.route("**/api/account", async (route) => {
-    const sent = route.request();
-    assert.equal(sent.method(), "PATCH");
-    assert.equal(sent.headers().authorization, "Bearer " + browserNameless);
-    const relayed = await route.fetch();
-    if (relayed.status() !== 503) return route.fulfill({ response: relayed });
-    const { name } = sent.postDataJSON();
-    const [first_name, ...rest] = name.split(" ");
-    const kept = await fetch(new URL("/v1/users/user_nameless", clerkApi), {
-      method: "PATCH", headers: { authorization: "Bearer " + clerkSecret }, body: JSON.stringify({ first_name, last_name: rest.join(" ") || null }),
-    });
-    assert.equal(kept.status, 200);
-    await route.fulfill({ json: { name, photo: null } });
-  });
-  await nora.goto(privateShare.url.href);
-  await signIn(nora);
-  const wants = nora.getByRole("button", { name: "Request to join" });
-  await wants.click();
-  const question = nora.getByRole("dialog", { name: "Add your name to ask to join", exact: true });
-  await question.getByRole("textbox", { name: "Name" }).waitFor();
-  assert.equal(await question.getByRole("textbox", { name: "Name" }).evaluate((e) => e === document.activeElement), true, "typing goes to the name");
-  await nora.screenshot({ path: join(directory, "name-question.png") });
-  const asking = async () => (await (await request(root + "/join-requests", 200, { token: host })).json()).requests.map((r) => r.name);
-  await nora.keyboard.press("Escape");
-  await question.waitFor({ state: "hidden" });
-  assert.deepEqual(await asking(), ["Vera Visitor"], "closing the question sends nothing");
-  await wants.click();
-  await question.getByRole("textbox", { name: "Name" }).fill("nora@example.com");
-  await nora.keyboard.press("Enter");
-  await question.getByText("Type a name people can see, up to 40 characters and not an email address.", { exact: true }).waitFor();
-  await nora.emulateMedia({ colorScheme: "dark" });
-  await nora.screenshot({ path: join(directory, "name-refused-dark.png") });
-  await question.getByRole("textbox", { name: "Name" }).fill("Nora Quill");
-  await nora.keyboard.press("Enter");
-  await nora.getByRole("dialog").getByText("Requested: the owner and Admins will see it in Yoke.", { exact: false }).waitFor();
-  await nora.screenshot({ path: join(directory, "name-requested-dark.png") });
-  assert.deepEqual((await asking()).sort(), ["Nora Quill", "Vera Visitor"], "the owner sees who is asking");
-  await nora.keyboard.press("Escape");
-  assert.equal(await wants.count(), 0, "one request, then no button");
-  await nora.getByTitle("Signed in as Nora Quill").waitFor();
-
   // Hide sensitive data on: a signed-in member reads the full text, everyone else the hidden copy.
   const hiddenItem = { kind: "task", id: "hidden-1", title: "Ask ••• about it", text: "Call ••• today." };
   const fullItem = { kind: "task", id: "fixture-2.7", title: "Ask Dana Example about it", text: "Call Dana Example today." };
@@ -425,6 +380,51 @@ try {
   await request(hiding.path, 204, { method: "DELETE", token: host });
   await request(hiding.path + "/full", 404, { token: browserGuest });
   await anonymous.goto(publicShare.url.href);
+
+  // Someone whose account has no name is asked for one first: closing the question sends nothing.
+  const nora = await (await browserAs(browser, browserNameless)).newPage();
+  // The relay sends Clerk a name only over https, which the fake one doesn't speak, so a name the relay
+  // would save is carried there from here (relay/test/profile.test.ts covers the relay's own save).
+  await nora.route("**/api/account", async (route) => {
+    const sent = route.request();
+    assert.equal(sent.method(), "PATCH");
+    assert.equal(sent.headers().authorization, "Bearer " + browserNameless);
+    const relayed = await route.fetch();
+    if (relayed.status() !== 503) return route.fulfill({ response: relayed });
+    const { name } = sent.postDataJSON();
+    const [first_name, ...rest] = name.split(" ");
+    const kept = await fetch(new URL("/v1/users/user_nameless", clerkApi), {
+      method: "PATCH", headers: { authorization: "Bearer " + clerkSecret }, body: JSON.stringify({ first_name, last_name: rest.join(" ") || null }),
+    });
+    assert.equal(kept.status, 200);
+    await route.fulfill({ json: { name, photo: null } });
+  });
+  await nora.goto(privateShare.url.href);
+  await signIn(nora);
+  const wants = nora.getByRole("button", { name: "Request to join" });
+  await wants.click();
+  const question = nora.getByRole("dialog", { name: "Add your name to ask to join", exact: true });
+  await question.getByRole("textbox", { name: "Name" }).waitFor();
+  assert.equal(await question.getByRole("textbox", { name: "Name" }).evaluate((e) => e === document.activeElement), true, "typing goes to the name");
+  await nora.screenshot({ path: join(directory, "name-question.png") });
+  const asking = async () => (await (await request(root + "/join-requests", 200, { token: host })).json()).requests.map((r) => r.name);
+  await nora.keyboard.press("Escape");
+  await question.waitFor({ state: "hidden" });
+  assert.deepEqual(await asking(), ["Vera Visitor"], "closing the question sends nothing");
+  await wants.click();
+  await question.getByRole("textbox", { name: "Name" }).fill("nora@example.com");
+  await nora.keyboard.press("Enter");
+  await question.getByText("Type a name people can see, up to 40 characters and not an email address.", { exact: true }).waitFor();
+  await nora.emulateMedia({ colorScheme: "dark" });
+  await nora.screenshot({ path: join(directory, "name-refused-dark.png") });
+  await question.getByRole("textbox", { name: "Name" }).fill("Nora Quill");
+  await nora.keyboard.press("Enter");
+  await nora.getByRole("dialog").getByText("Requested: the owner and Admins will see it in Yoke.", { exact: false }).waitFor();
+  await nora.screenshot({ path: join(directory, "name-requested-dark.png") });
+  assert.deepEqual((await asking()).sort(), ["Nora Quill", "Vera Visitor"], "the owner sees who is asking");
+  await nora.keyboard.press("Escape");
+  assert.equal(await wants.count(), 0, "one request, then no button");
+  await nora.getByTitle("Signed in as Nora Quill").waitFor();
 
   const older = { kind: "epic", title: "Older shared item", text: "Saved before item destinations." };
   await request(publicShare.path, 204, { method: "PUT", token: host, body: { level: "floor", sealed: await publicShare.refresh(older) } });

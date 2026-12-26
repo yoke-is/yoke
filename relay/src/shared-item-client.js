@@ -10,6 +10,7 @@ const unavailable = 'This shared item is unavailable. Ask the person who sent th
 const REQUESTED = 'Requested: the owner and Admins will see it in Yoke.';
 const WAITING = 'Waiting for the owner to let you in.';
 const NAME_FIRST = 'Add your name on the shared item page to send the request.';
+const NO_NAME = 'The request wasn\'t sent: this account has no name yet. Request to join again to add one.';
 const BAD_NAME = 'Type a name people can see, up to 40 characters and not an email address.';
 
 /** A signed-in reader who isn't a member: their session, where they stand with the project (`none`,
@@ -689,7 +690,7 @@ async function offerRequest(token, button) {
   if (standingNote()) status.textContent = standingNote();
   if (asker.retry && !standingNote()) {
     asker.retry = false;
-    status.textContent = await requestToJoin();
+    status.textContent = await requestToJoin({ pressed: false });
   }
   if (button && !standingNote()) {
     const ask = document.createElement('button');
@@ -729,8 +730,9 @@ function signInAgain() {
 
 /** Ask the owners to let this reader in. Returns what to tell them. An expired session sends them
  *  to sign in again, and the request goes once it comes back, unless they closed the prompt meanwhile.
- *  An account with no name is asked for one first, unless one was `named` just now. */
-async function requestToJoin(named = false) {
+ *  An account with no name is asked for one first, unless one was `named` just now. A request no one
+ *  `pressed` for only says so: opened by itself, the question would take what they are typing. */
+async function requestToJoin({ named = false, pressed = true } = {}) {
   const { dismissals, token } = asker;
   let response;
   try {
@@ -756,6 +758,7 @@ async function requestToJoin(named = false) {
   }
   if (error === 'name_needed') {
     if (named) return BAD_NAME;
+    if (!pressed) return NO_NAME;
     if (asker.dismissals === dismissals) askForName();
     return NAME_FIRST;
   }
@@ -782,7 +785,9 @@ function askForName() {
   const input = document.createElement('input');
   Object.assign(input, { name: 'name', autocomplete: 'name', maxLength: 40, value: asker.typed });
   const said = el('p', 'name-error');
+  said.id = 'name-error';
   said.setAttribute('role', 'alert');
+  input.setAttribute('aria-describedby', said.id);
   const save = el('button', 'primary', 'Save and request');
   const choices = el('div', 'choices', save);
   const form = el('form', null,
@@ -793,21 +798,32 @@ function askForName() {
     if (save.disabled) return;
     asker.typed = input.value.trim();
     said.textContent = asker.typed ? '' : 'Enter a name.';
-    if (!asker.typed) return input.focus();
+    input.removeAttribute('aria-invalid');
+    // Before the button is disabled, which would drop the keyboard out of the prompt.
+    input.focus();
+    if (!asker.typed) return;
     save.disabled = input.readOnly = true;
+    save.textContent = 'Saving…';
     let answer = await saveName(asker.typed, dismissals);
     // null: saved, and the prompt is still open for the same account.
-    if (answer === null) answer = await requestToJoin(true);
+    if (answer === null) answer = await requestToJoin({ named: true });
     save.disabled = input.readOnly = false;
+    save.textContent = 'Save and request';
     if (standingNote()) {
       status.textContent = standingNote();
       actions.querySelector('button[data-ask]')?.remove();
       if (form.isConnected && join.open) {
         askToJoin(currentKey, true);
-        join.querySelector('.close').focus();
+        // The keyboard moves to the X, which reads out what came of it.
+        const close = join.querySelector('.close');
+        close.setAttribute('aria-describedby', 'join-why');
+        close.focus();
       }
     } else if (asker.dismissals !== dismissals) status.textContent = answer;
-    else said.textContent = answer;
+    else {
+      said.textContent = answer;
+      if (answer === BAD_NAME) input.setAttribute('aria-invalid', 'true');
+    }
   });
   join.replaceChildren(heading, form, closeButton());
   if (!join.open) join.showModal();
@@ -1084,6 +1100,7 @@ function askToJoin(key, signedIn) {
   heading.id = 'join-title';
   heading.append('Join ', el('bdi', null, ...shown(projectName || 'this project')), ' to comment');
   const why = document.createElement('p');
+  why.id = 'join-why';
   const choices = document.createElement('div');
   choices.className = 'choices';
   if (signedIn && standingNote()) {

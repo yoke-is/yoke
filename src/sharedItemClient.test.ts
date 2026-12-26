@@ -578,9 +578,9 @@ it("a name given up on while a fresh token was awaited says nothing over the sig
     answers = [member];
     second.postMessage({ token: "member-now" });
     await secondDone;
-    expect(button("Save and request")!.disabled).toBe(true);
+    expect(button("Saving…")!.disabled).toBe(true);
     await vi.advanceTimersByTimeAsync(5000);
-    expect(button("Save and request")!.disabled).toBe(false);
+    expect(button("Save and request")).toBeDefined();
     expect(status()).toBe("");
     expect(accountCalls()).toHaveLength(1);
   } finally {
@@ -687,16 +687,56 @@ it("says why a name wasn't saved, keeps what was typed, and lets the reader try 
   }
 });
 
-it("asks for a sign-in again when it ran out before the name was saved, then for the name with what was typed", async () => {
+it("asks for a sign-in again when it ran out before the name was saved, then for the name at the next press, with what was typed", async () => {
   await askedForName(json({ error: "unauthorized" }, 401), notMember, json({ status: "none" }), nameless);
   saveAs("Nora");
   await vi.waitFor(() => expect(nameError()).toBe("Your sign-in here expired, so your name wasn't saved. Log in again in the new tab."));
   expect(again()).toHaveLength(1);
   expect(again()[0].closest("dialog")).toBe(dialog());
   signIn(again()[0]);
-  await vi.waitFor(() => expect(joinPosts()).toHaveLength(2));
+  // Sent by itself, so it opens nothing over what the reader may be typing by then.
+  const note = "The request wasn't sent: this account has no name yet. Request to join again to add one.";
+  await vi.waitFor(() => expect(status()).toBe(note));
+  expect(joinPosts()).toHaveLength(2);
+  expect(dialog().open).toBe(false);
+  answers = [nameless];
+  pressPost();
+  button("Request to join")!.click();
   await vi.waitFor(() => expect(nameBox()?.value).toBe("Nora"));
   expect(accountCalls()).toHaveLength(1);
+});
+
+it("leaves no request waiting on a sign-in when the prompt was closed before the save found the old one expired", async () => {
+  let answer!: (r: Response) => void;
+  await askedForName(() => new Promise<Response>((r) => { answer = r; }));
+  saveAs("Nora");
+  await vi.waitFor(() => expect(accountCalls()).toHaveLength(1));
+  closeButton()!.click();
+  answer(json({ error: "unauthorized" }, 401)());
+  await vi.waitFor(() => expect(status()).toBe("Couldn't save your name. Try again."));
+  expect(again()).toHaveLength(0);
+  expect(joinPosts()).toHaveLength(1);
+});
+
+it("keeps the keyboard in the name while it saves, says so, and ties what went wrong to it", async () => {
+  let answer!: (r: Response) => void;
+  await askedForName(() => new Promise<Response>((r) => { answer = r; }), json({ name: "Nora" }), json({ status: "requested" }, 201));
+  nameBox()!.value = "nora@example.com";
+  button("Save and request")!.focus();
+  button("Save and request")!.click();
+  expect(button("Saving…")!.disabled).toBe(true);
+  expect(document.activeElement).toBe(nameBox());
+  await vi.waitFor(() => expect(accountCalls()).toHaveLength(1));
+  answer(json({ error: "bad_name" }, 400)());
+  await vi.waitFor(() => expect(button("Save and request")).toBeDefined());
+  expect(document.activeElement).toBe(nameBox());
+  expect(nameBox()!.getAttribute("aria-invalid")).toBe("true");
+  expect(document.getElementById(nameBox()!.getAttribute("aria-describedby")!)!.textContent).toBe(nameError());
+  saveAs("Nora");
+  expect(nameBox()!.hasAttribute("aria-invalid")).toBe(false);
+  await vi.waitFor(() => expect(status()).toBe(REQUESTED));
+  expect(document.activeElement).toBe(closeButton());
+  expect(document.getElementById(closeButton()!.getAttribute("aria-describedby")!)!.textContent).toContain(REQUESTED);
 });
 
 it("tells a reader who is waiting to be let in so, when their request finds them already listed", async () => {

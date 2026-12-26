@@ -308,7 +308,8 @@ that tab stays open it answers each `ask` with a fresh one, and the page asks be
 with a token that has under 30 s left, keeping the fresh one only for the same account
 (`freshSession` in `relay/src/shared-link-session.js`). Once that tab closes and the
 token runs out, the reader signs in again. The page sends the token as a bearer only on this
-section's routes that take a browser session: the member read (GET), Request to join and the reply post.
+section's routes that take a browser session (the member read (GET), Request to join and the reply post) and,
+for a reader with no name who types one, on `PATCH /api/account` ([Name and photo](#name-and-photo)).
 Every other route in this section still needs the desktop app's OAuth token. The link's key never
 reaches the relay: the host's Mac keeps each link's key in `item-shares.json`, and the page reads
 it from the fragment.
