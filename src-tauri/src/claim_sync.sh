@@ -43,6 +43,7 @@ violations=$(val 'select count(*) from dolt_constraint_violations')
 [ "$(val "select count(*) from dolt_conflicts_issues where our_diff_type <> 'modified' or their_diff_type <> 'modified'")" = 0 ] || refuse 'conflicting issue added or deleted'
 count=$(val 'select count(*) from dolt_conflicts_issues')
 [ "$count" != 0 ] || { echo 'claim sync: no issue conflict remains; pull again' >&2; exit 0; }
+[ "$(val "select count(*) from dolt_conflicts_issues where coalesce(base_status, '') not in ('open','in_progress','closed') or coalesce(our_status, '') not in ('open','in_progress','closed') or coalesce(their_status, '') not in ('open','in_progress','closed')")" = 0 ] || refuse 'conflicting issue status is not open, in_progress or closed'
 claim_cols='status assignee closed_at close_reason closed_by_session started_at'
 our_claim=false; their_claim=false
 for col in $claim_cols; do

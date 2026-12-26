@@ -178,6 +178,52 @@ dolt() { case "$*" in *"SELECT count(*)"*) printf '%s\\n' "$*" >> "$HOME/confirm
         self.assertEqual(out.count("<ticket>"), 1, out)
         self.assertEqual(self.owners(), [["wren", "nova"], ["wren", "nova"]])
 
+    def test_confirmation_pull_failure_uses_the_remote_claim(self):
+        wrapper = '''bd() {
+  if [ "$1 $2" = "dolt push" ]; then (command bd "$@") || return; touch "$HOME/sent"; return 0; fi
+  if [ "$1 $2" = "dolt pull" ] && [ -e "$HOME/sent" ]; then echo 'pull unavailable' >&2; return 1; fi
+  command bd "$@"
+}
+'''
+        code, out = self.pull(wrapper)
+        self.assertTrue((self.root / "home/sent").exists(), "claim push must have succeeded")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.count("<ticket>"), 1, out)
+        self.assertEqual(self.owners(), [["nova", ""], ["nova", ""]])
+
+    def test_confirmation_show_failure_uses_the_remote_claim(self):
+        code, out = self.pull('bd() { if [ "$1" = show ]; then echo "show unavailable" >&2; return 1; fi; command bd "$@"; }\n')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.count("<ticket>"), 1, out)
+        self.assertEqual(self.owners(), [["nova", ""], ["nova", ""]])
+
+    def test_refused_push_without_dolt_releases_through_bd(self):
+        tools = self.root / "tools"
+        tools.mkdir()
+        for name in ("bd", "jq"):
+            (tools / name).symlink_to(shutil.which(name))
+        self.env["PATH"] = f"{tools}:/usr/bin:/bin:/usr/sbin:/sbin"
+        self.assertIsNone(shutil.which("dolt", path=self.env["PATH"]))
+        code, out = self.pull('bd() { if [ "$1 $2" = "dolt push" ]; then echo "push refused" >&2; return 1; fi; command bd "$@"; }\n')
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("<ticket>", out)
+        self.assertEqual(self.owners(), [["", ""], ["", ""]])
+
+    def test_a_persons_blocked_or_deferred_status_is_not_discarded(self):
+        self.run_at("a", "bd", "--actor", "nova", "update", self.ids[0], "--claim")
+        before = self.sql("a", "select hashof('main') as head")
+        for status in ("blocked", "deferred"):
+            with self.subTest(status=status):
+                self.run_at("b", "bd", "update", self.ids[0], "--status", status)
+                self.run_at("b", "bd", "dolt", "push", "--remote", "origin")
+                code, out = self.pull()
+                self.assertEqual(code, 2, out)
+                self.assertNotIn("<ticket>", out)
+                self.assertIn("status", out)
+                self.assertEqual(self.sql("a", "select hashof('main') as head"), before)
+                row = json.loads(self.run_at("b", "bd", "show", self.ids[0], "--json"))
+                self.assertEqual((row[0] if isinstance(row, list) else row)["status"], status)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -630,6 +630,14 @@ case $r in 137|143) why=\"no answer in ${{t}}s\";; *) why=$(awk 'NF && !/^hint:/
 find_db() {{ b=$(bd where 2>/dev/null | head -n 1); db=\"$b/embeddeddolt/$(jq -r '.dolt_database // empty' \"$b/metadata.json\" 2>/dev/null)\"; [ -d \"$db\" ]; }}; \
 shared() {{ find_db || return 1; hid=$(printf %s \"$id\" | od -An -tx1 | tr -d '[:space:]'); has=$(printf %s \"$as\" | od -An -tx1 | tr -d '[:space:]'); \
 v=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && dolt sql -r csv -q \"SELECT count(*) FROM issues i JOIN issues AS OF 'origin/main' r ON i.id = r.id WHERE lower(hex(i.id)) = '$hid' AND i.status = 'in_progress' AND lower(hex(i.assignee)) = '$has' AND i.status = r.status AND i.assignee <=> r.assignee AND i.started_at <=> r.started_at\" 2>/dev/null | sed -n 2p); [ \"$v\" = 1 ]; }}; \
+confirm() {{ if sync_or_why pull; then \
+if j=$(bd show \"$id\" --json) && state=$(printf '%s' \"$j\" | jq -er '[.] | flatten[0] | .status + \" \" + (.assignee // \"\")'); then \
+[ \"$state\" = \"in_progress $as\" ] && return 0; return 1; fi; why='could not read the local claim'; fi; \
+if shared; then printf 'Confirmed %s on the shared tracker after local confirmation failed (%s).\\n' \"$id\" \"$why\" >&2; return 0; fi; return 2; }}; \
+give_back() {{ j=$(bd show \"$id\" --json) && state=$(printf '%s' \"$j\" | jq -er --arg a \"$as\" '[.] | flatten[0] | select(type == \"object\" and (.status | type) == \"string\") | if (.assignee // \"\") == $a then .status else \"other\" end') || return 1; \
+case $state in closed|other) return 0;; in_progress) open=--status=open;; *) open=;; esac; \
+bd --actor \"$as\" update \"$id\" --assignee '' $open >&2 || return 1; \
+sync_or_why push || printf 'The release of %s is local only (%s); the shared tracker may still name %s. Tell the lead.\\n' \"$id\" \"$why\" \"$as\" >&2; return 0; }}; \
 undo() {{ undone=no; find_db || return 1; c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $as [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}'); \
 for n in 1 2; do [ -n \"$c\" ] || return 1; (cd \"$db\" && dolt sql -q \"CALL DOLT_REVERT('$c')\" >/dev/null 2>&1) && undone=yes && return 0; [ $n = 2 ] || sleep 2; done; return 1; }}; \
 gave_up() {{ undone=''; synced=''; owner=''; db=''; command -v dolt >/dev/null 2>&1 || return 1; b=$(bd where 2>/dev/null | head -n 1); \
@@ -652,9 +660,10 @@ printf '%s\\n' \"$out\" >&2; exit 2; fi; \
 line=$(printf '%s\\n' \"$order\" | awk -v id=\"$id\" '$1 == id {{ sub(/^[^ ]+  P[^ ]*  /, \"\"); print id \": \" $0; exit }}'); \
 if sync_or_why push || shared; then \
 if [ -z \"$alone\" ]; then \
-sync_or_why pull || {{ printf 'No ticket was queued: could not confirm %s after sending its claim (%s). Tell the lead.\\n' \"$id\" \"$why\" >&2; exit 2; }}; \
-j=$(bd show \"$id\" --json) && state=$(printf '%s' \"$j\" | jq -er '[.] | flatten[0] | .status + \" \" + (.assignee // \"\")') || exit 2; \
-[ \"$state\" = \"in_progress $as\" ] || {{ echo \"$id went to another owner or was closed, so this takes the next task.\" >&2; continue; }}; fi; \
+confirm; checked=$?; case $checked in \
+1) echo \"$id went to another owner or was closed, so this takes the next task.\" >&2; continue;; \
+2) if give_back; then echo \"No ticket was queued: $id could not be confirmed; no active claim remains here. Run this again.\" >&2; \
+else echo \"No ticket was queued: $id could not be confirmed or released, and may still be claimed by $as. Tell the lead.\" >&2; fi; exit 2;; esac; fi; \
 else \
 gave_up \"$id\"; lost=$?; \
 [ $lost -eq 0 ] || {{ owner=''; [ -n \"$alone\" ] || ! conflict || undo \"$id\"; }}; \
@@ -665,11 +674,11 @@ if [ -n \"$again\" ] || [ $(($(date +%s) - began)) -gt 240 ]; then echo \"No tas
 again=1; continue 2; fi; \
 if [ -z \"$alone\" ]; then \
 if undo \"$id\"; then printf 'No ticket was queued: the claim on %s could not be confirmed as sent (%s), so it was undone. Run this again.\\n' \"$id\" \"$why\" >&2; \
-else printf 'No ticket was queued: the claim on %s could not be confirmed as sent (%s) or undone; run bd show %s and tell the lead.\\n' \"$id\" \"$why\" \"$id\" >&2; fi; exit 2; fi; fi; \
+elif give_back; then printf 'No ticket was queued: the claim on %s was not confirmed or undone, so it was given back here. Run this again.\\n' \"$id\" >&2; \
+else printf 'No ticket was queued: the claim on %s could not be confirmed, undone or released; it may still name %s. Tell the lead.\\n' \"$id\" \"$as\" >&2; fi; exit 2; fi; fi; \
 if kitchen ticket \"$me\" \"$line (claimed from the work order)\"; then echo \"Claimed $id\"; exit 0; fi; \
-if bd --actor \"$as\" update \"$id\" --assignee '' --status open >&2; \
-then if sync_or_why push; then echo \"Couldn't queue $id, so it is released.\" >&2; else printf 'Couldn\\047t queue %s, so it is released here but not sent on yet (%s): run bd show %s, and release it again if it still names %s.\\n' \"$id\" \"$why\" \"$id\" \"$as\" >&2; fi; \
-else echo \"Couldn't queue $id, and couldn't release it: it is still claimed by $as.\" >&2; fi; exit 2; \
+if give_back; then echo \"Couldn't queue $id; no active claim remains here.\" >&2; \
+else echo \"Couldn't queue $id, and couldn't release it: it may still be claimed by $as.\" >&2; fi; exit 2; \
 done; echo 'Nothing in the work order to take.'; exit 0; done )"
     )
 }
@@ -2495,7 +2504,7 @@ in tasks: bd dolt push --remote origin\nin tasks: bd dolt pull --remote origin\n
         let (code, out) = pull_with_claims(READY, "", "", true, 0, Some("imac-\n"));
         assert_eq!(code, 2, "{out}");
         assert!(
-            out.contains("bd --actor imac-nova update x-1 --assignee  --status open"),
+            out.contains("bd --actor imac-nova update x-1 --assignee  --status=open"),
             "{out}"
         );
     }
@@ -2538,7 +2547,7 @@ in tasks: bd dolt push --remote origin\nin tasks: bd dolt pull --remote origin\n
         assert!(
             out.ends_with(
                 "bd --actor nova update x-1 --claim\nbd dolt push --remote origin\nbd dolt pull --remote origin\nkitchen-ticket\n\
-bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote origin\n"
+bd --actor nova update x-1 --assignee  --status=open\nbd dolt push --remote origin\n"
             ),
             "{out}"
         );
@@ -2590,7 +2599,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         assert_eq!(code, 2, "{out}");
         assert!(!out.contains("<ticket>"), "{out}");
         assert!(!out.contains("could not pull the tracker"), "{out}");
-        assert!(out.contains("could not be confirmed as sent"), "{out}");
+        assert!(out.contains("not confirmed or undone"), "{out}");
     }
 
     /// bd follows an error with `hint:` lines that only guess at a cause: the reason given is the
@@ -2609,10 +2618,10 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         assert_eq!(code, 2, "{out}");
         assert!(!out.contains("<ticket>"), "{out}");
         assert!(
-            out.contains(&format!("could not be confirmed as sent {why}")),
+            out.contains(&format!("The release of x-1 is local only {why}")),
             "{out}"
         );
-        assert!(out.contains("run bd show x-1 and tell the lead"));
+        assert!(!out.contains("<ticket>"));
         assert!(!out.contains("GCM"), "{out}");
     }
 
@@ -2632,17 +2641,16 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (_, out) = pull(READY, "", "dolt push", false, false);
         assert_eq!(
             out.matches("bd dolt push --remote origin").count(),
-            2,
+            4,
             "{out}"
         );
         assert!(!out.contains("<ticket>"), "{out}");
-        assert!(out.contains("could not be confirmed as sent"), "{out}");
+        assert!(out.contains("so it was given back here"), "{out}");
         let (_, out) = pull(READY, "", "once push", false, false);
         assert!(
             out.ends_with(sent),
             "a push goes again on top of what another Mac sent: {out}"
         );
-        assert!(!out.contains("Could not send the claim on yet"), "{out}");
     }
 
     /// A copy another Mac's change blocks may show a task that Mac holds as free, so nothing is
@@ -2799,7 +2807,7 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         let ids = [first, second];
         assert!(out.contains(&format!("Claimed {}", ids[got])), "{out}");
         assert_eq!(out.matches("<ticket>").count(), 1, "{out}");
-        assert!(!out.contains("Could not send the claim"), "{out}");
+
         let owner = |dir: &str, id: &str| {
             sh(
                 dir,
@@ -2956,13 +2964,12 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
     /// Dolt's CSV prints an owner that was cleared as `""` and one never set as an empty line.
     #[test]
     fn a_blank_owner_on_the_shared_tracker_is_nobody() {
-        let unsent = "Could not send the claim on yet";
         for row in ["\"\"\\n", "\\n"] {
             let (code, out) = refused(row, 1, Push::Works, 0, 0);
             assert_eq!(code, 0, "{row}: {out}");
             assert!(out.contains("Claimed x-1"), "{row}: {out}");
             assert!(!out.contains("went to"), "{row}: {out}");
-            assert!(!out.contains(unsent), "{row}: {out}");
+
             // With no confirmed shared claim, undo it instead of queuing unsent work.
             let (code, out) = refused(row, 0, Push::Refused, 0, 0);
             assert_eq!(code, 2, "{row}: {out}");
@@ -2982,7 +2989,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
             let (code, out) = refused(row, 1, Push::Works, 0, 0);
             assert_eq!(code, 0, "{row}: {out}");
             assert!(out.contains("Claimed x-1"), "{row}: {out}");
-            assert!(!out.contains("Could not send"), "{row}: {out}");
+
             let (code, out) = refused(row, 9, Push::Works, 0, 9);
             assert_eq!(code, 2, "{row}: {out}");
             assert!(out.contains("x-1 is still claimed by nova here"), "{out}");
@@ -3009,7 +3016,6 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
                 "{row}: {out}"
             );
             assert!(!out.contains("<ticket>"), "{row}: {out}");
-            assert!(!out.contains("next tracker sync"), "{row}: {out}");
         }
     }
 
@@ -3054,7 +3060,6 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         let (code, out) = refused("\\n", 1, Push::NoFetch, 0, 0);
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("Claimed x-1"), "{out}");
-        assert!(!out.contains("Could not send the claim"), "{out}");
     }
 
     /// With no conflict this copy still syncs, so a claim that can't be undone stops nothing.
@@ -3175,18 +3180,18 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         let (code, out) = pull(READY, "", "", true, false);
         assert_eq!(code, 2, "{out}");
         assert!(
-            out.contains("bd --actor nova update x-1 --assignee  --status open"),
+            out.contains("bd --actor nova update x-1 --assignee  --status=open"),
             "{out}"
         );
         assert!(
-            out.contains("Couldn't queue x-1, so it is released."),
+            out.contains("Couldn't queue x-1; no active claim remains here."),
             "{out}"
         );
         let (code, out) = pull(READY, "", "release", true, false);
         assert_eq!(code, 2, "{out}");
         assert!(
             out.contains(
-                "Couldn't queue x-1, and couldn't release it: it is still claimed by nova."
+                "Couldn't queue x-1, and couldn't release it: it may still be claimed by nova."
             ),
             "{out}"
         );
