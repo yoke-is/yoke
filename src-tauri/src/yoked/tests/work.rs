@@ -1440,6 +1440,34 @@ fn a_lost_lease_ends_the_agent_even_while_its_finish_is_out() {
 }
 
 #[test]
+fn a_task_taken_back_after_its_agent_ended_is_no_longer_this_macs() {
+    let room = "a".repeat(32);
+    for given_again in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut w, id, a, ping) = waiting(d.path(), || 5_000);
+        renew(&mut w, &ping);
+        assert_eq!(w.answer(&id, &a, false), work::Answer::Yes);
+        let ping = w.ping(&|_| true);
+        assert!(held(&ping));
+        let due = w.due_to_end(&|_| false);
+        let how = (
+            crate::yoked::done::State::Done,
+            "already_finished".to_string(),
+        );
+        assert!(w.ended(&due[0].0, how).is_some());
+        assert!(w.holds(&id), "until the server says otherwise");
+        if given_again {
+            w.take(&room, "b1", "b1", "t-1").unwrap();
+            given(&mut w, 9);
+        } else {
+            let lost = json!({"lost": ["t-1"], "stops": [], "ping": ping["id"]});
+            w.leases(&room, &lost).unwrap();
+        }
+        assert!(!w.holds(&id), "given again: {given_again}");
+    }
+}
+
+#[test]
 fn a_finish_refused_while_the_agent_still_has_the_task_ends_nobody() {
     let d = tempfile::tempdir().unwrap();
     let (mut w, id, a, ping) = waiting(d.path(), || 5_000);

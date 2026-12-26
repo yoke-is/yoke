@@ -746,8 +746,10 @@ fn log(task: &str, e: &str) {
 /// `id`, whether or not it has a task. None once this Mac has the task no longer.
 ///
 /// Once `id`'s own agent has ended, one that ended with its task still this Mac's counts too. When
-/// one of them is out, what was committed there goes to the other's task. Another's folder that git can't read soon is taken for a checkout of its
-/// own: git just read this one.
+/// one of them is out, what was committed there goes to the other's task.
+///
+/// Another's folder that git can't read soon is taken for a checkout of its own: git just read this
+/// one.
 fn shares(shared: &Shared, wip: &Wip, id: &str, folder: &str) -> Option<bool> {
     let (others, brief): (Vec<String>, _) = {
         let s = shared.lock();
