@@ -285,6 +285,15 @@ pub fn paired(dir: &Path) -> Result<Option<(String, String)>, String> {
     }))
 }
 
+/// The server's id for this Mac's node, for marking its row in a list: the pairing the node
+/// vouches for or, when it can't say, the one `server.json` names. Never act on it.
+pub fn this_node(dir: &Path) -> Option<String> {
+    match paired(dir) {
+        Ok(p) => p.map(|(_, node)| node),
+        Err(_) => crate::yoked::pairing::Paired::unverified(dir).map(|p| p.node),
+    }
+}
+
 /// Make sure this Mac's node runs, and is the app's own version unless agents run on an older
 /// one. It needs no pairing.
 pub fn ensure(home: &Path) -> Result<(), String> {
@@ -1436,6 +1445,33 @@ mod tests {
     }
 
     #[test]
+    fn this_macs_row_is_the_nodes_pairing_and_the_files_only_when_the_node_cant_say() {
+        let row = |answer: Option<fn(&str) -> Message>| {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(
+                crate::yoked::pairing::Paired::path(d.path()),
+                json!({"server": "https://yoke.is", "user": "user_a", "node": "n-bbbbbbbbbbbbbbbb"})
+                    .to_string(),
+            )
+            .unwrap();
+            if let Some(answer) = answer {
+                stand_in(d.path(), answer);
+            }
+            this_node(d.path())
+        };
+        let own = row(Some(|id| {
+            Message::ok(
+                id,
+                json!({"paired": {"server": "https://yoke.is", "node": "n-aaaaaaaaaaaaaaaa"}}),
+            )
+        }));
+        assert_eq!(own.as_deref(), Some("n-aaaaaaaaaaaaaaaa"));
+        let none = row(Some(|id| Message::ok(id, json!({"paired": null}))));
+        assert_eq!(none, None, "a file left behind marks no Mac");
+        assert_eq!(row(None).as_deref(), Some("n-bbbbbbbbbbbbbbbb"));
+    }
+
+    #[test]
     fn install_copies_the_node_and_loads_its_launchd_agent_with_no_pairing() {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
@@ -1625,17 +1661,13 @@ mod tests {
     #[test]
     fn an_older_node_isnt_replaced_while_its_processes_cant_tell_a_running_agent_ended() {
         let running = json!([agent("running", Some(999_999))]);
-        let unlisted: fn() -> _ = || None;
-        let listed_empty: fn() -> _ = || Some(Vec::new());
+        LISTING.set(Some(|| None));
         // One whose spawn the node never confirmed may run too, as what carries its tag.
         for agents in [running.clone(), json!([agent("unconfirmed", None)])] {
-            for listing in [unlisted, listed_empty] {
-                LISTING.set(Some(listing));
-                let mac = Mac::running("0.1.2", agents.clone());
-                assert!(!mac.update(), "{agents}");
-                assert_eq!(mac.did(), (String::new(), false));
-                assert_eq!(mac.asked(), "", "the node was asked to be replaced");
-            }
+            let mac = Mac::running("0.1.2", agents.clone());
+            assert!(!mac.update(), "{agents}");
+            assert_eq!(mac.did(), (String::new(), false));
+            assert_eq!(mac.asked(), "", "the node was asked to be replaced");
         }
         // A listing that holds nothing of it: the agent ended, so the node is replaced.
         LISTING.set(Some(|| {
