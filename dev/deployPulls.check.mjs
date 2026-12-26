@@ -37,6 +37,7 @@ async function openDeploy(options, live = null) {
       const project = state.projects.find(p => p.id === state.selected);
       if (project) project.name = "Yoke";
     }
+    localStorage.setItem("yoke.ship", "deploys");
     setView("deploy");
   }, live);
   return { page, errors, panel: page.getByRole("region", { name: "Open pull requests" }) };

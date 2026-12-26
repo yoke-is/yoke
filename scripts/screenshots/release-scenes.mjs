@@ -247,6 +247,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await view(page, 'deploy');
+      await page.getByRole('button', { name: 'Deploys', exact: true }).click();
       await page.locator('.deploy-add-product').click();
       const form = page.getByRole('form', { name: 'Add a product' });
       await form.getByRole('textbox', { name: 'Name' }).fill('Customer portal');

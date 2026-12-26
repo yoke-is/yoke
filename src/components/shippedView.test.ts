@@ -293,6 +293,8 @@ it("points to Ship when nothing is shipped, and says so when the list can't be r
   expect(main.textContent).toBe("Nothing shipped yet. Ship puts it out.");
   main.querySelector("button")!.click();
   expect(app.setView).toHaveBeenCalledWith("deploy");
+  // Ship opens on the half that puts it out, not on its Board.
+  expect(localStorage.getItem("yoke.ship")).toBe("deploys");
   const failed = await shown(project(), new Error("x"));
   expect(failed.main.querySelector("[role=alert]")!.textContent).toBe("Couldn't list what this project shipped.");
 });

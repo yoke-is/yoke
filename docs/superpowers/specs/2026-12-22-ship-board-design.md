@@ -15,7 +15,7 @@ The sketch has three columns, PR headings in each, and the Board's own task card
 
 ## 2. The screen
 
-Ship (the `deploy` view today, renamed by the header work) gets a switch: **Board** and **Deploys**. Deploys is today's page, unchanged: preview deploys, access, history, the deployment note, Knightwatch, CI and shipping stats. A project with a GitHub repository opens on Board. One without shows Deploys alone, with no switch.
+Ship (the `deploy` view today, renamed by the header work) gets a switch: **Board** and **Deploys**. Deploys is today's page, unchanged: preview deploys, access, history, the deployment note, Knightwatch, CI and shipping stats. Ship opens on Board, and then on whichever of the two was picked last; the switch always shows. The row under the header names the repository the board follows: "acme/notes · Read from GitHub 1 minute ago". When the project's folder holds other GitHub repositories it adds "Not shown: acme/site", naming each one, so the board never looks complete when it isn't.
 
 Three columns by default, named as DROdio did. A project can add one stage between the last two (§5).
 
@@ -28,13 +28,15 @@ Three columns by default, named as DROdio did. A project can add one stage betwe
 - **PR heading:** the existing PR pill (`src/components/prPill.ts`) and the PR's title. The pill opens GitHub. The arrow folds the PR, which then shows its task count.
 - **Tasks:** the Board's task pill, title and status under the PR. A click opens the task's panel, as on the Board. Only status is shown, never "done" because a PR merged.
 - **Open by default**, so tasks are visible as they move. Collapse all and each fold are remembered per project on the Mac.
-- **A task in several PRs** shows under each, and says so: "1 of its 2 PRs is merged".
+- **A task in several PRs** shows under each, and says so: "1 of its 2 PRs is merged". When older merged PRs weren't read, it says only what the board shows: "in 2 PRs here, 1 merged".
 - **A PR that names no task** stays on the board and says "No task named in this PR".
 - **Closed without merging:** not shown.
 - **Merged into a branch other than the default:** not shown once merged. Its work reaches production through the PR that brings that branch in, once that PR is open. Until then, or when a release is cut straight from that branch, its tasks aren't on Ship; the Board still shows them.
 - Order: newest change first. A column draws 50 PRs and then Show more, with the count of all it holds in its heading. Nothing here waits on the person, so this hides no action.
 - At phone width the columns stack, as the Board's do.
 - **Before the first answer:** "Reading pull requests…". If that read fails: "Couldn't read pull requests from GitHub", with Try again. A repository with no pull requests says "No pull requests yet". Deploys is one press away in each case.
+- **No repository to follow (`no_repo`):** one message replaces the columns. With repositories in `other_repos`: "This folder has several repositories and Yoke can't tell which to show", then their names. With none: "No GitHub repository in this project's folder". Letting the host pick one is not in this version.
+- **One merged pull request Yoke can't check:** when what shipped is known but `delivered` is in its `unknown`, it stays under Merged and its own row says why.
 
 Read-only: no dragging, because a card's column is a fact read from GitHub.
 
@@ -101,14 +103,14 @@ Yoke finds the stages; the host turns one on. None is added by itself, because t
 
 A PR shows once, in the furthest column that it is known to have reached. One stage at most, so there is no order to get wrong. It costs one more comparison, checked as in §4. If it can't be read, its column says so and its PRs stay under Merged. The Merged column's second line says "Not on web-staging" only when that is known for every PR in it. The stage is removed from its own heading. Making its environment the one that counts as production removes the stage in the same change, and the same Undo brings both back. Adding and removing go in the same file and log as the host's choice, with Undo.
 
-A project with no GitHub repository has no Ship board in this version. Its tasks have no pull request to follow, so any column would be a guess.
+A project with no GitHub repository has no columns in this version, and its Board says so (§2). Its tasks have no pull request to follow, so any column would be a guess.
 
 ## 6. Reading GitHub
 
 - One new command, `ship_board`, read through the `gh` sign-in and repository lookup that PR pills use (`repo_for`), which also finds the repository cloned inside a project folder: the folder's own, else the clone named like the folder, else the only one. The answer names the other GitHub repositories found there, and says so when none can be chosen. Deploy discovery reads only the folder's own origin, so it finds none for such a project.
 - One GraphQL query a page, 50 PRs each, for number, title, description, state, draft, branch, base, times, merge commit and the messages of its first 100 commits. A PR with more has the rest read once per head; until then, or if that fails, it says "Not all of its commits were read", never "No task named". Measured here: 261 open PRs is 6 pages at 1 point each, from an allowance of 5,000 an hour.
 - Merged PRs are read by last update, newest first. A PR's last update is never before its merge, so once a page is older than the oldest unshipped commit (undelivered ones, so an added stage is covered too), no unshipped PR is left to find; with nothing unshipped, that is so from the start. Reading stops there once 100 delivered PRs are found that merged no earlier than that page's last update, so no newer one is left out, and after 500 (10 pages) either way. One updated between two pages is in both; it counts twice toward that and shows once. When what shipped is unknown, only 100 merged PRs are read. Commits pushed without a PR don't affect this. A window in days wouldn't do: this repository merged 2,276 PRs in its last 30.
-- Whenever a limit cuts the read off, the headings say so: "from the latest 500 merged PRs", or 100. Delivered can then be short or empty, which is honest: what was read is all still waiting to ship.
+- Whenever a limit cuts the read off, the headings say so: "from the latest 500 merged PRs", or 100. A Delivered column that holds the most an answer brings says "The latest 100 delivered PRs" instead. Delivered can then be short or empty, which is honest: what was read is all still waiting to ship.
 - Read when Ship's Board opens, then every 2 minutes while it is on screen, and on Refresh. Never while everything is stopped. The last answer stays up with its age; a failed read says so and keeps it.
 - The Mac keeps the last answer in memory only.
 - The host's window only, as Deploy is today. An invited person's Ship is a separate piece of work, because it decides what of the repository they see.

@@ -41,6 +41,7 @@ const faint = (page) => page.evaluate(() => {
 });
 
 const view = (name) => (page) => page.evaluate(async (v) => (await import('/src/app.ts')).setView(v), name);
+const deploys = (page) => page.evaluate(async () => { localStorage.setItem('yoke.ship', 'deploys'); (await import('/src/app.ts')).setView('deploy'); });
 const SCREENS = {
   chat: ['', view('chat')],
   board: ['', view('board')],
@@ -48,7 +49,8 @@ const SCREENS = {
   thread: ['bigthread=40&people&relay=up&signedin', async (page) => { await view('chat')(page); await openReplies(page, 'answer 9'); }],
   library: ['library=demo', view('library')],
   memory: ['', view('memory')],
-  deploy: ['', view('deploy')],
+  ship: ['', async (page) => { await view('deploy')(page); await page.locator('.ship-pr').first().waitFor(); }],
+  deploy: ['', deploys],
   shipped: ['', view('shipped')],
   settings: ['signedin', openSettings],
   appearance: ['signedin', async (page) => { await openSettings(page); await page.getByRole('radiogroup', { name: 'Theme' }).evaluate((el) => el.scrollIntoView({ block: 'center' })); }],

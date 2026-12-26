@@ -11,7 +11,7 @@ await mkdir(out, { recursive: true });
 const browser = await engine.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
-  await page.addInitScript(() => localStorage.setItem("yoke.view", "deploy"));
+  await page.addInitScript(() => { localStorage.setItem("yoke.view", "deploy"); localStorage.setItem("yoke.ship", "deploys"); });
   await page.goto(process.env.YOKE_MOCK_URL + "?signedin=1&site=live&silent=1&update=none");
   await page.waitForSelector("html[data-mock-ready]");
   await page.evaluate(async () => { const app = await import("/src/app.ts"); app.setView("deploy"); });
