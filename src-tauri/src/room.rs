@@ -618,11 +618,15 @@ pub struct Room {
     /// can go missing from its member list (`note_missing`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     listed: Vec<String>,
-    /// People the relay's member list no longer had, or a frame the frozen room can't take yet says
-    /// are out, with when that was noted (Unix seconds). Until such a frame is taken in, or
-    /// `missing_are_out` settles it, their devices are sent nothing, also once they are back.
+    /// Those of `listed` the relay's member list no longer had, with when that was noted (Unix
+    /// seconds). Until a frame says how they left, or `missing_are_out` settles it, their devices
+    /// are sent nothing, also once they are back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     missing: Vec<(String, u64)>,
+    /// The seqs of the relay's take-outs read while the room was frozen. The relay may send those
+    /// frames again, and by then a key change may have ended those people's chains.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    outs_read: Vec<u64>,
     /// Links a key change replaced that the relay hasn't retired yet: tried again until it does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     retire_links: Vec<String>,
@@ -745,6 +749,10 @@ impl Room {
         r.recorded.clear();
         // Nor has it let anyone in yet: nobody is missing from its member list.
         r.listed.clear();
+        // Who was missing from the old one's stays out: no frame will say here how they left.
+        r.rekey |= !r.missing.is_empty();
+        r.taken_out.extend(r.missing.drain(..).map(|(m, _)| m));
+        r.outs_read.clear();
         r.name_sent = None;
         r
     }
@@ -2221,10 +2229,10 @@ impl HostRoom {
             _ if self.frozen() => {
                 if f.kind == "member" {
                     self.lost_track();
-                    if let (Some(RELAY), Some(id), Some(true)) =
-                        (f.from.as_deref(), &f.member, f.left)
-                    {
-                        self.note_out(id, crate::chat::now_ms() / 1000);
+                    // How someone left is the relay's word at any epoch, and a key change under
+                    // way must know it.
+                    if f.from.as_deref() == Some(RELAY) && f.left == Some(true) {
+                        self.how_they_left(&f);
                         self.persist();
                     }
                 }
@@ -2309,11 +2317,7 @@ impl HostRoom {
                     let dropped = self.dropped_waiting.iter().position(|m| m.id == *id);
                     let dropped = dropped.map(|i| self.dropped_waiting.remove(i));
                     let was = self.member(id).cloned().or(dropped);
-                    let by_domain = f.taken_out == Some(true) || f.left_domain.is_some();
-                    if by_domain {
-                        self.taken_out(id);
-                    }
-                    self.settle(id);
+                    self.how_they_left(f);
                     self.left(id, members);
                     if let (Some(domain), Some(m)) = (&f.left_domain, was) {
                         if self.member(id).is_none() {
@@ -7681,6 +7685,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         taken_out: Vec::new(),
         listed: Vec::new(),
         missing: Vec::new(),
+        outs_read: Vec::new(),
         retire_links: Vec::new(),
         moved_from: None,
         name_sent: None,

@@ -11,7 +11,7 @@
 //! Nothing in the app hands them over yet: until members' devices can enroll (K4) and fetch
 //! their rows, a new epoch would shut every member out of the room for good.
 
-use super::{EpochKey, HostRoom, Member, Members, RoomRole, SecretLink};
+use super::{EpochKey, Frame, HostRoom, Member, Members, RoomRole, SecretLink};
 use crate::device::epochs::{Announcement, KeyRow};
 use crate::device::numbers::{Halt, RoomNumbers};
 use crate::device::{Countersign, DeviceKey, DevicePublic, HostChains, Vault};
@@ -196,11 +196,24 @@ impl HostRoom {
         self.room.rekey = true;
     }
 
-    /// `member` is out of the room at the relay, and the host doesn't know how yet. Not saved here.
-    pub(super) fn note_out(&mut self, member: &str, now: u64) {
-        if self.host_keys.is_some() && !self.may_be_out(member) {
-            self.room.missing.push((member.into(), now));
+    /// The relay's frame `f` says someone left: by themselves, or taken out with their domain.
+    pub(super) fn how_they_left(&mut self, f: &Frame) {
+        let Some(id) = &f.member else { return };
+        self.settle(id);
+        if f.taken_out != Some(true) && f.left_domain.is_none() {
+            return;
         }
+        let read = |s: &u64| Some(*s) == f.seq;
+        if self.room.outs_read.iter().any(read) {
+            if !self.frozen() {
+                self.room.outs_read.retain(|s| !read(s));
+            }
+            return;
+        }
+        if self.frozen() {
+            self.room.outs_read.extend(f.seq);
+        }
+        self.taken_out(id);
     }
 
     /// Whether `member` may have been taken out: their devices are sent nothing until that is known.
@@ -209,12 +222,11 @@ impl HostRoom {
     }
 
     /// The host knows how `member` came to be out.
-    pub(super) fn settle(&mut self, member: &str) {
+    fn settle(&mut self, member: &str) {
         self.room.missing.retain(|(m, _)| m != member);
     }
 
-    /// Give the frames that say how the missing left their time again: they come after a connect,
-    /// and a frozen room takes none.
+    /// Give the frames that say how the missing left their time again: they come after a connect.
     pub(super) fn wait_again_for_the_missing(&mut self, now: u64) {
         for (_, since) in &mut self.room.missing {
             *since = now;
@@ -244,8 +256,8 @@ impl HostRoom {
         }
         for id in self.room.listed.clone() {
             let here = (list.iter()).any(|m| m.id == id && m.admitted && !m.returning);
-            if !here {
-                self.note_out(&id, now);
+            if !here && !self.may_be_out(&id) {
+                self.room.missing.push((id, now));
             }
         }
         for m in list {
@@ -259,11 +271,7 @@ impl HostRoom {
     /// Those missing for `MISSING_FOR` whom no frame has taken out count as taken out by a domain:
     /// nothing says they left by themselves.
     fn missing_are_out(&mut self, now: u64) {
-        if self.host_keys.is_none() {
-            return;
-        }
-        if self.frozen() {
-            self.wait_again_for_the_missing(now);
+        if self.host_keys.is_none() || self.frozen() {
             return;
         }
         let out: Vec<String> = (self.room.missing.iter())
