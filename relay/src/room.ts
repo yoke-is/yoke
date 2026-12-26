@@ -1618,7 +1618,10 @@ export class Room extends DurableObject<RoomEnv> {
       const { status, body } = method === "GET"
         ? this.readProject(path, caller.user, role, new URL(request.url).searchParams)
         : this.writeProject(method, path, caller.user, role, read?.body);
-      if (method !== "GET") await this.schedule();
+      if (method !== "GET") {
+        this.countInUse();
+        await this.schedule();
+      }
       return json(body, status);
     } catch (e) {
       if (e instanceof Refused) return json({ error: e.code, ...(e.task && { task: e.task }) }, e.status);
@@ -2885,7 +2888,7 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Counts a project's room as in use this hour, with how many people are connected: at the hour's
-   *  first frame, and each time someone comes or goes (`changed`). Nothing waits for it. */
+   *  first frame or change over HTTP, and each time someone comes or goes (`changed`). Nothing waits for it. */
   private countInUse(changed = false) {
     if (!countsHours(this.env)) return;
     const hour = String(Math.floor(Date.now() / 3_600_000));
@@ -2901,7 +2904,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (ws.readyState === WebSocket.OPEN && att.member && att.admitted) people.add(att.member);
     }
     // Someone who never got in doesn't make a room count.
-    if (!counted && !people.size) return;
+    if (changed && !counted && !people.size) return;
     if (!counted) this.setMeta("counted_hour", hour);
     this.ctx.waitUntil(countRoom(this.env, this.ctx.id.toString(), people.size));
   }

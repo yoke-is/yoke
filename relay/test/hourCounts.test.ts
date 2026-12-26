@@ -1,6 +1,6 @@
 import { createExecutionContext, env, runDurableObjectAlarm, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { outcome } from "../../hosting/src/dispatcher";
+import dispatcher, { HostingCounts, outcome, type HostingEnv } from "../../hosting/src/dispatcher";
 import worker, { type Env } from "../src/index";
 import { countRequest, routeOf, tally } from "../src/hourCounts";
 import type { Room } from "../src/room";
@@ -122,12 +122,12 @@ describe("an hour's totals", () => {
   });
 });
 
-describe("a request", () => {
-  /** Only the counts' own wait is skipped: the test tools have timeouts of theirs. */
-  function gatherAtOnce() {
-    vi.spyOn(globalThis, "setTimeout").mockImplementation(((go: () => void, ms: number) => later(go, ms === 10_000 ? 0 : ms)) as any);
-  }
+/** Only the counts' own wait is skipped: the test tools have timeouts of theirs. */
+function gatherAtOnce() {
+  vi.spyOn(globalThis, "setTimeout").mockImplementation(((go: () => void, ms: number) => later(go, ms === 10_000 ? 0 : ms)) as any);
+}
 
+describe("a request", () => {
   /** What one request adds, through the real gathering. */
   async function counted(method: string, url: string, status: number, token: string | undefined = TOKEN) {
     gatherAtOnce();
@@ -195,8 +195,8 @@ describe("a request", () => {
   });
 
   it("groups by the start of its path only at a slash", () => {
-    expect(["/api/rooms", "/api/rooms/x", "/api/roomsx", "/s/a/b", "/support", "/preview-open/x", "/sign-in", "/"].map(routeOf))
-      .toEqual(["rooms", "rooms", "other", "shared", "other", "previews", "sign_in", "other"]);
+    expect(["/api/rooms", "/api/rooms/x", "/api/roomsx", "/s/a/b", "/support", "/preview-open/x", "/sign-in", "/auth-logo.svg", "/.well-known/apple-app-site-association", "/"].map(routeOf))
+      .toEqual(["rooms", "rooms", "other", "shared", "other", "previews", "sign_in", "sign_in", "sign_in", "other"]);
   });
 });
 
@@ -213,6 +213,38 @@ describe("a hosted page's answer", () => {
     ["Yoke's own failure", html(503), undefined, "hosting:errors"],
     ["Yoke's sign-in redirect", new Response(null, { status: 303 }), undefined, null],
   ] as const)("%s", (_, response, by, is) => expect(outcome(get, response, by)).toBe(is));
+
+  /** What the dispatcher itself adds for a visit, when the relay answers its access check with `access`. */
+  async function visit(access: () => Response) {
+    gatherAtOnce();
+    const name = `ydp-${"a".repeat(20)}`;
+    vi.mocked(globalThis.fetch).mockImplementation(async () => access());
+    const add = vi.fn(async () => {});
+    const ctx = createExecutionContext();
+    await dispatcher.fetch(new Request(`https://plan--${name}.users.example.test/`), {
+      CONTENT_DOMAIN: "users.example.test", LOGIN_ORIGIN: "https://relay.example.test", ACCESS_CHECK_KEY: "test-check-key-that-is-long-enough-for-it",
+      DISPATCHER: { get: () => ({ fetch: async () => html() }) }, POSTHOG_HOURLY_TOKEN: TOKEN, COUNTS: { idFromName: () => "id", get: () => ({ add }) },
+    } as unknown as HostingEnv, ctx);
+    await waitOnExecutionContext(ctx);
+    return add.mock.calls.map((c: unknown[]) => c[0]);
+  }
+
+  it("is counted by the dispatcher", async () => {
+    const name = `ydp-${"a".repeat(20)}`;
+    expect(await visit(() => Response.json({ script: `${name}-v${"b".repeat(20)}`, tenant: "c".repeat(20) }))).toEqual([{ "hosting:pages": 1 }]);
+    expect(await visit(() => new Response(null, { status: 402 }))).toEqual([{ "hosting:refusals": 1 }]);
+  });
+
+  it("goes out as the hosting server's, not the relay's", async () => {
+    const stub = fresh();
+    await runInDurableObject(stub, async (_, state) => {
+      const counts = new HostingCounts(state, { POSTHOG_HOURLY_TOKEN: TOKEN });
+      await counts.add({ "hosting:pages": 2 });
+      at("11:00:00");
+      await counts.alarm();
+    });
+    expect(sent[0].batch).toMatchObject([{ event: "hosting_hour", distinct_id: "hosted", properties: { pages: 2, source: "hosted" } }]);
+  });
 });
 
 describe("a project's room", () => {
@@ -248,6 +280,21 @@ describe("a project's room", () => {
     expect(said[0].room).toMatch(/^[0-9a-f]{64}$/);
     expect(said[0].room).not.toBe(stub.id.toString());
     a.ws.close(1000);
+  });
+
+  it("counts a change made over HTTP, with or without anyone connected, but not a read or a refusal", async () => {
+    vi.setSystemTime(vi.getRealSystemTime());
+    const { api, member, stub } = await project();
+    const viewer = await member("viewer", "viewer");
+    const said = await counting(stub);
+    const guest = await member("guest");
+    expect((await api(guest, "GET", "/tasks")).status).toBe(200);
+    expect((await api(viewer, "POST", "/tasks", { title: "No" })).status).toBe(403);
+    expect(said).toEqual([]);
+    expect((await api(guest, "POST", "/tasks", { title: "Plan" })).status).toBeLessThan(300);
+    await vi.waitFor(() => expect(said.map((s) => s.people)).toEqual([0]));
+    expect((await api(guest, "POST", "/tasks", { title: "Plan two" })).status).toBeLessThan(300);
+    expect(said).toHaveLength(1);
   });
 
   it("counts someone let in while they wait, connected", async () => {

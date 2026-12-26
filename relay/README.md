@@ -195,7 +195,7 @@ self-hosted server doesn't take the setting at all. The hosting dispatcher does 
 | Event | What it holds |
 |---|---|
 | `relay_hour`, one for each group used | `route` (a word from the fixed list `ROUTES`), `requests`, `errors_4xx`, `errors_5xx` |
-| `rooms_hour` | `rooms`: projects' rooms with a message, or someone coming or going, that hour. `people_at_busiest`: the most people connected to those rooms at once, someone in two rooms counting twice |
+| `rooms_hour` | `rooms`: projects' rooms where, that hour, a person sent or changed something, connected or left (an agent's own work doesn't count). `people_at_busiest`: the most people connected to those rooms at once, someone in two rooms counting twice |
 | `hosting_hour` | from the relay `deploys` and `takedowns` (the owner's own, not a block or an unpaid page); from the dispatcher `pages`, `refusals` and `errors` |
 
 Each also says `source` (`relay` or `hosted`), the hour it covers, and `whole_hour`: false for the hour counting began in.
