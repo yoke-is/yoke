@@ -6564,19 +6564,23 @@ impl HostRoom {
         }
         let mut out = self.channel_keys(&view, spells);
         for at in again {
-            let e = fit_event(events[at].clone());
-            let Some((e, spell)) = e
-                .as_ref()
-                .and_then(|e| Some((e, crate::channels::private_at(&view, &written, at, e)?)))
-            else {
+            let Some(e) = fit_event(events[at].clone()) else {
+                continue;
+            };
+            let Some(spell) = crate::channels::private_at(&view, &written, at, &e) else {
+                let let_in = self.all_let_in();
+                out.push(self.share_open(&view, at, &e, &let_in));
+                if let Some(who) = self.room.missed.get_mut(&at) {
+                    who.retain(|m| !let_in.contains(m));
+                }
                 continue;
             };
             let readers = self.readers(&spell);
             let Some(key) = self.channel_key(&spell, &readers) else {
                 continue;
             };
-            out.push(self.out_with(&key, CHANNEL, &format!("e{at}"), e));
-            if let Some(key) = crate::front_facts::key_of(e) {
+            out.push(self.out_with(&key, CHANNEL, &format!("e{at}"), &e));
+            if let Some(key) = crate::front_facts::key_of(&e) {
                 note_heard(&mut self.room.heard, &spell.channel.id, &readers, key);
             }
             if let Some(who) = self.room.missed.get_mut(&at) {
@@ -6597,12 +6601,7 @@ impl HostRoom {
             };
             let id = format!("e{}", from + i);
             let Some(spell) = crate::channels::private_at(&view, &written, from + i, &e) else {
-                let channel = crate::channels::added_of(&view, &e).map(|c| c.id.clone());
-                out.push(self.out("event", &id, &Placed { event: &e, channel }));
-                if let Some(key) = crate::front_facts::key_of(&e) {
-                    let channel = crate::front_facts::channel_of(&view, &e);
-                    note_heard(&mut self.room.heard, &channel, &let_in, key);
-                }
+                out.push(self.share_open(&view, from + i, &e, &let_in));
                 continue;
             };
             // Until the relay's hello says what it carries, the thread waits here.
@@ -6671,6 +6670,22 @@ impl HostRoom {
         Ok(hidden)
     }
 
+    /// `e`, line `at` of the thread, for everyone let in, `let_in`.
+    fn share_open(
+        &mut self,
+        view: &crate::channels::View,
+        at: usize,
+        e: &Event,
+        let_in: &BTreeSet<String>,
+    ) -> Frame {
+        if let Some(key) = crate::front_facts::key_of(e) {
+            let channel = crate::front_facts::channel_of(view, e);
+            note_heard(&mut self.room.heard, &channel, let_in, key);
+        }
+        let channel = crate::channels::added_of(view, e).map(|c| c.id.clone());
+        self.out("event", &format!("e{at}"), &Placed { event: e, channel })
+    }
+
     /// The lines in `missed` that someone who missed them may read now, once the relay is known to
     /// carry them. Someone who left or was removed is owed none, and none is owed in a channel that
     /// is gone.
@@ -6688,11 +6703,15 @@ impl HostRoom {
         missed.retain(|at, who| {
             who.retain(|m| self.owed(m));
             let line = events.get(*at);
-            let Some(spell) = line.and_then(|e| crate::channels::private_at(view, written, *at, e))
-            else {
+            let Some(e) = line.filter(|e| crate::channels::added_of(view, e).is_some()) else {
                 return false;
             };
-            if !self.readers(&spell).is_disjoint(who) {
+            // One written while its channel was open is everyone's once it is open again.
+            let readers = match crate::channels::private_at(view, written, *at, e) {
+                Some(spell) => self.readers(&spell),
+                None => self.all_let_in(),
+            };
+            if !readers.is_disjoint(who) {
                 now.insert(*at);
             }
             !who.is_empty()

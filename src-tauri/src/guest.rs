@@ -14323,6 +14323,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_line_from_when_the_channel_was_open_still_reaches_one_of_its_people_who_missed_it() {
+        // Sam is let in again before the channel is open, or after.
+        for first in [true, false] {
+            let mut t = Trio::new(&["m2"]);
+            t.make_for(&[&[]]);
+            t.look();
+            t.placed("first");
+            t.arrives("first");
+            t.make_for(&[&["m1", "m2"]]);
+            let admit = |t: &mut Trio, yes| {
+                let sam = t.h.room.members.iter_mut().find(|m| m.id == "m1");
+                sam.unwrap().admitted = yes;
+            };
+            admit(&mut t, false);
+            t.look();
+            assert_eq!(t.readers("first"), ["m2"]);
+            if first {
+                admit(&mut t, true);
+            }
+            t.make_for(&[&[]]);
+            t.look();
+            admit(&mut t, true);
+            t.look();
+            // Written while everyone could read it, it is everyone's again.
+            assert_eq!(t.readers("first"), ["m1", "m2", "m3"], "first: {first}");
+            let all = crate::chat::Threads::new(&t.dir()).load("P").unwrap();
+            assert!(t.h.going_again(&all).is_empty(), "once");
+        }
+    }
+
+    #[test]
     fn who_a_channel_is_private_for_next_cant_open_a_line_that_went_with_a_key_of_its_own() {
         let mut t = Trio::new(&["m1"]);
         t.placed("first");
