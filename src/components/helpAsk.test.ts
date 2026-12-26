@@ -58,6 +58,11 @@ describe("the ? help icon", () => {
     expect(ask.hidden).toBe(false);
   });
 
+  it("adds no text to the name it sits beside", async () => {
+    const { control } = await setup();
+    expect(control.querySelector("span")!.textContent).toBe("Autonomy level");
+  });
+
   it("boxes its own control for half a second, then asks the Concierge about it in the Ask window", async () => {
     const { gesture, ask } = await setup();
     ask.click();

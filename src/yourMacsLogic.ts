@@ -51,10 +51,3 @@ export function yourMacRows(macs: NodeMac[], now: number): YourMacRow[] {
 export function offersPair(macs: NodeMac[] | null): boolean {
   return macs !== null && !macs.some((m) => m.this_mac);
 }
-
-/** The words of a refused command: the backend's fixed words, or a plain fallback. */
-export function refusalText(e: unknown): string {
-  if (typeof e === "string" && e) return e;
-  const message = (e as { message?: unknown } | null)?.message;
-  return typeof message === "string" && message ? message : "That didn't work. Try again.";
-}

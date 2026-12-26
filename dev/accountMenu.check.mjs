@@ -22,7 +22,7 @@ try {
 
   await open('update=none');
   for (const gone of ['Swarms', 'Settings', 'Help']) assert.equal(await side.getByRole('button', { name: gone, exact: true }).count(), 0, `${gone} left the sidebar`);
-  await side.getByRole('button', { name: 'Sign up / Sign in' }).waitFor();
+  await side.getByRole('button', { name: 'Sign up or log in' }).waitFor();
   await page.screenshot({ path: `${out}/1-signed-out.png` });
   await side.getByRole('button', { name: 'Settings and updates' }).click();
   await menu.waitFor();
@@ -30,8 +30,8 @@ try {
   await page.screenshot({ path: `${out}/2-signed-out-menu.png` });
   await page.keyboard.press('Escape');
   await menu.waitFor({ state: 'detached' });
-  await side.getByRole('button', { name: 'Sign up / Sign in' }).click();
-  await page.locator('[role=dialog][aria-label="Sign in"]').waitFor();
+  await side.getByRole('button', { name: 'Sign up or log in' }).click();
+  await page.locator('[role=dialog][aria-label="Sign up or log in"]').waitFor();
 
   await open('signedin=1&update=none');
   const row = side.locator('.account-row');

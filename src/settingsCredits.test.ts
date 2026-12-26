@@ -28,8 +28,8 @@ it("names a Credits section right after Autonomy, in the section list too, with 
 });
 
 it("says plainly why the balance is unavailable when signed out", async () => {
-  const el = open({ active: false, balance_units: null, problem: "Sign in to Yoke to see your credits." });
-  await vi.waitFor(() => expect(el.querySelector('section[aria-label="Credits"]')?.textContent).toContain("Sign in to Yoke to see your credits."));
+  const el = open({ active: false, balance_units: null, problem: "Sign up or log in to Yoke to see your credits." });
+  await vi.waitFor(() => expect(el.querySelector('section[aria-label="Credits"]')?.textContent).toContain("Sign up or log in to Yoke to see your credits."));
   expect(el.querySelector('[aria-label="Credit balance"]')?.textContent).toBe("Credit balance unavailable");
 });
 

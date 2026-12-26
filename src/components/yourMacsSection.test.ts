@@ -65,7 +65,7 @@ it("Unpair is on this Mac's row alone and calls node_unpair", async () => {
 
 it("shows why pairing was refused, and keeps the button for another try", async () => {
   const call = vi.fn(async (cmd: string) => {
-    if (cmd === "node_pair") throw "This Mac is already pairing.";
+    if (cmd === "node_pair") throw { kind: "invalid", message: "This Mac is already pairing." };
     return [];
   });
   const s = yourMacsSection(call as never, () => NOW);
@@ -80,6 +80,23 @@ it("shows why pairing was refused, and keeps the button for another try", async 
   expect(s.element.querySelector<HTMLButtonElement>(".your-macs-pair")!.disabled).toBe(false);
 });
 
+it("shows a plain line, not the system's own text, when the node's files can't be written", async () => {
+  const call = vi.fn(async (cmd: string) => {
+    if (cmd === "node_pair") throw { kind: "refused", message: "couldn't make the node's folder: Permission denied (os error 13)" };
+    return [];
+  });
+  const s = yourMacsSection(call as never, () => NOW);
+  stop = s.stop;
+  await settle();
+  s.element.querySelector<HTMLButtonElement>(".your-macs-pair")!.click();
+  await settle();
+  await settle();
+  expect(s.element.querySelector(".your-macs-error")!.textContent).toBe(
+    "Yoke couldn't pair this Mac. Try again, and use Report a problem if it keeps happening.",
+  );
+  expect(call).toHaveBeenCalledWith("log_ui", { line: "the window left out: refused: couldn't make the node's folder: Permission denied (os error 13)" });
+});
+
 it("a failed read drops the old rows and says why, without offering Pair", async () => {
   vi.useFakeTimers();
   let answer: () => NodeMac[] = () => [studio];
@@ -88,10 +105,10 @@ it("a failed read drops the old rows and says why, without offering Pair", async
   stop = s.stop;
   await vi.advanceTimersByTimeAsync(0);
   expect(texts(s.element)).toEqual(["StudioOnline"]);
-  answer = () => { throw "Sign in to Yoke first, then try again."; };
+  answer = () => { throw { kind: "invalid", message: "Sign up or log in to Yoke first, then try again." }; };
   await vi.advanceTimersByTimeAsync(10_000);
   expect(texts(s.element)).toEqual([]);
-  expect(s.element.querySelector(".your-macs-note")!.textContent).toBe("Sign in to Yoke first, then try again.");
+  expect(s.element.querySelector(".your-macs-note")!.textContent).toBe("Sign up or log in to Yoke first, then try again.");
   expect(shown(s.element.querySelector(".your-macs-pair"))).toBe(false);
   // Settings closed: no more reads.
   stop();
@@ -155,7 +172,7 @@ it("a half-finished unpair keeps Unpair on this Mac's row, so it can be pressed 
     if (cmd === "node_unpair") {
       // The server revokes the key first; then the node on this Mac doesn't answer.
       macs = fails ? [{ ...mine, online: false, revoked: { at: NOW, reason: "revoked" } }, studio] : [studio];
-      if (fails) throw "This Mac's Yoke node didn't answer.";
+      if (fails) throw { kind: "refused", message: "This Mac's Yoke node didn't answer." };
       return null;
     }
     return macs;

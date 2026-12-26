@@ -30,7 +30,7 @@ try {
       return invoke(cmd, args, ...rest);
     };
   });
-  await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
+  await page.locator('.side button.people-invite').click();
   const dialog = page.locator('[role="dialog"][aria-label^="Share the "]');
   await dialog.getByRole('button', { name: 'Forget saved sharing…' }).click();
   const confirm = dialog.locator('.room-note');

@@ -106,6 +106,28 @@ describe("inboxOf", () => {
     expect(counted(`Done. Agents mark quiet replies with\n${QUIET_MARKER}`)).toBe(1);
   });
 
+  it("counts Yoke's notes on one message to many agents once, and none once each agent has answered", () => {
+    const agents = ["fern", "basil", "sage"];
+    const told: ChatEvent[] = agents.map((cook, i) => ({ type: "sent", id: `m${i}`, at: i, text: "@all I'm away tonight", to: "p", label: cook, cook, group_id: "g" }));
+    const notes: ChatEvent[] = agents.map((cook, i) => ({ type: "agent_chat", id: `not-picked-up-m${i}`, at: 10 + i, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: `m${i}`, is_final: false, text: ask(`Not picked up: ${cook} is paused.`) }));
+    const work: ChatEvent[] = agents.map((cook, i) => ({ type: "sent", id: `w${i}`, at: i, text: "Check the build", to: "p", label: cook, cook, author: ana }));
+    const done: ChatEvent[] = agents.map((_, i) => ({ type: "reply", id: `w${i}`, at: 20 + i, file: `w${i}`, seq: null, is_final: true, text: "It passes." }));
+    const count = (thread: ChatEvent[]) => inboxCount(inboxOf([project("p", agents)], new Map([["p", thread]]), HOST, ["DROdio"], { p: seenAll(thread) }));
+    expect(count([...work, ...told, ...notes])).toBe(1);
+    expect(count([...work, ...told, ...notes, done[0]])).toBe(1);
+    expect(count([...work, ...told, ...notes, ...done])).toBe(0);
+  });
+
+  it("keeps Yoke's note that the agents are paused through its own setup message and its handoff to Plow", () => {
+    const paused: ChatEvent = { type: "posted", id: "y1", at: 1, file: "agent-thread-paused-0a1b2c3d4e5f6071.md", text: ask("**Agents paused, waiting for you.**") };
+    const setup: ChatEvent = { type: "sent", id: "u1", at: 2, text: "Keep improving is off.", to: "p", label: "sous", cook: "sous", unwatched: true };
+    const handoff: ChatEvent = { type: "bot", id: "plow-outbox-1.md", at: 3, alias: "ops", role: "me", from: "Concierge", text: "@ops restart the runner", author: { name: "Concierge", role: "host" } };
+    const answer = (thread: ChatEvent[]) => inboxOf([project("p")], new Map([["p", thread]]), HOST, ["DROdio"], {}).answer.map((i) => i.key);
+    expect(answer([paused, setup])).toEqual(["y1"]);
+    expect(answer([paused, handoff])).toEqual(["y1"]);
+    expect(answer([paused, setup, { type: "sent", id: "h1", at: 4, text: "Go on", to: "p", label: "AD" }])).toEqual([]);
+  });
+
   it("a question a reviewer's correction asks is listed once, as the post the chat draws, in the corrected words", () => {
     const thread: ChatEvent[] = [
       { type: "posted", id: "t", at: 1, file: "t.md", text: "_Shown before review._\n\nDeploying now." },

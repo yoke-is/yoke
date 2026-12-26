@@ -21,7 +21,7 @@ try {
       return invoke(cmd, args, ...rest);
     };
   });
-  await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
+  await page.locator('.side button.people-invite').click();
   const dialog = page.locator('[role="dialog"][aria-label^="Share the "]');
   const cards = dialog.locator('.share-role');
   await cards.nth(3).waitFor();

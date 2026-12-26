@@ -66,7 +66,8 @@ pub fn status(enabled: bool) -> Status {
 
 fn balance(base: &str, token: &crate::relay::Token) -> Result<u64, String> {
     let endpoint = endpoint(base)?;
-    let token = token().map_err(|_| "Sign in to Yoke to see your credits.".to_string())?;
+    let token =
+        token().map_err(|_| "Sign up or log in to Yoke to see your credits.".to_string())?;
     let response = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(5))
         .redirects(0)
@@ -235,7 +236,7 @@ mod tests {
         let missing: crate::relay::Token = Arc::new(|| Err("private-token-error".into()));
         assert_eq!(
             balance("http://127.0.0.1:1", &missing),
-            Err("Sign in to Yoke to see your credits.".into())
+            Err("Sign up or log in to Yoke to see your credits.".into())
         );
     }
 }

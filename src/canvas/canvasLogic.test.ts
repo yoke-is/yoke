@@ -55,7 +55,7 @@ describe("SaveQueue", () => {
     const q = new SaveQueue(write, (s) => states.push(s));
     q.push(scene("a"));
     await q.flush();
-    expect(states.at(-1)).toEqual({ kind: "failed", message: "disk full" });
+    expect(states.at(-1)).toEqual({ kind: "failed", error: { kind: "failed", message: "disk full" } });
     await q.flush();
     expect(write.mock.calls).toEqual([[scene("a")], [scene("a")]]);
     expect(states.at(-1)).toEqual({ kind: "saved" });

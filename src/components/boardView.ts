@@ -1,35 +1,40 @@
 import { call, render, setView, showNotice, state } from "../app";
+import { cardFiles, cardFilesKey, cardTiles } from "./cardFiles";
 import { agents } from "../agents";
 import { agentName, taskBead } from "../agentLogic";
-import { chat, lightFactsChange, messageAuthor, noteBeads, projectCooks, sendMessage, tellConcierge, threadTurns } from "../chat";
-import { AGENT_LINE, discussionMessage, discussionOf } from "../epicDiscussionLogic";
+import { chat, lightFactsChange, messageAuthor, noteBeads, projectCooks, sendMessage, stillSending, tellConcierge, threadTurns } from "../chat";
+import { AGENT_LINE, discussionMessage, discussionOf, sendingLines } from "../epicDiscussionLogic";
 import { agentChatLog } from "../agentChatLogic";
 import { openAgentChatLog } from "./agentChatLogPanel";
 import { workersOf } from "../ownerLogic";
 import { lightCounts, type Bead } from "../boardLogic";
 import { boardView as beadsBoard, stopBoard, type DetailPresentation } from "../board";
 import { openLinear } from "./dialogs";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
 import type { Project, UiError } from "../logic";
-import { accessIn, isGuestIn, onServer, roleIn } from "../role";
+import { accessIn, isGuestIn, onServer, roleIn, viewerIn } from "../role";
+import { newMessageId } from "../messageIdLogic";
 import { beadMentions } from "../thread";
 import { taskMedia } from "../taskMediaLogic";
-import { showInChat } from "./chatView";
-import { focusMemory } from "./memoryView";
+import { memoryChip, showInChat } from "./chatView";
+import { focusMemory, savedMemory } from "./memoryView";
 import { referTo } from "./composer";
-import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
+import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
-import { copyLines, type BdCopy } from "../bdCopyLogic";
+import { beadChip } from "./beadChip";
+import { copyAnswers, copyLines, refKind, type BdCopy, type CopyRef } from "../bdCopyLogic";
 import { secretLinkButton } from "./secretLinkButton";
+import "./projectRegistry.css";
+import { lastSyncLine, loadLastSync, saveLastSync, syncDoneWords, type LastSync, type SyncOutcome } from "./syncOutcomeLogic";
 
 /** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
  *  and Chat's pills and work lines when Chat is showing beside a task (a change made in its
- *  drawer, such as an assignment, is read here first). */
+ *  drawer, such as an assignment, is read here first), and the task pills in the bd copy's note. */
 export function onBeads(id: string, beads: Bead[], read?: number) {
   const changed = lightFactsChange(id, lightCounts(beads));
   const news = noteBeads(id, beads, read);
-  if (changed || (news && state.view === "chat")) render();
+  if (changed || (news && (state.view === "chat" || copyLines(copies.get(id) ?? null).length))) render();
 }
 
 /** Bead id → the agents on it, as the agents panel's task pills map them. */
@@ -70,14 +75,17 @@ function content(p: Project, presentation?: DetailPresentation) {
     },
     pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
-    discussion: (id) => discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? [])),
+    discussion: (id) => [...discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? [])), ...sendingLines(stillSending(p), id, viewerIn(p.id))],
     // A Viewer reads the discussion; anyone who may write in the chat may post to it.
     mayDiscuss: () => accessIn(p.id) !== "viewer",
-    discuss: async (id, words) => {
-      const { message, recipient } = discussionMessage(id, words, projectCooks(p));
+    cardFiles: (id, epic) => cardFiles(p, id, epic),
+    cardFilesKey: (id) => cardFilesKey(p, id),
+    cardTiles: (id) => cardTiles(p, id),
+    discuss: async (id, words, epic, holder) => {
+      const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder);
       // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
       chat.sendError.delete(p.id);
-      return (await sendMessage(p, message, undefined, false, recipient)) ? null : (chat.sendError.get(p.id) ?? "Not sent.");
+      return (await sendMessage(p, message, undefined, false, recipient, [], false, newMessageId())) ? null : (chat.sendError.get(p.id) ?? "Not sent.");
     },
     messageAuthor: (id) => messageAuthor(p.id, id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
@@ -91,6 +99,16 @@ function content(p: Project, presentation?: DetailPresentation) {
 }
 
 const syncing = new Set<string>();
+/** Each project's last sync, kept beside its button until the next one, across relaunches too. */
+const lastSyncs = new Map<string, LastSync | null>();
+const lastSyncOf = (id: string) => {
+  if (!lastSyncs.has(id)) lastSyncs.set(id, loadLastSync(id));
+  return lastSyncs.get(id) ?? null;
+};
+const keepLastSync = (id: string, last: LastSync) => {
+  lastSyncs.set(id, last);
+  saveLastSync(id, last);
+};
 export function syncButton(p: Project) {
   const tracker = p.task_tracker ?? "beads";
   const label = tracker === "linear" ? "Linear sync" : tracker === "postgres" ? "Refresh" : "GitHub sync";
@@ -99,13 +117,13 @@ export function syncButton(p: Project) {
     syncing.add(p.id);
     render();
     try {
-      const count = await call<number>("sync_project_tasks", { id:p.id, tracker });
-      if (state.selected === p.id) {
-        stopBoard();
-        showNotice(`${label} complete. ${count} ${count === 1 ? "issue" : "issues"} on this Board.`);
-      }
+      const outcome = await call<SyncOutcome>("sync_project_tasks", { id:p.id, tracker });
+      // A sync that finished keeps the finished style even when Beads noted an error: what moved
+      // did move, and the words say what Beads reported.
+      keepLastSync(p.id, { at: Date.now(), words: syncDoneWords(label, outcome), failed: false });
+      if (state.selected === p.id) stopBoard();
     } catch (e) {
-      showNotice((e as UiError).message || "Sync failed. Check the project tracker.");
+      keepLastSync(p.id, { at: Date.now(), words: (e as UiError).message || "Sync failed. Check the project tracker.", failed: true });
     } finally {
       syncing.delete(p.id);
       render();
@@ -123,9 +141,16 @@ export function syncButton(p: Project) {
     document.body.append(dialog);
     dialog.showModal();
   };
-  const b = button(syncing.has(p.id) ? "Syncing…" : label, start, "btn");
+  const b = focusKeyed(button(syncing.has(p.id) ? "Syncing…" : label, start, "btn"), `board-sync:${p.id}`);
   b.disabled = syncing.has(p.id);
-  return b;
+  const last = lastSyncOf(p.id);
+  const words = syncing.has(p.id)
+    ? tracker === "beads" ? "Syncing with GitHub. This can take up to 2 minutes." : "Syncing…"
+    : last ? lastSyncLine(last) : "";
+  if (!words) return b;
+  const line = h("span", { class: `board-sync-outcome${last?.failed && !syncing.has(p.id) ? " failed" : ""}`, role: "status", id: `board-sync-outcome-${p.id}` }, words);
+  b.setAttribute("aria-describedby", line.id);
+  return h("span", { class: "board-sync" }, b, line);
 }
 
 /** This Mac's bd copy of each moved project, as its last pass left it, when the Board last heard
@@ -133,8 +158,17 @@ export function syncButton(p: Project) {
 const copies = new Map<string, BdCopy | null>();
 const copyHeard = new Map<string, number>();
 const copyAsking = new Set<string>();
-/** When the host last pressed Got it: an answer asked for before that would list again what it cleared. */
-const copySeen = new Map<string, number>();
+const answers = copyAnswers();
+
+/** A task, epic or memory the note names, as its pill; its id alone while this Mac can't tell which it is. */
+function copyRef(p: Project, ref: CopyRef): HTMLElement | string {
+  const isMemory = !!ref.either && savedMemory(p.id, ref.id)?.key === ref.id;
+  const kind = refKind(ref, !!chat.beadMarks.get(p.id)?.has(ref.id), isMemory);
+  if (kind === "unknown") return ref.id;
+  const pill = kind === "task" ? beadChip(ref.id, p.id) : memoryChip(ref.id, p.id);
+  focusKeyed(pill.querySelector<HTMLElement>(".pill-open") ?? pill, `bd-copy:${p.id}:${ref.id}`);
+  return pill;
+}
 
 /** What the host should know about this Mac's bd copy of a moved project. Opening the Board brings
  *  the copy up to date first, then again 30 seconds after each answer, one ask at a time. */
@@ -142,10 +176,10 @@ function copyNote(p: Project): HTMLElement | null {
   if (isGuestIn(p.id)) return null;
   if (!copyAsking.has(p.id) && Date.now() - (copyHeard.get(p.id) ?? 0) > 30_000) {
     copyAsking.add(p.id);
-    const asked = Date.now();
+    const current = answers.asked(p.id);
     call<BdCopy | null>("bd_mirror_now", { id: p.id })
       .then((c) => {
-        if (asked < (copySeen.get(p.id) ?? 0)) return;
+        if (!current()) return;
         copies.set(p.id, c);
         if (state.selected === p.id) render();
       })
@@ -159,17 +193,16 @@ function copyNote(p: Project): HTMLElement | null {
   if (!lines.length) return null;
   const shown = copy?.put_back ?? [];
   const seen = shown.length
-    ? button("Got it", async () => {
-        copySeen.set(p.id, Date.now());
+    ? focusKeyed(button("Got it", async () => {
         try {
-          copies.set(p.id, await call<BdCopy>("bd_mirror_seen", { id: p.id, ids: shown }));
+          copies.set(p.id, await answers.seen(p.id, call<BdCopy>("bd_mirror_seen", { id: p.id, ids: shown })));
         } catch (e) {
           showNotice((e as UiError).message);
         }
         render();
-      }, "btn bd-copy-seen")
+      }, "btn bd-copy-seen"), `bd-copy-seen:${p.id}`)
     : null;
-  return h("div", { class: "notice bd-copy" }, ...lines.map((l) => h("p", {}, l)), seen);
+  return h("div", { class: "notice bd-copy" }, ...lines.map((l) => h("p", {}, ...l.map((part) => (typeof part === "string" ? part : copyRef(p, part))))), seen);
 }
 
 /** Mockup C's board (epic strip, four lanes, card drawer) under the shared toolbar. */
@@ -180,6 +213,6 @@ export function boardView(p: Project): HTMLElement {
   const linear = p.task_tracker === "linear";
   const tracker = isGuestIn(p.id) ? null :
     h("div", { class: "board-tracker" }, linear ? "Tasks in Linear" : p.task_tracker === "postgres" ? "Tasks in Postgres" : "Tasks in Beads",
-      p.task_tracker === "postgres" ? null : button(linear ? "Manage Linear" : "Connect Linear", () => openLinear(p.id), "link"), syncButton(p));
-  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), reviewLine(), note, copyNote(p), tracker, content(p));
+      linear ? focusKeyed(button("Manage Linear", () => openLinear(p.id), "link"), `board-linear:${p.id}`) : null, syncButton(p));
+  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), note, copyNote(p), tracker, content(p));
 }

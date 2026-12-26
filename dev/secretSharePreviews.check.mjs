@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
+import { closeReplies, openReplies } from './threadFixture.mjs';
 
 const output = process.argv[2];
 assert.ok(output && process.env.YOKE_MOCK_URL, 'Start this check with check-ui.py and pass a screenshot directory.');
@@ -44,8 +45,7 @@ try {
     await dialog.waitFor({ state: 'hidden' });
   };
 
-  const message = page.locator(`.msg[data-msg="${turn}#0"]`);
-  await page.locator(`.msg.me[data-msg="${turn}"]`).waitFor();
+  const message = (await openReplies(page, 'Summarise the launch review.')).locator(`.msg[data-msg="${turn}#0"]`);
   await message.hover();
   await share(message).click();
   await dialog.waitFor();
@@ -66,17 +66,21 @@ try {
   await page.waitForTimeout(300);
   await dialog.screenshot({ path: join(output, 'message-dialog-previews-closed.png') });
   await close();
+  await closeReplies(page);
 
-  await page.getByText('Board', { exact: true }).first().click();
+  await page.locator('.view-toggle button[aria-label^="Build"]').click();
   const drawer = page.locator('.drawer');
-  await page.locator('button.epic[data-epic="yoke-7k2"]').click();
+  await page.locator('.epic-card[data-epic="yoke-7k2"]').click();
   await share(drawer).click();
   await dialog.waitFor();
   assert.equal(await dialog.locator('details').count(), 0, 'An epic has no copy previews');
   for (const name of ['Copy text block', 'Copy headers']) {
     assert.equal(await dialog.getByRole('button', { name, exact: true }).count(), 0, `An epic has no ${name}`);
   }
-  await dialog.getByRole('button', { name: 'Create link', exact: true }).waitFor();
+  // The click that opened the dialog makes the link, so it is there to copy without another press.
+  await dialog.getByRole('textbox', { name: 'Secret link', exact: true }).waitFor();
+  await dialog.getByRole('button', { name: /^(Copy link|Copied)$/ }).waitFor();
+  await dialog.getByText('No link yet', { exact: true }).waitFor({ state: 'hidden' });
   await page.mouse.move(0, 0);
   await dialog.screenshot({ path: join(output, 'epic-dialog-link-only.png') });
   await close();

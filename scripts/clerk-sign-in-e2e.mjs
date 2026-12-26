@@ -6,9 +6,8 @@
 //   YOKE_CLERK_ISSUER=https://<instance>.clerk.accounts.dev YOKE_CLERK_CLIENT_ID=<id> \
 //     node scripts/clerk-sign-in-e2e.mjs <mode> <email> <profileDir> <shotPrefix>
 //
-//   app      a sharing sign-in, as auth.rs starts it since #621: the relay's /sign-in?resume=<the
-//            app's authorize URL>; drive the hosted page; exchange the code
-//   join     a room-join sign-in, which still opens the authorize URL directly
+//   app      a sign-in as auth.rs starts every one: the relay's /sign-in?resume=<the app's
+//            authorize URL>; drive the hosted page; exchange the code
 //   orgless  sign up <email> in the browser through Clerk JS, without an organization, and stay
 //            signed in (then run `app` with the same profileDir: the yoke-49zs case)
 //   probe    no <email>: open the app's authorize URL and check that Clerk hands the browser to the
@@ -21,11 +20,11 @@
 // CLERK_SECRET_KEY (the development instance's sk_test_ key; pass it through `op run`, never on
 // the command line) turns on Clerk Testing Tokens, which let automated Chrome past Clerk's bot
 // check. Without it, a sign-up from headless Chrome may be refused as suspicious.
-// YOKE_TOKEN_OUT=<new file> (app and join): on a pass, save {"org", "token", "exp"} there, readable
+// YOKE_TOKEN_OUT=<new file> (app): on a pass, save {"org", "token", "exp"} there, readable
 // only by you, for relay/scripts/smoke.mjs (YOKE_ORG, YOKE_HOST_TOKEN, YOKE_GUEST_TOKEN). The token is
 // never printed; the path is checked before the browser starts, the file must not exist yet, and
 // you delete it when done. Access tokens are short-lived: run the smoke before "exp".
-// app and join answer the callback as auth.rs does, with a 303 to the relay's /signed-in, and check
+// app answers the callback as auth.rs does, with a 303 to the relay's /signed-in, and check
 // that the browser lands there on its own.
 // Exit: 0 pass, 1 error, 2 no callback, 3 token refused, 4 signed in without an organization,
 // 5 probe did not reach the Yoke page, 6 the browser did not land on the relay's /signed-in page.
@@ -45,9 +44,9 @@ export function authorizeUrl(issuer, client, redirect, challenge, state) {
   return `${issuer}/oauth/authorize?response_type=code&client_id=${enc(client)}&redirect_uri=${enc(redirect)}&scope=${enc(SCOPES)}&code_challenge=${challenge}&code_challenge_method=S256&state=${state}`;
 }
 
-/** Where the browser starts, as auth.rs sign_in_page: the relay's page for a sharing sign-in. */
-export function signInStart(mode, relay, authorize) {
-  return mode === "join" ? authorize : `${relay.replace(/\/$/, "")}/sign-in?resume=${encodeURIComponent(authorize)}`;
+/** Where the browser starts, as auth.rs sign_in_page: always the relay's page. */
+export function signInStart(relay, authorize) {
+  return `${relay.replace(/\/$/, "")}/sign-in?resume=${encodeURIComponent(authorize)}`;
 }
 
 /** Where auth.rs signed_in_page sends the browser once the callback has its code. */
@@ -283,8 +282,8 @@ export async function driveHostedPage(page, { relay, email, shot, team }, finish
 
 async function main([mode, ...rest]) {
   const [email, profile, prefix] = mode === "probe" ? [undefined, ...rest] : rest;
-  if (!["app", "join", "orgless", "probe"].includes(mode) || !profile || !prefix) {
-    console.error("usage: node scripts/clerk-sign-in-e2e.mjs app|join|orgless <email> <profileDir> <shotPrefix>\n       node scripts/clerk-sign-in-e2e.mjs probe <profileDir> <shotPrefix>");
+  if (!["app", "orgless", "probe"].includes(mode) || !profile || !prefix) {
+    console.error("usage: node scripts/clerk-sign-in-e2e.mjs app|orgless <email> <profileDir> <shotPrefix>\n       node scripts/clerk-sign-in-e2e.mjs probe <profileDir> <shotPrefix>");
     return 64;
   }
   const issuer = (process.env.YOKE_CLERK_ISSUER ?? "").replace(/\/$/, "");
@@ -293,7 +292,7 @@ async function main([mode, ...rest]) {
   checkTarget({ relay, issuer, email }, mode);
   if (!client) throw new Error("set YOKE_CLERK_CLIENT_ID");
   const tokenOut = process.env.YOKE_TOKEN_OUT;
-  if (tokenOut && mode !== "app" && mode !== "join") throw new Error(`YOKE_TOKEN_OUT is for app and join runs, not ${mode}`);
+  if (tokenOut && mode !== "app") throw new Error(`YOKE_TOKEN_OUT is for app runs, not ${mode}`);
   if (tokenOut) checkTokenOut(tokenOut);
 
   const { chromium } = await import("playwright-core");
@@ -387,7 +386,7 @@ async function main([mode, ...rest]) {
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
     const redirect = `http://127.0.0.1:${server.address().port}/callback`;
     log("AUTHORIZE", `${issuer}/oauth/authorize (redirect_uri ${redirect})`);
-    await page.goto(signInStart(mode, relay, authorizeUrl(issuer, client, redirect, challenge, state))).catch((e) => log("goto:", e.message));
+    await page.goto(signInStart(relay, authorizeUrl(issuer, client, redirect, challenge, state))).catch((e) => log("goto:", e.message));
 
     await driveHostedPage(page, { relay, email, shot, team: process.env.YOKE_E2E_TEAM }, () => !!callback);
     // After the callback the browser goes on to the relay's signed-in page, as it does for the app.

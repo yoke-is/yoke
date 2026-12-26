@@ -6,6 +6,8 @@ export interface NodeAgent {
   name: string;
   life: string;
   runtime?: string;
+  /** The tag its spawn was started with; none for one saved before each spawn had its own. */
+  tag?: string;
   at: number;
 }
 
@@ -31,14 +33,18 @@ export function nodeLife(life: string): { word: string; color: "green" | "amber"
   }
 }
 
-/** Whether Stop has anything of the agent's to end: one still starting is ended once spawned. */
+/** Whether Stop has anything of the agent's to end: one still starting is ended once spawned, and
+ *  one that may not have started may have left processes, which Stop finds by their tag. Without
+ *  a tag of its own, Stop can't find them. */
 export function stoppable(a: NodeAgent): boolean {
-  return a.life === "running" || a.life === "starting";
+  return a.life === "running" || a.life === "starting" || (a.life === "unconfirmed" && !!a.tag);
 }
 
 /** What a Stop of `name` did, from the outcome the node gave for it. `cancelled` ended the running
- *  agent and `already_finished` only what an exited one left behind. Any other outcome ended
- *  nothing of an agent that started, so it may still run. */
+ *  agent, or what it left running, and `already_finished` only what an exited one left behind, or
+ *  found nothing left of a running one or of one that may not have started. Any other outcome
+ *  ended nothing of an agent
+ *  that started, so it may still run. */
 export function stopOutcome(name: string, outcome: string): string {
   switch (outcome) {
     case "cancelled":

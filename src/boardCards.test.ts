@@ -144,7 +144,7 @@ describe("priority and size on a card", () => {
     const css = readFileSync(`${__dirname}/board.css`, "utf8");
     // The base border is `1px solid var(--pc)`; with --pc unset that declaration drops to no border.
     expect(css).toMatch(/\.board-view \.prio, \.bead-pill \.prio \{[^}]*border: 1px solid var\(--pc\)/);
-    expect(css).toMatch(/\.board-view \.prio\.outline, \.bead-pill \.prio\.outline \{[^}]*border: 1px solid #cfccc4/);
+    expect(css).toMatch(/\.board-view \.prio\.outline, \.bead-pill \.prio\.outline \{[^}]*border: 1px solid var\(--rule-strong\)/);
   });
 
   it("shows the size code from a size: label, and nothing without one", async () => {
@@ -187,7 +187,7 @@ describe("priority and size on a card", () => {
     await vi.waitFor(() => expect(el.querySelector(".card .prio")).not.toBeNull());
     el.querySelector<HTMLElement>(".card .prio")!.click();
     el.querySelectorAll<HTMLElement>(".prio-menu button")[4].click();
-    await vi.waitFor(() => expect(el.querySelector(".board-flash")?.textContent).toBe("Couldn't change a's priority: the task list is busy with another change. Try again in a moment."));
+    await vi.waitFor(() => expect(el.querySelector(".board-flash")?.textContent).toBe("Couldn't change task-a's priority: the task list is busy with another change. Try again in a moment."));
     expect(el.querySelector(".card .prio")!.textContent).toBe("P2");
   });
 });
@@ -304,11 +304,11 @@ describe("an epic in a lane", () => {
     const card = el.querySelector<HTMLElement>('.lane .epic-card[data-bead-id="e-1"]')!;
     expect(card.closest<HTMLElement>(".lane")!.dataset.column).toBe("blocked");
     expect(el.querySelector('.lane .card[data-bead-id="e-1.2"]')!.hasAttribute("data-drag")).toBe(true);
-    expect(card.querySelector(".line")!.textContent).toBe("0 of 2 done, 1 blocked");
+    expect(card.querySelector(".line")!.textContent).toBe("0 of 2 done, 1 blocked · 0/2");
     // Held only by a task, the epic itself has no reason line; the line counts the held task.
     expect(card.querySelector(".why")).toBeNull();
     // The lane counts its tasks, as the project light does, and names its epics apart.
-    expect(el.querySelector('.lane[data-column="blocked"] h3 span')!.textContent).toBe("1 task · 1 epic");
+    expect(el.querySelector('.lane[data-column="blocked"] h3 span')!.textContent).toBe("1 epic, 1 task");
     expect(el.querySelectorAll('.lane[data-column="blocked"] .card')).toHaveLength(2);
   });
 
@@ -318,7 +318,7 @@ describe("an epic in a lane", () => {
     expect(card.closest<HTMLElement>(".lane")!.dataset.column).toBe("blocked");
     expect(card.querySelector(".why.needs-you")!.textContent).toBe("Needs you");
     // Alone in its lane, it isn't counted as a task there, and the lane says so.
-    expect(el.querySelector('.lane[data-column="blocked"] h3 span')!.textContent).toBe("0 tasks · 1 epic");
+    expect(el.querySelector('.lane[data-column="blocked"] h3 span')!.textContent).toBe("1 epic, 0 tasks");
     expect(el.querySelector('.lane[data-column="blocked"] .lane-empty')).toBeNull();
   });
 
@@ -327,7 +327,7 @@ describe("an epic in a lane", () => {
     const closed = { ...epic, id: "e-old", status: "closed" };
     const el = await draw([epic, ...done, closed]);
     const lane = el.querySelector<HTMLElement>('.lane[data-column="done"]')!;
-    expect(lane.querySelector("h3 span")!.textContent).toBe("41 tasks · 1 epic");
+    expect(lane.querySelector("h3 span")!.textContent).toBe("1 epic, 41 tasks");
     expect(lane.querySelector('.epic-card[data-bead-id="e-1"]')).not.toBeNull();
     expect(lane.querySelectorAll(".card:not(.epic-card)")).toHaveLength(40);
     expect(lane.querySelector(".more")!.textContent).toBe("1 more done");

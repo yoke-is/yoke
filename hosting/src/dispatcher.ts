@@ -35,7 +35,7 @@ export async function handle(request: Request, env: HostingEnv, transport: typeo
     const bootstrap = url.pathname === "/__yoke/access";
     const cookieName = "__Host-yoke-preview";
     const token = bootstrap ? url.searchParams.get("grant") ?? "" : (request.headers.get("cookie") ?? "").split(";").map(s => s.trim()).find(s => s.startsWith(cookieName + "="))?.slice(cookieName.length + 1) ?? "";
-    if (bootstrap && !/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(token)) return denied(403, "Sign in to open this preview.");
+    if (bootstrap && !/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(token)) return denied(403, "Sign up or log in to open this preview.");
     let access: Response;
     try {
       const relay = new URL(env.LOGIN_ORIGIN);
@@ -49,7 +49,7 @@ export async function handle(request: Request, env: HostingEnv, transport: typeo
     if (access.status === 404) return denied(404, "Preview not found.");
     if (access.status >= 500) return denied(503, "Preview access is unavailable. Try again shortly.");
     if (access.status !== 200 && access.status !== 403) return denied(503, "Preview access is unavailable. Try again shortly.");
-    if (access.status !== 200) return new Response(`<!doctype html><title>Permissioned preview</title><p>Only people this preview is shared with can open it.</p><a href="${env.LOGIN_ORIGIN}/preview/${name}#return=${encodeURIComponent(bootstrap ? destination(url.searchParams.get("return")) : url.pathname + url.search)}">Sign in to open</a>`, { status: 403, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+    if (access.status !== 200) return new Response(`<!doctype html><title>Permissioned preview</title><p>Only people this preview is shared with can open it.</p><a href="${env.LOGIN_ORIGIN}/preview/${name}#return=${encodeURIComponent(bootstrap ? destination(url.searchParams.get("return")) : url.pathname + url.search)}">Sign up or log in to open</a>`, { status: 403, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" } });
     if (bootstrap) {
       const session = await access.json<{ session?: string }>().catch(() => null);
       if (!session?.session || !/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(session.session)) return denied(503, "Preview access is unavailable.");

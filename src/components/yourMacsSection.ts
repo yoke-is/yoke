@@ -2,7 +2,8 @@
 // seen, with Pair for this Mac when it isn't paired and Unpair on its own row. Read when Settings
 // opens and every few seconds while it stays open.
 import { button, h } from "../dom";
-import { offersPair, refusalText, yourMacRows, type NodeMac } from "../yourMacsLogic";
+import { plainSentence } from "../logic";
+import { offersPair, yourMacRows, type NodeMac } from "../yourMacsLogic";
 
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -86,7 +87,7 @@ export function yourMacsSection(call: Call, now: () => number = Date.now, who: (
       readFailure = null;
     } catch (e) {
       readMacs = null;
-      readFailure = refusalText(e);
+      readFailure = plainSentence(call, e, { from: "Yoke's server", failed: "Yoke couldn't read your list of Macs." });
     }
     readFor = asked;
   };
@@ -111,7 +112,7 @@ export function yourMacsSection(call: Call, now: () => number = Date.now, who: (
       await call(cmd);
     } catch (e) {
       // Said to the account that asked, not to one signed in since.
-      if (who() === asked) actionError = refusalText(e);
+      if (who() === asked) actionError = plainSentence(call, e, { from: "This Mac's Yoke node", failed: `Yoke couldn't ${cmd === "node_pair" ? "pair" : "unpair"} this Mac.` });
     }
     // The list still shows how things were, and even a refused action may have changed them, so
     // its buttons wait for a new read.
@@ -131,7 +132,7 @@ export function yourMacsSection(call: Call, now: () => number = Date.now, who: (
       "section",
       { class: "your-macs-section" },
       h("h2", {}, "Paired Macs"),
-      h("p", { class: "help" }, "Each Mac paired with your Yoke account, and whether it's connected to Yoke's server now. Pairing asks for Touch ID or your password. A paired Mac keeps receiving the projects it hosts on Yoke's server, and can send what its agents write in them, until you unpair it: even while Yoke is closed, after you sign out, or after Remove this Mac. Stop everything pauses it. Unpairing keeps what it already saved."),
+      h("p", { class: "help" }, "Each Mac paired with your Yoke account, and whether it's connected to Yoke's server now. Pairing asks for Touch ID or your password. A paired Mac keeps receiving the projects it hosts on Yoke's server, and can send what its agents write in them and which tasks they're on, until you unpair it: even while Yoke is closed, after you sign out, or after Remove this Mac. Stop everything pauses it. Unpairing keeps what it already saved."),
       list,
       note,
       failure,

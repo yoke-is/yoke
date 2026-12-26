@@ -5,6 +5,8 @@ import gemini from "../../src/assets/kinds/gemini.svg";
 import grok from "../../src/assets/kinds/grok.svg";
 import { redactedParts } from "../../src/redactedText";
 import client from "./shared-item-client.js";
+import linkSession from "./shared-link-session.js";
+import videoClient from "./shared-video-client.js";
 import type { SharePreview } from "./room";
 import { signInPage, type SignInEnv } from "./sign-in";
 
@@ -25,8 +27,11 @@ article code{padding:.05em .3em;border-radius:4px;font:.88em/1.4 ui-monospace,"S
 article pre{margin:0 0 .75rem;padding:.75rem 1rem;border-radius:8px;background:#f1f0ec;overflow-x:auto;white-space:pre}
 article pre code{padding:0;background:none}
 .redacted{display:inline-block;min-width:1em;border-radius:4px;background:rgba(33,32,28,.25);filter:blur(1.5px);white-space:pre;vertical-align:-.1em;line-height:1}
+article .md-quote{margin:0 0 .75rem;padding:1px 0 1px .75rem;border-left:3px solid #ffb200;color:#55534b}
+article .md-quote>:last-child{margin-bottom:0}
 article hr{margin:1rem 0;border:0;border-top:1px solid #e1ded6}
 @media (prefers-color-scheme:dark){.redacted{background:currentColor;opacity:.3}}
+.banner .redacted{background:currentColor;opacity:.3}
 article .markdown-table{max-width:100%;margin:0 0 .75rem;overflow-x:auto}
 article .markdown-table table{border-collapse:collapse;width:max-content;min-width:100%}
 article .markdown-table th,article .markdown-table td{padding:6px 10px;border:1px solid #e1ded6;text-align:left;vertical-align:top;max-width:36em;overflow-wrap:anywhere}
@@ -60,6 +65,9 @@ a:focus-visible{outline:2px solid currentColor;outline-offset:3px}
 .sent{display:grid;gap:.5rem;margin:1.25rem 0 0;padding:0;list-style:none}
 .sent li{justify-self:end;max-width:85%;padding:.5rem .8rem;border-radius:12px;background:#fff3d6;white-space:pre-wrap;overflow-wrap:anywhere}
 button:disabled{opacity:.6;cursor:default}
+video{display:block;width:100%;max-height:75vh;border-radius:8px;background:#000}
+video[hidden],progress[hidden]{display:none}
+progress{width:100%;accent-color:#ffb200}
 textarea{width:100%;padding:.6rem .7rem;border:1px solid #cfcabf;border-radius:8px;font:inherit;color:inherit;background:transparent;resize:vertical}
 button{justify-self:end;padding:.48rem 1rem;border:0;border-radius:6px;font:inherit;font-weight:600;color:#21201c;background:#ffb200;cursor:pointer}
 button:hover{background:#f0a400}
@@ -106,7 +114,7 @@ dialog h2{margin:0 0 .5rem;font-size:1.25rem}
 .lanes h3{margin:0;font-size:.9rem}
 .lanes .count{font-weight:400}
 .lanes .more{margin:0;font-size:.85rem;color:#6b6860}
-@media(prefers-color-scheme:dark){:root{--done:#efece4;color:#efece4;background:#181715}.pill,.label{color:#efece4;background:#2e2b26;box-shadow:inset 0 0 0 1px #48443d}.pill:hover{background:#3a362f}.details dt,.lanes .more{color:#b3aea3}.prio.outline,.size{border-color:#6b6860;color:inherit}main,dialog{border-color:#48443d;background:#23211d}a{color:#ffd185}textarea{border-color:#5a554c}.sent li{background:#3a3222}.mention{background:rgb(255 255 255/.1);box-shadow:0 0 0 2px rgb(255 255 255/.1)}.agent-pill{background:#302d28;box-shadow:inset 0 0 0 1px #48443d}.agent-pill .kind{color:#a8a49b}.member-avatar{background:#efece4;color:#181715}article code,article pre{background:#2e2b26}article .markdown-table th{background:#2e2b26}article .markdown-table th,article .markdown-table td{border-color:#48443d}}
+@media(prefers-color-scheme:dark){:root{--done:#efece4;color:#efece4;background:#181715}.pill,.label{color:#efece4;background:#2e2b26;box-shadow:inset 0 0 0 1px #48443d}.pill:hover{background:#3a362f}.details dt,.lanes .more{color:#b3aea3}.prio.outline,.size{border-color:#6b6860;color:inherit}main,dialog{border-color:#48443d;background:#23211d}a{color:#ffd185}textarea{border-color:#5a554c}.sent li{background:#3a3222}.mention{background:rgb(255 255 255/.1);box-shadow:0 0 0 2px rgb(255 255 255/.1)}.agent-pill{background:#302d28;box-shadow:inset 0 0 0 1px #48443d}.agent-pill .kind{color:#a8a49b}.member-avatar{background:#efece4;color:#181715}article code,article pre{background:#2e2b26}article .md-quote{color:#b3aea3}article .markdown-table th{background:#2e2b26}article .markdown-table th,article .markdown-table td{border-color:#48443d}}
 `;
 
 /** Each agent kind's mark, as the app draws it in a mention (`src/components/kindIcon.ts`), with
@@ -139,6 +147,9 @@ function headers(policy: string): Record<string, string> {
   };
 }
 
+/** A page's script as one module: the session helpers, then the script that imports them. */
+const inlined = (script: string) => `${linkSession.replace(/^export /gm, "")}\n${script.replace(/^import .*\n/, "")}`;
+
 const attr = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 const SEALED = "Open the link to read it. Its words are encrypted with a key only the link holds, so this preview can't show them.";
@@ -149,9 +160,9 @@ const SEALED = "Open the link to read it. Its words are encrypted with a key onl
  * it or quote it: it says what the link is and why the words aren't shown. When the host turned on
  * the link's preview, its Mac sent a name and a redacted excerpt in plain text, and the card shows those.
  */
-export function card(preview: SharePreview | null = null): string {
+export function card(preview: SharePreview | null = null, sealed = SEALED): string {
   const title = preview ? `Message from ${preview.name}` : "Shared with you on Yoke";
-  const description = preview ? preview.text : SEALED;
+  const description = preview ? preview.text : sealed;
   return `<meta name="description" content="${attr(description)}">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Yoke">
@@ -181,10 +192,29 @@ export function sharedItemPage(room: string, id: string, webApp: string, preview
 <noscript>Turn on JavaScript to open this shared item.</noscript></main>
 <dialog aria-labelledby="join-title"></dialog><template id="kinds">${kindMarks}</template>`;
   // The same renderer as the app's, from its one source, ahead of the script that calls it.
-  const script = `<script type="module" nonce="${token}">const redactedParts = ${redactedParts.toString()};\n${client}</script>`;
+  const script = `<script type="module" nonce="${token}">const redactedParts = ${redactedParts.toString()};\n${inlined(client)}</script>`;
   return new Response(html("Shared item", body, script, token, card(preview)), {
     headers: {
       ...headers(`default-src 'none'; script-src 'nonce-${token}'; style-src 'nonce-${token}'; img-src https://img.clerk.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`),
+      "cross-origin-opener-policy": "same-origin",
+    },
+  });
+}
+
+const SEALED_VIDEO = "Open the link to watch it. The video is encrypted with a key only the link holds, so this preview can't show it.";
+
+/** A video link's page. It reads nothing about the link, so it looks the same whether or not there is
+ *  one: its script asks the relay, and only the key in the link's fragment opens what comes back. */
+export function sharedVideoPage(room: string, id: string): Response {
+  if (!ID.test(room) || !ID.test(id)) return new Response(null, { status: 404 });
+  const token = nonce();
+  const body = `${BANNER}<main data-video="/api/rooms/${room}/videos/${id}"><header><div class="title-row"><h1>Shared video</h1></div><nav aria-label="Sign in"></nav></header>
+<p role="status">Opening shared video…</p><progress aria-label="Loading the video" hidden></progress><video controls playsinline hidden></video>
+<noscript>Turn on JavaScript to watch this video.</noscript></main>`;
+  const script = `<script type="module" nonce="${token}">${inlined(videoClient)}</script>`;
+  return new Response(html("Shared video", body, script, token, card(null, SEALED_VIDEO)), {
+    headers: {
+      ...headers(`default-src 'none'; script-src 'nonce-${token}'; style-src 'nonce-${token}'; media-src blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`),
       "cross-origin-opener-policy": "same-origin",
     },
   });
@@ -230,7 +260,7 @@ export function sharedItemSignIn(env: SignInEnv & { DEPLOY_LOGIN_ORIGIN?: string
   if (!policy || !token) return login;
   const issuer = new URL(env.CLERK_ISSUER!).origin;
   const publishable = env.CLERK_PUBLISHABLE_KEY!;
-  const body = '<main><h1>Sign in to Yoke</h1><p role="status">Finishing sign-in…</p><nav aria-label="Open in Yoke"></nav></main>';
+  const body = '<main><h1>Sign up or log in to Yoke</h1><p role="status">Finishing sign-in…</p><nav aria-label="Open in Yoke"></nav></main>';
   const scripts = `<script nonce="${token}" defer crossorigin="anonymous" data-clerk-publishable-key="${publishable}" src="${issuer}/npm/@clerk/clerk-js@6/dist/clerk.browser.js"></script>
 <script type="module" nonce="${token}">const destinations = ${itemDestinations.toString()};
 const webApp = ${JSON.stringify(webApp).replace(/</g, "\\u003c")};
@@ -293,5 +323,5 @@ window.addEventListener('load', async () => {
     status.textContent = 'Sign-in did not finish. Return to the shared item tab and try again.';
   }
 });</script>`;
-  return new Response(html("Sign in", body, scripts, token), { headers: headers(policy) });
+  return new Response(html("Sign up or log in", body, scripts, token), { headers: headers(policy) });
 }

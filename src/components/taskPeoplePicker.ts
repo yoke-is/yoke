@@ -88,6 +88,8 @@ interface PeoplePicker {
   add?: () => void;
   /** The box closed with nothing picked: focus left it empty, or Escape. */
   close?: () => void;
+  /** List the choices as soon as the box takes focus, as + does: it lists who can be added. */
+  suggest?: boolean;
 }
 
 const restore = new WeakMap<HTMLElement, (activeId: string | null) => void>();
@@ -99,7 +101,7 @@ export function restorePeopleSuggestions(input: HTMLElement, activeId: string | 
 
 /** A people field: each chosen person a pill whose x removes them. The box to type a name in shows
  *  only while nobody is chosen, or while the field is `open`. */
-export function taskPeoplePicker({ key, label, inputClass, names, faces, choices, remove, busy, readOnly, title, chipTitle, muted, open, add, close }: PeoplePicker): HTMLElement {
+export function taskPeoplePicker({ key, label, inputClass, names, faces, choices, remove, busy, readOnly, title, chipTitle, muted, open, add, close, suggest }: PeoplePicker): HTMLElement {
   const root = h("div", { class: "task-people-picker", ...(title ? { title } : {}) });
   const input = focusKeyed(h("input", {
     type: "text", id: key, class: `task-person-input ${inputClass}`, name: encodeURIComponent(key), role: "combobox",
@@ -192,6 +194,7 @@ export function taskPeoplePicker({ key, label, inputClass, names, faces, choices
     highlight(highlightMatch && query && options.length === 1 ? 0 : options.findIndex(option => option.id === activeId));
   };
   restore.set(input, show);
+  if (suggest) input.addEventListener("focus", () => show(), { once: true });
   input.addEventListener("input", () => show(null, true));
   input.addEventListener("click", () => { if (list.hidden) show(); });
   input.addEventListener("blur", () => queueMicrotask(() => {

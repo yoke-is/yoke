@@ -27,6 +27,16 @@ export function setOpen(project: string, cook: string, on: boolean) {
   try { localStorage.setItem(KEY, JSON.stringify([...all])); } catch { /* still open for this session */ }
 }
 
+/** Whether the person folded a group of rows (their own, or one Mac's) shut. Groups start shown, so
+ *  the choice is kept as folded, beside the open agent rows. */
+export function isFolded(project: string, group: string): boolean {
+  return isOpen(project, `fold:${group}`);
+}
+
+export function setFolded(project: string, group: string, on: boolean) {
+  setOpen(project, `fold:${group}`, on);
+}
+
 /** Forgets what was read, so the next call reads storage again (tests). */
 export function reloadOpen() {
   open = null;

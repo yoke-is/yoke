@@ -111,7 +111,7 @@ thread_local! {
     static MAIN: RefCell<Option<OnMain>> = const { RefCell::new(None) };
 }
 
-fn on_main(f: impl FnOnce(&OnMain) + Send + 'static) {
+fn on_main(f: impl FnOnce(&mut OnMain) + Send + 'static) {
     DispatchQueue::main().exec_async(move || {
         MAIN.with(|cell| {
             let mut cell = cell.borrow_mut();
@@ -120,13 +120,18 @@ fn on_main(f: impl FnOnce(&OnMain) + Send + 'static) {
                     let this = Delegate::alloc().set_ivars(Ivars::default());
                     unsafe { msg_send![super(this), init] }
                 };
-                let synth = unsafe { AVSpeechSynthesizer::new() };
-                unsafe { synth.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
+                let synth = new_synth(&delegate);
                 OnMain { synth, delegate }
             });
             f(main)
         })
     });
+}
+
+fn new_synth(delegate: &Delegate) -> Retained<AVSpeechSynthesizer> {
+    let synth = unsafe { AVSpeechSynthesizer::new() };
+    unsafe { synth.setDelegate(Some(ProtocolObject::from_ref(delegate))) };
+    synth
 }
 
 /// An utterance with its voice and rate, registered with the delegate.
@@ -302,6 +307,11 @@ impl Synth for AvSynth {
                 main.synth
                     .stopSpeakingAtBoundary(AVSpeechBoundary::Immediate)
             };
+            // The stop takes effect inside the synthesizer later, and can land on an utterance
+            // written after it, which then finishes at once with no words. A fresh synthesizer
+            // has no stop pending. The old one, cut off from the delegate, reports nothing more.
+            unsafe { main.synth.setDelegate(None) };
+            main.synth = new_synth(&main.delegate);
         });
     }
 }

@@ -127,8 +127,8 @@ fn is_link_id(id: &str) -> bool {
 /// (`relay/src/deployMeter.ts`).
 fn not_made(status: u16, error: &str) -> String {
     match (status, error) {
-        (0, _) => "Couldn't reach Yoke's relay. Check the connection and try again.",
-        (401, _) => "Sign in to Yoke to add people.",
+        (0, _) => "Couldn't reach Yoke's server. Check the connection and try again.",
+        (401, _) => "Log in to Yoke to add people.",
         (403, "blocked") => {
             "Deploys are switched off for this account. Ask for help at yoke.is/support."
         }
@@ -145,8 +145,8 @@ fn not_made(status: u16, error: &str) -> String {
 
 fn not_removed(status: u16) -> String {
     match status {
-        0 => "Couldn't reach Yoke's relay. Check the connection and try again.",
-        401 => "Sign in to Yoke to remove the link.",
+        0 => "Couldn't reach Yoke's server. Check the connection and try again.",
+        401 => "Log in to Yoke to remove the link.",
         _ => "The link wasn't removed. Try again in a minute.",
     }
     .into()
@@ -292,7 +292,7 @@ mod tests {
         let (_dir, store) = store();
         let error = |e: &str| format!(r#"{{"error":"{e}"}}"#);
         for (code, body, says) in [
-            ("401 Unauthorized", error("unauthorized"), "Sign in"),
+            ("401 Unauthorized", error("unauthorized"), "Log in to Yoke"),
             (
                 "403 Forbidden",
                 error("blocked"),

@@ -8,8 +8,8 @@ describe("what Settings says about signing in", () => {
     expect(accountView(null, null)).toEqual({ lines: ["Checking your sign-in…"], action: null });
   });
 
-  it("offers Sign in while signed out, and says what is happening while the sheet is up", () => {
-    expect(accountView({ kind: "signed_out" }, null).action).toEqual({ label: "Sign in", does: "sign_in", busy: false });
+  it("offers Sign up or log in while signed out, and says what is happening while the sheet is up", () => {
+    expect(accountView({ kind: "signed_out" }, null).action).toEqual({ label: "Sign up or log in", does: "sign_in", busy: false });
     const busy = accountView({ kind: "signed_out" }, "sign_in");
     expect(busy.lines).toEqual(["Finish signing in on the page that opened."]);
     expect(busy.action).toEqual({ label: "Signing in…", does: "sign_in", busy: true });

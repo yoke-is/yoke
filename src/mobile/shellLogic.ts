@@ -47,8 +47,8 @@ export function emptyState(tab: Tab, link: Link, control: Mirror | null = null):
       };
     case "signed_out":
       return {
-        title: `Sign in to reach ${link.mac}`,
-        body: "In Settings, sign in as the person who paired this phone.",
+        title: `Log in to reach ${link.mac}`,
+        body: "In Settings, log in as the person who paired this phone.",
       };
     case "removed":
       return {
@@ -62,16 +62,16 @@ export function emptyState(tab: Tab, link: Link, control: Mirror | null = null):
       };
     case "deleted":
       return {
-        title: `${link.mac}'s room was deleted`,
-        body: "This phone's room on the Mac was deleted, so it won't reconnect. In Settings, unpair, then pair again from Yoke on your Mac.",
+        title: `${link.mac}'s pairing was deleted`,
+        body: "This phone's pairing with the Mac was deleted, so it won't reconnect. In Settings, unpair, then pair again from Yoke on your Mac.",
       };
     case "mismatch":
       return {
         title: "Signed in as someone else",
-        body: `${link.mac} was paired by a different person from the one signed in on this phone. Sign in as the Mac's owner.`,
+        body: `${link.mac} was paired by a different person from the one signed in on this phone. Log in as the Mac's owner.`,
       };
     case "incompatible":
-      return { title: "Update Yoke on both devices", body: `This room uses a different message version. Update Yoke on this phone and ${link.mac}, then reconnect.` };
+      return { title: "Update Yoke on both devices", body: `This pairing uses a different message version. Update Yoke on this phone and ${link.mac}, then reconnect.` };
     case "connecting":
       return { title: `Connecting to ${link.mac}…`, body: "This takes a moment." };
     case "offline":
@@ -113,7 +113,7 @@ export function linkLine(link: Link): string {
     case "retired":
       return `Unpaired by ${link.mac}`;
     case "deleted":
-      return `Room deleted on ${link.mac}`;
+      return `Pairing deleted on ${link.mac}`;
     case "removed":
       return `Can't reach ${link.mac}`;
     case "incompatible":

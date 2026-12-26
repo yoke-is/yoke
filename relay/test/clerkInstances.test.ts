@@ -99,6 +99,33 @@ describe("a relay that accepts two Clerk instances", () => {
     });
   });
 
+  it("asks a Permissioned preview's guest's own instance, also after that instance refused them once", async () => {
+    const there = ["user_next8"];
+    const asked = clerk({ [ALT.CLERK_ALT_SECRET_KEY]: there });
+    const stub = settings.ROOMS.get(settings.ROOMS.idFromName("preview-alt"));
+    await stub.init("org_main", "user_host", { role: "org:admin", name: "Host", email: "" }, "project", "preview-alt", true);
+    await runInDurableObject(stub, async (relay: Room, state) => {
+      state.storage.sql.exec("INSERT INTO members (id, created, admitted) VALUES ('user_next8', 0, 1)");
+      const room = relay as unknown as Pick<Room, "canViewDeploy"> & { env: Env; person(user: string, issuer: string | undefined): Promise<Person | null> };
+      room.env = settings;
+      // They joined the room signed in with the second instance; the preview session keeps only their id.
+      expect(await room.person("user_next8", ALT.CLERK_ALT_ISSUER)).toMatchObject({ name: "Sam" });
+      state.storage.sql.exec("UPDATE people SET checked = 0");
+      expect(await room.canViewDeploy("user_host", "user_next8")).toBe(true);
+      state.storage.sql.exec("UPDATE people SET checked = 0");
+      there.pop();
+      expect(await room.canViewDeploy("user_host", "user_next8")).toBe(false);
+      there.push("user_next8");
+      expect(await room.canViewDeploy("user_host", "user_next8")).toBe(true);
+      expect(asked).toEqual([
+        `GET /v1/users/user_next8 ${ALT.CLERK_ALT_SECRET_KEY}`,
+        `GET /v1/users/user_next8 ${ALT.CLERK_ALT_SECRET_KEY}`,
+        `GET /v1/users/user_next8 ${ALT.CLERK_ALT_SECRET_KEY}`,
+        `GET /v1/users/user_next8 ${ALT.CLERK_ALT_SECRET_KEY}`,
+      ]);
+    });
+  });
+
   it("checks the issuer of an admitted member before granting access to a shared item", async () => {
     const user = "user_shared";
     const stub = env.ROOMS.get(env.ROOMS.idFromName("shared-item-issuer"));
@@ -162,6 +189,16 @@ describe("the Mac app's own OAuth client", () => {
     expect(await verifyToken(await signed({ client_id: MAC, azp: env.CLERK_AUDIENCE }), withMac)).toBeNull();
     expect(await verifyToken(await signed({ client_id: MAC, aud: "someone-else" }), withMac)).toBeNull();
     expect(await verifyToken(await signed({ client_id: [MAC] }), withMac)).toBeNull();
+  });
+
+  it("has a web counterpart: the web app's own client, accepted only while the relay names it", async () => {
+    const WEB = "yoke-web-test";
+    expect(await verifyToken(await signed({ client_id: WEB }), settings)).toBeNull();
+    const withWeb = { ...settings, CLERK_WEB_AUDIENCE: WEB } as Env;
+    expect(await verifyToken(await signed({ azp: WEB }), withWeb)).toMatchObject({ user: "user_mac1" });
+    expect(await verifyToken(await signed({ client_id: WEB, azp: MAC }), { ...withWeb, CLERK_MAC_AUDIENCE: MAC } as Env)).toBeNull();
+    expect(await verifyToken(await altToken("user_next5", WEB), withWeb)).toBeNull();
+    expect(await verifyToken(await altToken("user_next5", "yoke-web-next"), { ...withWeb, CLERK_ALT_WEB_AUDIENCE: "yoke-web-next" } as Env)).toMatchObject({ user: "user_next5" });
   });
 
   it("belongs to its own instance: the second instance takes only its own Mac client", async () => {

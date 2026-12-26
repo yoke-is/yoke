@@ -12,7 +12,7 @@ try {
   results.push(['task',await page.locator('.drawer').evaluate(e=>e.getBoundingClientRect().width)]);
   await page.screenshot({path:process.argv[2]+'-task.png'});
   await page.locator('.drawer .close').click();
-  await page.locator('.epic').first().click();
+  await page.locator('.epic-card').first().click();
   await page.locator('.drawer dl').waitFor();
   results.push(['epic',await page.locator('.drawer').evaluate(e=>e.getBoundingClientRect().width)]);
   await page.screenshot({path:process.argv[2]+'-epic.png'});

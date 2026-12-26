@@ -63,7 +63,11 @@ try {
   await consult.locator('.task-people-option').first().click();
   await still(page);
   assert.equal(await consult.locator('.person-pill-chip').count(), 1);
-  assert.equal(await consult.locator('input.task-person-input').count(), 0, 'no name box once someone is chosen');
+  // The box stays open for the next name until it is left empty.
+  assert.equal(await consult.locator('input.task-person-input').evaluate((e) => e === document.activeElement), true, 'the box stays open after a pick');
+  await consult.locator('input.task-person-input').blur();
+  await still(page);
+  assert.equal(await consult.locator('input.task-person-input').count(), 0, 'no name box once someone is chosen and the box is left');
   const pill = consult.locator('.person-pill-chip').first();
   await pill.hover();
   const x = pill.locator('.arci-remove');

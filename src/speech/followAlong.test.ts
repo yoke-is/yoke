@@ -118,6 +118,41 @@ describe("followAlong", () => {
     expect(scrolled.mock.contexts[0]).toBe(p3);
   });
 
+  it("follows only once the page has heard where the person is, as after a slow redraw", async () => {
+    const { STILL } = await import("../scrollStill");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+    STILL.ms = 50;
+    try {
+      const thread = document.createElement("div");
+      thread.style.overflowY = "auto";
+      document.body.append(thread);
+      Object.defineProperty(thread, "scrollHeight", { value: 5000 });
+      Object.defineProperty(thread, "clientHeight", { value: 800 });
+      const root = reply("<p>One two.</p><p>Three four.</p>");
+      thread.append(root);
+      const box = (el: Element, top: number, bottom: number) => vi.spyOn(el, "getBoundingClientRect").mockReturnValue({ top, bottom } as DOMRect);
+      box(thread, 0, 800);
+      const p1 = root.querySelector("p")!;
+      box(p1, 400, 440);
+      const scrolled = vi.fn();
+      Element.prototype.scrollIntoView = scrolled;
+      const follow = followAlong(() => root, recorder().painter);
+      follow(playing(root, 1, [0, 5]));
+      expect(scrolled).not.toHaveBeenCalled();
+      // Where they had gone arrives: far from the reading.
+      box(p1, 2400, 2440);
+      vi.advanceTimersByTime(100);
+      expect(scrolled).not.toHaveBeenCalled();
+      box(p1, 400, 440);
+      follow(playing(root, 0, [0, 3]));
+      vi.advanceTimersByTime(100);
+      expect(scrolled).toHaveBeenCalledTimes(1);
+    } finally {
+      STILL.ms = 0;
+      vi.useRealTimers();
+    }
+  });
+
   it("stops following once the person scrolls up during a reading, though it is in view, until they scroll down", () => {
     const root = reply("<p>One two.</p><p>Three four.</p><p>Five six.</p><p>Seven.</p><p>Eight.</p>");
     const scrolled = vi.fn();

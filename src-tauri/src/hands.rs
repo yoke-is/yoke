@@ -26,8 +26,9 @@ pub struct Item {
     pub need: Need,
     pub done: bool,
     pub active: bool,
-    /// For a reply's item: the one task the reply names (`task-<id>`, without the prefix), so
-    /// marking either one's item handled marks both: they ask for the same thing.
+    /// For the item of a reply, which earlier versions added: the one task the reply names
+    /// (`task-<id>`, without the prefix), so marking either one's item handled marks both: they
+    /// ask for the same thing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
     /// Why Yoke marked this item handled on its own, until someone marks it again.
@@ -84,57 +85,6 @@ pub fn read(bridge: &KitchenBridge) -> Result<Snapshot> {
     Ok(snapshot(load(bridge)?))
 }
 
-pub(crate) fn collect(
-    bridge: &KitchenBridge,
-    id: &str,
-    project: &str,
-    source: &str,
-    need: Need,
-) -> Result<()> {
-    collect_naming(bridge, id, project, source, need, None)
-}
-
-/// [`collect`] for a reply, `text` being what it said: one that names exactly one task is
-/// linked to that task's item.
-pub(crate) fn collect_reply(
-    bridge: &KitchenBridge,
-    id: &str,
-    project: &str,
-    source: &str,
-    need: Need,
-    text: &str,
-) -> Result<()> {
-    let task = if source.starts_with("task/") {
-        None
-    } else {
-        named_task(text)
-    };
-    collect_naming(bridge, id, project, source, need, task)
-}
-
-/// The one task `text` names as `task-<id>`, without the prefix; none when it names several. A
-/// reply that names one task in passing is linked too: both items stay in the change log.
-fn named_task(text: &str) -> Option<String> {
-    let mut named = BTreeSet::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("task-") {
-        let before = rest[..at].chars().next_back();
-        let after = &rest[at + "task-".len()..];
-        let id: String = after
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '.')
-            .collect();
-        let id = id.trim_end_matches('.').to_string();
-        if !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-') && !id.is_empty() {
-            named.insert(id);
-        }
-        rest = after;
-    }
-    (named.len() == 1)
-        .then(|| named.into_iter().next())
-        .flatten()
-}
-
 /// The task a task's item stands for, without its prefix: `task/p/yoke-7gx9l` → `7gx9l`.
 fn task_of(item: &Item) -> Option<&str> {
     let id = item.source.strip_prefix("task/")?.rsplit('/').next()?;
@@ -148,13 +98,12 @@ fn same_ask(a: &Item, b: &Item) -> bool {
     a.id != b.id && a.project == b.project && (linked(a, b) || linked(b, a))
 }
 
-fn collect_naming(
+pub(crate) fn collect(
     bridge: &KitchenBridge,
     id: &str,
     project: &str,
     source: &str,
     need: Need,
-    task: Option<String>,
 ) -> Result<()> {
     if need.title.trim().is_empty()
         || need.steps.is_empty()
@@ -200,38 +149,13 @@ fn collect_naming(
             need,
             done: handled,
             active: true,
-            task,
+            task: None,
             settled: None,
         },
     );
     store::write_json(&path(bridge), &saved)?;
     Ok(())
 }
-pub(crate) fn archive_source(bridge: &KitchenBridge, project: &str, source: &str) -> Result<()> {
-    if !load(bridge)?
-        .items
-        .values()
-        .any(|item| item.active && item.project == project && item.source == source)
-    {
-        return Ok(());
-    }
-    let _lock = bridge.store().lock();
-    let mut saved = load(bridge)?;
-    let mut changed = false;
-    for item in saved
-        .items
-        .values_mut()
-        .filter(|item| item.active && item.project == project && item.source == source)
-    {
-        item.active = false;
-        changed = true;
-    }
-    if changed {
-        store::write_json(&path(bridge), &saved)?;
-    }
-    Ok(())
-}
-
 /// Mark an item handled, or not, with the active items that ask for the same thing. A save
 /// that fails is logged, since the window only says it wasn't saved.
 pub fn set_done(bridge: &KitchenBridge, id: &str, done: bool) -> Result<Snapshot> {
@@ -453,6 +377,19 @@ mod tests {
         let saved: Saved = store::read_json(&path(&rig.bridge)).unwrap().unwrap();
         assert_eq!(saved.changes.len(), 2);
     }
+    /// A reply's item as earlier versions saved it, with the task the reply named.
+    fn saved_reply(
+        rig: &crate::bridge::tests::Rig,
+        id: &str,
+        source: &str,
+        need: Need,
+        task: Option<&str>,
+    ) {
+        collect(&rig.bridge, id, "p", source, need).unwrap();
+        let mut saved = load(&rig.bridge).unwrap();
+        saved.items.get_mut(id).unwrap().task = task.map(Into::into);
+        store::write_json(&path(&rig.bridge), &saved).unwrap();
+    }
     #[test]
     fn a_reply_and_the_task_it_names_are_handled_together() {
         let rig = crate::bridge::tests::Rig::new();
@@ -468,24 +405,20 @@ mod tests {
             ask("Approve the docs deploy for v0.1.25"),
         )
         .unwrap();
-        collect_reply(
-            &rig.bridge,
+        saved_reply(
+            &rig,
             "r",
-            "p",
             "~/.yoke/outbox/p/sent/v0126-live.md",
             ask("Approve the docs deploy"),
-            "Docs are ready: task-7gx9l.",
-        )
-        .unwrap();
-        collect_reply(
-            &rig.bridge,
+            Some("7gx9l"),
+        );
+        saved_reply(
+            &rig,
             "other",
-            "p",
             "~/.yoke/outbox/p/sent/both.md",
             ask("Two asks"),
-            "See task-7gx9l and task-abc.",
-        )
-        .unwrap();
+            None,
+        );
         collect(
             &rig.bridge,
             "elsewhere",
@@ -531,15 +464,13 @@ mod tests {
         )
         .unwrap();
         set_done(&rig.bridge, "t", true).unwrap();
-        collect_reply(
-            &rig.bridge,
+        saved_reply(
+            &rig,
             "r",
-            "p",
             "outbox/r.md",
             ask("Sign in to Cloudflare"),
-            "For task-7gx9l.",
-        )
-        .unwrap();
+            Some("7gx9l"),
+        );
         let reply = read(&rig.bridge)
             .unwrap()
             .items
@@ -554,15 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_names_one_task_by_its_alias() {
-        assert_eq!(named_task("Done: task-7gx9l."), Some("7gx9l".into()));
-        assert_eq!(
-            named_task("task-760w.1 and again task-760w.1"),
-            Some("760w.1".into())
-        );
-        assert_eq!(named_task("task-a and task-b"), None);
-        assert_eq!(named_task("a subtask-1 and epic-task-x"), None);
-        assert_eq!(named_task("nothing"), None);
+    fn a_task_items_alias_is_its_id_without_the_prefix() {
         let item = |source: &str| Item {
             id: "i".into(),
             project: "p".into(),
@@ -642,27 +565,6 @@ mod tests {
     }
 
     #[test]
-    fn archiving_a_source_clears_its_latest_item_without_affecting_other_items() {
-        let rig = crate::bridge::tests::Rig::new();
-        let need = Need {
-            title: "Restore review".into(),
-            steps: vec!["Check the Concierge.".into()],
-        };
-        collect(&rig.bridge, "old", "p", "reply", need.clone()).unwrap();
-        collect(&rig.bridge, "new", "p", "reply", need.clone()).unwrap();
-        collect(&rig.bridge, "other", "p", "other-reply", need).unwrap();
-        archive_source(&rig.bridge, "p", "reply").unwrap();
-        let active: Vec<_> = read(&rig.bridge)
-            .unwrap()
-            .items
-            .into_iter()
-            .filter(|item| item.active)
-            .map(|item| item.id)
-            .collect();
-        assert_eq!(active, ["other"]);
-    }
-
-    #[test]
     fn incomplete_items_and_unknown_completions_do_not_invent_work() {
         let rig = crate::bridge::tests::Rig::new();
         assert!(collect(
@@ -710,6 +612,67 @@ mod tests {
         collect(&rig.bridge, "ok", "p", "s", fits).unwrap();
         assert_eq!(read(&rig.bridge).unwrap().items.len(), 1);
     }
+}
+
+/// Earlier versions held a reply whose check couldn't be sent, and asked the person here to
+/// restore the reviewer. Nothing checks replies now, so each is published to the thread that asked
+/// for it, and its item goes once that thread has its file. An item with nothing to wait for goes
+/// at once: a post, which every outbox read publishes, or a reply to a message no thread holds.
+/// `threads` is the app's own, whose lock keeps a poll of the same message from publishing it
+/// twice.
+fn publish_held_replies(
+    bridge: &KitchenBridge,
+    threads: &crate::chat::Threads,
+    allowed: &impl Fn() -> bool,
+) -> Result<()> {
+    let saved = load(bridge)?;
+    let mut done = BTreeSet::new();
+    let mut held = BTreeMap::<(&str, &str), Vec<(&str, &str)>>::new();
+    for item in saved.items.values().filter(|item| {
+        item.active
+            && item
+                .source
+                .starts_with(crate::reply_review::RESTORE_REVIEW_PREFIX)
+    }) {
+        // `<message>.md`, or `<message>.<n>.md` for a progress note.
+        let file = crate::reply_review::held_reply_file(&item.source);
+        match file.and_then(|file| Some((file, file.split('.').next()?))) {
+            Some((file, message)) => held
+                .entry((&item.project, message))
+                .or_default()
+                .push((&item.id, file)),
+            None => {
+                done.insert(item.id.clone());
+            }
+        }
+    }
+    for ((project, message), items) in held {
+        if !allowed() || crate::remote_recovery::running(bridge).is_err() {
+            return Ok(());
+        }
+        let Ok(shown) = threads.publish_held(bridge, project, message) else {
+            continue;
+        };
+        let settled = |file: &str| shown.as_ref().is_none_or(|s| s.iter().any(|f| f == file));
+        done.extend(
+            items
+                .iter()
+                .filter(|(_, file)| settled(file))
+                .map(|(id, _)| id.to_string()),
+        );
+    }
+    if done.is_empty() {
+        return Ok(());
+    }
+    let _lock = bridge.store().lock();
+    let mut saved = load(bridge)?;
+    for id in done {
+        if let Some(item) = saved.items.get_mut(&id) {
+            item.active = false;
+        }
+    }
+    store::write_json(&path(bridge), &saved)?;
+    Ok(())
 }
 
 fn archive_missing_held_replies(bridge: &KitchenBridge, allowed: &impl Fn() -> bool) -> Result<()> {
@@ -894,18 +857,45 @@ type SettledKey = (std::path::PathBuf, String, String);
 /// A task's settled review: what its list entry and the policy were, and what the review found.
 #[derive(Clone)]
 struct Settled {
-    seen: (String, u64, String),
+    seen: (String, u64, Vec<String>, String),
     hash: String,
     urgent: bool,
 }
 
+/// Whether the Board files a comment in the audit log, by the same rule (`splitComments` in
+/// `src/boardLogic.ts`): it starts with "Log:" and asks nothing.
+fn is_log_note(text: &str) -> bool {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static LOG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^\s*log[ \t]*:").expect("valid"));
+    static ASKS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)unblock\s*:|\?").expect("valid"));
+    LOG.is_match(text) && !ASKS.is_match(text)
+}
+
+/// What a task's review reads, and so what asks for a new one when it changes. Audit-log notes
+/// and `updated_at`, which moves with a claim or a status, leave the ask as it was.
+fn task_candidate(detail: &crate::beads::BeadDetail) -> String {
+    let comments: Vec<_> = (detail.comments.iter())
+        .filter(|c| !is_log_note(&c.text))
+        .collect();
+    let labels: BTreeSet<_> = detail.bead.labels.iter().collect();
+    serde_json::json!({"title":detail.bead.title,"description":detail.bead.description,"labels":labels,"comments":comments}).to_string()
+}
+
 /// Labelled tasks are candidates, not proof that a person must act. Their latest
 /// instructions pass through the same policy review as a reply before collection.
-pub(crate) fn sync_tasks(bridge: &KitchenBridge, allowed: &impl Fn() -> bool) -> Result<Snapshot> {
-    sync_tasks_at(bridge, allowed, std::time::Instant::now())
+pub(crate) fn sync_tasks(
+    bridge: &KitchenBridge,
+    threads: &crate::chat::Threads,
+    allowed: &impl Fn() -> bool,
+) -> Result<Snapshot> {
+    sync_tasks_at(bridge, threads, allowed, std::time::Instant::now())
 }
 fn sync_tasks_at(
     bridge: &KitchenBridge,
+    threads: &crate::chat::Threads,
     allowed: &impl Fn() -> bool,
     now: std::time::Instant,
 ) -> Result<Snapshot> {
@@ -950,7 +940,10 @@ fn sync_tasks_at(
     // for a remote project). Comments don't change `updated_at`, so their count is part of it.
     static SETTLED: OnceLock<Mutex<BTreeMap<SettledKey, Settled>>> = OnceLock::new();
     let settled_tasks = SETTLED.get_or_init(Default::default);
-    // A failed cleanup leaves held-reply items active; it never blocks task intake.
+    // A failed release or cleanup leaves held-reply items active; it never blocks task intake.
+    if let Err(error) = publish_held_replies(bridge, threads, allowed) {
+        crate::report::record(&format!("Could not publish held replies: {error}"));
+    }
     if let Err(error) = archive_missing_held_replies(bridge, allowed) {
         crate::report::record(&format!("Could not check held replies: {error}"));
     }
@@ -960,7 +953,6 @@ fn sync_tasks_at(
     if !task_review_enabled {
         return read(bridge);
     }
-    let threads = crate::chat::Threads::new(bridge.store().dir());
     let policy = crate::reply_review::policy(bridge)?;
     let mut incomplete = false;
     // Reviewed as needing a person, but the item couldn't be kept on the list (too long, or
@@ -971,7 +963,7 @@ fn sync_tasks_at(
         if stopped() {
             return read(bridge);
         }
-        let tasks = match crate::beads::list(bridge, &project) {
+        let tasks = match crate::beads::list_in_turn(bridge, &project) {
             Ok(tasks) => tasks,
             Err(_) => {
                 incomplete = true;
@@ -980,18 +972,27 @@ fn sync_tasks_at(
         };
         let mut wanted = BTreeSet::new();
         let mut unknown = BTreeSet::new();
-        for task in tasks.into_iter().filter(|b| {
+        let asks = |b: &crate::beads::Bead| {
             b.status != "closed"
                 && b.issue_type != "epic"
                 && b.labels.iter().any(|l| l == "needs-you")
-        }) {
+        };
+        for task in tasks.into_iter().filter(asks) {
             if stopped() {
                 return read(bridge);
             }
             let source = format!("task/{}/{}", project.id, task.id);
-            let seen = (task.updated_at.as_ref())
-                .zip(task.comment_count)
-                .map(|(updated, comments)| (updated.clone(), comments, policy.clone()));
+            let seen =
+                (task.updated_at.as_ref())
+                    .zip(task.comment_count)
+                    .map(|(updated, comments)| {
+                        (
+                            updated.clone(),
+                            comments,
+                            task.labels.clone(),
+                            policy.clone(),
+                        )
+                    });
             let remembered = (path(bridge), project.id.clone(), task.id.clone());
             let kept = settled_tasks
                 .lock()
@@ -1036,13 +1037,17 @@ fn sync_tasks_at(
                     continue;
                 }
             };
-            let candidate = serde_json::json!({"title":detail.bead.title,"description":detail.bead.description,"updated_at":detail.bead.updated_at,"comments":detail.comments}).to_string();
+            // Closed, or its label taken off, since the list was read: a sweep can take a while.
+            if !asks(&detail.bead) {
+                continue;
+            }
+            let candidate = task_candidate(&detail);
             let hash = crate::reply_review::key(&project.id, &source, &candidate, &policy);
             // Asked before the review is read: a verdict, once written, stays, so this outcome
             // is the verdict's even if a late one lands while the review is read.
             let decided = crate::reply_review::decided(bridge, &hash).unwrap_or(false);
             let reviewed =
-                crate::reply_review::reviewed_text(bridge, &threads, &project, &source, &candidate);
+                crate::reply_review::reviewed_text(bridge, threads, &project, &source, &candidate);
             if stopped() {
                 return read(bridge);
             }
@@ -1085,7 +1090,7 @@ fn sync_tasks_at(
                 if let Some(replacement) = replacement {
                     let passed = crate::unblock_replacement::pass_on(
                         bridge,
-                        &threads,
+                        threads,
                         &project,
                         &task.id,
                         &hash,
@@ -1176,6 +1181,16 @@ mod task_intake_tests {
         }
     }
 
+    /// A sweep whose threads no one else writes.
+    fn sync_tasks_at(
+        bridge: &KitchenBridge,
+        allowed: &impl Fn() -> bool,
+        now: Instant,
+    ) -> Result<Snapshot> {
+        let threads = crate::chat::Threads::new(bridge.store().dir());
+        super::sync_tasks_at(bridge, &threads, allowed, now)
+    }
+
     fn lock_task_sweeps() -> MutexGuard<'static, ()> {
         // Each fixture must run its sweep rather than lose the production try-lock to a peer test.
         static SWEEPS: Mutex<()> = Mutex::new(());
@@ -1218,6 +1233,96 @@ mod task_intake_tests {
             "Stop must prevent the next remote read"
         );
         assert_eq!(read(&rig.bridge).unwrap().problem, saved.problem);
+    }
+
+    #[test]
+    fn a_reply_an_earlier_version_held_is_published_once_and_its_item_goes() {
+        let _sweep = lock_task_sweeps();
+        let rig = crate::bridge::tests::Rig::new();
+        rig.review_replies();
+        let project = rig.project("box", "chef", "/work/chef");
+        let asker = rig.project("box", "asker", "/work/asker");
+        let offline = rig.project("down", "chef", "/work/other");
+        // The request is in another project's thread, and long past the day replies are polled for.
+        let dir = rig.bridge.store().dir().join("threads");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(format!("{}.jsonl", asker.id)),
+            serde_json::json!({"type": "sent", "id": "HELD", "at": 1, "text": "Is it out?", "to": project.id, "label": "AD"}).to_string() + "\n",
+        )
+        .unwrap();
+        let replies = rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        // The replies are shown but can't be moved: what the thread holds settles their items.
+        fs::write(replies.join("shown"), "in the way").unwrap();
+        fs::write(replies.join("HELD.1.md"), "Checking.").unwrap();
+        fs::write(replies.join("HELD.md"), "It is out.").unwrap();
+        let need = Need {
+            title: "Restore review".into(),
+            steps: vec!["Check the Concierge.".into()],
+        };
+        for (id, project, source) in [
+            (
+                "progress",
+                &project,
+                "restore-reply-review/~/.yoke/replies/HELD.1.md",
+            ),
+            (
+                "final",
+                &project,
+                "restore-reply-review/~/.yoke/replies/HELD.md",
+            ),
+            (
+                "unasked",
+                &project,
+                "restore-reply-review/~/.yoke/replies/GONE.md",
+            ),
+            (
+                "post",
+                &project,
+                "restore-reply-review/~/.yoke/outbox/p/a.md",
+            ),
+            (
+                "offline",
+                &offline,
+                "restore-reply-review/~/.yoke/replies/OFF.md",
+            ),
+            ("other", &project, "manual"),
+        ] {
+            collect(&rig.bridge, id, &project.id, source, need.clone()).unwrap();
+        }
+        fs::write(
+            dir.join(format!("{}.jsonl", offline.id)),
+            serde_json::json!({"type": "sent", "id": "OFF", "at": 1, "text": "Hi", "to": offline.id, "label": "AD"}).to_string() + "\n",
+        )
+        .unwrap();
+
+        let active = || -> Vec<String> {
+            let items = read(&rig.bridge).unwrap().items;
+            let left = items.into_iter().filter(|item| item.active);
+            left.map(|item| item.id).collect()
+        };
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        sync_tasks(&rig.bridge, &threads, &|| false).unwrap();
+        assert_eq!(active().len(), 6, "nothing is read while stopped");
+        sync_tasks(&rig.bridge, &threads, &|| true).unwrap();
+        assert_eq!(active(), ["offline", "other"]);
+        assert!(replies.join("HELD.md").exists());
+        // A later pass finds the same files and shows them no second time.
+        threads
+            .publish_held(&rig.bridge, &project.id, "HELD")
+            .unwrap();
+        let shown: Vec<_> = threads
+            .load(&asker.id)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e {
+                crate::chat::Event::Reply { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, ["Checking.", "It is out."]);
+        assert!(!rig.calls().iter().any(|call| call[0] == "ticket"));
     }
 
     #[test]
@@ -1281,6 +1386,17 @@ mod task_intake_tests {
     }
 
     #[test]
+    fn hands_task_intake_waits_for_a_running_bead_list_then_reads_its_own() {
+        use crate::bridge::tests::{embedded_project, reads_in_turn};
+        let _sweep = lock_task_sweeps();
+        let (rig, p, manifest) = embedded_project(Duration::from_secs(3600));
+        rig.review_replies();
+        reads_in_turn(&rig, &p, &manifest, || {
+            sync_tasks_at(&rig.bridge, &|| true, Instant::now()).unwrap();
+        });
+    }
+
+    #[test]
     fn hands_task_intake_skips_disabled_review_or_ai() {
         let _sweep = lock_task_sweeps();
         for ai_off in [false, true] {
@@ -1324,14 +1440,16 @@ mod task_intake_tests {
     }
 
     fn answer_task_review(rig: &crate::bridge::tests::Rig, mut verdict: serde_json::Value) {
-        let file = fs::read_dir(rig.bridge.store().dir().join("reply-reviews"))
+        let (file, meta) = fs::read_dir(rig.bridge.store().dir().join("reply-reviews"))
             .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        let meta: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+            .map(|entry| {
+                let file = entry.unwrap().path();
+                let meta: serde_json::Value =
+                    serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+                (file, meta)
+            })
+            .find(|(_, meta)| meta["verdict"].is_null())
+            .expect("a review waiting for its answer");
         verdict["review_id"] = meta["id"].clone();
         verdict["candidate_hash"] = file.file_stem().unwrap().to_str().unwrap().into();
         let replies = rig.dir.path().join(".yoke/replies");
@@ -1372,6 +1490,28 @@ mod task_intake_tests {
         fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
         assert!(!read(&rig.bridge).unwrap().items[0].active);
+    }
+
+    #[test]
+    fn a_task_that_stopped_asking_since_the_list_was_read_is_not_reviewed() {
+        let _sweep = lock_task_sweeps();
+        for (change, reviewed) in [("", true), ("closed", false), ("label", false)] {
+            let (rig, _) = sign_in_task();
+            let show = rig.dir.path().join("bead.json");
+            let mut task: serde_json::Value =
+                serde_json::from_slice(&fs::read(&show).unwrap()).unwrap();
+            match change {
+                "closed" => task[0]["status"] = "closed".into(),
+                "label" => task[0]["labels"] = serde_json::json!([]),
+                _ => {}
+            }
+            fs::write(&show, task.to_string()).unwrap();
+            sync_tasks_at(&rig.bridge, &|| true, Instant::now()).unwrap();
+            let asked =
+                |what: &str| (rig.calls().iter()).any(|c| c.first().is_some_and(|a| a == what));
+            assert!(asked("show"), "{change}: it read the task");
+            assert_eq!(asked("ticket"), reviewed, "{change}");
+        }
     }
 
     /// The asks Yoke ticketed to agents: who to, and what.
@@ -1547,6 +1687,167 @@ mod task_intake_tests {
         list("2026-12-17T00:00:00Z", 2);
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(366)).unwrap();
         assert_eq!(reads(), 6, "a changed task is read");
+    }
+
+    const ASK: &str = "Unblock: Open Accounts and finish browser sign-in.";
+    const NOTE: &str = "Log: stale-claim triage, released the claim.";
+
+    /// What bd answers about the one labelled task.
+    fn set_task(
+        rig: &crate::bridge::tests::Rig,
+        (title, description, updated): (&str, &str, &str),
+        labels: &[&str],
+        comments: &[&str],
+    ) {
+        let task = serde_json::json!([{"id":"yoke-human","title":title,"description":description,"status":"blocked","issue_type":"task","labels":labels,"updated_at":updated,"comment_count":comments.len()}]);
+        let comments: Vec<_> = (comments.iter())
+            .map(|text| serde_json::json!({"author":"cook","text":text}))
+            .collect();
+        for (file, body) in [
+            ("list.json", task.clone()),
+            ("bead.json", task),
+            ("comments.json", comments.into()),
+        ] {
+            fs::write(rig.dir.path().join(file), body.to_string()).unwrap();
+        }
+        rig.kitchen_cases("  show) cat \"$(dirname \"$0\")/bead.json\" ;;\n  comments) cat \"$(dirname \"$0\")/comments.json\" ;;");
+    }
+
+    fn reviews_sent(rig: &crate::bridge::tests::Rig) -> usize {
+        (rig.calls().iter().flatten())
+            .filter(|arg| arg.contains("Automatic adversarial quality review"))
+            .count()
+    }
+
+    #[test]
+    fn only_a_changed_ask_sends_a_reviewed_task_for_review_again() {
+        let _sweep = lock_task_sweeps();
+        let (rig, _) = sign_in_task();
+        let start = Instant::now();
+        let mut minute = 0;
+        let mut sweep = || {
+            minute += 1;
+            let at = start + Duration::from_secs(61 * minute);
+            sync_tasks_at(&rig.bridge, &|| true, at).unwrap()
+        };
+        let first = ("Finish sign-in", "Sign in.", "2026-12-16T00:00:00Z");
+        let later = ("Finish sign-in", "Sign in.", "2026-12-17T00:00:00Z");
+        let retitled = ("Finish the sign-in", "Sign in.", "2026-12-18T00:00:00Z");
+        let described = (retitled.0, "Sign in today.", "2026-12-19T00:00:00Z");
+        let only = ["needs-you"].as_slice();
+        let held = ["needs-you", "discussion"].as_slice();
+        let other = "Unblock: Approve the sign-in on your phone.";
+        let question = "Log: tried again. Is the account still open?";
+        let inline = "Log: tried again. Unblock: Open Settings instead.";
+        let mut sent = 0;
+        for (what, task, labels, comments, reviewed) in [
+            ("a first ask", first, only, vec![ASK], true),
+            (
+                "a log note and a released claim",
+                later,
+                only,
+                vec![ASK, NOTE],
+                false,
+            ),
+            ("a title", retitled, only, vec![ASK, NOTE], true),
+            ("a description", described, only, vec![ASK, NOTE], true),
+            ("a hold label", described, held, vec![ASK, NOTE], true),
+            (
+                "another Unblock",
+                described,
+                held,
+                vec![ASK, NOTE, other],
+                true,
+            ),
+            (
+                "the first Unblock's words, posted again after another",
+                described,
+                held,
+                vec![ASK, NOTE, other, ASK],
+                true,
+            ),
+            (
+                "a log note that asks a question",
+                described,
+                held,
+                vec![ASK, NOTE, other, ASK, question],
+                true,
+            ),
+            (
+                "a log note with an Unblock",
+                described,
+                held,
+                vec![ASK, NOTE, other, ASK, question, inline],
+                true,
+            ),
+        ] {
+            set_task(&rig, task, labels, &comments);
+            let swept = sweep();
+            sent += usize::from(reviewed);
+            assert_eq!(reviews_sent(&rig), sent, "{what}");
+            if reviewed {
+                answer_task_review(
+                    &rig,
+                    serde_json::json!({"allow":true,"reason":"human-only","human_only":{"title":"Finish sign-in","steps":["Open Accounts and finish browser sign-in."]}}),
+                );
+                // Read at the first sweep, and kept from the second.
+                sweep();
+                sweep();
+            } else {
+                assert!(swept.problem.is_none(), "{what}");
+                assert_eq!(swept.items.iter().filter(|i| i.active).count(), 1, "{what}");
+            }
+        }
+    }
+
+    /// The Board's cases (`src/boardAudit.test.ts`): a note the Board files in the audit log is
+    /// one the review skips, and a comment the Board keeps in Comments is one it reads.
+    #[test]
+    fn a_log_note_is_what_the_board_files_in_the_audit_log() {
+        for text in [
+            "Log: Tests pass at 78a7916a.",
+            "log : Handoff to iris.\n\nBranch pushed.",
+        ] {
+            assert!(is_log_note(text), "{text:?}");
+        }
+        for text in [
+            "Tests pass.\n\nUnblock: approve the staging deployment.",
+            "Unblock : approve the staging deployment.",
+            "Please choose blue or green.",
+            "PR #966 queued at 78a7916a.",
+            "The log: it's empty.",
+            "Log: Tests pass.\n\nUnblock: approve the staging deployment.",
+            "Log: checked it again. Unblock: approve the staging deployment.",
+            "Log: Tests pass. Should the chip read High risk?",
+        ] {
+            assert!(!is_log_note(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_log_note_never_turns_a_rejected_ask_into_a_passed_one() {
+        let _sweep = lock_task_sweeps();
+        let (rig, _) = sign_in_task();
+        let start = Instant::now();
+        let sweep = |minute: u64| {
+            let at = start + Duration::from_secs(61 * minute);
+            sync_tasks_at(&rig.bridge, &|| true, at).unwrap()
+        };
+        let task = ("Finish sign-in", "Sign in.", "2026-12-16T00:00:00Z");
+        let corrected = "Unblock: Press Sign in under Accounts.";
+        set_task(&rig, task, &["needs-you"], &[ASK]);
+        sweep(0);
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":false,"reason":"no recommendation","replacement":corrected}),
+        );
+        sweep(1);
+        set_task(&rig, task, &["needs-you"], &[ASK, NOTE]);
+        assert!(sweep(2).items.is_empty(), "still rejected");
+        assert_eq!(reviews_sent(&rig), 1);
+        set_task(&rig, task, &["needs-you"], &[ASK, NOTE, corrected]);
+        sweep(3);
+        assert_eq!(reviews_sent(&rig), 2, "the posted correction is reviewed");
     }
 
     #[test]
