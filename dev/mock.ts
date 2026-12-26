@@ -42,6 +42,7 @@
 //   chats=empty|noplow|signedout|error  Add agents → Plow chat list
 //   checks=failing|pending  the Deploy tab's checks for the checked-out commit
 //   ci=none             Starter CI has no plan: the origin isn't on GitHub.com
+//   claude=out          Claude Code is signed out on this Mac, so Settings greys out its Concierge picks
 //   claude-md           every local project already points CLAUDE.md at AGENTS.md
 //   code                a Concierge post with inline code and a code block
 //   credits=N           the person's credit balance (default 100)
@@ -502,6 +503,7 @@ const mockNodeAgents: { id: string; name: string; project: string; life: string;
       ? [{ id: "mock-Atlas", name: "Atlas", project: "01SEEDLOCAL", life: "running", runtime: "claude", at: Date.now() }, { id: "mock-Birch", name: "Birch", project: "01SEEDLOCAL", life: "running", runtime: "codex", at: Date.now() - 1 }]
       : [];
 const mockModels = new Map<string, { model?: string; effort?: string }>();
+const mockConcierges = new Map<string, string>();
 /** The first project's bd copy of its project server (`bdcopy`), or none: it hasn't moved. */
 const mockCopy = params.has("bdcopy")
   ? { seq: 12, matched: Date.now(), put_back: ["yoke-7k2.4"], only_in_bd: ["yoke-7k2", "crawl-rate-cap"], comments_only_in_bd: [], status_bd_lacks: [], not_taken: [] }
@@ -2050,6 +2052,18 @@ mockIPC(async (cmd, args) => {
       save(load().map((p) => (p.id === a.id ? { ...p, improving: Boolean(a.on) } : p)));
       return load().find((p) => p.id === a.id);
     }
+    // As concierge_model.rs; `?claude=out` is a Mac where Claude Code is signed out.
+    case "concierge_model": {
+      const out = params.get("claude") === "out" ? "not signed in on this Mac" : null;
+      return {
+        picks: [...["default", "opus", "fable"].map((id) => ({ id, unavailable: out })), { id: "codex", unavailable: "can't run a Concierge yet" }],
+        chosen: mockConcierges.get(a.id) ?? "default",
+        shared_with: [],
+      };
+    }
+    case "set_concierge_model":
+      mockConcierges.set(a.id, a.pick);
+      return null;
     case "front_desks":
       return Object.fromEntries(mockFrontDesks);
     case "set_front_desk":
