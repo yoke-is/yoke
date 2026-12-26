@@ -1435,12 +1435,8 @@ fn a_write_the_server_may_have_taken_says_so() {
     const BUSY: &str = "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     assert!(asked_over_http(&[BUSY], 3).maybe_done());
     // Nobody listens there, so no try sent it.
-    let port = {
-        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        gone.local_addr().unwrap().port()
-    };
     let token: crate::relay::Token = std::sync::Arc::new(|_: &str| Ok("token".to_string()));
-    let unsent = super::Project::new(&format!("http://127.0.0.1:{port}"), "room", token)
+    let unsent = super::Project::new("http://127.0.0.1:9", "room", token)
         .ask("POST", "/tasks", Some(json!({ "title": "Water" })))
         .unwrap_err();
     assert!(!unsent.maybe_done(), "{unsent:?}");
