@@ -9,7 +9,7 @@ const TOKEN = "A-_9".repeat(11).slice(1);
 afterEach(() => vi.restoreAllMocks());
 
 describe("invite email", () => {
-  it("without a Resend key says email is unavailable and calls nobody, so the app opens the mail app", async () => {
+  it("without a Resend key says email is unavailable and calls nobody, so the app can offer a link", async () => {
     const f = vi.spyOn(globalThis, "fetch");
     expect(await sendInviteEmail({}, { to: "a@b.co", subject: "s", text: "t" })).toEqual({ ok: false, error: "email_unavailable", status: 503 });
     expect(f).not.toHaveBeenCalled();

@@ -10,7 +10,7 @@ import { parseInvitePath } from "../../src/invitePath";
 
 export interface InviteEmailEnv {
   /** Resend API key (a Worker secret). Without it the route answers email_unavailable and the
-   *  app opens the host's mail app instead. */
+   *  app offers the host a link to send instead. */
   RESEND_API_KEY?: string;
   /** Sender, e.g. `Yoke <invites@yoke.is>`; on a domain verified in Resend. */
   INVITE_FROM?: string;

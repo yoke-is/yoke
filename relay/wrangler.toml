@@ -38,7 +38,7 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # APNS_TOPIC also name the app in /.well-known/apple-app-site-association, a 404 until both are set.
 # Invite email: RESEND_API_KEY is a Worker secret only (`wrangler secret put RESEND_API_KEY`), a
 # Resend key with sending access to yoke.is. INVITE_FROM (optional var) is the sender. Without the
-# key, email invites go through the host's own mail app.
+# key, the app says an invite couldn't be emailed and offers its host a link to send.
 # An invite to an address in a project on the server also needs CLERK_DOMAIN_ISSUERS: until it is
 # set, no one can use one.
 # Google Neural2 speech is off unless SPEECH_ENABLED=true, SPEECH_MONTHLY_CHARS and
