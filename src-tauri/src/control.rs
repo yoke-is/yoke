@@ -7,7 +7,7 @@
 //! `stop` stops everything on the Mac, as its own key does; only the Mac resumes.
 
 use crate::asks::{self, Ask, Kind};
-use crate::bridge::{AgentState, KitchenBridge};
+use crate::bridge::{AgentState, BridgeError, KitchenBridge};
 use crate::chat::{Event, Role, Threads};
 use crate::mention::{handles, mention_key};
 use crate::seal::{valid_id, RoomKey, Sender};
@@ -70,6 +70,11 @@ pub trait Host {
     /// The desktop board's comment: on the bead, and passed to the Concierge.
     fn comment(&self, project: &str, bead: &str, text: &str) -> Result<(), String>;
     fn screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String>;
+    /// A held agent's screen, to find what it waits on: past what Yoke clears by itself. An answer
+    /// is checked against `screen`, so it never meets a key of Yoke's own.
+    fn held_screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String> {
+        self.screen(project, agent)
+    }
     /// Press `key` in `agent`'s pane while `expect` is on its screen.
     fn press(&self, project: &str, agent: &str, expect: &str, key: &str) -> Result<(), String>;
     /// The global stop, as the phone asked for it, and where it got within
@@ -251,7 +256,7 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             let mut prompts = Vec::new();
             let mut unread = agents.is_err();
             for a in agents.iter().flatten().filter(|a| a.blocked.is_some()) {
-                match host.screen(&id, &a.name) {
+                match host.held_screen(&id, &a.name) {
                     // An optional offer or tip waits on nobody: the phone isn't told of it.
                     Ok(s) => prompts.extend(asks::prompt(&s).filter(|p| !p.optional).map(|p| {
                         let p = p.answerable(|| a.backend.clone());
@@ -391,7 +396,8 @@ fn phone_event(e: &Event) -> Event {
         Event::Interrupted { .. }
         | Event::Cancelled { .. }
         | Event::Reaction { .. }
-        | Event::AskedAgain { .. } => {}
+        | Event::AskedAgain { .. }
+        | Event::Delivery { .. } => {}
     }
     e
 }
@@ -690,7 +696,13 @@ impl Control {
             }
             return Vec::new();
         }
-        self.note = None;
+        // An ask's id doesn't say whose it is once it is answered.
+        self.note = match &op {
+            Ok(Op::Answer { ask, .. }) => (self.rec.announced.iter())
+                .find(|(id, _)| id == ask)
+                .map(|(_, project)| serde_json::json!({ "project": project })),
+            _ => None,
+        };
         let (ack, mut out) = match op {
             _ if unknown => (
                 Ack::Refused {
@@ -853,7 +865,8 @@ impl Control {
                         };
                         let expect: String = p.anchor.chars().take(EXPECT_MAX).collect();
                         self.note = Some(serde_json::json!({
-                            "agent": agent, "question": p.question, "pressed": p.options[n - 1],
+                            "project": a.project, "agent": agent, "question": p.question,
+                            "pressed": p.options[n - 1],
                         }));
                         match host.press(&a.project, &agent, &expect, &n.to_string()) {
                             Ok(()) => {
@@ -1006,8 +1019,9 @@ impl Control {
             seen
         };
         let mut out = Vec::new();
+        let private = crate::chat::private_ids(events);
         for e in &events[from..] {
-            if crate::chat::stays_on_this_mac(e) {
+            if crate::chat::stays_on_this_mac(e) || crate::chat::host_only(e, &private) {
                 continue;
             }
             out.push(self.out(
@@ -1158,8 +1172,8 @@ pub mod api {
             .build()
     }
 
-    fn bearer(token: &Token) -> Result<String, String> {
-        Ok(format!("Bearer {}", token()?))
+    fn bearer(token: &Token, base: &str) -> Result<String, String> {
+        Ok(format!("Bearer {}", token(base)?))
     }
 
     fn why(e: ureq::Error) -> String {
@@ -1189,7 +1203,7 @@ pub mod api {
         }
         let made: Made = agent()
             .post(&format!("{base}/api/rooms"))
-            .set("Authorization", &bearer(token)?)
+            .set("Authorization", &bearer(token, base)?)
             .send_json(serde_json::json!({ "org": org, "kind": "control" }))
             .map_err(why)?
             .into_json()
@@ -1213,7 +1227,7 @@ pub mod api {
         }
         let l: List = agent()
             .get(&format!("{base}/api/rooms/{room}/devices"))
-            .set("Authorization", &bearer(token)?)
+            .set("Authorization", &bearer(token, base)?)
             .call()
             .map_err(why)?
             .into_json()
@@ -1271,6 +1285,36 @@ impl AppHost {
     }
 }
 
+/// Why a write to a task didn't go through, or may not have, in words for the phone.
+fn unwritten(e: BridgeError) -> String {
+    match e {
+        BridgeError::Unconfirmed(why) => why,
+        e => e.to_string(),
+    }
+}
+
+/// Why a comment sent from the phone wasn't added, or may have been.
+fn uncommented(e: BridgeError) -> String {
+    match e {
+        BridgeError::Unconfirmed(_) | BridgeError::Timeout(_) => "Yoke can't tell whether that comment was added, so no agent was told. Look at the task's comments before sending it again.".into(),
+        e => unwritten(e),
+    }
+}
+
+/// Said when a card moved to the column `title` and the comment about it is what went wrong.
+fn moved_without_its_comment(title: &str, e: BridgeError) -> String {
+    let comment = match &e {
+        BridgeError::Unconfirmed(_) | BridgeError::Timeout(_) => {
+            "Yoke can't tell whether the comment about it was added"
+        }
+        _ => "the comment about it wasn't added",
+    };
+    format!(
+        "The card moved to {title}, but {comment}, so no agent was told. {}",
+        unwritten(e)
+    )
+}
+
 impl Host for AppHost {
     fn stop_all(&self) -> crate::stop::StopState {
         self.stop.stop_and_wait("phone", STOP_REPORT_WAIT)
@@ -1291,10 +1335,19 @@ impl Host for AppHost {
     }
     fn agents(&self, project: &str) -> Result<Vec<AgentState>, String> {
         let p = self.project(project)?;
-        self.bridge
-            .status(&p)
-            .map(|s| s.agents)
-            .map_err(|e| e.to_string())
+        match self.bridge.status(&p) {
+            Ok(s) => Ok(s.agents),
+            // A swarm that isn't running has no agents. The node's aren't in its status, so a
+            // project with one there is never said to have none.
+            Err(e)
+                if (crate::kitchen_revive::not_open(&e).is_some()
+                    || crate::bridge::unknown_kitchen(&e))
+                    && !crate::node_local::may_run_any(&self.bridge.home(), &p.id) =>
+            {
+                Ok(Vec::new())
+            }
+            Err(e) => Err(e.to_string()),
+        }
     }
     fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String> {
         crate::beads::list(&self.bridge, &self.project(project)?).map_err(|e| e.to_string())
@@ -1305,6 +1358,7 @@ impl Host for AppHost {
             &self.project(project)?,
             crate::beads::READ_TIMEOUT,
         )
+        .map(crate::ideas::without)
         .map_err(|e| e.to_string())
     }
     fn thread(&self, project: &str) -> Result<Vec<Event>, String> {
@@ -1333,15 +1387,16 @@ impl Host for AppHost {
             .find(|(c, _, _)| *c == column)
             .ok_or("No such column.")?;
         let actor = self.bridge.host_author().name;
-        let write = |w: crate::beads::Write| {
-            crate::beads::write(&self.bridge, &p, bead, &w, &actor).map_err(|e| e.to_string())
-        };
+        let write =
+            |w: crate::beads::Write| crate::beads::write(&self.bridge, &p, bead, &w, &actor);
         write(crate::beads::Write::Status {
             status: (*status).into(),
-        })?;
+        })
+        .map_err(unwritten)?;
         write(crate::beads::Write::Comment {
             text: format!("Moved to {title} by {actor}"),
-        })?;
+        })
+        .map_err(|e| moved_without_its_comment(title, e))?;
         let ask = match column {
             "backlog" => "Tell whichever agent holds it to stop work on it.",
             "blocked" => "Tell whichever agent holds it to stop.",
@@ -1366,7 +1421,7 @@ impl Host for AppHost {
             &crate::beads::Write::Comment { text: text.into() },
             &actor,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(uncommented)?;
         self.tell(
             &p,
             &format!(
@@ -1377,6 +1432,11 @@ impl Host for AppHost {
     }
     fn screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String> {
         crate::agents::peek(&self.bridge, &self.project(project)?, agent, false)
+            .map(|s| s.lines)
+            .map_err(|e| e.to_string())
+    }
+    fn held_screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String> {
+        crate::codex_update::screen(&self.bridge, &self.project(project)?, agent)
             .map(|s| s.lines)
             .map_err(|e| e.to_string())
     }
@@ -1433,6 +1493,10 @@ pub struct Phones {
     /// working there; pairing again moves them, since the phone holds the relay from the code.
     pub test_server: bool,
 }
+
+/// Why the phones of a pairing on a relay this app doesn't trust aren't listed.
+const OTHER_SERVER: &str =
+    "this pairing is on a server Yoke doesn't use. Unpair, then pair your iPhone again";
 
 /// Whether a control room saved on `relay` sits on Yoke's test server while the app uses the
 /// live one (`base`), so pairing again moves it there.
@@ -1518,16 +1582,41 @@ impl Controls {
         ctl
     }
 
-    /// Connect the saved control room, if this Mac has one on a relay it trusts.
+    /// Carry out a stop the phone was told is done but that isn't saved as run, or connect the
+    /// saved control room.
     pub fn start_saved(&self) {
+        // Nothing connects after the stop: Resume starts the room again through `Halt::resume`.
+        if !self.run_pending_stop() {
+            self.connect_saved();
+        }
+    }
+
+    /// Run the phone's stop if it was acked but Yoke quit before it ran, or couldn't save that it
+    /// did; whether there was one. Stopping while stopped changes nothing, so one that did run is
+    /// harmless. Never called from `Halt::resume`: the stop halts every governed piece, which
+    /// waits for the lock a resuming piece holds.
+    fn run_pending_stop(&self) -> bool {
+        let pending = || {
+            let saved = Control::load(&self.dir).ok().flatten();
+            saved.filter(Control::stop_pending)
+        };
+        if pending().is_none() {
+            return false;
+        }
+        // Not under `creating`, which a resuming piece takes while the stop waits for it.
+        let st = self.stop.stop("phone");
+        let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
+        // Read again: the room may have been unpaired meanwhile.
+        if let Some(mut c) = pending() {
+            c.stop_ran(&st);
+        }
+        true
+    }
+
+    /// Connect the saved control room, if this Mac has one on a relay it trusts.
+    fn connect_saved(&self) {
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         match Control::load(&self.dir) {
-            // The phone's stop was acked but Yoke quit before it ran: run it now. Stopping while
-            // stopped changes nothing, so one that did run is harmless. Nothing connects now:
-            // the Mac is stopped, and Resume starts the room again through `Halt::resume`.
-            Ok(Some(mut c)) if c.stop_pending() => {
-                c.stop_ran(&self.stop.stop("phone"));
-            }
             Ok(Some(c)) if crate::relay::trusted(&c.rec.relay, &crate::relay::base()) => {
                 if self.running().is_none() {
                     self.start(c);
@@ -1589,6 +1678,11 @@ impl Controls {
     /// Whether a pairing code has been made since the last unpair, and the phones that get alerts.
     /// A phone that turned alerts off holds the key too, so `paired` doesn't wait on the list.
     pub fn phones(&self) -> Result<Phones, String> {
+        self.phones_with(&crate::relay::base(), &crate::relay::clerk_token())
+    }
+
+    /// `phones`, for an app that uses the relay `base` and signs in with `token`.
+    fn phones_with(&self, base: &str, token: &crate::relay::Token) -> Result<Phones, String> {
         let (relay, room) = match Control::load(&self.dir) {
             Ok(Some(c)) => (c.rec.relay, c.rec.room),
             Ok(None) => {
@@ -1611,13 +1705,19 @@ impl Controls {
                 });
             }
         };
-        let (devices, error) = match api::devices(&relay, &room, &crate::relay::clerk_token()) {
+        // The sign-in goes only to a relay this app trusts, never to one a file names.
+        let listed = if crate::relay::trusted(&relay, base) {
+            api::devices(&relay, &room, token)
+        } else {
+            Err(OTHER_SERVER.into())
+        };
+        let (devices, error) = match listed {
             Ok(d) => (d, None),
             Err(e) => (Vec::new(), Some(e)),
         };
         Ok(Phones {
             paired: true,
-            test_server: on_test_server(&relay, &crate::relay::base()),
+            test_server: on_test_server(&relay, base),
             devices,
             error,
         })
@@ -1655,14 +1755,16 @@ impl crate::stop::Halt for Controls {
         }
     }
 
-    /// Waits for the halted connection to end, so two never handle one command.
+    /// Waits for the halted connection to end, so two never handle one command. Then a phone's
+    /// stop still saved as not run runs, and `resume` finds the Mac stopped again.
     fn settle(&self) {
         crate::stop::wait_ended(&self.loops, crate::stop::SETTLE_LIMIT);
+        self.run_pending_stop();
     }
 
     fn resume(&self) {
         self.halted.store(false, Ordering::SeqCst);
-        self.start_saved();
+        self.connect_saved();
     }
 }
 
@@ -1709,7 +1811,7 @@ fn session(
     queue: &mut VecDeque<Wire>,
 ) -> (bool, Result<(), String>) {
     let lock = || ctl.lock().unwrap_or_else(|e| e.into_inner());
-    let token = match token() {
+    let token = match token(&crate::relay::socket_server(url)) {
         Ok(t) => t,
         Err(e) => return (false, Err(format!("not signed in: {e}"))),
     };
@@ -1903,6 +2005,41 @@ mod tests {
     }
 
     #[test]
+    fn a_card_that_moved_isnt_said_to_have_failed_when_its_comment_did() {
+        let unread = || BridgeError::Unconfirmed("The answer couldn't be read.".into());
+        assert_eq!(
+            moved_without_its_comment("Done", unread()),
+            "The card moved to Done, but Yoke can't tell whether the comment about it was added, so no agent was told. The answer couldn't be read."
+        );
+        assert_eq!(
+            moved_without_its_comment("Done", BridgeError::Refused("Nobody was asked.".into())),
+            "The card moved to Done, but the comment about it wasn't added, so no agent was told. Nobody was asked."
+        );
+        // bd can have added the comment before its time ran out.
+        let late = moved_without_its_comment("Done", BridgeError::Timeout("bd".into()));
+        assert!(late.contains("can't tell whether the comment"), "{late}");
+        // The phone shows these words as they are, with none of the error's own in front.
+        assert_eq!(unwritten(unread()), "The answer couldn't be read.");
+    }
+
+    #[test]
+    fn a_comment_that_may_have_been_added_says_to_look_before_sending_it_again() {
+        assert_eq!(
+            uncommented(BridgeError::Unconfirmed("The answer couldn't be read.".into())),
+            "Yoke can't tell whether that comment was added, so no agent was told. Look at the task's comments before sending it again."
+        );
+        assert_eq!(
+            uncommented(BridgeError::Timeout("bd".into())),
+            uncommented(BridgeError::Unconfirmed("bd".into()))
+        );
+        let refused = BridgeError::Refused("Viewers can't change this project's tasks.".into());
+        assert_eq!(
+            uncommented(refused),
+            "Viewers can't change this project's tasks."
+        );
+    }
+
+    #[test]
     fn a_control_file_that_wont_parse_never_echoes_its_values() {
         let d = tempfile::tempdir().unwrap();
         let secret = "s3cr3t-room-key-AAAA";
@@ -2078,7 +2215,7 @@ mod tests {
             halt: Arc::clone(&halt),
             wait: STOP_REPORT_WAIT,
         };
-        let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
+        let token: crate::relay::Token = Arc::new(|_| Ok("t".into()));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/api/rooms/r1/ws", l.local_addr().unwrap());
         let phone = phone_beat(&ctl.lock().unwrap(), OWNER, "remote", 7);
@@ -2118,6 +2255,56 @@ mod tests {
     }
 
     #[test]
+    fn phones_paired_on_an_untrusted_relay_are_not_asked_for_and_can_still_be_unpaired() {
+        let d = tempfile::tempdir().unwrap();
+        let cs = Controls::new(
+            d.path().to_path_buf(),
+            Arc::new(KitchenBridge::open_unresolved(crate::store::Store::new(
+                d.path().to_path_buf(),
+            ))),
+            Arc::new(Threads::new(d.path())),
+            Arc::new(crate::stop::Stop::load(d.path())),
+        );
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let relay = format!("http://{}", l.local_addr().unwrap());
+        let rec = serde_json::json!({
+            "relay": relay, "room": "r", "key": RoomKey::random().encode(), "last_seq": 0,
+        });
+        std::fs::write(path(d.path()), rec.to_string()).unwrap();
+        let asked = Arc::new(AtomicBool::new(false));
+        let token: crate::relay::Token = {
+            let asked = Arc::clone(&asked);
+            Arc::new(move |_| {
+                asked.store(true, Ordering::SeqCst);
+                Ok("tok".into())
+            })
+        };
+        let phones = cs.phones_with("https://yoke.is", &token).unwrap();
+        assert_eq!(
+            l.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock,
+            "nothing reached the relay"
+        );
+        assert!(!asked.load(Ordering::SeqCst), "the sign-in wasn't read");
+        assert!(phones.paired, "Unpair stays on offer");
+        assert!(phones.devices.is_empty());
+        assert_eq!(
+            phones.error.as_deref(),
+            Some(
+                "this pairing is on a server Yoke doesn't use. Unpair, then pair your iPhone again"
+            )
+        );
+        assert_eq!(
+            cs.phones().unwrap().error,
+            phones.error,
+            "with this app's own relay"
+        );
+        cs.unpair().unwrap();
+        assert!(!cs.phones_with("https://yoke.is", &token).unwrap().paired);
+    }
+
+    #[test]
     fn a_phone_list_the_room_failed_is_not_blamed_on_sign_in() {
         let listed = |header: &'static str| {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2135,7 +2322,7 @@ mod tests {
                 .unwrap();
                 asked
             });
-            let token: crate::relay::Token = Arc::new(|| Ok("tok".into()));
+            let token: crate::relay::Token = Arc::new(|_| Ok("tok".into()));
             let got = api::devices(&base, "r1", &token).unwrap_err();
             assert_eq!(relay.join().unwrap(), "GET /api/rooms/r1/devices HTTP/1.1");
             got
@@ -2188,6 +2375,8 @@ mod tests {
         /// The tasks as an agent has since changed them, which `beads` doesn't show yet.
         changed: RefCell<Option<serde_json::Value>>,
         screen: RefCell<String>,
+        /// Reads to find a held agent's prompt, which can press a key of Yoke's own.
+        held_reads: RefCell<usize>,
         thread: RefCell<Vec<Event>>,
         calls: RefCell<Vec<String>>,
         fail_beads: RefCell<bool>,
@@ -2271,6 +2460,10 @@ mod tests {
                 return Err("kitchen peek failed".into());
             }
             Ok(self.screen.borrow().lines().map(String::from).collect())
+        }
+        fn held_screen(&self, p: &str, agent: &str) -> Result<Vec<String>, String> {
+            *self.held_reads.borrow_mut() += 1;
+            self.screen(p, agent)
         }
         fn press(&self, p: &str, agent: &str, expect: &str, key: &str) -> Result<(), String> {
             if *self.fail_press.borrow() {
@@ -2437,6 +2630,49 @@ mod tests {
         assert!(!stop.is_stopped());
     }
 
+    #[test]
+    fn a_phone_stop_left_pending_runs_on_resume_without_blocking_the_next_stop() {
+        fn until(what: &str, f: impl Fn() -> bool) {
+            let end = Instant::now() + Duration::from_secs(10);
+            while !f() {
+                assert!(Instant::now() < end, "timed out waiting: {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let stop = Arc::new(crate::stop::Stop::load(d.path()));
+        let cs = Arc::new(Controls::new(
+            d.path().to_path_buf(),
+            Arc::new(KitchenBridge::open_unresolved(crate::store::Store::new(
+                d.path().to_path_buf(),
+            ))),
+            Arc::new(Threads::new(d.path())),
+            Arc::clone(&stop),
+        ));
+        stop.govern(Arc::clone(&cs) as Arc<dyn crate::stop::Halt>);
+        stop.stop("key");
+        // The phone's stop is acked and saved, and that it ran never is.
+        let (mut c, h) = (control(d.path()), Fake::new());
+        c.on_frame(cmd(&c, 1, "s1", serde_json::json!({"op": "stop"})), &h);
+        drop(c);
+        stop.resume(&[]).unwrap();
+        until("the phone's stop is saved as run", || {
+            !Control::load(d.path()).unwrap().unwrap().stop_pending()
+        });
+        assert_eq!(stop.state().by.as_deref(), Some("phone"));
+        assert!(cs.halted.load(Ordering::SeqCst));
+        // The next Resume starts the room, and a stop after it still halts it.
+        stop.resume(&[]).unwrap();
+        until("the control room resumed", || {
+            !cs.halted.load(Ordering::SeqCst)
+        });
+        assert!(!stop.is_stopped());
+        let again = Arc::clone(&stop);
+        let stopping = std::thread::spawn(move || again.stop("key"));
+        until("the next stop finished", || stopping.is_finished());
+        assert!(cs.halted.load(Ordering::SeqCst));
+    }
+
     /// The Mac as the control loop sees it: no projects, and a stop that is the real one,
     /// halting this loop the way `Controls::halt` does.
     struct StopHost {
@@ -2524,7 +2760,7 @@ mod tests {
             halt: Arc::clone(&halt),
             wait: STOP_REPORT_WAIT,
         };
-        let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
+        let token: crate::relay::Token = Arc::new(|_| Ok("t".into()));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/api/rooms/r1/ws", l.local_addr().unwrap());
         let frame = cmd(
@@ -2681,7 +2917,7 @@ mod tests {
             halt: Arc::clone(&halt),
             wait,
         };
-        let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
+        let token: crate::relay::Token = Arc::new(|_| Ok("t".into()));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/api/rooms/r1/ws", l.local_addr().unwrap());
         let frame = cmd(
@@ -2845,7 +3081,7 @@ mod tests {
             halt: Arc::clone(&halt),
             wait: STOP_REPORT_WAIT,
         };
-        let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
+        let token: crate::relay::Token = Arc::new(|_| Ok("t".into()));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/api/rooms/r1/ws", l.local_addr().unwrap());
         let frame = cmd(
@@ -3143,6 +3379,7 @@ mod tests {
         // Still up on the next read: no second ask, no second notify.
         let again = c.tick(&h);
         assert!(!kinds(&again).contains(&"ask") && !kinds(&again).contains(&"notify"));
+        assert_eq!(*h.held_reads.borrow(), 2);
 
         let out = c.on_frame(
             cmd(
@@ -3158,6 +3395,8 @@ mod tests {
             h.calls(),
             ["press P eng1 1 expect=Do you want to run this?"]
         );
+        // The answer's own look at the screen presses nothing but the answer.
+        assert_eq!(*h.held_reads.borrow(), 2);
         let closed = out
             .iter()
             .find(|f| f.kind == "ask")
@@ -3684,6 +3923,12 @@ mod tests {
         );
         assert_eq!(acks(&c, &out)[0]["status"], "done");
         assert_eq!(h.calls(), ["comment P yoke-9 Done, I logged in"]);
+        let log = std::fs::read_to_string(log_path(d.path())).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            last["project"], "P",
+            "the ask's id alone doesn't say whose it was"
+        );
         // The label comes off: the ask closes.
         *h.beads.borrow_mut() = serde_json::json!([]);
         let out = c.tick(&h);
@@ -3952,6 +4197,15 @@ mod tests {
     }
 
     #[test]
+    fn a_help_tickets_link_doesnt_reach_the_phone() {
+        let secret = "0123456789abcdef0123456789abcdef0123456789abcdef";
+        let sent = phone_text(&format!(
+            "Filed. Your ticket is at https://yoke.is/support/t/#{secret}. The Yoke team replies."
+        ));
+        assert!(!sent.contains(secret), "{sent}");
+    }
+
+    #[test]
     fn a_tasks_ids_reach_the_phone_as_they_are_however_long() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
@@ -4009,6 +4263,39 @@ mod tests {
         let out = c.tick(&h);
         let events: Vec<_> = out.iter().filter(|f| f.kind == "event").collect();
         assert_eq!(events.len(), 1, "the message goes, the notice doesn't");
+        assert_eq!(open(&c, events[0])["event"]["id"], "human");
+    }
+
+    #[test]
+    fn the_hosts_imessages_and_their_answers_are_not_sent_to_the_phone() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let text = crate::chat::imessage_text(&from, "private words");
+        h.thread
+            .borrow_mut()
+            .push(sent("i", &text, Author::default()));
+        h.thread.borrow_mut().push(
+            serde_json::from_value(
+                serde_json::json!({"type":"reply","id":"i","at":2,"file":"i.md",
+                "seq":null,"is_final":true,"text":"private answer"}),
+            )
+            .unwrap(),
+        );
+        h.thread
+            .borrow_mut()
+            .push(sent("human", "Public update", Author::default()));
+        let out = c.tick(&h);
+        let events: Vec<_> = out.iter().filter(|f| f.kind == "event").collect();
+        assert_eq!(
+            events.len(),
+            1,
+            "the message goes, the iMessage and its answer don't"
+        );
         assert_eq!(open(&c, events[0])["event"]["id"], "human");
     }
 
@@ -4190,6 +4477,9 @@ mod tests {
         }
         let out = again.tick(&h);
         assert_eq!(acks(&again, &out)[0]["status"], "refused");
+        let log = std::fs::read_to_string(log_path(d.path())).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["project"], "P");
         assert_eq!(again.rec.last_seq, 1);
         assert!(h.calls().is_empty());
     }
@@ -4266,5 +4556,103 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// The phone's roster entry for a project on `host` whose `kitchen status` fails with `said`,
+    /// while this Mac's node lists `node` as its agents, if a node runs.
+    fn roster_of(host: &str, said: &str, node: Option<serde_json::Value>) -> serde_json::Value {
+        let rig = crate::bridge::tests::Rig::new();
+        std::fs::write(rig.dir.path().join("said"), said).unwrap();
+        rig.kitchen_cases("  status) cat \"$(dirname \"$0\")/said\" >&2; exit 1 ;;");
+        let p = rig.project(host, "chef", "/work/chef");
+        if let Some(mut agents) = node {
+            for a in agents.as_array_mut().unwrap() {
+                a["project"] = p.id.clone().into();
+            }
+            answer_as_node(rig.dir.path(), agents);
+        }
+        let crate::bridge::tests::Rig { dir: _dir, bridge } = rig;
+        let store = bridge.store().dir().to_path_buf();
+        let host = AppHost {
+            bridge: Arc::new(bridge),
+            threads: Arc::new(Threads::new(&store)),
+            stop: Arc::new(crate::stop::Stop::load(&store)),
+        };
+        let mut c = control(&store);
+        let out = c.tick(&host);
+        let roster = out.iter().find(|f| f.kind == "agents").expect("a roster");
+        open(&c, roster)["projects"][0].clone()
+    }
+
+    /// A stand-in for the node of the Mac whose home is `home`, running `agents`.
+    fn answer_as_node(home: &Path, agents: serde_json::Value) {
+        use crate::yoked::contract::{self, Message};
+        use std::io::{BufRead, BufReader, Write};
+        let dir = contract::dir(home);
+        std::fs::create_dir_all(&dir).unwrap();
+        let l = std::os::unix::net::UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
+        // one-shot: a test's stand-in node, which ends with the test process.
+        std::thread::spawn(move || {
+            for conn in l.incoming().flatten() {
+                let mut out = conn.try_clone().unwrap();
+                for line in BufReader::new(conn).lines().map_while(Result::ok) {
+                    if let Ok(Message::Request { id, .. }) = Message::parse(&line) {
+                        let m = Message::ok(&id, serde_json::json!({"agents": agents}));
+                        let _ = writeln!(out, "{}", m.to_line());
+                    }
+                }
+            }
+        });
+    }
+
+    const CLOSED: &str = "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open in /work/chef";
+    const SUSPENDED: &str = "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef";
+    const UNKNOWN: &str =
+        "ERR_KITCHEN unknown kitchen: chef; run kitchen open from that project folder first";
+
+    #[test]
+    fn a_project_whose_swarm_isnt_running_has_no_agents_on_the_phone() {
+        for host in [crate::store::LOCAL, "box"] {
+            for said in [CLOSED, SUSPENDED, UNKNOWN] {
+                let p = roster_of(host, said, None);
+                assert_eq!(p["agents"], serde_json::json!([]), "{host}: {said}");
+                assert_eq!(p["error"], serde_json::Value::Null, "{host}: {said}");
+            }
+        }
+        let ended = serde_json::json!([{"name": "sam", "life": "stopped"}, {"name": "kit", "life": "exited"}]);
+        assert_eq!(
+            roster_of("local", CLOSED, Some(ended))["agents"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn a_failed_read_of_a_projects_agents_still_shows_as_one_on_the_phone() {
+        for (host, said) in [
+            ("local", "ERR_KITCHEN supervisor unavailable: os error 35"),
+            (
+                "local",
+                "ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 8",
+            ),
+            ("down", ""),
+        ] {
+            let p = roster_of(host, said, None);
+            assert_eq!(p["agents"], serde_json::Value::Null, "{host}: {said}");
+            assert!(p["error"].is_string(), "{host}: {said}");
+        }
+    }
+
+    #[test]
+    fn a_project_with_an_agent_on_the_node_is_never_said_to_have_none() {
+        for life in ["running", "unconfirmed"] {
+            let node = serde_json::json!([{"name": "sam", "life": life}]);
+            let p = roster_of("local", CLOSED, Some(node));
+            assert_eq!(p["agents"], serde_json::Value::Null, "{life}");
+        }
+        // A node that is there but doesn't answer with a list may be running one.
+        let rig = crate::bridge::tests::Rig::new();
+        let dir = crate::yoked::contract::dir(rig.dir.path());
+        std::fs::create_dir_all(dir.join(crate::yoked::contract::CALL_SOCKET)).unwrap();
+        assert!(crate::node_local::may_run_any(rig.dir.path(), "P"));
     }
 }

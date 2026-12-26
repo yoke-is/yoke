@@ -17,7 +17,6 @@ vi.mock("./inboxView", () => ({
 }));
 const lights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
 vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: (p: { id: string }) => lights.get(p.id) ?? null }));
-vi.mock("./allocation", () => ({ allocationBadge: () => null, shareLabel: () => null, syncAllocation: () => {} }));
 vi.mock("../commandPalette", () => ({ commandPaletteButton: () => null }));
 vi.mock("./accountMenu", () => ({ accountMenu: () => null }));
 
@@ -56,7 +55,7 @@ it("puts Inbox first, above the projects and the other rows; a guest's sidebar s
   const order = () => [...sidebar().querySelectorAll<HTMLElement>("nav.side > button, nav.side > .project-switcher, nav.side > .project-sections > button")]
     .map((el) => (el.classList.contains("project-switcher") ? "projects" : el.textContent!.replace(/\d+$/, "")));
   // The Inbox lists what only the person can do: there is no Hands row of its own.
-  expect(order()).toEqual(["Inbox", "projects", "People"]);
+  expect(order()).toEqual(["Inbox", "projects", "People", "Help"]);
   app.state.role = "guest";
   expect(order()[0]).toBe("projects");
   expect(order()).not.toContain("Inbox");
@@ -68,11 +67,11 @@ it("gives a guest Mac the People row only where it is an admitted Owner", () => 
   app.state.role = "guest";
   app.state.selected = "q";
   try {
-    st.joined = { room: "q", access: "collaborator", admitted: true, removed: false };
+    st.joined = [{ room: "q", access: "collaborator", admitted: true, removed: false }];
     expect(rows()).not.toContain("People");
-    st.joined = { room: "q", access: "owner", admitted: true, removed: false };
+    st.joined = [{ room: "q", access: "owner", admitted: true, removed: false }];
     expect(rows()).toContain("People");
-    st.joined = { room: "q", access: "owner", admitted: false, removed: false };
+    st.joined = [{ room: "q", access: "owner", admitted: false, removed: false }];
     expect(rows()).not.toContain("People");
   } finally {
     delete st.joined;

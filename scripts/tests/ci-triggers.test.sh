@@ -271,15 +271,15 @@ app_checks_case() { # the check that fails, or none; then the status the step sh
   ) > /dev/null
   local got=$? ran
   ran=$(sort "$output" | paste -sd' ' -)
-  if [ "$got" = "$2" ] && [ "$ran" = "webMacBanner.check webPhoneTaps.check webStart.check" ]; then
-    echo "ok   web app checks with $1 broken: all three run, exit $2"
+  if [ "$got" = "$2" ] && [ "$ran" = "webArrival.check webInvite.check webMacBanner.check webPhoneTaps.check webShell.check webStart.check" ]; then
+    echo "ok   web app checks with $1 broken: all six run, exit $2"
   else
-    echo "FAIL web app checks with $1 broken must run all three and exit $2, ran [$ran] and exited $got"
+    echo "FAIL web app checks with $1 broken must run all six and exit $2, ran [$ran] and exited $got"
     fail=1
   fi
 }
 app_checks_case none 0
-for name in webMacBanner webStart webPhoneTaps; do app_checks_case "$name" 1; done
+for name in webMacBanner webStart webPhoneTaps webArrival webShell webInvite; do app_checks_case "$name" 1; done
 # The slowest check needs the relay and stays in the merge queue, which keeps a PR's run short.
 if grep -A1 'name: Web project check' <<<"$web_job" | grep -qF "if: github.event_name != 'pull_request'"; then
   echo "ok   web-project leaves the web project check to the merge queue"
@@ -303,7 +303,7 @@ web_project_case() { # event, changed paths, want web_project
 # A PR runs the job only for the web app's own files, so a break in them shows before queueing. The
 # app's shared code (src/) changes in about a third of PRs, so it waits for the queue.
 for changed in src/web/main.ts src/web/shell.css src/guest.ts web/worker.mjs web.html vite.web.config.ts \
-  dev/webArrival.check.mjs dev/webMacBanner.check.mjs dev/webPhoneTaps.check.mjs dev/webProject.check.mjs \
+  dev/webArrival.check.mjs dev/webInvite.check.mjs dev/webMacBanner.check.mjs dev/webPhoneTaps.check.mjs dev/webProject.check.mjs \
   dev/webShell.check.mjs dev/webStart.check.mjs dev/webBuild.mjs "docs/ci.md src/guest.ts"; do
   web_project_case pull_request "$changed" true
   web_project_case merge_group "$changed" true
@@ -448,12 +448,14 @@ else
   echo "FAIL web-project must install Chromium and WebKit during a Microsoft APT outage and propagate install failures"
   fail=1
 fi
-if chromium_install .github/workflows/ci.yml app-bar-fit macOS 0; then
-  echo "ok   app-bar-fit installs Chromium on macOS without touching APT"
-else
-  echo "FAIL app-bar-fit must install Chromium on macOS without touching APT"
-  fail=1
-fi
+for job in app-bar-fit build-and-test; do
+  if chromium_install .github/workflows/ci.yml "$job" macOS 0; then
+    echo "ok   $job installs Chromium on macOS without touching APT"
+  else
+    echo "FAIL $job must install Chromium on macOS without touching APT"
+    fail=1
+  fi
+done
 
 for cut in 124 137 100; do
   if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit "$cut" &&

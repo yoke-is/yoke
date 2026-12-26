@@ -42,6 +42,7 @@ fn pair() -> Pair {
     let mut h = host_room(&dir.path().join("host"));
     h.room.room = ROOM.into();
     h.room.members = vec![member(SAM, "Sam"), member("m2", "Bo")];
+    *relay.members.borrow_mut() = h.room.members.clone();
     h.use_device_keys(keys(&Kc::default(), &Kc::default()), 1);
     h.on_frame(hello(), &FakeSous::default(), &relay);
     h.list_device_asks();
@@ -188,7 +189,11 @@ fn step(g: &GuestRoom) -> Option<DeviceStep> {
 }
 
 fn reopened(dir: &Path) -> GuestRoom {
-    ready(GuestRoom::load(dir).unwrap().unwrap())
+    ready(
+        GuestRoom::load(dir, &dir.join(crate::guest::FILE))
+            .unwrap()
+            .unwrap(),
+    )
 }
 
 #[test]

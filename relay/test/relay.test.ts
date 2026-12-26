@@ -991,6 +991,40 @@ describe("invites", () => {
     }
   });
 
+  it("makes a reusable link that stops at the exact time asked for, and none once that has passed", async () => {
+    const r = await createRoom();
+    const make = (body: Msg, t = r.hostToken) => call(`/api/rooms/${r.room}/invites`, { token: t, body });
+    const listed = async () => ((await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg).invites as Msg[];
+    const year = 365 * 86_400_000;
+    const old = (await (await make({ role: "viewer", reusable: true, lasts: year })).json()) as Msg;
+    // Made again twice, each from the last one's end: it doesn't move.
+    let end = old.expires as number;
+    for (const guest of ["Ada", "Bob"]) {
+      const res = await make({ role: "viewer", reusable: true, until: end });
+      expect(res.status).toBe(201);
+      const link = (await res.json()) as Msg;
+      expect(link).toMatchObject({ role: "viewer", reusable: true, expires: old.expires });
+      expect((await listed()).find((l) => l.id === link.id)?.expires).toBe(old.expires);
+      expect((await redeem(r.room, link.secret, await token(seat(r.org, guest)))).status).toBe(201);
+      end = link.expires;
+    }
+    const count = (await listed()).length;
+    const past = await make({ reusable: true, until: Date.now() - 1 });
+    expect(past.status).toBe(409);
+    expect(await past.json()).toEqual({ error: "ended" });
+    const soon = Date.now() + 60_000;
+    for (const body of [
+      { until: soon }, { reusable: false, until: soon }, { reusable: true, until: soon, lasts: 60_000 }, { reusable: true, until: soon, lasts: null },
+      { reusable: true, until: null }, { reusable: true, until: String(soon) }, { reusable: true, until: soon + 0.5 }, { reusable: true, until: -1 },
+      { reusable: true, until: Date.now() + year + 60_000 },
+    ]) {
+      const res = await make(body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(await res.json()).toEqual({ error: "bad_until" });
+    }
+    expect(await listed()).toHaveLength(count);
+  });
+
   it("refuses a reusable that isn't true or false", async () => {
     const r = await createRoom();
     for (const reusable of ["yes", 1, null]) {
@@ -1289,8 +1323,9 @@ describe("item share card previews", () => {
     expect((await publish(r)).status).toBe(201);
     expect(JSON.parse((await stored(r))!)).toEqual(preview);
     const shown = await head(r);
-    expect(shown).toContain('<meta property="og:title" content="Message from Dragon">');
-    expect(shown).toContain(`<meta property="og:description" content="${preview.text}">`);
+    // Both in the title, the only words iMessage draws.
+    expect(shown).toContain('<meta property="og:title" content="Dragon: Ship the release notes before the demo, and keep [hidden] out of them.">');
+    expect(shown).toContain('<meta property="og:description" content="A message shared from Yoke.">');
     expect(shown).not.toContain("encrypted");
     // The item itself stays sealed, and the preview is read nowhere else.
     expect(await (await call(path(r), { method: "GET" })).json()).toEqual({ sealed });
@@ -1329,8 +1364,7 @@ describe("item share card previews", () => {
     expect((await publish(r, { visibility: "anyone", level: "floor", sealed, preview: odd })).status).toBe(201);
     const shown = await head(r);
     expect(shown).not.toContain("<script>alert");
-    expect(shown).toContain('content="Message from Al &quot;x&quot; &lt;b&gt;"');
-    expect(shown).toContain('content="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt; &amp; &#39;"');
+    expect(shown).toContain('content="Al &quot;x&quot; &lt;b&gt;: &quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt; &amp; &#39;"');
   });
 
   it("gives a room made before previews its column, keeping its links", async () => {
@@ -3833,6 +3867,42 @@ describe("room keys and epochs", () => {
     expect(((await list.json()) as Msg).epochs).toEqual([{ epoch: 0, announcement: "A0" }, { epoch: 1, announcement: "A1" }]);
   });
 
+  it("refuses key-data reads and writes after the room owner deletes their account", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    expect((await put(r, r.hostToken, [row(1, ada.member, device(1))])).status).toBe(204);
+    await env.DIRECTORY.get(env.DIRECTORY.idFromName(r.host)).markDeleted();
+    await stub(r.room).closeItemShares(r.host);
+    for (const tok of [r.hostToken, ada.token, undefined]) {
+      for (const [path, method, body] of [
+        ["/keys", "GET", undefined], ["/keys", "PUT", { rows: [row(1, ada.member, device(2))] }],
+        ["/epochs", "GET", undefined], ["/epochs/2", "PUT", { announcement: "A2" }],
+        ["/chain", "GET", undefined], ["/chain", "PUT", { rows: [] }],
+        ["/chain", "DELETE", {}],
+      ] as const) {
+        const res = await call(`/api/rooms/${r.room}${path}`, { method, token: tok, body });
+        expect(res.status, `${method} ${path}`).toBe(404);
+        expect(await res.json()).toEqual({ error: "not_found" });
+      }
+    }
+  });
+
+  it("does not recreate an epoch when owner deletion lands while Clerk checks the write", async () => {
+    const r = await createRoom();
+    await ageCache(r.room, r.host);
+    const release = holdClerk(r.host);
+    const asked = lookupOf(r.host);
+    const writing = call(`/api/rooms/${r.room}/epochs/2`, { method: "PUT", token: r.hostToken, body: { announcement: "A2" } });
+    try {
+      await asked;
+      await env.DIRECTORY.get(env.DIRECTORY.idFromName(r.host)).markDeleted();
+      await stub(r.room).closeItemShares(r.host);
+    } finally { release(); }
+    const res = await writing;
+    expect(res.status).toBe(404);
+    expect(await runInDurableObject(stub(r.room), (_, state) => state.storage.sql.exec("SELECT count(*) AS n FROM epochs").one().n)).toBe(0);
+  });
+
   it("isn't in a control room", async () => {
     const control = await createControlRoom();
     expect((await call(`/api/rooms/${control.room}/keys`, { method: "GET", token: control.hostToken })).status).toBe(404);
@@ -3851,6 +3921,32 @@ describe("room keys and epochs", () => {
     expect((await call(`/api/rooms/${r.room}/epochs`, { method: "GET", token: r.hostToken })).status).toBe(200);
     expect((await call(`/api/rooms/${r.room}/chain`, { method: "GET", token: r.hostToken })).status).toBe(200);
   });
+
+  for (const [path, body] of [["/epochs/2", { announcement: "A2" }], ["/keys", null], ["/chain", { rows: [{ member: "HOST", device: device(1), statement: "s", signature: "g", signer: "h", revoked: null }] }]] as const) it("refuses a streamed write completed after the room closes: " + path, async () => {
+    const r = await createRoom();
+    const text = JSON.stringify(body ?? { rows: [row(0, r.host, device(1))] }).replace("HOST", r.host);
+    const send = (close: boolean) => runInDurableObject(stub(r.room), async (room: Room) => {
+      let go!: ReadableStreamDefaultController<Uint8Array>;
+      let consumed!: () => void;
+      const reading = new Promise<void>((resolve) => { consumed = resolve; });
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) { go = c; c.enqueue(new TextEncoder().encode(text.slice(0, 5))); },
+        pull() { consumed(); },
+      });
+      const res = room.fetch(new Request("https://relay.test" + path, { method: "PUT", body: stream, headers: { authorization: `Bearer ${r.hostToken}`, "content-type": "application/json" } }));
+      await reading;
+      if (close) await room.closeItemShares(r.host);
+      go.enqueue(new TextEncoder().encode(text.slice(5))); go.close();
+      const out = await res;
+      await out.text();
+      return out.status;
+    });
+    expect(await send(false), "the open room accepts this streamed body").toBe(path.startsWith("/epochs") ? 201 : 204);
+    expect(await send(true)).toBe(404);
+    const left = await runInDurableObject(stub(r.room), (_, state) => ["room_keys", "epochs", "device_chain", "chain_revocations"].map((table) => state.storage.sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n));
+    expect(left).toEqual([0, 0, 0, 0]);
+  });
+
 });
 
 describe("device chains", () => {

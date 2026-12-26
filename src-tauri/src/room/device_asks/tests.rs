@@ -21,6 +21,7 @@ fn world() -> World {
     let (dev, kc) = (Kc::default(), Kc::default());
     let mut h = host_room(dir.path());
     h.room.members = vec![member(ANN, "Ann"), member(BO, "Bo")];
+    *relay.members.borrow_mut() = h.room.members.clone();
     h.use_device_keys(keys(&dev, &kc), 1);
     h.on_frame(hello(), &FakeSous::default(), &relay);
     assert!(h.room.migrated);

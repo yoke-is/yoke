@@ -113,6 +113,22 @@ impl Fake {
     }
 }
 
+/// A server that makes every write and answers it with something Yoke can't read.
+pub(crate) struct Unread(pub std::rc::Rc<Fake>);
+
+impl Server for Unread {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        let said = self.0.ask(method, path, body)?;
+        if method == "GET" {
+            return Ok(said);
+        }
+        Err(Refusal {
+            code: None,
+            why: UNREAD_WRITE.into(),
+        })
+    }
+}
+
 impl Server for Fake {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         let refuse = |code: &str| {
@@ -269,6 +285,12 @@ impl Server for Fake {
                 }
                 self.change(id, body);
                 Ok(json!({ "id": id, "seq": self.task(id)["seq"] }))
+            }
+            // As relay/src/projectLog.ts addTask.
+            ("POST", "/tasks") => {
+                let id = format!("t-{}", self.tasks.borrow().len());
+                self.change(&id, body.unwrap());
+                Ok(json!({ "id": id, "seq": self.events.borrow().len() }))
             }
             ("POST", one) if one.starts_with("/tasks/") && one.ends_with("/comments") => {
                 let id = &one["/tasks/".len()..one.len() - "/comments".len()];
@@ -468,7 +490,7 @@ pub(crate) fn tracker() -> Option<(tempfile::TempDir, Bd)> {
     ])
 }
 
-fn tracker_with(made: &[&[&str]]) -> Option<(tempfile::TempDir, Bd)> {
+pub(crate) fn tracker_with(made: &[&[&str]]) -> Option<(tempfile::TempDir, Bd)> {
     let Some(tool) = std::env::var("PATH").ok().and_then(|p| {
         std::env::split_paths(&p)
             .map(|d| d.join("bd"))
@@ -930,7 +952,7 @@ fn a_whole_tracker_moves_to_a_live_server() {
     let server = Project::new(
         &var("YOKE_LIVE_RELAY"),
         &var("YOKE_LIVE_ROOM"),
-        std::sync::Arc::new(move || Ok(token.clone())),
+        std::sync::Arc::new(move |_| Ok(token.clone())),
     );
     let bd = Bd {
         folder: var("YOKE_LIVE_TRACKER").into(),
@@ -970,7 +992,7 @@ fn an_answer_the_app_cant_read_is_said_in_its_own_words() {
         let server = Project::new(&url, "r1", token());
         assert_eq!(
             board::priority(&server, "p-1", 1),
-            Err("Yoke couldn't read the project server's answer, so it can't tell whether that change was made.".to_string()),
+            Err(crate::bridge::BridgeError::Unconfirmed("Yoke couldn't read the project server's answer, so it can't tell whether that change was made.".into())),
             "{body:?}"
         );
         // A memory says so too, and is still worth asking again: the write's id is run once.
@@ -1025,7 +1047,7 @@ fn a_status_with_no_code_is_still_an_answer_but_a_busy_server_or_a_refused_sign_
     let (server, _) = answering(vec![("401 Unauthorized", r#"{"error":"unauthorized"}"#)]);
     assert_eq!(
         board::priority(&server, "p-1", 1),
-        Err(SIGN_IN_AGAIN.to_string())
+        Err(crate::bridge::BridgeError::Refused(SIGN_IN_AGAIN.into()))
     );
 
     let (server, _) = answering(vec![("404 Not Found", r#"{"error":"no_memory"}"#)]);

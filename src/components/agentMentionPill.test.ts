@@ -18,7 +18,7 @@ const app = {
   showNotice: vi.fn(),
   statusWriter: vi.fn(),
   selectedProject: () => p,
-  state: { role: "host", relayUp: true, joined: null as unknown, projects: [p, imac], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
+  state: { role: "host", relayUp: true, joined: [] as unknown[], projects: [p, imac], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
 };
 vi.mock("../app", () => app);
 const store = new Map<string, string>();

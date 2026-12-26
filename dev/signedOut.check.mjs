@@ -40,7 +40,7 @@ try {
     await page.screenshot({ path: `${out}/3-signing-in${tag}.png` });
     // The mock's sign-in finishes 2.5 s after the click; the card says so long before the 30 s refresh.
     await card('01jamforge').getByText('No data yet').waitFor({ timeout: 6000 });
-    assert.equal(await card('01jamforge').getByRole('button', { name: 'Stop trusting projects' }).count(), 1);
+    assert.equal(await card('01jamforge').getByRole('button', { name: 'Ask before working in each project' }).count(), 1);
     assert.equal(await page.locator('.settings .accounts').getByRole('button', { name: 'Allow' }).count(), 0);
     await page.screenshot({ path: `${out}/5-signed-in${tag}.png` });
   }

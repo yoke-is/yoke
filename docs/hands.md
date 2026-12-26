@@ -6,24 +6,31 @@ acknowledgement does not approve agent work, finish a task or claim the steps
 succeeded. Source task pills open the task in its project. Live agent choices use
 the existing prompt controls, including their fresh-screen and authority checks.
 
-Reply review identifies human-only requests against the current owner's autonomy
-policy. Its bound verdict may add `human_only: {title, steps}` and `urgent: true`.
-Replies to people you invited stay in their conversations. The periodic task
-sweep also reviews open `needs-you` tasks with current comments;
-a label alone does not establish that a person must act. A task is reviewed
-again when its title, description, labels or comments change. Audit-log notes
+An agent's replies and posts are shown as written: nothing reviews them, and none adds
+to this list. What does is a sweep of open `needs-you` tasks with their current comments.
+It sends each task to the project's Concierge as a review ticket, judged against the
+current owner's autonomy policy, which can answer with `human_only: {title, steps}` and
+`urgent: true`: a label alone does not establish that a person must act. A task is
+reviewed again when its title, description, labels or comments change. Audit-log notes
 (comments that start with `Log:` and ask nothing) are left out of the review,
 so a new one doesn't repeat it, and neither does a changed status or claim.
+While a review waits, the sweep reads its task again only once the task's list entry
+changes, and it reads the comments of more than two tasks at once in one tracker call.
 Evidence the reviewer needs belongs in the Unblock itself. Closed or unlabelled
 tasks leave the active list on the next successful sweep. Incomplete scans show
 a status rather than treating the list as fully checked.
 
-Nonurgent reviewed human requests become quiet pointers to the list. Only replies
-explicitly classified with `routine: true` stay readable in Chat without attention badges,
-OS banners or Away iMessage copies. Urgent warnings and required immediate asks
-bypass quiet treatment; ordinary human messages retain their existing behavior.
-If review or checklist storage fails, the human request remains visible in Chat.
+A task marked urgent also shows a warning. The reviewer can offer a corrected Unblock,
+which Yoke asks its author to post; Yoke never writes the comment itself. If a
+checklist item can't be saved, the task stays unchecked and is tried again.
 This is a quality convenience, not an authorization boundary.
+
+Reviews are recorded in `reply-reviews/` before the ticket goes, so a restart doesn't
+send one twice, and an unanswered one is sent once more after 15 minutes. Stop and AI
+Enabled off pause them. `no_reply_review: true` in config.json turns them off.
+
+Earlier versions could hold a reply until a reviewer answered, and asked the person
+here to restore the reviewer. Yoke publishes each such reply and clears its item.
 
 ## Which agent posts notify the host
 
@@ -34,13 +41,25 @@ to iMessage while Away only when it needs the host:
   must act on;
 - it asks a question outside code and quotes, in case its agent left that marker out (a
   failure stated with neither notifies no one);
-- reply review, or Yoke itself, marked it as an urgent warning; or
+- Yoke itself marked it as an urgent warning; or
 - it holds two people's asks that need one reading (`<!-- yoke:one-reading … -->`).
+
+A question an agent asks another agent is none of the host's, marked or not, and neither raises a
+banner nor is copied: one that opens with "For NAME:", where NAME is a project's Concierge, or
+with `@agent,`, `@agent:` or `@agent can you`. It counts as the host's all the same when it
+@-mentions them (`src-tauri/src/addressed.rs`, `src/addressedLogic.ts`).
 
 One that @-mentions them also raises a banner and counts on the badge. Any other post is a
 routine update: it shows in Chat and notifies no one. An ask gets its banner even right after
 another. Answers to the host's own messages and other people's messages notify as before
 (`itemsIn` in `src/attention.ts`, `feedback` in `src-tauri/src/presence.rs`).
+
+While Away, iMessage leaves out one thing the Mac still announces: that an agent's request to
+another agent wasn't delivered, or may not have been. The agents settle that themselves. A copy
+holds the message's own words, never a review status such as "Shown before review."; one a reviewer objected to
+ends by saying so. Two or more
+go as one text with a line each: what the message is about, then what it asks of the host
+(`in_brief` in `src-tauri/src/presence.rs`). When nothing is left, no text goes.
 
 ## When the list opens
 
@@ -53,6 +72,6 @@ Cached items load independently of the bounded source sweep. Stop prevents new
 review work while local reads and reversible acknowledgements remain available.
 
 State and acknowledgement history live in `hands.json` in Yoke's local data
-folder. A candidate's identity includes project, source, text and policy; repeated
-polls do not duplicate it. Only the host's app can read these records over IPC.
+folder. A review's identity includes project, task, text and policy; repeated
+sweeps do not duplicate it. Only the host's app can read these records over IPC.
 Personal details are never placed in a public Board task by this code.

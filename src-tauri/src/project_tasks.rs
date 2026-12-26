@@ -67,6 +67,11 @@ const MADE: &[&str] = &["created_at", "created_by"];
 /// The project server's API for one project.
 pub trait Server {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal>;
+
+    /// The id of the person it is asked as, when that is known.
+    fn person(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Why the server didn't do something: its own code for it (`http_NNN` when it answered with a
@@ -75,6 +80,20 @@ pub trait Server {
 pub struct Refusal {
     pub code: Option<String>,
     pub why: String,
+}
+
+impl Refusal {
+    /// Whether the server answered a write with something Yoke couldn't read, so it has settled
+    /// the write one way or the other and nobody here knows which.
+    pub(crate) fn unread(&self) -> bool {
+        self.code.is_none() && self.why == UNREAD_WRITE
+    }
+
+    /// Whether the server answered and may have done what was asked all the same. A write that got
+    /// no answer at all may have been made too; that one still counts as not made here.
+    pub(crate) fn maybe_done(&self) -> bool {
+        self.unread()
+    }
 }
 
 impl From<Refusal> for String {
@@ -90,6 +109,8 @@ pub(crate) const SIGN_IN_AGAIN: &str =
 /// One project on the relay at `relay`, asked with the signed-in person's token.
 pub struct Project {
     url: String,
+    /// The server `url` is on: the one the token is asked for.
+    relay: String,
     token: crate::relay::Token,
 }
 
@@ -97,19 +118,23 @@ impl Project {
     pub fn new(relay: &str, room: &str, token: crate::relay::Token) -> Project {
         Project {
             url: format!("{}/api/projects/{room}", relay.trim_end_matches('/')),
+            relay: relay.trim_end_matches('/').to_string(),
             token,
         }
     }
 }
 
+/// Said when the server answered a write and its answer couldn't be read.
+pub(crate) const UNREAD_WRITE: &str =
+    "Yoke couldn't read the project server's answer, so it can't tell whether that change was made.";
+
 /// What the person is told when the server answered and its answer couldn't be read. A write may
-/// have been made, so these words don't say it failed; a caller that shows them may put its own
-/// words first (the Board's "Couldn't change …").
+/// have been made, so these words don't say it failed ([`Refusal::maybe_done`]).
 fn unreadable(method: &str) -> &'static str {
     if method == "GET" {
         "Yoke couldn't read the project server's answer. Try again in a moment."
     } else {
-        "Yoke couldn't read the project server's answer, so it can't tell whether that change was made."
+        UNREAD_WRITE
     }
 }
 
@@ -119,6 +144,10 @@ fn retried(status: u16) -> bool {
 }
 
 impl Server for Project {
+    fn person(&self) -> Option<String> {
+        crate::auth::sub_claim(&(self.token)(&self.relay).ok()?)
+    }
+
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         let unasked = |why: String| Refusal { code: None, why };
         let agent = ureq::AgentBuilder::new().timeout(SERVER_TIMEOUT).build();
@@ -133,7 +162,7 @@ impl Server for Project {
         let mut tries = 0;
         loop {
             tries += 1;
-            let token = (self.token)().map_err(unasked)?;
+            let token = (self.token)(&self.relay).map_err(unasked)?;
             let request = agent
                 .request(method, &format!("{}{path}", self.url))
                 .set("Authorization", &format!("Bearer {token}"));
@@ -1053,9 +1082,11 @@ pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
     if !crate::relay::trusted(&saved.relay, &crate::relay::base()) {
         return Err(crate::rooms::UNTRUSTED.into());
     }
-    let token: crate::relay::Token =
-        std::sync::Arc::new(|| crate::auth::access_token().map_err(|e| e.to_string()));
-    Ok(Project::new(&saved.relay, &saved.room, token))
+    Ok(Project::new(
+        &saved.relay,
+        &saved.room,
+        crate::relay::clerk_token(),
+    ))
 }
 
 /// Saves `text` under `key` on the project server for `agent` (none for the person signed in), or

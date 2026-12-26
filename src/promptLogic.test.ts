@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { answerFailed, closedOnItsOwn, promptCandidates, waitingWhy } from "./promptLogic";
-import { statusLight } from "./agentLogic";
+import { answerFailed, promptCandidates, waitingWhy } from "./promptLogic";
+import { agentColor, colorWhy, heldLine, statusLight } from "./agentLogic";
 
 const a = (name: string, role: string, state: string, blocked: unknown = null) => ({ name, role, state, blocked });
 
@@ -47,6 +47,15 @@ describe("agent prompts", () => {
     expect(statusLight(other, null, { waiting: ["Bea"], waitingAgents: ["eng1"] })).toEqual({ color: "red", why: "1 agent is blocked; Bea is waiting on you" });
   });
 
+  it("counts an agent whose prompt the lead has as neither blocked on you nor fine", () => {
+    const held = [a("sous", "sous", "busy"), a("eng1", "eng", "busy", { reason: "Claude blocked, needs approval: Bash" })];
+    expect(statusLight(held, null, { leadAgents: ["eng1"], inProgress: 2 })).toEqual({ color: "amber", why: "2 tasks are in progress; 1 agent is working; 1 agent waits on the lead's answer" });
+    expect(heldLine(held[1], false, true)).toBe("Waits on the lead's answer to its permission prompt");
+    expect(agentColor(held[1], { lead: true })).toBe("amber");
+    expect(colorWhy({ ...held[1], active: null }, { lead: true })).toBe("waiting on the lead's answer");
+    expect(agentColor(held[1])).toBe("red");
+  });
+
   it("doesn't count an agent whose only prompt is an optional tip as blocked", () => {
     const tip = [a("sous", "sous", "busy"), a("eng1", "eng", "busy", { reason: "Claude blocked, needs approval: Bash" })];
     expect(statusLight(tip, null, { tipAgents: ["eng1"] })).toEqual({ color: "amber", why: "1 agent is working; 1 agent is at an optional tip" });
@@ -62,13 +71,5 @@ describe("answer failures", () => {
     expect(answerFailed("failed", "command failed: kitchen press: expected text not found", "Dragon")).toBe("Nothing was pressed: Dragon's question had changed or left its screen before the answer reached it.");
     expect(answerFailed("failed", "error: unexpected argument '--expect'", "Dragon")).toBe("Couldn't answer Dragon (error: unexpected argument '--expect').");
     expect(answerFailed("invalid", "Pick one of the options.", "Dragon")).toBe("Pick one of the options.");
-  });
-});
-
-describe("prompts that closed on their own", () => {
-  it("name each agent once, in one sentence", () => {
-    expect(closedOnItsOwn(["Dragon"])).toBe("Dragon's question closed without an answer from here: it was answered in its terminal, or is no longer needed.");
-    expect(closedOnItsOwn(["Dragon", "Lark"])).toBe("Dragon and Lark's questions closed without an answer from here: they were answered in their terminals, or are no longer needed.");
-    expect(closedOnItsOwn(["Dragon", "Lark", "Bea"])).toBe("Dragon, Lark and Bea's questions closed without an answer from here: they were answered in their terminals, or are no longer needed.");
   });
 });

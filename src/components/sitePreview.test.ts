@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 import { open } from "@tauri-apps/plugin-dialog";
-import { checksNotice, previewSection, reloadPreview, sitePreview, unlistedSection, type HeadChecks, type Preview, readAccess, setAccess } from "./sitePreview";
+import { checksNotice, noteDeployed, onPreviewChange, previewSection, reloadPreview, sitePreview, unlistedSection, type HeadChecks, type Preview, readAccess, setAccess } from "./sitePreview";
 
 /** Pick `value` in the section's Access menu, as a person does. */
 function pick(view: HTMLElement, value: string): HTMLSelectElement {
@@ -18,7 +18,7 @@ it("asks before a preview goes public, and claims nothing until it has", () => {
   const draw = () => previewSection(s, vi.fn(), vi.fn(), null, vi.fn(), changed, open)!;
   const answer = (label: string) => [...draw().querySelectorAll<HTMLButtonElement>(".ask-public button")].find((b) => b.textContent === label)!.click();
   const view = draw();
-  expect(view.textContent).toContain("Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it.");
+  expect(view.textContent).toContain("Permissioned: only signed-in project members, and anyone who used a link from Use, can open it.");
   expect(pick(view, "public").value).toBe("permissioned");
   expect(changed).not.toHaveBeenCalled();
   expect(draw().querySelector(".ask-public")!.textContent).toContain("Once public, anyone with the link can open it.");
@@ -102,7 +102,7 @@ it("says a Worker project's static site goes without its Worker where the relay 
 it("says what Deploy again sends for a live Worker project, after who can open it", () => {
   const live = { local: true, live: "https://example.workers.dev", can_roll_back: true } as const;
   const worker = previewSection({ ...idle, value: { ...live, site: "public", worker: "wrangler.jsonc", access: "permissioned", pack: { state: "live", paid_until: null, price_credits: 5 } } }, vi.fn(), vi.fn())!;
-  expect(worker.textContent).toContain("Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it. Deploy again builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it with public/.");
+  expect(worker.textContent).toContain("Permissioned: only signed-in project members, and anyone who used a link from Use, can open it. Deploy again builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it with public/.");
   const without = previewSection({ ...idle, value: { ...live, site: "public", without_worker: "wrangler.toml", access: "public", pack: { state: "live", paid_until: null, price_credits: 5 } } }, vi.fn(), vi.fn())!;
   expect(without.textContent).toContain("Public: anyone with the address can open it. Deploy again publishes public/ without the Worker in wrangler.toml: Yoke's server can't host a project's own Worker yet.");
   // A preview that is down or paused is brought back by Deploy again too, so it says the same.
@@ -142,6 +142,8 @@ it("deploys once, shows the new address, and shows the relay's reason when refus
   sitePreview(p);
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("site_deploy_state", { id: "site-one" }));
   await vi.waitFor(() => expect(sitePreview(p)).not.toBeNull());
+  const changed: string[] = [];
+  onTestFinished(onPreviewChange((id) => changed.push(id)));
   const btn = sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!;
   btn.click(); btn.click();
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector(".deploy-live")?.textContent).toBe("ydp-2.yoke-is.workers.dev"));
@@ -153,6 +155,7 @@ it("deploys once, shows the new address, and shows the relay's reason when refus
   vi.mocked(call).mockRejectedValue({ kind: "stopped", message: "Everything is stopped. Resume to deploy a preview." });
   sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("Everything is stopped. Resume to deploy a preview."));
+  expect(changed, "told after each deploy: published, refused and failed").toEqual(["site-one", "site-one", "site-one"]);
 });
 it("after a deploy, says what the next one sends from the fresh read, not the first", async () => {
   const p = { id: "site-plan" } as Project;
@@ -169,6 +172,57 @@ it("after a deploy, says what the next one sends from the fresh read, not the fi
   await vi.waitFor(() => expect(reads).toBe(2));
   await vi.waitFor(() => expect(sitePreview(p)!.textContent).toContain("Deploy again builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it with public/."));
   expect(sitePreview(p)!.textContent).not.toContain("without the Worker");
+});
+
+it("reads a preview again after Resume, so a card read while stopped doesn't keep saying so", async () => {
+  const { resumed, stopped: stopAll } = await import("../stopSignal");
+  stopAll();
+  const p = { id: "site-stopped" } as Project;
+  let stopped = true;
+  vi.mocked(call).mockImplementation(async (cmd: string) => cmd === "site_deploy_state"
+    ? stopped
+      ? { local: true, site: null, worker: null, refused: "Everything is stopped. Resume to check whether Yoke's server can host this project's Worker.", live: null }
+      : { local: true, site: "", worker: "wrangler.jsonc", live: null }
+    : null);
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)!.textContent).toContain("Everything is stopped. Resume to check whether Yoke's server can host this project's Worker."));
+  expect(sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(true);
+  stopped = false;
+  resumed();
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)!.textContent).toContain("Builds the Worker in wrangler.jsonc with the project's own wrangler, then publishes it. New previews are Permissioned."));
+  expect(sitePreview(p)!.textContent).not.toContain("Everything is stopped");
+  expect(sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false);
+});
+
+it("reads a picked product folder again after Resume, keeping the line until the answer comes", async () => {
+  const { resumed, stopped: stopAll } = await import("../stopSignal");
+  stopAll();
+  const p = { id: "product-stopped", name: "Yoke", folder: "/code/yoke" } as Project;
+  const STOPPED = "Everything is stopped. Resume to check what a folder deploys.";
+  let reads = 0;
+  let plan: () => Promise<unknown> = () => Promise.reject({ kind: "stopped", message: STOPPED });
+  vi.mocked(call).mockImplementation((cmd: string) => cmd === "site_product_plan" ? (reads += 1, plan()) : Promise.resolve({ local: true, site: "dist", live: null, products: [] }));
+  const form = () => sitePreview(p)?.querySelector<HTMLFormElement>(".deploy-product-form");
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-add-product")).toBeTruthy());
+  sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-add-product")!.click();
+  // A Resume while no folder is picked leaves nothing to read again.
+  resumed();
+  stopAll();
+  vi.mocked(open).mockResolvedValueOnce("/code/yoke/apps/web");
+  form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
+  await vi.waitFor(() => expect(form()!.textContent).toContain(STOPPED));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(reads, "one read for one pick").toBe(1);
+  let answer: (v: unknown) => void = () => {};
+  plan = () => new Promise((resolve) => { answer = resolve; });
+  resumed();
+  await vi.waitFor(() => { form(); expect(reads).toBe(2); });
+  expect(form()!.textContent).toContain(STOPPED);
+  answer({ site: "apps/web", worker: null, refused: null, without_worker: null });
+  await vi.waitFor(() => expect(form()!.textContent).toContain("Publishes apps/web/."));
+  expect(form()!.textContent).not.toContain(STOPPED);
+  expect(reads, "read once for one Resume").toBe(2);
 });
 it("says how many files the deploy skipped, and which", () => {
   const live = { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev" };
@@ -305,6 +359,8 @@ it("keeps the picked name and folder after a refusal and shows the product after
       pack: { state: "none", price_credits: 5, paid_until: null }, products: deployed ? [named] : [],
     };
   });
+  const changed: string[] = [];
+  onTestFinished(onPreviewChange((id) => changed.push(id)));
   const go = () => sitePreview(p)?.querySelector<HTMLButtonElement>(".deploy-add-product");
   const form = () => sitePreview(p)?.querySelector<HTMLFormElement>(".deploy-product-form");
   await vi.waitFor(() => expect(go()).toBeTruthy());
@@ -325,6 +381,7 @@ it("keeps the picked name and folder after a refusal and shows the product after
   form()!.dispatchEvent(new Event("submit", { cancelable: true }));
   await vi.waitFor(() => expect(sitePreview(p)?.querySelector('section[aria-label="Metrics"] .deploy-live')?.getAttribute("href")).toBe("https://named.example.test"));
   expect(form()).toBeNull();
+  expect(changed, "told after the refused try and the one that published").toEqual([p.id, p.id]);
 });
 
 it.each([["down", false], ["down", true], ["paused", false], ["paused", true]] as const)("stops calling a preview %s once it is deployed again (read after it fails: %s)", async (state, fails) => {
@@ -456,6 +513,8 @@ it("shows a preview the relay has up but this Mac never logged, and takes it dow
     }
     return null;
   });
+  const changed: string[] = [];
+  onTestFinished(onPreviewChange((id) => changed.push(id)));
   const section = () => sitePreview(p)?.querySelector<HTMLElement>(".deploy-unlisted");
   await vi.waitFor(() => expect(section()).toBeTruthy());
   expect(section()!.getAttribute("aria-label")).toBe("Product missing from this Mac: ydp-lost.example.test");
@@ -471,6 +530,7 @@ it("shows a preview the relay has up but this Mac never logged, and takes it dow
   section()!.querySelector<HTMLButtonElement>(".deploy-take-down")!.click();
   await vi.waitFor(() => expect(section()).toBeNull());
   expect(call).toHaveBeenCalledWith("site_take_down", { id: lost.id, unlisted: true });
+  expect(changed, "told after each try").toEqual([lost.id, lost.id, lost.id]);
 });
 
 it("tells the owner how to keep their project's own preview when it went missing", () => {
@@ -483,4 +543,113 @@ it("tells the owner how to keep their project's own preview when it went missing
   expect(button({ busy: true }).disabled).toBe(true);
   expect(button(undefined, true).disabled, "while the project deploys").toBe(true);
   expect(button().disabled).toBe(false);
+});
+
+it("shows a deploy made from an epic's panel once the tab is drawn again", async () => {
+  const p = { id: "epic-deployed", name: "Yoke", folder: "/code/yoke" } as Project;
+  const url = "https://ydp-epic.example.test";
+  let live = false;
+  vi.mocked(call).mockImplementation(async () => ({ local: true, site: "dist", live: live ? url : null, access: "permissioned", pack: { state: live ? "live" : "none", price_credits: 5, paid_until: null } }));
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-site")?.textContent).toBe("Deploy preview"));
+  live = true;
+  noteDeployed(p.id);
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-live")?.getAttribute("href")).toBe(url));
+  expect(sitePreview(p)?.querySelector(".deploy-site")?.textContent).toBe("Deploy again");
+});
+
+it("shows an outside deploy even when the tab's read was already on its way", async () => {
+  const p = { id: "epic-deployed-mid-read", name: "Yoke", folder: "/code/yoke" } as Project;
+  const url = "https://ydp-epic-mid.example.test";
+  const before = { local: true, site: "dist", live: null, access: "permissioned", pack: { state: "none", price_credits: 5, paid_until: null } };
+  let first!: (v: unknown) => void;
+  let reads = 0;
+  vi.mocked(call).mockImplementation(async () => {
+    reads += 1;
+    if (reads === 1) return before;
+    if (reads === 2) return new Promise((resolve) => { first = resolve; });
+    return { ...before, live: url, pack: { state: "live", price_credits: 5, paid_until: null } };
+  });
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-site")?.textContent).toBe("Deploy preview"));
+  // Refresh starts a read that answers only after the deploy below.
+  reloadPreview(p);
+  await vi.waitFor(() => expect(reads).toBe(2));
+  noteDeployed(p.id);
+  await vi.waitFor(() => expect(reads).toBe(3));
+  first(before);
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-live")?.getAttribute("href")).toBe(url));
+});
+
+it("says what a picked product folder deploys, a Worker's build included, and only for the folder picked last", async () => {
+  const p = { id: "worker-product", name: "Yoke", folder: "/code/yoke" } as Project;
+  const answers = new Map<string, (v: unknown) => void>();
+  vi.mocked(call).mockImplementation((cmd: string, args?) => {
+    if (cmd === "site_product_plan") return new Promise(resolve => answers.set(String(args?.folder), resolve));
+    return Promise.resolve({ local: true, site: "dist", live: null, pack: { state: "none", price_credits: 5, paid_until: null }, products: [] });
+  });
+  const form = () => sitePreview(p)?.querySelector<HTMLFormElement>(".deploy-product-form");
+  const choose = async (folder: string) => {
+    vi.mocked(open).mockResolvedValueOnce(folder);
+    form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
+    await vi.waitFor(() => expect(answers.has(folder)).toBe(true));
+  };
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-add-product")).toBeTruthy());
+  sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-add-product")!.click();
+  await choose("/code/yoke/apps/web");
+  // Not read yet: nothing is claimed about what goes.
+  expect(form()!.textContent).toContain("New previews are Permissioned. Costs 5 credits");
+  expect(form()!.textContent).not.toContain("Publishes");
+  await choose("/code/yoke/apps/api");
+  answers.get("/code/yoke/apps/web")!({ site: "apps/web", worker: null, refused: null, without_worker: null });
+  await Promise.resolve();
+  expect(form()!.textContent).not.toContain("Publishes apps/web/");
+  answers.get("/code/yoke/apps/api")!({ site: "apps/api/public", worker: "wrangler.toml", refused: null, without_worker: null });
+  await vi.waitFor(() => expect(form()!.textContent).toContain("Builds the Worker in wrangler.toml with the project's own wrangler, then publishes it with apps/api/public/. New previews are Permissioned. Costs 5 credits"));
+  expect(call).toHaveBeenCalledWith("site_product_plan", { id: p.id, folder: "/code/yoke/apps/api" });
+  vi.mocked(call).mockImplementation((cmd: string) => cmd === "site_product_plan"
+    ? Promise.reject({ kind: "invalid", message: "Yoke never publishes from a folder called secrets. Pick another." })
+    : Promise.resolve({ local: true, site: "dist", live: null, products: [] }));
+  vi.mocked(open).mockResolvedValueOnce("/code/yoke/secrets");
+  form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
+  await vi.waitFor(() => expect(form()!.textContent).toContain("Yoke never publishes from a folder called secrets. Pick another."));
+  expect(form()!.textContent).not.toContain("Builds the Worker");
+  // Picking the same folder again reads it again: after a Resume, a sign-in or a build.
+  vi.mocked(call).mockImplementation((cmd: string) => cmd === "site_product_plan"
+    ? Promise.reject({ kind: "stopped", message: "Everything is stopped. Resume to check what a folder deploys." })
+    : Promise.resolve({ local: true, site: "dist", live: null, products: [] }));
+  vi.mocked(open).mockResolvedValueOnce("/code/yoke/apps/api");
+  form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
+  await vi.waitFor(() => expect(form()!.textContent).toContain("Everything is stopped. Resume to check what a folder deploys."));
+  const plan = (answer: () => Promise<unknown>) => vi.mocked(call).mockImplementation((cmd: string) => cmd === "site_product_plan"
+    ? answer() : Promise.resolve({ local: true, site: "dist", live: null, products: [] }));
+  plan(() => Promise.resolve({ site: "apps/api/public", worker: "wrangler.toml", refused: null, without_worker: null }));
+  vi.mocked(open).mockResolvedValueOnce("/code/yoke/apps/api");
+  form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
+  await vi.waitFor(() => expect(form()!.textContent).toContain("Builds the Worker in wrangler.toml"));
+  await vi.waitFor(() => expect(form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.disabled).toBe(false));
+  // Refresh reads the picked folder again too.
+  plan(() => Promise.reject({ kind: "stopped", message: "Everything is stopped. Resume to check what a folder deploys." }));
+  reloadPreview(p);
+  await vi.waitFor(() => expect(form()!.textContent).toContain("Everything is stopped. Resume to check what a folder deploys."));
+  let answer: (v: unknown) => void = () => {};
+  plan(() => new Promise(resolve => { answer = resolve; }));
+  reloadPreview(p);
+  // Until the answer comes, the line read before stays.
+  expect(form()!.textContent).toContain("Everything is stopped. Resume to check what a folder deploys.");
+  answer({ site: "apps/api/public", worker: "wrangler.toml", refused: null, without_worker: null });
+  await vi.waitFor(() => expect(form()!.textContent).toContain("Builds the Worker in wrangler.toml"));
+  // Two reads of one folder: the earlier answer, arriving last, doesn't replace the later one.
+  const held: ((v: unknown) => void)[] = [];
+  vi.mocked(call).mockImplementation((cmd: string) => cmd === "site_product_plan"
+    ? new Promise(resolve => held.push(resolve))
+    : Promise.resolve({ local: true, site: "dist", live: null, products: [] }));
+  for (const n of [1, 2]) {
+    vi.mocked(open).mockResolvedValueOnce("/code/yoke/apps/web");
+    form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
+    await vi.waitFor(() => expect(held).toHaveLength(n));
+  }
+  held[1]({ site: "apps/web", worker: null, refused: null, without_worker: null });
+  await vi.waitFor(() => expect(form()!.textContent).toContain("Publishes apps/web/."));
+  held[0]({ site: null, worker: null, refused: "No site here.", without_worker: null });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(form()!.textContent).toContain("Publishes apps/web/.");
 });

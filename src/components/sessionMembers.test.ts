@@ -24,7 +24,7 @@ const app = {
   call,
   render: vi.fn(),
   showNotice: vi.fn(),
-  state: { role: "host", joined: null as { room: string } | null },
+  state: { role: "host", joined: [] as { room: string }[] },
 };
 vi.mock("../app", () => app);
 
@@ -41,7 +41,7 @@ describe("connected sessions", () => {
     unreachable = false;
     stopped = false;
     app.state.role = "host";
-    app.state.joined = null;
+    app.state.joined = [];
     document.body.replaceChildren();
   });
   const load = () => import("./sessionMembers");
@@ -63,7 +63,8 @@ describe("connected sessions", () => {
     await settle();
     expect(call).toHaveBeenCalledWith("session_connect", { id: "p", name: "Dragon" });
     expect(call).toHaveBeenCalledWith("session_launch", { project: "p", name: "Dragon" });
-    expect(form.querySelector(".hire-status")!.textContent).toContain("Connected Dragon.");
+    // In the open project, whose panel is beside it, it doesn't say where to look.
+    expect(form.querySelector(".hire-status")!.textContent).toBe("Connected Dragon. Agents in this project can address it as @Dragon. Undo");
     const lines = () => [...form.querySelectorAll("code")].map((el) => el.textContent);
     const helper = "/Applications/Ada'\\''s Yoke.app/Contents/MacOS/yoke-session";
     expect(lines()).toEqual([`claude mcp add --transport stdio 'yoke-p-dragon' -- '${helper}' --project 'p' --name 'Dragon'`]);
@@ -84,6 +85,19 @@ describe("connected sessions", () => {
     expect(call).toHaveBeenCalledWith("session_disconnect", { id: "p", name: "Dragon" });
     expect(form.querySelector(".hire-status")!.textContent).toBe("Disconnected Dragon.");
     expect(lines()).toEqual([]);
+  });
+
+  it.each([
+    ["a Mac", { name: "Pool House iMac", remote_agent: true }, "Connected Dragon. Agents on Pool House iMac can address it as @Dragon. To find it again, choose Open its chat in the ⋯ menu beside Pool House iMac in the Agents panel. That chat’s Agents panel lists it under Sessions. Undo"],
+    ["a project kept there", { name: "Shop", remote_agent: false }, "Connected Dragon. Agents in Shop can address it as @Dragon. To find it again, open Shop from the sidebar. Its Agents panel lists it under Sessions. Undo"],
+  ])("says where a session on another Mac is listed: %s", async (_, project, said) => {
+    const { connectSessionForm } = await load();
+    const form = connectSessionForm({ ...p, id: "r", kitchen: { host: "studio", name: "yoke" }, ...project }, true);
+    document.body.append(form);
+    form.querySelector("input")!.value = "Dragon";
+    form.requestSubmit();
+    await settle();
+    expect(form.querySelector(".hire-status")!.textContent).toBe(said);
   });
 
   it("shows the setup again from an existing session and names the remote Mac", async () => {
@@ -226,7 +240,7 @@ describe("connected sessions", () => {
 
   it("offers setup only in the owned project when the Mac also joined a project", async () => {
     const { sessionGroup } = await load();
-    app.state.joined = { room: "other" };
+    app.state.joined = [{ room: "other" }];
     const joined = { ...p, id: "other" };
     connected = [{ name: "Dragon", by: "Me", at: 1 }];
     expect(sessionGroup(joined, vi.fn())).toBeNull();

@@ -85,6 +85,16 @@ fn refusal(p: &crate::asks::Prompt) -> Option<&str> {
         .map(String::as_str)
 }
 
+/// Whether `cook` is on another Mac and stopped at a prompt, where a message to it would have
+/// [`prepare`] press or say something. An error when its screen can't be read. Presses nothing itself.
+pub(crate) fn at_prompt(b: &KitchenBridge, p: &Project, cook: &str) -> Result<bool> {
+    if p.kitchen.host == LOCAL {
+        return Ok(false);
+    }
+    let screen = crate::agents::peek(b, p, cook, false)?;
+    Ok(screen.state == "blocked" || crate::asks::prompt(&screen.lines).is_some())
+}
+
 /// Returns true only when a prompt was actually declined and then disappeared.
 /// A changed prompt, an unreadable screen or a failed keypress prevents delivery.
 pub(crate) fn prepare(

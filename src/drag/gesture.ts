@@ -11,8 +11,11 @@ import { pngViewerActions } from "../components/pngViewerActions";
 import { startSelectionVideo } from "../components/selectionVideo";
 import { toast } from "../components/toast";
 import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
+import { topLayer } from "../components/modal";
 import { h } from "../dom";
+import { HOST_ONLY, repeatsHostOnly } from "../imessageLogic";
 import type { Project } from "../logic";
+import { chat } from "../chat";
 import { openPopover, type Popover } from "./popover";
 import { setAskAbout } from "./askAbout";
 import { attachQuestionImage } from "./questionImage";
@@ -26,10 +29,26 @@ function inAskScope(el: Element | null, project: string | null): boolean {
     el?.closest<HTMLElement>("[data-ask-project]")?.dataset.askProject === project);
 }
 
-/** What the box covers, read from the stamped elements (clipped to what's scrolled into view). */
+/** Whether `text` repeats a message only the host sees: many views draw a thread's words. */
+const hostOnlyWords = (text: string): boolean => [...chat.threads.values()].some((events) => repeatsHostOnly(events, text));
+
+/** A row of a thread, which `HOST_ONLY` marks when only the host sees it. */
+const CHAT_ROW = ".msg[data-msg]";
+
+/** Whether words selected in the window include some only the host sees. A chat row is marked when
+ *  it is theirs alone, so words within one row that isn't are what anyone there can read. */
+function selectsHostOnly(origin: Element | null, text: string): boolean {
+  if (origin?.closest(`[${HOST_ONLY}]`)) return true;
+  const selection = window.getSelection();
+  if ([...(origin?.querySelectorAll(`[${HOST_ONLY}]`) ?? [])].some((el) => selection?.containsNode(el, true))) return true;
+  return !origin?.closest(CHAT_ROW) && hostOnlyWords(text);
+}
+
+/** What the box covers, read from the stamped elements (clipped to what's scrolled into view). Under
+ *  an open dialog the rest of the window is out of reach, so only what the dialog shows counts. */
 export function collect(sel: Rect): YokeContext[] {
   const candidates: { rect: Rect; ctx: YokeContext }[] = [];
-  for (const el of document.querySelectorAll(`[${CONTEXT_ATTR}]`)) {
+  for (const el of topLayer().querySelectorAll(`[${CONTEXT_ATTR}]`)) {
     if (el.closest(".yk-pop, .yk-copy") || !inAskScope(el, state.selected)) continue;
     const ctx = readContext(el);
     if (!ctx || (ctx.kind === "project" && ctx.id !== state.selected && guestHere())) continue;
@@ -42,9 +61,9 @@ export function collect(sel: Rect): YokeContext[] {
  * Visible text under the box, for a box that covers no described element. A text node
  * counts whole when any of its lines meets the box (the prompt is clipped to MAX_TEXT).
  */
-function visibleText(sel: Rect): string {
+function visibleText(sel: Rect, max?: number, skip?: string, within: Element = topLayer()): string {
   const runs: { text: string; rects: Rect[] }[] = [];
-  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const walk = document.createTreeWalker(within, NodeFilter.SHOW_TEXT);
   // Each parent's visible box, or null when it is hidden or nowhere near the selection.
   const clips = new Map<Element, Rect | null>();
   const clipOf = (parent: Element): Rect | null => {
@@ -57,7 +76,7 @@ function visibleText(sel: Rect): string {
   };
   for (let n = walk.nextNode(); n; n = walk.nextNode()) {
     const parent = n.parentElement;
-    if (!parent || !inAskScope(parent, state.selected) || !n.textContent?.trim()) continue;
+    if (!parent || !inAskScope(parent, state.selected) || !n.textContent?.trim() || (skip && parent.closest(skip))) continue;
     const c = clipOf(parent);
     if (!c) continue;
     const range = document.createRange();
@@ -65,18 +84,25 @@ function visibleText(sel: Rect): string {
     const rects = [...range.getClientRects()].map((b) => ({ left: Math.max(b.left, c.left), top: Math.max(b.top, c.top), right: Math.min(b.right, c.right), bottom: Math.min(b.bottom, c.bottom) }));
     runs.push({ text: n.textContent, rects });
   }
-  return textUnder(runs, sel);
+  return textUnder(runs, sel, max);
 }
 
-/** Show a capture error where the person drew the box, then clear it. */
-function captureFailed(box: HTMLElement) {
+/** Whether the box covers something only the host sees: its words or its picture would go in a
+ *  message without what says they're private. The picture shows what is behind an open dialog too. */
+function coversHostOnly(sel: Rect): boolean {
+  const rows = [...document.querySelectorAll(`[${HOST_ONLY}]`)].map(visibleRect);
+  return rows.some((r) => r.right > r.left && r.bottom > r.top && intersects(r, sel)) || hostOnlyWords(visibleText(sel, Infinity, CHAT_ROW, document.body));
+}
+
+/** Say why nothing came of the box, where the person drew it, then clear it. */
+function captureFailed(box: HTMLElement, why = "Couldn't capture the selection") {
   box.classList.add("capture-failed");
   box.removeAttribute("aria-hidden");
   const note = h("span", { class: "yk-box-note", role: "status" });
   box.append(note);
-  document.body.append(box);
+  topLayer().append(box);
   // A live region is read out when its text changes, not when it arrives with it.
-  setTimeout(() => (note.textContent = "Couldn't capture the selection"), 0);
+  setTimeout(() => (note.textContent = why), 0);
   setTimeout(() => box.remove(), 1600);
 }
 
@@ -118,7 +144,7 @@ export function installDragToChat(): void {
 
   installTextSelection((text, rect, origin) => {
     const project = selectedProject();
-    if (!project || !inAskScope(origin, project.id)) return null;
+    if (!project || !inAskScope(origin, project.id) || selectsHostOnly(origin, text)) return null;
     const block = contextBlock([{ kind: "region", text }], where());
     return () => {
       if (selectedProject()?.id !== project.id || !inAskScope(origin, project.id)) return;
@@ -131,11 +157,12 @@ export function installDragToChat(): void {
   }, (text, origin) => {
     const project = selectedProject();
     // Words from one message of the project's thread, not from the composer or a board.
-    if (!project || state.view !== "chat" || !origin?.closest(".msg[data-msg]")) return null;
+    const message = origin?.closest<HTMLElement>(".msg[data-msg]")?.dataset.msg;
+    if (!project || state.view !== "chat" || !message || selectsHostOnly(origin, text)) return null;
     // Loaded when used: the composer brings the whole chat with it.
     return () => {
       void import("../components/composer").then(({ replyQuoting }) => {
-        if (selectedProject()?.id === project.id && state.view === "chat") replyQuoting(project, text);
+        if (selectedProject()?.id === project.id && state.view === "chat") replyQuoting(project, text, message.split("#")[0]);
       }, (e) => console.warn("quote reply: the composer didn't load", e));
     };
   });
@@ -155,9 +182,10 @@ export function installDragToChat(): void {
     };
     if (sel.right <= sel.left || sel.bottom <= sel.top) return false;
     // Read now: what the control says when the person pressed, not after the box is drawn.
-    const items = collect(sel);
-    const picked = selectionFor(items, items.length ? "" : visibleText(sel));
-    const block = contextBlock(picked.length ? picked : [{ kind: "region", text: control.textContent?.replace(/\s+/g, " ").trim() || "A control in the Yoke window" }], where());
+    const hidden = coversHostOnly(sel);
+    const items = hidden ? [] : collect(sel);
+    const picked = selectionFor(items, hidden || items.length ? "" : visibleText(sel));
+    const block = contextBlock(picked.length ? picked : [{ kind: "region", text: (hidden && (control.closest(`[${HOST_ONLY}]`) || hostOnlyWords(control.textContent ?? "")) ? "" : control.textContent?.replace(/\s+/g, " ").trim()) || "A control in the Yoke window" }], where());
     const { view, mode } = state;
     const outline = h("div", { class: "yk-box yk-box-help", "aria-hidden": "true" });
     outline.style.left = `${sel.left}px`;
@@ -165,7 +193,7 @@ export function installDragToChat(): void {
     outline.style.width = `${sel.right - sel.left}px`;
     outline.style.height = `${sel.bottom - sel.top}px`;
     outline.style.setProperty("--yk-help-ms", `${HELP_BOX_MS}ms`);
-    document.body.append(outline);
+    topLayer().append(outline);
     drawing = outline;
     window.setTimeout(() => {
       if (drawing === outline) drawing = null;
@@ -202,6 +230,7 @@ export function installDragToChat(): void {
   }
 
   async function showSelection(p: Project, sel: Rect, outline: HTMLElement) {
+    if (coversHostOnly(sel)) return captureFailed(outline, "Only you see some of this, so it can't go in a message");
     const items = collect(sel);
     const picked = selectionFor(items, items.length ? "" : visibleText(sel));
     const location = where();
@@ -228,7 +257,7 @@ export function installDragToChat(): void {
         if (!current || !stillHere()) return;
         const attachment = shown === picture ? undefined : (text: string) => attachQuestionImage(current, text, name, shown);
         if (block === null && !attachment) return;
-        if (rect.left < window.innerWidth && rect.top < window.innerHeight) document.body.append(outline);
+        if (rect.left < window.innerWidth && rect.top < window.innerHeight) topLayer().append(outline);
         const context = block ?? contextBlock([{ kind: "region", text: "Image of the annotated selection" }], location);
         const pop = openPopover(current, rect, context, () => {
           outline.remove();
@@ -282,7 +311,7 @@ export function installDragToChat(): void {
       if (!box) {
         if (!isDrag(start, at)) return;
         box = h("div", { class: "yk-box", "aria-hidden": "true" });
-        document.body.append(box);
+        topLayer().append(box);
         document.documentElement.classList.add("yk-dragging");
       }
       window.getSelection()?.removeAllRanges();
