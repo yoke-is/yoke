@@ -133,9 +133,10 @@ async function run(engine, who) {
       await page.setViewportSize({ width, height: 860 });
       await page.waitForTimeout(300);
       const t = await panel.boundingBox();
-      // It leaves 64px of the chat showing, which at 600 is a little less than it takes elsewhere.
+      // It leaves at least 64px of the chat showing, which at 600 makes it a little narrower. An
+      // invited person's window that narrow shows it on its own.
       const chat = t.x - (await page.locator('main').boundingBox()).x;
-      assert.ok((t.width >= 380 || Math.abs(chat - 64) <= 1) && t.width >= 370 && Math.abs(t.x + t.width - width) <= 1, `readable at ${width} (${JSON.stringify({ t, chat })})`);
+      assert.ok((who === 'guest' && width === 600 ? t.width === 600 : chat >= 63) && t.width >= (width === 600 ? 370 : 380) && Math.abs(t.x + t.width - width) <= 1, `readable at ${width} (${JSON.stringify({ t, chat })})`);
       assert.ok(await panel.locator('.composer-wrap').isVisible());
       await shot(`at-${width}`);
     }
