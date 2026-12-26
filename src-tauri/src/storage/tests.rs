@@ -679,6 +679,28 @@ fn a_copy_saved_just_before_a_crash_is_acknowledged_with_its_link_and_then_clean
 }
 
 #[test]
+fn an_archive_keeps_up_when_the_links_were_already_moved_out_of_this_macs_log() {
+    let (url, files, _) = folder();
+    let old = bot_line("bot", &format!("Open it: {LINK} {}", "x".repeat(70_000)));
+    let late = bot_line("bot", &format!("And {LINK}"));
+    let log = format!("{old}{late}");
+    let (tmp, store) = archived(url, &log, Some(old.len()));
+    // The second batch was saved just before a crash, so the checkpoint doesn't count it.
+    for (offset, batch) in [(0, &old), (old.len(), &late)] {
+        files.lock().unwrap().insert(at(offset), batch.clone());
+    }
+    crate::help_tickets::clean_threads(tmp.path());
+    archive(&store, "T", &|| false).unwrap();
+    let kept: String = files.lock().unwrap().values().cloned().collect();
+    assert!(!kept.contains("yoke.is/support"));
+    let local = std::fs::read_to_string(tmp.path().join("threads/T.jsonl")).unwrap();
+    assert!(kept == local, "the archive holds what this Mac's log does");
+    let checkpoint = tmp.path().join("chat-archive/T.json");
+    let copied = crate::store::read_json::<usize>(&checkpoint).unwrap();
+    assert_eq!(copied, Some(log.len()));
+}
+
+#[test]
 fn an_archive_that_isnt_this_macs_log_is_never_written_over() {
     let (url, files, asked) = folder();
     let help = bot_line("bot", &format!("Open it: {LINK}"));
