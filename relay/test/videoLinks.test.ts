@@ -415,6 +415,20 @@ describe("ending a video link", () => {
     await runInDurableObject(p.stub, async (_, s) => expect(await s.storage.getAlarm()).not.toBeNull());
   });
 
+  it("closes one on its 90th day even when the alarm is late, and opening it doesn't start them again", async () => {
+    const p = await project({ moved: false });
+    const link = links(p);
+    await link.share("anyone");
+    await age(p, link.id, 90 * DAY);
+    expect(await link.opens(null)).toEqual([404, 404]);
+    expect(await link.opens(p.host)).toEqual([404, 404]);
+    expect((await link.send(p.host, "GET", "/upload")).status).toBe(404);
+    expect((await link.send(p.host, "PATCH", "", JSON.stringify({ visibility: "anyone" }))).status).toBe(404);
+    expect(await stored(p)).toBe(1);
+    await alarm(p);
+    expect([await link.state(), await stored(p), await held(p.host)]).toEqual(["gone", 0, 0]);
+  });
+
   it("goes with its room, which stays until the chunks are deleted", async () => {
     const p = await project({ moved: false });
     const v = links(p);
