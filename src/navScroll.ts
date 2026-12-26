@@ -2,6 +2,8 @@
 // takes the scrolled boxes of the place they leave off the page before anyone could ask. The chat's
 // own thread isn't here: it keeps the reader's place by message (chatView.ts `readingPlace`).
 
+import { forgetReturning } from "./scroll";
+
 export interface Spot { top: number; left: number; /** At its end, in a thread or a card's chat, which go on growing. */ end?: true }
 export type Spots = Map<string, Spot>;
 
@@ -56,6 +58,8 @@ export function newPlace() {
 
 /** Put a place's boxes back where they were, each once it is on the page and long enough. */
 export function bringBack(saved: Spots) {
+  // The view would come back to where it was last left, which may be another place's scroll.
+  forgetReturning();
   now = new Map(saved);
   returning = new Map(saved);
   until = Date.now() + RETURN_MS;

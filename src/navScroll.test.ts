@@ -1,11 +1,13 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
+import { keepingScroll } from "./scroll";
 import { bringBack, HELD, newPlace, spots, watchScroll } from "./navScroll";
 
-let frames: (() => void)[] = [];
-vi.stubGlobal("requestAnimationFrame", (f: () => void) => frames.push(f));
-vi.stubGlobal("cancelAnimationFrame", () => { frames = []; });
-const frame = () => { for (const f of frames.splice(0)) f(); };
+const frames = new Map<number, () => void>();
+let asked = 0;
+vi.stubGlobal("requestAnimationFrame", (f: () => void) => { frames.set(++asked, f); return asked; });
+vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames.delete(id); });
+const frame = () => { const due = [...frames.values()]; frames.clear(); for (const f of due) f(); };
 watchScroll();
 
 /** The page of `scope`, `long` px of it to scroll over. */
@@ -19,7 +21,7 @@ function page(scope: string, long: number) {
   return { main, size };
 }
 beforeEach(() => {
-  frames = [];
+  frames.clear();
   document.body.replaceChildren();
   newPlace();
 });
@@ -42,7 +44,27 @@ it("brings a page back to where it was once it is long enough", async () => {
   size.long = 2_000;
   frame();
   expect(main.scrollTop).toBe(900);
-  expect(frames).toHaveLength(0);
+  expect(frames.size).toBe(0);
+});
+
+it("brings a page back to that place's scroll, not to where the page was last left", async () => {
+  const root = document.body;
+  const show = (scope: string, long: number) => {
+    let shown!: ReturnType<typeof page>;
+    keepingScroll(root, () => { shown = page(scope, long); });
+    return shown;
+  };
+  show("settings", 2_000);
+  newPlace();
+  const atTop = spots();
+  show("settings", 2_000).main.scrollTop = 900;
+  show("board:a", 0);
+  const { main, size } = show("settings", 0);
+  bringBack(atTop);
+  await Promise.resolve();
+  size.long = 2_000;
+  frame();
+  expect(main.scrollTop).toBe(0);
 });
 
 it("still knows where the page was when it is left again before that", async () => {
@@ -54,7 +76,7 @@ it("leaves a page alone once the person scrolls it, but not for the rest of the 
   const { main, size } = await comeBack();
   window.dispatchEvent(new WheelEvent("wheel", { deltaX: -30, deltaY: 1 }));
   frame();
-  expect(frames).toHaveLength(1);
+  expect(frames.size).toBe(1);
   window.dispatchEvent(new WheelEvent("wheel", { deltaX: 0, deltaY: 30 }));
   size.long = 2_000;
   frame();

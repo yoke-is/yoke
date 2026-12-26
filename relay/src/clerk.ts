@@ -86,8 +86,8 @@ export interface Person {
   /** The addresses that let them take an invite, as `inviteAddress` writes them. Only `profile` gives these. */
   verified?: string[];
   /** Every address Clerk calls verified, however it was: never enough to let them in, but what ends
-   *  the invites waiting for them when they leave or are removed. A false primary address can end
-   *  someone else's invite this way. Only `profile` gives these. */
+   *  the invites waiting for them when they come in, leave or are removed. A false primary address
+   *  can end someone else's invite this way. Only `profile` gives these. */
   addresses?: string[];
   /** Each domain at which they hold an address Clerk verified by a mailbox proof (`verifiedDomains`).
    *  Only `profile` gives these, and only from an instance that counts (`countsForDomains`). */

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
 const app = vi.hoisted(() => {
-  const state = { mode: { kind: "view" } as { kind: string }, view: "chat", selected: "a" as string | null, projects: [{ id: "a" }, { id: "b" }] };
+  const state = { mode: { kind: "view" } as { kind: string }, view: "chat", selected: "a" as string | null, projects: [{ id: "a" }, { id: "b" }] as { id: string; on_mac?: true }[], joined: [] as { room: string }[] };
   return {
     state,
     render: vi.fn(),
@@ -12,10 +12,13 @@ const app = vi.hoisted(() => {
 });
 const board = vi.hoisted(() => ({ task: null as string | null, label: null as string | null, dropped: 0, notify: null as null | (() => void) }));
 vi.mock("./app", () => app);
+const web = vi.hoisted(() => ({ browserGuest: false }));
+vi.mock("./platform", () => web);
 vi.mock("./board", () => ({
   boardTask: () => board.task,
   boardLabel: () => board.label,
   filterBoardLabel: (label: string | null) => { board.label = label; },
+  forgetLeftBoard: vi.fn(),
   closeBoardTask: vi.fn(() => { board.task = null; }),
   landOn: vi.fn(() => () => { board.dropped++; }),
   openBead: vi.fn((id: string) => { board.task = id; }),
@@ -41,7 +44,7 @@ vi.mock("./components/chatView", () => ({
 }));
 import { closeThreadList, dropThread, listThreads, openThread, setThread, threadsListed } from "./threadOpen";
 import { canGoBack, canGoForward, goBack, goForward, notePlace } from "./nav";
-import { landOn, openBead } from "./board";
+import { forgetLeftBoard, landOn, openBead } from "./board";
 import { openChatTask } from "./components/chatTaskPanel";
 import { drawThreads, readAt } from "./components/chatView";
 
@@ -92,6 +95,16 @@ it("goes back to the Board with the label it was narrowed to", () => {
   expect(board.label).toBe("voice");
   expect(goBack()).toBe(true);
   expect(board.label).toBeNull();
+});
+
+it("goes back to another project's Board as it was then, not as it was last left", () => {
+  go(() => { app.state.mode = { kind: "view" }; app.state.selected = "a"; app.state.view = "board"; board.task = null; board.label = null; chatPanel.task = null; });
+  go(() => { app.state.selected = "b"; });
+  vi.mocked(forgetLeftBoard).mockClear();
+  app.select.mockClear();
+  expect(goBack()).toBe(true);
+  expect(forgetLeftBoard).toHaveBeenCalledWith("a");
+  expect(vi.mocked(forgetLeftBoard).mock.invocationCallOrder[0]).toBeLessThan(app.select.mock.invocationCallOrder[0]);
 });
 
 it("goes back across projects and reopens a task beside Chat", () => {
@@ -226,6 +239,30 @@ it("goes back from a thread opened in the Threads list to the list, then to the 
   expect(goBack()).toBe(true);
   expect(threadsListed("a")).toBe(true);
   expect(app.setView).toHaveBeenLastCalledWith("chat", true);
+});
+
+it("passes over another project in the web app, which has one open at a time, but not one it only names", () => {
+  const { projects } = app.state;
+  const at = (id: string) => { app.state.selected = id; app.state.mode = { kind: "view" }; app.state.view = "chat"; };
+  web.browserGuest = true;
+  app.state.projects = [{ id: "a" }, { id: "b" }, { id: "mac", on_mac: true }];
+  try {
+    for (const id of ["a", "mac", "b"]) go(() => { at(id); app.state.joined = [{ room: id === "mac" ? "a" : id }]; });
+    app.select.mockClear();
+    expect(canGoBack()).toBe(true);
+    goBack();
+    expect(app.state.selected).toBe("mac");
+    notePlace();
+    // The one before it isn't open any more; the one after it is.
+    goBack();
+    expect(app.select).not.toHaveBeenCalledWith("a");
+    goForward();
+    expect(app.state.selected).toBe("b");
+  } finally {
+    web.browserGuest = false;
+    app.state.projects = projects;
+    app.state.joined = [];
+  }
 });
 
 it("goes back to the Threads list with the threads it had listed when it was left", () => {

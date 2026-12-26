@@ -4,7 +4,7 @@ const app = vi.hoisted(() => ({ state: { selected: "other", view: "chat", projec
 vi.mock("../app", () => app);
 const front = vi.hoisted(() => ({ is: true }));
 vi.mock("../attention", () => ({ inFront: () => front.is }));
-const board = vi.hoisted(() => ({ landOn: vi.fn(), openBead: vi.fn(), boardTask: vi.fn(() => null) }));
+const board = vi.hoisted(() => ({ landOn: vi.fn(), forgetLeftCard: vi.fn(), openBead: vi.fn(), boardTask: vi.fn(() => null) }));
 vi.mock("../board", () => board);
 
 const consulted = { at: 7, id: "yoke-ab1", title: "Ship it", list: "consulted" as const, by: "Dan", to: ["sam"] };
@@ -65,6 +65,8 @@ it("Chat puts the cursor in the task's chat box once its card is open, unless th
   Object.assign(app.state, { selected: "room", view: "board" });
   board.boardTask.mockReturnValue("yoke-ab1" as never);
   chatAboutTask("room", "yoke-ab1");
+  expect(board.forgetLeftCard).toHaveBeenCalledWith("room");
+  expect(board.forgetLeftCard.mock.invocationCallOrder[0]).toBeLessThan(app.setMode.mock.invocationCallOrder.at(-1)!);
   expect(document.activeElement).toBe(box);
   box.blur();
   const other = document.createElement("input");

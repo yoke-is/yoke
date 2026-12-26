@@ -1,12 +1,13 @@
 // Back and Forward through where the person has been: the project, its view, the channel, thread and
 // task they had open there, and how far they had scrolled.
 import { render, select, setMode, setView, state } from "./app";
-import { boardLabel, boardTask, closeBoardTask, filterBoardLabel, landOn, openBead } from "./board";
+import { boardLabel, boardTask, closeBoardTask, filterBoardLabel, forgetLeftBoard, landOn, openBead } from "./board";
 import { channelGone, currentChannel, moveTo } from "./components/channelsPanel";
 import { chatTask, clearChatTask, openChatTask } from "./components/chatTaskPanel";
 import { drawThreads, readAt, readingPlace, threadsDrawn, type ReadingPlace } from "./components/chatView";
 import { NavHistory, type Place } from "./navLogic";
 import { bringBack, nameThread, newPlace, spots, type Spots } from "./navScroll";
+import { browserGuest } from "./platform";
 import { dropThread, listThreads, openThread, setThread, threadsListed } from "./threadOpen";
 
 /** `threads`: what the Threads list showed, which can be more than its first page. */
@@ -56,8 +57,12 @@ export function notePlace() {
   markButtons();
 }
 
+/** Whether project `id` can be shown by selecting it. The web app has one project on the server open at
+ *  a time, and opens another only from the sidebar; one still on a Mac it only names. */
+const canShow = (id: string) => state.projects.some((x) => x.id === id && (!browserGuest || !!x.on_mac || state.joined.some((v) => v.room === id)));
+
 /** Its project is still in Yoke, and its channel still there. */
-const exists = (p: Place) => p.project === null || (state.projects.some((x) => x.id === p.project) && (p.channel === undefined || !channelGone(p.project, p.channel)));
+const exists = (p: Place) => p.project === null || (canShow(p.project) && (p.channel === undefined || !channelGone(p.project, p.channel)));
 
 export const canGoBack = () => history.can(-1, exists);
 export const canGoForward = () => history.can(1, exists);
@@ -106,6 +111,8 @@ function restore(place: Place, kept: Kept | undefined) {
   const project = place.project!;
   const sameProject = state.selected === project && state.mode.kind === "view";
   const onBoard = sameProject && state.view === "board";
+  // The place says which card and label its Board had, which may not be those it was last left with.
+  if (place.view === "board") forgetLeftBoard(project);
   if (!sameProject) select(project);
   if (place.view === "board") {
     // A board already on screen opens or closes the card now; a new one opens it when it lists its tasks.

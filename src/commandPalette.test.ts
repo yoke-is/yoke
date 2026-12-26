@@ -4,10 +4,10 @@ const app = vi.hoisted(() => ({
   state: { role: "host", setup: false, relayUp: true, selected: "local", view: "chat", mode: { kind: "view" }, projects: [] as any[], status: new Map() },
   call: vi.fn(), render: vi.fn(), select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), selectedProject: vi.fn(),
 }));
-const routes = vi.hoisted(() => ({ showInChat: vi.fn(), openBead: vi.fn(), openLive: vi.fn(), openDialog: vi.fn(), openReport: vi.fn(), focusSettingsSection: vi.fn() }));
+const routes = vi.hoisted(() => ({ showInChat: vi.fn(), openBead: vi.fn(), forgetLeftCard: vi.fn(), openLive: vi.fn(), openDialog: vi.fn(), openReport: vi.fn(), focusSettingsSection: vi.fn() }));
 vi.mock("./app", () => app);
 vi.mock("./agents", () => ({ agents: { aliases: {} } }));
-vi.mock("./board", () => ({ openBead: routes.openBead }));
+vi.mock("./board", () => ({ openBead: routes.openBead, forgetLeftCard: routes.forgetLeftCard }));
 vi.mock("./components/liveView", () => ({ openLive: routes.openLive }));
 vi.mock("./components/dialogs", () => ({ openDialog: routes.openDialog }));
 vi.mock("./components/reportProblem", () => ({ openReport: routes.openReport }));
@@ -56,6 +56,9 @@ it("searches both projects' task titles and opens the task after switching proje
   openCommandPalette(); await vi.waitFor(() => expect(document.body.textContent).toContain("Remote repair"));
   search("remote repair"); let selectedAtOpen = ""; routes.openBead.mockImplementation(() => { selectedAtOpen = app.state.selected; });
   key("Enter"); expect(selectedAtOpen).toBe("remote"); expect(routes.openBead).toHaveBeenCalledWith("yoke-abc"); expect(app.setView).toHaveBeenCalledWith("board");
+  // Before its Board is drawn, or that would show the card it was left on first.
+  expect(routes.forgetLeftCard).toHaveBeenCalledWith("remote");
+  expect(routes.forgetLeftCard.mock.invocationCallOrder[0]).toBeLessThan(app.select.mock.invocationCallOrder[0]);
 });
 it("opens a task from the current project over its existing view", async () => {
   app.state.view = "memory";
@@ -247,7 +250,7 @@ it("offers the open project's people and chats, and opens a person's page or the
   key("Enter"); expect(app.select).toHaveBeenCalledWith("local"); expect(app.setView).toHaveBeenCalledWith("chat"); expect(channels.choose).toHaveBeenCalledWith("local", "c2");
 });
 it("leaves people out of a project this Mac joined", () => {
-  app.state.selected = "remote"; (app.state as any).joined = { room: "remote" };
+  app.state.selected = "remote"; (app.state as any).joined = [{ room: "remote" }];
   people.known = [{ handle: "Mark", label: "Mark Ku", project: "remote", person: { id: "u1", name: "Mark Ku" } }];
   openCommandPalette(); search("mark");
   expect(document.querySelector('[aria-label="People"]')).toBeNull();
