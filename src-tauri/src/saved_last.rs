@@ -42,7 +42,7 @@ pub fn change<T>(store: &Store, project: &str, work: impl FnOnce() -> T) -> T {
     {
         let mut changes = changes();
         changes.entry(at.clone()).or_default().running += 1;
-        forget(store.dir(), project);
+        let _ = std::fs::remove_file(&at);
     }
     let done = work();
     let mut changes = changes();
@@ -68,14 +68,20 @@ pub fn read(
         provider,
         memories: work()?,
     };
-    let kept = store.with_memory(project, provider, || {
+    // Not under the project's memory lock: a save holds that for all of its work.
+    let keep = || -> std::io::Result<()> {
         let changes = changes();
-        if before.running == 0 && so_far(&changes) == before {
+        if before.running != 0 || so_far(&changes) != before {
+            return Ok(());
+        }
+        // Checked under the lock `forget` takes, which a removal calls once the project is gone.
+        store.get_project(project)?;
+        if store.storage(project)?.memories == provider {
             write_json(&at, &last)?;
         }
         Ok(())
-    });
-    if let Err(e) = kept {
+    };
+    if let Err(e) = keep() {
         eprintln!("yoke: keeping a project's saved memories for next time: {e}");
     }
     Ok(last.memories)
@@ -89,6 +95,7 @@ pub fn last(store: &Store, project: &str) -> Option<Vec<SavedMemory>> {
 }
 
 pub fn forget(dir: &Path, project: &str) {
+    let _changes = changes();
     let _ = std::fs::remove_file(path(dir, project));
 }
 
@@ -98,6 +105,7 @@ mod tests {
     use crate::bridge::BridgeError;
     use crate::storage::Plan;
     use crate::store::KitchenRef;
+    use std::time::Duration;
 
     fn project() -> (tempfile::TempDir, Store) {
         let tmp = tempfile::tempdir().unwrap();
@@ -146,6 +154,52 @@ mod tests {
             Ok(cap())
         });
         assert_eq!(removed.unwrap(), cap());
+        assert!(!path(store.dir(), "P").exists());
+    }
+
+    #[test]
+    fn a_read_never_waits_for_a_memory_save_to_finish() {
+        let (_tmp, store) = project();
+        let (done, answer) = std::sync::mpsc::channel();
+        let read_during_save = std::thread::scope(|s| {
+            store.with_memory("P", Memories::Beads, || {
+                let store = &store;
+                s.spawn(move || done.send(read(store, "P", || Ok(cap())).unwrap()));
+                Ok(answer.recv_timeout(Duration::from_secs(10)).ok())
+            })
+        });
+        assert_eq!(read_during_save.unwrap(), Some(cap()));
+        assert_eq!(last(&store, "P"), Some(cap()));
+    }
+
+    #[test]
+    fn a_list_read_while_the_project_switched_storage_is_not_kept() {
+        let (_tmp, store) = project();
+        let switched = read(&store, "P", || {
+            let markdown = serde_json::from_str(r#"{"provider":"markdown"}"#).unwrap();
+            crate::storage::change_memory(&store, "P", markdown)?;
+            Ok(cap())
+        });
+        assert_eq!(switched.unwrap(), cap());
+        assert!(!path(store.dir(), "P").exists());
+    }
+
+    #[test]
+    fn deleting_the_kept_list_waits_for_one_being_written() {
+        let (_tmp, store) = project();
+        read(&store, "P", || Ok(cap())).unwrap();
+        let (done, deleted) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let writing = changes();
+            let dir = store.dir();
+            s.spawn(move || {
+                forget(dir, "P");
+                done.send(()).unwrap();
+            });
+            let early = deleted.recv_timeout(Duration::from_millis(200));
+            drop(writing);
+            assert!(early.is_err());
+        });
         assert!(!path(store.dir(), "P").exists());
     }
 
