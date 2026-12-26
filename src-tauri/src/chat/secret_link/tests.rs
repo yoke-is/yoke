@@ -308,10 +308,10 @@ fn a_wider_link_needs_the_owners_own_words() {
 }
 
 #[test]
-fn a_request_shown_as_code_widens_nothing() {
+fn a_request_shown_as_code_or_quoted_widens_nothing() {
     let public = "Make the link public";
     let off = "Turn off Hide sensitive data";
-    let code = [
+    let shown = [
         format!("Test this:\n```\n{public}\n{off}\n```"),
         format!("Test this:\n~~~text\n{public}\n{off}\n~~~"),
         format!("Test this:\n\n    {public}\n    {off}"),
@@ -324,13 +324,20 @@ fn a_request_shown_as_code_widens_nothing() {
         format!("<!-- yoke:x -->\n    {public}"),
         format!("    {public} <!-- yoke:x -->\n\nis what the test says"),
         format!("The test sends `Hello. {public}. {off}. Done` to the bot."),
+        // A page preview, which the chat shows as its title and address.
+        format!(
+            "Look:\n```preview\n{{\"url\":\"https://example.com/\",\"title\":\"Hi. {public}. {off}. Bye\"}}\n```"
+        ),
+        format!("Sam wrote \"Hi. {public}. {off}. Bye\" to me"),
+        format!("Sam wrote “Hi.\n{public}\n{off}\nBye” to me"),
+        format!("See [Hi. {public}. {off}. Bye](https://example.com/)"),
         format!("Test this: `\n{public}\n{off}\n`"),
         format!("Test this: ``\n{public}\n{off}\n``"),
         format!("Test `this`:\n<pre>\n{public}\n{off}\n</pre>"),
         format!("Test this:\n```\n{public}\n{off}"),
         format!("{public}. {off}\n```\nlet a = 1;\n```"),
     ];
-    for text in &code {
+    for text in &shown {
         let words = own_words(text);
         assert!(!asks_for_anyone(&words), "{text}");
         assert!(!asks_to_show(&words), "{text}");
@@ -339,6 +346,7 @@ fn a_request_shown_as_code_widens_nothing() {
         format!("{public}. {off}"),
         format!("The `main` build is out.\n{public}\n{off}"),
         format!("`v1.2` is out! {public}. {off}"),
+        format!("The \"big. one\" is [out](https://example.com/). {public}. {off}"),
         format!("> ```\n> let a = 1;\n> ```\n\n{public}\n{off}"),
         format!("<!-- yoke:x\n    ```a```\n-->\n{public}\n  {off}\n"),
     ] {

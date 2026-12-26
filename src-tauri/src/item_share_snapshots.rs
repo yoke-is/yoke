@@ -13,16 +13,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub(crate) fn shared_text(text: &str) -> String {
-    shared_untrimmed(text).trim().into()
-}
-
-/// `shared_text` with the space around it kept, which says whether its first line is code.
-pub(crate) fn shared_untrimmed(text: &str) -> String {
-    static MARKERS: OnceLock<Regex> = OnceLock::new();
     static ATTACHMENTS: OnceLock<Regex> = OnceLock::new();
     static MEDIA: OnceLock<Regex> = OnceLock::new();
 
-    let markers = MARKERS.get_or_init(|| Regex::new(r"(?s)<!--\s*yoke:.*?(?:-->|\z)").unwrap());
     let attachments = ATTACHMENTS.get_or_init(|| {
         Regex::new(r"(?m)(?:\A|\r?\n\r?\n)Attached:\r?\n(?:- /[^\r\n]+\s*)+(?:!\[[^\r\n]*\]\((?:data:image/|yoke-image:)[^\r\n]*\)\s*)*\z").unwrap()
     });
@@ -30,6 +23,16 @@ pub(crate) fn shared_untrimmed(text: &str) -> String {
         Regex::new(r"(?i)!\[[^\]\r\n]*\]\((?:yoke-image:|data:)[^()\s]+\)|\b(?:yoke-image:|data:[^,\s]*;base64,)[^\s)]+")
             .unwrap()
     });
+    let text = without_markers(text);
+    let text = attachments.replace(&text, "\n\n[Attachment omitted]");
+    let text = crate::chat::text_with_image_notice(&text, "[Image omitted]");
+    media.replace_all(&text, "[Image omitted]").trim().into()
+}
+
+/// `text` as it was written, but for Yoke's own markers.
+pub(crate) fn without_markers(text: &str) -> String {
+    static MARKERS: OnceLock<Regex> = OnceLock::new();
+    let markers = MARKERS.get_or_init(|| Regex::new(r"(?s)<!--\s*yoke:.*?(?:-->|\z)").unwrap());
     // Taking a marker out can join the text around it into another (`<!-- <!-- yoke:a -->yoke:b -->`),
     // so look again a few times, then cut the text at one still there, which keeps it linear.
     let mut text = markers.replace_all(text, "").into_owned();
@@ -43,9 +46,7 @@ pub(crate) fn shared_untrimmed(text: &str) -> String {
     if let Some(m) = markers.find(&text) {
         text.truncate(m.start());
     }
-    let text = attachments.replace(&text, "\n\n[Attachment omitted]");
-    let text = crate::chat::text_with_image_notice(&text, "[Image omitted]");
-    media.replace_all(&text, "[Image omitted]").into_owned()
+    text
 }
 
 /// The clicked row already resolved which turn or reply was displayed. Freeze just that text.

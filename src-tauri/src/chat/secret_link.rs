@@ -93,21 +93,26 @@ impl Request {
 
 /// What the host says in `text` themselves, for the checks below. What they quote is someone else's,
 /// and code is an example: with a block of it anywhere there are no such words, since what is in it
-/// can't be told from a request once it is cut into lines. Code within a line stays, in one piece.
+/// can't be told from a request once it is cut into lines. That is read from the message as written:
+/// `shared_text` puts a page preview's title in place of its block, and trims the first line.
 fn own_words(text: &str) -> String {
-    let words = (crate::item_share_snapshots::shared_untrimmed(text).lines())
-        .filter(|line| !line.trim_start().starts_with('>'))
-        .collect::<Vec<_>>()
-        .join("\n");
-    if has_code_block(&words) {
+    use crate::item_share_snapshots::{shared_text, without_markers};
+    let unquoted = |text: String| {
+        (text.lines())
+            .filter(|line| !line.trim_start().starts_with('>'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    if has_code_block(&unquoted(without_markers(text))) {
         return String::new();
     }
-    // No sentence starts or ends inside it, so none of it is taken for a whole one.
-    (INLINE_CODE.replace_all(&words, |c: &Captures| c[0].replace(['.', '!', '?'], " ")))
-        .into_owned()
+    // Code within a line, words in quotes and a link's text each stay in one piece: no sentence
+    // starts or ends inside, so none of it is taken for a whole one.
+    static PIECE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"`[^`\n]+`|\[[^\]\n]*\]|"[^"]*"|“[^”]*”"#).unwrap());
+    let whole = |c: &Captures| c[0].replace(['.', '!', '?', '\n'], " ");
+    (PIECE.replace_all(&unquoted(shared_text(text)), whole)).into_owned()
 }
-
-static INLINE_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`[^`\n]+`").unwrap());
 
 fn indented(line: &str) -> bool {
     let text = line.trim_start_matches([' ', '\t']);
@@ -118,9 +123,10 @@ fn indented(line: &str) -> bool {
 /// Whether any code in `words` takes more than part of one line: an indented line, a fence, a
 /// `<pre>` or `<code>`, or a backtick left once each `word` in backticks is taken out.
 fn has_code_block(words: &str) -> bool {
+    static INLINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`[^`\n]+`").unwrap());
     static BLOCK: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)`|~~~|<(?:pre|code)\b").unwrap());
-    words.lines().any(indented) || BLOCK.is_match(&INLINE_CODE.replace_all(words, ""))
+    words.lines().any(indented) || BLOCK.is_match(&INLINE.replace_all(words, ""))
 }
 
 /// The sentences of `words`; none when a "no", "not" or the like is anywhere in them. What the

@@ -8171,13 +8171,16 @@ impl AgentLinks {
         let (id, target) = (ask.project.as_str(), &ask.target);
         let may_send = || !self.stop.is_stopped() && self.guest.hosts(id);
         let as_asked = |link: &item_shares::LinkView| link.is_as_asked(ask.visibility, ask.hide);
-        let mut existing = false;
+        let (mut existing, mut hide) = (false, ask.hide);
         if let Some((room, _)) = self.rooms.item_share_room(id, false, &may_send)? {
             if let Some(link) = self.shares.get(id, target, &room)? {
                 if !as_asked(&link) {
                     return Err(OTHER_LINK.into());
                 }
                 existing = true;
+                // It changes nothing for members, but another one would replace an address the
+                // host copied whose item is still to go.
+                hide = link.hide;
             }
         }
         let snapshot = item_share_snapshot(&self.bridge, id, target, self.words(ask))?;
@@ -8188,7 +8191,7 @@ impl AgentLinks {
             target,
             &snapshot,
             ask.visibility,
-            ask.hide,
+            hide,
             &room,
             &api,
             &may_send,
@@ -11581,6 +11584,48 @@ mod tests {
             1
         );
         assert!(!log.contains("#k="));
+    }
+
+    /// An address the owner has copied, whose item hasn't gone yet, is the one the agent is given,
+    /// though the owner had Hide off: it changes nothing for members.
+    #[test]
+    fn an_agent_is_given_the_address_the_owner_already_copied() {
+        use crate::item_shares::{Kind, Target, Visibility};
+        let d = LinkDesk::new(&[]);
+        d.say("m1", "Ship it on Friday");
+        d.say("m2", "Make me a link to that");
+        let target = Target {
+            kind: Kind::Message,
+            id: "m1".into(),
+        };
+        let snapshot = crate::item_share_snapshots::message_snapshot(
+            &target,
+            "Message from Pat".into(),
+            "Ship it on Friday".into(),
+        )
+        .unwrap();
+        let api = crate::relay::Api::with_token(
+            &d.room,
+            std::sync::Arc::new(|_| Ok("host-token".into())),
+        );
+        let copied = (d.shares)
+            .address(
+                &d.p.id,
+                &target,
+                &snapshot,
+                Visibility::Members,
+                false,
+                &d.room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        assert!(copied.sending);
+        let (link, why) = d.ask("a.md", r#""message":"msg-m1""#);
+        assert_eq!(why, None);
+        assert_eq!(link.unwrap().lines().next(), Some(copied.url.as_str()));
+        let request = d.request();
+        assert!(request.starts_with("POST "), "sent, not revoked: {request}");
     }
 
     /// A link anyone can open, made by the app for an agent, hides the project's people however the
