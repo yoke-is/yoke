@@ -1,5 +1,5 @@
 import { verifyToken } from "./clerk";
-import { creditAccount } from "./creditAccount";
+import { creditAccount, noVerifiedEmail } from "./creditAccount";
 import type { Env } from "./index";
 import { DEPLOY_CREDITS_PER_MONTH } from "./deployPrice";
 import { PREVIEW_ACCESS_WORKER } from "./deployAccess";
@@ -768,6 +768,8 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     if (await meter.access() === "public") await scanAfter(ctx, scanPreview(env, url));
     return json({ url }, 200);
   } catch (e) {
+    const unverified = noVerifiedEmail(e);
+    if (unverified) return unverified;
     console.error("deploy failed", e instanceof CloudflareError ? e.message : e);
     return json({ error: "cloudflare_failed" }, 502);
   }

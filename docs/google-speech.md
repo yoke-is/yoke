@@ -19,7 +19,8 @@ The existing `POST /api/speech/charge` still supports the Mac voice.
 Successful responses stream the events below as NDJSON with `Cache-Control:
 no-store`. A failed request before the first clip returns a JSON error. A stream
 that fails after publishing a clip closes without `done`. A repeated operation
-returns HTTP 409 with `operation_closed`. It cannot restart synthesis.
+returns HTTP 409 with `operation_closed`. It cannot restart synthesis. An account with
+no verified email address gets HTTP 409 with `verified_email_required`, uncharged.
 
 The relay allows 30 requests per minute per verified account, one active request
 per account and 20,000 input code points per UTC day. The shared monthly budget

@@ -39,14 +39,20 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-async function balance(user: string, settings: Env = env as unknown as Env) {
+async function ask(user: string, path: string, body?: unknown, settings: Env = env as unknown as Env) {
   const bearer = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
     .setProtectedHeader({ alg: "RS256", typ: "at+jwt" }).setSubject(user)
     .setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
     .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
-  const response = await worker.fetch(new Request("https://relay.test/api/credits", {
-    headers: { authorization: `Bearer ${bearer}` },
+  const text = JSON.stringify(body);
+  return worker.fetch(new Request(`https://relay.test/api/${path}`, {
+    headers: { authorization: `Bearer ${bearer}`, ...(text ? { "content-length": String(text.length) } : {}) },
+    ...(text ? { method: "POST", body: text } : {}),
   }), settings);
+}
+
+async function balance(user: string, settings?: Env) {
+  const response = await ask(user, "credits", undefined, settings);
   return response.status === 200 ? (await response.json<{ balance_units: number }>()).balance_units : response.status;
 }
 
@@ -103,9 +109,44 @@ describe("the sign-up grant", () => {
     expect(await balance("user_grant_wait")).toBe(503);
     clerkUp = true;
     addresses.user_grant_wait = [];
-    expect(await balance("user_grant_wait")).toBe(503);
+    expect(await balance("user_grant_wait")).toBe(409);
     addresses.user_grant_wait = ["ed@example.test"];
     expect(await balance("user_grant_wait")).toBe(SIGNUP_UNITS);
+  });
+
+  it("says on every route that a new account needs a verified address, and only then", async () => {
+    const user = "user_grant_unverified";
+    const settings = {
+      ...env, SPEECH_RL: { limit: async () => ({ success: true }) }, SPEECH_ENABLED: "true",
+      SPEECH_MONTHLY_CHARS: "1000000", SPEECH_UNITS_PER_CHAR: "3200", GOOGLE_TTS_API_KEY: "test-only",
+      DEPLOY_ENABLED: "1", DEPLOY_ALLOWED_USERS: user, CLOUDFLARE_ACCOUNT_ID: "acct", CLOUDFLARE_DEPLOY_TOKEN: "test-only",
+      DEPLOY_HOSTING_CHECK_KEY: "local-only-test-key-not-a-real-secret",
+    } as unknown as Env;
+    const operation = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const routes: [path: string, body: unknown, otherwise: [number, string]][] = [
+      ["credits", undefined, [503, "credits_unavailable"]],
+      ["speech/charge", { operation, chars: 10 }, [502, "credits_unavailable"]],
+      ["speech", { operation, voice: "natural-us-c", text: "Two words" }, [502, "speech_unavailable"]],
+      ["memory/authorize", { operation, seconds: 20 }, [502, "memory_unavailable"]],
+      ["deploys/site", { files: [] }, [502, "cloudflare_failed"]],
+    ];
+    const answers = () => Promise.all(routes.map(async ([path, body]) => {
+      const response = await ask(user, path, body, settings);
+      return [path, response.status, (await response.json<{ error: string }>()).error, response.headers.get("cache-control")];
+    }));
+    const failures = routes.map(([path, , [status, error]]) => [path, status, error, "no-store"]);
+    expect(await answers(), "a user Clerk doesn't know").toEqual(failures);
+    addresses[user] = [];
+    expect(await answers()).toEqual(routes.map(([path]) => [path, 409, "verified_email_required", "no-store"]));
+    states[user] = { locked: true };
+    expect(await answers(), "a locked user").toEqual(failures);
+    states[user] = {};
+    clerkUp = false;
+    expect(await answers(), "an outage").toEqual(failures);
+    clerkUp = true;
+    // Nothing was started meanwhile, so verifying an address still gets the grant.
+    addresses[user] = ["uma@example.test"];
+    expect(await balance(user)).toBe(SIGNUP_UNITS);
   });
 
   it("goes to the same person's overlapping first requests alike", async () => {

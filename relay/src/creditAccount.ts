@@ -1,6 +1,6 @@
 // Apart from credits.ts, so a route module can open a person's account without importing what
 // credits.ts imports (deploy.ts among them).
-import { ClerkUnavailable, secretFor, verifiedAddresses, type ClerkEnv } from "./clerk";
+import { secretFor, verifiedAddresses, type ClerkEnv } from "./clerk";
 import type { CreditEnv } from "./credits";
 
 /** Whether a new account gets the sign-up grant: only for a sign-in from the server's main instance. */
@@ -28,6 +28,16 @@ export function mailbox(address: string): string {
   if (domain === "googlemail.com") domain = "gmail.com";
   if (domain === "gmail.com") local = local.replaceAll(".", "");
   return `${local}@${domain}`;
+}
+
+/** Clerk answered, and the person has no verified email address, so their account can't start yet. */
+export class NoVerifiedEmail extends Error {}
+
+/** The answer to a request refused because `creditAccount` threw NoVerifiedEmail, or null for any
+ * other failure. The app tells the person to verify an address (`VERIFY_EMAIL` in src-tauri/src/ai.rs). */
+export function noVerifiedEmail(e: unknown): Response | null {
+  if (!(e instanceof NoVerifiedEmail)) return null;
+  return Response.json({ error: "verified_email_required" }, { status: 409, headers: { "cache-control": "no-store" } });
 }
 
 /** The relay has no `SIGNUP_MAILBOX_KEY`, so it can't name a mailbox's record. */
@@ -62,7 +72,8 @@ export async function markSignupSpent(env: CreditEnv, user: string, addresses: s
 /** The credit account of a verified person, started with the sign-up grant only as `grantsSignup`
  * allows, and only when none of their verified addresses' mailboxes had one, so deleting an account
  * and signing up again with the same mailbox starts at zero. Every route that reads or spends a
- * person's credits gets their account here. Throws ClerkUnavailable when Clerk can't say whose it is.
+ * person's credits gets their account here. Throws ClerkUnavailable when Clerk can't say whose it is,
+ * and NoVerifiedEmail when a new account has no verified address.
  * A relay without the Clerk secret key can't delete an account, so there is no new account for an
  * old mailbox to tell apart: there `grantsSignup` alone decides. */
 export async function creditAccount(env: CreditEnv, person: { user: string; issuer: string }) {
@@ -76,7 +87,7 @@ export async function creditAccount(env: CreditEnv, person: { user: string; issu
   signupKey(env);
   const addresses = await verifiedAddresses(env, person.user, person.issuer, true);
   // No verified address names no mailbox to count against: decide later, once there is one.
-  if (!addresses.length) throw new ClerkUnavailable("no verified address");
+  if (!addresses.length) throw new NoVerifiedEmail("no verified address");
   // Each claim is atomic in its mailbox's object and owned by this person, so two accounts racing
   // for one mailbox can't both have it, and a retry finds its own earlier claims still its own.
   const markers = await Promise.all(addresses.map((a) => markerOf(env, a)));
