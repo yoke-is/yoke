@@ -952,6 +952,28 @@ fn start(c: &mut Client, id: &str, folder: &Path) -> Message {
 }
 
 #[test]
+fn a_new_agent_cant_be_named_help_and_one_already_named_it_can_still_wake() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    let named = |name: &str| json!({"name": name, "project": "p1", "folder": home.path(), "prompt": "work", "autonomy": "teammate"});
+    for name in ["help", "Help"] {
+        let r = c.ask(name, "agent.start", named(name));
+        assert_eq!(body(&r)["ok"], false, "{r:?}");
+        assert_eq!(
+            body(&r)["error"],
+            format!("{name} is used by Yoke's Help: choose another name.")
+        );
+        // What a message to an agent already running under it is checked with.
+        let s: super::agents::Start = serde_json::from_value(named(name)).unwrap();
+        assert_eq!(s.check(), Ok(()));
+    }
+    let r = c.ask("a1", "agent.start", named("helper"));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+}
+
+#[test]
 fn stop_ends_the_agents_whole_process_tree() {
     let home = tempfile::tempdir().unwrap();
     let n = agent_node(home.path());
@@ -3697,9 +3719,10 @@ fn an_unread_detach_for_a_project_not_attached_doesnt_lengthen_its_wait() {
 /// Read what the node still sends until it closes the connection, within a few seconds.
 fn closes(ws: &mut ServerSide) {
     let until = Instant::now() + Duration::from_secs(3);
-    ws.get_ref()
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .unwrap();
+    // macOS sets no timeout on a connection the node has reset, where no read waits anyway.
+    if let Err(e) = (ws.get_ref()).set_read_timeout(Some(Duration::from_secs(3))) {
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{e}");
+    }
     while Instant::now() < until {
         match ws.read() {
             Ok(tungstenite::Message::Close(_)) => return,
@@ -3709,6 +3732,23 @@ fn closes(ws: &mut ServerSide) {
         }
     }
     panic!("the node didn't close the connection");
+}
+
+#[test]
+fn a_connection_the_node_reset_counts_as_closed() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let node = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    let (mut tcp, _) = l.accept().unwrap();
+    tcp.write_all(b"never read").unwrap();
+    // Closing with something unread resets the connection, once it has arrived.
+    node.peek(&mut [0]).unwrap();
+    drop(node);
+    let reset = tcp.peek(&mut [0]).unwrap_err();
+    assert_eq!(reset.kind(), std::io::ErrorKind::ConnectionReset);
+    let role = tungstenite::protocol::Role::Server;
+    closes(&mut tungstenite::WebSocket::from_raw_socket(
+        tcp, role, None,
+    ));
 }
 
 /// Nothing connects to `l` for longer than an idle node waits to look again.
@@ -7055,6 +7095,71 @@ fn once_paired_the_app_has_the_node_follow_the_projects_this_mac_hosts_there() {
     fs::remove_file(app.join("rooms").join("p1.json")).unwrap();
     crate::node_server::follow(&app, home.path()).unwrap();
     assert!(n.shared.lock().follow.projects.is_empty());
+}
+
+#[test]
+fn a_follow_the_node_didnt_get_is_sent_again_to_the_same_node() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let home = tempfile::tempdir().unwrap();
+    let n = node(
+        &home.path().join(".yoke"),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+    let app = crate::store::installed_dir(home.path());
+    fs::create_dir_all(app.join("rooms")).unwrap();
+    let mut c = Client::connected(&n);
+    pair_with(&mut c, "p1", "https://yoke.is", &key.id());
+
+    let (owed, quit, tells) = (
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+        AtomicUsize::new(0),
+    );
+    let dir = super::contract::dir(home.path());
+    let socket = dir.join(super::contract::CALL_SOCKET);
+    let aside = dir.join("call.aside");
+    let room = "d".repeat(32);
+    let follows = || n.shared.lock().follow.projects.contains_key(&room);
+    let within = |done: &dyn Fn() -> bool| {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !done() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done()
+    };
+    // one-shot: ends when the test sets quit.
+    let (told_first, failed, was_owed, again) = std::thread::scope(|s| {
+        s.spawn(|| {
+            let owes = || owed.load(Ordering::SeqCst);
+            crate::node_server::tell_each_node(&dir, Duration::from_millis(10), &quit, owes, || {
+                let told = crate::node_server::follow_owing(&app, home.path(), &owed).is_ok();
+                tells.fetch_add(1, Ordering::SeqCst);
+                told
+            })
+        });
+        let told_first = within(&|| tells.load(Ordering::SeqCst) == 1);
+        // Sharing starts while the node can't be reached. It is the same node after, on the same
+        // socket, so only the failed follow gives a reason to ask it again.
+        fs::rename(&socket, &aside).unwrap();
+        fs::write(
+            app.join("rooms").join("p1.json"),
+            json!({"project": "p1", "relay": "https://yoke.is", "room": room}).to_string(),
+        )
+        .unwrap();
+        let failed = crate::node_server::follow_owing(&app, home.path(), &owed).is_err();
+        let was_owed = owed.load(Ordering::SeqCst) && !follows();
+        fs::rename(&aside, &socket).unwrap();
+        let again = within(&|| follows() && !owed.load(Ordering::SeqCst));
+        quit.store(true, Ordering::SeqCst);
+        (told_first, failed, was_owed, again)
+    });
+    assert!(told_first, "the node the app opened with is told");
+    assert!(failed, "the node can't be reached");
+    assert!(was_owed, "so it is owed that follow");
+    assert!(again, "and gets it once it can be, which settles it");
 }
 
 #[test]

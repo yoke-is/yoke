@@ -12,7 +12,7 @@ import { channelOfMessage, forChosenPeople, showChannel } from "./channelsPanel"
 import { GENERAL } from "../channelsLogic";
 import { callOwner, isGuestIn } from "../role";
 import { sourceAt } from "../replySources";
-import { chiefLabel, turns } from "../thread";
+import { chiefLabel, deliveryDetail, turns } from "../thread";
 import { hostOnlyIds, hostOnlyMark } from "../imessageLogic";
 import { encodeReply } from "../replyLogic";
 import { button, h } from "../dom";
@@ -352,16 +352,21 @@ function drawTalk(source: CardSource) {
   const unmoved = unmovedLines(turns, key).length > 0;
   const waiting = cardTurns(turns, key).some((t) => !t.answered && !t.cancelled);
   const lead = p ? chiefLabel(p) : "the project lead";
+  const events = (p && chat.threads.get(p.id)) ?? [];
+  const unsure = Object.fromEntries(cardTurns(turns, key).flatMap((t) => {
+    const detail = deliveryDetail(events, t, lead);
+    return detail ? [[t.id, detail]] : [];
+  }));
   const inFlight = moving.has(key);
-  const sig = JSON.stringify([lines, moved, unmoved, waiting, talk.sending, talk.problem, lead, inFlight]);
+  const sig = JSON.stringify([lines, moved, unmoved, waiting, unsure, talk.sending, talk.problem, lead, inFlight]);
   const button_ = talk.el.querySelector<HTMLButtonElement>(".card-chat-box button")!;
   button_.disabled = talk.sending;
   if (sig === talk.drawn) return;
   talk.drawn = sig;
   const list = talk.el.querySelector(".card-chat-lines")!;
   list.replaceChildren(
-    ...(lines.length ? [] : [h("p", { class: "muted" }, `These go to ${lead}. They stay in this card, not the main chat, until you take them there.`)]),
-    ...lines.map((l) => h("div", { class: l.reply ? "card-chat-line reply" : "card-chat-line", "data-msg": l.key, ...hostOnlyMark(p && chat.threads.get(p.id), l.key) }, h("b", {}, l.who), h("p", {}, l.text))),
+    ...(lines.length ? [] : [h("p", { class: "muted" }, `These go to ${lead}. They stay in this card, not the main chat, until you take them there. One that may not have arrived also shows in your chat after 10 minutes with no answer.`)]),
+    ...lines.map((l) => h("div", { class: l.reply ? "card-chat-line reply" : "card-chat-line", "data-msg": l.key, ...hostOnlyMark(events, l.key), ...(unsure[l.key] ? { title: unsure[l.key] } : {}) }, h("b", {}, l.who), h("p", {}, l.text))),
     ...(waiting ? [h("p", { class: "muted", role: "status" }, `Waiting for ${lead}…`)] : []),
   );
   list.scrollTop = list.scrollHeight;
