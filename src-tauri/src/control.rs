@@ -4286,6 +4286,12 @@ mod tests {
             )
             .unwrap(),
         );
+        h.thread.borrow_mut().push(
+            serde_json::from_value(serde_json::json!({"type":"posted","id":"u","at":3,
+                "file":"send-unconfirmed-i.md",
+                "text":"Yoke couldn't confirm that AP got this message."}))
+            .unwrap(),
+        );
         h.thread
             .borrow_mut()
             .push(sent("human", "Public update", Author::default()));
@@ -4294,7 +4300,7 @@ mod tests {
         assert_eq!(
             events.len(),
             1,
-            "the message goes, the iMessage and its answer don't"
+            "the message goes, the iMessage, its answer and the note about it don't"
         );
         assert_eq!(open(&c, events[0])["event"]["id"], "human");
     }

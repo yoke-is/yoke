@@ -1,6 +1,7 @@
 // Reply threads, worked out from what each message answers. One a person sends carries a quote of
 // what it answers (replyLogic.ts), so an older quoted reply is in a thread too; one an agent posts
 // unasked names it.
+import { lineAbout } from "./imessageLogic";
 import { decodeReply } from "./replyLogic";
 import { channelOf, type ChannelsView } from "./channelsLogic";
 import { isHelpTurn } from "./help";
@@ -166,14 +167,14 @@ export const threadLinked = (id: string): string | null => (id.startsWith(THREAD
 
 const privates = new WeakMap<readonly ChatEvent[], Set<string>>();
 /** The messages only the host may see, by id, which no secret link may hold: their iMessages, and
- *  what quotes or answers one. Yoke marks the first two in their text; an answer has its message's id. */
+ *  what quotes or answers one, and the lines about either. Yoke marks the first two in their text; an answer has its message's id. */
 export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
   let ids = privates.get(events);
   if (ids) return ids;
   privates.set(events, (ids = new Set()));
   for (const e of events) {
-    if (e.type === "sent" && (e.text.includes("<!-- yoke:imessage") || ids.has(decodeReply(e.context)?.id ?? ""))) ids.add(e.id);
-    else if (e.type === "posted" && e.answers && ids.has(e.answers)) ids.add(e.id);
+    const is = (id: string | undefined) => ids!.has(id ?? "");
+    if (e.type === "sent" ? e.text.includes("<!-- yoke:imessage") || is(decodeReply(e.context)?.id) : is(lineAbout(e)) || (e.type === "posted" && is(e.answers))) ids.add(e.id);
   }
   return ids;
 }

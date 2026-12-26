@@ -2824,6 +2824,14 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         }))
         .unwrap();
         add(&s, &note);
+        // Nor is its note that it couldn't confirm the lead got it.
+        let unsure = serde_json::from_value(serde_json::json!({
+            "type":"posted", "id":"u", "at": 2_000 + 11 * 60_000 + 2,
+            "file":"send-unconfirmed-i.md",
+            "text":"<!-- yoke:urgent -->\nYoke couldn't confirm that AP got this message."
+        }))
+        .unwrap();
+        add(&s, &unsure);
         let snap = tick(&s, 2_000 + 12 * 60_000, true);
         assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
         assert_eq!(sends(&s.plow).len(), copies);

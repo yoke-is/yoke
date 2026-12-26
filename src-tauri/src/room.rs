@@ -14145,7 +14145,15 @@ pub(crate) mod tests {
             by_concierge: false,
             answers: None,
         };
-        let frames = h.broadcast(&[private, answer, human]);
+        let unsure = Event::Posted {
+            id: "u".into(),
+            at: 3,
+            file: "send-unconfirmed-i.md".into(),
+            text: "Yoke couldn't confirm that AP got this message.".into(),
+            by_concierge: false,
+            answers: None,
+        };
+        let frames = h.broadcast(&[private, answer, unsure, human]);
         assert_eq!(frames.len(), 1);
         let (_, bytes) = h
             .key
