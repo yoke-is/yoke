@@ -70,7 +70,7 @@ fn heard(dir: &Path, threads: &crate::chat::Threads, project: &str) -> Result<Ve
     let events = threads.load(project)?;
     // Read after the thread: a message is in its channel before it is in the thread.
     let view = crate::channels::view(dir, project)?;
-    let written = crate::channels::written(dir, project)?;
+    let written = crate::channels::written(dir, project)?.through(&view, &events);
     let mut hidden: HashSet<String> = HashSet::new();
     for e in &events {
         if let Event::Sent {
@@ -682,6 +682,23 @@ mod tests {
         assert_eq!(read(d.path(), &events), ["public ask", "general ask"]);
         crate::channels::set_people(d.path(), "p", &private, None, "host").unwrap();
         assert_eq!(read(d.path(), &events), ["public ask", "general ask"]);
+    }
+
+    #[test]
+    fn an_answer_after_a_channel_opened_is_as_private_as_its_message() {
+        let d = tempfile::tempdir().unwrap();
+        let people = Some(vec!["ana".to_string()]);
+        let (channel, _) =
+            crate::channels::add(d.path(), "p", "Pay", None, people, "host").unwrap();
+        crate::channels::place(d.path(), "p", "m1", &channel.id).unwrap();
+        let mut events = vec![sent("m1", 100, "private ask")];
+        assert!(read(d.path(), &events).is_empty());
+        crate::channels::set_people(d.path(), "p", &channel.id, None, "host").unwrap();
+        events.push(reply("m1", 110, "late answer", true));
+        assert!(read(d.path(), &events).is_empty());
+        // `window` also drops an answer without its message, so ask what it was given.
+        let given = heard(d.path(), &crate::chat::Threads::new(d.path()), "p").unwrap();
+        assert!(given.is_empty(), "{given:?}");
     }
 
     #[test]
