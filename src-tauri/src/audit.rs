@@ -728,6 +728,8 @@ pub fn from_event(e: &Event) -> Fact {
         }
         Event::Delivery { id, at, state, .. } => {
             let how = match state {
+                Delivered::Saved => "A message was saved, to go to its agent",
+                Delivered::Sending => "A message was on its way to its agent",
                 Delivered::Queued => "A message was queued for its agent",
                 Delivered::Unconfirmed => "A message may not have reached its agent",
                 Delivered::Refused => "A message couldn't be queued for its agent",
