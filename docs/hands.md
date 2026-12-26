@@ -29,6 +29,11 @@ Reviews are recorded in `reply-reviews/` before the ticket goes, so a restart do
 send one twice, and an unanswered one is sent once more after 15 minutes. Stop and AI
 Enabled off pause them. `no_reply_review: true` in config.json turns them off.
 
+Before a verdict says nothing waits on the person, the reviewer looks for a step only
+they can do in the task's comments (its Log notes too), the tasks it names or depends on,
+and its earlier reviews (`review_policy` in `risk.rs`). This is an instruction to the
+reviewer; Yoke doesn't check that it was followed.
+
 Earlier versions could hold a reply until a reviewer answered, and asked the person
 here to restore the reviewer. Yoke publishes each such reply and clears its item.
 
