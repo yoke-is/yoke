@@ -9,7 +9,7 @@
 import "./voice.css";
 import { DRAFT_REPLACED } from "./draftReplaced";
 import { replyAudioNotice } from "../components/replyAudioNotice";
-import { Bold, Code, createElement as createIcon, Italic, List, ListOrdered, SquareCode, Strikethrough, Volume2, VolumeX, type IconNode } from "lucide";
+import { createElement as createIcon, Volume2, VolumeX } from "lucide";
 import { onStop } from "../stopSignal";
 import { onSpeechOutput, onRepliesMuted, repliesMuted, setRepliesMuted, setSpeakMode, setSpeakPolicy, speakPicked, type SpeechOutput } from "../speech/playback";
 import { tauriVoiceBackend, type VoiceBackend } from "./backend";
@@ -21,6 +21,7 @@ import { withSettingsLinks } from "../settingsLink";
 import { bridgeFnKey, holdFnFor, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
 import { followEnds, formatsAt, nextItem, press, spaceAt, tidied, toSend, typedOnFence, unpaired, type Ends, type Followed, type Format } from "./formatLogic";
 import { glyphs, sameKey } from "../shortcutsLogic";
+import { Bold, Code, Italic, List, ListOrdered, SquareCode, Strikethrough, type IconNode } from "lucide";
 import { onMac, runNodes, textBox, type AgentIcon, type Run } from "./textBox";
 
 const activeControllers = new Set<VoiceController>();
@@ -237,7 +238,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     formatBtns.forEach((b, i) => (b.tabIndex = i === to ? 0 : -1));
     formatBtns[to].focus();
   });
-  box.append(...(opts.format ? [formatRow] : []), ...(opts.above ? [opts.above] : []), field, row);
+  if (opts.format) box.append(formatRow);
+  box.append(...(opts.above ? [opts.above] : []), field, row);
   const replyNotice = replyAudioNotice();
   root.append(listen, bannerEl, heldEl, replyNotice.el, box);
 
