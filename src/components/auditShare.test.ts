@@ -41,7 +41,7 @@ beforeEach(() => {
 async function sent(press: (el: HTMLElement) => HTMLElement) {
   const el = auditForm(project, vi.fn());
   document.body.replaceChildren(el);
-  await vi.waitFor(() => expect(el.querySelectorAll(".audit-row")).toHaveLength(3));
+  await vi.waitFor(() => expect(el.querySelectorAll(".audit-row")).toHaveLength(5));
   press(el).click();
   await vi.waitFor(() => expect(dialog).toHaveBeenCalledOnce());
   const [[item, actions]] = dialog.mock.calls;
@@ -67,7 +67,24 @@ it("sends the log without the name of a private channel or another project", asy
 it("offers no link to anyone but the host", async () => {
   state.role = "guest";
   const el = auditForm(project, vi.fn());
-  await vi.waitFor(() => expect(el.querySelectorAll(".audit-row")).toHaveLength(3));
+  await vi.waitFor(() => expect(el.querySelectorAll(".audit-row")).toHaveLength(5));
   expect(el.querySelectorAll(".audit-share, .audit-link")).toHaveLength(0);
   state.role = "host";
+});
+
+it("keeps every entry about a message only the host sees out of a link", async () => {
+  const { args } = await sent((el) => {
+    // The two newest are about one: the host sees them here, with no link to make.
+    expect([...el.querySelectorAll(".audit-row")].map((r) => r.querySelectorAll(".audit-link").length)).toEqual([0, 0, 1, 1, 1]);
+    return el.querySelector<HTMLElement>(".audit-share")!;
+  });
+  expect(args.text).toContain("3 entries, newest first.");
+  expect(args.text).not.toMatch(/lark|BBBB4/);
+});
+
+it("offers no link when it can't tell which entries only the host sees", async () => {
+  call.mockImplementation(async (cmd: string) => cmd === "audit_log" ? { ...fixture.log, host_only: null } : null);
+  const el = auditForm(project, vi.fn());
+  await vi.waitFor(() => expect(el.querySelectorAll(".audit-row")).toHaveLength(5));
+  expect(el.querySelectorAll(".audit-share, .audit-link")).toHaveLength(0);
 });

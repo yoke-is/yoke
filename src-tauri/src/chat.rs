@@ -145,31 +145,32 @@ pub(crate) fn host_only(e: &Event, ids: &std::collections::HashSet<&str>) -> boo
     private_to_host(e) || about_message(e).is_some_and(|id| ids.contains(id))
 }
 
+/// The ids of the rows of `events` that stay with the host: their iMessages, whose id answers and
+/// other events about them carry, and Yoke's notes about one.
+pub(crate) fn private_rows(events: &[Event]) -> std::collections::HashSet<&str> {
+    let ids = private_ids(events);
+    let notes = events.iter().filter_map(|e| match e {
+        Event::AgentChat { id, .. } if host_only(e, &ids) => Some(id.as_str()),
+        _ => None,
+    });
+    ids.iter().copied().chain(notes).collect()
+}
+
 /// Whether message `key` of the thread `events` stays with the host (`host_only`): a message's id,
 /// with "#" and the reply's place for an answer to it, as the window names a row, or with "thread-"
 /// before it for the thread under it (`threadLinkId` in src/threadLogic.ts).
 pub(crate) fn stays_with_host(events: &[Event], key: &str) -> bool {
     let key = key.strip_prefix("thread-").unwrap_or(key);
     let id = key.split('#').next().unwrap_or_default();
-    let ids = private_ids(events);
-    ids.contains(id)
-        || events.iter().any(|e| {
-            matches!(e, Event::AgentChat { id: note, .. } if note == id) && host_only(e, &ids)
-        })
+    private_rows(events).contains(id)
 }
 
 /// Whether the host's message `text` with `context` names one of their iMessages in `events`, or
 /// Yoke's note about one, by its id, as the window's quotes of a message, of an answer to it and of
 /// a note do.
 fn quotes_private(events: &[Event], text: &str, context: Option<&str>) -> bool {
-    let ids = private_ids(events);
-    let notes = events.iter().filter_map(|e| match e {
-        Event::AgentChat { id, .. } if host_only(e, &ids) => Some(id.as_str()),
-        _ => None,
-    });
-    ids.iter()
-        .copied()
-        .chain(notes)
+    private_rows(events)
+        .into_iter()
         .any(|id| text.contains(id) || context.is_some_and(|c| c.contains(id)))
 }
 

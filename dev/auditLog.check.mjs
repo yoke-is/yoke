@@ -126,6 +126,17 @@ try {
   assert.deepEqual(links.errors, []);
   await links.page.close();
 
+  // An entry about a message only the host sees shows here with no link, and the log's link leaves it out.
+  const held = await open('?audit=private&signedin=1&relay=up');
+  await openAudit(held.facts);
+  const first = held.page.locator('.dialog .audit-row').nth(5);
+  await first.waitFor();
+  assert.equal(await first.getByRole('button', { name: 'Secret link' }).count(), 0, 'no link to a private entry');
+  assert.equal(await held.page.locator('.dialog .audit-link').count(), 5);
+  await held.page.locator('.dialog').first().screenshot({ path: `${out}/audit-private-entry.png` });
+  assert.deepEqual(held.errors, []);
+  await held.page.close();
+
   // A guest's chat has no Project details; whatever it shows, it has no Audit log.
   const guest = await open('?mode=guest&relay=up', false);
   await guest.page.locator('main').first().waitFor({ timeout: 15000 });

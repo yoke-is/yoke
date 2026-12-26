@@ -5,7 +5,7 @@ import { MessagesSquare } from "lucide";
 import { agentName } from "../agentLogic";
 import { agents } from "../agents";
 import { call, showNotice, state } from "../app";
-import { auditMarkdown, auditRows, brokenText, peopleIn, sharedEntry, sharedLog, WHOLE_LOG, type AuditLog, type AuditRow } from "../auditLogic";
+import { auditMarkdown, auditRows, brokenText, peopleIn, sharedEntry, shareableLog, sharedLog, WHOLE_LOG, type AuditLog, type AuditRow, type HostAuditLog } from "../auditLogic";
 import { channelOf, channelTag, readChannels, type ChannelsView } from "../channelsLogic";
 import { button, h } from "../dom";
 import { withoutTicket } from "../help";
@@ -30,7 +30,14 @@ const PAGE = 100;
 let refresh = () => {};
 export const refreshAudit = () => refresh();
 
-interface Read { log: AuditLog; rows: AuditRow[]; channels: ChannelsView | null; at: number }
+interface Read {
+  log: AuditLog;
+  rows: AuditRow[];
+  /** What a link may hold of them; null when Yoke can't tell. */
+  shareable: { log: AuditLog; rows: AuditRow[] } | null;
+  channels: ChannelsView | null;
+  at: number;
+}
 
 /** `close` closes the dialog: what a pill opens is behind it. */
 export function auditForm(p: Project, close: () => void): HTMLElement {
@@ -46,10 +53,12 @@ export function auditForm(p: Project, close: () => void): HTMLElement {
   const read = async (): Promise<Read> => {
     const at = Date.now();
     const [log, channels] = await Promise.all([
-      call<AuditLog>("audit_log", { id: p.id }),
+      call<HostAuditLog>("audit_log", { id: p.id }),
       call<unknown>("channels_list", { id: p.id }).then(readChannels, () => null),
     ]);
-    return { log, channels, at, rows: auditRows(log, (id) => state.projects.find((x) => x.id === id)?.name) };
+    const rows = (of: AuditLog) => auditRows(of, (id) => state.projects.find((x) => x.id === id)?.name);
+    const open = shareableLog(log);
+    return { log, channels, at, rows: rows(log), shareable: open && { log: open, rows: rows(open) } };
   };
   void (async () => {
     let now: Read;
@@ -98,9 +107,10 @@ function download(p: Project, read: () => Promise<Read>, shown: Read): HTMLEleme
       press.disabled = false;
     }
   }, "btn audit-download");
-  const link = secretLinkButton(p.id, () => ({
+  const { shareable } = shown;
+  const link = !shareable?.rows.length ? null : secretLinkButton(p.id, () => ({
     kind: "audit", id: WHOLE_LOG, title: `Audit log for ${p.name}`,
-    text: sharedLog(shown.log, shown.rows, (r) => openChannel(r, shown.channels), shown.at),
+    text: sharedLog(shareable.log, shareable.rows, (r) => openChannel(r, shown.channels), shown.at),
   }), "btn secret-link-button audit-share");
   link?.append("Secret link");
   return h("div", { class: "audit-tools" }, press, link, said);
@@ -128,16 +138,17 @@ function row(p: Project, r: AuditRow, shown: Read, names: Named[], close: () => 
   };
   const at = channel(r, shown.channels);
   const about = r.message;
+  const { shareable } = shown;
+  const entry = shareable?.log.entries.find((e) => e.id === r.id);
   const links = [
     at ? Object.assign(button(at.tag, () => { close(); showChannel(p.id, at.id); }, "mention channel-mention"), { title: "Show this channel" }) : null,
     !about ? null
       : about.agents ? Object.assign(button([icon(MessagesSquare, 12), "Agent chat"], () => { close(); openAgentChatLog(p.id); }, "chip msg-pill"), { title: "Open the log of what agents wrote to each other" })
       : messagePill(about.id, (key) => { close(); showInChat(p.id, key, () => showNotice("That message isn't in this chat.")); }),
     r.words ? show(p, r) : null,
-    secretLinkButton(p.id, () => {
-      const entry = shown.log.entries.find((e) => e.id === r.id);
-      return { kind: "audit", id: r.id, ...sharedEntry(shown.log, r, (x) => openChannel(x, shown.channels)), people: entry ? peopleIn(entry) : [] };
-    }, "secret-link-button audit-link"),
+    entry && shareable ? secretLinkButton(p.id, () => (
+      { kind: "audit", id: r.id, ...sharedEntry(shareable.log, r, (x) => openChannel(x, shown.channels)), people: peopleIn(entry) }
+    ), "secret-link-button audit-link") : null,
   ].filter((x) => x !== null);
   return h(
     "li",

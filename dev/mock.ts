@@ -30,6 +30,7 @@
 //   attach              the next message has a file and a screenshot attached
 //   attach=fail-once    the first drawing's attach fails, to show the retry
 //   audit=broken        the Audit log says its chain breaks at entry 4
+//   audit=private       the Audit log's first entry is about a message only the host sees
 //   audit=long          the Audit log holds 250 older entries too, and its first message is in a channel, Launch
 //   autonomy-unreadable Settings can't read the saved autonomy instructions
 //   calm                HIDES every blocked agent from status, so a blocked agent looks gone
@@ -2741,6 +2742,7 @@ mockIPC(async (cmd, args) => {
       const long = params.get("audit") === "long";
       return {
         broken_at: params.get("audit") === "broken" ? 3 : null,
+        host_only: params.get("audit") === "private" ? ["a1"] : [],
         entries: [
           ...Array.from({ length: long ? 250 : 0 }, (_, i) => ({ ...base, id: `old${i}`, at: now - (400 - i) * 60_000, kind: "agent_message", action: "dragon wrote to Concierge", actor: { name: "dragon", kind: "agent" }, agent: "dragon", requester: "dragon", link: `agent:c${i}`, output: "sha256:0" })),
           { ...base, id: "a1", at: now - 50 * 60_000, kind: "message", action: "DROdio asked Concierge in Yoke", actor: { name: "DROdio", kind: "person" }, agent: "Concierge", agent_owner: { name: "DROdio" }, requester: "DROdio", approval: { mode: "not_required" }, link: `message:${auditedMessage(a.id)}` },

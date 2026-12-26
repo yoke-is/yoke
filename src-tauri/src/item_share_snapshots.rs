@@ -329,8 +329,16 @@ pub fn shared_message(
     Ok(with_tasks(bridge, project, snapshot))
 }
 
+/// Said when the thread that would tell which entries are private can't be read.
+const AUDIT_UNREAD: &str =
+    "Yoke couldn't read this chat to share the audit log. Try again in a moment.";
+
+/// Why no link is made to audit log entries only the host sees.
+const AUDIT_PRIVATE: &str = "This is about a message only you see, so it can't be shared by link.";
+
 /// The audit log, or one entry of it, in the words the window made for the link. They hold no
-/// message, so nothing is taken out of them here, and every line stays.
+/// message, so nothing is taken out of them here, and every line stays. Refused when they tell of a
+/// message only the host sees.
 pub fn audit_snapshot(
     bridge: &KitchenBridge,
     project: &str,
@@ -340,6 +348,15 @@ pub fn audit_snapshot(
 ) -> Result<Snapshot, String> {
     if target.kind != Kind::Audit || target.id.is_empty() || text.trim().is_empty() {
         return Err("Choose an audit log entry to share.".into());
+    }
+    let entry = (!target.is_whole_log()).then_some(target.id.as_str());
+    let private = crate::audit::shares_private(bridge.store().dir(), project, entry, &text)
+        .map_err(|e| {
+            eprintln!("yoke: couldn't read the thread to share the audit log ({e})");
+            AUDIT_UNREAD
+        })?;
+    if private {
+        return Err(AUDIT_PRIVATE.into());
     }
     let mut snapshot = Snapshot {
         kind: target.kind,
@@ -689,10 +706,26 @@ mod tests {
         for id in ["plain", "plain#0", "about-plain", "thread-plain"] {
             assert_eq!(share(id).unwrap().text, "Thanks", "{id}");
         }
+        let log = |text: &str| {
+            let target = Target {
+                kind: Kind::Audit,
+                id: crate::item_shares::WHOLE_LOG.into(),
+            };
+            audit_snapshot(&rig.bridge, &p.id, &target, "Log".into(), text.into())
+        };
+        assert_eq!(
+            log("asked sous · msg-own").err().as_deref(),
+            Some(AUDIT_PRIVATE)
+        );
+        assert!(log("asked sous · msg-plain").is_ok());
         // A thread that can't be read may hold a private one.
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap();
         assert_eq!(share("plain").err().as_deref(), Some(MESSAGE_UNREAD));
+        assert_eq!(
+            log("asked sous · msg-plain").err().as_deref(),
+            Some(AUDIT_UNREAD)
+        );
     }
 
     #[test]

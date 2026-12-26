@@ -38,6 +38,12 @@ export interface AuditLog {
   broken_at: number | null;
 }
 
+/** The log as the host's window reads it: `host_only` holds the ids of the entries about a message
+ *  only the host sees, or is null when Yoke couldn't tell which those are. */
+export interface HostAuditLog extends AuditLog {
+  host_only: string[] | null;
+}
+
 export interface AuditRow {
   id: string;
   at: number;
@@ -189,6 +195,18 @@ const zoned = (at: number) => {
   return new Date(at).toLocaleString() + (zone ? ` (${zone})` : "");
 };
 
+/** `log` without the entries only the host may see, for a link; null when it can't be told which those
+ *  are. A break is counted among the entries left, so nothing shows that others were taken out. */
+export function shareableLog(log: HostAuditLog): AuditLog | null {
+  if (!log.host_only) return null;
+  const hostOnly = new Set(log.host_only);
+  const kept = (e: AuditEntry) => !hostOnly.has(e.id);
+  return {
+    entries: log.entries.filter(kept),
+    broken_at: log.broken_at === null ? null : log.entries.slice(0, log.broken_at).filter(kept).length,
+  };
+}
+
 /** One entry for a link: what the log records, never the words of the message it is about. */
 export function sharedEntry(log: AuditLog, r: AuditRow, channel: (r: AuditRow) => string): { title: string; text: string } {
   const { action, about } = sharedParts(r, channel);
@@ -212,7 +230,8 @@ export function sharedLog(log: AuditLog, rows: AuditRow[], channel: (r: AuditRow
   const all = rows.length === 1 ? "1 entry" : `${rows.length.toLocaleString()} entries`;
   const held = lines.length === rows.length ? `${all}, newest first.` : `The newest ${lines.length.toLocaleString()} of ${all}, newest first.`;
   const broken = brokenText(log);
-  return [`As the log was on ${zoned(at)}. ${held}`, ...(broken ? [broken] : []), lines.join("\n")].join("\n\n");
+  // Said in every log, so it doesn't tell whether this one had any.
+  return [`As the log was on ${zoned(at)}. ${held} Entries about messages only the owner sees are never included.`, ...(broken ? [broken] : []), lines.join("\n")].join("\n\n");
 }
 
 /** The people an entry names, who may have left the project since: Hide sensitive data hides only

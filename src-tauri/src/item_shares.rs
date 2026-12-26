@@ -4365,6 +4365,9 @@ mod tests {
             assert_eq!(page["kind"], "message");
             assert_eq!(page["id"], format!("audit:{sent}"));
             assert!(!shown.contains("01MAFAAAAAAAAAAAAAAAAAAAA2"));
+            // The log it was made from has entries about one of the host's iMessages, asked of lark.
+            assert!(!shown.contains("lark"), "{sent}: {shown}");
+            assert!(!shown.contains("01MAFBBBBBBBBBBBBBBBBBBBB4"), "{sent}");
         }
     }
 

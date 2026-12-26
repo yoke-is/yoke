@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalText, auditMarkdown, auditRows, brokenText, linkedMessage, linkText, peopleIn, sharedEntry, sharedLog, type AuditEntry } from "./auditLogic";
+import { approvalText, auditMarkdown, auditRows, brokenText, linkedMessage, linkText, peopleIn, shareableLog, sharedEntry, sharedLog, type AuditEntry } from "./auditLogic";
 
 const entry = (over: Partial<AuditEntry>): AuditEntry => ({
   id: "e", at: 1, project: "p", kind: "message", action: "DROdio asked dragon in p", actor: { name: "DROdio", kind: "person" },
@@ -104,6 +104,13 @@ describe("audit log links", () => {
     const log = { ...many(3), broken_at: 1 };
     const rows = auditRows(log);
     for (const text of [sharedLog(log, rows, () => "", 5), sharedEntry(log, rows[0], () => "").text]) expect(text).toContain("This log doesn't check out from entry 2 of 3");
+  });
+
+  it("counts a break among the entries a link may hold, so none shows that others were left out", () => {
+    const at = (broken_at: number | null) => shareableLog({ ...many(5), broken_at, host_only: many(5).entries.slice(1, 3).map((e) => e.id) });
+    expect(at(null)).toMatchObject({ broken_at: null, entries: { length: 3 } });
+    expect([0, 1, 2, 3, 4, 5].map((n) => at(n)?.broken_at)).toEqual([0, 1, 1, 1, 2, 3]);
+    expect(shareableLog({ ...many(5), host_only: null })).toBeNull();
   });
 
   it("leaves a key whole, unescaped and on one line, for the Mac to find", () => {

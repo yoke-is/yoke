@@ -416,6 +416,63 @@ pub fn read(app_dir: &Path, project: &str) -> io::Result<Log> {
     Ok(Log { entries, broken_at })
 }
 
+/// `project`'s log as its window reads it.
+#[derive(Debug, Serialize)]
+pub struct View {
+    #[serde(flatten)]
+    log: Log,
+    /// The ids of the entries only the host may see, which no link holds: those about a message that
+    /// stays with the host. None when the thread, which tells, can't be read: then nothing is shared.
+    host_only: Option<Vec<String>>,
+}
+
+pub fn view(app_dir: &Path, threads: &Threads, project: &str) -> io::Result<View> {
+    let log = read(app_dir, project)?;
+    let host_only = threads
+        .load(project)
+        .inspect_err(|e| eprintln!("yoke: couldn't read the thread for the audit log ({e})"))
+        .ok()
+        .map(|thread| {
+            let private = crate::chat::private_rows(&thread);
+            let entries = log.entries.iter().filter(|e| private.contains(about(e)));
+            entries.map(|e| e.id.clone()).collect()
+        });
+    Ok(View { log, host_only })
+}
+
+/// The id of the message `e` is about, or "": a reaction's is the one it is on.
+fn about(e: &Entry) -> &str {
+    match e.link.as_deref().unwrap_or("").split_once(':') {
+        Some(("reaction", on)) => on.split('|').nth(1).unwrap_or(""),
+        Some((_, id)) => id,
+        None => "",
+    }
+}
+
+/// Whether a link to entry `entry` of `project`'s log, or to the log when None, with the words
+/// `text` would hold an entry only the host may see. The window leaves those out; this makes sure.
+pub(crate) fn shares_private(
+    app_dir: &Path,
+    project: &str,
+    entry: Option<&str>,
+    text: &str,
+) -> io::Result<bool> {
+    let thread = Threads::new(app_dir).load(project)?;
+    let private = crate::chat::private_rows(&thread);
+    if private.is_empty() {
+        return Ok(false);
+    }
+    // The page names each message an entry is about by its id.
+    Ok(
+        (private.iter()).any(|id| !id.is_empty() && text.contains(id))
+            || match entry {
+                Some(id) => (read(app_dir, project)?.entries.iter())
+                    .any(|e| e.id == id && private.contains(about(e))),
+                None => false,
+            },
+    )
+}
+
 /// The message an entry is about, as `words` found it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -817,6 +874,25 @@ mod tests {
         );
         let mut thread = lines("own", &marked);
         thread.extend(lines("open", "Ship it"));
+        let d = dir();
+        let threads = Threads::new(d.path());
+        threads.append("p", &thread).unwrap();
+        let shown = view(d.path(), &threads, "p").unwrap();
+        let ids: Vec<_> = shown.log.entries.iter().map(|e| e.id.clone()).collect();
+        assert_eq!(shown.host_only.as_deref(), Some(&ids[..4]));
+        for (at, id) in ids.iter().enumerate() {
+            let shares = shares_private(d.path(), "p", Some(id), "Words").unwrap();
+            assert_eq!(shares, at < 4, "entry {at}");
+        }
+        assert!(shares_private(d.path(), "p", None, "asked P · msg-own").unwrap());
+        assert!(!shares_private(d.path(), "p", None, "asked P · msg-open").unwrap());
+        // A thread that can't be read may hold a private one.
+        let file = d.path().join("threads/p.jsonl");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(view(d.path(), &threads, "p").unwrap().host_only, None);
+        assert!(shares_private(d.path(), "p", None, "Words").is_err());
+
         let only: Vec<_> = words_of(&thread, &[])
             .into_iter()
             .map(|w| match w {
