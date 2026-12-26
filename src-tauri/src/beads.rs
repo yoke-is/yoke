@@ -1728,7 +1728,7 @@ pub fn memories(b: &KitchenBridge, project: &Project) -> Result<Vec<SavedMemory>
     if let Some(items) = storage::read_memories(b.store(), &project.id)? {
         return parse_memories(&serde_json::to_string(&items).map_err(std::io::Error::other)?);
     }
-    parse_memories(&bd(b, project, &["memories", "--json"])?)
+    parse_memories(&bd_read(b, project, &["memories", "--json"])?)
 }
 
 /// Save memory `key` (new or replacing its text) from Yoke's Memory view, as `host`. A memory
@@ -1871,11 +1871,24 @@ fn restore_on(
     m: &SavedMemory,
     host: &str,
 ) -> Result<()> {
+    let again = format!(
+        "mem:{} was saved again after it was deleted; edit that one instead",
+        m.key
+    );
+    add_on(b, project, server, m, host, again)
+}
+
+/// Save `m` as it records itself, or answer `taken` if its key already holds a memory.
+fn add_on(
+    b: &KitchenBridge,
+    project: &Project,
+    server: Option<&dyn project_tasks::Server>,
+    m: &SavedMemory,
+    host: &str,
+    taken: String,
+) -> Result<()> {
     if saved(b, project, server)?.iter().any(|s| s.key == m.key) {
-        return Err(BridgeError::Invalid(format!(
-            "mem:{} was saved again after it was deleted; edit that one instead",
-            m.key
-        )));
+        return Err(BridgeError::Invalid(taken));
     }
     let args = remember_args(&m.key, &m.text, m.priority, m.said.as_ref(), host)?;
     if let Some(server) = server {
@@ -1891,6 +1904,28 @@ fn restore_on(
         &args.iter().map(String::as_str).collect::<Vec<_>>(),
     )
     .map(|_| ())
+}
+
+/// Save found memory `m`, which someone chose to keep, with who said it as `m` records. Agents
+/// read it from then on, as any memory `bd remember` saved.
+pub fn keep(b: &KitchenBridge, project: &Project, m: &SavedMemory, host: &str) -> Result<()> {
+    reaching(b, |moved| keep_with(b, project, m, host, moved))
+}
+
+fn keep_with(
+    b: &KitchenBridge,
+    project: &Project,
+    m: &SavedMemory,
+    host: &str,
+    moved: &Moved,
+) -> Result<()> {
+    let server = memory_server(b, project, moved.servers)?;
+    let taken = format!("it is already saved as mem:{}", m.key);
+    add_on(b, project, server.as_deref(), m, host, taken)?;
+    if server.is_some() {
+        (moved.catch_up)(project);
+    }
+    Ok(())
 }
 
 /// The project's memories, read from its server when it has moved there, since bd's copy of them
@@ -4605,12 +4640,38 @@ mod tests {
         assert_eq!(caught.get(), 5);
         restore_with(&rig.bridge, &p, &was, "Pat", &moved).unwrap();
         assert_eq!(caught.get(), 6);
+        let found = SavedMemory {
+            key: "find-a".into(),
+            text: "[P0] Cap it at 2x (said by Boss, 2026-12-13 01:20 UTC)".into(),
+            priority: None,
+            said: Some(Said {
+                by: "Kim".into(),
+                at: 1_797_124_800_000,
+                message: Some("m1".into()),
+            }),
+        };
+        keep_with(&rig.bridge, &p, &found, "Pat", &moved).unwrap();
+        assert_eq!(caught.get(), 7);
+        // One already kept may have been edited since: it isn't written over.
+        let again = SavedMemory {
+            text: "Cap it at 3x".into(),
+            ..found.clone()
+        };
+        let taken = keep_with(&rig.bridge, &p, &again, "Pat", &moved);
+        assert!(matches!(taken, Err(BridgeError::Invalid(_))), "{taken:?}");
+        assert_eq!(caught.get(), 7);
+        // Words in the find itself can't give it a priority or another person's name.
+        assert_eq!(
+            server.memories()["find-a"],
+            "Cap it at 2x (said by Kim, 2026-12-13 01:20 UTC, yoke message m1)"
+        );
         // A change the server didn't take changed nothing to catch up with.
         server.refuse("viewer");
         assert!(write_with(&rig.bridge, &p, "p-1", &title, "Pat", &moved).is_err());
         assert!(set_priority_with(&rig.bridge, &p, "p-1", 1, &moved).is_err());
         assert!(remember_with(&rig.bridge, &p, "k", "x", None, "Pat", 0, &moved).is_err());
-        assert_eq!(caught.get(), 6);
+        assert!(keep_with(&rig.bridge, &p, &found, "Pat", &moved).is_err());
+        assert_eq!(caught.get(), 7);
         assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
     }
 

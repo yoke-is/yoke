@@ -122,6 +122,7 @@
 //                       bar's member circles, room reads and the Share dialog also need relay=up
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
 //   memory=sessions     agents' terminal sessions can't be kept on this Mac
+//   slowmemories        saved memories take 20 s to read, with a copy from the last launch (all but one)
 //   memory=off          as an Owner guest: the host hasn't turned on Memory for the project
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
 //   mode=fresh          a first run: no projects until Host setup opens one
@@ -3462,7 +3463,11 @@ mockIPC(async (cmd, args) => {
       saveSparkle({ ...sparkle(), has_key: !!key });
       return null;
     }
+    // ?slowmemories: a first read of saved memories that takes 20 seconds, with an earlier copy kept.
+    case "memories_last":
+      return params.has("slowmemories") ? memories().slice(1) : null;
     case "memories_list":
+      if (params.has("slowmemories")) await new Promise((r) => setTimeout(r, 20_000));
       return [...memories()].sort((x, y) => (x.priority ?? 9) - (y.priority ?? 9) || x.key.localeCompare(y.key));
     case "memory_save": {
       const text = String(a.text).replace(/^\[P[0-4]\]\s*/, "").trim();
@@ -3473,6 +3478,13 @@ mockIPC(async (cmd, args) => {
       const rest = memories().filter((m) => m.key !== a.key);
       localStorage.setItem(MEMORIES_KEY, JSON.stringify([...rest, { key: a.key, text, priority: a.priority ?? null, said }]));
       return null;
+    }
+    case "memory_keep": {
+      const found = foundMoments(String(a.id)).find((moment) => moment.id === a.moment);
+      if (!found) throw { kind: "invalid", message: "That found moment is no longer available." };
+      const kept: SavedMemory = { key: String(a.key), text: String(a.text), priority: null, said: { by: found.human ?? "AD", at: found.at, message: found.message ?? null } };
+      localStorage.setItem(MEMORIES_KEY, JSON.stringify([...memories().filter((m) => m.key !== a.key), kept]));
+      return kept;
     }
     case "memory_forget": {
       const was = memories().find((m) => m.key === a.key);

@@ -13,7 +13,8 @@ const project: Project = { id: "p", name: "Test", folder: "/test", kitchen: { ho
 const draw = async (p = project) => { memoryView(p); await new Promise((resolve) => setTimeout(resolve, 0)); const pane = memoryView(p); document.body.replaceChildren(pane); return pane; };
 /** Close the side panel's editor so the panel shows the thought's read-only detail and its pill. */
 const readOnly = (pane: HTMLElement) => { [...pane.querySelectorAll<HTMLButtonElement>(".side-panel .mem-edit button")].find((b) => b.textContent === "Cancel")!.click(); const next = memoryView(project); document.body.replaceChildren(next); return next; };
-const active = (pane: HTMLElement) => pane.querySelector('[aria-current="true"]')?.closest<HTMLElement>("[data-node]")?.dataset.node;
+const active = (pane: HTMLElement) => pane.querySelector<HTMLElement>(".mem-timeline .on")?.dataset.thought;
+const by = (pane: HTMLElement, who: string) => { const select = pane.querySelector<HTMLSelectElement>("select.mem-who-filter")!; select.value = who; select.dispatchEvent(new Event("change")); };
 afterEach(() => { resetMemory(); document.body.replaceChildren(); render.mockClear(); saved = [{ key: "saved", text: "An existing memory", priority: null, said: null }]; });
 
 it("focuses a found-memory request from a chat pill", async () => {
@@ -57,7 +58,7 @@ it("does not carry a pending request into a direct project switch", async () => 
 it("reveals a map Memory destination even when its author is filtered out of history", async () => {
   focusMemory("saved");
   let pane = await draw();
-  [...pane.querySelectorAll<HTMLButtonElement>(".mem-filter button")].find((button) => button.textContent === "Agents")!.click();
+  by(pane, "people");
   pane = readOnly(memoryView(project));
   expect(pane.querySelector('.mem-edit')).toBeNull();
   pane.querySelector<HTMLButtonElement>('.mem-map-detail .mem-pill')!.click();
@@ -68,8 +69,8 @@ it("keeps the selected history filter when the destination already matches it", 
   saved = [{ key: "saved", text: "Pat's memory", priority: null, said: { by: "Pat", at: 1, message: null } }];
   focusMemory("saved");
   let pane = await draw();
-  [...pane.querySelectorAll<HTMLButtonElement>(".mem-filter button")].find((button) => button.textContent === "People")!.click();
+  by(pane, "person:Pat");
   pane = readOnly(memoryView(project));
   pane.querySelector<HTMLButtonElement>('.mem-map-detail .mem-pill')!.click();
-  expect(memoryView(project).querySelector('.mem-filter [aria-pressed="true"]')?.textContent).toBe("People");
+  expect(memoryView(project).querySelector<HTMLSelectElement>("select.mem-who-filter")!.value).toBe("person:Pat");
 });
