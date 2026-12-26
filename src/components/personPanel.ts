@@ -106,7 +106,7 @@ function messages(p: Project, who: Author, name: string): HTMLElement {
   const sent = sentBy(threadTurns(p.id), who);
   const now = Date.now();
   const rows = sent.slice(0, MESSAGES_SHOWN).map((t) => {
-    const row = button([h("span", { class: "muted person-when" }, ago(now - t.at)), h("span", {}, t.text.trim() ? firstLine(t.text, 120) : "A message with attachments")], () => showInChat(p.id, t.id), "person-row");
+    const row = button([h("span", { class: "muted person-when" }, ago(now - t.at)), h("span", {}, t.wordsGone ? "Message deleted" : t.text.trim() ? firstLine(t.text, 120) : "A message with attachments")], () => showInChat(p.id, t.id), "person-row");
     row.title = "Show it in the chat";
     return h("li", hostOnlyMark(chat.threads.get(p.id), t.id), row);
   });
