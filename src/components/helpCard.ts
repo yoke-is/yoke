@@ -1,14 +1,16 @@
 // Help's side of the chat: opening Help from the sidebar, Help's name with its life-buoy, and the card that asks to
 // file the ticket a Help reply ended with. The card shows the exact diagnostics that would go (the same
-// preview as "Report a problem"), and filing posts to yoke.is/support; Help then answers with the link.
+// preview as "Report a problem"), and filing posts to yoke.is/support; Help then says so in the chat, and
+// the ticket's link shows under it on this Mac alone.
 import { LifeBuoy } from "lucide";
 import { call, render, selectedProject, setMode, setView } from "../app";
 import { helpLine, record, startHelp } from "../chat";
 import { button, h } from "../dom";
-import { ASK_ANYTHING, GREETING, HELP, readyHelpOffers, type Ticket } from "../help";
+import { ASK_ANYTHING, GREETING, HELP, readyHelpOffers, ticketIn, type Ticket } from "../help";
 import type { Project } from "../logic";
 import type { Turn } from "../thread";
 import { icon } from "./icons";
+import { link } from "./markdownView";
 import { EMAIL_KEY, errorText } from "./reportProblem";
 
 type Preview = { diagnostics: string };
@@ -31,7 +33,7 @@ export const isGreeting = (text: string) => text.trim() === GREETING;
 
 /** "@DROdio" in an offer's words as a pill; the rest as text. */
 const withPills = (line: string): (string | Node)[] =>
-  line.split(/(@DROdio\b)/).filter(Boolean).map((part) => (part === "@DROdio" ? h("span", { class: "mention person-mention" }, part) : part));
+  line.split(/(@DROdio\b)/).filter(Boolean).map((part) => (part === "@DROdio" ? h("span", { class: "mention person-mention" }, h("span", { class: "person-name" }, h("span", { class: "mention-at" }, "@"), "DROdio")) : part));
 
 /** Under Help's greeting: what to try, with a button for each offer whose piece works. */
 export function helpOffers(p: Project): HTMLElement {
@@ -56,6 +58,60 @@ function card(id: string): Card {
   return c;
 }
 
+/** What Help says in the chat once a ticket is filed. Everyone in the project reads it, and the link
+ *  lets whoever has it answer as the person who filed, so it is never part of this. */
+const FILED = "Filed. The Yoke team replies by email and on the ticket's page.";
+
+/** The links of the tickets filed on this Mac, by the message to Help each is under: `links` as saved,
+ *  `unsaved` those a read didn't have. `landed` is the newest read `links` came from. */
+const tickets = { links: {} as Record<string, string[]>, unsaved: {} as Record<string, string[]>, state: "unread" as "unread" | "reading" | "read" | "failed", reads: 0, landed: 0, version: 0 };
+
+/** Changes whenever a ticket's link line would. */
+export const helpTicketsVersion = () => tickets.version;
+
+async function readTickets() {
+  tickets.state = "reading";
+  const n = ++tickets.reads;
+  const links = await call<Record<string, string[]> | null>("help_tickets").then((all) => all ?? {}, () => null);
+  // A later read has what this one has, and any ticket filed since; one that hasn't landed may yet fail.
+  if (n < tickets.landed) return;
+  if (links) {
+    tickets.links = links;
+    tickets.landed = n;
+  }
+  tickets.state = links ? "read" : "failed";
+  tickets.version++;
+}
+
+const saidFiled = (t: Turn) => t.replies.some((r) => r.from === HELP && r.text === FILED);
+/** The links under `t` that no read has had. One whose own read failed may be in a later one. */
+const unsavedOf = (t: Turn) => (tickets.unsaved[t.id] ?? []).filter((url) => !tickets.links[t.id]?.includes(url));
+const linksOf = (t: Turn) => [...(tickets.links[t.id] ?? []), ...unsavedOf(t)];
+
+/** Whether the ticket `t` offers was filed though Help's line saying so is missing (it couldn't be
+ *  saved), so its card isn't shown again. */
+export const filedUnsaid = (t: Turn): boolean => !saidFiled(t) && linksOf(t).length > 0;
+
+/** Under the message whose ticket was filed: the ticket's link, for the person who filed it. */
+export function helpTicket(t: Turn): HTMLElement | null {
+  // The line saying so may not have been saved, so an offered ticket's link is looked for too.
+  const filed = saidFiled(t);
+  if (!filed && !t.replies.some((r) => ticketIn(r.text))) return null;
+  if (tickets.state === "unread") void readTickets().then(render);
+  const links = linksOf(t);
+  if (!links.length) {
+    if (!filed || tickets.state === "unread" || tickets.state === "reading") return null;
+    return h("p", { class: "help-ticket", "data-ticket": t.id }, `${tickets.state === "failed" ? "Yoke couldn't read this ticket's link on this Mac." : "This Mac doesn't have this ticket's link."} It's in the email about the ticket.`);
+  }
+  return h(
+    "p",
+    { class: "help-ticket", "data-ticket": t.id },
+    ...links.flatMap((url, n) => [link(url, [links.length > 1 ? `Open ticket ${n + 1}` : "Open your ticket"]), ". "]),
+    "Only you see this link here. Anyone you give it to can read the ticket and answer as you.",
+    unsavedOf(t).length ? " Yoke couldn't save this link on this Mac: it's in the email about the ticket too." : null,
+  );
+}
+
 async function file(p: Project, t: Turn, ticket: Ticket, c: Card) {
   if (c.sending) return;
   c.sending = true;
@@ -63,9 +119,11 @@ async function file(p: Project, t: Turn, ticket: Ticket, c: Card) {
   render();
   const diagnostics = c.include && c.preview && c.preview !== "failed" ? c.preview.diagnostics : null;
   try {
-    const url = await call<string>("report_send", { report: { email: c.email.value.trim(), subject: ticket.subject, message: ticket.summary, diagnostics } });
+    const url = await call<string>("report_send", { report: { email: c.email.value.trim(), subject: ticket.subject, message: ticket.summary, diagnostics }, help: t.id });
     localStorage.setItem(EMAIL_KEY, c.email.value.trim());
-    await record(p, helpLine(t.id, `Filed. Your ticket is at ${url}. The Yoke team replies by email and on that page.`));
+    await readTickets();
+    if (!tickets.links[t.id]?.includes(url)) (tickets.unsaved[t.id] ??= []).push(url);
+    await record(p, helpLine(t.id, FILED));
   } catch (e) {
     c.error = errorText(e);
   }
