@@ -140,3 +140,55 @@ impl Threads {
         Ok(serde_json::from_str(String::from_utf8_lossy(&line).trim_end()).ok())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_only_the_host_sees_stays_so_without_its_words() {
+        let from = FromImessage {
+            chat: "c1".into(),
+            message: "i1".into(),
+            sent: None,
+        };
+        for (role, text, private) in [
+            (Role::Host, imessage_text(&from, "Book the clinic"), true),
+            (
+                Role::Host,
+                format!("{IMESSAGE_QUOTED} -->\nIs the clinic booked?"),
+                true,
+            ),
+            (
+                Role::Notice,
+                imessage_undelivered_text(None, Some("The clinic")),
+                true,
+            ),
+            (Role::Notice, "The clinic is booked".into(), false),
+            (Role::Host, "Book the clinic".into(), false),
+        ] {
+            let mut index = OutboxIndex::default();
+            let event = Event::Sent {
+                id: "m1".into(),
+                at: 1,
+                text,
+                to: "p".into(),
+                label: "AD".into(),
+                cook: None,
+                context: Some("the clinic's page".into()),
+                author: Author {
+                    role,
+                    ..Default::default()
+                },
+                ticket: None,
+                group_id: None,
+                unwatched: false,
+            };
+            assert_eq!(private_to_host(&event), private, "{event:?}");
+            index.add(0, event);
+            let kept = &index.events[0];
+            assert_eq!(private_to_host(kept), private, "{kept:?}");
+            assert!(!format!("{kept:?}").contains("clinic"), "{kept:?}");
+        }
+    }
+}
