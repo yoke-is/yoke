@@ -1,8 +1,9 @@
 // Drag on empty space (the arrow cursor) to draw a dotted box. On release,
 // the viewer shows the image of that region. Its Chat button opens the popover. A
-// press that moves no more than DRAG_PX is an ordinary click. A press on text
-// (the I-beam) selects text, and one on something draggable (a board card, a
-// pane edge: the grab hand) drags it. Text selection copies locally and offers
+// press that moves no more than DRAG_PX is an ordinary click. A press in an
+// element that holds text selects text, also beside its words (⌥ draws the box
+// there), and one on something draggable (a board card, a pane edge: the grab
+// hand) drags it. Text selection copies locally and offers
 // an explicit Ask action. Esc or a click outside cancels.
 import "./drag.css";
 import { call, selectedProject, state } from "../app";
@@ -296,7 +297,7 @@ export function installDragToChat(): void {
       const project = selectedProject();
       if (!mayStartDrag(e) || !target || !project || !inAskScope(target, project.id)) return;
       // xterm selects on its own surface, including cells with no DOM text node.
-      if (target.closest(".term-host, .yk-copy") || pressOnText(target, e.clientX, e.clientY)) return;
+      if (target.closest(".term-host, .yk-copy") || pressOnText(target, e.clientX, e.clientY, e.altKey)) return;
       if (!startsAsk(target, e.altKey)) return;
       start = { x: e.clientX, y: e.clientY, project: project.id };
     },

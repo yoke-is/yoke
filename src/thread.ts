@@ -87,8 +87,11 @@ const behind = new WeakMap<ReplyPart | Turn, ChatEvent>();
  *  of its words. */
 export const eventOf = (r: ReplyPart | Turn): ChatEvent | undefined => behind.get(r);
 
+/** The durable event behind a folded message, so cached readings survive another fold. */
+export const sourceOfPart = (part: ReplyPart | Turn): object => behind.get(part) ?? part;
+
 /** `readOnce` for a message or a reply as the chat draws it. */
-export const readPart = <T>(r: ReplyPart | Turn, what: string, read: (text: string) => T): T => readOnce(behind.get(r) ?? r, r.text, what, read);
+export const readPart = <T>(r: ReplyPart | Turn, what: string, read: (text: string) => T): T => readOnce(sourceOfPart(r), r.text, what, read);
 
 export type ChatEvent =
   | AgentChat
