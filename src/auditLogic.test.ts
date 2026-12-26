@@ -11,20 +11,25 @@ describe("audit log rows", () => {
     const rows = auditRows({ broken_at: null, entries: [
       entry({ id: "a", at: 1 }),
       entry({ id: "b", at: 2, kind: "request", action: "Megan asked dragon", actor: { name: "Megan", kind: "person", id: "m1" }, agent: "dragon",
-        agent_owner: { name: "DROdio" }, requester: "Megan", accountable: "DROdio", approval: { mode: "pending" }, credential: "subscription", link: "message:m2" }),
+        agent_owner: { name: "DROdio" }, requester: "Megan", task: "task-ab12", first_asked_by: "Ana", accountable: "Ben", approval: { mode: "pending" }, credential: "subscription", link: "message:m2" }),
     ] });
     expect(rows.map((r) => r.id)).toEqual(["b", "a"]);
     expect(rows[0]).toMatchObject({
       action: "Megan asked dragon",
-      who: "By Megan · Agent dragon (DROdio's agent) · Accountable: DROdio",
+      who: "By Megan · Agent dragon (DROdio's agent) · Task: task-ab12 · First asked by: Ana · Accountable: Ben",
       terms: "Waiting for approval · Personal subscription",
       link: "Message m2",
     });
   });
 
+  it("says Not known for what an entry doesn't say, as one from before entries said", () => {
+    const [row] = auditRows({ broken_at: null, entries: [entry({ accountable: "DROdio" })] });
+    expect(row.who).toBe("By DROdio · Task: Not known · First asked by: Not known · Accountable: DROdio");
+  });
+
   it("names the agent's owner once when the agent itself acted", () => {
     const [row] = auditRows({ broken_at: null, entries: [entry({ actor: { name: "dragon", kind: "agent" }, agent: "dragon", agent_owner: { name: "DROdio" } })] });
-    expect(row.who).toBe("By dragon · DROdio's agent");
+    expect(row.who).toBe("By dragon · DROdio's agent · Task: Not known · First asked by: Not known · Accountable: Not known");
   });
 
   it("says each approval in words, and nothing for a login type nobody recorded", () => {
@@ -70,7 +75,7 @@ describe("audit log rows", () => {
     expect(text).toContain("# Audit log for Yoke\\_1\n");
     expect(text).toContain("1 entry, newest first.");
     expect(text).toContain("doesn't check out from entry 1 of 1");
-    expect(text).toContain("**DROdio asked dragon**\n  By Me\\*an \\[x\\](http://e) \\# Hi · Approved by DROdio · \\#Launch · Message m1\n");
+    expect(text).toContain("**DROdio asked dragon**\n  By Me\\*an \\[x\\](http://e) \\# Hi · Task: Not known · First asked by: Not known · Accountable: Not known · Approved by DROdio · \\#Launch · Message m1\n");
   });
 
   it("says where the log stops checking out", () => {

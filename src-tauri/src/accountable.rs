@@ -154,7 +154,7 @@ pub fn saved(dir: &Path, project: &str) -> Result<BTreeMap<String, Entry>> {
 
 pub type MemberNames = BTreeMap<String, Vec<String>>;
 
-fn name_key(name: &str) -> String {
+pub(crate) fn name_key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
@@ -474,6 +474,44 @@ static NAMED: LazyLock<Regex> =
 /// Whether `text` names a task or epic, so working out who asked for it is worth a look.
 pub fn names_a_bead(text: &str) -> bool {
     NAMED.is_match(text)
+}
+
+/// The beads `text` names, each once. None when it names one that isn't among `beads`, or that two
+/// of them could be.
+pub fn beads_named<'b>(text: &str, beads: &'b [Bead]) -> Option<Vec<&'b Bead>> {
+    let mut found: Vec<&Bead> = Vec::new();
+    for m in NAMED.captures_iter(text) {
+        let mut named = beads.iter().filter(|b| tail(b) == Some(&m[2]));
+        let (Some(bead), None) = (named.next(), named.next()) else {
+            return None;
+        };
+        if !found.iter().any(|b| b.id == bead.id) {
+            found.push(bead);
+        }
+    }
+    Some(found)
+}
+
+/// The part of a bead's id people write after `task-` or `epic-`.
+fn tail(bead: &Bead) -> Option<&str> {
+    bead.id.rsplit_once('-').map(|(_, tail)| tail)
+}
+
+/// `bead` as people write it, by its own kind.
+pub fn shown(bead: &Bead) -> String {
+    let kind = if bead.issue_type == "epic" {
+        "epic"
+    } else {
+        "task"
+    };
+    format!("{kind}-{}", tail(bead).unwrap_or(&bead.id))
+}
+
+/// The ids of the chat messages a bead's description cites, in order.
+pub fn cited(description: &str) -> impl Iterator<Item = &str> {
+    static CITED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
+    (CITED.captures_iter(description)).filter_map(|c| Some(c.get(1)?.as_str()))
 }
 
 /// The most tasks one ticket says this of; the rest are listed by id in one more line.

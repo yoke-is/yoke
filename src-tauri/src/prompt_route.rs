@@ -101,6 +101,11 @@ fn edit<T>(b: &KitchenBridge, change: impl FnOnce(&mut Routes) -> T) -> Result<T
 fn log(b: &KitchenBridge, project: &str, agent: &str, actor: Actor, action: String) {
     let mut fact = Fact::new(crate::chat::now_ms(), "prompt", action, actor);
     fact.agent = Some(agent.into());
+    // A prompt stops an agent partway through work it doesn't name.
+    fact.said = Some(crate::audit_subject::Said {
+        mid_work: true,
+        ..Default::default()
+    });
     if let Err(e) = audit::record(b.store().dir(), project, &[fact]) {
         crate::applog::write(&format!("A prompt's audit entry wasn't kept: {e}"));
     }

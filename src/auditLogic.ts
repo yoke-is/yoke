@@ -22,7 +22,12 @@ export interface AuditEntry {
   actor: { name: string; kind: string; id?: string };
   agent?: string;
   agent_owner?: { name: string; user_id?: string };
+  /** The task or epic it is about, such as "task-ab12", or "Not known"; absent in an entry from before entries said. */
+  task?: string;
   accountable?: string;
+  accountable_id?: string;
+  first_asked_by?: string;
+  first_asked_by_id?: string;
   requester?: string;
   approval?: Approval;
   credential: Credential;
@@ -49,7 +54,8 @@ export interface AuditRow {
   /** `action` and `who`, split where they may name agents. */
   actionRuns: Run[];
   whoRuns: Run[];
-  /** Who acted, whose agent, who asked and who is Accountable, as far as known. */
+  /** Who acted, whose agent and who asked, as far as known; then the task, who first asked for it
+   *  and who is Accountable, each "Not known" when the entry doesn't say. */
   who: string;
   /** The approval in force and the kind of login, as far as known. */
   terms: string;
@@ -123,7 +129,7 @@ function actionRuns(e: AuditEntry, action: string): Run[] {
   return runs;
 }
 
-/** Who acted, whose agent, who asked and who is Accountable. */
+/** Who acted, whose agent and who asked; then the task, who first asked for it and who is Accountable. */
 function whoRuns(e: AuditEntry): Run[] {
   const words = (text: string): Run => ({ text, agents: false });
   const owner = e.agent_owner?.name;
@@ -132,7 +138,7 @@ function whoRuns(e: AuditEntry): Run[] {
   if (e.agent && (e.agent !== e.actor.name || e.actor.kind !== "agent")) parts.push([words("Agent "), { text: e.agent, agents: true }, ...(owner ? [words(` (${owner}'s agent)`)] : [])]);
   else if (e.agent && owner) parts.push([words(`${owner}'s agent`)]);
   if (e.requester && e.requester !== e.actor.name) parts.push([words(`Asked by ${e.requester}`)]);
-  if (e.accountable) parts.push([words(`Accountable: ${e.accountable}`)]);
+  parts.push([words(`Task: ${e.task || NOT_KNOWN}`)], [words(`First asked by: ${e.first_asked_by || NOT_KNOWN}`)], [words(`Accountable: ${e.accountable || NOT_KNOWN}`)]);
   return parts.flatMap((p, i) => (i ? [words(" · "), ...p] : p));
 }
 
@@ -165,6 +171,9 @@ export function linkText(link: string | undefined): string {
   const word = { message: "Message", agent: "Agent message", posted: "Post", bot: "Bot line", reaction: "Reaction" }[kind] ?? kind;
   return `${word} ${id}`;
 }
+
+/** As the log itself writes it (`NOT_KNOWN` in audit_subject.rs). */
+const NOT_KNOWN = "Not known";
 
 export function auditRows(log: AuditLog, projectName: (id: string) => string | undefined = () => undefined): AuditRow[] {
   // A reply names an agent of the project its message went to.
