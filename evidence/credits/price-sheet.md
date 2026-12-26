@@ -29,7 +29,7 @@ Thus 50% is the **marginal**, not guaranteed all-in margin. Free allows 1,000 li
 minutes, then refuses new conversations. Scale has a $500 minimum, 5,000 included
 minutes and graduated $0.012/$0.009/$0.006 rates; Enterprise is by agreement.
 Do not count free allowances as a permanent zero cost or choose a paid plan here.
-DROdio owns Sparkle: these published prices are a conservative proxy for Yoke’s cost;
+The founder owns Sparkle: these published prices are a conservative proxy for Yoke’s cost;
 no internal cost breakdown or partner transfer agreement was supplied. Relay overhead,
 tax and future payment fees are excluded. 50% margin means doubling cost, not adding 50%.
 
@@ -65,14 +65,14 @@ Memory; explicit chat mode supersedes it without changing the approved minute pr
   prices a coding-agent desktop app ($99 license), not Memory’s conversation API.
   Used `sparklecomputer/sparkle`, identified by Yoke’s relay README line 206, instead.
   No standalone spec section or Done-when clause exists in the bead; this sheet
-  follows the ticket’s explicit deliverables. Partner deployment remains an operational prerequisite; DROdio has approved the
+  follows the ticket’s explicit deliverables. Partner deployment remains an operational prerequisite; the founder has approved the
   3-credits/minute price. This sheet makes no deployment change.
 
 ## Read aloud (Mac voices)
 
 Added 14 December 2026. **1 credit per started 1,000 spoken characters, at least
 1 credit per playback.** Speech is made by the Mac's own voices, so Yoke has no
-provider cost; the price follows DROdio's rule that read-aloud charges credits even
+provider cost; the price follows the founder's rule that read-aloud charges credits even
 on Mac voices. Characters are counted after text preparation (code blocks and URLs
 removed), in Unicode code points. Stopping early is not refunded; listening to the
 same reply again is a new playback and charges again.

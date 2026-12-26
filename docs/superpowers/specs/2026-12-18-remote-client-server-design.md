@@ -1,12 +1,12 @@
 # Remote agents over a client and server, not SSH: design
 
-Date: 2026-12-18 · Epic: yoke-mfus9 · Status: superseded by `2026-12-19-yoke-nodes-design.md`, which DROdio agreed on 2026-12-19. Kept for its sources and for the reasoning behind that design; build from the newer spec. Risk high: it changes how the app reaches every agent on another Mac, adds a long-running Yoke process on that Mac, and sends a new kind of data through the relay.
+Date: 2026-12-18 · Epic: yoke-mfus9 · Status: superseded by `2026-12-19-yoke-nodes-design.md`, which the founder agreed on 2026-12-19. Kept for its sources and for the reasoning behind that design; build from the newer spec. Risk high: it changes how the app reaches every agent on another Mac, adds a long-running Yoke process on that Mac, and sends a new kind of data through the relay.
 
-Goal, in DROdio's words (msg-01MA51SR0ZBW6M1WMGE6HFW5KP): agents on another Mac keep "jamming 100% of the time". Change the infrastructure to Alex's client/server model, "keep the public endpoint model; we're not making tailscale private".
+Goal, in the founder's words (msg-01MA51SR0ZBW6M1WMGE6HFW5KP): agents on another Mac keep "jamming 100% of the time". Change the infrastructure to Alex's client/server model, "keep the public endpoint model; we're not making tailscale private".
 
 Sources: that message; the technical proposal in Chief capture 6cf4cbbc (16:41 to 17:01, read in full, though the fetched copy of 16:37 to 16:52 was a summary, not the transcript); the code on main as of 2026-12-18; and this Mac's `~/Library/Logs/is.yoke.app/yoke.log` (12 to 18 December).
 
-## Open questions for DROdio
+## Open questions for the founder
 
 Each has a recommendation. Nothing below is built until these are answered; chunks that depend on an answer say so.
 
@@ -82,8 +82,8 @@ What Alex proposed (technical points only, from the capture):
 | A server on each Mac (`yoked`) with an event log, cursor, results by id, Stop remembered | **Kept**, as `yoked` (§4) | It is the fix for §1.3 items 3, 4 and 6. |
 | Requests with ids, resent after a drop, done once | **Kept**, with the done list on disk (§7) | It turns "Unconfirmed" into "Queued" for every drop. Only a ticket whose own outcome `yoked` can't know (a crash or a failed `kitchen ticket` mid-run, §7) is unknown, as Alex also says. |
 | Metadata on its own channel from work | **Kept** as separate frame kinds on one connection, with heartbeats and versions (§6) | One connection and one queue per side is enough at this size; `status` and `beat` go ahead of everything else in it, so status never waits behind a send. |
-| Stream over SSH or a local socket; metadata maybe over HTTP | **Changed:** one outbound WebSocket from each Mac to the relay | DROdio keeps the public endpoint and no private Tailscale. The relay is already public, both Macs already reach it, it needs no open port, and its client already reconnects and seals (§5). An SSH stream keeps item 1 and 2 of §1.3. |
-| Tailscale so endpoints need no auth | **Not taken** (DROdio's call) | Instead: a sealed room only the owner's devices can join, and a revocable machine token (§6, §8). |
+| Stream over SSH or a local socket; metadata maybe over HTTP | **Changed:** one outbound WebSocket from each Mac to the relay | The founder keeps the public endpoint and no private Tailscale. The relay is already public, both Macs already reach it, it needs no open port, and its client already reconnects and seals (§5). An SSH stream keeps item 1 and 2 of §1.3. |
+| Tailscale so endpoints need no auth | **Not taken** (the founder's call) | Instead: a sealed room only the owner's devices can join, and a revocable machine token (§6, §8). |
 | Each service its own process | **Changed:** one `yoked` process, restarted by launchd, with its state on disk | At a handful of Macs, one process is simpler to install, update and reason about. It gets the property Alex wanted (restart without losing work) from the on-disk log, not from process boundaries. Split later if one part needs it. |
 | Build step 1, a read-only stream over SSH | **Skipped** as its own step | SSH instead carries the same frames to the same `yoked` (`yoked call`, §10) as the fallback, so nothing is built twice. |
 | Step 3, routing while the app is closed | **Deferred** (question 7) | It moves the thread off the host Mac: its own design. |
@@ -205,7 +205,7 @@ AGENTS.md's list gains a **Remote Macs** entry (chunk .1 writes it, after questi
 ## 12. Testing
 
 - **A test relay and two ends in one test.** Relay vitest covers the room kind, tokens and pass-through. Rust tests run `yoked`'s core against a stand-in kitchen (the `yoke-roundtrip --isolated` stand-ins) and the app's `MachineLink` against an in-process relay stand-in, so a test can cut the link at any point: before `accepted`, between `accepted` and `answer`, mid-replay.
-- **The proof DROdio can watch:** a recorded run on two real Macs where Wi-Fi on the remote Mac is turned off for 2 minutes while a message is sent and an agent replies, then back on: the message is "Queued", goes once, the reply appears, and no "Not confirmed" shows. A second run blocks the relay on the host Mac while SSH still reaches the remote one: the message goes at once over `yoked call`, once. Run both before the sends chunk is marked done. Neither run shows that `bd` got faster (§1.3 item 5).
+- **The proof the founder can watch:** a recorded run on two real Macs where Wi-Fi on the remote Mac is turned off for 2 minutes while a message is sent and an agent replies, then back on: the message is "Queued", goes once, the reply appears, and no "Not confirmed" shows. A second run blocks the relay on the host Mac while SSH still reaches the remote one: the message goes at once over `yoked call`, once. Run both before the sends chunk is marked done. Neither run shows that `bd` got faster (§1.3 item 5).
 
 ## Chunks
 

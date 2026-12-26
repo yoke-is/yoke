@@ -1,8 +1,8 @@
 # One swarm per project
 
 ## Problem
-One sous serves every local project. `projects.json` today: Yoke and DROdio both point at
-swarm `yoke`, so DROdio's messages, beads and follow-ups land in Yoke's swarm. With ~20
+One sous serves every local project. `projects.json` today: Yoke and a second project, Orchard, both point at
+swarm `yoke`, so Orchard's messages, beads and follow-ups land in Yoke's swarm. With ~20
 projects that sous is the bottleneck, and threads mix.
 
 How it happened: the manual Add form (`add_project`, `src/app.ts:192`) lets you pick any
@@ -38,7 +38,7 @@ running swarm. The folder flow (`setup_open` → `setup::open`) already runs
 - Shown in the project's menu only when the project **shares** its swarm: another
   project has the same host and swarm name, or the swarm's cwd isn't the project's
   folder. Never run automatically, never on the default (Yoke) project.
-- On click: confirm sheet ("Starts a new Concierge for DROdio in ~/Projects/drodio-website,
+- On click: confirm sheet ("Starts a new Concierge for Orchard in ~/Projects/orchard-website,
   and sets up beads there if it has none. Your thread stays. Work already filed in
   Yoke's beads stays there."), then the same swarm and beads steps as adding, and
   `modify_project` to point at the new swarm.

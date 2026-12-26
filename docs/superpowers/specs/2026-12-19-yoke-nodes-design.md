@@ -1,8 +1,8 @@
 # Yoke nodes: a hosted project server with Mac workers
 
-Status: design agreed with DROdio on 2026-12-19 (Q23, the server reading content, confirmed), starting from the client/server design ("Yoke nodes"). Its author has not yet confirmed these answers; §11 lists where they may change them. This spec replaces `2026-12-18-remote-client-server-design.md`.
+Status: design agreed with the founder on 2026-12-19 (Q23, the server reading content, confirmed), starting from the client/server design ("Yoke nodes"). Its author has not yet confirmed these answers; §11 lists where they may change them. This spec replaces `2026-12-18-remote-client-server-design.md`.
 
-Sources: a Q number (Q10, Q19, Q20, Q21, Q23) names one of the questions DROdio answered in agreeing this design on 2026-12-19, except Q10, which the Chief meeting answered for the client/server design (§11). That list of questions isn't kept in the repo, so each is restated where it is used. "Chief" is Chief capture 6cf4cbbc, the meeting Alex's client/server proposal came from, as that design's Sources line says.
+Sources: a Q number (Q10, Q19, Q20, Q21, Q23) names one of the questions the founder answered in agreeing this design on 2026-12-19, except Q10, which the Chief meeting answered for the client/server design (§11). That list of questions isn't kept in the repo, so each is restated where it is used. "Chief" is Chief capture 6cf4cbbc, the meeting Alex's client/server proposal came from, as that design's Sources line says.
 
 ## 1. Goal
 
@@ -17,7 +17,7 @@ What this unlocks:
 ## 2. Operating point
 
 - **Stage:** pre-product-market-fit. There are no outside users yet, and nothing in the current setup needs preserving.
-- **Scale:** a handful of people (DROdio and a few others), a few Macs each, and about 30 agents.
+- **Scale:** a handful of people (the founder and a few others), a few Macs each, and about 30 agents.
 - **Operators:** one hosted server (yoke.is) run by the Yoke team.
 - **Review bar:** REVIEW.md, where only Critical and Important findings block. Chunks touching identity, keys, Stop or takeover get adversarial review (§12).
 
@@ -85,7 +85,7 @@ What this unlocks:
 ## 9. Agents on a node
 
 - The node starts and stops agents itself: Claude Code first, then Codex.
-- **Adapters:** the code that drives each vendor's agent becomes a shared library in Kitchen, which is open source. Kitchen and the node both use it, if the Kitchen maintainers agree. If they don't, Yoke copies the adapters and owns the copy. Pushing to the Kitchen repo needs DROdio's yes.
+- **Adapters:** the code that drives each vendor's agent becomes a shared library in Kitchen, which is open source. Kitchen and the node both use it, if the Kitchen maintainers agree. If they don't, Yoke copies the adapters and owns the copy. Pushing to the Kitchen repo needs the founder's yes.
 - A daily check runs the adapters against new Claude Code and Codex versions.
 - **Per-agent connection:** each agent gets its own connection from the node at spawn, limited to its own tools in its own project. Identity comes from the connection, not a token, and there's no socket path other agents can find. Claude Code's own tools can't use an inherited descriptor (its Bash tool and the MCP servers it starts get none), so for it the same tools go over the agent's stdin and stdout, which the node also holds from spawn: Claude Code hosts them as an in-process tool server in its stream-json protocol. Codex gets them the same way, as tools the client declares when it starts a thread on `codex app-server`. That list is fixed when the agent starts, so a Concierge is offered starting agents at any level, and the node answers each ask by the level the person has set at that moment, as on the connection.
 - **Nothing acts as the user:** the node has no endpoint that acts as the person, such as approving, inviting or changing licenses.
@@ -107,7 +107,7 @@ What this unlocks:
 
 ## 11. What the client/server design may still change
 
-DROdio's answers are recorded, but the client/server design's author may refine:
+The founder's answers are recorded, but the client/server design's author may refine:
 - **Q19, SSH:** dropping SSH between Macs in favour of server pairing.
 - **Q21, work in progress:** the push rule.
 - **Q10, iroh (kept here on purpose, since the Chief meeting answered it for the client/server design):** later direct Mac-to-Mac paths through iroh. Step 2 doesn't need it. Keep a small transport interface so iroh can be added later: pinned, publishing nothing, with an outside security review first.
@@ -125,7 +125,7 @@ Risk map: adversarial review applies to identity and pairing (§4, §5), Stop (�
 
 Multiplayer decisions D2, D3, D7, D14 and D16 change as §7 describes.
 
-House rules: AGENTS.md's "Yoke is a viewer and a messenger" and "agents run through kitchen" were to be rewritten for nodes as part of Chunk 1; its Hard boundaries now read "Yoke runs agents through its node". AGENTS.md's "What leaves the Mac, and how" stays true as each chunk lands: Chunk 3 owns its "Project server" entry and the invariant "A person's data stays on their Mac", which must name a moved project's log on the server as what leaves (Q23: DROdio agreed on 2026-12-19 that the server reads project content). Chunk 4 owns the "Nodes" and "Pairing this Mac's node" entries. Any later chunk that changes or removes what leaves the Mac updates its entry in the same PR. Chunk 7, which removes the sealed rooms, updates the "Rooms" entry.
+House rules: AGENTS.md's "Yoke is a viewer and a messenger" and "agents run through kitchen" were to be rewritten for nodes as part of Chunk 1; its Hard boundaries now read "Yoke runs agents through its node". AGENTS.md's "What leaves the Mac, and how" stays true as each chunk lands: Chunk 3 owns its "Project server" entry and the invariant "A person's data stays on their Mac", which must name a moved project's log on the server as what leaves (Q23: the founder agreed on 2026-12-19 that the server reads project content). Chunk 4 owns the "Nodes" and "Pairing this Mac's node" entries. Any later chunk that changes or removes what leaves the Mac updates its entry in the same PR. Chunk 7, which removes the sealed rooms, updates the "Rooms" entry.
 
 ## Chunks
 
@@ -138,7 +138,7 @@ House rules: AGENTS.md's "Yoke is a viewer and a messenger" and "agents run thro
 - **No user endpoint:** no node or server endpoint acts as the user.
 - **Settings:** every time limit in this spec is a setting with the stated default, not a constant.
 - **Open source:** both the server and the client stay open source. No ops tooling, vault ids or account ids go in the repo.
-- **Kitchen:** changes to the Kitchen repo need DROdio's yes before any push.
+- **Kitchen:** changes to the Kitchen repo need the founder's yes before any push.
 - **The old path:** one project stays on it until the new path has run Yoke's own project for 3 days (§12); Chunk 7 then moves it too.
 
 ### Chunk 1: The node runs agents on this Mac
@@ -150,7 +150,7 @@ Review: adversarial (Stop, per-agent connection).
 ### Chunk 2: Agent adapters as a shared library
 Implements: §9 (adapters and the daily check)
 Interfaces: consumes Chunk 1's copied Claude Code adapter and Kitchen's Codex driver · produces an adapter library that Chunk 1's node calls
-Done when: the node drives Claude Code and Codex through one adapter interface, with Claude Code moved behind it from Chunk 1; Codex agents limited to one folder run under a permission profile (test); a daily check runs the adapters against the latest Claude Code and Codex versions and files a task on failure; it ships either as a Kitchen library (with DROdio's yes and the Kitchen maintainers on board) or as a Yoke-owned copy, with the choice stated in the PR. Net code budget: about 600 lines, plus whatever is moved.
+Done when: the node drives Claude Code and Codex through one adapter interface, with Claude Code moved behind it from Chunk 1; Codex agents limited to one folder run under a permission profile (test); a daily check runs the adapters against the latest Claude Code and Codex versions and files a task on failure; it ships either as a Kitchen library (with the founder's yes and the Kitchen maintainers on board) or as a Yoke-owned copy, with the choice stated in the PR. Net code budget: about 600 lines, plus whatever is moved.
 Review: plain.
 
 ### Chunk 3: The project server
