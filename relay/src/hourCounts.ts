@@ -169,7 +169,8 @@ export class HourCounts extends DurableObject<HourEnv> {
       if (await this.send(hour)) this.forget("hour = ?", hour.hour);
       else failed = true;
     }
-    if (failed) await this.ctx.storage.setAlarm(Date.now() + RETRY);
+    // No later than the hour's end, when its rooms' hashes go.
+    if (failed) await this.ctx.storage.setAlarm(Math.min(Date.now() + RETRY, (now + 1) * HOUR));
     else if (this.sql.exec("SELECT 1 FROM hours").toArray().length) await this.ctx.storage.setAlarm((now + 1) * HOUR);
   }
 

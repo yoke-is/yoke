@@ -194,7 +194,7 @@ self-hosted server doesn't take the setting at all. The hosting dispatcher does 
 
 | Event | What it holds |
 |---|---|
-| `relay_hour`, one for each group used | `route` (a word from the fixed list `ROUTES`), `requests`, `errors_4xx`, `errors_5xx` |
+| `relay_hour`, one for each group used | `route` (a word from the fixed list `ROUTES`), `requests`, `errors_4xx`, `errors_5xx`. `previews` includes the hosting dispatcher's access check for each hosted page and file someone opens; a signed-out visitor to a members-only page is a 4xx there, not a fault |
 | `rooms_hour` | `rooms`: projects' rooms where, that hour, a person sent or changed something, connected or left (an agent's own work doesn't count). `people_at_busiest`: the most people connected to those rooms at once, someone in two rooms counting twice |
 | `hosting_hour` | from the relay `deploys` and `takedowns` (the owner's own, not a block or an unpaid page); from the dispatcher `pages`, `refusals` and `errors` |
 
@@ -205,7 +205,7 @@ deletes it when the hour ends; the hash is never sent.
 
 The totals are close, not exact: a Worker gathers for 10 seconds before it passes counts on, so one that is stopped
 first loses them, and counts gathered as an hour ends fall in the next. Totals PostHog doesn't take are tried again every
-10 minutes for a day, under the same event ids.
+10 minutes, and as each hour ends, for a day, under the same event ids.
 
 Set it with `npx wrangler secret put POSTHOG_HOURLY_TOKEN`, adding `--env production` for production; sending starts at
 once. If a website sends to the same PostHog project, its token is public and anyone can post made-up totals with it, so
