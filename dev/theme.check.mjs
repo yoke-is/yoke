@@ -59,7 +59,6 @@ const SCREENS = {
   terminal: ['', async (page) => { await view('chat')(page); await page.getByRole('button', { name: /terminal/i }).first().click(); await page.locator('.xterm').waitFor(); }],
   sketch: ['', async (page) => { await view('chat')(page); await page.getByRole('button', { name: 'Draw on a canvas', exact: true }).click(); await page.locator('.inline-sketch .excalidraw').waitFor(); }],
   urgent: ['', async (page) => { await view('board')(page); await page.locator('.board-view .card').first().waitFor(); await page.evaluate(() => { for (const b of document.querySelectorAll('.board-view .prio')) b.style.setProperty('--pc', 'var(--bad, #a61b1b)'); }); }],
-  shares: ['', (page) => page.evaluate(async () => { const [m, { render }] = await Promise.all([import('/src/components/allocation.ts'), import('/src/app.ts')]); m.openAllocation(); render(); })],
   // Words on surfaces that stay white: a card's canvases (a guest's, and one still loading) and an expanded live page.
   sheets: ['', (page) => page.evaluate(() => {
     const add = (className, html) => {
@@ -75,6 +74,22 @@ const SCREENS = {
   stopping: ['', (page) => page.evaluate(async () => (await import('/src/components/emergencyStop.ts')).confirmEmergencyStop(() => {}))],
   whatsnew: ['updated=1', (page) => page.locator('.whats-new').waitFor()],
   stopped: ['stopped=key', view('chat')],
+  // The project square in each status colour, on the switcher and in its menu, whatever the mock's agents are doing.
+  squares: ['', async (page) => {
+    await view('chat')(page);
+    await page.locator('.project-switch').click();
+    await page.locator('.project-menu .proj .mono').first().waitFor();
+    await page.evaluate(() => {
+      for (const all of ['.project-switch', '.project-menu li:has(.proj)']) {
+        const one = document.querySelector(all);
+        for (const color of ['green', 'gray', 'red', 'amber']) {
+          const copy = one.cloneNode(true);
+          copy.querySelector('.mono').className = `mono ${color}`;
+          one.parentElement.append(copy);
+        }
+      }
+    });
+  }],
 };
 
 async function screens(scheme) {

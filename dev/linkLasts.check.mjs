@@ -23,18 +23,18 @@ try {
   });
   await page.locator('.side button.people-invite').click();
   const dialog = page.locator('[role="dialog"][aria-label^="Share the "]');
-  const pick = dialog.getByRole('combobox', { name: 'New links last' });
+  const pick = dialog.getByRole('combobox', { name: 'Secret link expiry' });
   await pick.waitFor();
   assert.deepEqual(await pick.locator('option').allInnerTexts(), ['1 minute', '1 hour', '1 day', '1 week', '1 month', '1 year', 'Never']);
   assert.equal(await pick.inputValue(), 'never');
   await pick.selectOption({ label: '1 week' });
-  const viewer = dialog.locator('.share-role').filter({ hasText: 'Viewer' });
-  await viewer.getByRole('button', { name: 'Create secret link' }).click();
-  await viewer.locator('.share-url').waitFor();
-  assert.match(await viewer.locator('.share-expiry').innerText(), /^Expires [A-Z][a-z]{2} \d+$/);
-  await dialog.locator('.share-roles').screenshot({ path: `${out}/1-week-link.png` });
+  await dialog.getByRole('combobox', { name: 'Secret link role' }).selectOption({ label: 'Viewer' });
+  await dialog.getByRole('button', { name: 'Create secret link' }).click();
+  const viewer = dialog.locator('.share-invite').filter({ hasText: 'Viewer secret link' });
+  await viewer.waitFor();
+  assert.match(await viewer.locator('.share-invite-state').innerText(), /^Open · expires [A-Z][a-z]{2} \d+$/);
+  await dialog.locator('.share-history').screenshot({ path: `${out}/1-week-link.png` });
 
-  await dialog.locator('.share-history summary').click();
   const change = dialog.getByRole('combobox', { name: 'Change to: Viewer secret link' });
   await change.selectOption({ label: '1 hour' });
   await dialog.locator('.room-note', { hasText: 'Viewer secret link now works for 1 hour from now.' }).waitFor();

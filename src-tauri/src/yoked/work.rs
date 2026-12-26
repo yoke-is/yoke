@@ -75,6 +75,7 @@ impl Ask {
 /// One take of a task by one agent.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Held {
+    /// The project's room, as the server knows it. The agent goes by the app's own id for it.
     project: String,
     task: String,
     agent: String,
@@ -228,6 +229,8 @@ struct Saved<H> {
 }
 
 const GONE: &str = "The task went back to the board: this Mac no longer has it.";
+const NO_ROOM: &str =
+    "Yoke can't find this project on the project server now, so this agent doesn't have the task.";
 const BEING_ENDED: &str = "This agent is being ended.";
 const AGENT_STOPPED: &str = "This agent was stopped, so it gets no task.";
 const WAS_STOPPED: &str =
@@ -837,6 +840,23 @@ impl Work {
         }
     }
 
+    /// Refuse each take whose agent hasn't heard it has the task, in a project the node no longer
+    /// `follows`, so none of them is sent.
+    pub(super) fn unfollowed(&mut self, follows: &dyn Fn(&str) -> bool) {
+        let mut any = false;
+        for h in self.held.values_mut() {
+            if !h.told && !h.over() && !follows(&h.project) {
+                h.refuse(NO_ROOM);
+                any = true;
+            }
+        }
+        if any {
+            if let Err(e) = self.save() {
+                eprintln!("yoked: couldn't save {WORK_FILE}: {e}");
+            }
+        }
+    }
+
     /// The agents to end now, each with its take, marked as being ended.
     pub(super) fn due_to_end(&mut self, runs: &dyn Fn(&str) -> bool) -> Vec<(String, String)> {
         let (now, at) = ((self.clock)(), Instant::now());
@@ -878,7 +898,9 @@ impl Work {
             how => how,
         };
         h.outcome = Some(how);
-        let said = json!({"kind": "work.ended", "agent": h.agent, "name": h.name, "project": h.project,
+        // As its other events name it.
+        let project = h.record.as_ref().map_or(&h.project, |a| &a.project);
+        let said = json!({"kind": "work.ended", "agent": h.agent, "name": h.name, "project": project,
                           "task": h.task, "outcome": how, "stopped": h.stop});
         if let Err(e) = self.save() {
             eprintln!("yoked: couldn't save {WORK_FILE}: {e}");
@@ -895,14 +917,14 @@ fn valid_task(task: &str) -> bool {
 /// End each agent whose task was stopped or lost, or whose lease ran out, for as long as the node
 /// runs. Apart from the connection, so it goes on while the server can't be reached.
 pub fn work_loop(shared: &Arc<Shared>, quit: &AtomicBool) {
-    // Any agent from before in a project that can be on the server may hold a task whose Stop could
-    // no longer be matched to it.
+    // Any agent from before may hold a task whose Stop could no longer be matched to it, also one in
+    // a project that isn't followed any more. A Concierge takes none.
     let mut orphans = Vec::new();
     {
         let mut s = shared.lock();
         if s.work.unread {
             orphans = s.agents.running();
-            orphans.retain(|a| super::uplink::valid_project(&a.project));
+            orphans.retain(|a| a.role != super::agents::Role::Concierge);
         }
         for a in &orphans {
             let _ = s.record(
@@ -976,10 +998,10 @@ pub fn take(shared: &Shared, by: &super::Agent, task: &str) -> Result<(), String
         if s.stopped() {
             return Err(super::server::STOPPED.into());
         }
-        if !s.follow.projects.contains_key(&by.project) {
-            return Err("This project's tasks aren't on the project server.".into());
-        }
-        s.work.take(&by.project, &by.id, &by.name, task)?
+        let Some(room) = s.follow.room(&by.project).map(str::to_string) else {
+            return Err(NO_ROOM.into());
+        };
+        s.work.take(&room, &by.id, &by.name, task)?
     };
     let late = "The project server hasn't answered yet, so this agent doesn't have the task. Don't start on it; ask again.";
     wait(shared, by, &id, false, late)?;

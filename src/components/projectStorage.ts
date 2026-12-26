@@ -28,12 +28,9 @@ export function projectStorage() {
   const pg: Choice = ["postgres", "Postgres"];
   const environment = component("environment", "Environment", Object.entries(environments));
   const tasks = component("tasks", "Tasks", [beads, pg]);
-  const memories = component("memories", "Saved memories", [beads, ["markdown", "Local · Markdown"], pg, ["memorycloud", "Service · Memory Stack"], ["memorystack", "Self-hosted · MemoryStack API"]]);
+  const memories = component("memories", "Saved memories", [beads, ["markdown", "Local · Markdown"], pg]);
   const chat = component("chat", "Chat log", [["jsonl", "Local · JSONL"], pg, ["webdav", "Service · WebDAV"]]);
   const database = field("database", "Postgres connection URL", "postgresql://user:password@host/database", true);
-  const cloudKey = field("memorycloud", "Memory Stack API key", "Settings → API Keys", true);
-  const endpoint = field("endpoint", "Trusted MemoryStack API address", "HTTPS address ending in /api/v1");
-  const memorystack = field("memorystack", "MemoryStack API key", "API key", true);
   const folder = field("archive", "Private WebDAV folder", "Private HTTPS folder URL");
   const user = field("username", "WebDAV username", "Username");
   const password = field("password", "WebDAV app password", "App password", true);
@@ -54,22 +51,18 @@ export function projectStorage() {
   }, "link");
   const group = (...rows: HTMLElement[]) => h("div", { class: "storage-options" }, ...rows);
   const postgres = group(database.row, copy, instructions, note("One database for the selected components. Yoke creates tables in the yoke schema."));
-  const cloud = group(cloudKey.row, note("Saves new memories to a dedicated project at memory-stack.com."));
-  const memory = group(endpoint.row, memorystack.row, note("Only saved memories go to this server. Use a deployment you trust."));
   const archive = group(folder.row, user.row, password.row);
   const log = note("The full log, including images and agent messages, also stays on this Mac for delivery and recovery.");
   const remote = note("Yoke stores credentials in this Mac’s Keychain. Only selected components go to their providers.");
   const element = h("fieldset", { class: "project-storage" },
     h("legend", {}, "Project storage"), environment.row,
     h("div", { class: "storage-components" }, tasks.row, memories.row, chat.row),
-    postgres, memory, cloud, archive, log, remote);
+    postgres, archive, log, remote);
   function refresh() {
     postgres.hidden = !pgParts().length;
-    cloud.hidden = memories.select.value !== "memorycloud";
-    memory.hidden = memories.select.value !== "memorystack";
     archive.hidden = chat.select.value !== "webdav";
     log.hidden = chat.select.value === "jsonl";
-    remote.hidden = postgres.hidden && memory.hidden && cloud.hidden && archive.hidden;
+    remote.hidden = postgres.hidden && archive.hidden;
     instructions.hidden = true;
     copy.textContent = "Copy Postgres setup for my agent";
   }
@@ -86,8 +79,6 @@ export function projectStorage() {
   function error() {
     const c = value().credentials;
     if (!postgres.hidden && !c.database?.trim()) return "Enter a Postgres connection URL.";
-    if (!cloud.hidden && !c.memorycloud?.trim()) return "Enter your Memory Stack API key.";
-    if (!memory.hidden && (!c.memorystack?.trim() || !c.endpoint?.startsWith("https://"))) return "Enter your MemoryStack HTTPS address and API key.";
     if (!archive.hidden && (!c.archive?.startsWith("https://") || !c.username || !c.password)) return "Enter a private WebDAV HTTPS folder, username and app password.";
     return null;
   }
