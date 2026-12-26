@@ -175,6 +175,7 @@ mod transcripts;
 pub mod unblock_replacement;
 pub mod unblocker;
 pub mod updater;
+pub mod urgent;
 #[cfg(feature = "voice")]
 pub mod voice;
 pub mod voices;
@@ -524,6 +525,10 @@ const HOST_ONLY: &[&str] = &[
     "env_restore",
     "env_undo_backup",
     "env_undo_restore",
+    "urgent_keep",
+    "urgent_look",
+    "urgent_lower",
+    "urgent_undo",
 ];
 
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
@@ -2025,6 +2030,9 @@ async fn remove_project(
         preview_cleanup::start(bridge, stop);
         if let Err(e) = epic_deploy::forget_project(b.store().dir(), &id) {
             eprintln!("yoke: couldn't forget where the removed project's epics deploy: {e}");
+        }
+        if let Err(e) = urgent::forget_project(b.store().dir(), &id) {
+            eprintln!("yoke: couldn't forget the removed project's Urgent list: {e}");
         }
         // Its chat stops going to Sparkle, and what was kept from it goes too.
         project_forget::forget_memory(b, &id);
@@ -4973,6 +4981,84 @@ async fn reading_retry(
     at_readings(b, t, s, id, |desk, p| {
         desk.settle(Some(&p.id))?;
         readings::list(desk.bridge.store().dir(), &p.id)
+    })
+    .await
+}
+
+/// Project `id`'s Urgent tasks that nothing has happened on lately, when too many are Urgent
+/// (`urgent::look`). `beads`: the Urgent tasks the Board holds for no other reason. None for a
+/// project that gets no list.
+#[tauri::command]
+async fn urgent_look(
+    b: State<'_, Bridge>,
+    id: String,
+    beads: Vec<String>,
+) -> R<Option<urgent::View>> {
+    at_urgent(b, id, false, move |dir, project, t| {
+        urgent::look(dir, project, &beads, t)
+    })
+    .await
+}
+
+/// Lower the listed tasks named in `beads` to High, as the host.
+#[tauri::command]
+async fn urgent_lower(
+    b: State<'_, Bridge>,
+    id: String,
+    beads: Vec<String>,
+) -> R<Option<urgent::View>> {
+    at_urgent(b, id, true, move |dir, project, t| {
+        let (view, lowered) = urgent::lower(dir, project, &beads, t)?;
+        for task in &lowered {
+            let what = "lowered a task from Urgent to High";
+            audit::host_did_to_task(dir, project, task, what, chat::now_ms());
+        }
+        Ok(view)
+    })
+    .await
+}
+
+/// Keep the listed tasks named in `beads` Urgent, as the host.
+#[tauri::command]
+async fn urgent_keep(
+    b: State<'_, Bridge>,
+    id: String,
+    beads: Vec<String>,
+) -> R<Option<urgent::View>> {
+    at_urgent(b, id, true, move |dir, project, t| {
+        urgent::keep(dir, project, &beads, t)
+    })
+    .await
+}
+
+/// Take back one answer given with `urgent_lower` or `urgent_keep`.
+#[tauri::command]
+async fn urgent_undo(b: State<'_, Bridge>, id: String, answer: u64) -> R<Option<urgent::View>> {
+    at_urgent(b, id, true, move |dir, project, t| {
+        let (view, restored) = urgent::undo(dir, project, answer, t)?;
+        for task in &restored {
+            let what = "made a task Urgent again, undoing its change to High";
+            audit::host_did_to_task(dir, project, task, what, chat::now_ms());
+        }
+        Ok(view)
+    })
+    .await
+}
+
+/// `urgent::at` for project `id`, off the main thread.
+async fn at_urgent(
+    b: State<'_, Bridge>,
+    id: String,
+    fresh: bool,
+    f: impl FnOnce(&std::path::Path, &str, &urgent::Tracker) -> bridge::Result<urgent::View>
+        + Send
+        + 'static,
+) -> R<Option<urgent::View>> {
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(urgent::at(b, &project, fresh, |dir, t| {
+            f(dir, &project.id, t)
+        })?)
     })
     .await
 }
@@ -10746,6 +10832,10 @@ pub fn run() {
             readings_list,
             reading_answer,
             reading_undo,
+            urgent_look,
+            urgent_lower,
+            urgent_keep,
+            urgent_undo,
             reading_retry,
             channels_list,
             message_timing_read,

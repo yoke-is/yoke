@@ -23,6 +23,7 @@ import { handledTaskIds, handsCount, handsSection, handsTaskIds, markTaskHandled
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { blockedFor } from "../blockedFor";
 import { needsYouTasks } from "./needsYouTasks";
+import { urgentCount, urgentSection } from "./urgentTasks";
 import { lightBesidesInbox, lightOf } from "../statusLights";
 import { openInboxCard } from "./inboxCard";
 import { leaveInboxFor, onLeavingInbox } from "./inboxArrival";
@@ -237,7 +238,7 @@ const nameKnown = () => !!myName;
 /** What the sidebar's Inbox row counts: every item the Inbox lists with no filter, each once. The
  *  Inbox's own line (`sumLine`) says how its sections add up to this. */
 export function inboxBadge(): number {
-  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + handsCount() + tasksNeedingYou().length + requests().length + ownAgentAsks().length + orphanCount() + projectsNeedingYou().length;
+  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + handsCount() + tasksNeedingYou().length + requests().length + ownAgentAsks().length + orphanCount() + projectsNeedingYou().length + urgentCount();
 }
 
 /** Go to a section from its count: open it when it is closed, and bring its heading into view. */
@@ -818,6 +819,7 @@ export function inboxView(): HTMLElement {
     handsSection((project, task) => keeps(f, project, task ? taskPriority(project, task) : null), (project, task) => (task ? taskPriority(project, task) : null), (project) => keeps({ ...f, priorities: [] }, project, null), (project, id) => merging.has(`${project} ${id}`)),
     needsYouSection(needing.filter((t) => !isMerge(t)), newsToList().filter((n) => !isMerge(n)), now, f),
     projectsSection(f),
+    urgentSection((project) => keeps(f, project, 0)),
     dmSection(dms, now, f),
     supportSection(supportMessages(f), now),
     section("Mentions", inbox.mentions, now, f),
@@ -828,7 +830,7 @@ export function inboxView(): HTMLElement {
   // Until the host's name is read, mentions can't be found, so an empty list can't say nothing waits.
   // A filter that hides everything says so, rather than that nothing waits.
   // The filter hid something only when the Inbox holds something at all.
-  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + held.length + dms.length + support.length + handsCount() + orphans.length + projectsNeedingYou().length > 0;
+  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + held.length + dms.length + support.length + handsCount() + orphans.length + projectsNeedingYou().length + urgentCount() > 0;
   const empty = searching ? null : isFiltered(f) && anything ? h("p", { class: "muted inbox-empty" }, FILTERED) : !nameKnown() ? null : h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.");
   return h(
     "main",

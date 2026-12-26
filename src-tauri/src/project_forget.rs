@@ -90,6 +90,9 @@ pub fn remove_unasked(b: &KitchenBridge, id: &str) -> std::io::Result<()> {
     if let Err(e) = crate::epic_deploy::forget_project(b.store().dir(), id) {
         eprintln!("yoke: couldn't forget where a forgotten project's epics deploy: {e}");
     }
+    if let Err(e) = crate::urgent::forget_project(b.store().dir(), id) {
+        eprintln!("yoke: couldn't forget a forgotten project's Urgent list: {e}");
+    }
     Ok(())
 }
 

@@ -1727,6 +1727,17 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .side .inbox-badge { margin-left: auto; background: var(--white); }
 .side .inbox-badge.unread { background: var(--bad); color: var(--white); }
 .inbox .inbox-items { list-style: none; margin: 0; padding: 0; }
+/* Too many Urgent tasks (components/urgentTasks.ts). */
+.urgent-ask { margin: 8px 0 0; padding: 12px 14px; border: 1px solid var(--rule); border-radius: var(--radius-control); }
+.urgent-ask p { margin: 0; overflow-wrap: anywhere; }
+.urgent-rows { list-style: none; margin: 8px 0 0; padding: 0; }
+.urgent-rows > li { display: flex; align-items: baseline; gap: 16px; padding: 6px 0; border-top: 1px solid var(--rule); }
+.urgent-about { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.urgent-title { overflow-wrap: anywhere; }
+.urgent-ask .muted { color: var(--muted); }
+.urgent-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; margin-top: 10px; }
+.urgent-ask .urgent-answer { margin-top: 8px; }
+.urgent-ask .urgent-problem { margin-top: 8px; color: var(--bad); }
 /* Merge approvals (components/mergeApprovals.ts). */
 .merge-asks { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
 .merge-ask { display: flex; align-items: center; gap: 16px; padding: 12px 14px; border: 1px solid var(--rule); border-radius: var(--radius-control); }

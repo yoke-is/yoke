@@ -1,5 +1,6 @@
 // Chat state and actions: each project's thread, sending, and polling for replies.
 
+import { urgentTasksRead } from "./urgent";
 import { noteBlockStarts } from "./blockedFor";
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import { noteTaskNews, tellArci } from "./arciTell";
@@ -243,6 +244,7 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     const where = isGuestIn(projectId) ? undefined : state.projects.find((p) => p.id === projectId);
     if (where) keepList(where, beads);
     const changed = noteBeads(projectId, beads, read);
+    if (where) urgentTasksRead(projectId);
     // Only this read can settle a reply's verdict; a queued successor may be fresher.
     const verdictReady = !beadsAgain.has(projectId) && chat.beadReadPending.delete(projectId);
     // Those whose newest reply came before the read; one that came during it waits for the next.
