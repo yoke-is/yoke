@@ -2192,10 +2192,24 @@ impl GuestRoom {
         if f.seq.is_some_and(|s| self.j.dms_taken.contains(&s)) {
             return self.dm_handled(f.seq);
         }
+        let earlier = self.under_earlier_key(body);
+        // The relay sends what this Mac missed in order, so one with a place it has passed is new
+        // under a key that is over.
+        if earlier && f.seq.is_none_or(|s| s <= self.j.last_seq) {
+            eprintln!("yoke: a direct message under an earlier key came out of order: refused");
+            return;
+        }
         let store = self.dms();
         let me = self.j.member.clone();
         let key = self.opening(body, f.seq);
         match dm::open(&key, sender, &self.j.room, from, &me, body) {
+            // Words and receipts are history. The rest is done, not only shown, so it takes the
+            // newest key: the host's app sends again what still stands.
+            Ok(s)
+                if earlier && !matches!(s, dm::Sealed::Message(_) | dm::Sealed::Receipt { .. }) =>
+            {
+                eprintln!("yoke: a notice from {from:?} under an earlier key was passed over")
+            }
             Ok(dm::Sealed::Message(m)) => {
                 // Not kept: left for the relay to replay on the next connection.
                 if let Err(e) = store.keep(&me, &m, now_ms()) {

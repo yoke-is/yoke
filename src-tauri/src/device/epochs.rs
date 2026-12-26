@@ -536,6 +536,12 @@ impl DeviceKeys {
         first
     }
 
+    /// Whether what a frame under `epoch` asks for may be done, not only read: that takes the
+    /// newest epoch the host has announced. Whoever held an older key can still seal under it.
+    pub fn may_act_on(&self, epoch: u64) -> bool {
+        !self.waiting() && self.current() == Some(epoch)
+    }
+
     /// The key that opens a frame under `epoch` at `seq`, or why this device reads none there.
     pub fn reading(&self, epoch: u64, seq: Option<u64>) -> Result<RoomKey, Unread> {
         let current = self.current();

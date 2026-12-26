@@ -531,6 +531,9 @@ impl HostRoom {
             // Sent again under the new key, so members' devices soon see its frames begin and
             // read nothing more under the old one.
             self.room.snapshots.clear();
+            // Members' devices act on these only under the newest key.
+            self.room.channel_told.clear();
+            self.asks_sent.clear();
             self.save().map_err(|e| e.to_string())?;
         }
         while let Some((old, role)) = c.links.first().cloned() {

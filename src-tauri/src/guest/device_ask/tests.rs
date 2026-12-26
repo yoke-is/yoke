@@ -543,3 +543,153 @@ fn a_members_frame_under_the_new_key_doesnt_end_what_the_host_sent_under_the_old
     assert_eq!(p.dms("m3"), ["dm-m3"]);
     assert_eq!(p.dms(HOST_ID), ["dm-host"]);
 }
+
+/// Everything the host's app can have Sam's Mac do by direct message, one after the other, each
+/// with whether it was done.
+fn notices(p: &mut Pair, key: &RoomKey, mut reach: impl FnMut(&mut Pair, Frame)) -> [bool; 5] {
+    use crate::dm::{Ask, Sealed};
+    let (from, to) = (HOST_ID.to_string(), SAM.to_string());
+    let mut send = |p: &mut Pair, s: &Sealed| {
+        let f = crate::dm::seal(key, Sender::Host, ROOM, s);
+        reach(p, f);
+    };
+    let ask = |id: &str| {
+        Sealed::Ask(Ask {
+            id: id.into(),
+            from: HOST_ID.into(),
+            to: SAM.into(),
+            agent: "scout".into(),
+            text: "go".into(),
+            sender: "m2".into(),
+            name: "Bo".into(),
+        })
+    };
+    let (f, t) = (from.clone(), to.clone());
+    p.g.j.access = crate::room::RoomRole::Owner;
+    if p.g.j.offers.is_empty() {
+        p.g.set_dm_relay(true);
+        p.g.offer("scout", &[("scout".into(), "claude".into())])
+            .unwrap();
+        p.g.j.offers[0].state = crate::guest::OfferState::Approved;
+    }
+    p.g.j.moving = None;
+    p.g.j.channel_keys.clear();
+
+    // One it has already, in the state `edit` leaves it in.
+    let held = |p: &mut Pair, edit: &dyn Fn(&mut serde_json::Value)| {
+        p.g.j.asks.clear();
+        let Sealed::Ask(a) = ask("held") else {
+            unreachable!()
+        };
+        assert!(p.g.on_ask(a));
+        let mut v = serde_json::to_value(&p.g.j.asks).unwrap();
+        edit(&mut v[0]);
+        p.g.j.asks = serde_json::from_value(v).unwrap();
+    };
+
+    p.g.j.asks.clear();
+    send(p, &ask("new"));
+    let asked = p.g.j.asks.len() == 1;
+
+    held(p, &|_| ());
+    let halt = Sealed::Halt {
+        from: f.clone(),
+        to: t.clone(),
+        id: "held".into(),
+    };
+    send(p, &halt);
+    let halted = serde_json::to_value(&p.g.j.asks).unwrap()[0]["halt"] == true;
+
+    held(
+        p,
+        &|a| a["step"] = serde_json::json!({"step": "ended", "state": {"is": "declined"}}),
+    );
+    let heard = Sealed::Heard {
+        from: f.clone(),
+        to: t.clone(),
+        id: "held".into(),
+        ended: true,
+    };
+    send(p, &heard);
+    let ended = p.g.j.asks.is_empty();
+    p.g.j.asks_ended.clear();
+
+    let channels = Sealed::Channels {
+        from: f,
+        to: t,
+        keys: [("c1".to_string(), vec![RoomKey::random().encode()])].into(),
+        shared: None,
+    };
+    send(p, &channels);
+    let handed = !p.g.j.channel_keys.is_empty();
+
+    let away = Sealed::Moved {
+        from,
+        to,
+        relay: "https://elsewhere.example".into(),
+        room: "f".repeat(32),
+        secret: "s".into(),
+    };
+    send(p, &away);
+    [asked, halted, ended, handed, p.g.j.moving.is_some()]
+}
+
+#[test]
+fn what_the_host_has_a_mac_do_is_done_under_the_newest_key_only() {
+    let mut p = Pair::enrolled();
+    let old = p.h.sealing_with();
+    // Until the key changes, this one is the newest.
+    assert_eq!(notices(&mut p, &old, Pair::reach_guest), [true; 5]);
+
+    // The cutoff leaves every place used here open to reading.
+    p.h.room.last_seq = 1000;
+    p.h.revoke("m2", &p.relay).unwrap();
+    let new = p.h.sealing_with();
+    let mut kept = p.kept();
+    let rows = std::mem::take(&mut kept.rows);
+    p.g.take_keys(kept);
+    assert!(p.g.behind(), "the change is known, its key isn't yet");
+    assert_eq!(notices(&mut p, &old, Pair::reach_guest), [false; 5]);
+    p.g.take_keys(KeptKeys {
+        epochs: Vec::new(),
+        rows,
+    });
+    assert!(!p.g.behind());
+    assert_eq!(notices(&mut p, &old, Pair::reach_guest), [false; 5]);
+    // What was said before the change is still read, and what it passed over isn't sent again.
+    let f = p.dm(&old, "dm-before", HOST_ID);
+    p.reach_guest(f);
+    assert_eq!(p.dms(HOST_ID), ["dm-before"]);
+    assert_eq!(p.g.j.last_seq, p.seq);
+
+    assert_eq!(notices(&mut p, &new, Pair::reach_guest), [true; 5]);
+    // At a place it has passed, or none, with the new key's frames begun.
+    let at = p.seq - 1;
+    for seq in [Some(at), None] {
+        let placed = |p: &mut Pair, mut f: Frame| {
+            (f.seq, f.from) = (seq, Some(HOST_ID.into()));
+            p.g.on_frame(f, Instant::now());
+        };
+        assert_eq!(notices(&mut p, &old, placed), [false; 5]);
+    }
+}
+
+#[test]
+fn words_under_an_earlier_key_are_kept_only_in_the_rooms_order() {
+    let mut p = Pair::enrolled();
+    let old = p.h.sealing_with();
+    p.h.room.last_seq = 1000;
+    p.h.revoke("m2", &p.relay).unwrap();
+    let kept = p.kept();
+    p.g.take_keys(kept);
+    let new = p.h.sealing_with();
+    let f = p.dm(&new, "dm-new", HOST_ID);
+    p.reach_guest(f);
+    for (from, seq) in [(HOST_ID, p.seq - 1), ("m2", p.seq - 1), (HOST_ID, p.seq)] {
+        let mut f = p.dm(&old, "dm-late", from);
+        (f.seq, f.from) = (Some(seq), Some(from.into()));
+        p.g.on_frame(f, Instant::now());
+    }
+    assert_eq!(p.dms(HOST_ID), ["dm-new"]);
+    assert!(p.dms("m2").is_empty());
+}
