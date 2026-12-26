@@ -2086,7 +2086,7 @@ impl HostRoom {
         }
         // Canvases still waiting for the window never go now.
         let waiting = std::mem::take(&mut self.room.asking);
-        (self.owed.borrow_mut()).extend(waiting.into_iter().filter_map(|h| h.spent));
+        self.owe(waiting);
         self.settle();
         Ok(())
     }
@@ -4473,9 +4473,24 @@ impl HostRoom {
                 Err("that Send to agents was already answered".into()),
             );
         };
-        let h = self.room.asking.remove(at);
+        // Kept until it has gone, since the room is saved on the way: a restart then offers it again.
+        let h = self.room.asking[at].clone();
         let mut spent = h.spent.clone();
         self.offered.remove(&(h.member.clone(), h.id.clone()));
+        // Yoke quit while sending it, and the thread had it: whatever the window says now.
+        if let Some(ack) = self.went_as(&h, sous) {
+            self.room.asking.remove(at);
+            let result = match &ack {
+                Ack::Refused { error } => {
+                    self.owed.borrow_mut().extend(spent);
+                    Err(error.clone())
+                }
+                _ => Ok(()),
+            };
+            let frame = self.finish(member, id, ack);
+            self.persist();
+            return (vec![frame], result);
+        }
         let (frames, result) = match (answer, self.member(member).cloned()) {
             (Err(error), _) => (
                 vec![self.finish(
@@ -4498,7 +4513,7 @@ impl HostRoom {
                     channel: None,
                     ..h
                 };
-                match self.deliver(&m, &ticket, sous, true, spent.as_ref()) {
+                match self.deliver(&m, &ticket, sous, true, None) {
                     Ok(f) => {
                         spent = None;
                         (f.into_iter().collect(), Ok(()))
@@ -4521,6 +4536,7 @@ impl HostRoom {
                 }
             }
         };
+        (self.room.asking).retain(|a| !(a.member == member && a.id == id));
         self.owed.borrow_mut().extend(spent);
         self.persist();
         (frames, result)
@@ -4533,7 +4549,18 @@ impl HostRoom {
             .into_iter()
             .partition(|h| h.member == member);
         self.room.asking = kept;
-        (self.owed.borrow_mut()).extend(gone.into_iter().filter_map(|h| h.spent));
+        self.owe(gone);
+    }
+
+    /// The places of canvases the window won't answer now, for the next save to give back. One
+    /// Yoke quit while sending may have gone, so it stays counted.
+    fn owe(&self, gone: Vec<Held>) {
+        let going = |h: &Held| {
+            let mut going = self.room.going.iter();
+            going.any(|g| g.member == h.member && g.id == h.id)
+        };
+        let unsent = gone.into_iter().filter(|h| !going(h));
+        (self.owed.borrow_mut()).extend(unsent.filter_map(|h| h.spent));
     }
 
     /// The host's own cursor, sealed for every guest.
@@ -15514,30 +15541,67 @@ pub(crate) mod tests {
         assert_eq!(places_left(d.path()), 0);
     }
 
+    /// Yoke quit while sending Sam's canvas, with it in the thread (`saved`) or before it was,
+    /// and opened again.
+    fn canvas_quit_sending(dir: &Path, sous: &FakeSous, saved: bool) -> HostRoom {
+        let mut h = canvas_at_the_limit(dir, sous, false);
+        sous.quits.set(Some(saved));
+        let answer = Ok(("s".into(), false));
+        quits_in(|| h.canvas_answered("m1", "a1", answer, sous));
+        HostRoom::load(dir, "P").unwrap().unwrap()
+    }
+
     #[test]
-    fn a_canvas_send_yoke_quit_while_sending_counts_once_and_not_at_all_unsent() {
-        for saved in [true, false] {
+    fn a_canvas_send_yoke_quit_while_sending_goes_once_and_counts_only_if_it_went() {
+        // Whether the thread had it before Yoke quit, whether it couldn't go after, whether the
+        // window has a snapshot the second time, and whether it went.
+        let cases = [
+            (true, false, true, true),
+            (true, false, false, true),
+            (true, true, true, false),
+            (false, false, true, true),
+            (false, false, false, false),
+        ];
+        for (saved, refused, snapshot, went) in cases {
+            let case = format!("saved {saved}, refused {refused}, snapshot {snapshot}");
             let d = tempfile::tempdir().unwrap();
             let sous = FakeSous::default();
-            let mut h = canvas_at_the_limit(d.path(), &sous, false);
-            sous.quits.set(Some(saved));
-            let answer = Ok(("s".into(), false));
-            quits_in(|| h.canvas_answered("m1", "a1", answer, &sous));
-            let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
-            h.beads = Some(["b-1".to_string()].into());
-            // Never told, their Yoke sends it again.
-            let out = h.on_frame(ask(&h, 2, "a1", "b-1"), &sous, &sam());
-            if saved {
-                assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
-                assert!(h.take_canvas().asks.is_empty());
-                assert_eq!(places_left(d.path()), 0);
-                continue;
+            let mut h = canvas_quit_sending(d.path(), &sous, saved);
+            sous.refused.set(refused);
+            // Its sender's Yoke sends it again before this one has read the tasks.
+            let again = ask(&h, 2, "a1", "b-1");
+            assert!(h.on_frame(again, &sous, &sam()).is_empty(), "{case}");
+            assert_eq!(h.take_canvas().asks.len(), 1, "{case}");
+            let answer = match snapshot {
+                true => Ok(("s".into(), false)),
+                false => Err("no".into()),
+            };
+            let (out, result) = h.canvas_answered("m1", "a1", answer, &sous);
+            assert_eq!(result.is_ok(), went, "{case}");
+            match &acks(&h, &out)[..] {
+                [Ack::Sent { .. }] => assert!(went, "{case}"),
+                [Ack::Refused { .. }] => assert!(!went, "{case}"),
+                other => panic!("{case}: {other:?}"),
             }
-            assert_eq!(h.take_canvas().asks.len(), 1);
-            h.canvas_answered("m1", "a1", Err("no".into()), &sous)
-                .1
-                .unwrap_err();
-            assert_eq!(places_left(d.path()), 1);
+            let sent = usize::from(went || refused);
+            assert_eq!(sous.sent.borrow().len(), sent, "{case}");
+            assert_eq!(places_left(d.path()), usize::from(!went), "{case}");
+            let saved = HostRoom::load(d.path(), "P").unwrap().unwrap().room;
+            assert!(saved.asking.is_empty() && saved.going.is_empty(), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_canvas_send_that_may_have_gone_as_yoke_quit_stays_counted_without_its_sender() {
+        type Drop = fn(&mut HostRoom);
+        let ways: [Drop; 2] = [|h| h.revoke("m1", &sam()).unwrap(), |h| h.close().unwrap()];
+        for drop in ways {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = canvas_quit_sending(d.path(), &sous, true);
+            drop(&mut h);
+            assert!(h.room.asking.is_empty());
+            assert_eq!(places_left(d.path()), 0);
         }
     }
 
