@@ -21,7 +21,7 @@ let n = 0;
 function job(event, body, { repo = "yoke-is/yoke", env = {}, cancel = [] } = {}) {
   const file = join(dir, `event-${n++}.json`);
   if (body !== null) writeFileSync(file, typeof body === "string" ? body : JSON.stringify(body));
-  const child = spawn("/bin/sh", ["-c", `/bin/bash -e ${HOOK} & echo $! >&3; wait $!; echo "hook $?"; echo always-step`], {
+  const child = spawn("/bin/sh", ["-c", `/bin/sh -c 'echo $$ >&3; exec /bin/bash -e ${HOOK}'; echo "hook $?"; echo always-step`], {
     stdio: ["ignore", "pipe", "inherit", "pipe"],
     env: { PATH: "/usr/bin:/bin", GITHUB_REPOSITORY: repo, GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: file, ...env },
   });
