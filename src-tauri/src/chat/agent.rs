@@ -200,27 +200,137 @@ fn sender(bridge: &KitchenBridge, source: &Project, name: &str) -> Result<AgentP
     })
 }
 
-/// The first @mention `text` starts with, and what follows it, which must say something.
-fn first_mention(text: &str) -> Result<(&str, &str)> {
-    let rest = text
-        .trim()
+/// What follows the @ that `text` must start with.
+fn after_at(text: &str) -> Result<&str> {
+    text.trim()
         .strip_prefix('@')
-        .ok_or_else(|| invalid("agent message must start with @agent"))?;
-    let (handle, body) = handle_and_body(rest);
-    if handle.is_empty()
-        || body
-            .trim_matches(|c: char| c.is_whitespace() || ",:".contains(c))
-            .is_empty()
+        .ok_or_else(|| invalid("agent message must start with @agent"))
+}
+
+/// Refuses a request whose @names are followed by no words.
+fn says_something(body: &str) -> Result<()> {
+    if body
+        .trim_matches(|c: char| c.is_whitespace() || ",:".contains(c))
+        .is_empty()
     {
         return Err(invalid("say something after @agent"));
     }
-    Ok((handle, body))
+    Ok(())
+}
+
+/// A name as `nameKey` in src/thread.ts compares it: any case, accents and spacing.
+fn name_key(name: &str) -> String {
+    let words: Vec<_> = name.split_whitespace().collect();
+    crate::mention::mention_key(&words.join(" "))
+}
+
+/// Where the name with key `key` ends in `rest`, when `rest` starts with all of it on one line.
+fn name_end(rest: &str, key: &str) -> Option<usize> {
+    let line = rest.lines().next()?;
+    if line.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let word = |c: char| {
+        c.is_alphanumeric() || c == '_' || unicode_normalization::char::is_combining_mark(c)
+    };
+    // A given name is at most 40 characters; the rest is room for accents and extra spaces.
+    line.char_indices()
+        .take(160)
+        .map(|(at, c)| (at + c.len_utf8(), c))
+        .find(|&(end, last)| {
+            let mut next = line[end..].chars();
+            let goes_on = match next.next() {
+                Some('.' | '-') => next.next().is_some_and(word),
+                Some(c) => word(c),
+                None => false,
+            };
+            !last.is_whitespace() && !goes_on && name_key(&line[..end]) == key
+        })
+        .map(|(end, _)| end)
+}
+
+/// The recipient whose name `rest` starts with, when that name is one the host gave an agent of
+/// `source`: its route and the words after it. The longest such name is read, so "Fern Helper"
+/// isn't Fern; a Concierge's, an agent's or a session's own name comes before the same name given
+/// to another agent.
+fn given_route<'a>(
+    bridge: &KitchenBridge,
+    source: &Project,
+    from: &AgentPeer,
+    rest: &'a str,
+) -> Result<Option<(Route, &'a str)>> {
+    let mut aliases = crate::agents::load_aliases(bridge.store())?;
+    let given = aliases.projects.remove(&source.id).unwrap_or_default();
+    let mut written: Vec<(usize, String)> = given
+        .values()
+        .map(|name| name_key(name))
+        .filter_map(|key| Some((name_end(rest, &key)?, key)))
+        .collect();
+    if written.is_empty() {
+        return Ok(None);
+    }
+    written.sort_unstable_by(|a, b| b.cmp(a));
+    written.dedup();
+    let projects = bridge.store().load_projects()?.unwrap_or_default();
+    let roster = bridge.status(source)?.agents;
+    let agents: Vec<&str> = roster
+        .iter()
+        .filter(|a| a.role != "sous")
+        .map(|a| a.name.as_str())
+        .collect();
+    let sessions = crate::session_members::names(bridge.store(), &source.id);
+    for (end, key) in written {
+        let mut named = agents
+            .iter()
+            .filter(|cook| given.get(**cook).is_some_and(|name| name_key(name) == key));
+        // An agent that has left keeps its given name in the file.
+        let Some(cook) = named.next() else { continue };
+        let own = |name: &str| name_key(name) == key;
+        if projects
+            .iter()
+            .any(|p| own(chief(p)) || slug(&p.name) == key)
+            || agents.iter().any(|name| own(name))
+            || sessions.iter().any(|name| own(name))
+        {
+            continue;
+        }
+        if named.next().is_some() {
+            return Err(invalid(
+                "two agents here were given that name; use the agent's own name",
+            ));
+        }
+        let route = local_route(source, from.clone(), cook, false);
+        return Ok(Some((route, &rest[end..])));
+    }
+    Ok(None)
+}
+
+/// Where the @name that `rest` starts with sends a message from `from`, and the words after it.
+/// None when no name follows the @.
+fn next_route<'a>(
+    bridge: &KitchenBridge,
+    source: &Project,
+    from: &AgentPeer,
+    rest: &'a str,
+) -> Result<Option<(Route, &'a str)>> {
+    if let Some(found) = given_route(bridge, source, from, rest)? {
+        return Ok(Some(found));
+    }
+    let (handle, body) = handle_and_body(rest);
+    if handle.is_empty() {
+        return Ok(None);
+    }
+    let route = route_to(bridge, source, from.clone(), handle)?;
+    Ok(Some((route, body)))
 }
 
 fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<Route> {
     let from = sender(bridge, source, &request.from)?;
-    let (handle, _) = first_mention(&request.text)?;
-    route_to(bridge, source, from, handle)
+    let rest = after_at(&request.text)?;
+    let (route, body) = next_route(bridge, source, &from, rest)?
+        .ok_or_else(|| invalid("say something after @agent"))?;
+    says_something(body)?;
+    Ok(route)
 }
 
 /// The routes of a thread post: one for each participant it names in the @mentions it starts
@@ -241,17 +351,17 @@ fn mention_routes(
     from: AgentPeer,
     text: &str,
 ) -> Result<Vec<Route>> {
-    let (handle, mut rest) = first_mention(text)?;
-    let mut routes = vec![route_to(bridge, source, from, handle)?];
+    let text = after_at(text)?;
+    let (first, mut rest) = next_route(bridge, source, &from, text)?
+        .ok_or_else(|| invalid("say something after @agent"))?;
+    let mut routes = vec![first];
     while let Some(next) = rest
         .trim_start_matches(|c: char| c.is_whitespace() || c == ',')
         .strip_prefix('@')
     {
-        let (handle, body) = handle_and_body(next);
-        if handle.is_empty() {
+        let Some((route, body)) = next_route(bridge, source, &from, next)? else {
             break;
-        }
-        let route = route_to(bridge, source, routes[0].from.clone(), handle)?;
+        };
         if !routes.iter().any(|r| r.to == route.to) {
             if routes.len() == MAX_THREAD_MENTIONS {
                 return Err(invalid("a thread post can name at most five participants"));
@@ -260,13 +370,24 @@ fn mention_routes(
         }
         rest = body;
     }
-    if rest
-        .trim_matches(|c: char| c.is_whitespace() || ",:".contains(c))
-        .is_empty()
-    {
-        return Err(invalid("say something after @agent"));
-    }
+    says_something(rest)?;
     Ok(routes)
+}
+
+/// The route to `name`, an agent or, for a `session`, a connected session of `source`.
+fn local_route(source: &Project, from: AgentPeer, name: &str, session: bool) -> Route {
+    Route {
+        from,
+        to: AgentPeer {
+            name: name.into(),
+            project: source.id.clone(),
+            mac: None,
+            session,
+            person: false,
+        },
+        project: source.clone(),
+        cook: name.into(),
+    }
 }
 
 /// Where `handle` sends a message from `from`: a project's Concierge, or an agent or connected
@@ -279,13 +400,6 @@ fn route_to(
 ) -> Result<Route> {
     let connected =
         |name: &str| crate::session_members::connected(bridge.store(), &source.id, name);
-    let peer = |name: &str, project: &str, session: bool| AgentPeer {
-        name: name.into(),
-        project: project.into(),
-        mac: None,
-        session,
-        person: false,
-    };
     let projects = bridge.store().load_projects()?.unwrap_or_default();
     let mut matches = project_matches(&projects, handle);
     let target = matches.next();
@@ -296,7 +410,13 @@ fn route_to(
     if let Some(target) = target {
         return Ok(Route {
             from,
-            to: peer(chief(target), &target.id, false),
+            to: AgentPeer {
+                name: chief(target).into(),
+                project: target.id.clone(),
+                mac: None,
+                session: false,
+                person: false,
+            },
             project: target.clone(),
             cook: "sous".into(),
         });
@@ -313,12 +433,7 @@ fn route_to(
             "unknown @agent; use a project's Concierge or an agent here",
         ));
     }
-    Ok(Route {
-        from,
-        to: peer(handle, &source.id, !agent),
-        project: source.clone(),
-        cook: handle.into(),
-    })
+    Ok(local_route(source, from, handle, !agent))
 }
 
 /// Publish one usable handle per recipient. Its mtime tells sessions how recently Yoke
@@ -1610,6 +1725,81 @@ mod tests {
         );
         assert_eq!(agent("@eng1 hello"), (source.id.clone(), "eng1".into()));
         assert_ne!(second.id, first.id);
+    }
+
+    #[test]
+    fn a_given_name_reaches_its_agent_and_a_shared_one_reaches_neither() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"agents":[{"name":"sous","role":"sous"},{"name":"Fern","role":"eng"},{"name":"wren","role":"eng"},{"name":"cx-1","role":"eng"},{"name":"cx-2","role":"eng"},{"name":"cx-3","role":"eng"},{"name":"cx-4","role":"eng"},{"name":"cx-5","role":"eng"},{"name":"cx-6","role":"eng"},{"name":"cx-8","role":"eng"},{"name":"cx-9","role":"eng"}]}"#,
+        );
+        let source = pair(&rig);
+        let store = rig.bridge.store();
+        crate::session_members::connect(&rig.bridge, &source, "Hawk", "Ana").unwrap();
+        for (cook, name) in [
+            ("cx-9", "Fern Helper"),
+            ("cx-8", "Zoë"),
+            ("cx-1", "Night Owl"),
+            ("cx-2", "night  owl"),
+            ("cx-3", "wren"),
+            ("cx-4", "AP"),
+            ("cx-5", "Hawk"),
+            ("cx-6", "Night"),
+            // It has left the swarm.
+            ("cx-7", "Fern Helper Two"),
+        ] {
+            crate::agents::set_alias(store, &source.id, cook, name).unwrap();
+        }
+        let ask = |text: &str, thread: bool| Request {
+            from: "AD".into(),
+            text: text.into(),
+            thread,
+            channel: None,
+            answers: None,
+        };
+        let to = |text: &str| route(&rig.bridge, &source, &ask(text, false)).map(|r| r.cook);
+        for (text, cook) in [
+            ("@Fern Helper can you look?", "cx-9"),
+            ("@fern  helper, can you look?", "cx-9"),
+            ("@Fern Helper. Look?", "cx-9"),
+            ("@Fern Helper Two look?", "cx-9"),
+            ("@Fern can you look?", "Fern"),
+            ("@Fern Helpers wanted", "Fern"),
+            ("@Fern Helper-3 look", "Fern"),
+            ("@Fern\nHelper is what I need", "Fern"),
+            ("@Zoë can you look?", "cx-8"),
+            ("@zoe can you look?", "cx-8"),
+            ("@Night can you look?", "cx-6"),
+            ("@cx-9 can you look?", "cx-9"),
+            // A name someone already goes by stays theirs.
+            ("@wren can you look?", "wren"),
+            ("@AP can you look?", "sous"),
+            ("@Hawk can you look?", "Hawk"),
+        ] {
+            assert_eq!(to(text).unwrap(), cook, "{text}");
+        }
+        let hawk = route(&rig.bridge, &source, &ask("@Hawk hello", false)).unwrap();
+        assert!(hawk.to.session);
+        for (text, why) in [
+            (
+                "@Night Owl can you look?",
+                "two agents here were given that name",
+            ),
+            ("@Fern Helper", "say something after @agent"),
+            ("@Hazel can you look?", "unknown @agent"),
+        ] {
+            let error = to(text).unwrap_err().to_string();
+            assert!(error.contains(why), "{text}: {error}");
+        }
+        let all = |text: &str| -> Result<Vec<String>> {
+            let routes = thread_routes(&rig.bridge, &source, &ask(text, true))?;
+            Ok(routes.into_iter().map(|r| r.cook).collect())
+        };
+        assert_eq!(
+            all("@Fern Helper @zoe, @Fern @cx-9 what first?").unwrap(),
+            ["cx-9", "cx-8", "Fern"]
+        );
+        assert!(all("@Fern @Night Owl what first?").is_err());
+        assert!(all("@Fern @Fern Helper").is_err());
     }
 
     #[test]
