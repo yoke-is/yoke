@@ -77,7 +77,7 @@ pub fn known(table: Vec<Mention>) -> Vec<Mention> {
 
 /// The window's table (`mentionTable` in `src/itemSharePublisher.ts`), for a link made without it:
 /// each agent's names with the kind that runs it, then the handles of `people` (a name and a
-/// photo's address), leaving out one an agent goes by and one that two people share.
+/// photo's address), leaving out one an agent goes by and a first name two people share.
 pub fn table(
     agents: Vec<(Vec<String>, Option<String>)>,
     people: &[(String, Option<String>)],
@@ -104,12 +104,17 @@ pub fn table(
             });
         }
     }
+    // Each one's whole name, then their first name. A whole name comes before anyone's first name.
     let handles: Vec<Vec<String>> = (people.iter())
         .map(|(name, _)| crate::mention::handles(name))
         .collect();
-    for ((_, photo), own) in people.iter().zip(&handles) {
-        for handle in own {
-            if handles.iter().filter(|h| h.contains(handle)).count() == 1 {
+    for part in 0..2 {
+        for ((_, photo), own) in people.iter().zip(&handles) {
+            let Some(handle) = own.get(part) else {
+                continue;
+            };
+            let same = handles.iter().filter(|h| h.get(part) == Some(handle));
+            if same.count() == 1 {
                 add(Mention {
                     name: handle.clone(),
                     agent: None,
@@ -203,6 +208,13 @@ mod tests {
         let got: Vec<_> = (table(agents, &people).into_iter())
             .map(|m| (m.name, m.agent, m.photo))
             .collect();
+        // Someone whose whole name is Kim is @kim, whoever else's first name it is.
+        let two = [("Kim Lee".to_string(), None), ("Kim".into(), None)];
+        let names: Vec<_> = table(Vec::new(), &two)
+            .into_iter()
+            .map(|m| m.name)
+            .collect();
+        assert_eq!(names, ["kim-lee", "kim"]);
         let person = |name: &str, photo: &Option<String>| (name.to_string(), None, photo.clone());
         let agent = |name: &str, kind: &str| (name.to_string(), Some(kind.to_string()), None);
         assert_eq!(
@@ -211,11 +223,11 @@ mod tests {
                 agent("eng1", "claude"),
                 agent("Sam", "claude"),
                 agent("eng2", ""),
+                // Two people's first name is Kim, and Sam is an agent.
                 person("dana-whitfield", &photo),
-                person("dana", &photo),
-                // Two people are Kim, and Sam is an agent.
                 person("kim-lee", &None),
                 person("kim-roe", &None),
+                person("dana", &photo),
             ]
         );
     }

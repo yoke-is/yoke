@@ -8119,7 +8119,7 @@ impl AgentLinks {
         let agents = (roster.into_iter())
             .map(|a| {
                 let shown = match &project {
-                    Some(p) if a.role == "sous" => Some(p.chief.clone()),
+                    Some(p) if a.role == "sous" => Some(chat::lead_name(p).to_string()),
                     _ => renamed.get(&a.name).cloned(),
                 };
                 let names = [Some(a.name), shown].into_iter().flatten().collect();
@@ -11359,7 +11359,11 @@ mod tests {
                     }
                 }
             });
-            let rig = crate::bridge::tests::Rig::new();
+            let rig = crate::bridge::tests::Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[
+                    {"name":"sous","role":"sous","state":"idle","backend":"claude"},
+                    {"name":"eng1","role":"eng","state":"idle","backend":"codex"}]}"#,
+            );
             // Its tasks are what `list.json` beside it says.
             let folder = rig.dir.path().join("project");
             std::fs::create_dir_all(folder.join(".beads")).unwrap();
@@ -11513,9 +11517,18 @@ mod tests {
     #[test]
     fn an_agents_link_for_anyone_hides_the_projects_people() {
         let d = LinkDesk::new(&["Dana Whitfield"]);
+        crate::agents::set_alias(d.bridge.store(), &d.p.id, "eng1", "Rowan").unwrap();
+        // Someone the owner hasn't let in yet is hidden too.
+        let mut room = d.room.clone();
+        room.members.push(crate::room::Member {
+            id: "user_w".into(),
+            name: "Marcus Oyelaran".into(),
+            ..Default::default()
+        });
+        crate::room::HostRoom::new(d.bridge.store().dir(), room).unwrap();
         d.say(
             "m1",
-            "Dana Whitfield said yes. Ask Dana, or @dana-whitfield, then @sous",
+            "Dana Whitfield said yes, Marcus Oyelaran too. Ask Dana, @dana-whitfield, @AD or @Rowan",
         );
         d.say("m2", "Make me a link to that anyone can open");
         let (link, why) = d.ask("a.md", r#""message":"msg-m1","visibility":"anyone""#);
@@ -11530,14 +11543,18 @@ mod tests {
             ("the card", sent.to_string()),
         ] {
             let low = shown.to_lowercase();
-            assert!(
-                !low.contains("dana") && !low.contains("whitfield"),
-                "{what}: {shown}"
-            );
+            for name in ["dana", "whitfield", "marcus", "oyelaran"] {
+                assert!(!low.contains(name), "{name} in {what}: {shown}");
+            }
         }
-        assert!(
-            plain["text"].as_str().unwrap().contains("then @sous"),
-            "{plain}"
+        let text = plain["text"].as_str().unwrap();
+        assert!(text.contains("@AD or @Rowan"), "{plain}");
+        let drawn = serde_json::json!([
+            { "name": "AD", "agent": "claude" }, { "name": "Rowan", "agent": "codex" }
+        ]);
+        assert_eq!(
+            plain["mentions"], drawn,
+            "the lead and a renamed agent, as shown"
         );
         assert!(
             sent.to_string().contains("said yes"),

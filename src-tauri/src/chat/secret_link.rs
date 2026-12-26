@@ -91,37 +91,59 @@ impl Request {
     }
 }
 
-/// Whether a sentence of `words` asks (send, make, need…) for what `wanted` lists. Only that: words
-/// with any "no", "not" or the like in them, or put another way, don't, since what this lets through
-/// can't be taken back once someone has read it.
-fn asks_for(words: &str, wanted: &Regex) -> bool {
+/// The sentences of `words`; none when a "no", "not" or the like is anywhere in them. What the
+/// checks below let through can't be taken back once someone has read it, so each takes only a
+/// sentence that is itself the request, put one of a few ways, and any other wording is refused.
+fn plain_sentences(words: &str) -> Vec<&str> {
     static NO: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:no|not|non|none|nobody|never|nothing|cannot|cant|dont|without|avoid|unless|instead|rather|only|\w+n['’]t)\b").unwrap()
+        Regex::new(r"(?i)\b(?:no|not|non|none|nobody|never|nothing|cannot|without|avoid|unless|instead|rather|only|\w+n['’]t|(?:ca|do|wo|is|are|was|did|does|must|should|would|could)nt)\b").unwrap()
     });
-    static ASKS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:make|send|give|get|create|need|want|share|turn|switch)\b").unwrap()
-    });
-    !NO.is_match(words)
-        && (words.split(['.', '!', '?', '\n'])).any(|sentence| {
-            (wanted.find(sentence)).is_some_and(|m| ASKS.is_match(&sentence[..m.end()]))
-        })
+    if NO.is_match(words) {
+        return Vec::new();
+    }
+    words.split(['.', '!', '?', '\n']).map(str::trim).collect()
 }
 
-/// Whether the host's own words ask for a link that opens for more than the project's members. A
-/// check that fails closed: the agent reads what was meant, and this keeps it to what was said.
+/// What may come before the request in its sentence: a greeting, "can you", "please", a name.
+const LEAD: &str = r"(?i)^(?:(?:hi|hey|hello|ok|okay|yes|please|pls|and|then|now|also|can|could|would|will|(?:need|want)\s+you\s+to|you|i|we|i['’]d|we['’]d|@[\w-]+)[\s,]+)*";
+
+/// Whether `sentence` asks for a link anyone can open: "make me a public link", "send a link to it
+/// that anyone can open", "make the link public".
+fn asks_for_public_link(sentence: &str) -> bool {
+    static ASK: LazyLock<Regex> = LazyLock::new(|| {
+        let ask = r"(?:make|send|give|get|create|share|need|want|like)\s+(?:me\s+|us\s+)?(?:an?\s+|the\s+)?";
+        let link = r"(?:secret\s+|share\s+|shareable\s+)?link";
+        let anyone = r"(?:any ?one|any ?body)(?:\s+with\s+(?:it|the\s+link))?\s+can\s+(?:open|see|view|read|use)";
+        Regex::new(&format!(
+            r"{LEAD}(?:{ask}public\s+{link}\b|{ask}{link}\s(?:.{{0,60}}\s)?{anyone}(?:\s+it)?(?:$|,|\s+(?:to|for|with|and|please)\b)|make\s+(?:the|that|this)\s+link\s+public\b)"
+        ))
+        .unwrap()
+    });
+    ASK.is_match(sentence)
+}
+
+/// Whether the host's own words ask for a link that opens for more than the project's members. The
+/// agent reads what was meant, and this keeps it to what was said.
 fn asks_for_anyone(words: &str) -> bool {
-    static ANYONE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:public (?:secret |share |shareable )?link|(?:link|it) public|link\b.{0,60}\b(?:any ?one|any ?body)(?: with (?:it|the link))? can (?:open|see|view|read|use))\b").unwrap()
-    });
-    asks_for(words, &ANYONE)
+    plain_sentences(words).into_iter().any(asks_for_public_link)
 }
 
-/// Whether the host's own words ask for the link to leave sensitive data showing.
+/// Whether the host's own words ask for such a link to leave sensitive data showing.
 fn asks_to_show(words: &str) -> bool {
-    static SHOW: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:link\b.{0,60}\bunredacted|unredacted\b.{0,20}\blink|hide sensitive data (?:turned |switched )?off|(?:turn|switch) off hide sensitive data|sensitive data showing)\b").unwrap()
+    static OFF: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r"{LEAD}(?:turn|switch)\s+off\s+hide\s+sensitive\s+data\b"
+        ))
+        .unwrap()
     });
-    asks_for(words, &SHOW)
+    static SHOWING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)\b(?:with|and)\s+hide\s+sensitive\s+data\s+(?:turned\s+|switched\s+)?off\b",
+        )
+        .unwrap()
+    });
+    (plain_sentences(words).into_iter())
+        .any(|s| OFF.is_match(s) || (asks_for_public_link(s) && SHOWING.is_match(s)))
 }
 
 /// The words of the host's own message `asked` in `events`, or why it can't be asked for by it.
@@ -377,10 +399,10 @@ impl Threads {
         let visibility = request.visibility.unwrap_or(Visibility::Members);
         let hide = request.hide.unwrap_or(true);
         if visibility == Visibility::Anyone && !asks_for_anyone(&words) {
-            return no("the owner's message doesn't ask in so many words for \"a link anyone can open\" or \"a public link\". Ask for one for members, or have the owner write that".into());
+            return no("the owner's message doesn't plainly ask for a link anyone can open. Ask for one for members, or have the owner write a message like: Send me a public link to it".into());
         }
         if !hide && (visibility == Visibility::Members || !asks_to_show(&words)) {
-            return no("Hide sensitive data goes off only on a link for anyone, and only when the owner's message says to turn off Hide sensitive data".into());
+            return no("Hide sensitive data goes off only on a link for anyone, and only when the owner's message says it, like: Turn off Hide sensitive data".into());
         }
         let (target, author, text) = match named {
             Named::Message(named) => match message(bridge, project, &events, named)? {
