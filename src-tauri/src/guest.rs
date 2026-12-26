@@ -21,7 +21,7 @@ use crate::room::{
 use crate::seal::{valid_id, RoomKey, Sender};
 use crate::store::{KitchenRef, Project};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -481,6 +481,10 @@ pub struct Joined {
     /// that read it, any other's as the event says.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     in_channel: BTreeMap<u64, String>,
+    /// The messages read with a private channel's key, by id: they stay its people's once it is
+    /// open to everyone. None in a file written before these were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    in_private: Option<BTreeSet<String>>,
     /// The channels the host's app says this person can read; none from an older one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shared: Option<crate::dm::SharedChannels>,
@@ -591,6 +595,20 @@ pub struct GuestChannels {
     pub view: crate::channels::View,
     /// The names of the people those channels are for, by member id.
     pub names: BTreeMap<String, String>,
+}
+
+impl Joined {
+    /// Fills `in_private` for a file written before it was kept: what is in a channel whose key
+    /// this person holds.
+    fn note_private(&mut self) {
+        if self.in_private.is_none() {
+            let private = (self.in_channel.iter())
+                .filter(|(_, channel)| self.channel_keys.contains_key(*channel))
+                .filter_map(|(n, _)| crate::channels::message_of(self.events.get(n)?))
+                .map(str::to_string);
+            self.in_private = Some(private.collect());
+        }
+    }
 }
 
 pub struct GuestRoom {
@@ -1021,6 +1039,7 @@ impl GuestRoom {
             moving: None,
             channel_keys: BTreeMap::new(),
             in_channel: BTreeMap::new(),
+            in_private: Some(BTreeSet::new()),
             shared: None,
             sealed: Vec::new(),
             reads_said: 0,
@@ -1115,6 +1134,7 @@ impl GuestRoom {
                 // Yoke 0.1.24 and earlier saved any refused sign-in as a removal, with no reason
                 // beside it. Connect again: the relay says so if the host did remove them.
                 j.removed = j.revoked || j.deleted || j.left_org;
+                j.note_private();
                 let mut cleaned = false;
                 for e in j.events.values_mut() {
                     cleaned |= crate::help_tickets::clean(e);
@@ -1255,6 +1275,17 @@ impl GuestRoom {
             Some((message.to_string(), channel.clone()))
         });
         before.chain(said).collect()
+    }
+
+    /// Whether row `key` of the thread is a private channel's, or was written while its channel was
+    /// private (`is_private` in channels.rs is the host's).
+    fn is_private(&self, key: &str) -> bool {
+        let id = key.split('#').next().unwrap_or_default();
+        let shared = self.j.shared.as_ref();
+        self.j.in_private.as_ref().is_some_and(|p| p.contains(id))
+            || shared.is_some_and(|s| {
+                crate::channels::view_from(&s.channels, self.placed()).private_message(id)
+            })
     }
 
     /// Ask the host's app to invite, admit, remove or list members for this Owner. The
@@ -2429,6 +2460,8 @@ impl GuestRoom {
             match (n, serde_json::from_slice::<Event>(&plain)) {
                 (Some(n), Ok(mut e)) => {
                     crate::help_tickets::clean(&mut e);
+                    let message = crate::channels::message_of(&e).map(str::to_string);
+                    self.j.in_private.get_or_insert_default().extend(message);
                     self.j.events.entry(n).or_insert(e);
                     self.j.in_channel.insert(n, channel.clone());
                 }
@@ -4079,6 +4112,11 @@ impl Guest {
         self.with(id, |r| r.queue_for(&text, None, Some(c), None, None))??;
         self.wake(id);
         Ok(())
+    }
+
+    /// Whether row `key` of joined project `id`'s thread was written in a private channel.
+    pub fn is_private(&self, id: &str, key: &str) -> Result<bool, String> {
+        self.with(id, |r| r.is_private(key))
     }
 
     /// Ask the host's app for its Library and wait for the answer: as long as its parts keep
@@ -14268,6 +14306,36 @@ pub(crate) mod tests {
         }
         let placed = g.view(Instant::now()).channels.unwrap().view.placed;
         assert_eq!(placed, [("s1".to_string(), launch.id)].into());
+    }
+
+    #[test]
+    fn what_a_member_read_in_a_private_channel_stays_private_once_it_is_open() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m1", "m2"]);
+        let host_dir = d.path().join("host");
+        crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+        let mut events = vec![said("s1", "first plan"), said("g1", "hello all")];
+        let mut seq = 0;
+        for f in delivered_to(h.broadcast(&events), "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.is_private("s1") && g.is_private("s1#0") && !g.is_private("g1"));
+        // Read from a file written before these were kept.
+        let mut file = serde_json::to_value(&g.j).unwrap();
+        file.as_object_mut().unwrap().remove("in_private");
+        let mut old: Joined = serde_json::from_value(file).unwrap();
+        old.note_private();
+
+        crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
+        crate::channels::place(&host_dir, "P", "s2", &plans).unwrap();
+        events.push(said("s2", "out now"));
+        for f in delivered_to(h.broadcast(&events), "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(texts(&g), ["first plan", "hello all", "out now"]);
+        assert!(g.is_private("s1") && !g.is_private("s2"));
+        g.j.in_private = old.in_private;
+        assert!(g.is_private("s1") && !g.is_private("s2"));
     }
 
     #[test]

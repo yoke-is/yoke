@@ -1616,7 +1616,7 @@ const PRIVATE: &str = "Only you see this message, so it can't be kept in the Lib
 
 /// Why a message in a private channel isn't kept.
 pub const PRIVATE_CHANNEL: &str =
-    "This message is in a private channel, and everyone in the project sees the Library.";
+    "This message was written in a private channel, and everyone in the project sees the Library.";
 
 /// Whether `path` is one of the files message `msg` lists under "Attached:" (the list the
 /// composer writes), in a message the host sent. Anyone else's message can name any path on the
@@ -2185,7 +2185,7 @@ mod tests {
                 .map_err(|e| e.to_string())
         };
         let said =
-            "This message is in a private channel, and everyone in the project sees the Library.";
+            "This message was written in a private channel, and everyone in the project sees the Library.";
         for id in ["private", "private#0", "old", "old#0"] {
             assert_eq!(keep(id).err().as_deref(), Some(said), "{id}");
         }
