@@ -1,8 +1,9 @@
-// Headless check: filing a ticket from Help's card leaves only "Filed." in the chat, and the ticket's
+// Headless check: filing a ticket from Help's card leaves only "Filed." in its thread, and the ticket's
 // link under it, which is still there after a reload.
 //   python3 scripts/check-ui.py -- node dev/helpTicket.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
+import { inApp } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -14,15 +15,11 @@ try {
   const show = async (thread) => {
     await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });
-    await page.evaluate(async (thread) => {
-      const app = await import('/src/app.ts');
-      app.setMode({ kind: 'view' });
-      app.setView('chat');
-      for (const e of thread) if (e.type === 'sent') e.to = app.selectedProject().id;
-      const { chat } = await import('/src/chat.ts');
-      chat.threads.set(app.selectedProject().id, thread);
-      app.render();
-    }, thread);
+    const id = await page.evaluate(async () => (await import('/src/app.ts')).selectedProject().id);
+    const events = thread.map((e) => (e.type === 'sent' ? { ...e, to: id } : e));
+    await inApp(page, '/src/chat.ts', ({ chat }, [id, events]) => { chat.threads.set(id, events); }, [id, events]);
+    await inApp(page, '/src/threadOpen.ts', ({ setThread }, id) => { setThread(id, 'help-check'); }, id);
+    await inApp(page, '/src/app.ts', (app) => { app.setMode({ kind: 'view' }); void app.setView('chat'); app.render(); });
   };
   const asked = [
     { type: 'sent', id: 'help-check', at: Date.now() - 2000, text: '@help my project says offline', to: 'x', label: 'Concierge', author: { name: '', role: 'host' } },

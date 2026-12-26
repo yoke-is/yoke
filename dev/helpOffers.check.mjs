@@ -26,6 +26,14 @@ try {
   });
   const offers = page.locator('.help-offers').last();
   await offers.waitFor();
+  // The greeting is drawn once more as the page settles, which would take it from under a screenshot.
+  await page.evaluate(async () => {
+    const last = () => [...document.querySelectorAll('.help-offers')].at(-1);
+    for (let was = null, since = 0, end = Date.now() + 5_000; Date.now() < end && !(was && Date.now() - since > 500);) {
+      if (last() !== was) [was, since] = [last(), Date.now()];
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  });
   assert.equal(await offers.innerText(), 'Try:\n\nAsking me anything in the chat box below');
   assert.equal(await offers.locator('button').count(), 0, 'no button while no piece is ready');
   await offers.locator('xpath=ancestor::*[contains(@class,"msg")][1]').screenshot({ path: `${out}/help-offers-1-none-ready${tag}.png` });

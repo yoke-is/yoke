@@ -158,6 +158,15 @@ it.each(Object.entries(others))("shows a support ticket asked for over the setti
   expect(draw()).toBe("ticket");
 });
 
+it("closes the thread on screen for a support ticket, and for a conversation with the Yoke team", async () => {
+  const { openThread, setThread } = await import("./threadOpen");
+  for (const makeRoom of [() => room.roomForTicket("p"), supportPanel.clearForSupport]) {
+    setThread("p", "h1");
+    makeRoom();
+    expect(openThread("p")).toBeNull();
+  }
+});
+
 it("shows a support ticket asked for over a conversation with the Yoke team, and the other way round", () => {
   support.openSupportConversation(1);
   expect(draw()).toBe("support-dm");

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { encodeReply } from "./replyLogic";
 import { turns, type ChatEvent } from "./thread";
-import { groupTurns, privateIds, repliesLabel, summarize, threadsIn } from "./threadLogic";
+import { groupTurns, inHelpThread, privateIds, repliesLabel, summarize, threadsIn } from "./threadLogic";
 
 const sam = { role: "guest" as const, id: "m1", name: "Sam" };
 const sent = (id: string, at: number, over: object = {}) => ({ type: "sent", id, at, text: id, to: "p", label: "AD", ...over });
@@ -38,6 +38,28 @@ describe("threads", () => {
     expect(under(t)).toEqual({ a: ["c"] });
   });
 
+  it("keeps Help's greeting and all that follows in one thread, and goes on with Help there, however far down", () => {
+    const greeted = [
+      { type: "bot", id: "h", at: 1, alias: "help", role: "me", from: "me", text: "@help" },
+      { type: "bot", id: "h", at: 2, alias: "help", role: "bot", from: "Help", text: "How can I help?" },
+      sent("q", 3, { text: "@help it's offline", ...of("h") }), said("q", 4),
+    ];
+    const events = [...greeted, sent("a", 5)];
+    const t = threads(...events);
+    expect(under(t)).toEqual({ h: ["q"] });
+    const all = turns(events as ChatEvent[]);
+    expect([of("h"), of("q"), of("a")].map(({ context }) => inHelpThread(all, context))).toEqual([true, true, false]);
+    expect([undefined, "[Selected in Yoke]\nx"].map((context) => inHelpThread(all, context))).toEqual([false, false]);
+    // Help's greeting and the Concierge answering as Help are one face.
+    const sum = summarize(t.groups[0], t.under.get("h")!, () => true)!;
+    expect(sum.count).toBe(3);
+    const who = (s: typeof sum) => s.who.map((w) => ("agent" in w ? w.agent : w.person.role));
+    expect(who(sum)).toEqual(["Help", "host"]);
+    // A researcher Help asked keeps its name.
+    const found = threads(sent("r", 1, { text: "@help why?" }), { type: "bot", id: "r", at: 2, alias: "help", role: "bot", from: "Robin", text: "Because." });
+    expect(who(summarize(found.groups[0], [], () => true)!)).toEqual(["Robin"]);
+  });
+
   it("puts what people answered Yoke's note that a message may not have arrived in that message's thread", () => {
     const note = (id: string, about: string) => ({ type: "posted", id, at: 2, file: `send-unconfirmed-${about}.md`, text: "Yoke couldn't confirm that AD got this message." });
     const t = threads(sent("a", 1), note("n", "a"), sent("b", 3, of("n")), sent("c", 4, of("b")));
@@ -45,6 +67,9 @@ describe("threads", () => {
     // Sent to several agents, the message is drawn once, as its first send.
     const both = threads(sent("x", 1, { group_id: "g", cook: "x" }), sent("y", 1, { group_id: "g", cook: "y" }), note("n", "y"), sent("z", 3, of("n")));
     expect(under(both)).toEqual({ x: ["z"] });
+    // An answer to a note about a message to Help goes on with Help.
+    const help = [sent("h", 1, { text: "@help it's offline" }), note("n", "h")];
+    expect(inHelpThread(turns(help as ChatEvent[]), of("n").context)).toBe(true);
   });
 });
 

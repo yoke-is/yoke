@@ -51,7 +51,7 @@ import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
 import { sessionNames } from "./sessionMembers";
 import { agentFace, asFace, ownSpeaker, ownSpeakerKey } from "./messageFace";
-import { helpCard, helpFace, helpOffers, isGreeting, placeHelpEmails } from "./helpCard";
+import { helpCard, helpFace, helpOffers, isGreeting } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { prText } from "./prPill";
@@ -365,12 +365,11 @@ function channelThreads(p: Project, turns = mainTurns(p)) {
 /** How the channel draws the message a thread hangs from: a posted one is its first reply. */
 const topKey = (turns: readonly Turn[], id: string) => (turns.find((t) => t.id === id)?.posted ? `${id}#0` : id);
 
-/** Open the thread message `id` is in beside the chat. False when it has none: Help's, or a message
- *  that isn't in the channel on screen. */
+/** Open the thread message `id` is in beside the chat. False for a message that isn't in the channel on screen. */
 export function openThreadOf(p: Project, id: string, show?: string): boolean {
   const { groups, threads } = channelThreads(p);
   const root = groups.find(([first]) => first.id === threads.top(id))?.[0];
-  if (!root || isHelpTurn(root)) return false;
+  if (!root) return false;
   setThread(p.id, root.id, show);
   return true;
 }
@@ -429,7 +428,7 @@ export function chatView(p: Project): HTMLElement {
     if (t && (jump.key.includes("#") ? answersInThread(t) : false) || (t && !groups.some((group) => group.includes(t)))) {
       setThread(p.id, root, jump.key);
       jump.key = topKey(turns, root);
-    } else if (t && jump.thread && !isHelpTurn(t)) setThread(p.id, root);
+    } else if (t && jump.thread) setThread(p.id, root);
     else if (t && openThread(p.id)?.root !== root) dropThread();
   }
   const reading = openThread(p.id);
@@ -440,6 +439,8 @@ export function chatView(p: Project): HTMLElement {
   const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p));
   const wanted = asks.filter((e) => e.type !== "agent_chat").map((e) => threads.top(e.id));
   for (const key of answerIds) wanted.push(threads.top(key));
+  // So is the first message of a thread where Help has a ticket to file.
+  for (const t of turns) if (ticketToFile(p, t)) wanted.push(threads.top(t.id));
   // So is the first message of a thread where the viewer's own didn't go.
   if (isGuestIn(p.id)) for (const m of channelTurns(p.id, joinedIn(p.id)?.outbox ?? [])) {
     const root = notSent(m) ? threads.goesTo(m.context) : null;
@@ -480,7 +481,6 @@ export function chatView(p: Project): HTMLElement {
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
   const show = (): string | null => {
     mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), activityProblem(p), sendProblem(p)]));
-    placeHelpEmails(col);
     redrawListen(col);
     if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
     s.grown?.disconnect();
@@ -621,7 +621,7 @@ export function threadsView(p: Project): HTMLElement {
   const all = myThreads(p);
   const answerIds = new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
   const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
-  const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(t, answerIds) || listedUnread(p, t));
+  const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(p, t, answerIds) || listedUnread(p, t));
   for (const t of shown) now.drawn.add(t.root.id);
   // Replies waiting to be read aloud are the channel's, which is off screen.
   chatHidden();
@@ -648,12 +648,16 @@ export function threadsView(p: Project): HTMLElement {
   return main;
 }
 
-const threadWaits = (t: MyThread, answerIds: ReadonlySet<string>) => t.turns.some((x) => answersInThread(x) && answerIds.has(x.id));
+const threadWaits = (p: Project, t: MyThread, answerIds: ReadonlySet<string>) => t.turns.some((x) => waitsInThread(p, x, answerIds));
+/** Whether an answer to `t`, which only its thread shows, waits on the viewer: a question, or Help's ticket to file. */
+const waitsInThread = (p: Project, t: Turn, answerIds: ReadonlySet<string>) => answersInThread(t) && (answerIds.has(t.id) || !!ticketToFile(p, t));
+/** The ticket Help offers to file under `t`. Help is the host's, so filing it is theirs. */
+const ticketToFile = (p: Project, t: Turn) => (isGuestIn(p.id) || filedUnsaid(t) ? null : pendingTicket(t));
 
 function threadRow(p: Project, t: MyThread, answerIds: ReadonlySet<string>): HTMLElement {
   const { root, channel, sum } = t;
   const unread = listedUnread(p, t);
-  const waiting = threadWaits(t, answerIds);
+  const waiting = threadWaits(p, t, answerIds);
   const name = channelName(p.id, channel);
   const by = sum.newest!.by;
   const who = sum.newest!.own ? "You" : "person" in by ? factsIn(p, by.person).name : by.agent || answererOf(p, by.turn);
@@ -773,7 +777,7 @@ function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: 
   const sum = summarize(top, replies, (t) => isMine(t, viewer));
   if (!sum && !state) return null;
   const root = top[0].id;
-  const waiting = [top, ...replies].some((group) => group.some((t) => answersInThread(t) && answerIds.has(t.id)));
+  const waiting = [top, ...replies].some((group) => group.some((t) => waitsInThread(p, t, answerIds)));
   const unread = !!sum?.lastOther && threadUnread(p.id, root, sum.lastOther);
   const label = sum ? repliesLabel(sum.count) : "Your reply";
   const el = focusKeyed(button([
@@ -842,13 +846,16 @@ function participantFace(p: Project, who: ThreadSummary["who"][number]): HTMLEle
     return el;
   }
   const { turn } = who;
+  const help = who.agent === HELP && isHelpTurn(turn);
   const target = state.projects.find((x) => x.id === turn.to);
   const agent = agentFor(target ?? p, turn, who.agent || undefined);
-  const name = who.agent && who.agent !== turn.cook ? who.agent : turn.bot || turn.cook || !target ? turn.label : conciergeName(target);
+  const name = help || (who.agent && who.agent !== turn.cook) ? who.agent : turn.bot || turn.cook || !target ? turn.label : conciergeName(target);
   const kind = kindOf(agent?.backend);
-  if (!kind) return memberAvatar(initials(name), name);
-  const mark = kindIcon(kind);
+  if (!help && !kind) return memberAvatar(initials(name), name);
+  const mark = help ? helpFace() : kindIcon(kind!);
   mark.title = name;
+  mark.removeAttribute("aria-hidden");
+  mark.setAttribute("role", "img");
   mark.setAttribute("aria-label", name);
   return h("span", { class: "thread-agent" }, mark);
 }
@@ -1626,7 +1633,6 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     project: p.id,
     events: () => chat.threads.get(p.id) ?? [],
     choose: (ref) => replyTo(p, ref),
-    thread: !isHelpTurn(t),
     show: (key) => showInChat(p.id, key),
   };
   // A posted message has no asker: it is this project's Concierge speaking.
@@ -1756,11 +1762,14 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     if (answersInThread(t) && !stands) for (const node of nodes) inThread.add(node);
     f.append(...nodes);
   }
-  const ticket = pendingTicket(t);
-  // Help is the host's, so filing its ticket is theirs.
-  if (ticket && !isGuestIn(p.id) && !filedUnsaid(t)) f.append(helpCard(p, t, ticket));
+  const ticket = ticketToFile(p, t);
+  const offered = ticket ? helpCard(p, t, ticket) : null;
   const filedTicket = isGuestIn(p.id) ? null : helpTicket(t);
-  if (filedTicket) f.append(filedTicket);
+  // Both go under the answer they are about, which is in the thread.
+  for (const node of [offered, filedTicket]) if (node) {
+    inThread.add(node);
+    f.append(node);
+  }
   // Beads that cite this message but that no reply names: shown under the answer, so filed work is tied to its ask.
   const filed = help ? [] : (chat.filedFor.get(t.to)?.get(t.id) ?? []);
   const named = new Set(filed.length ? t.replies.flatMap((r) => beadIdsIn(r.text, filed)) : []);

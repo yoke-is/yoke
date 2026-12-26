@@ -6,6 +6,7 @@ import { button, h } from "../dom";
 import { blockSupport, closeSupport, markSupportRead, openConversation, sendSupport, supportAccount, supportOpen, supportReadError } from "../supportDm";
 import { closeDm } from "../dm";
 import { putSettingsBehind, settingsInFront } from "../settingsFront";
+import { dropThread } from "../threadOpen";
 import { hideAgentChatLog } from "./agentChatLogPanel";
 import { closeAgentPanel } from "./agentPanel";
 import { closePersonPanel } from "./personPanel";
@@ -116,14 +117,15 @@ function make(key: string, prefill: string): Drawn {
   return d;
 }
 
-/** Close the side panels that would stand in front of this one, before it opens, and put a channel's
- *  settings behind it. */
+/** Close the side panels and the thread that would stand in front of this one, before it opens, and
+ *  put a channel's settings behind it. */
 export function clearForSupport(): void {
   if (state.selected) putSettingsBehind(state.selected);
   hideAgentChatLog();
   closePersonPanel();
   closeDm();
   closeAgentPanel();
+  dropThread();
 }
 
 /** The open conversation with the Yoke team, beside whichever project is on screen. Under a channel's

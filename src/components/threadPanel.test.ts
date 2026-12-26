@@ -95,6 +95,41 @@ describe("the thread panel", () => {
     expect(rows[1].querySelector(".threads-about")!.textContent).toBe("Book the clinic");
   });
 
+  it("keeps a Help thread's line drawn, however old, while its ticket waits to be filed", async () => {
+    const { chat, draw } = await start();
+    const asked = [sent("h", 6, "@help it says offline"), answer("h", 7, "Try Restart.")];
+    const newer = Array.from({ length: 300 }, (_, n) => sent(`n${n}`, 10 + n, "Next"));
+    const again = sent("i", 400, "@help still offline", { context: encodeReply({ id: "h", source: "message|h", from: "You", text: "x" }) });
+    const line = () => document.querySelector('.chat .thread-bar[data-thread="h"]');
+    chat.threads.set("p", [...asked, ...newer, again, answer("i", 401, "Restart it again.")] as never);
+    draw();
+    expect(line()).toBeNull();
+    chat.threads.set("p", [...asked, ...newer, again, answer("i", 401, "A bug.\n\n<!-- yoke:ticket\nsubject: Offline\nsummary: It says offline.\n-->")] as never);
+    draw();
+    expect(line()!.textContent).toContain("Needs your answer");
+  });
+
+  it("leaves the email someone is typing for a Help ticket in place, with its focus, as messages come in", async () => {
+    const { chat, to } = await start();
+    const { keepingFocus } = await import("../dom");
+    const { threadPanel } = await import("./threadPanel");
+    const help = [sent("h", 6, "@help it says offline"), answer("h", 7, "A bug.\n\n<!-- yoke:ticket\nsubject: Offline\nsummary: It says offline.\n-->")];
+    chat.threads.set("p", [...events, ...help] as never);
+    await to("h");
+    const email = document.querySelector<HTMLInputElement>(".thread-panel .help-card input[name=email]")!;
+    expect(document.querySelector(".chat .help-card")).toBeNull();
+    expect(document.querySelector(".chat .thread-agent [role=img]:not([aria-hidden])")?.getAttribute("aria-label")).toBe("Help");
+    email.focus();
+    email.value = "pat@exa";
+    const more = sent("i", 8, "@help still offline", { context: encodeReply({ id: "h", source: "message|h", from: "You", text: "x" }) });
+    chat.threads.set("p", [...events, ...help, more] as never);
+    keepingFocus(() => void threadPanel(p as never, ""));
+    expect(inPanel()).toEqual(["h", "h#0", "i"]);
+    expect(document.querySelector(".thread-panel .help-card input[name=email]")).toBe(email);
+    expect(document.activeElement).toBe(email);
+    expect(email.value).toBe("pat@exa");
+  });
+
   it("opens from the line under a message, with the whole thread in it and none of it in the channel", async () => {
     await start();
     const line = document.querySelector<HTMLButtonElement>(".thread .thread-bar")!;

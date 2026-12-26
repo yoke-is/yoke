@@ -459,7 +459,7 @@ describe("sendMessage", () => {
     const { encodeReply } = await import("./replyLogic");
     const { channelsOf, choose } = await import("./components/channelsPanel");
     setupFanout();
-    const calls: { cook?: string; channel?: string }[] = [];
+    const calls: { cook?: string; channel?: string; text?: string }[] = [];
     app.call.mockImplementation(async (cmd: string, args) => {
       if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["gone", "dragon"] }], placed: {} };
       if (cmd === "chat_send") calls.push(args);
@@ -486,6 +486,10 @@ describe("sendMessage", () => {
       await sendMessage(fanHome as never, "Go on.", quote("reply|q1|q1.md"), true, "Go on.", [], true);
       await sendMessage(fanHome as never, "Go on.", quote("message|q1"), true, "Go on.", [], true);
       expect(calls.map(({ cook }) => cook ?? null)).toEqual([null, "dragon"]);
+      // In Help's thread too: Help is the Concierge's, whom this channel doesn't hold.
+      chat.threads.set(fanHome.id, [{ type: "bot", id: "q1", at: 1, alias: "help", role: "me", from: "me", text: "@help" }]);
+      await sendMessage(fanHome as never, "Go on.", quote("message|q1"), true, "Go on.", [], true);
+      expect(calls.at(-1)).toMatchObject({ cook: "dragon", text: "Go on." });
     } finally {
       choose(fanHome.id, "general");
       chat.threads.delete(fanHome.id);
@@ -499,7 +503,7 @@ describe("sendMessage", () => {
     const { choose } = await import("./components/channelsPanel");
     setupFanout();
     const p = fanHome as never;
-    const calls: { cook?: string; channel?: string }[] = [];
+    const calls: { cook?: string; channel?: string; text?: string }[] = [];
     app.call.mockImplementation(async (cmd: string, args) => {
       if (cmd === "chat_send") calls.push(args);
       return null;
@@ -532,6 +536,10 @@ describe("sendMessage", () => {
       await typed("Go on.", quote("reply|q1|q1.md"));
       await typed("Go on.", quote("message|q1"));
       expect(calls.map(({ cook }) => cook ?? null)).toEqual([null, "dragon"]);
+      // In Help's thread too: Help is the Concierge's, whom this channel doesn't hold.
+      chat.threads.set(fanHome.id, [{ type: "bot", id: "q1", at: 1, alias: "help", role: "me", from: "me", text: "@help" }]);
+      await sendMessage(fanHome as never, "Go on.", quote("message|q1"), true, "Go on.", [], true);
+      expect(calls.at(-1)).toMatchObject({ cook: "dragon", text: "Go on." });
     } finally {
       choose(fanHome.id, "general");
       chat.threads.delete(fanHome.id);
@@ -754,7 +762,7 @@ describe("sendMessage", () => {
     app.call.mockReset();
   });
 
-  it("honors explicit recipients while Help is open, and leaves a plain follow-up with Help", async () => {
+  it("honors explicit recipients while Help is open, and sends a plain message in its thread to Help", async () => {
     const { chat, sendMessage } = await import("./chat");
     setupFanout();
     const help = { type: "bot" as const, id: "fan-help", at: 1, alias: "help", role: "me" as const, from: "", text: "@help" };
@@ -770,13 +778,46 @@ describe("sendMessage", () => {
       expect(await sendMessage(fanHome as never, addressed)).toBe(true);
       expect(sent.map(({ to, cook, text }) => [to, cook, text])).toEqual([[fanHome.id, undefined, addressed], [fanHome.id, "dragon", addressed]]);
       chat.threads.set(fanHome.id, [help]);
-      await sendMessage(fanHome as never, "Where are my settings?");
+      const { encodeReply } = await import("./replyLogic");
+      const inThread = encodeReply({ id: "fan-help", source: "message|fan-help", from: "You", text: "@help" });
+      await sendMessage(fanHome as never, "Where are my settings?", inThread);
       await sendMessage(fanHome as never, "@help How do I add @Dragon?");
+      await sendMessage(fanHome as never, "@Dragon look at this", inThread);
       expect(sent.slice(2).map(({ to, cook, text }) => [to, cook, text])).toEqual([
         [fanHome.id, undefined, "@help Where are my settings?"],
         [fanHome.id, undefined, "@help How do I add @Dragon?"],
+        [fanHome.id, "dragon", "@Dragon look at this"],
       ]);
-    } finally { app.call.mockReset(); }
+      // What answers an agent asked there goes to that agent; what answers Help, to Help.
+      const asked = { type: "sent" as const, id: "d1", at: 2, text: "@Dragon look at this", to: fanHome.id, cook: "dragon", label: "Dragon", context: inThread };
+      const said = { type: "reply" as const, id: "d1", at: 3, file: "d1.md", seq: null, is_final: true, text: "Which one?" };
+      chat.threads.set(fanHome.id, [help, asked, said]);
+      const quote = (source: string) => encodeReply({ id: "d1", source, from: "Dragon", text: "Which one?" });
+      await sendMessage(fanHome as never, "The blue one.", quote("reply|d1|d1.md"));
+      await sendMessage(fanHome as never, "Never mind.", quote("message|d1"));
+      expect(sent.slice(5).map(({ to, cook, text }) => [to, cook, text])).toEqual([
+        [fanHome.id, "dragon", "The blue one."],
+        [fanHome.id, undefined, "@help Never mind."],
+      ]);
+      // One that no longer takes messages, or a researcher, wouldn't get it: Help does.
+      for (const agents of [[], [{ name: "dragon", role: "researcher" }]]) {
+        Object.assign(app.state, { status: new Map([[fanHome.id, { agents }]]) });
+        chat.threads.set(fanHome.id, [help, asked, said]);
+        await sendMessage(fanHome as never, "The blue one.", quote("reply|d1|d1.md"));
+        expect([sent.at(-1)!.cook, sent.at(-1)!.text]).toEqual([undefined, "@help The blue one."]);
+      }
+      // An agent's question in the channel doesn't take what answers Help.
+      setupFanout();
+      chat.threads.set(fanHome.id, [help, { ...asked, context: undefined, at: Date.now() - 2, author: { name: "", role: "host" } }, { ...said, at: Date.now() - 1 }]);
+      await sendMessage(fanHome as never, "Where are my settings?", inThread.replace("message|fan-help", "bot|fan-help"));
+      expect([sent.at(-1)!.cook, sent.at(-1)!.text]).toEqual([undefined, "@help Where are my settings?"]);
+      // An invited person's plain reply never goes to an agent by what it quotes, so it stays with Help.
+      setupFanout();
+      app.state.role = "guest";
+      chat.threads.set(fanHome.id, [help, asked, said]);
+      await sendMessage(fanHome as never, "The blue one.", quote("reply|d1|d1.md"));
+      expect([sent.at(-1)!.cook, sent.at(-1)!.text]).toEqual([undefined, "@help The blue one."]);
+    } finally { app.state.role = "host"; app.call.mockReset(); }
   });
 
   it("can send to the Concierge while a Help conversation is open", async () => {

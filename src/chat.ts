@@ -17,6 +17,7 @@ import { ONE_READING } from "./readingLogic";
 import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
+import { inHelpThread } from "./threadLogic";
 import { openReport } from "./components/reportProblem";
 import { bringIntoView, noteThread } from "./attention";
 import { inlineImages } from "./chatImages";
@@ -461,14 +462,22 @@ async function sendToOwnerAgent(p: Project, to: OwnerAgentMention, text: string,
 const routeIn = (p: Project, text: string) =>
   isGuestIn(p.id) ? route(text, p, [p], NO_BOTS, projectCooks(p)) : route(text, p, ownProjects(), chat.bots, projectCooks(p));
 
+/** Whether a message with this context answers an agent's words and would go to that agent. */
+function answersAgent(p: Project, context: string | undefined): boolean {
+  const reply = decodeReply(context);
+  if (!reply || reply.source.startsWith("message|")) return false;
+  const quoted = threadTurns(p.id).find((t) => t.id === reply.id);
+  return quoted?.to === p.id && projectCooks(p).some((c) => c.name === quoted.cook && !c.researcher);
+}
+
 /** Whether the host's message goes on with Help (sent as `continueHelp` words it) rather than to
- *  whoever it names: it leads with @help, or continues an open Help conversation and @-mentions
- *  no one. */
-function goesToHelp(p: Project, text: string, recipientText: string, groups: readonly string[], inChannel: SaidIn): boolean {
+ *  whoever it names: it leads with @help, or is written in Help's thread (`context`, what it
+ *  answers), @-mentions no one and doesn't answer an agent asked there. */
+function goesToHelp(p: Project, text: string, recipientText: string, context: string | undefined, groups: readonly string[], inChannel: SaidIn): boolean {
   if (leadingMention(recipientText)?.[1].toLowerCase() === "help") return true;
   // Help is the Concierge's, whom a channel of chosen agents doesn't hold.
   if (limitedChannel(p.id, saidIn(p, inChannel))) return false;
-  if (continueHelp(text, threadTurns(p.id)) === text) return false;
+  if (continueHelp(text, inHelpThread(threadTurns(p.id), context)) === text || answersAgent(p, context)) return false;
   const recipients = new Set([...recipientMentions(p, ownProjects(), projectCooks).map(({ handle }) => mentionKey(handle)), ...groups]);
   return !authoredMentions(recipientText, (k) => recipients.has(k)).some((k) => recipients.has(k));
 }
@@ -499,7 +508,7 @@ function hostTargets(p: Project, text: string, recipientText: string, context: s
  *  only some agents (`inChannel`), one of them takes the Concierge's place, as for the host. */
 function guestTarget(p: Project, text: string, recipientText: string, context: string | undefined, help: boolean, inChannel: SaidIn): { target: Target; text: string } {
   const only = leadingMention(recipientText)?.[1].toLowerCase() !== "help" ? limitedChannel(p.id, saidIn(p, inChannel)) : null;
-  if (help && !only) text = continueHelp(text, threadTurns(p.id));
+  if (help && !only) text = continueHelp(text, inHelpThread(threadTurns(p.id), context));
   const target = routeIn(p, text);
   if (!only || target.kind !== "kitchen") return { target, text };
   const concierge = new Set(recipientMentions(p, [p]).map(({ handle }) => mentionKey(handle)));
@@ -541,7 +550,7 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
     return g.kind === "cook" && saysSomething(g.body) ? [g.label] : [];
   }
   const groups = agentGroups(p);
-  if (goesToHelp(p, text, recipientText, groups, true)) return [];
+  if (goesToHelp(p, text, recipientText, context, groups, true)) return [];
   const targets = hostTargets(p, text, recipientText, context, groups, true);
   if (isBotRoute(targets)) return [];
   const sent = hostRecipients(text, targets);
@@ -594,9 +603,9 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     render();
     return false;
   }
-  const helpText = help ? continueHelp(text, threadTurns(p.id)) : text;
+  const helpText = help ? continueHelp(text, inHelpThread(threadTurns(p.id), context)) : text;
   const groups = agentGroups(p);
-  if (help && goesToHelp(p, text, recipientText, groups, inChannel)) return send(p.id, helpText, undefined, sketches);
+  if (help && goesToHelp(p, text, recipientText, context, groups, inChannel)) return send(p.id, helpText, undefined, sketches);
   const select = () => hostTargets(p, text, recipientText, context, groups, inChannel);
   let targets = select();
   if (isBotRoute(targets) && targets[0].kind === "setup") {
@@ -709,8 +718,8 @@ export async function goOn(p: Project, to: string, cook: string): Promise<boolea
 
 /**
  * "@help" in `p`'s thread, as the user, and Help's greeting. With no Concierge to answer (a fresh install,
- * a guest, a kitchen that's down), the "Report a problem" dialog opens instead. Both lines are in General,
- * which the chat then shows at the greeting, whatever channel or thread it was asked from.
+ * a guest, a kitchen that's down), the "Report a problem" dialog opens instead. They start a thread in General,
+ * which the chat then opens at the greeting, whatever channel or thread it was asked from.
  */
 export async function startHelp(p: Project | undefined): Promise<boolean> {
   if (!p || !conciergeUp(p, roleIn(p.id), state.status.get(p.id))) return (openReport(), true);
