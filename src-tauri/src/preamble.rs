@@ -592,30 +592,28 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// A conflict that was here before the command began, such as two claims made by hand, is settled by
 /// `settle-claims.sh` where the app installed it, with none of this command's own claims in the way,
 /// and the pull is tried again. Only a pull that failed on a conflict gets that. After its merge bd
-/// must work out again which tasks are blocked, or `bd ready` offers a blocked one. That takes about
-/// 20 seconds on a large tracker, too long for every claim, so a file beside the script, one for each
-/// folder bd runs in, says it is owed: while it is there, whoever pulls has it done first or claims
-/// nothing. What that script has no rule for stops the command as any failed
-/// pull does, with nothing changed.
-/// Pushing before queuing means a command cut off between the two leaves a task claimed with no
-/// ticket until someone releases it; queuing first left two cooks on one task, which nothing
-/// noticed.
-/// Each sync gets 150 seconds (`YOKE_SYNC_S`): on a large tracker one takes 5 to 90. The preamble
-/// tells agents to give the command 10 minutes, which covers the room checks and the usual syncs. A push
-/// that fails can take many more syncs and fetches, which on a slow tracker may not fit; cut off
-/// there, the claim stays on this Mac with no ticket, as when the command is cut off anywhere
-/// between the two.
-/// The limit comes from a watchdog in the shell itself: stock macOS has no `timeout`, and a
-/// tool that execs `bd` would skip a shell function standing in for it. The watchdog polls, so
-/// no sleep outlives the sync. A sync cut off takes its children (git) with it: they are listed
-/// first, since once the sync is gone they no longer name it as their parent, then sent TERM,
-/// and KILL two seconds later if still alive. The pull's words go to a file, not a pipe, which
-/// a child could hold open. A sync that fails before its limit (another bd holds the tracker,
-/// or another Mac pushed first) is tried once more, a push after a fresh pull; one that can't
-/// work (no remote) costs a moment more. A failed pull claims nothing and exits 2: this Mac's copy
-/// may show a task another Mac holds as free. Only a tracker `bd dolt remote list` shows has no
-/// `origin` claims anyway, as no other Mac shares it. A failed pull or push says why: the last line that isn't one of bd's `hint:` lines,
-/// which follow the error and name a cause it only guesses at.
+/// must work out again which tasks are blocked, or `bd ready` offers a blocked one. That takes
+/// about 20 seconds on a large tracker, too long for every claim, so a file beside the script,
+/// named for the tracker, says it is owed: while one is there, nothing is claimed before it is
+/// done. What that script has no rule for stops the command as any failed pull does, with nothing
+/// changed. Pushing before queuing means a command cut off between the two leaves a task claimed
+/// with no ticket until someone releases it; queuing first left two cooks on one task, which
+/// nothing noticed. Each sync gets 150 seconds (`YOKE_SYNC_S`): on a large tracker one takes 5 to
+/// 90. The preamble tells agents to give the command 10 minutes, which covers the room checks and
+/// the usual syncs. A push that fails can take many more syncs and fetches, which on a slow tracker
+/// may not fit; cut off there, the claim stays on this Mac with no ticket, as when the command is
+/// cut off anywhere between the two. The limit comes from a watchdog in the shell itself: stock
+/// macOS has no `timeout`, and a tool that execs `bd` would skip a shell function standing in for
+/// it. The watchdog polls, so no sleep outlives the sync. A sync cut off takes its children (git)
+/// with it: they are listed first, since once the sync is gone they no longer name it as their
+/// parent, then sent TERM, and KILL two seconds later if still alive. The pull's words go to a
+/// file, not a pipe, which a child could hold open. A sync that fails before its limit (another bd
+/// holds the tracker, or another Mac pushed first) is tried once more, a push after a fresh pull;
+/// one that can't work (no remote) costs a moment more. A failed pull claims nothing and exits 2:
+/// this Mac's copy may show a task another Mac holds as free. Only a tracker `bd dolt remote list`
+/// shows has no `origin` claims anyway, as no other Mac shares it. A failed pull or push says why:
+/// the last line that isn't one of bd's `hint:` lines, which follow the error and name a cause it
+/// only guesses at.
 pub fn pull_next() -> String {
     let order = pull_order();
     format!(
@@ -636,9 +634,10 @@ sync_or_why() {{ tracker_sync \"$1\" >\"$f\" 2>&1; r=$?; \
 case $r in 0|137|143) ;; *) sleep 2; [ \"$1\" = pull ] || tracker_sync pull >/dev/null 2>&1; tracker_sync \"$1\" >\"$f\" 2>&1; r=$?;; esac; \
 [ $r -ne 0 ] || return 0; \
 case $r in 137|143) why=\"no answer in ${{t}}s\";; *) why=$(awk 'NF && !/^hint:/ {{ l = $0 }} END {{ print l }}' \"$f\");; esac; why=${{why:-exit $r}}; return 1; }}; \
-pulled() {{ st=~/.yoke/keep-busy/settle-claims.sh; m=$st.$(pwd -P | cksum | tr -dc 0-9); \
-if sync_or_why pull; then [ -e \"$m\" ] || return 0; why='bd recompute-blocked failed'; fi; was=$why; \
-case $why in *conflict*|bd*) ;; *) return 1;; esac; [ -f \"$st\" ] && limited sh \"$st\" \"$as\" \"$m\" && sync_or_why pull || {{ why=$was; return 1; }}; tracker_sync push >/dev/null 2>&1; return 0; }}; \
+st=~/.yoke/keep-busy/settle-claims.sh; m=$st.$(bd where 2>/dev/null | head -n 1 | cksum | tr -dc 0-9); \
+owed() {{ ls \"$m\".* >/dev/null 2>&1; }}; half='settling claims two Macs made is not finished'; \
+pulled() {{ if sync_or_why pull; then owed || return 0; why=$half; fi; was=$why; \
+case $why in *conflict*|$half) ;; *) return 1;; esac; [ -f \"$st\" ] && limited sh \"$st\" \"$as\" \"$m\" && sync_or_why pull || {{ why=$was; ! owed || why=$half; return 1; }}; tracker_sync push >/dev/null 2>&1; return 0; }}; \
 spent() {{ [ $(($(date +%s) - began)) -gt $1 ]; }}; \
 unsent() {{ [ -d \"$db\" ] && c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $as [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}') && [ -n \"$c\" ]; }}; \
 undo() {{ undone=no; unsent \"$1\" || return 1; for n in 1 2; do (cd \"$db\" && dolt sql -q \"CALL DOLT_REVERT('$c')\" >/dev/null 2>&1) && undone=yes && return 0; [ $n = 2 ] || sleep 2; done; return 1; }}; \
@@ -659,7 +658,7 @@ if ! pulled; then \
 if ! o=$(limited bd dolt remote list 2>/dev/null) || printf '%s\\n' \"$o\" | grep -q '^origin '; then \
 printf 'No task was claimed: could not pull the tracker (%s), so a task another Mac has could look free here. Run this again later; if it still fails, tell the lead.\\n' \"$why\" >&2; exit 2; fi; alone=1; fi; \
 order=$({order}) || exit 2; \
-for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do \
+for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do [ -n \"$alone\" ] || ! owed || {{ echo \"No task was claimed: $half. Run this again.\" >&2; exit 2; }}; \
 if ! out=$(bd --actor \"$as\" update \"$id\" --claim 2>&1); then \
 j=$(bd show \"$id\" --json) || {{ printf '%s\\n' \"$out\" \"Couldn't read who has $id.\" >&2; exit 2; }}; \
 who=$(printf '%s' \"$j\" | jq -r '[.] | flatten[0].assignee // empty') || exit 2; \
@@ -2420,7 +2419,8 @@ top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt
 for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
 df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \"/dev/disk3s5 1 1 ${{DF_KIB:-104857600}} 84% /\"; }}; \
 bd() {{ here=; [ \"${{PWD##*/}}\" != 'my tasks' ] || here='in tasks: '; case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"${{here}}ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
-'where ') return 1;; 'dolt remote') case '{broken}' in alone) echo 'No remotes configured.';; unlisted) return 1;; *) echo 'origin               file:///tracker';; esac; return;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) [ '{broken}' != 'show error' ] || {{ echo '{{\"error\":\"database is locked by another dolt process\"}}'; return 1; }}; a=$(sed -n \"s/.*bd --actor \\([^ ]*\\) update $2 --claim.*/\\1/p\" \"$BD_LOG\" | tail -n 1); [ '{broken}' != \"moved $2\" ] || a=wren; echo \"[{{\\\"assignee\\\":\\\"$a\\\"}}]\";; esac; return;; esac; \
+'where ') return 1;; 'dolt remote') case '{broken}' in alone) echo 'No remotes configured.';; unlisted) return 1;; *) echo 'origin               file:///tracker';; esac; return;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) [ '{broken}' != 'show error' ] || {{ echo '{{\"error\":\"database is locked by another dolt process\"}}'; return 1; }}; a=$(sed -n \"s/.*bd --actor \\([^ ]*\\) update $2 --claim.*/\\1/p\" \"$BD_LOG\" | tail -n 1); [ '{broken}' != \"moved $2\" ] || a=wren; \
+[ '{broken}' != 'owed later' ] || {{ a=wren; : > ~/.yoke/keep-busy/settle-claims.sh.42949672950.x; }}; echo \"[{{\\\"assignee\\\":\\\"$a\\\"}}]\";; esac; return;; esac; \
 echo \"${{here}}bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep {hang}; \
 [ \"$1 $2 {broken}\" = 'dolt pull offline' ] && grep -q '^bd dolt push' \"$BD_LOG\" && {{ echo 'remote unreachable' >&2; return 1; }}; \
 [ \"$1\" = dolt ] && [ '{broken}' = \"once $2\" ] && [ $(grep -c \"^bd dolt $2\" \"$BD_LOG\") = 1 ] && {{ echo 'database is locked by another dolt process' >&2; return 1; }}; \
@@ -2437,9 +2437,13 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
         std::fs::create_dir_all(&beside).unwrap();
         std::fs::write(
             beside.join("settle-claims.sh"),
-            "echo \"settling as $1\" >&2; exit 1\n",
+            format!("echo \"settling as $1\" >&2; [ '{broken}' = 'owed stays' ]\n"),
         )
         .unwrap();
+        if ["owed", "owed stays"].contains(&broken) {
+            // The stand-in bd names no tracker folder: this is cksum's answer for nothing.
+            std::fs::write(beside.join("settle-claims.sh.42949672950.x"), "").unwrap();
+        }
         std::fs::write(tops.path(), "0").unwrap();
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
@@ -2635,6 +2639,18 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (code, out) = pull(READY, "", "hint", false, false);
         assert_eq!(code, 2, "{out}");
         assert!(!out.contains("settling"), "{out}");
+        // A settling that wasn't finished is, before anything is claimed.
+        for broken in ["owed", "owed stays"] {
+            let (code, out) = pull(READY, "", broken, false, false);
+            assert_eq!(code, 2, "{out}");
+            assert_eq!(out.matches("settling as nova").count(), 1, "{out}");
+            assert!(!out.contains("--claim"), "{out}");
+        }
+        // Another agent here starts one while this passes over a task it lost.
+        let (code, out) = pull(READY, "", "owed later", false, false);
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains("update x-1 --claim"), "{out}");
+        assert!(!out.contains("update x-2 --claim"), "{out}");
     }
 
     /// Nothing shows this agent still has the task, so nobody is told to work it.
@@ -3096,10 +3112,15 @@ bd reopen $X >/dev/null && bd --actor fern update $ID --claim >/dev/null";
             return;
         };
         let set = format!("{OLD_ENOUGH} {}", bd_without("recompute-blocked"));
-        for why in ["merge conflicts in issues", "bd recompute-blocked failed"] {
-            let (code, out) = macs.take_next_with(&set, "");
+        // From another folder of the same tracker the second time.
+        for cd in ["", "mkdir -p sub; cd sub;"] {
+            let (code, out) = macs.take_next_with(&format!("{set} {cd}"), "");
             assert_eq!(code, 2, "{out}");
-            assert!(out.contains(why), "{out}");
+            assert!(
+                out.contains("(settling claims two Macs made is not finished)"),
+                "{out}"
+            );
+            assert!(out.contains("bd recompute-blocked failed"), "{out}");
             assert!(!out.contains("<ticket>"), "{out}");
         }
         let (code, out) = macs.take_next("");

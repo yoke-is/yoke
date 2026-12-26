@@ -106,7 +106,7 @@ id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$
     )
 }
 
-/// What `pull-next.sh` runs beside it when the tracker won't pull.
+/// What `pull-next.sh` runs beside it when a pull stops on a conflict.
 pub(crate) const SETTLE: &str = include_str!("settle_claims.sh");
 
 /// The script that writes `settle-claims.sh`, `pull-next.sh`, the two checks and `keep.sh` to
