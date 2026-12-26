@@ -3494,10 +3494,12 @@ done
 /// Claimed files are printed until acked, oldest first by when they were written (a rename keeps
 /// that time): agents name them with `mktemp`, so their names say nothing of their order, and an
 /// answer must not go out before the post it answers. `outbox_name` allows no space or newline
-/// in a name, so `ls` lists one per line.
+/// in a name, so `ls` lists one per line. Each look, at an empty outbox too, deletes the secret
+/// links left for agents more than a day ago.
 const OUTBOX_POLL_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; c="$d/claimed"
 [ -d "$d" ] || exit 0
 mkdir -p "$c" || exit 1
+find "$c" "$d/sent" -maxdepth 1 -name '*.md.link' -mmin +1440 -exec rm -f {} + 2>/dev/null
 for f in "$d"/*.md; do
   [ -f "$f" ] || continue
   [ -e "$c/${f##*/}" ] || mv "$f" "$c/" || exit 1
@@ -3534,8 +3536,7 @@ printf '%s\n' "$4" > "$t" && mv -f "$t" "$c/$2.$3" || { rm -f "$t"; exit 1; }
 "#;
 
 /// After the files, `--` and then (file, message id) pairs: each sent file named there gets a
-/// `<file>.msg` beside it holding `msg-<id>`. A moved file loses any older note of its name, and a
-/// secret link left there more than a day ago goes.
+/// `<file>.msg` beside it holding `msg-<id>`. A moved file loses any older note of its name.
 const OUTBOX_ACK_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; shift
 mkdir -p "$d/sent" || exit 1
 while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -3549,7 +3550,6 @@ while [ $# -gt 0 ] && [ "$1" != -- ]; do
     mv -f "$d/claimed/$n.$k" "$d/sent/$n.$k" 2>/dev/null || rm -f "$d/claimed/$n.$k"
   done
 done
-find "$d/sent" -maxdepth 1 -name '*.md.link' -mmin +1440 -exec rm -f {} + 2>/dev/null
 [ $# -gt 0 ] && shift
 while [ $# -gt 1 ]; do
   [ -e "$d/sent/$1" ] && { printf 'msg-%s\n' "$2" > "$d/sent/$1.msg" || exit 1; }

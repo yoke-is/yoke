@@ -343,6 +343,7 @@ fn only_plain_words_for_a_public_link_widen_one() {
         "Will we need a public link?",
         "Eventually, we want a public link",
         "Later, make the link public",
+        "Ship it first. Then make the link public",
         "Send me a public link, or a private one",
         "Send me a link saying anyone can open the door",
     ] {
@@ -716,7 +717,7 @@ fn a_link_left_for_an_agent_goes_after_a_day() {
         let at = SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
         f.set_modified(at).unwrap();
     }
-    fs::write(d.dir().join("post.md"), "Hello").unwrap();
+    // Nothing new is in the outbox: the look alone clears it.
     d.t.outbox(&d.rig.bridge, &d.p.id).unwrap();
     assert!(!sent.join("old.md.link").exists());
     assert!(sent.join("new.md.link").exists() && sent.join("old.md.why").exists());

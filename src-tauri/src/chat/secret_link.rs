@@ -148,7 +148,7 @@ fn public_link_request(sentence: &str) -> Option<bool> {
 /// `request` as a whole sentence, where `{hail}` stands for a greeting and an @name before it, and
 /// `{do}` for those and "can you" or the like.
 fn whole(request: &str) -> Regex {
-    let hail = r"(?:(?:hi|hey|hello|ok|okay|yes|please|pls|and|then|now|also|@[\w-]+)[\s,]+)*";
+    let hail = r"(?:(?:hi|hey|hello|ok|okay|yes|please|pls|and|now|also|@[\w-]+)[\s,]+)*";
     let you = r"(?:(?:(?:can|could|would|will)\s+you|(?:i\s+(?:need|want)|i['’]d\s+like)\s+you\s+to)\s+(?:please\s+)?)?";
     let request = (request.replace("{do}", &format!("{hail}{you}"))).replace("{hail}", hail);
     Regex::new(&format!(
