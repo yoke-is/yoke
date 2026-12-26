@@ -564,7 +564,12 @@ export class Room extends DurableObject<RoomEnv> {
    *  project already, and their app said it can ask (`asks_name`). An app that can't would show them
    *  some other reason, so it lets them in as before. */
   private nameNeeded(user: string, person: Person, asks: unknown): boolean {
-    return asks === true && !person.name && !this.sql.exec("SELECT 1 FROM members WHERE id = ?", user).toArray().length;
+    return asks === true && this.newNameless(user, person);
+  }
+
+  /** Whether Clerk's answer has no name for someone who isn't in the project yet. */
+  private newNameless(user: string, person: Person): boolean {
+    return !person.name && !this.sql.exec("SELECT 1 FROM members WHERE id = ?", user).toArray().length;
   }
 
   /** Deploy membership is project-scoped even for legacy organization rooms. */
@@ -721,14 +726,16 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
-  /** `caller`, for someone coming in to an older team's room: when their app can ask for a name, one
-   *  Clerk's team list has no name for goes by their username, which that list leaves out. */
-  private async teamCaller(request: Request, asks: unknown): Promise<{ user: string; person: Person } | Response> {
+  /** `caller`, for someone coming in to an older team's room: one Clerk's team list has no name for
+   *  goes by their username, which that list leaves out. When that can't be looked up they are told to
+   *  try again, whatever their app can ask: let in now, they would stay without the name they have. */
+  private async teamCaller(request: Request): Promise<{ user: string; person: Person } | Response> {
     const caller = await this.caller(request);
-    if (caller instanceof Response || !this.nameNeeded(caller.user, caller.person, asks)) return caller;
+    if (caller instanceof Response || caller.user === this.meta("owner") || !this.newNameless(caller.user, caller.person)) return caller;
     try {
-      const name = (await profile(this.env, caller.user, caller.person.issuer))?.name ?? "";
-      return { ...caller, person: { ...caller.person, name } };
+      const found = await profile(this.env, caller.user, caller.person.issuer);
+      // `addresses` too, so `endInvitesOnceIn` needn't ask for the same account again.
+      return { ...caller, person: { ...caller.person, name: found?.name ?? "", addresses: found?.addresses } };
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
@@ -1084,7 +1091,7 @@ export class Room extends DurableObject<RoomEnv> {
         if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
         throw e;
       }
-    } else caller = await this.teamCaller(request, sent?.body?.asks_name);
+    } else caller = await (method === "GET" ? this.caller(request) : this.teamCaller(request));
     if (caller instanceof Response) return caller;
     // Read again after Clerk: the host may have revoked the share or deleted the room meanwhile.
     if (this.meta("kind") !== "project" || await this.ownerDeleted() || !this.itemShare(id)?.sealed) return error("not_found", 404);
@@ -2241,7 +2248,7 @@ export class Room extends DurableObject<RoomEnv> {
         if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
         throw e;
       }
-    } else caller = await this.teamCaller(request, body.asks_name);
+    } else caller = await this.teamCaller(request);
     if (caller instanceof Response) return caller;
     const member = caller.user;
     if (member === this.meta("owner")) return error("is_host", 409);
