@@ -1734,6 +1734,8 @@ pub struct HostRoom {
     host_keys: Option<std::sync::Arc<HostKeys>>,
     /// Why the host can't act in this room, from its room number (chunk 1a).
     halt: Option<crate::device::numbers::Halt>,
+    /// Frames that came on this connection were skipped, as the room was frozen (`catch_up_due`).
+    skipped: bool,
     /// Why a key change couldn't start, the last time it was tried. Never kept.
     key_failed: Option<String>,
     /// A name the relay refused to keep for good, not asked again until the name changes. Never
@@ -1913,6 +1915,7 @@ impl HostRoom {
             hiring: Vec::new(),
             host_keys: None,
             halt: None,
+            skipped: false,
             key_failed: None,
             name_refused: None,
             join_read_failures: 0,
@@ -2224,6 +2227,9 @@ impl HostRoom {
                 self.dm_relay = f.dm == Some(true);
                 self.channel_relay = f.channels == Some(true);
                 self.me = f.member.clone().filter(|m| !m.is_empty());
+                // The relay sends what was skipped again from here.
+                self.skipped = false;
+                self.check_keychain(crate::chat::now_ms() / 1000);
                 self.wait_again_for_the_missing(crate::chat::now_ms() / 1000);
                 let change = self.room.key_change.as_ref();
                 let sent = change.map(|c| c.sent.clone()).unwrap_or_default();
@@ -2237,6 +2243,7 @@ impl HostRoom {
             // At migration epoch 0 proves nothing (§8), and see `frozen` for the rest. The seq
             // doesn't move: the relay sends these again after.
             _ if self.frozen() => {
+                self.skipped |= f.seq.is_some_and(|s| s > self.room.last_seq);
                 if f.kind == "member" {
                     self.lost_track();
                     // How someone left is the relay's word at any epoch, and a key change under
@@ -4305,10 +4312,13 @@ impl HostRoom {
         let due = |at: Option<&std::time::Instant>| {
             at.is_none_or(|t| now.duration_since(*t) >= OFFER_AGAIN)
         };
+        // Their answer tickets an agent and is sealed for the guest: they wait while it is halted.
+        let can_answer = self.not_halted().is_ok();
         let asks: Vec<CanvasAsk> = self
             .room
             .asking
             .iter()
+            .filter(|_| can_answer)
             .filter(|h| due(self.offered.get(&(h.member.clone(), h.id.clone()))))
             .filter_map(|h| self.asked(&h.member, &h.id).ok())
             .collect();
@@ -4350,6 +4360,9 @@ impl HostRoom {
         answer: Result<(String, bool), String>,
         sous: &dyn Sous,
     ) -> (Vec<Frame>, Result<(), String>) {
+        if let Err(e) = self.not_halted() {
+            return (Vec::new(), Err(e));
+        }
         let Some(at) = self
             .room
             .asking
@@ -4411,6 +4424,7 @@ impl HostRoom {
             return Err("this project isn't shared".into());
         }
         c.check()?;
+        self.not_halted()?;
         Ok(crate::canvas_room::seal_cursor(
             &self.key,
             Sender::Host,
@@ -4428,6 +4442,7 @@ impl HostRoom {
         if self.closed {
             return Err("this project isn't shared".into());
         }
+        self.not_halted()?;
         crate::canvas_room::seal(&self.key, Sender::Host, &self.room.room, p)
     }
 
@@ -4478,6 +4493,7 @@ impl HostRoom {
         }
         let now = crate::chat::now_ms();
         let m = dm::compose(&me, to, text, now)?;
+        self.not_halted()?;
         self.dms().keep(&me, &m, now).map_err(|e| e.to_string())?;
         Ok(dm::seal(
             &self.key,
@@ -4498,6 +4514,7 @@ impl HostRoom {
         if !self.let_in(to) {
             return Err(dm::NOT_MEMBER.into());
         }
+        self.not_halted()?;
         let m = self
             .dms()
             .sent(&me, to, id)
@@ -4846,6 +4863,8 @@ impl HostRoom {
         by_role: Option<RoomRole>,
         now: u64,
     ) -> Result<(LinkView, bool), String> {
+        // The link carries the room key.
+        self.not_halted()?;
         if let Some(l) = self.live_link(role, now) {
             return Ok((self.link_view(l, None), false));
         }
@@ -4966,13 +4985,16 @@ impl HostRoom {
             self.persist();
         }
         let joined = |id: &str| list.invites.iter().find(|i| i.id == id).map(|i| i.joined);
+        // While the room is halted no link is given out, as each carries the room key. The history
+        // carries none, and one can still be revoked there.
+        let can_give = self.not_halted().is_ok();
         // A link that ran out shows in the history only, where it can be renewed.
         Ok(SharingView {
             links: self
                 .room
                 .links
                 .iter()
-                .filter(|l| l.live(now))
+                .filter(|l| can_give && l.live(now))
                 .map(|l| self.link_view(l, joined(&l.id)))
                 .collect(),
             history: self.history_of(&list, now),
@@ -4998,6 +5020,7 @@ impl HostRoom {
         if !was.live(now) && self.live_link(was.role, now).is_some() {
             return Err("This role has a newer link. Change that one instead.".into());
         }
+        self.not_halted()?;
         let expires = links.set_lasts(id, lasts)?;
         if let Some(l) = self.room.links.iter_mut().find(|l| l.id == id) {
             l.expires = expires;
@@ -5336,7 +5359,8 @@ impl HostRoom {
         sous: &dyn Sous,
         members: &dyn Members,
     ) -> (Vec<Frame>, Result<(), String>) {
-        if let Err(e) = members.admit(member) {
+        // Before the relay lets them in: they get the room key with it.
+        if let Err(e) = self.not_halted().and_then(|()| members.admit(member)) {
             return (Vec::new(), Err(e));
         }
         // The host's own Admit ends a removal, here as on the relay; a list read before it can't
@@ -5890,6 +5914,9 @@ impl HostRoom {
     /// through, after they were held (or before this Mac's Yoke could tell). A Viewer's stay for
     /// the host to answer.
     pub fn release_passing(&mut self, sous: &dyn Sous) -> Vec<Frame> {
+        if self.frozen() {
+            return Vec::new();
+        }
         let (frames, result) = self.release_ready(sous);
         if let Err(e) = result {
             eprintln!("yoke: sending held messages that no longer wait: {e}");
@@ -6013,6 +6040,9 @@ impl HostRoom {
         if !self.member(member).is_some_and(|m| m.admitted) {
             return (Vec::new(), Err("admit them first".into()));
         }
+        if let Err(e) = self.not_halted() {
+            return (Vec::new(), Err(e));
+        }
         let mut frames = self.refuse_moved(sous);
         // Refused just now, or since the host's list was drawn.
         let refused = |d: &&Done| d.member == member && d.id == id;
@@ -6039,6 +6069,9 @@ impl HostRoom {
         id: &str,
         sous: &dyn Sous,
     ) -> (Vec<Frame>, Result<(), String>) {
+        if let Err(e) = self.not_halted() {
+            return (Vec::new(), Err(e));
+        }
         let found = |h: &Held| h.member == member && h.id == id;
         // Sent meanwhile (its agent went to YOLO), withdrawn or denied already: the host is told.
         let Some(at) = self.room.held.iter().position(found) else {
@@ -6778,7 +6811,8 @@ impl HostRoom {
     /// goes in `gather` or `Gathered::shrink`, which run unlocked; take the guard for `shrink`'s
     /// `from` in a statement of its own, or it is held for the whole call.
     pub fn apply(&mut self, g: Gathered) -> Vec<Frame> {
-        if self.closed {
+        // What was found goes at a later round: nothing here counts as sent yet.
+        if self.closed || self.frozen() {
             return Vec::new();
         }
         // A thread read before a slow look at the tasks can be behind one already broadcast.
@@ -10504,6 +10538,19 @@ pub(crate) mod tests {
     /// The host's app was told that `member` left and can't check it.
     pub(crate) fn leave_unchecked(h: &mut HostRoom, member: &str) {
         h.unchecked_leaves.push(member.into());
+    }
+
+    /// Hand `h` the host's device keys, its room numbers in `vault`, as past its migration.
+    pub(crate) fn with_device_keys(
+        h: &mut HostRoom,
+        vault: impl crate::device::Vault + Send + Sync + 'static,
+    ) {
+        h.room.migrated = true;
+        let keys = HostKeys {
+            key: crate::device::DeviceKey::random(),
+            numbers: crate::device::numbers::RoomNumbers::new(Box::new(vault)),
+        };
+        h.use_device_keys(std::sync::Arc::new(keys), 1);
     }
 
     /// A room whose key changed once: epoch 1 seals, and the host signed its announcement.

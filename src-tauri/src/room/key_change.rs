@@ -137,15 +137,62 @@ impl HostRoom {
     /// is accepted past that cutoff under the old key; and while it is out of step with this
     /// Mac's Keychain or the Keychain can't be read (K2a: such a room acts on nothing until the
     /// host stops sharing it or unlocks the Keychain). A frame meanwhile keeps its seq, so the
-    /// relay sends it again after; one under the old key is then dropped and its sender told the
+    /// relay sends it again at the next connection, and until then the room stays frozen
+    /// (`catch_up_due`); one under the old key is then dropped and its sender told the
     /// new epoch, so a device that holds the new key sends it again (K6a).
     pub fn frozen(&self) -> bool {
+        self.skipped || self.must_wait()
+    }
+
+    /// `frozen`, but for the wait for a new connection.
+    fn must_wait(&self) -> bool {
         let announcing = self
             .room
             .key_change
             .as_ref()
             .is_some_and(|c| c.announcement.is_some() && !c.announced);
-        self.host_keys.is_some() && (!self.room.migrated || announcing || self.halt.is_some())
+        self.host_keys.is_some()
+            && (!self.room.migrated || announcing || self.halted_now().is_some())
+    }
+
+    /// The room skipped frames while it was frozen and could take them now: a new connection has
+    /// the relay send them again. Taking a later frame first would move the seq past them.
+    pub fn catch_up_due(&self) -> bool {
+        self.skipped && !self.closed && !self.must_wait()
+    }
+
+    /// Why the host can't act in this room now (K2a), if it can't. The Keychain is read each time,
+    /// so one that locks while Yoke runs counts at once.
+    fn halted_now(&self) -> Option<Halt> {
+        self.may_act(self.host_keys.as_ref()?).err()
+    }
+
+    /// For what the host does in the room by hand: an error with what to tell them while it is
+    /// halted.
+    pub(crate) fn not_halted(&self) -> Result<(), String> {
+        self.halted_now()
+            .map_or(Ok(()), |h| Err(h.message().into()))
+    }
+
+    /// The heartbeat to send now; none while the room is halted.
+    pub fn heartbeat(&self) -> Option<Frame> {
+        self.halted_now().is_none().then(|| self.presence())
+    }
+
+    /// Open the room again if a locked Keychain halted it, and raise the room's number there if a
+    /// removal left it behind. A room out of step stays so: only Stop sharing is left.
+    pub(super) fn check_keychain(&mut self, now: u64) {
+        // A closed room's number is forgotten and mustn't come back.
+        let Some(keys) = self.host_keys.clone().filter(|_| !self.closed) else {
+            return;
+        };
+        if matches!(self.halt, Some(Halt::Locked(_))) {
+            self.use_device_keys(keys, now);
+        } else if let Some(c) = &mut self.room.chains {
+            if let Err(e) = c.retry(&keys.numbers, now) {
+                eprintln!("yoke: the room's number couldn't be saved to the Keychain: {e}");
+            }
+        }
     }
 
     pub fn key_state(&self) -> KeyState {
@@ -157,7 +204,7 @@ impl HostRoom {
                 .or_else(|| self.key_failed.clone()),
             missed: self.missed(),
             without_device: self.without_device(),
-            halt: self.halt.as_ref().map(Halt::message),
+            halt: self.halted_now().as_ref().map(Halt::message),
         }
     }
 
@@ -295,11 +342,12 @@ impl HostRoom {
         }
     }
 
-    /// What the relay loop calls every minute: go on with a key change only when one is due
-    /// (under way, at migration, after a Remove or a domain's take-out, or a replaced link not yet
-    /// retired).
+    /// What the relay loop calls every minute: check the Keychain again, and go on with a key
+    /// change only when one is due (under way, at migration, after a Remove or a domain's take-out,
+    /// or a replaced link not yet retired).
     pub fn retry_key_change(&mut self, members: &dyn Members) -> Result<(), String> {
         let now = crate::chat::now_ms() / 1000;
+        self.check_keychain(now);
         self.missing_are_out(now);
         self.drive_key_change(members, now)
     }

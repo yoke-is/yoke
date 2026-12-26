@@ -1936,7 +1936,12 @@ fn session(
         Instant::now(),
     );
     let mut beat = Beat::new(Instant::now());
-    let presence = || Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default());
+    let presence = || {
+        let beat = lock().heartbeat()?;
+        Some(Message::text(
+            serde_json::to_string(&beat).unwrap_or_default(),
+        ))
+    };
     let mut resnapped = Instant::now() - RESNAPSHOT_EVERY;
     let mut polled = Instant::now() - JOIN_REQUESTS_EVERY;
     let mut rekeyed = Instant::now();
@@ -1954,7 +1959,7 @@ fn session(
         // the slow polling below.
         if greeted && beat.due(Instant::now()) {
             beat.sent(Instant::now());
-            if let Err(e) = ws.send(presence()) {
+            if let Some(Err(e)) = presence().map(|p| ws.send(p)) {
                 return end(greeted, Err(e.to_string()));
             }
         }
@@ -1972,6 +1977,10 @@ fn session(
             if let Err(e) = lock().retry_key_change(members) {
                 eprintln!("yoke: changing the room's key: {e}");
             }
+        }
+        if greeted && lock().catch_up_due() {
+            let why = "reconnecting to read what came while the project was paused";
+            return end(greeted, Err(why.into()));
         }
         if greeted && resnapped.elapsed() >= RESNAPSHOT_EVERY {
             resnapped = Instant::now();
@@ -2011,8 +2020,9 @@ fn session(
                 return end(greeted, Err(e.to_string()));
             }
         }
-        // With Library parts to send, only take what has already arrived.
-        let sending = greeted && !out.library.is_empty();
+        // With Library parts to send, only take what has already arrived. While the room is
+        // halted they wait, and so does this.
+        let sending = greeted && !out.library.is_empty() && lock().not_halted().is_ok();
         let wait = if sending {
             Duration::from_millis(1)
         } else {
@@ -2035,7 +2045,7 @@ fn session(
                             lock().on_frame(f, sous, members);
                             // Announce at once, before the member list is read.
                             beat.sent(Instant::now());
-                            if let Err(e) = ws.send(presence()) {
+                            if let Some(Err(e)) = presence().map(|p| ws.send(p)) {
                                 return end(greeted, Err(e.to_string()));
                             }
                             online.store(true, Ordering::Relaxed);
@@ -2059,7 +2069,7 @@ fn session(
                             beat.heard(Instant::now());
                             if beat.answer_due(Instant::now()) {
                                 beat.sent(Instant::now());
-                                if let Err(e) = ws.send(presence()) {
+                                if let Some(Err(e)) = presence().map(|p| ws.send(p)) {
                                     return end(greeted, Err(e.to_string()));
                                 }
                             }
@@ -2107,7 +2117,8 @@ fn session(
             Err(e) => return end(greeted, Err(e.to_string())),
         }
         if greeted {
-            while let Some(f) = out.next() {
+            // While the room is halted, what was queued before waits too.
+            while let Some(f) = out.next().filter(|_| lock().not_halted().is_ok()) {
                 if let Err(e) = ws.send(Message::text(
                     serde_json::to_string(f).expect("serializable"),
                 )) {
@@ -2150,7 +2161,7 @@ mod tests {
     use crate::room::tests::{acks, host_room, library_ask, sam, send, FakeSous};
     use crate::room::Ack;
     use std::net::TcpListener;
-    use std::sync::mpsc;
+    use std::sync::{mpsc, Arc};
 
     /// A token that records which server it was asked for, and is refused.
     fn refused_token() -> (Token, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
@@ -4178,6 +4189,127 @@ mod tests {
             }
         }
         got
+    }
+
+    #[test]
+    fn a_room_whose_keychain_locks_says_nothing_and_reads_what_it_skipped_after_the_unlock() {
+        use std::sync::atomic::AtomicUsize;
+        struct Lockable(Arc<AtomicBool>, Arc<AtomicUsize>);
+        impl crate::device::Vault for Lockable {
+            fn get(&self) -> Result<Option<Vec<u8>>, String> {
+                self.1.fetch_add(1, Ordering::SeqCst);
+                match self.0.load(Ordering::SeqCst) {
+                    true => Err("locked".into()),
+                    false => Ok(None),
+                }
+            }
+            fn set(&self, _: &[u8]) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        struct End<'a>(&'a AtomicBool);
+        impl Drop for End<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        let locked = Arc::new(AtomicBool::new(false));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let vault = Lockable(Arc::clone(&locked), Arc::clone(&reads));
+        crate::room::tests::with_device_keys(&mut h, vault);
+        locked.store(true, Ordering::SeqCst);
+        let frames = [send(
+            &h,
+            1,
+            "m1",
+            "c1",
+            serde_json::json!({"text": "hello"}),
+        )];
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (tx, rx) = mpsc::channel();
+        // Left over from before the lock.
+        for body in ["queued", "lib-queued"] {
+            let f = Frame {
+                body: Some(body.into()),
+                ..Frame::default()
+            };
+            tx.send(f).unwrap();
+        }
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let last = std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                // Also when an assert here fails, or `run` would never end.
+                let _end = End(&stop);
+                let accept = || {
+                    let (tcp, _) = l.accept().unwrap();
+                    let mut ws = tungstenite::accept(tcp).unwrap();
+                    ws.read().unwrap();
+                    ws
+                };
+                // A lost connection sorts the Library part from the rest.
+                drop(accept());
+                let mut ws = accept();
+                let hello =
+                    serde_json::json!({"v": 1, "type": "hello", "member": "host", "seq": 1});
+                ws.send(Message::text(hello.to_string())).unwrap();
+                let f = serde_json::to_string(&frames[0]).unwrap();
+                ws.send(Message::text(f)).unwrap();
+                ws.get_ref()
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                // While it is locked, the host sends nothing: no heartbeat, nor what was queued.
+                let before = reads.load(Ordering::SeqCst);
+                let quiet = ws.read();
+                let read = reads.load(Ordering::SeqCst) - before;
+                assert!(matches!(quiet, Err(tungstenite::Error::Io(_))), "{quiet:?}");
+                assert!(read < 100, "{read} Keychain reads in a second");
+                locked.store(false, Ordering::SeqCst);
+                let until = Instant::now() + Duration::from_secs(60);
+                loop {
+                    match ws.read() {
+                        Err(tungstenite::Error::Io(e))
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) =>
+                        {
+                            assert!(Instant::now() < until, "the host never reconnected")
+                        }
+                        Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+                serve(&l, "host-3", 0, &frames, 1)
+            });
+            run(
+                &room,
+                &sous,
+                None,
+                &sam(),
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+            relay.join().unwrap()
+        });
+        assert_eq!(last.iter().filter(|f| f.kind == "ack").count(), 1);
+        assert!(last.iter().any(|f| f.kind == "presence"));
+        for body in ["queued", "lib-queued"] {
+            let sent = last.iter().filter(|f| f.body.as_deref() == Some(body));
+            assert_eq!(sent.count(), 1, "{body}");
+        }
+        assert_eq!(room.lock().unwrap().room.last_seq, 1);
     }
 
     #[test]
