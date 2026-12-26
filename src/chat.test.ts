@@ -873,6 +873,21 @@ describe("a message to an Owner's own agent", () => {
     await done();
   });
 
+  it("never gets a message to a project agent whose given name starts with its name", async () => {
+    const { agents } = await import("./agents");
+    agents.aliases.op = { app: "Finch Helper" };
+    for (const role of ["host", "guest"] as const) {
+      const { sendMessage, sent } = await setUp(role);
+      for (const text of ["@Finch Helper check the page", "@finch check the page"]) await sendMessage(p as never, text);
+      expect(sent).toEqual([["project", "app", "@Finch Helper check the page"], ["owner", "m-dana", "finch", "@finch check the page"]]);
+    }
+    const host = await setUp("host");
+    await host.sendMessage(p as never, "Hey @Finch Helper, check the page");
+    expect(host.sent).toEqual([["project", "app", "Hey @Finch Helper, check the page"]]);
+    delete agents.aliases.op;
+    await done();
+  });
+
   it("shows in the project it was sent from, leaving this Mac's other joined projects as they were", async () => {
     const { sendMessage } = await setUp("guest");
     const other = { room: "first", member: "m-sam", outbox: [] };

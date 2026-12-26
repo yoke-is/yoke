@@ -5,7 +5,7 @@
 import { agentName, kindOf, type KindKey } from "./agentLogic";
 import type { AgentState, Project } from "./logic";
 import { isOwnerAgentMention } from "./ownerAgentsLogic";
-import { mentionKey, type ChatEvent, type Mentionable } from "./thread";
+import { nameKey, type ChatEvent, type Mentionable } from "./thread";
 
 export interface MentionedAgent {
   /** The project whose agent it is; empty for a Plow chat's agent or an Owner's own. */
@@ -29,40 +29,47 @@ export interface MentionWorld {
 }
 
 /** The agent `written` (an @name, with its @) names in `here`, or null when it names none: a
- *  person, a group, Yoke's Help, or no one known. Its own roster comes first, by its runtime name
- *  or the name shown for it; a name in another case finds it only when one agent has it. */
+ *  person, a group, Yoke's Help, or no one known. It is whom a message with that name reaches: an
+ *  agent of `here`'s by its own name first, then whoever `known` says, by a given name too. A name
+ *  in another case, or a given one, finds an agent only when no other has it. */
 export function mentionedAgent(here: Project, written: string, world: MentionWorld): MentionedAgent | null {
   const typed = written.replace(/^@/, "");
-  const own = inRoster(here, typed, world);
+  const own = inRoster(here, typed, world, false);
   if (own) return own;
-  const key = mentionKey(typed);
-  const hit = world.known.find((k) => mentionKey(k.handle) === key && !("person" in k) && !("group" in k));
+  const key = nameKey(typed);
+  const hit = world.known.find((k) => nameKey(k.handle) === key && !("person" in k) && !("group" in k));
+  if (hit?.shared) return null;
   if (hit && isOwnerAgentMention(hit)) return { project: "", agent: null, name: hit.handle, kind: kindOf(hit.owned.runtime)?.key ?? null };
   if (hit?.project) {
     const project = world.projects.find((p) => p.id === hit.project);
     if (!project) return null;
     const cook = "cook" in hit && typeof hit.cook === "string" ? hit.cook : null;
     // Here's own agents are its roster's to name: a name two of them share in another case stays unguessed.
-    if (cook && project.id === here.id && world.roster(here.id).length) return null;
+    if (cook && project.id === here.id && world.roster(here.id).length) return inRoster(here, typed, world, true);
     const roster = world.roster(project.id);
     const agent = cook ? roster.find((a) => a.name === cook) : roster.find((a) => a.role === "sous");
     // The pill keeps the handle written (a project's, say), so a copy reaches whom the message did; a
     // name in another case shows as the agent's own.
     const shown = agent ? agentName(project, agent, world.aliases(project.id)) : (cook ?? hit.label);
-    const name = mentionKey(shown) === key ? shown : hit.handle;
+    const name = nameKey(shown) === key ? shown : hit.handle;
     return { project: project.id, agent: agent ?? null, name, kind: kindOf(agent?.backend)?.key ?? null };
   }
   // What runs a Plow chat's agent isn't known here, and its alias's words are no evidence of it.
-  const bot = world.bots.find((b) => mentionKey(b) === key);
-  return bot ? { project: "", agent: null, name: bot, kind: null } : null;
+  const bot = world.bots.find((b) => nameKey(b) === key);
+  return bot ? { project: "", agent: null, name: bot, kind: null } : inRoster(here, typed, world, true);
 }
 
-function inRoster(p: Project, typed: string, world: MentionWorld): MentionedAgent | null {
-  const roster = world.roster(p.id);
-  const names = roster.flatMap((a): [string, AgentState][] => [[a.name, a], [agentName(p, a, world.aliases(p.id)), a]]);
-  const exact = names.find(([n]) => n === typed);
+/** `p`'s agent named `typed`: by its own name (the Concierge's is the one shown for it too), or by
+ *  the one it was `given`. */
+function inRoster(p: Project, typed: string, world: MentionWorld, given: boolean): MentionedAgent | null {
+  const names = world.roster(p.id).flatMap((a): [string, AgentState][] => {
+    const shown: [string, AgentState] = [agentName(p, a, world.aliases(p.id)), a];
+    if (given) return a.role === "sous" ? [] : [shown];
+    return a.role === "sous" ? [[a.name, a], shown] : [[a.name, a]];
+  });
+  const exact = given ? undefined : names.find(([n]) => n === typed);
   if (exact) return { ...found(p, exact[1], world), name: exact[0] };
-  const loose = names.filter(([n]) => n.toLowerCase() === typed.toLowerCase());
+  const loose = names.filter(([n]) => nameKey(n) === nameKey(typed));
   if (new Set(loose.map(([, a]) => a.name)).size !== 1) return null;
   return { ...found(p, loose[0][1], world), name: loose[0][0] };
 }

@@ -212,6 +212,84 @@ describe("routes", () => {
   });
 });
 
+describe("an agent's given name", () => {
+  const team = [
+    { name: "Fern", label: "Fern" },
+    { name: "cx-9", label: "Fern Helper" },
+    { name: "cx-8", label: "Hazel" },
+    { name: "cx-1", label: "Night Owl" },
+    { name: "cx-2", label: "night owl" },
+    { name: "cx-3", label: "Wren" },
+    { name: "wren", label: "wren" },
+  ];
+  const cooks = (p: Project) => (p.id === "Y" ? team : p.id === "I" ? [{ name: "hazel", label: "hazel" }, { name: "cx-7", label: "Remote One" }] : []);
+  const who = (text: string, bots = { aliases: {}, plow_home: null as string | null }) => routes(text, yoke, all, bots, cooks).map((t) => ("cook" in t ? t.cook : t.kind));
+
+  it("gets the message, by its whole name when that has spaces", () => {
+    const text = "@Fern Helper can you look?";
+    expect(routes(text, yoke, all, undefined, cooks)).toEqual([{ kind: "cook", project: "Y", cook: "cx-9", label: "Fern Helper", body: text }]);
+    expect(who("@Hazel can you look?")).toEqual(["cx-8"]);
+    expect(who("@Fern can you look?")).toEqual(["Fern"]);
+    expect(who("ask @fern  helper, then @Fern.")).toEqual(["cx-9", "Fern"]);
+    expect(who("is it @Fern Helper's?")).toEqual(["cx-9"]);
+    expect(who("_ask @Fern Helper_")).toEqual(["cx-9"]);
+    expect(who("@Fern Helper帮我看看")).toEqual(["cx-9"]);
+    // WebKit types a no-break space after a word.
+    expect(who("@Fern\u00a0Helper can you look?")).toEqual(["cx-9"]);
+    expect(who("ask @Fern\u00a0Helper")).toEqual(["cx-9"]);
+    expect(who("@Remote One hi")).toEqual(["cx-7"]);
+  });
+
+  it("isn't read from a longer word, another line or code", () => {
+    expect(who("@Fern Helpers meet today")).toEqual(["Fern"]);
+    expect(who("@Fern Helper-bot is down")).toEqual(["Fern"]);
+    expect(who("@Fern\nHelper text is wrong")).toEqual(["Fern"]);
+    expect(who("run `@Fern Helper` please")).toEqual(["kitchen"]);
+  });
+
+  it("goes to no agent when two share it, and to the one whose own name it is first", () => {
+    expect(who("@Night Owl can you look?")).toEqual(["kitchen"]);
+    expect(who("@Night Owl and @Fern")).toEqual(["Fern"]);
+    expect(who("Night, can you look?")).toEqual(["kitchen"]);
+    expect(who("@Wren can you look?")).toEqual(["wren"]);
+    const twins = [{ name: "cx-4", label: "Ash" }, { name: "cx-5", label: "Ash" }];
+    expect(routes("@Ash look", yoke, all, undefined, () => twins)).toEqual([{ kind: "kitchen", project: "Y", label: "AD" }]);
+    expect(routes("Ash, look", yoke, all, undefined, () => twins)).toEqual([{ kind: "kitchen", project: "Y", label: "AD" }]);
+    expect(route("@Ash look", yoke, all, undefined, twins)).toEqual({ kind: "kitchen", project: "Y", label: "AD" });
+    expect(splitMentions("@Ash look", cookMentionables("Y", twins))).toEqual([{ text: "@Ash look", mention: false }]);
+  });
+
+  it("comes before a Plow alias that is only its first word", () => {
+    const bots = { aliases: { fern: "cht_x" }, plow_home: null };
+    const helper = [{ name: "cx-9", label: "Fern Helper" }];
+    expect(routes("@Fern Helper hi", yoke, all, bots, () => helper).map((t) => ("cook" in t ? t.cook : t.kind))).toEqual(["cx-9"]);
+    expect(routes("@Fern hi", yoke, all, bots, () => helper).map((t) => t.kind)).toEqual(["bot"]);
+    // One two agents share still isn't the alias.
+    const pair = [...helper, { name: "cx-6", label: "Fern Helper" }];
+    expect(route("@Fern Helper hi", yoke, all, bots, pair)).toEqual({ kind: "kitchen", project: "Y", label: "AD" });
+    expect(routes("@Fern Helper hi", yoke, all, bots, () => pair)).toEqual([{ kind: "kitchen", project: "Y", label: "AD" }]);
+  });
+
+  it("is read at the start of an invited person's message, which goes without it", () => {
+    expect(route("@Fern Helper can you look?", yoke, [yoke], undefined, team)).toEqual({ kind: "cook", project: "Y", cook: "cx-9", label: "Fern Helper", body: "can you look?" });
+    expect(route("@Hazel, look", yoke, [yoke], undefined, team)).toMatchObject({ cook: "cx-8", body: ", look" });
+    expect(route("@Fern look", yoke, [yoke], undefined, team)).toMatchObject({ cook: "Fern", body: "look" });
+    expect(route("@Night Owl look", yoke, [yoke], undefined, team)).toMatchObject({ kind: "kitchen" });
+  });
+
+  it("is marked whole, and autocomplete still offers each agent once", () => {
+    const known = cookMentionables("Y", team);
+    expect(splitMentions("ask @Fern Helper, @Hazel or @Night Owl", known)).toEqual([
+      { text: "ask ", mention: false },
+      { text: "@Fern Helper", mention: true },
+      { text: ", ", mention: false },
+      { text: "@Hazel", mention: true },
+      { text: " or @Night Owl", mention: false },
+    ]);
+    expect(completions("", known).map((m) => m.handle)).toEqual(["Fern", "cx-9", "cx-8", "cx-1", "cx-2", "cx-3", "wren"]);
+  });
+});
+
 describe("mention autocomplete", () => {
   it("finds the @word at the caret", () => {
     expect(mentionAt("hi @A", 5)).toEqual({ start: 3, query: "A" });

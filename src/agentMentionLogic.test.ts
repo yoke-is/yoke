@@ -75,6 +75,33 @@ describe("mentionedAgent", () => {
   });
 });
 
+describe("mentionedAgent by a given name", () => {
+  const roster = ["Fern", "cx-9", "cx-8", "cx-3", "wren", "cx-1", "cx-2"].map((name) => agent(name, "claude"));
+  const given: Record<string, string> = { "cx-9": "Fern Helper", "cx-8": "Zoë", "cx-3": "wren", "cx-1": "Night Owl", "cx-2": "Night Owl" };
+  const w = world({
+    roster: (id) => (id === "yoke" ? roster : []),
+    aliases: (id) => (id === "yoke" ? given : undefined),
+    known: recipientMentions(here, [here, imac], (p) => (p.id === "yoke" ? roster.map((a) => ({ name: a.name, label: given[a.name] ?? a.name })) : [])),
+  });
+  const named = (written: string) => mentionedAgent(here, written, w)?.agent?.name ?? null;
+
+  it("names the agent the message reaches", () => {
+    expect(named("@Fern Helper")).toBe("cx-9");
+    expect(named("@fern  helper")).toBe("cx-9");
+    expect(named("@Fern")).toBe("Fern");
+    expect(named("@Zoe")).toBe("cx-8");
+    expect(named("@wren")).toBe("wren");
+    expect(named("@Night Owl")).toBeNull();
+  });
+
+  it("names neither of two agents of another project that share one", () => {
+    const pair = [agent("cx-4", "claude"), agent("cx-5", "codex")];
+    const known = recipientMentions(here, [here, imac], (p) => (p.id === "imac" ? pair.map((a) => ({ name: a.name, label: "Ash" })) : []));
+    expect(mentionedAgent(here, "@Ash", world({ known, roster: (id) => (id === "imac" ? pair : []) }))).toBeNull();
+    expect(mentionedAgent(here, "@cx-5", world({ known, roster: (id) => (id === "imac" ? pair : []) }))).toMatchObject({ project: "imac", kind: "codex" });
+  });
+});
+
 describe("seenAgents", () => {
   const talk = (activity: string | undefined, from: string, to: string, project = "yoke") => ({ type: "agent_chat", id: `${from}${to}`, at: 0, activity, from: { name: from, project }, to: { name: to, project }, text: "" });
   const seen = (...events: unknown[]) => [...seenAgents("yoke", events as ChatEvent[])];

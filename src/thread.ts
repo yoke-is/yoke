@@ -414,6 +414,10 @@ export interface Mentionable {
   project: string;
   /** Who answers, as the thread labels them. */
   label: string;
+  /** The handle is the name the person gave an agent, not its own; it may hold spaces. */
+  given?: true;
+  /** Two agents have this given name, so it means neither. */
+  shared?: true;
 }
 
 /** Where a message goes. */
@@ -479,8 +483,11 @@ export const NO_BOTS: BotSettings = { aliases: {}, plow_home: null };
 // "-". It ends in one of those, so "@AP." and "@AP," mean AP.
 // Zero-width joiners (U+200C, U+200D) belong inside some Persian and Indic names.
 const HANDLE = String.raw`[\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_.\u200C\u200D-]*[\p{L}\p{M}\p{N}_])?`;
-const MENTION = new RegExp(String.raw`(^|\s)@(${HANDLE})`, "gu");
-const LEADING_MENTION = new RegExp(String.raw`^\s*@(${HANDLE})([.,:;!?]*(?=\s|$)|[，。：；！？、]+)`, "u");
+const WORD = new RegExp(HANDLE, "uy");
+const MENTION_START = /(?<!\S)@/gu;
+const AFTER_LEADING = String.raw`([.,:;!?]*(?=\s|$)|[，。：；！？、]+)`;
+const LEADING_MENTION = new RegExp(String.raw`^\s*@(${HANDLE})${AFTER_LEADING}`, "u");
+const LEADING_END = new RegExp(AFTER_LEADING, "uy");
 
 // Scripts whose letters a handle keeps together. A letter in none of them belongs to "other".
 const SCRIPTS = ["Latin", "Cyrillic", "Greek", "Armenian", "Georgian", "Hebrew", "Arabic", "Thaana", "Devanagari", "Bengali", "Gurmukhi", "Gujarati", "Oriya", "Tamil", "Telugu", "Kannada", "Malayalam", "Sinhala", "Thai", "Lao", "Tibetan", "Myanmar", "Khmer", "Ethiopic", "Hangul", "Hiragana", "Katakana", "Han"]
@@ -550,16 +557,92 @@ export function withoutShared(text: string): string {
   return Array.from(text).filter((c) => !shared(c)).join("");
 }
 
-/** Each @handle written in `text`, where it starts (at its "@") and as written. */
-function mentionsIn(text: string, knows?: (key: string) => boolean): { at: number; handle: string }[] {
-  return Array.from(text.matchAll(MENTION), (m) => {
-    const handles = handleIn(m[2]);
-    return { at: m.index! + m[1].length, handle: (knows && handles.find((h) => knows(mentionKey(h)))) || handles[0] };
-  }).filter((m) => m.handle);
+/** `mentionKey` of a name that may hold spaces, however many are written between its words. */
+export function nameKey(name: string): string {
+  return mentionKey(name.trim().replace(/\s+/g, " "));
+}
+
+/** The handle that starts at `at` in `text`, as written, before any change of script is cut. */
+function wordAt(text: string, at: number): string {
+  WORD.lastIndex = at;
+  return WORD.exec(text)?.[0] ?? "";
+}
+
+/** The names among `known` that no one-word handle can spell ("Fern Helper"), as `nameKey`s, longest first. */
+function phrasesOf(known: readonly Mentionable[]): string[] {
+  return known
+    .filter(({ handle }) => wordAt(handle, 0) !== handle || oneScript(handle) !== handle)
+    .map(({ handle }) => nameKey(handle))
+    .sort((a, b) => b.length - a.length);
+}
+
+/** Whether a name can end at `end` in `text`: what follows doesn't go on with its last word, by a
+ *  handle's rules. A closing "_" of Markdown does not. */
+function endsName(text: string, end: number): boolean {
+  const last = /[\p{L}\p{N}_]\p{M}*$/u.exec(text.slice(0, end))?.[0];
+  if (!last) return !/^[\p{L}\p{M}\p{N}]/u.test(text.slice(end, end + 2));
+  const word = wordAt(text, end - last.length);
+  return handleIn(word).includes(last) || word.replace(/_+$/, "") === last;
+}
+
+/** The longest of `phrases` written at `at` in `text`, on one line, as written there. */
+function phraseAt(text: string, at: number, phrases: readonly string[]): string | undefined {
+  for (const key of phrases) {
+    const run = new RegExp(String.raw`\S+(?:[ \t\u00a0]+\S+){${key.split(" ").length - 1}}`, "uy");
+    run.lastIndex = at;
+    const written = run.exec(text)?.[0];
+    if (!written || !nameKey(written).startsWith(key)) continue;
+    for (let end = written.length; end > 0 && /\S/.test(written[end - 1]); end--) {
+      if (nameKey(written.slice(0, end)) === key && endsName(text, at + end)) return written.slice(0, end);
+    }
+  }
+  return undefined;
+}
+
+/** Each @handle written in `text`, where it starts (at its "@") and as written. One of `phrases`
+ *  comes before the one-word handle it starts with. */
+function mentionsIn(text: string, knows?: (key: string) => boolean, phrases: readonly string[] = []): { at: number; handle: string }[] {
+  const out: { at: number; handle: string }[] = [];
+  for (const { index: at } of text.matchAll(MENTION_START)) {
+    const last = out[out.length - 1];
+    if (last && at < last.at + 1 + last.handle.length) continue;
+    const phrase = phrases.length ? phraseAt(text, at + 1, phrases) : undefined;
+    const handles = phrase ? [phrase] : handleIn(wordAt(text, at + 1));
+    const handle = (knows && handles.find((h) => knows(mentionKey(h)))) || handles[0];
+    if (handle) out.push({ at, handle });
+  }
+  return out;
 }
 
 export function leadingMention(text: string): RegExpMatchArray | null {
   return LEADING_MENTION.exec(text);
+}
+
+/** The @name `text` opens with, where `known` can hold names with spaces: its `nameKey`, where the
+ *  name ends, and where the words after it and its punctuation start. */
+export function leadingName(text: string, known: readonly Mentionable[]): { key: string; end: number; after: number } | null {
+  const at = /^\s*@/.exec(text)?.[0].length;
+  if (at === undefined) return null;
+  const phrase = phraseAt(text, at, phrasesOf(known));
+  if (phrase) {
+    const end = at + phrase.length;
+    LEADING_END.lastIndex = end;
+    const tail = LEADING_END.exec(text);
+    return tail && { key: nameKey(phrase), end, after: end + tail[0].length };
+  }
+  const word = leadingMention(text);
+  return word && { key: mentionKey(word[1]), end: word[0].length - word[2].length, after: word[0].length };
+}
+
+/** The one of `cooks` whose @name, its own or the one it was given, `text` opens with, and where that
+ *  name and its punctuation end. `among`: the names of other agents a message here can reach, one of
+ *  which can start with a name of theirs. */
+export function leadingCook<C extends { name: string; label?: string }>(text: string, cooks: readonly C[], among: readonly Mentionable[] = []): { cook: C; end: number; after: number } | null {
+  const known = cookMentionables("", cooks.map(({ name, label }) => ({ name, label: label ?? name })));
+  const lead = leadingName(text, [...known, ...among]);
+  const hit = lead && known.find((k) => !k.shared && nameKey(k.handle) === lead.key);
+  const cook = hit && cooks.find((c) => c.name === hit.cook);
+  return lead && cook ? { cook, end: lead.end, after: lead.after } : null;
 }
 
 /**
@@ -568,17 +651,17 @@ export function leadingMention(text: string): RegExpMatchArray | null {
  */
 export function route(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooks: Cook[] = []): Target {
   const known = mentionables(projects, here);
-  const leadMatch = leadingMention(text);
-  const lead = leadMatch?.[1].toLowerCase();
-  if (!lead || !known.some((k) => mentionKey(k.handle) === mentionKey(lead))) {
+  const agents = cookMentionables(here.id, cooks);
+  const lead = leadingName(text, [...known, ...agents])?.key;
+  if (!lead || !known.some((k) => mentionKey(k.handle) === lead)) {
     // A message that starts with a cook's name goes to that cook; one that only mentions it, to the Concierge.
-    const cook = lead ? cooks.find((c) => c.name.toLowerCase() === lead) : undefined;
-    if (cook) return { kind: "cook", project: here.id, cook: cook.name, label: cook.label, body: text.slice(leadMatch![0].length - leadMatch![2].length).trim() };
-    const bot = routeBot(text, bots);
+    const led = leadingCook(text, cooks);
+    if (led) return { kind: "cook", project: here.id, cook: led.cook.name, label: led.cook.label, body: text.slice(led.end).trim() };
+    const bot = agents.some((k) => nameKey(k.handle) === lead) ? null : routeBot(text, bots);
     if (bot) return bot;
   }
   const keys = new Set(known.map((k) => mentionKey(k.handle)));
-  for (const handle of authoredMentions(text, (k) => keys.has(k))) {
+  for (const handle of authoredMentions(text, (k) => keys.has(k), agents)) {
     const hit = known.find((k) => mentionKey(k.handle) === handle);
     if (hit) return { kind: "kitchen", project: hit.project, label: hit.label };
   }
@@ -588,18 +671,36 @@ export function route(text: string, here: Project, projects: Project[], bots: Bo
 type RecipientMention = Mentionable & { cook?: string };
 type CooksFor = (project: Project) => readonly Cook[];
 
+/** `cooks` of `project` as handles, less those in `seen`, which it adds to: each one's own name, then
+ *  the names they were given. A given name two of them have is `shared`. */
+function cookHandles(project: string, cooks: readonly Cook[], seen: Set<string>): (RecipientMention & { cook: string })[] {
+  const out: (RecipientMention & { cook: string })[] = [];
+  for (const { name, label } of cooks) {
+    const key = mentionKey(name);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ handle: name, project, label, cook: name });
+  }
+  const given = new Map<string, RecipientMention & { cook: string }>();
+  for (const { name, label } of cooks) {
+    const key = nameKey(label);
+    if (!key || seen.has(key)) continue;
+    const other = given.get(key);
+    if (other) other.shared = true;
+    else given.set(key, { handle: label, project, label, cook: name, given: true });
+  }
+  for (const [key, mention] of given) {
+    seen.add(key);
+    out.push(mention);
+  }
+  return out;
+}
+
 /** One recipient per handle. Concierge handles keep their precedence and local cooks win ties with other kitchens. */
 export function recipientMentions(here: Project, projects: Project[], cooksFor: CooksFor = () => []): RecipientMention[] {
   const known: RecipientMention[] = mentionables(projects, here);
   const seen = new Set(known.map(({ handle }) => mentionKey(handle)));
-  for (const project of [here, ...projects.filter((p) => p.id !== here.id)]) {
-    for (const cook of cooksFor(project)) {
-      const key = mentionKey(cook.name);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      known.push({ handle: cook.name, project: project.id, label: cook.label, cook: cook.name });
-    }
-  }
+  for (const project of [here, ...projects.filter((p) => p.id !== here.id)]) known.push(...cookHandles(project.id, cooksFor(project), seen));
   return known;
 }
 
@@ -621,11 +722,12 @@ function mentionSource(text: string): string {
 }
 
 /** The recipient handles written outside code and quoted lines, as `mentionKey`s. Where a
- *  mention could mean more than one handle, `knows` picks the longest it knows. */
-export function authoredMentions(text: string, knows?: (key: string) => boolean): string[] {
+ *  mention could mean more than one handle, `knows` picks the longest it knows. A name with spaces
+ *  among `known` is read whole, never as its first word. */
+export function authoredMentions(text: string, knows?: (key: string) => boolean, known: readonly Mentionable[] = []): string[] {
   // Most messages of a long thread mention no one, and masking their code and quotes is the slow part.
   if (!text.includes("@")) return [];
-  return mentionsIn(mentionSource(text), knows).map((m) => mentionKey(m.handle));
+  return mentionsIn(mentionSource(text), knows, phrasesOf(known)).map((m) => nameKey(m.handle));
 }
 
 /** The distinct swarm recipients of a host message, in mention order. Leading Plow aliases use their own chat.
@@ -634,8 +736,9 @@ export function authoredMentions(text: string, knows?: (key: string) => boolean)
  *  agents by plain name (`addressedCook`), a researcher aside, or answers `answering`
  *  (`answeredCook`), goes to that agent. */
 export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS, answering?: string): Routes {
-  const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [mentionKey(m.handle), m]));
-  const lead = mentionKey(leadingMention(text)?.[1] ?? "");
+  const recipients = recipientMentions(here, projects, cooksFor);
+  const known = new Map(recipients.map((m) => [nameKey(m.handle), m]));
+  const lead = leadingName(text, recipients)?.key ?? "";
   const first = known.get(lead);
   if (!first || (first.cook && first.project !== here.id)) {
     // A remote cook newly available by name doesn't shadow a configured leading Plow alias.
@@ -646,8 +749,9 @@ export function routes(text: string, here: Project, projects: Project[], bots: B
   const seen = new Set<string>();
   // @all and @all-agents, unless an agent or a person answers to that name, reach this project's Concierge and each of its agents.
   const everyAgent: RecipientMention[] = [{ handle: "", project: here.id, label: chiefLabel(here) }, ...(cooksFor?.(here) ?? []).map((c) => ({ handle: c.name, project: here.id, label: c.label, cook: c.name }))];
-  for (const handle of authoredMentions(text, (k) => known.has(k) || allAgents.includes(k))) {
+  for (const handle of authoredMentions(text, (k) => known.has(k) || allAgents.includes(k), recipients)) {
     const recipient = known.get(handle);
+    if (recipient?.shared) continue;
     const reached = recipient ? [recipient] : allAgents.includes(handle) ? everyAgent : [];
     for (const { project, cook, label } of reached) {
       const key = JSON.stringify([project, cook]);
@@ -671,14 +775,15 @@ const ASKING = String.raw`(?:(?:can|could|would|will) you|please|pls)`;
 /**
  * The project's own agent that `text` speaks to by plain name, with no "@": one it opens with
  * ("otter, can you…", "Hey otter: …", "otter can you…") or closes on after a comma ("…, otter?").
- * A name in passing ("ask otter about it", "otter's PR") addresses no one. Code and quoted lines
- * don't count, as with @-mentions.
+ * A name in passing ("ask otter about it", "otter's PR") addresses no one, and neither does a given
+ * name another agent has too. Code and quoted lines don't count, as with @-mentions.
  */
 export function addressedCook(text: string, cooks: readonly Cook[]): Cook | undefined {
   const prose = mentionSource(text).replace(/\0+/g, " ");
   for (const cook of cooks) {
     for (const said of new Set([cook.name, cook.label])) {
       if (!said || /\s/.test(said)) continue;
+      if (said !== cook.name && cooks.some((c) => c !== cook && [c.name, c.label].some((n) => nameKey(n) === nameKey(said)))) continue;
       const name = said.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const opens = new RegExp(String.raw`^\s*(?:${GREETING_WORD}[,!]?\s+)?${name}(?:\s*[,:!—–]|\s+-\s|\s+${ASKING}\b)`, "iu");
       const closes = new RegExp(String.raw`,\s*${name}\s*[?.!]*\s*$`, "iu");
@@ -735,8 +840,8 @@ export interface Cook {
 }
 
 /** `cooks` as @-mention handles in `project`, for autocomplete and highlighting. */
-export function cookMentionables(project: string, cooks: Cook[]): Mentionable[] {
-  return cooks.map((c) => ({ handle: c.name, project, label: c.label }));
+export function cookMentionables(project: string, cooks: readonly Cook[]): (Mentionable & { cook: string })[] {
+  return cookHandles(project, cooks, new Set());
 }
 
 /** The "@partial" word the caret is in, if any. */
@@ -745,18 +850,19 @@ export function mentionAt(text: string, caret: number): { start: number; query: 
   return m ? { start: caret - m[2].length - 1, query: m[2] } : null;
 }
 
+/** The handles `query` starts, each agent by its own name alone. */
 export function completions(query: string, known: Mentionable[]): Mentionable[] {
   const q = mentionKey(query);
-  return known.filter((k) => mentionKey(k.handle).startsWith(q));
+  return known.filter((k) => !k.given && mentionKey(k.handle).startsWith(q));
 }
 
 /** Text split into plain runs and known @-mentions, for display. */
 export function splitMentions(text: string, known: Mentionable[]): { text: string; mention: boolean }[] {
   const out: { text: string; mention: boolean }[] = [];
   let last = 0;
-  const keys = new Set(known.map((k) => mentionKey(k.handle)));
-  for (const { at, handle } of mentionsIn(mentionSource(text), (k) => keys.has(k))) {
-    if (!keys.has(mentionKey(handle))) continue;
+  const keys = new Set(known.filter((k) => !k.shared).map((k) => nameKey(k.handle)));
+  for (const { at, handle } of mentionsIn(mentionSource(text), (k) => keys.has(k), phrasesOf(known))) {
+    if (!keys.has(nameKey(handle))) continue;
     if (at > last) out.push({ text: text.slice(last, at), mention: false });
     out.push({ text: `@${handle}`, mention: true });
     last = at + handle.length + 1;

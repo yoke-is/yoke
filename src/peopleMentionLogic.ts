@@ -119,7 +119,7 @@ export function spacedNameRuns<T extends { person: Person }>(text: string, peopl
   if (!named.length || !text.includes("@")) return [text];
   const escape = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // One group per name, so a match names its person without folding case again.
-  const groups = named.map(([n]) => `(${words(n).map(escape).join(String.raw`[ \t]+`)})`);
+  const groups = named.map(([n]) => `(${words(n).map(escape).join(String.raw`[ \t\u00a0]+`)})`);
   const pattern = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}_@/.-])@(?:${groups.join("|")})(?![\p{L}\p{M}\p{N}_])`, "giu");
   const out: (string | { text: string; mention: T })[] = [];
   let at = 0;

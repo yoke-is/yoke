@@ -96,6 +96,7 @@ describe("spacedNameRuns", () => {
   const runs = (text: string) => spacedNameRuns(text, [mark, smith, mary, { person: { name: "DROdio" } }]).map((r) => (typeof r === "string" ? r : [r.text, r.mention.person.name]));
   it("finds people's whole names written with spaces, whoever shares a first name", () => {
     expect(runs("@Mark Ku, and @mark   smith: look")).toEqual([["@Mark Ku", "Mark Ku"], ", and ", ["@mark   smith", "Mark Smith"], ": look"]);
+    expect(runs("@Mark\u00a0Ku hi")).toEqual([["@Mark\u00a0Ku", "Mark Ku"], " hi"]);
     expect(runs("(@Mary Anne Lee.)")).toEqual(["(", ["@Mary Anne Lee", "Mary Anne Lee"], ".)"]);
   });
   it("leaves first names, other words, addresses and one-word names alone", () => {

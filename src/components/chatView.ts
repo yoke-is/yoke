@@ -1588,13 +1588,17 @@ function messageSecretLink(p: Project, id: string, author: string, read: () => s
   return share && focusKeyed(share, `message-secret-link:${p.id}:${id}`);
 }
 
+/** The handles to split a drawn message at. A one-word given name is left to `agentRuns`, which knows
+ *  the longer names it can start, those of agents that have left too. */
+const splitAt = (known: Mentionable[]) => known.filter((m) => !m.given || /\s/.test(m.handle));
+
 /** A sent message's words as its bubble draws them: Markdown, with people, agents, groups and tasks as pills. */
 export function sentWords(p: Project, body: string, roster: Mentionable[], scope: string, tools?: ReturnType<typeof imageTools>): HTMLElement[] {
   // Mark whole source mentions before Markdown splits adjacent text into separate runs.
   let marker = "\uE000";
   for (let suffix = 0; body.includes(marker); suffix++) marker = `\uE000${suffix}\uE001`;
   const handles: string[] = [];
-  const marked = splitMentions(body, roster).map((run) => {
+  const marked = splitMentions(body, splitAt(roster)).map((run) => {
     if (!run.mention) return run.text;
     return `${marker}${handles.push(run.text) - 1}${marker}`;
   }).join("");
@@ -2117,7 +2121,7 @@ function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionab
     const people = known().filter(isPersonMention);
     return spacedNameRuns(run, people).flatMap((spaced) => {
       if (typeof spaced !== "string") return [personMentionPill(p, spaced.mention, spaced.text)];
-      return splitMentions(spaced, known()).map(({ text, mention }) => {
+      return splitMentions(spaced, splitAt(known())).map(({ text, mention }) => {
         if (!mention) return text;
         const handle = text.slice(1);
         const person = people.find((k) => handleKey(k.handle) === handleKey(handle));
