@@ -707,7 +707,9 @@ async function rereadRooms() {
 async function refreshGuest(room: string) {
   if (leavePending === room) return;
   const v = await call<GuestView | null>("guest_view", { id: room }).catch(() => undefined);
-  if (v === undefined || leavePending === room || (browserGuest && state.selected !== room)) return;
+  if (v === undefined || leavePending === room) return;
+  // The web app's open project stays open behind one still on a Mac. Only being shut out of it matters then.
+  if (browserGuest && state.selected !== room && !(v && leavesOnItsOwn(v))) return;
   if (!browserGuest && (v?.room !== room || !joinedIn(room))) return void rereadRooms();
   if (v?.room !== room || !joinedIn(room)) return;
   keepView(v);
@@ -945,6 +947,11 @@ async function leaveRoom(room: string): Promise<"left" | "reloading" | "failed">
   try {
     await call("guest_leave", { id: room });
     forgetCardDrafts(room);
+    if (browserGuest && state.selected !== room) {
+      // Starting over would take the person away from the project they picked.
+      forgetBrowserRoom(room);
+      return "left";
+    }
     if (browserGuest || (state.role === "guest" && state.joined.length === 1)) {
       location.reload();
       return "reloading";
@@ -980,7 +987,7 @@ function forgetGuestRoom(room: string) {
   state.projects = state.projects.filter(p => p.id !== room);
 }
 
-/** Another tab already removed the saved room. Forget this tab's view of that room. */
+/** The room was left, here or in another tab. Forget this tab's view of it. */
 function forgetBrowserRoom(room: string) {
   if (openingRoom === room) {
     ++browserOpen;
