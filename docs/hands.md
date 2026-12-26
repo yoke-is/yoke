@@ -44,10 +44,22 @@ to iMessage while Away only when it needs the host:
 - Yoke itself marked it as an urgent warning; or
 - it holds two people's asks that need one reading (`<!-- yoke:one-reading … -->`).
 
+A question an agent asks another agent is none of the host's, marked or not, and neither raises a
+banner nor is copied: one that opens with "For NAME:", where NAME is a project's Concierge, or
+with `@agent,`, `@agent:` or `@agent can you`. It counts as the host's all the same when it
+@-mentions them (`src-tauri/src/addressed.rs`, `src/addressedLogic.ts`).
+
 One that @-mentions them also raises a banner and counts on the badge. Any other post is a
 routine update: it shows in Chat and notifies no one. An ask gets its banner even right after
 another. Answers to the host's own messages and other people's messages notify as before
 (`itemsIn` in `src/attention.ts`, `feedback` in `src-tauri/src/presence.rs`).
+
+While Away, iMessage leaves out one thing the Mac still announces: that an agent's request to
+another agent wasn't delivered, or may not have been. The agents settle that themselves. A copy
+holds the message's own words, never a review status such as "Shown before review."; one a reviewer objected to
+ends by saying so. Two or more
+go as one text with a line each: what the message is about, then what it asks of the host
+(`in_brief` in `src-tauri/src/presence.rs`). When nothing is left, no text goes.
 
 ## When the list opens
 
