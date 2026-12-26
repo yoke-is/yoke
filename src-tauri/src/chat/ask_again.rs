@@ -886,27 +886,31 @@ fn last_word(events: &[Event], message: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Whether the agent of `message`, asked at `asked`, has answered one sent to it after, and that
+/// Whether the agent of `message`, asked at `asked`, has answered one it was given after, and that
 /// since `word`, its last word on `message`.
 fn answered_later(events: &[Event], message: &str, asked: u64, word: u64) -> bool {
-    let to = |wanted: &str| {
+    let sent = |wanted: &str| {
         events.iter().find_map(|e| match e {
-            Event::Sent { id, to, cook, .. } if id == wanted => Some((to, cook)),
+            Event::Sent {
+                id, at, to, cook, ..
+            } if id == wanted => Some((*at, (to, cook))),
             _ => None,
         })
     };
-    let agent = to(message);
-    let later: HashSet<&str> = (events.iter())
-        .filter_map(|e| match e {
-            Event::Sent {
-                id, at, to, cook, ..
-            } if *at > asked && Some((to, cook)) == agent => Some(id.as_str()),
-            _ => None,
-        })
-        .collect();
-    (events.iter()).any(
-        |e| matches!(e, Event::Reply { id, at, is_final: true, .. } if *at > word && later.contains(id.as_str())),
-    )
+    let Some((_, agent)) = sent(message) else {
+        return false;
+    };
+    events.iter().any(|e| match e {
+        Event::Reply {
+            id,
+            at,
+            is_final: true,
+            ..
+        } if *at > word => {
+            sent(id).is_some_and(|(at, to)| to == agent && words_went(events, id, at) > asked)
+        }
+        _ => false,
+    })
 }
 
 fn replied_to(events: &[Event], message: &str) -> bool {
@@ -1892,8 +1896,8 @@ mod tests {
             group_id: None,
             unwatched: false,
         };
-        let came = |second: u64, attempt, state, ticket: Option<&str>| Event::Delivery {
-            id: "m1".into(),
+        let came = |id: &str, second: u64, attempt, state, ticket: Option<&str>| Event::Delivery {
+            id: id.into(),
             at: s.sent + second * 1000,
             attempt,
             state,
@@ -1902,11 +1906,11 @@ mod tests {
         };
         // Saved as Yoke quit. A later message went first, and was answered before this one did.
         s.add(sent("m1", 0, None));
-        s.add(came(0, 1, Delivered::Saved, None));
+        s.add(came("m1", 0, 1, Delivered::Saved, None));
         s.add(sent("m2", 10, Some("t9")));
         reply(&s, "m2", 40, true);
-        s.add(came(60, 1, Delivered::Sending, None));
-        s.add(came(60, 1, Delivered::Queued, Some("t0")));
+        s.add(came("m1", 60, 1, Delivered::Sending, None));
+        s.add(came("m1", 60, 1, Delivered::Queued, Some("t0")));
         s.says(&[("sous", busy())], &[("t0", "sous", "completed")]);
         assert_eq!(retries(&s, 70, 600), Vec::<u64>::new());
         assert_eq!(at_work(&s, 600), ["m1"]);
@@ -1914,10 +1918,48 @@ mod tests {
         // again has failed meanwhile.
         s.add(sent("m3", 610, Some("t8")));
         reply(&s, "m3", 640, true);
-        s.add(came(645, 2, Delivered::Sending, None));
-        s.add(came(650, 2, Delivered::Queued, Some("t0")));
-        assert_eq!(went(&s, [660, 690]).len(), 1);
-        assert!(at_work(&s, 690).is_empty());
+        s.add(came("m1", 645, 2, Delivered::Sending, None));
+        s.add(came("m1", 650, 2, Delivered::Queued, Some("t0")));
+        assert_eq!(went(&s, [660]), vec![660]);
+        assert!(at_work(&s, 660).is_empty());
+    }
+
+    #[test]
+    fn a_lead_that_answered_a_message_given_to_it_after_this_one_is_done_with_this_one() {
+        // Both were saved while the swarm was down, and went in order once it was back.
+        let s = Swarm::on(LOCAL);
+        for (id, written, given, ticket) in [("m1", 0, 60, "t0"), ("m2", 10, 61, "t9")] {
+            s.add(Event::Sent {
+                id: id.into(),
+                at: s.sent + written * 1000,
+                text: "Fix the login page".into(),
+                to: s.project.id.clone(),
+                label: "AP".into(),
+                cook: None,
+                context: None,
+                author: Author::default(),
+                ticket: None,
+                group_id: None,
+                unwatched: false,
+            });
+            s.add(Event::Delivery {
+                id: id.into(),
+                at: s.sent + given * 1000,
+                attempt: 1,
+                state: Delivered::Queued,
+                ticket: Some(ticket.into()),
+                lead: None,
+            });
+        }
+        s.says(
+            &[("sous", busy())],
+            &[("t0", "sous", "completed"), ("t9", "sous", "completed")],
+        );
+        assert_eq!(retries(&s, 70, 100), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 100), ["m1", "m2"]);
+        reply(&s, "m2", 101, true);
+        assert_eq!(went(&s, [130]), vec![130]);
+        assert!(at_work(&s, 130).is_empty());
     }
 
     #[test]
