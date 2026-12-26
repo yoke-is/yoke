@@ -5,6 +5,7 @@ import { button, h } from "../dom";
 import { openSavedVideo } from "./savedVideo";
 import { onStop } from "../stopSignal";
 import { type RecordingCamera, recordingCamera } from "./recordingCamera";
+import { type RecordingOutline, recordingOutline, withRoom } from "./recordingOutline";
 
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 export interface PageRect { left: number; top: number; right: number; bottom: number }
@@ -40,11 +41,12 @@ export function startRefusal(e: unknown): string {
   return "Couldn't start the video. Try again.";
 }
 
-/** Start recording `rect` of the page. `say` shows a refusal. A finished bar gives way to the
- *  next video; one still starting or recording is left as it is. `share` opens Share for the saved
- *  file as a project link; local sharing is also available without it. */
-export async function startSelectionVideo(call: Call, rect: PageRect, say: (text: string) => void, share?: (path: string) => void | Promise<void>): Promise<void> {
+/** Start recording the `dragged` part of the page. `say` shows a refusal. A finished bar gives way
+ *  to the next video; one still starting or recording is left as it is. `share` opens Share for the
+ *  saved file as a project link; local sharing is also available without it. */
+export async function startSelectionVideo(call: Call, dragged: PageRect, say: (text: string) => void, share?: (path: string) => void | Promise<void>): Promise<void> {
   if (current?.live) return;
+  const rect = withRoom(dragged, window.innerWidth, window.innerHeight);
   current?.dismiss();
   const top = rect.bottom > window.innerHeight - BAR_ROOM ? " at-top" : "";
   const bar = h("div", { class: `screen-video-bar live${top}`, role: "status" }, h("span", {}, "Starting the video…"));
@@ -58,17 +60,21 @@ export async function startSelectionVideo(call: Call, rect: PageRect, say: (text
     if (current === mine) current = null;
   }, "btn screen-video-close");
   let camera: RecordingCamera | undefined;
+  let outline: RecordingOutline | undefined;
   let cap: number;
   let sound: boolean;
   let at: { x: number; y: number };
   try {
     // macOS may ask for the microphone here: the camera stays off until that is answered.
     await call("screen_video_prepare");
-    camera = recordingCamera({ left: rect.left, top: rect.top, width: rect.right - rect.left, height: rect.bottom - rect.top });
+    const area = { left: rect.left, top: rect.top, width: rect.right - rect.left, height: rect.bottom - rect.top };
+    outline = recordingOutline(area);
+    camera = recordingCamera(area, outline);
     await camera.ready;
     ({ cap, sound, ...at } = await call<{ cap: number; sound: boolean; x: number; y: number }>("screen_video_start", { rect }));
   } catch (e) {
     camera?.close();
+    outline?.close();
     bar.remove();
     current = null;
     unobserve();
@@ -100,6 +106,7 @@ export async function startSelectionVideo(call: Call, rect: PageRect, say: (text
     if (ended) return;
     ended = true;
     lock();
+    outline?.close();
     clearInterval(tick);
     clearInterval(poll);
     stop.disabled = true;

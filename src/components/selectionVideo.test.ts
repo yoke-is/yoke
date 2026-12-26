@@ -51,6 +51,23 @@ it("Stop opens the saved video in Yoke with playback, caption and all four actio
   panel!.querySelector<HTMLButtonElement>(".screen-video-close")!.click();
 });
 
+it("keeps the recording outline outside a full-window video and opens its saved panel after Stop", async () => {
+  const dragged = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+  await startSelectionVideo(call as never, dragged, say);
+  expect(calls("screen_video_start")).toEqual([["screen_video_start", { rect: {
+    left: 3, top: 3, right: window.innerWidth - 3, bottom: window.innerHeight - 3,
+  } }]]);
+  const outline = document.querySelector<HTMLElement>(".recording-outline");
+  expect(outline?.style.left).toBe("0px");
+  expect(outline?.style.top).toBe("0px");
+  expect(outline?.style.width).toBe(`${window.innerWidth}px`);
+  expect(outline?.style.height).toBe(`${window.innerHeight}px`);
+  bar()!.querySelector<HTMLButtonElement>(".screen-video-stop")!.click();
+  expect(document.querySelector(".recording-outline")).toBeNull();
+  await flush();
+  expect(document.querySelector<HTMLDialogElement>(".saved-video-dialog")?.open).toBe(true);
+});
+
 it("records the selected area until Stop, then offers the saved video in Finder", async () => {
   await startSelectionVideo(call as never, rect, say);
   expect(calls("screen_video_start")).toEqual([["screen_video_start", { rect }]]);

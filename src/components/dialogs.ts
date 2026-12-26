@@ -24,6 +24,7 @@ import { closeX } from "./closeX";
 import { noteLatest } from "./team";
 import { offerActions, type OwnerOffer } from "../ownerAgentsLogic";
 import { CLAUDE_POINTER, type ProjectAction } from "../teamLogic";
+import { controlInUse } from "./controlInUse";
 import { openIn } from "./msgMenu";
 import { APP_NAME, type DesktopApp } from "../openInApp";
 import { codeBlock } from "./codeSnippet";
@@ -64,11 +65,8 @@ let invite: { open: Open; el: HTMLElement; body: HTMLElement } | null = null;
 /** The control that opened the dialog, which gets focus back when it closes. */
 let opener: HTMLElement | null = null;
 
-/** What has focus, or else the control being clicked: WebKit doesn't focus a button on click. */
 function noteOpener() {
-  const at = document.activeElement;
-  const clicked = window.event?.target;
-  opener = at instanceof HTMLElement && at !== document.body ? at : clicked instanceof Element ? clicked.closest<HTMLElement>("button, select, a[href], input, textarea") : null;
+  opener = controlInUse();
 }
 
 /** `bead` and `canvas`: Invite people opened from that canvas of that card, so the link opens on it. */
