@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, oldestWaiting, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey, drawnPlaces, goneFrom } from "./thread";
+import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, retriesRanOut, oldestWaiting, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey, drawnPlaces, goneFrom } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -1135,6 +1135,30 @@ describe("oldestWaiting", () => {
     // Asked for again by a person since, it waits once more, as long as it has.
     const again = { type: "asked_again", id: "old", at: 24.5 * 3600_000, resent: false, ticket: "t1" } as ChatEvent;
     expect(oldestWaiting(turns([sent("old", 0), again]), "Y", 25 * 3600_000)).toBe(25 * 3600_000);
+  });
+});
+
+describe("retriesRanOut", () => {
+  const MIN = 60_000;
+  const sent: ChatEvent = { type: "sent", id: "m1", at: 0, text: "Ship it", to: "p", label: "AD" };
+  const retry = (n: number, at: number): ChatEvent => ({ type: "asked_again", id: "m1", at, resent: false, retry: n, author: { role: "notice", name: "Yoke" } as Author });
+  const turn = (...events: ChatEvent[]) => turns([sent, ...events])[0];
+
+  it("is there only once all 13 tries went and 10 minutes passed after the last with no answer", () => {
+    expect(retriesRanOut(turn(retry(13, 100 * MIN)), 110 * MIN - 1)).toBeNull();
+    expect(retriesRanOut(turn(retry(13, 100 * MIN)), 110 * MIN)).toMatchObject({ tries: 13 });
+    expect(retriesRanOut(turn(retry(12, 100 * MIN)), 200 * MIN)).toBeNull();
+  });
+
+  it("is there a day after the message, however few of the tries it tells of went", () => {
+    expect(retriesRanOut(turn(retry(5, 5 * MIN)), 24 * 60 * MIN - 1)).toBeNull();
+    expect(retriesRanOut(turn(retry(5, 5 * MIN)), 24 * 60 * MIN)).toMatchObject({ tries: 5 });
+  });
+
+  it("goes once the message is answered or cancelled, or a person asks again", () => {
+    const answer: ChatEvent = { type: "reply", id: "m1", at: 120 * MIN, file: "r.md", seq: null, is_final: true, text: "Done" };
+    const ends: ChatEvent[] = [answer, { type: "cancelled", id: "m1", at: 120 * MIN }, { type: "asked_again", id: "m1", at: 120 * MIN, resent: false }];
+    for (const end of ends) expect(retriesRanOut(turn(retry(13, 100 * MIN), end), 200 * MIN)).toBeNull();
   });
 });
 

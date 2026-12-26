@@ -33,7 +33,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiErro
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, retriesRanOut, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -462,6 +462,9 @@ export function chatView(p: Project): HTMLElement {
   // So is each unopened message that @-mentions the viewer, so its blue mark can be drawn.
   const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
   for (const t of mentioned) wanted.push(threads.top(t.id));
+  // So is each of the host's messages Yoke has stopped asking about unanswered, for its red mark.
+  const unanswered = unansweredMarks(p, turns);
+  for (const { t } of unanswered) wanted.push(threads.top(t.id));
   // The place New messages left stays drawn while its mark can take the reader back there.
   const backId = s.back?.anchor.key.split("#")[0];
   if (backId) wanted.push(threads.top(backId));
@@ -520,6 +523,10 @@ export function chatView(p: Project): HTMLElement {
         markOpened(browserStore(), p.id, mentionKey(t));
         showInChat(p.id, t.id);
       } });
+    }
+    for (const { t, tries, started } of unanswered) {
+      const el = near(t.id);
+      if (el) ticks.push({ el, unanswered: true, label: `No ${started ? "finished " : ""}answer when Yoke stopped asking, despite ${tries} retries: ${firstLine(t.text, 160)}`, open: () => showInChat(p.id, t.id) });
     }
     ticks.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
     rail.update(prompts, ticks);
@@ -1881,12 +1888,11 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
  *  when Yoke last asked, not when it asks next: a try that falls due can still be held back. Once
  *  stopped it speaks of that moment, since an answer that came later may not have been looked for. */
 function triesLine(p: Project, t: Turn, none: NonNullable<ReturnType<typeof noAnswerYet>>, mine: boolean, name: string, grouped: boolean): HTMLElement {
-  const count = `${none.tries} times${t.askedByHand ? " since you did" : ""}`;
   const answered = none.started ? "finished answering" : "answered";
   return h(
     "div",
     { class: "working slow", ...(none.stopped ? {} : { title: `Yoke asks again on its own, less and less often, for about a day. It waits while everything is stopped or ${name} can't take it.` }) },
-    none.stopped ? `${name} hadn't ${answered} when Yoke stopped asking. It asked again ${count}.` : `${name} hasn't ${answered}. Yoke has asked again ${count}, last at ${time(none.at)}.`,
+    none.stopped ? `When Yoke stopped asking: no ${none.started ? "finished " : ""}answer from ${name} despite ${none.tries} retries${t.askedByHand ? " since you asked" : ""}.` : `${name} hasn't ${answered}. Yoke has asked again ${none.tries} times${t.askedByHand ? " since you did" : ""}, last at ${time(none.at)}.`,
     mine ? askAgainButton(p, t, name, grouped) : null,
   );
 }
@@ -1911,6 +1917,23 @@ function askedAgainNote(t: Turn, name: string, grouped: boolean, trying: boolean
   const how = resent ? `${name} no longer had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
   if (retry) return [h("div", { class: "working note asked-again", title: `Yoke asked again on its own: ${how}` }, `${who}${trying ? "Still trying: retry" : "Retry"} ${retry} of ${AUTO_RETRIES} at ${time(at)}`)];
   return [h("div", { class: "working note asked-again", title: how }, `${who}Asked again at ${time(at)}`)];
+}
+
+/** The host's messages with no answer once Yoke has stopped asking, once each: one to several agents
+ *  is one mark. Only those whose own line says so (`triesLine`), so the two always agree. */
+function unansweredMarks(p: Project, turns: readonly Turn[]): { t: Turn; tries: number; started: boolean }[] {
+  if (roleIn(p.id) !== "host" || onServer(p.id)) return [];
+  const viewer = viewerIn(p.id);
+  const now = Date.now();
+  const seen = new Set<string>();
+  return turns.flatMap((t) => {
+    const key = t.group_id ?? t.id;
+    const none = seen.has(key) || !isMine(t, viewer) ? null : retriesRanOut(t, now);
+    if (!none || t.bot || t.handedOff || isReaction(t) || isAskingAgain(t.id) || !state.projects.some((x) => x.id === t.to)) return [];
+    if (t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) return [];
+    seen.add(key);
+    return [{ t, tries: none.tries, started: none.started }];
+  });
 }
 
 /** Which disclosures of routine updates are open, by project and first update: a redraw keeps them,

@@ -400,6 +400,13 @@ export function noAnswerYet(t: Turn, now: number): { tries: number; at: number; 
   return { tries: retry, at, started: t.replies.some((r) => !r.note && !r.from), stopped: over || retry >= AUTO_RETRIES, over };
 }
 
+/** `noAnswerYet` once Yoke has stopped asking and 10 minutes have passed since its last ask: no more
+ *  tries come, so the person has to act. Else null. */
+export function retriesRanOut(t: Turn, now: number): ReturnType<typeof noAnswerYet> {
+  const none = waitState(t, now) === "slow" ? noAnswerYet(t, now) : null;
+  return none?.stopped ? none : null;
+}
+
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
   if (t.answered) return "answered";
   if (t.cancelled) return "cancelled";
