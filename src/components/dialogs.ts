@@ -182,6 +182,8 @@ document.addEventListener(
     if (e.key !== "Escape" || !open) return;
     // Escape in Add agent's rename field cancels the rename, not the dialog.
     if (e.target instanceof HTMLElement && e.target.matches("input.rename")) return;
+    // A picture opened from the dialog is over it, and closes first.
+    if (document.querySelector(".image-scrim")) return;
     e.preventDefault();
     closeDialog();
   },

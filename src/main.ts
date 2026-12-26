@@ -2,7 +2,6 @@ import { pageDrawn, startUsage, usageNote } from "./usage";
 import { markNarrowChat } from "./chatNarrow";
 import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
-import { allocationOverlay } from "./components/allocation";
 import { notePlace } from "./nav";
 import { ownerAskBar } from "./components/ownerAsk";
 import { limitBar, setLimitAccountsFromSettings, setLimitMovePaused, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
@@ -40,7 +39,7 @@ import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
 import { leaveThread, threadPanel } from "./components/threadPanel";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
-import { onBoardTask, stopBoard } from "./board";
+import { leaveBoard, onBoardTask } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
 import { arrivalBar } from "./components/inboxArrival";
@@ -198,7 +197,8 @@ function renderWindow(came?: ReadonlySet<string>) {
   showWindowTitle(starting || inSetup() ? undefined : selectedProject());
   if (starting) {
     // The form's fields are kept between renders; so is the focus and caret in them.
-    keepingFocus(() => root.replaceChildren(...top, ...[welcome(start), signInOverlay()].filter((x) => x !== null)));
+    // The Sign in step stays on the page, or its error would be read out again on each redraw.
+    keepingFocus(() => mount(root, [...top, welcome(start), signInOverlay()]));
     return;
   }
   if (inSetup()) {
@@ -209,7 +209,7 @@ function renderWindow(came?: ReadonlySet<string>) {
   // each time), which blurs it, so focus is read before anything is built.
   // What is on screen is seen before the sidebar counts it, so the row being read shows no count.
   noteInboxSeen();
-  keepingFocus(() => draw(top, came));
+  keepingFocus(() => draw(top, came), drawn?.showing !== showing());
   noteSeen(chat.threads.keys());
   composerShown();
 }
@@ -297,7 +297,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     if (thread) thread.dataset.askProject = p.id;
   }
   // The board polls bd only while it's on screen.
-  if ((waiting || !main.classList.contains("board")) && !taskPanel) stopBoard();
+  if ((waiting || !main.classList.contains("board")) && !taskPanel) leaveBoard();
   if (!main.classList.contains("memory")) leaveMemory();
   if (!main.classList.contains("library")) leaveLibrary();
   const ids = new Set(state.projects.map((x) => x.id));
@@ -355,7 +355,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   const dialog = dialogOverlay(state.mode.kind === "settings");
   const autonomyCard = autonomyReviewCard(upgradeNoticeOpen());
   const afterDialog = [
-    allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyCard, usageNote(upgradeNoticeDue() || upgradeNoticeOpen() || !!autonomyCard),
+    inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyCard, usageNote(upgradeNoticeDue() || upgradeNoticeOpen() || !!autonomyCard),
     reportModal(), copyLogsModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   // What a redraw keeps stays mounted: detaching a native select closes its menu even if focus is
