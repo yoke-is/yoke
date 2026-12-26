@@ -2,7 +2,7 @@ import "../agents.css";
 import { render, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
-import { restartNote, restartUnseen } from "./kitchenRestart";
+import { kitchenDetails, restartNote, restartUnseen } from "./kitchenRestart";
 import { macRestartSays, restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
@@ -81,7 +81,9 @@ function swarmAgents(p: Project): HTMLElement {
   if (problem && !problem.connected) body = remoteProblemNote(p, problem);
   else if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
   else if (restartOf(st)) body = restartNote(p, restartOf(st)!);
-  else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
+  else if ("kind" in st) body = isUnreachable(st) || !st.details
+    ? h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message)
+    : h("div", { class: "note restart-off" }, h("p", {}, "Yoke couldn't read this project's agents."), kitchenDetails(`panel:${p.id}`, st.details));
   else {
     readRowInputs(p, st.agents);
     const ordered = orderAgents(only ? st.agents.filter((a) => only.agents.includes(a.name)) : st.agents);

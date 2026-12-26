@@ -23,7 +23,7 @@ import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage
 import { controlContext, factsContext, withContext } from "../context";
 import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
-import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
+import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
@@ -67,7 +67,7 @@ import { agentAskCards } from "./agentAsks";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
-import { answersInThread, groupTurns, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
+import { answersInThread, groupTurns, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
 import { closeThreadList, dropThread, openThread, setThread, threadsListed, threadUnread } from "../threadOpen";
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
@@ -81,6 +81,7 @@ import { sentAttachmentStrip } from "./attachmentTile";
 import { editSketch } from "./attachments";
 import { openChatScreenshot } from "./chatScreenshot";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
+import { chatRestart } from "./kitchenRestart";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { watchMentionsRead } from "./mentionReading";
@@ -374,17 +375,28 @@ export function openThreadOf(p: Project, id: string, show?: string): boolean {
   return true;
 }
 
+/** Whether `t` is between a person and this project's Concierge. */
+const withLead = (p: Project, t: Turn) => t.posted || (t.to === p.id && !t.cook && !t.bot);
+
 /** What a message written in the thread under `root` answers: the newest answer there, so it goes to
- *  whoever gave it, else the message the thread hangs from. */
+ *  whoever gave it, else the message the thread hangs from. A posted message goes to the Concierge,
+ *  so a newer one is it only where the thread was with this project's Concierge already, or while it
+ *  waits on the person; never in a channel the Concierge isn't in. */
 export function threadReply(p: Project, root: string): ReplyReference | null {
   const { groups, threads } = channelThreads(p);
   const top = groups.find(([first]) => first.id === root);
   if (!top) return null;
-  let newest = { at: -Infinity, key: topKey(top, root) };
-  for (const t of [top, ...(threads.under.get(root) ?? [])].flat()) {
-    if (answersInThread(t)) t.replies.forEach((r, n) => { if (r.isFinal && !r.note && r.at >= newest.at) newest = { at: r.at, key: `${t.id}#${n}` }; });
+  let newest = { at: -Infinity, key: topKey(top, root), lead: withLead(p, top[0]) };
+  const all = [top, ...(threads.under.get(root) ?? [])].flat();
+  for (const t of all) {
+    if (answersInThread(t)) t.replies.forEach((r, n) => { if (r.isFinal && !r.note && r.at >= newest.at) newest = { at: r.at, key: `${t.id}#${n}`, lead: withLead(p, t) }; });
   }
   const events = chat.threads.get(p.id) ?? [];
+  const posts = limitedChannel(p.id) ? [] : all.filter((t) => t.posted && t.id !== root && t.at >= newest.at);
+  const waiting = posts.length && !newest.lead ? new Set(waitingAsks(events, viewerIn(p.id), writableAgents(p)).map((e) => e.id)) : null;
+  for (const t of posts) {
+    if ((!waiting || waiting.has(t.id)) && t.at >= newest.at) newest = { ...newest, at: t.at, key: `${t.id}#0` };
+  }
   return sourceAt(events, newest.key) ?? sourceAt(events, topKey(top, root));
 }
 
@@ -426,7 +438,7 @@ export function chatView(p: Project): HTMLElement {
     const t = turns.find((x) => x.id === id);
     const root = threads.top(id);
     if (t && (jump.key.includes("#") ? answersInThread(t) : false) || (t && !groups.some((group) => group.includes(t)))) {
-      setThread(p.id, root, jump.key);
+      setThread(p.id, root, jump.key.includes("#") ? jump.key : topKey(turns, id));
       jump.key = topKey(turns, root);
     } else if (t && jump.thread && !isHelpTurn(t)) setThread(p.id, root);
     else if (t && openThread(p.id)?.root !== root) dropThread();
@@ -567,7 +579,7 @@ export function chatView(p: Project): HTMLElement {
   // there, and Chromium drops a smooth scroll under way when it does.
   for (const name of main.getAttributeNames()) if (name !== "class") main.removeAttribute(name);
   main.className = main.classList.contains("narrow") ? "chat narrow" : "chat";
-  mount(main, [problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, composer(p), terminalDrawer(p)]);
+  mount(main, [problem ? unreachableBanner(p, problem) : chatRestart(p) ?? guestBanner(p), teamLine(p), body, composer(p), terminalDrawer(p)]);
   return main;
 }
 
@@ -595,7 +607,7 @@ function myThreads(p: Project): MyThread[] {
   const askOnly = askWindowOnly(p);
   const viewer = viewerIn(p.id);
   const key = JSON.stringify([p.id, viewer.role, viewer.id, me, [...askOnly]]);
-  if (!inThreads || inThreads.events !== events || inThreads.view !== view || inThreads.key !== key) inThreads = { events, view, key, threads: threadsOf(chatTurns(p), view, viewer, me) };
+  if (!inThreads || inThreads.events !== events || inThreads.view !== view || inThreads.key !== key) inThreads = { events, view, key, threads: threadsOf(chatTurns(p), view, viewer, me, p.id) };
   return inThreads.threads;
 }
 
@@ -636,7 +648,7 @@ export function threadsView(p: Project): HTMLElement {
   ]));
   mount(box, [channelsNav(p, answerIds, asks), el]);
   const problem = unreachableProblem(p);
-  mount(main, [problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), box, terminalDrawer(p)]);
+  mount(main, [problem ? unreachableBanner(p, problem) : chatRestart(p) ?? guestBanner(p), teamLine(p), box, terminalDrawer(p)]);
   // Only the thread open beside the list can be read here.
   const mentioned = unopenedMentions(p, chatTurns(p), answerIds);
   watchMentions = () => watchMentionsRead(null, mentioned.flatMap((t) => {
@@ -647,7 +659,7 @@ export function threadsView(p: Project): HTMLElement {
   return main;
 }
 
-const threadWaits = (t: MyThread, answerIds: ReadonlySet<string>) => t.turns.some((x) => answersInThread(x) && answerIds.has(x.id));
+const threadWaits = (t: MyThread, answerIds: ReadonlySet<string>) => t.turns.some((x) => underRoot(x, t.root.id) && answerIds.has(x.id));
 
 function threadRow(p: Project, t: MyThread, answerIds: ReadonlySet<string>): HTMLElement {
   const { root, channel, sum } = t;
@@ -769,10 +781,10 @@ function threadSending(p: Project, threads: Threads, root: string): { text: stri
 /** Under a message with a thread: who is in it, how many replies, when the last came. */
 function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: ReadonlySet<string>, state: { text: string; bad?: boolean } | null): HTMLElement | null {
   const viewer = viewerIn(p.id);
-  const sum = summarize(top, replies, (t) => isMine(t, viewer));
+  const sum = summarize(top, replies, (t) => isMine(t, viewer), p.id);
   if (!sum && !state) return null;
   const root = top[0].id;
-  const waiting = [top, ...replies].some((group) => group.some((t) => answersInThread(t) && answerIds.has(t.id)));
+  const waiting = [top, ...replies].some((group) => group.some((t) => underRoot(t, top[0].id) && answerIds.has(t.id)));
   const unread = !!sum?.lastOther && threadUnread(p.id, root, sum.lastOther);
   const label = sum ? repliesLabel(sum.count) : "Your reply";
   const el = focusKeyed(button([
@@ -813,15 +825,15 @@ function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; coun
   const add = (who: string, at: number, words: () => string, progress = false) => rows.push({ who, at, words, progress });
   for (const group of [top, ...replies]) {
     const [first] = group;
-    if (group !== top) add(isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => quoteText(sentWithFiles(first.text)));
+    if (group !== top && !first.posted) add(isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => quoteText(sentWithFiles(first.text)));
     for (const t of group) {
-      const said = answersInThread(t) ? t.replies.filter((r) => !r.note) : [];
+      const said = underRoot(t, root) ? t.replies.filter((r) => !r.note) : [];
       const answered = said.some((r) => r.isFinal);
       for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.from || answerName(p, t, group), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal);
     }
   }
   rows.sort((a, b) => a.at - b.at);
-  return { rows: rows.slice(-MOST).map(({ who, at, words, progress }) => ({ who, when: lastReplyAt(at), text: words(), progress })), count: summarize(top, replies, (t) => isMine(t, viewer))?.count ?? 0 };
+  return { rows: rows.slice(-MOST).map(({ who, at, words, progress }) => ({ who, when: lastReplyAt(at), text: words(), progress })), count: summarize(top, replies, (t) => isMine(t, viewer), p.id)?.count ?? 0 };
 }
 
 function lastReplyAt(at: number): string {
@@ -841,7 +853,7 @@ function participantFace(p: Project, who: ThreadSummary["who"][number]): HTMLEle
     return el;
   }
   const { turn } = who;
-  const target = state.projects.find((x) => x.id === turn.to);
+  const target = turn.posted ? p : state.projects.find((x) => x.id === turn.to);
   const agent = agentFor(target ?? p, turn, who.agent || undefined);
   const name = who.agent && who.agent !== turn.cook ? who.agent : turn.bot || turn.cook || !target ? turn.label : conciergeName(target);
   const kind = kindOf(agent?.backend);
@@ -882,7 +894,7 @@ export function threadMessages(p: Project, root: string): { top: Node[]; replies
     top: replies.length ? [...top, ...notes] : top,
     replies: rows.sort((a, b) => a.at - b.at).map((r) => r.node),
     notes: [...(replies.length ? [] : notes), ...pendingTurns(p, mine), ...sendingTurns(p, mine)],
-    sum: summarize(first, replies, (t) => isMine(t, viewer)),
+    sum: summarize(first, replies, (t) => isMine(t, viewer), p.id),
   };
 }
 

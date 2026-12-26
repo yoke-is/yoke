@@ -78,3 +78,19 @@ it("shows a project's activity failure from either poll until a read works, with
   await vi.advanceTimersByTimeAsync(15000);
   expect(chat.activityError.size).toBe(0);
 });
+
+it("says a reply can't be checked without Kitchen's own error", async () => {
+  const { chat, startPolling } = await import("./chat");
+  const sent = { type: "sent" as const, id: "m", at: Date.now(), text: "work", to: "p", label: "AD" };
+  chat.threads.set("p", [sent]); chat.threads.set("q", []);
+  app.call.mockImplementation(async (cmd: string) => cmd === "chat_outbox" ? { events: [], errors: [], cursor: 1, full: false }
+    : { events: [], errors: [["m", "command failed: kitchen reports on local: ERR_KITCHEN supervisor unavailable: kitchen p is not open; run kitchen open --resume in /p"]], agent_requests: [], cursor: 1, full: false });
+  startPolling();
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(chat.pollError.get("m")).toBe("This project's agents aren't running");
+  expect(app.call).toHaveBeenCalledWith("log_ui", { line: expect.stringContaining("ERR_KITCHEN supervisor unavailable") });
+  // The same answer again changes nothing on screen, so nothing is drawn.
+  app.render.mockClear();
+  await vi.advanceTimersByTimeAsync(8000);
+  expect(app.render).not.toHaveBeenCalled();
+});
