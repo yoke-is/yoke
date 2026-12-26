@@ -6,7 +6,8 @@
 //! messages, Yoke's notices, schedules and other members' requests never do.
 
 use crate::audit::Entry;
-use std::collections::HashMap;
+use crate::store::Project;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -128,6 +129,35 @@ pub(crate) fn read(app_dir: &Path, project: &str, now: u64) -> io::Result<Activi
     }
     seen.offset += whole as u64;
     Ok(seen.activity(now))
+}
+
+/// Whether a project gets no background work: `quiet`, unless Keep improving is on there.
+pub(crate) fn rests(quiet: bool, improving: bool) -> bool {
+    quiet && !improving
+}
+
+/// The folders on each host that get no background work at `now`, for the checks that run there
+/// (`crate::keep_busy`). A folder another project on that host still works in isn't one, nor is
+/// one whose log can't be read.
+pub(crate) fn resting<'a>(
+    app_dir: &Path,
+    projects: impl IntoIterator<Item = &'a Project>,
+    now: u64,
+) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
+    let (mut resting, mut working) = (BTreeMap::<_, BTreeSet<_>>::new(), BTreeSet::new());
+    for p in projects {
+        let (host, folder) = (p.kitchen.host.as_str(), p.folder.as_str());
+        // The log is read only where it decides.
+        if rests(true, p.improving) && read(app_dir, &p.id, now).is_ok_and(|a| a.quiet) {
+            resting.entry(host).or_default().insert(folder);
+        } else {
+            working.insert((host, folder));
+        }
+    }
+    for (host, folders) in &mut resting {
+        folders.retain(|f| !working.contains(&(*host, *f)));
+    }
+    resting
 }
 
 #[cfg(test)]
@@ -302,6 +332,42 @@ mod tests {
         assert!(!quiet(NOW + 8 * DAY), "a message wakes it at once");
         assert!(!quiet(NOW + 14 * DAY));
         assert!(quiet(NOW + 15 * DAY));
+    }
+
+    #[test]
+    fn a_folder_rests_on_its_host_until_its_person_writes_or_keep_improving_is_on() {
+        let d = tempfile::tempdir().unwrap();
+        let project = |id: &str, host: &str, folder: &str| -> Project {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": id, "folder": folder, "kitchen": {"host": host},
+            }))
+            .unwrap()
+        };
+        let mut all = [
+            project("a", "local", "/a"),
+            project("b", "mini", "/a"),
+            project("c", "mini", "/c"),
+            project("d", "mini", "/c"),
+            project("new", "local", "/new"),
+        ];
+        for id in ["a", "b", "c", "d"] {
+            said(d.path(), id, NOW, "hello", host());
+        }
+        let now = NOW + 8 * DAY;
+        said(d.path(), "d", now, "hello", host());
+        let resting = |all: &[Project]| -> Vec<(String, String)> {
+            resting(d.path(), all, now)
+                .into_iter()
+                .flat_map(|(h, fs)| fs.into_iter().map(move |f| (h.into(), f.into())))
+                .collect()
+        };
+        let pair = |h: &str, f: &str| (h.to_string(), f.to_string());
+        // Not /c, which d still works in, nor /new, which has no log yet.
+        assert_eq!(resting(&all), [pair("local", "/a"), pair("mini", "/a")]);
+        all[0].improving = true;
+        assert_eq!(resting(&all), [pair("mini", "/a")]);
+        said(d.path(), "b", now, "back", host());
+        assert_eq!(resting(&all), []);
     }
 
     #[test]

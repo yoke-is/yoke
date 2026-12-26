@@ -11,7 +11,8 @@
 //! Both read only `bd` and the swarm's status, and exit 0 when they have news, since the swarm
 //! pauses a command schedule after three failures in a row, and say nothing when the Mac has no
 //! room, which a busy Mac would otherwise repeat every 5 minutes; a broken `bd`, `jq` or swarm exits 2,
-//! so a check that can't run isn't silent. Yoke writes them as scripts to each agent Mac
+//! so a check that can't run isn't silent. Neither says anything in a project that gets no
+//! background work now (`resting`). Yoke writes them as scripts to each agent Mac
 //! (`install`); worker setup adds them to a new worker's swarm, and the Concierge's preamble keeps
 //! them on every Mac with one short command (`keep_line`).
 
@@ -106,6 +107,13 @@ id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$
     )
 }
 
+/// What both checks start with: end now in a project whose host has been quiet for a week, which
+/// staffing starts no work in either. The host's Yoke says which in the presence file; without a
+/// fresh one the check goes on.
+fn resting() -> String {
+    format!("if {}; then exit 0; fi\n", crate::presence::resting_here())
+}
+
 /// The script that writes `pull-next.sh`, the two checks and `keep.sh` to `DIR`, each through a
 /// temporary file, so a schedule running meanwhile reads the old file or the new one whole.
 /// `pull-next.sh` goes first, since the idle check names it, and has no prelude: it runs in the
@@ -126,11 +134,11 @@ idle=\"sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"sh \\\"{DIR}/backl
         ("pull-next.sh", format!("{}\n", pull_next())),
         (
             "idle-check.sh",
-            format!("{}{}\n", prelude(1), idle_check("kc")),
+            format!("{}{}{}\n", prelude(1), resting(), idle_check("kc")),
         ),
         (
             "backlog-drain.sh",
-            format!("{}{}\n", prelude(1), drain_check("kc")),
+            format!("{}{}{}\n", prelude(1), resting(), drain_check("kc")),
         ),
         ("keep.sh", keep_sh),
     ] {
@@ -405,6 +413,51 @@ case \"$1 $2\" in 'schedule ls') printf '%s' \"$EXISTING\";; status*) printf '%s
             })
             .collect();
         (out.status.success(), lines)
+    }
+
+    #[test]
+    fn neither_check_tickets_in_a_resting_project_until_the_file_says_otherwise_or_is_old() {
+        let home = home();
+        let folder = home.path().join("it's \"here\"");
+        let other = home.path().join("other");
+        let link = home.path().join("link");
+        for f in [&folder, &other] {
+            std::fs::create_dir(f).unwrap();
+        }
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        let file = home.path().join(".yoke/presence.json");
+        let sent = |at: &std::path::Path| {
+            ["idle-check.sh", "backlog-drain.sh"].map(|f| {
+                let run = format!(
+                    "cd {} && sh \"$HOME/.yoke/keep-busy/{f}\" k1",
+                    sh_quote(&at.display().to_string())
+                );
+                let (ok, out) = sh(&home, &run, "", false);
+                assert!(ok, "{out:?}");
+                out.iter().filter(|l| l[0] == "ticket").count()
+            })
+        };
+        let says = |text: &str, age: u64| {
+            std::fs::write(&file, text).unwrap();
+            let at = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+            let f = std::fs::File::options().write(true).open(&file).unwrap();
+            f.set_modified(at).unwrap();
+        };
+        let resting = |folders: &[&std::path::Path]| {
+            serde_json::json!({"mode": "here", "resting": folders}).to_string()
+        };
+        assert_eq!(sent(&folder), [2, 1], "no file");
+        says(&resting(&[&other, &folder]), 0);
+        assert_eq!(sent(&folder), [0, 0]);
+        assert_eq!(sent(&link), [0, 0], "the folder through a link");
+        says(&resting(&[&other]), 0);
+        assert_eq!(sent(&folder), [2, 1], "only another project rests");
+        says(r#"{"mode":"here"}"#, 0);
+        assert_eq!(sent(&folder), [2, 1], "none rests");
+        says(&resting(&[&folder]), crate::presence::AGENT_STALE_SECS + 30);
+        assert_eq!(sent(&folder), [2, 1], "an old file");
+        says("not json", 0);
+        assert_eq!(sent(&folder), [2, 1], "an unreadable file");
     }
 
     #[test]
