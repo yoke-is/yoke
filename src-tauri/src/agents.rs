@@ -229,7 +229,9 @@ pub fn type_line(
     }
     let screen = screen?;
     let Some(expect) = expectation(&screen.lines, cook) else {
-        return Err(BridgeError::Failed(format!("{cook}'s screen is empty.")));
+        return Err(BridgeError::NotDelivered(format!(
+            "{cook}'s screen is empty."
+        )));
     };
     // `--expect=…` keeps a value that starts with `-` a value.
     b.kitchen_call(
@@ -2001,7 +2003,7 @@ mod tests {
         let p = rig.project(LOCAL, "chef", "/work/chef");
         assert!(matches!(
             type_line(&rig.bridge, &p, "blank", "hi", Typing::Seen),
-            Err(BridgeError::Failed(_))
+            Err(BridgeError::NotDelivered(_))
         ));
         assert!(rig.calls().iter().all(|c| c[0] == "peek"));
     }

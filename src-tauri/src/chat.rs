@@ -1733,10 +1733,12 @@ impl Threads {
                 "This quotes one of your iMessages, so it can't be typed into an agent's session. Press Enter to send it as a message.".into(),
             ));
         }
-        let here = bridge.status(to).map_err(|e| match author.role {
+        // Their room counts the steer unless it certainly wasn't typed.
+        let unsent = |e: BridgeError| match author.role {
             Role::Guest => BridgeError::NotDelivered(e.to_string()),
             _ => e,
-        })?;
+        };
+        let here = bridge.status(to).map_err(unsent)?;
         let Some(agent) = here
             .agents
             .iter()
@@ -1747,7 +1749,7 @@ impl Threads {
                 to.name
             )));
         };
-        let label = crate::agents::cook_label(bridge, to, cook)?;
+        let label = crate::agents::cook_label(bridge, to, cook).map_err(unsent)?;
         // A guest's line is marked once, at its start, so it stays one line.
         if author.role == Role::Guest && text.contains(line_break) {
             return Err(BridgeError::Invalid(format!(

@@ -11594,7 +11594,7 @@ pub(crate) mod tests {
     #[test]
     fn an_owners_steer_is_typed_as_theirs_and_hides_the_hosts_machine_in_errors() {
         let rig = crate::bridge::tests::Rig::with_status(
-            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"busy"}]}"#,
+            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"busy"},{"name":"blank","role":"eng","state":"busy"}]}"#,
         );
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let threads = crate::chat::Threads::new(rig.bridge.store().dir());
@@ -11653,7 +11653,10 @@ pub(crate) mod tests {
         let failed = sous.steer("eng1", "FAILTYPE now", &sam, None).unwrap_err();
         let why = "The owner's Yoke couldn't reach eng1 right now; try again";
         assert_eq!(failed, Undelivered::Unsure(why.into()));
-        // The swarm's agents couldn't be read, so nothing was typed.
+        // Nothing was typed on a blank screen, or when the swarm's agents couldn't be read.
+        let blank = sous.steer("blank", "use v2", &sam, None).unwrap_err();
+        let why_blank = "The owner's Yoke couldn't reach blank right now; try again";
+        assert_eq!(blank, Undelivered::NotSent(why_blank.into()));
         rig.kitchen_cases("  status) exit 1 ;;");
         let unread = sous.steer("eng1", "use v2", &sam, None).unwrap_err();
         assert_eq!(unread, Undelivered::NotSent(why.into()));
