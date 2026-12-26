@@ -80,11 +80,13 @@ export async function passProtectCheck(resource, container, load = loadProtect) 
 }
 
 // The hosted email-code page uses Clerk's browser SDK; it never receives backend credentials.
-export async function beginEmail(clerk, email, { container, load } = {}) {
+/** `existing`: only log in, never start an account for an address no account signs in with. */
+export async function beginEmail(clerk, email, { container, load, existing = false } = {}) {
   let created;
   try { created = await clerk.client.signIn.create({ identifier: email }); }
   catch (error) {
     if (!error?.errors?.some((e) => e.code === 'form_identifier_not_found')) throw error;
+    if (existing) throw new Error('no_account');
     const attempt = await passProtectCheck(await clerk.client.signUp.create({ emailAddress: email }), container, load);
     await attempt.prepareEmailAddressVerification({ strategy: 'email_code' });
     return { kind: 'sign_up', attempt };
@@ -308,6 +310,15 @@ export function mountExistingSession(clerk, config, root = document) {
   if (takeContinue(clerk, next, config)) go(false); else settle(root);
 }
 
+function labelled(root, text, name, attrs = {}) {
+  const label = root.createElement('label'); label.textContent = text;
+  const input = root.createElement('input'); input.name = name; input.required = true;
+  for (const [key, value] of Object.entries(attrs)) input.setAttribute(key, value);
+  label.append(input); return label;
+}
+
+const codeField = (root) => labelled(root, 'Verification code', 'code', { inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: '6' });
+
 export function mountEmailPage(clerk, config, root = document) {
   settle(root);
   const form = root.querySelector('form'), heading = root.querySelector('h1');
@@ -319,12 +330,7 @@ export function mountEmailPage(clerk, config, root = document) {
   if (!signingUp) history.replaceState(history.state, '', location.pathname + location.search);
   const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac, config.web);
   const button = () => form.querySelector('button[type="submit"]');
-  const field = (text, name, attrs = {}) => {
-    const label = root.createElement('label'); label.textContent = text;
-    const input = root.createElement('input'); input.name = name; input.required = true;
-    for (const [key, value] of Object.entries(attrs)) input.setAttribute(key, value);
-    label.append(input); return label;
-  };
+  const field = (...given) => labelled(root, ...given);
   const submit = (label) => { const b = root.createElement('button'); b.type = 'submit'; b.textContent = label; return b; };
   const finish = async (value) => {
     result = value;
@@ -376,7 +382,7 @@ export function mountEmailPage(clerk, config, root = document) {
       } else {
         flow = await beginEmail(clerk, String(data.get('email')).trim(), protect);
         heading.textContent = 'Check your email';
-        form.replaceChildren(field('Verification code', 'code', { inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: '6' }), submit('Continue'));
+        form.replaceChildren(codeField(root), submit('Continue'));
         toggle.textContent = 'Use another email'; form.querySelector('input')?.focus();
       }
     } catch (failure) {
@@ -387,4 +393,102 @@ export function mountEmailPage(clerk, config, root = document) {
       error.textContent = BLOCKED.has(code) ? 'Sign-in is unavailable right now. Try again shortly.' : names ? 'Could not finish signing up. Try again.' : flow ? 'Could not complete sign-in. Check the code and try again.' : 'Could not send a code. Check your email address and try again.';
     } finally { busy = false; if (button()) button().disabled = false; }
   });
+}
+
+const SUPPORT = 'Ask for help at yoke.is/support.';
+
+/** The account an app opened the verify page for, or null when the address names none. */
+export function accountParam(hash) { return /^#(user_[A-Za-z0-9]+)$/.exec(hash)?.[1] ?? null; }
+
+/** Verify an address already on the account, by a code Clerk emails to it. Clerk alone marks it
+ *  verified: the relay is never told. A code typed here, not a link, so that the owner of an address
+ *  someone else put on their account can't verify it for them with one click.
+ *  `account`: who is signed in to the app, which this browser may not be. */
+export function mountVerifyEmail(clerk, account, root = document) {
+  settle(root);
+  const heading = root.querySelector('h1'), error = root.querySelector('[role="alert"]');
+  const protect = { container: root.querySelector('#clerk-protect-check'), existing: true };
+  /** One step: its heading, what it says, its fields and button, and the link under them. */
+  const step = ({ title, text = '', fields = [], label, run, failed, link, follow }) => {
+    heading.textContent = title; error.textContent = text;
+    const previous = root.querySelector('form'), form = previous.cloneNode(false);
+    previous.replaceWith(form);
+    const previousLink = root.querySelector('.switch'), other = previousLink.cloneNode(false);
+    previousLink.replaceWith(other);
+    other.hidden = !link; other.textContent = link ?? '';
+    let busy = false;
+    const doing = async (act, problem) => {
+      if (busy) return;
+      busy = true; error.textContent = '';
+      const button = form.querySelector('button'); if (button) button.disabled = true;
+      try { await act(form); }
+      catch (failure) {
+        const code = errorCode(failure);
+        console.warn('Yoke verify email:', code);
+        error.textContent = code === 'no_account' ? `No Yoke account logs in with that address. ${SUPPORT}` : problem;
+      } finally { busy = false; if (button) button.disabled = false; }
+    };
+    other.addEventListener('click', (event) => { event.preventDefault(); void doing(follow, 'That didn\u2019t work. Try again.'); });
+    form.addEventListener('submit', (event) => { event.preventDefault(); if (form.reportValidity()) void doing(run, failed); });
+    if (!label) return;
+    const button = root.createElement('button'); button.type = 'submit'; button.textContent = label;
+    form.append(...fields, button);
+    form.querySelector('input')?.focus();
+  };
+  const verifiedText = (a) => `${a.emailAddress} is verified. Go back to Yoke and choose Refresh balance in Settings, under Credits.`;
+  const switchAccount = async () => { await clerk.signOut(() => {}); logIn(); };
+
+  function logIn() {
+    step({
+      title: 'Log in to verify your email', fields: [labelled(root, 'Email address', 'email', { type: 'email', autocomplete: 'email' })], label: 'Log in',
+      failed: 'Could not send a code. Check your email address and try again.',
+      run: async (form) => {
+        const flow = await beginEmail(clerk, String(new FormData(form).get('email')).trim(), protect);
+        step({
+          title: 'Check your email', fields: [codeField(root)], label: 'Continue', failed: 'Could not log in. Check the code and try again.',
+          run: async (codes) => {
+            const done = await verifyEmail(flow, String(new FormData(codes).get('code')), protect);
+            if (done.status !== 'complete' || !done.createdSessionId) throw new Error('additional_verification_required');
+            await clerk.setActive({ session: done.createdSessionId });
+            choose();
+          },
+          link: 'Use another email', follow: async () => logIn(),
+        });
+      },
+    });
+  }
+
+  function choose() {
+    const { user } = clerk;
+    if (!user) return logIn();
+    const addresses = user.emailAddresses ?? [];
+    if (account && user.id !== account) {
+      const who = user.primaryEmailAddress?.emailAddress ?? 'another account';
+      return step({ title: 'Use the account you use in Yoke', text: `This browser is logged in as ${who}, which isn\u2019t the account Yoke is using.`, label: 'Use a different account', failed: 'Could not switch accounts. Try again.', run: switchAccount });
+    }
+    // One verified address is what credits need, whichever it is.
+    const verified = addresses.find((a) => a.verification?.status === 'verified');
+    if (verified) return step({ title: 'Your email is verified', text: verifiedText(verified) });
+    const address = addresses.find((a) => a.id === user.primaryEmailAddressId) ?? addresses[0];
+    if (!address) return step({ title: 'No email address to verify', text: `Your Yoke account has no email address. ${SUPPORT}` });
+    const send = async () => {
+      await address.prepareVerification({ strategy: 'email_code' });
+      step({
+        title: 'Check your email', text: `We sent a code to ${address.emailAddress}.`, fields: [codeField(root)], label: 'Verify',
+        failed: 'Could not verify your email. Check the code and try again.',
+        run: async (form) => {
+          const done = await address.attemptVerification({ code: String(new FormData(form).get('code')) });
+          if (done?.verification?.status !== 'verified') throw new Error('not_verified');
+          step({ title: 'Your email is verified', text: verifiedText(address) });
+        },
+        link: 'Send a new code', follow: send,
+      });
+    };
+    step({
+      title: 'Verify your email address', text: `We\u2019ll send a code to ${address.emailAddress}.`, label: 'Send code',
+      failed: 'Could not send a code. Try again in a minute.', run: send, link: 'Use a different account', follow: switchAccount,
+    });
+  }
+
+  choose();
 }

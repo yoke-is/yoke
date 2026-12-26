@@ -46,6 +46,7 @@
 //   code                a Concierge post with inline code and a code block
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
+//   verify-email        credits wait for a verified email address, so Settings, under Credits, offers to verify it
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
 //   doclinks            a Concierge post linking to files in the project's folder: documents, one of them missing, and code by its line
 //   domains             a project on the project server: Share's Domain row lists ibm.com (4 joined), and
@@ -3286,10 +3287,10 @@ mockIPC(async (cmd, args) => {
     }
     case "ai_status": {
       const enabled = localStorage.getItem("yoke-mock-ai") !== "off";
-      const unavailable = params.has("credits-unavailable");
+      const unavailable = params.has("credits-unavailable") || params.has("verify-email");
       const value = Number(localStorage.getItem("yoke-mock-credit-units") ?? (Number(params.get("credits") ?? 100) * 1_000_000));
       const balance = unavailable ? null : Math.max(0, value);
-      return { enabled, active: enabled && balance !== null && balance > 0, balance_units: balance, units_per_credit: 1_000_000, problem: unavailable ? "Credits are unavailable. Try again shortly." : null };
+      return { enabled, active: enabled && balance !== null && balance > 0, balance_units: balance, units_per_credit: 1_000_000, verify_email_url: params.has("verify-email") ? "https://yoke.is/sign-in/verify-email" : null, problem: params.has("verify-email") ? "To use credits, verify your email address in Settings, under Credits." : unavailable ? "Credits are unavailable. Try again shortly." : null };
     }
     case "set_ai_enabled":
       localStorage.setItem("yoke-mock-ai", a.on ? "on" : "off");

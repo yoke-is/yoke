@@ -1350,7 +1350,9 @@ and one that started without it gives them back.
 While Clerk can't be read, or the person has no verified address, routes that would
 start the ledger refuse the request and decide nothing. For no verified address every one of
 them (credits, read-aloud, Memory and deploys) answers 409 `verified_email_required`, and the
-app asks the person to verify one; a banned, locked or unknown user gets the route's ordinary
+app asks the person to verify one at `/sign-in/verify-email#<user id>` on the same relay: Clerk
+emails a code to an address already on the account and marks it verified, and the page says so when
+the browser is logged in to another account than the app. A banned, locked or unknown user gets the route's ordinary
 failure instead. Without `SIGNUP_MAILBOX_KEY`
 they do the same, and the relay logs `sign-up grant refused: SIGNUP_MAILBOX_KEY is not
 set`; deleting an account then still goes ahead, keeping no mark for its mailboxes, and

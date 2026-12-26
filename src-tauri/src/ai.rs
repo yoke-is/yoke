@@ -6,7 +6,7 @@ use std::time::Duration;
 pub const UNITS_PER_CREDIT: u64 = 1_000_000;
 /// Shown when the relay won't start a credit account because it has no verified email address.
 pub(crate) const VERIFY_EMAIL: &str =
-    "To use credits, verify an email address on your Yoke account. For help, go to yoke.is/support.";
+    "To use credits, verify your email address in Settings, under Credits.";
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -16,6 +16,8 @@ pub struct Status {
     pub balance_units: Option<u64>,
     pub units_per_credit: u64,
     pub problem: Option<String>,
+    /// Where to verify the account's email address, when that is what credits wait for.
+    pub verify_email_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -36,6 +38,7 @@ impl Status {
             balance_units,
             units_per_credit: UNITS_PER_CREDIT,
             problem,
+            verify_email_url: None,
         }
     }
 }
@@ -77,10 +80,15 @@ pub(crate) fn refused_for_email(error: ureq::Error) -> bool {
 }
 
 pub fn status(enabled: bool) -> Status {
-    Status::from_balance(
-        enabled,
-        balance(&crate::relay::base(), &crate::relay::clerk_token()),
-    )
+    status_at(enabled, &crate::relay::base(), &crate::relay::clerk_token())
+}
+
+fn status_at(enabled: bool, base: &str, token: &crate::relay::Token) -> Status {
+    let mut status = Status::from_balance(enabled, balance(base, token));
+    if status.problem.as_deref() == Some(VERIFY_EMAIL) {
+        status.verify_email_url = endpoint_for(base, "/sign-in/verify-email").ok();
+    }
+    status
 }
 
 fn balance(base: &str, token: &crate::relay::Token) -> Result<u64, String> {
@@ -240,7 +248,14 @@ mod tests {
             r#"{"error":"verified_email_required"}"#,
             |_| {},
         );
-        assert_eq!(balance(&base, &test_token()), Err(VERIFY_EMAIL.into()));
+        let status = status_at(true, &base, &test_token());
+        assert_eq!(status.problem.as_deref(), Some(VERIFY_EMAIL));
+        assert_eq!(
+            status.verify_email_url,
+            Some(format!("{base}/sign-in/verify-email"))
+        );
+        let base = serve("503 Service Unavailable", "{}", |_| {});
+        assert_eq!(status_at(true, &base, &test_token()).verify_email_url, None);
     }
 
     #[test]
