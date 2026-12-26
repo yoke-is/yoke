@@ -1,0 +1,74 @@
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+
+const HOOK = "scripts/ci/own-mac-job-started.sh";
+const dir = mkdtempSync(join(tmpdir(), "own-mac-hook-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+const ours = { id: 7, full_name: "yoke-is/yoke" };
+const fork = { id: 8, full_name: "someone/yoke" };
+const pull = (repo) => ({ repository: ours, pull_request: { head: { repo } } });
+
+let n = 0;
+/**
+ * Runs the hook as the runner does (`bash -e FILE`, a child of the job's process), then a step marked
+ * `if: always()`. `body` is the event file: an object, raw text, or null for no file.
+ */
+function job(event, body, { repo = "yoke-is/yoke", env = {} } = {}) {
+  const file = join(dir, `event-${n++}.json`);
+  if (body !== null) writeFileSync(file, typeof body === "string" ? body : JSON.stringify(body));
+  const child = spawn("/bin/sh", ["-c", `/bin/bash -e ${HOOK}; echo "hook $?"; echo always-step`], {
+    stdio: ["ignore", "pipe", "inherit"],
+    env: { PATH: "/usr/bin:/bin", GITHUB_REPOSITORY: repo, GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: file, ...env },
+  });
+  let out = "";
+  child.stdout.on("data", (chunk) => (out += chunk));
+  return new Promise((done) => child.on("close", (_code, signal) => done({ out, signal })));
+}
+
+const allowed = { out: "hook 0\nalways-step\n", signal: null };
+async function refused(run, why) {
+  const result = await run;
+  expect(result.signal).toBe("SIGKILL");
+  expect(result.out).toContain("Refused: ");
+  expect(result.out).not.toContain("always-step");
+  if (why) expect(result.out).toContain(`Why: ${why}\n`);
+}
+
+describe.concurrent("the own Mac's guard", { timeout: 20_000 }, () => {
+  it("lets yoke-is/yoke's own jobs start", async () => {
+    expect(await job("pull_request", pull(ours))).toEqual(allowed);
+    for (const event of ["push", "schedule", "workflow_dispatch"]) expect(await job(event, { repository: ours })).toEqual(allowed);
+  });
+
+  it("ends the job, later steps included, for a pull request from a fork", async () => {
+    await refused(job("pull_request", pull(fork)), "a fork");
+    await refused(job("pull_request", pull({ ...fork, full_name: "yoke-is/yoke" })), "a fork");
+    await refused(job("pull_request", pull({ ...fork, id: ours.id })), "a fork");
+    await refused(job("pull_request", pull(null)), "the fork is gone");
+  });
+
+  it("ends a job of any other repository", async () => {
+    await refused(job("push", { repository: fork }, { repo: "someone/yoke" }), "another repository");
+    await refused(job("push", { repository: fork }), "another repository");
+    await refused(job("push", { repository: ours }, { repo: "someone/yoke" }), "another repository");
+  });
+
+  it("ends a job whose event can carry a fork's code without saying so", async () => {
+    const events = ["merge_group", "pull_request_target", "issue_comment", "workflow_run", "push\n"];
+    await Promise.all(events.map((event) => refused(job(event, pull(ours)), "an event that is not allowed")));
+  });
+
+  it("ends a job when the event can't be read", async () => {
+    await refused(job("push", null), "no event file");
+    await Promise.all(["", "{", "[]", "{}"].map((body) => refused(job("push", body))));
+    await refused(job("pull_request", { repository: ours }));
+  });
+
+  it("isn't swayed by Perl settings in the environment", async () => {
+    await refused(job("pull_request", pull(fork), { env: { PERL5OPT: "-Mnonexistent", PERL5LIB: dir } }), "a fork");
+  });
+});
