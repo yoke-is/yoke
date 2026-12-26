@@ -51,7 +51,7 @@ export function aiSettings(call: Call): { element: HTMLElement; dispose: () => v
     } catch {
       if (disposed || current !== revision) return;
       readProblem = CREDITS_UNREADABLE_NOTICE;
-      if (status) status = { ...status, active: false, balance_units: null, problem: readProblem };
+      if (status) status = { ...status, active: false, balance_units: null, problem: readProblem, verify_email_url: null };
     } finally {
       if (!disposed && current === revision) {
         loading = false;

@@ -310,6 +310,15 @@ export function mountExistingSession(clerk, config, root = document) {
   if (takeContinue(clerk, next, config)) go(false); else settle(root);
 }
 
+function labelled(root, text, name, attrs = {}) {
+  const label = root.createElement('label'); label.textContent = text;
+  const input = root.createElement('input'); input.name = name; input.required = true;
+  for (const [key, value] of Object.entries(attrs)) input.setAttribute(key, value);
+  label.append(input); return label;
+}
+
+const codeField = (root) => labelled(root, 'Verification code', 'code', { inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: '6' });
+
 export function mountEmailPage(clerk, config, root = document) {
   settle(root);
   const form = root.querySelector('form'), heading = root.querySelector('h1');
@@ -321,12 +330,7 @@ export function mountEmailPage(clerk, config, root = document) {
   if (!signingUp) history.replaceState(history.state, '', location.pathname + location.search);
   const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac, config.web);
   const button = () => form.querySelector('button[type="submit"]');
-  const field = (text, name, attrs = {}) => {
-    const label = root.createElement('label'); label.textContent = text;
-    const input = root.createElement('input'); input.name = name; input.required = true;
-    for (const [key, value] of Object.entries(attrs)) input.setAttribute(key, value);
-    label.append(input); return label;
-  };
+  const field = (...given) => labelled(root, ...given);
   const submit = (label) => { const b = root.createElement('button'); b.type = 'submit'; b.textContent = label; return b; };
   const finish = async (value) => {
     result = value;
@@ -378,7 +382,7 @@ export function mountEmailPage(clerk, config, root = document) {
       } else {
         flow = await beginEmail(clerk, String(data.get('email')).trim(), protect);
         heading.textContent = 'Check your email';
-        form.replaceChildren(field('Verification code', 'code', { inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: '6' }), submit('Continue'));
+        form.replaceChildren(codeField(root), submit('Continue'));
         toggle.textContent = 'Use another email'; form.querySelector('input')?.focus();
       }
     } catch (failure) {
@@ -404,13 +408,6 @@ export function mountVerifyEmail(clerk, account, root = document) {
   settle(root);
   const heading = root.querySelector('h1'), error = root.querySelector('[role="alert"]');
   const protect = { container: root.querySelector('#clerk-protect-check'), existing: true };
-  const field = (text, attrs) => {
-    const label = root.createElement('label'), input = root.createElement('input');
-    label.textContent = text; input.required = true;
-    for (const [key, value] of Object.entries(attrs)) input.setAttribute(key, value);
-    label.append(input); return label;
-  };
-  const codeField = () => field('Verification code', { name: 'code', inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: '6' });
   /** One step: its heading, what it says, its fields and button, and the link under them. */
   const step = ({ title, text = '', fields = [], label, run, failed, link, follow }) => {
     heading.textContent = title; error.textContent = text;
@@ -443,12 +440,12 @@ export function mountVerifyEmail(clerk, account, root = document) {
 
   function logIn() {
     step({
-      title: 'Log in to verify your email', fields: [field('Email address', { type: 'email', name: 'email', autocomplete: 'email' })], label: 'Log in',
+      title: 'Log in to verify your email', fields: [labelled(root, 'Email address', 'email', { type: 'email', autocomplete: 'email' })], label: 'Log in',
       failed: 'Could not send a code. Check your email address and try again.',
       run: async (form) => {
         const flow = await beginEmail(clerk, String(new FormData(form).get('email')).trim(), protect);
         step({
-          title: 'Check your email', fields: [codeField()], label: 'Continue', failed: 'Could not log in. Check the code and try again.',
+          title: 'Check your email', fields: [codeField(root)], label: 'Continue', failed: 'Could not log in. Check the code and try again.',
           run: async (codes) => {
             const done = await verifyEmail(flow, String(new FormData(codes).get('code')), protect);
             if (done.status !== 'complete' || !done.createdSessionId) throw new Error('additional_verification_required');
@@ -477,7 +474,7 @@ export function mountVerifyEmail(clerk, account, root = document) {
     const send = async () => {
       await address.prepareVerification({ strategy: 'email_code' });
       step({
-        title: 'Check your email', text: `We sent a code to ${address.emailAddress}.`, fields: [codeField()], label: 'Verify',
+        title: 'Check your email', text: `We sent a code to ${address.emailAddress}.`, fields: [codeField(root)], label: 'Verify',
         failed: 'Could not verify your email. Check the code and try again.',
         run: async (form) => {
           const done = await address.attemptVerification({ code: String(new FormData(form).get('code')) });

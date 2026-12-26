@@ -46,6 +46,7 @@
 //   code                a Concierge post with inline code and a code block
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
+//   verify-email        credits wait for a verified email address, so Settings, under Credits, offers to verify it
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
 //   doclinks            a Concierge post linking to files in the project's folder: documents, one of them missing, and code by its line
 //   domains             a project on the project server: Share's Domain row lists ibm.com (4 joined), and
