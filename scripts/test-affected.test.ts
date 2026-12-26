@@ -166,6 +166,13 @@ it("names the changed files it found no test for", () => {
   expect(picked("README.md", "docs/guide.md", "src/cart.ts", "package.json", "src-tauri/src/bin/probe.rs", "relay/src/room.ts", "src-tauri-ios/src/store.rs").untested).toEqual(["README.md"]);
 });
 
+it("checks the self-hosted package when text rules or relay client scripts change", () => {
+  for (const f of ["relay/wrangler.toml", "relay/src/new-client.js", "relay/src/nested/client.js"])
+    expect(picked(f).selfhost, f).toBe(true);
+  for (const f of ["relay/src/room.ts", "relay/test/room.test.ts", "src/cart.ts"])
+    expect(picked(f).selfhost, f).toBe(false);
+});
+
 describe("the browser checks a change may break", () => {
   const opens = "await page.goto(process.env.YOKE_MOCK_URL);";
   const checks: Record<string, string> = {
@@ -228,6 +235,30 @@ describe("on a real checkout", () => {
   }
   const script = fileURLToPath(new URL("./test-affected.mjs", import.meta.url));
   const list = (dir: string, base = "main") => spawnSync("node", [script, "--list", "--base", base], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+
+  it("fails affected checks when the self-hosted package fails, and leaves it out under --ui", () => {
+    const dir = checkout({
+      "package.json": '{"scripts":{"test":"echo ui:"}}',
+      "relay/package.json": '{"scripts":{"test":"echo relay:","test:selfhost":"echo package-refused; exit 7"}}',
+      "relay/wrangler.toml": '[[rules]]\ntype = "Text"\nglobs = ["**/*.html"]\n',
+      "scripts/slot.sh": '#!/bin/sh\nshift\nexec "$@"\n',
+    });
+    for (const folder of ["node_modules", "relay/node_modules"]) mkdirSync(join(dir, folder));
+    write(dir, { "relay/wrangler.toml": '[[rules]]\ntype = "Text"\nglobs = ["**/*.html", "**/new-client.js"]\n' });
+    const run = (...args: string[]) => spawnSync("node", [script, "--base", "main", ...args], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    const bad = run();
+    expect(bad.stdout).toContain("package-refused");
+    expect(bad.stdout).toContain("Failed: self-hosted server");
+    expect(bad.status).toBe(1);
+    const onlyUi = run("--ui");
+    expect(onlyUi.stdout).not.toContain("package-refused");
+    expect(onlyUi.status).toBe(0);
+    write(dir, { "relay/package.json": '{"scripts":{"test":"echo relay:","test:selfhost":"echo package-ok"}}' });
+    const good = run();
+    expect(good.stdout).toContain("package-ok");
+    expect(good.stdout).toContain("Everything picked passed");
+    expect(good.status).toBe(0);
+  }, 60_000);
 
   it("counts committed, staged, unstaged, new and deleted files, and not what main changed since", () => {
     const dir = checkout();
