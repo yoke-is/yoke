@@ -205,8 +205,9 @@ fn asks_whoami(b: &Bench, resume: Option<&str>, answer: &str) -> Result<String, 
 /// The project instructions a bare agent must not be given, and where a runtime looks for them.
 const RULES: &str = "RULES-OF-THE-PROJECT";
 
-/// A bare agent on its caller's system prompt, going on with a conversation that began on the
-/// runtime's own. A runtime whose adapter can't do one of these has to say which.
+/// A bare agent, on the runtime's system prompt and on its caller's, and going on with a
+/// conversation that began on the runtime's. A runtime whose adapter can't do one of these has to
+/// say which.
 fn runs_bare(b: &Bench) -> Result<(), String> {
     for file in [
         "CLAUDE.md",
@@ -218,13 +219,19 @@ fn runs_bare(b: &Bench) -> Result<(), String> {
         std::fs::create_dir_all(path.parent().expect("in a folder")).map_err(text)?;
         std::fs::write(path, RULES).map_err(text)?;
     }
-    let bare = |want: &mut Want| {
-        want.bare = true;
-        want.partial = true;
-        want.system = Some("SYSTEM-OF-THE-CALLER");
+    let system = "SYSTEM-OF-THE-CALLER";
+    let bare = |system: Option<&'static str>| {
+        move |want: &mut Want| {
+            want.bare = true;
+            want.partial = true;
+            want.system = system;
+        }
     };
     if b.adapter.name() == "codex" {
-        let said = b.start_as(None, &[], bare).err().unwrap_or_default();
+        let said = b
+            .start_as(None, &[], bare(Some(system)))
+            .err()
+            .unwrap_or_default();
         let named = ["bare", "system prompt", "partial text"];
         return match named.iter().find(|what| !said.contains(**what)) {
             Some(what) => Err(format!("it didn't say it can't do {what}: {said:?}")),
@@ -241,10 +248,17 @@ fn runs_bare(b: &Bench) -> Result<(), String> {
     let id = a.session.lock().unwrap().clone();
     let id = id.ok_or("it gave no session id")?;
     drop(a);
-    for resume in [None, Some(id.as_str())] {
-        let a = b.start_as(resume, &[], bare)?;
+    let named = [b.folder.join("named.txt"), b.home.join("named.txt")];
+    for file in &named {
+        std::fs::write(file, "WORDS-OF-A-FILE").map_err(text)?;
+    }
+    commit(&b.folder, "SUBJECT-OF-A-COMMIT")?;
+    let id = Some(id.as_str());
+    for (resume, prompt) in [(None, None), (None, Some(system)), (id, Some(system))] {
+        let a = b.start_as(resume, &[], bare(prompt))?;
         b.asked.lock().unwrap().clear();
-        a.live.send("hello").map_err(text)?;
+        let hello = format!("hello @named.txt @{}", named[1].display());
+        a.live.send(&hello).map_err(text)?;
         let mut pieces = String::new();
         a.ends_saying(Outcome::Completed, &mut pieces)?;
         if pieces != "ready" {
@@ -256,14 +270,44 @@ fn runs_bare(b: &Bench) -> Result<(), String> {
         if tools != 0 {
             return Err(format!("it was given {tools} tools"));
         }
-        if !last["system"].to_string().contains("SYSTEM-OF-THE-CALLER") {
+        if prompt.is_some_and(|p| !last["system"].to_string().contains(p)) {
             return Err(format!(
                 "resuming {resume:?}, it ran on another system prompt"
             ));
         }
+        for (what, words) in [
+            ("a file its message named", "WORDS-OF-A-FILE"),
+            ("its folder's git history", "SUBJECT-OF-A-COMMIT"),
+        ] {
+            if last.to_string().contains(words) {
+                return Err(format!("it was given {what}"));
+            }
+        }
         // What a resumed conversation was told before stays in it.
         if resume.is_none() && last.to_string().contains(RULES) {
             return Err("it was given a project's instructions".into());
+        }
+    }
+    Ok(())
+}
+
+/// Make `folder` a git repository with one commit, by nobody and with none of the person's hooks.
+fn commit(folder: &Path, subject: &str) -> Result<(), String> {
+    let who = ["-c", "user.name=check", "-c", "user.email=check@invalid"];
+    for args in [
+        vec!["init", "-q"],
+        vec!["commit", "-q", "--allow-empty", "-m", subject],
+    ] {
+        let ran = Command::new("git")
+            .args(who)
+            .args(args)
+            .current_dir(folder)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .status()
+            .map_err(text)?;
+        if !ran.success() {
+            return Err(format!("git couldn't make the folder's commit: {ran}"));
         }
     }
     Ok(())

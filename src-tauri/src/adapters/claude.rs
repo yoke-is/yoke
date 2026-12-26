@@ -146,9 +146,17 @@ impl Adapter for Claude {
             ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
             ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false"),
         ];
-        if !want.bare {
-            env.push(("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1"));
-        }
+        env.extend(if want.bare {
+            // With no tool at all, Claude Code itself still puts the file a message names as
+            // `@path` into it, from anywhere on the Mac, and the folder's branch and latest
+            // commits into its own system prompt.
+            vec![
+                ("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "1"),
+                ("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1"),
+            ]
+        } else {
+            vec![("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1")]
+        });
         let env = env
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))

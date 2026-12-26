@@ -65,7 +65,8 @@ pub struct Want<'a> {
     /// ([`Event::Call`], [`Live::answer`]). A runtime that can't carry them leaves them out.
     pub tools: &'a [Tool],
     /// Only a conversation: none of the runtime's own tools, and nothing read from `folder`, so
-    /// no project's instructions either. [`Want::tools`] still go with it.
+    /// no project's instructions either, nor a file a message names. [`Want::tools`] still go
+    /// with it.
     pub bare: bool,
     /// The system prompt, in place of the runtime's own. A resumed conversation goes on under
     /// this one, whatever it began with.

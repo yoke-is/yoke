@@ -422,8 +422,17 @@ fn a_bare_claude_code_session_has_no_tools_and_loads_no_project_instructions() {
         .env
         .contains_key("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"));
     assert_eq!(after(&l, "--setting-sources"), Some(""));
+    // What Claude Code would read by itself: a file named as @path, and the folder's git state.
+    let off = [
+        "CLAUDE_CODE_DISABLE_FILE_MENTIONS",
+        "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS",
+    ];
+    for var in off {
+        assert_eq!(l.env.get(var).map(String::as_str), Some("1"), "{var}");
+    }
 
     let l = claude.launch(d.path(), &want()).unwrap();
+    assert!(!off.iter().any(|var| l.env.contains_key(*var)));
     assert_eq!(after(&l, "--tools"), None);
     assert_eq!(after(&l, "--add-dir"), Some("/work"));
 }
