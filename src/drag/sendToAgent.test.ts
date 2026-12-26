@@ -4,7 +4,7 @@ import type { Project } from "../logic";
 
 const app = vi.hoisted(() => ({
   call: vi.fn(), render: vi.fn(), refreshProject: vi.fn(),
-  state: { role: "host", joined: null as unknown, selected: "p", projects: [] as unknown[], mode: { kind: "view" }, view: "board", status: new Map<string, unknown>() },
+  state: { role: "host", joined: [] as unknown[], selected: "p", projects: [] as unknown[], mode: { kind: "view" }, view: "board", status: new Map<string, unknown>() },
 }));
 vi.mock("../app", () => app);
 const channels = vi.hoisted(() => ({ current: "general", agents: null as string[] | null, placed: {} as Record<string, string | null> }));
@@ -23,7 +23,7 @@ let refuse: { kind: string; message: string } | null = null;
 
 beforeEach(() => {
   refuse = null;
-  Object.assign(app.state, { role: "host", joined: null, view: "board", mode: { kind: "view" } });
+  Object.assign(app.state, { role: "host", joined: [], view: "board", mode: { kind: "view" } });
   Object.assign(channels, { current: "general", agents: null, placed: { d1: "c-design", g1: "general", gone: null } });
   app.state.status.set("p", { agents: [agent("dragon", "claude", "idle", "sous"), agent("otter", "codex", "busy"), agent("fern", "claude")] });
   app.call.mockReset().mockImplementation(async (cmd: string, a: { text?: string }) => {
@@ -117,9 +117,9 @@ describe("sending a selection to an agent", () => {
   });
 
   it("isn't offered to a Viewer, nor where no agent is known", async () => {
-    Object.assign(app.state, { joined: { room: "p", access: "viewer" } });
+    Object.assign(app.state, { joined: [{ room: "p", access: "viewer" }] });
     expect(await sender()).toBeUndefined();
-    app.state.joined = null;
+    app.state.joined = [];
     app.state.status.clear();
     expect(await sender()).toBeUndefined();
   });
