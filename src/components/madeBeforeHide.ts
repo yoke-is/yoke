@@ -14,6 +14,7 @@ import { beadLabel } from "../boardLogic";
 import { closeControl, forgetBanner, isClosed } from "./bannerClose";
 import { showInChat } from "./chatView";
 import { pressToMakeAgain } from "./secretLinkButton";
+import { closeThreadLeft } from "../threadOpen";
 
 export interface MadeBefore {
   project: string;
@@ -88,6 +89,7 @@ async function revoke(l: MadeBefore) {
 function makeAgain(l: MadeBefore) {
   const { project, target } = l;
   note = null;
+  closeThreadLeft();
   select(project);
   setMode({ kind: "view" });
   showInChat(project, target.id);

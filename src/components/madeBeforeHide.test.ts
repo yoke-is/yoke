@@ -25,6 +25,7 @@ vi.mock("../context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLEl
 const settle = () => new Promise((r) => setTimeout(r));
 const { madeBeforeBar, forgetMadeBefore } = await import("./madeBeforeHide");
 const { resetClosedBanners } = await import("./bannerClose");
+const { openThread, setThread, setThreadLeft } = await import("../threadOpen");
 const rows = () => [...(madeBeforeBar()?.querySelectorAll(".made-before-row") ?? [])].map((r) => r.textContent);
 const press = (row = 0) => [...madeBeforeBar()!.querySelectorAll(".made-before-row")][row].querySelector("button")!.click();
 
@@ -184,4 +185,24 @@ it("says the message isn't there when its chat never draws it", async () => {
   }
   expect(pressToMakeAgain).not.toHaveBeenCalled();
   expect(madeBeforeBar()!.textContent).toContain("That message isn't in its project's chat now, so its link can't be made again from it. You can revoke it.");
+});
+
+it("closes a thread left open in the chat when Make again goes to the message, and keeps one on screen", async () => {
+  held = [{ ...message, ids_shown: true }];
+  madeBeforeBar();
+  await settle();
+  const makeAgain = (left: boolean) => {
+    // The message's own link button, as the chat draws it, so the wait for it ends at once.
+    document.body.innerHTML = `<button data-focus-key="message-secret-link:p:${message.target.id}"></button>`;
+    setThread("p", "m1");
+    setThreadLeft(left);
+    // Going there draws the chat, and the thread with it.
+    select.mockImplementationOnce(() => setThreadLeft(false));
+    madeBeforeBar()!.querySelector<HTMLButtonElement>(".made-before-again")!.click();
+    return !!openThread("p");
+  };
+  expect(makeAgain(true)).toBe(false);
+  expect(makeAgain(false)).toBe(true);
+  expect(showInChat).toHaveBeenCalledWith("p", message.target.id);
+  expect(pressToMakeAgain).toHaveBeenCalledTimes(2);
 });
