@@ -27,7 +27,7 @@ import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
 import { accountFailure, personEdited, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
 import { typingNow } from "./typing";
-import { needsName, seenByOthers } from "./joinNameLogic";
+import { NAME_NEEDED, needsName, seenByOthers } from "./joinNameLogic";
 import { ALREADY_IN, askJoinName, askingName } from "./components/joinName";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
@@ -341,6 +341,7 @@ async function saveName(name: string): Promise<string | null> {
   try {
     const after = await call<Person>("auth_set_name", { expectedUser: owner, name });
     personEdited(after);
+    if (joinError === NAME_NEEDED && !needsName(after)) joinError = null;
     return needsName(after) ? "Your name couldn't be saved. Try another." : null;
   } catch (e) {
     return accountFailure(e);
@@ -372,8 +373,12 @@ async function joinRoom(invite: string, joined: (room: string) => void, failed: 
       state.mode = { kind: "view" };
       // The invite is used: the start page, if they come back to it, starts over.
       webStep = "choose";
-      linkField().value = "";
-      joinError = null;
+      // Another project's invite may have come to wait in the box meanwhile: that one stays.
+      const waiting = parseInviteLink(linkField().value)?.room.toLowerCase();
+      if (!waiting || waiting === parseInviteLink(invite)?.room.toLowerCase()) {
+        linkField().value = "";
+        joinError = null;
+      }
     }
     const card = cardOf(invite);
     if (card) {

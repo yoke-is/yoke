@@ -283,3 +283,68 @@ it.each(["with nothing else open", "over another project"])("keeps the unused in
   await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>(".web-start-join textarea[name=link]")?.value).toBe(link));
   expect(document.querySelector(".web-start-join .error")?.textContent).toBe(why);
 });
+
+it.each(["by link", "by email"])("leaves another project's waiting invite in the Join form when a join %s finishes, without a reason that no longer holds", async (how) => {
+  vi.resetModules();
+  heard.clear();
+  document.body.innerHTML = '<div id="app"></div>';
+  const first = "b".repeat(32), second = "f".repeat(32);
+  const invite = `https://relay-staging.yoke.is/join/${first}#k=fixture&i=one`, link = `https://relay-staging.yoke.is/join/${second}#k=fixture&i=two`;
+  const room = { room: first, member: "test-member", name: "Sam", connected: true, host_online: true, admitted: true, access: "viewer", removed: false, problem: null, omitted_beads: 0, outbox: [] };
+  const person = { user_id: "test-member", name: "", email: "sam@example.test", org: null, org_name: null };
+  let joined = false;
+  invoke.mockImplementation(async (command: string) => {
+    switch (command) {
+      case "app_mode": return { mode: "guest", rooms: [] };
+      case "list_projects": return joined ? [{ id: first, name: "Garden", folder: "", kitchen: { host: "remote", name: "" }, chief: "" }] : [];
+      case "web_invites": return { invites: how === "by email" && !joined ? [{ project: first, name: "Garden", role: "viewer", host: "Dana" }] : [], failed: false };
+      case "web_resume_join": return how === "by link" ? invite : null;
+      case "web_accept_invite":
+        if (!person.name) throw { kind: "name_needed", message: NAME_NEEDED };
+        joined = true;
+        return room;
+      case "auth_available": return true;
+      case "auth_person": return { ...person };
+      case "auth_set_name": person.name = "Sam"; return { ...person };
+      case "guest_join": joined = true; return room;
+      case "guest_view": return room;
+      case "kitchen_status": return { kitchen_id: "remote", agents: [] };
+      case "chat_history": return [];
+      case "chat_poll":
+      case "chat_outbox": return { events: [], agent_requests: [], cursor: 1, full: true };
+      case "beads_list": return { version: 1, beads: [] };
+      case "dm_conversations": return notInBrowser();
+      default: return null;
+    }
+  });
+  await import("../main");
+  const { state, setMode } = await import("../app");
+  if (how === "by email") {
+    const accept = await vi.waitFor(() => {
+      const b = document.querySelector<HTMLElement>('.web-invites button[aria-label="Join Garden"]');
+      expect(b).not.toBeNull();
+      return b!;
+    });
+    accept.click();
+  }
+  const dialog = await vi.waitFor(() => {
+    const open = document.querySelector<HTMLElement>("dialog.join-name");
+    expect(open).not.toBeNull();
+    return open!;
+  });
+  await vi.waitFor(() => expect(heard.has("guest-forgotten")).toBe(true));
+  heard.get("guest-forgotten")!({ payload: { room: second, why: NAME_NEEDED, link } });
+  dialog.querySelector<HTMLInputElement>("input[name=name]")!.value = "Sam";
+  dialog.querySelector<HTMLInputElement>("input[name=name]")!.dispatchEvent(new Event("input", { bubbles: true }));
+  dialog.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(state.selected).toBe(first));
+  setMode({ kind: "add" });
+  const choice = await vi.waitFor(() => {
+    const b = [...document.querySelectorAll<HTMLElement>(".web-choice")].find((x) => x.textContent?.startsWith("Join project"));
+    expect(b).toBeDefined();
+    return b!;
+  });
+  choice.click();
+  expect(document.querySelector<HTMLTextAreaElement>(".web-start-join textarea[name=link]")?.value).toBe(link);
+  expect(document.querySelector(".web-start-join .error")).toBeNull();
+});
