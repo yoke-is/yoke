@@ -22,7 +22,8 @@ export interface UsageLimitBanner extends LimitBanner {
   plan?: string;
   /** What the person can do. Without its countdown, which `resets` carries. */
   action?: string;
-  /** When the limit `action` is about resets, if that is known. */
+  /** The nearly full limit that resets last (monthly spend counts as last), with its reset time if
+   *  that is known. */
   resets?: string;
   /** The account whose agents the plan would move, when it names somewhere to move them. */
   moveFrom?: string;
