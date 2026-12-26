@@ -169,6 +169,17 @@ pub struct LinkView {
     pub sending: bool,
 }
 
+impl LinkView {
+    /// Whether this link, as it stands, is the one asked for: for that audience, hiding what was
+    /// asked, with nothing about it unconfirmed or left from before Hide did all it does now.
+    pub fn is_as_asked(&self, visibility: Visibility, hide: bool) -> bool {
+        self.visibility == visibility
+            && self.pending.is_none()
+            && (visibility == Visibility::Members
+                || (self.hide == hide && !self.made_before && !self.ids_shown))
+    }
+}
+
 /// A link for anyone that still shows its item's original text, for the host to revoke.
 #[derive(Serialize)]
 pub struct MadeBefore {
@@ -1665,7 +1676,7 @@ mod tests {
             }
         });
         let room = crate::room::new_room(PROJECT, &base, ROOM, "org_test", 0);
-        let api = Api::with_token(&room, Arc::new(|| Ok("host-token".into())));
+        let api = Api::with_token(&room, Arc::new(|_| Ok("host-token".into())));
         (room, api, received)
     }
 
@@ -2389,7 +2400,7 @@ mod tests {
                 .unwrap();
             let _ = incoming(&requests);
         }
-        let token: Token = Arc::new(|| Ok("host-token".into()));
+        let token: Token = Arc::new(|_| Ok("host-token".into()));
         assert!(store
             .forget_project(PROJECT, "https://elsewhere.test", &token, "none")
             .is_err());
@@ -2433,7 +2444,7 @@ mod tests {
             }
         });
         let links = crate::room::new_room(PROJECT, &own.relay, LINKS_ROOM, "org_test", 0);
-        let token: Token = Arc::new(|| Ok("host-token".into()));
+        let token: Token = Arc::new(|_| Ok("host-token".into()));
         let store = Shares::new(dir.path().into());
         for (room, kind) in [(&own, Kind::Task), (&links, Kind::Epic)] {
             let (target, snapshot) = item(kind, CONTENT);
@@ -2491,7 +2502,7 @@ mod tests {
             _ => reply("404 Not Found", r#"{"error":"not_found"}"#),
         }
         });
-        let token: Token = Arc::new(|| Ok("host-token".into()));
+        let token: Token = Arc::new(|_| Ok("host-token".into()));
         let store = Shares::new(dir.path().into());
         let (target, snapshot) = item(Kind::Task, CONTENT);
         store
@@ -2858,7 +2869,7 @@ mod tests {
         let during_auth = Arc::clone(&stopped);
         let api = Api::with_token(
             &room,
-            Arc::new(move || {
+            Arc::new(move |_| {
                 during_auth.store(true, SeqCst);
                 Ok("host-token".into())
             }),
