@@ -772,15 +772,22 @@ function fenceTail(line: string): { quote: string; after: string } {
   return { quote, after };
 }
 
+/** What an opening fence can name that goes with it. Anything else there may be code joined onto its line. */
+const LANGUAGES = new Set("bash c cpp cs csharp css diff go graphql html ini java javascript js json jsonc jsx kotlin kt lua markdown md objc php plaintext powershell py python r rb rs ruby rust scss sh shell sql swift text toml ts tsx txt typescript xml yaml yml zsh".split(" "));
+
 function toggleFence(text: string, start: number, end: number): DraftEdit | null {
   const spans = formatSpans(text);
   const on = spans.find((s) => s.kind === "fence" && covers(s, { start, end }));
   if (on) {
     const last = on.close ? text.lastIndexOf("\n", on.end - 1) : on.end;
-    const first = Math.min(on.start + on.open, last);
+    const line = text.slice(on.start, Math.min(on.start + on.open, last));
+    const [, lead, fence, joined] = /^(.*?)((?:`{3,}|~{3,})[ \t]*)(.*)/.exec(line) ?? ["", "", "", ""];
+    const code = joined.trim() && !LANGUAGES.has(joined.trim().toLowerCase());
+    const first = on.start + (code ? lead.length + fence.length : line.length);
+    const kept = code ? lead : "";
     const { quote, after } = fenceTail(on.close ? text.slice(last + 1, on.end) : "");
-    const insert = text.slice(first, last) + (after ? `\n${quote}${after}` : "");
-    const put = (n: number) => on.start + (after && n > last ? insert.length - Math.min(after.length, on.end - n) : Math.max(0, Math.min(last - first, n - first)));
+    const insert = kept + text.slice(first, last) + (after ? `\n${quote}${after}` : "");
+    const put = (n: number) => on.start + (after && n > last ? insert.length - Math.min(after.length, on.end - n) : kept.length + Math.max(0, Math.min(last - first, n - first)));
     return { start: on.start, end: on.end, insert, from: put(start), to: put(end) };
   }
   // A block the selection cuts through goes in whole: half of its fence would close this one.

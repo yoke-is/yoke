@@ -648,6 +648,14 @@ describe("a code block", () => {
     expect(press("a\nb [c]\nd", "fence")).toBe("a\n```\nb [c]\n```\nd");
     expect(press("a\n```\nb [c]\n```\nd", "fence")).toBe("a\nb [c]\nd");
     expect(press("```ts\nb|", "fence")).toBe("b|");
+    // Code joined onto the opening line is code, and only a language's name goes with the fence.
+    expect(press("```|npm ci\n```", "fence")).toBe("|npm ci");
+    expect(press("```|deploy.sh\n```", "fence")).toBe("|deploy.sh");
+    expect(press("```npm ci\nnpm te|st\n```", "fence")).toBe("npm ci\nnpm te|st");
+    expect(press("[```npm ci\nnpm test\n```]", "fence")).toBe("[npm ci\nnpm test]");
+    expect(press("a\n```npm c|i\nnpm test", "fence")).toBe("a\nnpm c|i\nnpm test");
+    expect(press("> ```npm ci\n> npm test|\n> ```", "fence")).toBe("> npm ci\n> npm test|");
+    expect(press("~~~ JSON\n{}|\n~~~", "fence")).toBe("{}|");
     // Words typed right after the closing fence stay.
     expect(press("```\nb\n```docs|", "fence")).toBe("b\ndocs|");
     expect(press("> ```\n> b|\n> ``` docs", "fence")).toBe("> b|\n> docs");

@@ -659,14 +659,17 @@ const UNDERSCORES = /(?<![\p{L}\p{N}_])_+(?=\S)|(?<=\S)_+(?![\p{L}\p{N}_])/gu;
 export function addressedCook(text: string, cooks: readonly Cook[]): Cook | undefined {
   const prose = mentionSource(text).replace(/\0+/g, " ").replace(EMPHASIS, "");
   // An underscore can be a mark or the name's own.
-  const read = [prose, prose.replace(UNDERSCORES, "")];
+  return spokenTo(prose, cooks) ?? spokenTo(prose.replace(UNDERSCORES, ""), cooks);
+}
+
+function spokenTo(prose: string, cooks: readonly Cook[]): Cook | undefined {
   for (const cook of cooks) {
     for (const said of new Set([cook.name, cook.label])) {
       if (!said || /\s/.test(said)) continue;
       const name = said.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const opens = new RegExp(String.raw`^\s*(?:${GREETING_WORD}[,!]?\s+)?${name}(?:\s*[,:!—–]|\s+-\s|\s+${ASKING}\b)`, "iu");
       const closes = new RegExp(String.raw`,\s*${name}\s*[?.!]*\s*$`, "iu");
-      if (read.some((words) => opens.test(words) || closes.test(words))) return cook;
+      if (opens.test(prose) || closes.test(prose)) return cook;
     }
   }
   return undefined;
