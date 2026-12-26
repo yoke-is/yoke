@@ -1767,6 +1767,82 @@ export const SCENES = {
       return { selector: '.keep-improving-settings', pad: 24 };
     },
   },
+  'choose-option': {
+    alt: 'Two pictures offered as options in a thread, with Option B chosen',
+    query: 'media&calm&silent=1&update=none',
+    steps: [
+      { text: 'Point at the option you want and press the check mark. Your latest choice stays marked.', at: '.thread-panel .message-media:has(img[alt="Option B"]) [aria-label="Choose option B"]' },
+      { text: 'Or press Annotate to draw on it. Your reply names that option too.', at: '.thread-panel .message-media:has(img[alt="Option B"]) [aria-label="Annotate"]' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      await page.locator('main.chat .thread-bar').last().click();
+      const panel = page.locator('.thread-panel');
+      const b = panel.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first();
+      // Option B came in a progress update, which folds into one line once the answer is in.
+      await panel.locator('.chat-fold', { has: page.locator('img[alt="Option B"]') }).locator('.chat-fold-line').click();
+      await b.scrollIntoViewIfNeeded();
+      await b.hover();
+      await b.getByRole('button', { name: 'Choose option B' }).click();
+      await panel.locator('.msg.me', { hasText: 'Option B' }).last().waitFor();
+      await panel.locator('[aria-label="Choose option B"][aria-pressed="true"]').first().waitFor();
+      await b.scrollIntoViewIfNeeded();
+      await b.hover();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'keep-your-place': {
+    alt: 'The Board after coming back to it, with the same card open and an unsent message in its box',
+    query: 'calm&signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'Come back to the Board, and the card you had open is open.', at: '.drawer .task-title' },
+      { text: 'The message you hadn’t sent is still in its box.', at: '.drawer .task-compose .vc-text' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'board');
+      await page.locator('main.board .card:not(.epic-card)').first().click();
+      const words = page.locator('.drawer .task-compose .vc-text');
+      await words.fill('Before you merge this, can you check it on a small screen?');
+      await view(page, 'chat');
+      await page.locator('.vc-box .vc-text').waitFor();
+      await view(page, 'board');
+      await words.waitFor();
+      await settled(page, '.drawer .task-compose');
+      if (!(await words.evaluate((box) => box.value)).startsWith('Before you merge')) throw Error('The unsent message is gone');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'epic-deploy': {
+    alt: 'An epic’s Deploy section, with the project’s previews to choose from and a deploy button',
+    query: 'site=several&epics=1&signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'Choose which preview this epic goes to.', at: '.drawer .epic-deploy-section select.epic-deploy-target' },
+      { text: 'Read who can open it and what it costs, then deploy.', at: '.drawer .epic-deploy-section button.epic-deploy' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'board');
+      await page.locator('main.board .lane .card.epic-card').first().click();
+      const section = page.locator('.drawer .epic-deploy-section');
+      await section.locator('button.epic-deploy:not([disabled])').waitFor();
+      await settled(page, '.drawer .epic-deploy-section');
+      return { selector: '.drawer .epic-deploy-section', pad: 24 };
+    },
+  },
+  'paired-macs': {
+    alt: 'Paired Macs in Settings, with this Mac first and two others',
+    query: 'signedin=1&nodemacs=paired&silent=1&update=none',
+    steps: [
+      { text: 'Each Mac shows whether it’s online, or when it was last seen.', at: '.your-macs-section .your-macs li:nth-child(3) .your-macs-status' },
+      { text: 'Unpair the Mac you’re using here.', at: '.your-macs-section .your-macs-unpair' },
+    ],
+    run: async ({ page }) => {
+      await settings(page, 'Paired Macs');
+      await page.locator('.your-macs-section .your-macs li').nth(2).waitFor();
+      return { selector: '.your-macs-section', pad: 24 };
+    },
+  },
   'several-shared-projects': {
     alt: 'The project list with two projects shared by other people, the second just joined',
     query: 'joined=1&invite=2&signedin=1&silent=1&relay=up&update=none',
