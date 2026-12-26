@@ -12,6 +12,10 @@ it("matches titles, display and canonical ids, project context and accented name
   expect(paletteMatches(entries, "cafe")[0].id).toBe("p");
   expect(paletteMatches(entries, "missing")).toEqual([]);
 });
+it.each(["yoke-abc", "task-abc"])("ranks exact identifier %s ahead of child identifiers", (query) => {
+  const task = (id: string): PaletteEntry => ({ id, label: "Work", detail: "", identifiers: [id, id.replace("yoke-", "task-")], target: { kind: "task", project: "p", task: id } });
+  expect(paletteMatches([task("yoke-abc.1"), task("yoke-abc.2"), task("yoke-abc.3"), task("yoke-abc")], query).map((e) => e.id)).toEqual(["yoke-abc", "yoke-abc.1", "yoke-abc.2", "yoke-abc.3"]);
+});
 it("groups all destinations and never truncates matching tasks", () => {
   expect(paletteMatches(entries, "").map(e => e.id)).toEqual(["p", "t", "a"]);
   const tasks = Array.from({ length: 120 }, (_, i) => ({ ...entries[2], id: String(i) }));
@@ -76,3 +80,8 @@ it("groups ranked matches by kind, each kind where its best match ranks, keeping
   expect(byKind([])).toEqual([]);
 });
 
+it("shows a message's words without its heading, quote and bold marks", () => {
+  const events: ChatEvent[] = [{ type: "sent", id: "m1", at: 1, text: "## Testing (ignore)\n> **A. The agent** waits, see https://x.test/a", to: "p", label: "AP" }];
+  const [hit] = messageMatches([{ id: "p" }], new Map([["p", events]]), "x.test agent");
+  expect(hit.text).toBe("Testing (ignore) A. The agent waits, see https://x.test/a");
+});

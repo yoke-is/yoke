@@ -29,8 +29,10 @@ try {
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
     const line = page.locator('main.inbox .inbox-sum');
-    await line.getByRole('button', { name: 'Only you can do 93' }).waitFor();
-    await line.getByRole('button', { name: 'New in your threads 4' }).waitFor();
+    // Each part loads on its own, the tasks last: measured before all four are in, the list is short.
+    for (const part of ['Only you can do 93', 'Tasks that need you 21', 'Projects that need you 2', 'New in your threads 4']) {
+      await line.getByRole('button', { name: part }).waitFor();
+    }
 
     const seen = await page.evaluate(() => ({
       badge: document.querySelector('.inbox-badge').textContent,
@@ -57,12 +59,12 @@ try {
 
     for (const name of ['New in your threads', 'Only you can do']) {
       await line.getByRole('button', { name }).click();
-      const heading = page.locator(`main.inbox section[aria-label="${name}"] h2`);
-      const where = await heading.evaluate((h) => {
+      const where = await page.evaluate((name) => {
+        const h = document.querySelector(`main.inbox section[aria-label="${name}"] h2`);
         const r = h.getBoundingClientRect();
         const hit = document.elementFromPoint(r.left + 30, r.top + r.height / 2);
         return { shown: r.top >= 0 && r.bottom <= innerHeight && h.contains(hit), collapsed: h.parentElement.classList.contains('collapsed') };
-      });
+      }, name);
       assert.deepEqual(where, { shown: true, collapsed: false }, name);
       await page.screenshot({ path: `${out}/inbox-sum-${width}-${name.split(' ')[0].toLowerCase()}.png` });
     }

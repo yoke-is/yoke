@@ -16,5 +16,13 @@
   {"name": "three = of padding stays text", "text": "![A](data:image/png;base64,aGVsbG8===)", "drawn": []},
   {"name": "padding alone stays text", "text": "![A](data:image/png;base64,=)", "drawn": []},
   {"name": "an empty base64 body stays text", "text": "![A](data:image/png;base64,)", "drawn": []},
-  {"name": "= in the middle of the body stays text", "text": "![A](data:image/png;base64,aGVs=bG8=)", "drawn": []}
+  {"name": "= in the middle of the body stays text", "text": "![A](data:image/png;base64,aGVs=bG8=)", "drawn": []},
+  {"name": "U+FEFF before an image keeps it text", "text": "See\n\ufeff![A](data:image/png;base64,aGVsbG8=)\nEnd", "drawn": []},
+  {"name": "U+FEFF after an image keeps it text", "text": "![A](data:image/png;base64,aGVsbG8=)\ufeff", "drawn": []},
+  {"name": "U+0085 around an image is white space", "text": "See\n\u0085![A](data:image/png;base64,aGVsbG8=)\u0085\nEnd", "drawn": ["A"]},
+  {"name": "U+FEFF before a fence's marks opens none", "text": "\ufeff```\n![A](data:image/png;base64,aGVsbG8=)", "drawn": ["A"]},
+  {"name": "U+0085 before a fence's marks still opens it", "text": "\u0085```\n![A](data:image/png;base64,aGVsbG8=)\n```\n![B](data:image/png;base64,aGVsbG8=)", "drawn": ["B"]},
+  {"name": "U+FEFF before a fence's closing marks leaves it open", "text": "```\n![A](data:image/png;base64,aGVsbG8=)\n\ufeff```\n![B](data:image/png;base64,aGVsbG8=)", "drawn": []},
+  {"name": "U+0085 before a fence's closing marks closes it", "text": "```\n![A](data:image/png;base64,aGVsbG8=)\n\u0085```\n![B](data:image/png;base64,aGVsbG8=)", "drawn": ["B"]},
+  {"name": "a no-break space before an image is white space", "text": "\u00a0![A](data:image/png;base64,aGVsbG8=)", "drawn": ["A"]}
 ]

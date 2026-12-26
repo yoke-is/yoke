@@ -61,7 +61,7 @@ describe("a screenshot sent in chat", () => {
     openChatScreenshot(project, "m1", screenshot, opener);
 
     expect(pngViewerActions).toHaveBeenCalledWith(screenshot.name, expect.any(Function));
-    expect(openViewer).toHaveBeenCalledWith(screenshot, opener, pngViewerActions.mock.results[0].value);
+    expect(openViewer).toHaveBeenCalledWith(screenshot, opener, pngViewerActions.mock.results[0].value, null);
     expect(openPopover).not.toHaveBeenCalled();
     expect(call).not.toHaveBeenCalled();
   });
@@ -79,7 +79,7 @@ describe("a screenshot sent in chat", () => {
       openChatScreenshot(project, "m1", jpeg, opener);
       await vi.waitFor(() => expect(openViewer).toHaveBeenCalled());
       expect(pngViewerActions).toHaveBeenCalledWith(screenshot.name, expect.any(Function));
-      expect(openViewer).toHaveBeenCalledWith(screenshot, opener, pngViewerActions.mock.results[0].value);
+      expect(openViewer).toHaveBeenCalledWith(screenshot, opener, pngViewerActions.mock.results[0].value, null);
       expect(await invokeChat()("What is this?")).toBe(`What is this?\n\n![Screenshot](${jpeg.picture})`);
       expect(call).not.toHaveBeenCalled();
     } finally {
