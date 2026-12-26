@@ -9,6 +9,7 @@
 /* After .caret: the closed pill is a .caret too, and takes the pill's padding and corners. */
 .agent .agent-pill { display: inline-flex; align-items: center; gap: 3px; min-width: 0; padding: 2px 8px 2px 5px; border-radius: 6px; background: transparent; color: inherit; }
 .agent .caret.agent-pill { flex: 0 1 auto; color: inherit; }
+.agent .caret.agent-pill:has(+ .task-pill) { flex: none; }
 .agent .caret > svg { flex: none; width: 14px; height: 14px; color: var(--muted); transition: transform 0.12s; }
 .agent .caret[aria-expanded="true"] > svg { transform: rotate(90deg); }
 .agent .kind { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; color: var(--idle); }
