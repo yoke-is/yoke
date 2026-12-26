@@ -46,14 +46,14 @@ const SEALED_BYTES: usize = 1 << 20;
 /// The relay's limit on a frame body, as sealed and encoded.
 const BODY_MAX: usize = 256 * 1024;
 /// The first joined room's file, the only one an older Yoke reads.
-const FILE: &str = "guest.json";
+pub(crate) const FILE: &str = "guest.json";
 /// Where each further joined room is kept, as `<room>.json`.
-const MORE: &str = "guest-rooms";
+pub(crate) const MORE: &str = "guest-rooms";
 /// The folder for older copies of a joined room, from when it couldn't be opened and was joined
 /// again. Nothing opens these; leaving the project deletes them.
-const UNOPENED: &str = "guest-unopened";
+pub(crate) const UNOPENED: &str = "guest-unopened";
 /// Where hosting puts a first room that couldn't be opened (`Guest::choose_host`).
-const UNREADABLE: &str = "guest.unreadable.json";
+pub(crate) const UNREADABLE: &str = "guest.unreadable.json";
 const PING_EVERY: Duration = Duration::from_secs(20);
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
@@ -13942,6 +13942,53 @@ pub(crate) mod tests {
             .unwrap();
         assert!(h.approve("m1", &id, &sous).1.is_err());
         assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_message_held_in_a_private_channel_is_refused_once_it_was_opened_and_is_for_others() {
+        let why = "That channel is gone. Choose another one.";
+        // The Owner presses Approve, or the project starts letting everyone's messages through.
+        for by_hand in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, plans) = private_channel(d.path(), &["m1"]);
+            let host_dir = d.path().join("host");
+            let (mut seq, mut sent) = (0, 0);
+            for f in delivered_to(h.broadcast(&[]), "m1", &mut seq) {
+                g.on_frame(f, Instant::now());
+            }
+            g.queue_for("just us", None, None, None, Some(&plans))
+                .unwrap();
+            let (id, f) = g.unacked().remove(0);
+            let sous = FakeSous::default();
+            h.room.auto_approve = false;
+            h.on_frame(relayed(vec![f], "m1", &mut sent).remove(0), &sous, &sam());
+            assert!(h.room.held[0].in_private);
+
+            for people in [None, Some(vec!["m2".into()])] {
+                crate::channels::set_people(&host_dir, "P", &plans, people, "Dan").unwrap();
+            }
+            let out = if by_hand {
+                let (out, result) = h.approve("m1", &id, &sous);
+                let told = result.unwrap_err();
+                assert!(told.contains(why), "the Owner is told why: {told}");
+                out
+            } else {
+                h.room.auto_approve = true;
+                h.release_passing(&sous)
+            };
+            assert!(sous.sent.borrow().is_empty(), "no agent got it");
+            let placed = crate::channels::view(&host_dir, "P").unwrap().placed;
+            assert!(placed.is_empty(), "it is in no channel: {placed:?}");
+            assert!(h.room.held.is_empty(), "nothing goes later");
+            for f in delivered_to(out, "m1", &mut seq) {
+                g.on_frame(f, Instant::now());
+            }
+            let ack = &g.j.outbox.last().unwrap().ack;
+            assert!(
+                matches!(ack, Some(Ack::Failed { error } | Ack::Refused { error }) if error == why),
+                "its writer hears why: {ack:?}"
+            );
+        }
     }
 
     #[test]

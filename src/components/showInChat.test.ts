@@ -81,6 +81,17 @@ describe("showing a message from a card", () => {
     }
   });
 
+  it("leaves the page it was pressed on, such as a person's in People", async () => {
+    const { showInChat } = await import("./chatView");
+    app.setView.mockClear();
+    app.state.mode = { kind: "people" };
+    // The chat is drawn only outside People, so the page is left before it is asked for.
+    app.setView.mockImplementationOnce(() => expect(app.state.mode).toEqual({ kind: "view" }));
+    showInChat("p", "m1");
+    expect(app.setView).toHaveBeenCalledWith("chat");
+    expect(app.state.mode).toEqual({ kind: "view" });
+  });
+
   it("holds a jump until the project's channels are read, then opens the message's channel", async () => {
     const { chat } = await import("../chat");
     const { chatView, showInChat } = await import("./chatView");

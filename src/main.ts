@@ -15,7 +15,7 @@ import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut, guestWin
 import { browserGuest } from "./platform";
 import { startTheme } from "./theme";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
-import { button, h, keepingFocus, mount } from "./dom";
+import { button, focusKeyed, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
 import { agentsPanel, agentsPanelOpener, foldedRestarts } from "./components/agentsPanel";
@@ -116,6 +116,7 @@ function guestPaneButton(pane: GuestPane, target: HTMLElement) {
       render();
     }, "guest-pane-toggle");
     toggle.setAttribute("aria-controls", target.id);
+    focusKeyed(toggle, `guest-${pane}`);
     guestPaneButtons.set(pane, toggle);
   }
   toggle.setAttribute("aria-expanded", String(guestPane === pane));
@@ -310,9 +311,9 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   guestRoute = route;
   const nav = compact ? sidebar((go) => {
     dismissGuestProjects();
-    // Project and Library navigation render synchronously before focus returns to the header.
-    go();
+    // The drawer closes, so focus goes to the header's button; what `go` opens (a dialog) can take it from there.
     focusGuestPane("projects");
+    go();
   }, dismissGuestProjects, true) : settled(parts, "sidebar", came, sidebar());
   // The fold's button is part of the bar before it is compared with the last draw's.
   const freshBar = toolbar();
