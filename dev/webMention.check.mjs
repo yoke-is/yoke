@@ -51,7 +51,7 @@ try {
     const { noteThread } = await import('/src/attention.ts');
     const { viewerIn } = await import('/src/role.ts');
     const { selfHandles } = await import('/src/components/chatView.ts');
-    const thread = state.joined?.room ?? state.selected;
+    const thread = state.joined[0]?.room ?? state.selected;
     const project = state.projects.find((p) => p.id === thread);
     const handle = selfHandles(project)[0];
     const text = `@${handle.replace(/^@/, '')} can you check the launch copy before noon?`;
