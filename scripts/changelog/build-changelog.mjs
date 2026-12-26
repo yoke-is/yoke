@@ -172,7 +172,8 @@ export function runInEmptyFolder(bin, args, { input, env, timeout = 300_000 }) {
       resolve({ status: ran ? err?.code ?? 0 : null, error, stdout, stderr });
     });
     // Its own timer: told to stop, a command can still exit with a status, even 0, which hides that it was late.
-    const timer = setTimeout(() => { late = true; child.kill(); }, timeout);
+    // Its output is closed too, or a process it started could hold that open and keep this waiting.
+    const timer = setTimeout(() => { late = true; child.stdout.destroy(); child.stderr.destroy(); child.kill(); }, timeout);
     // A command that ends before it has read its input breaks the pipe; its own exit says why.
     child.stdin.on("error", () => {});
     child.stdin.end(input);

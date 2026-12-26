@@ -280,6 +280,12 @@ process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ 
     const { status, error } = await runInEmptyFolder(process.execPath, ["-e", stays], { input: "", env: process.env, timeout: 1500 });
     expect({ status, said: error.message }).toEqual({ status: null, said: "no answer after 1.5 s" });
   });
+  it("doesn't wait for a late command's own child, which still holds its output open", async () => {
+    const start = Date.now();
+    const { error } = await runInEmptyFolder("sh", ["-c", "sleep 25 & wait"], { input: "", env: process.env, timeout: 500 });
+    expect(error.message).toBe("no answer after 0.5 s");
+    expect(Date.now() - start).toBeLessThan(15_000);
+  });
   it("removes it when the run is stopped during a call", async () => {
     const { bin, temp } = alone();
     const repo = join(dirname(bin), "repo");
