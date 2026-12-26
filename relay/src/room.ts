@@ -306,6 +306,10 @@ const JOIN_REQUESTS_TABLE =
 /** Always empty: a room that has it keeps nobody's details in `people` but its creator's and members'.
  *  A table, since looking for one on each wake reads no row. */
 const UNJOINED_DROPPED_TABLE = "CREATE TABLE IF NOT EXISTS unjoined_dropped (id TEXT PRIMARY KEY)";
+/** A relay from before joins had ids, back after a rollback, writes a join of someone already in and
+ *  leaves their old id. This runs in storage whichever relay is on, and drops an id the join didn't replace. */
+const MEMBERSHIP_TRIGGER = `CREATE TRIGGER IF NOT EXISTS membership_per_join AFTER UPDATE OF invite ON members
+  WHEN NEW.membership IS OLD.membership BEGIN UPDATE members SET membership = NULL WHERE id = NEW.id; END`;
 
 /** The unpadded base64url envelope holds a 12-byte nonce, ciphertext and a 16-byte tag. */
 function sealedItem(value: unknown): value is string {
@@ -349,7 +353,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Brings a room made by an older relay up to this schema: the invite expiry index, the
    *  invites' and members' `role` columns, the invites' `reusable` and `created` columns, the
-   *  members' `invite`, `domain` and `came` columns and the invite index, the people's `photo`, `issuer` and
+   *  members' `invite`, `domain`, `came` and `membership` columns and the invite index, the people's `photo`, `issuer` and
    *  `addresses` columns, the `removed` and `domains` tables, the frame backlog, and the key rows and epoch announcements.
    *  Drops the details an older relay kept of people who never joined. */
   private upgrade() {
@@ -368,11 +372,13 @@ export class Room extends DurableObject<RoomEnv> {
       ["people", "addresses", "TEXT NOT NULL DEFAULT '[]'"],
       ["members", "domain", "TEXT"],
       ["members", "came", "TEXT"],
+      ["members", "membership", "TEXT"],
     ];
     for (const [t, col, type] of added) {
       if (!this.has(`SELECT ${col} FROM ${t} LIMIT 0`)) this.sql.exec(`ALTER TABLE ${t} ADD COLUMN ${col} ${type}`);
     }
     this.sql.exec("CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite)");
+    this.sql.exec(MEMBERSHIP_TRIGGER);
     this.sql.exec("CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY)");
     this.sql.exec(ITEM_SHARES_TABLE);
     if (!this.has("SELECT preview FROM item_shares LIMIT 0")) this.sql.exec("ALTER TABLE item_shares ADD COLUMN preview TEXT");
@@ -504,8 +510,9 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', reusable INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires);
-      CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', invite TEXT, domain TEXT, came TEXT);
+      CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', invite TEXT, domain TEXT, came TEXT, membership TEXT);
       CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite);
+      ${MEMBERSHIP_TRIGGER};
       CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL, photo TEXT, issuer TEXT NOT NULL DEFAULT '', addresses TEXT NOT NULL DEFAULT '[]');
       CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL, yjs INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL DEFAULT '');
@@ -1594,6 +1601,8 @@ export class Room extends DurableObject<RoomEnv> {
       return error("not_found", 404);
     }
     if (path === "/leave" && method === "POST") {
+      const refused = this.leaveRefused(caller.user, read?.body);
+      if (refused) return refused;
       if (caller.user === this.meta("owner")) return error("is_host", 409);
       // Their chain stays (K7) until a removal, or until they delete their account (`keepsChain`).
       const ended = this.takeOut(caller.user, 4001, "unauthorized", "keep");
@@ -1629,7 +1638,7 @@ export class Room extends DurableObject<RoomEnv> {
     };
     if (path === "/events") return { status: 200, body: this.log.since(user, seq("since", 0)) };
     if (path === "/channels") return { status: 200, body: { channels: this.log.channels(user), seq: this.log.head() } };
-    if (path === "/members") return { status: 200, body: { host: this.meta("owner"), members: this.members(user, role), seq: this.log.head() } };
+    if (path === "/members") return { status: 200, body: { host: this.meta("owner"), members: this.members(user, role), membership: this.membershipOf(user), seq: this.log.head() } };
     if (path === "/requests") return { status: 200, body: { requests: this.log.requests(user), seq: this.log.head() } };
     const channel = /^\/channels\/([\w-]+)\/messages$/.exec(path);
     if (channel) return { status: 200, body: this.log.messages(user, channel[1], seq("before", Number.MAX_SAFE_INTEGER)) };
@@ -1868,7 +1877,11 @@ export class Room extends DurableObject<RoomEnv> {
     if (!open || !("domain" in checked)) return error("not_invited", 403);
     if (!domains.includes(checked.domain)) return error("not_at_domain", 403);
     const was = this.sql.exec<{ role: RoomRole; admitted: number }>("SELECT role, admitted FROM members WHERE id = ?", member).toArray()[0];
-    if (was) return json({ member, name: person.name, email: person.email, role: was.role, admitted: was.admitted === 1, already: true });
+    if (was) {
+      const membership = randomHex(16);
+      this.sql.exec("UPDATE members SET membership = ? WHERE id = ?", membership, member);
+      return json({ member, name: person.name, email: person.email, role: was.role, admitted: was.admitted === 1, membership, already: true });
+    }
     if (this.nameNeeded(member, person, asks)) return error("name_needed", 409);
     return this.letIn(member, person, { id: `domain:${checked.domain}`, role: open.role }, "domain", checked.domain);
   }
@@ -2380,10 +2393,11 @@ export class Room extends DurableObject<RoomEnv> {
     const had = this.access(member);
     const raised = by === "link" && !!was && power(role) > power(was.role);
     const hold = raised || (removed && by !== "reusable");
+    const membership = randomHex(16);
     this.sql.exec(
       // `came` is how they first came in: another invite they open later doesn't change it.
-      "INSERT INTO members (id, created, role, invite, domain, came) VALUES (?1, ?2, ?3, ?4, ?6, ?7) ON CONFLICT (id) DO UPDATE SET role = ?3, invite = ?4, domain = ?6, admitted = CASE WHEN ?5 THEN 0 ELSE admitted END",
-      member, Date.now(), role, invite.id, hold ? 1 : 0, domain, domain ? `${by}:${domain}` : by,
+      "INSERT INTO members (id, created, role, invite, domain, came, membership) VALUES (?1, ?2, ?3, ?4, ?6, ?7, ?8) ON CONFLICT (id) DO UPDATE SET role = ?3, invite = ?4, domain = ?6, membership = ?8, admitted = CASE WHEN ?5 THEN 0 ELSE admitted END",
+      member, Date.now(), role, invite.id, hold ? 1 : 0, domain, domain ? `${by}:${domain}` : by, membership,
     );
     const admitted = !hold && (by !== "link" || was?.admitted === 1);
     // However they came in, once they are in, an invite still waiting for an address of theirs would
@@ -2422,7 +2436,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (!await this.listFor(member)) return error("not_member", 403);
     if (arrived) await this.endInvitesOnceIn(member, person.addresses);
-    return json({ member, name, email, role, admitted }, 201);
+    return json({ member, name, email, role, admitted, membership }, 201);
   }
 
   /** A guest gives up waiting for Admit: they stop being a member, what they sent while waiting goes,
@@ -2433,7 +2447,11 @@ export class Room extends DurableObject<RoomEnv> {
   private async leave(request: Request): Promise<Response> {
     const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
     if (!token) return error("unauthorized", 401);
+    const read = await jsonWithin<unknown>(request);
+    if (read instanceof Response) return read;
     const member = token.user;
+    const refused = this.leaveRefused(member, read.body);
+    if (refused) return refused;
     if (this.meta("tasks_on_server") && member !== this.meta("owner") && this.access(member)) {
       const ended = this.takeOut(member, 4001, "unauthorized", "keep");
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true });
@@ -2452,6 +2470,22 @@ export class Room extends DurableObject<RoomEnv> {
     this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true });
     await this.schedule();
     return new Response(null, { status: 204 });
+  }
+
+  /** The id of the join `member` is in by now, a new one each time they join, or undefined for one
+   *  from before joins had ids. */
+  private membershipOf(member: string): string | undefined {
+    return this.sql.exec<{ membership: string | null }>("SELECT membership FROM members WHERE id = ?", member).toArray()[0]?.membership ?? undefined;
+  }
+
+  /** Why a leave isn't taken: it names a join (`membership`), and `member` has joined again since,
+   *  perhaps in another browser. One that names none ends whichever there is. */
+  private leaveRefused(member: string, body: unknown): Response | null {
+    const named = (body as { membership?: unknown } | null)?.membership;
+    if (named === undefined) return null;
+    if (typeof named !== "string") return error("bad_membership", 400);
+    const now = this.sql.exec<{ membership: string | null }>("SELECT membership FROM members WHERE id = ?", member).toArray()[0];
+    return now && now.membership !== named ? error("joined_again", 409) : null;
   }
 
   /** The caller changed their own name or photo: ask Clerk now instead of when the cache runs out,
