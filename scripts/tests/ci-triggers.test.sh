@@ -376,8 +376,8 @@ fi
 
 # Run the three Chromium install steps with the Ubuntu runner's Microsoft feed down. The sixth
 # argument is how the package download, tried before the install, ends (124 or 137: cut short).
-# The seventh changes the runner: no-mirrors (no mirror file), azure-only, or stuck (an apt-get that
-# can't be ended).
+# The seventh changes the runner: no-mirrors (no mirror file), azure-only, stuck (an apt-get that
+# can't be ended), or stopped (the script is stopped during the download).
 chromium_install() (
   apt_fixture=$(mktemp -d) || exit 1
   trap 'rm -rf "$apt_fixture"' EXIT
@@ -396,6 +396,8 @@ chromium_install() (
       "env PATH=$PATH APT_CONFIG="*" timeout -s KILL 90 npx playwright-core install-deps chromium${browsers:+ $browsers}")
         local config="${3#APT_CONFIG=}"
         grep -qx 'APT::Get::Download-Only "true";' "$config" || return 2
+        echo "$config" > "$apt_fixture/config"
+        [ "$runner" != stopped ] || kill -TERM $$
         touch "$apt_fixture/downloaded"
         # On the runner, timeout ends npx but the apt-get it started lives on, holding apt's lock.
         [ "$download_status" = 0 ] || touch "$apt_fixture/apt-running"
@@ -451,6 +453,12 @@ chromium_install() (
   [ -n "$install" ] || exit 1
   status=0
   bash -eu -c "$install" || status=$?
+  # The script's own temporary file is gone, however it ended.
+  [ ! -e "$apt_fixture/config" ] || [ ! -e "$(cat "$apt_fixture/config")" ] || exit 1
+  if [ "$runner" = stopped ]; then
+    [ "$status" = 143 ] && [ -s "$apt_fixture/config" ] && [ ! -f "$apt_fixture/attempted" ]
+    exit
+  fi
   if [ "$runner" = stuck ]; then
     [ "$status" = 100 ] && [ ! -f "$apt_fixture/spun" ]
     exit
@@ -506,6 +514,13 @@ if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit 137 stuc
   echo "ok   an apt-get that can't be ended fails the install instead of holding the job"
 else
   echo "FAIL an apt-get that can't be ended must fail the install, not hold the job"
+  fail=1
+fi
+
+if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit 0 stopped 2>/dev/null; then
+  echo "ok   a stopped install leaves no temporary file"
+else
+  echo "FAIL a stopped install must remove its temporary file"
   fail=1
 fi
 

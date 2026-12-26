@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { beadIds, callCli, CATEGORIES, choreReason, chunks, lateCommits, leak, onlyShas, partition, prompt, readCommits, MODEL, sync, SYSTEM } from "./build-changelog.mjs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { gitFixtureEnv } from "../git-fixture-env";
+import { mkdtempSync } from "../temp-folder";
+import { beadIds, callCli, CATEGORIES, choreReason, chunks, lateCommits, leak, onlyShas, partition, prompt, readCommits, runInEmptyFolder, MODEL, sync, SYSTEM } from "./build-changelog.mjs";
 
 const c = (o = {}) => ({ sha: "a".repeat(40), date: "2026-12-12T10:40:00-08:00", subject: "Board: drag cards (#42)", body: "", pr: 42, files: ["src/board.ts"], ...o });
 
@@ -201,9 +206,11 @@ describe("sync", () => {
 
 // Each case starts node processes, up to six, which can pass 5 s on a busy machine.
 describe("callCli", { timeout: 30_000 }, () => {
+  const script = fileURLToPath(new URL("./build-changelog.mjs", import.meta.url));
   // A stand-in `claude`. FAKE_MODE "ok" answers with its arguments, the auth variables it was given and
   // its call count; "fail" exits 1 on stderr; "is_error" reports an error the way --output-format json
-  // does; "auth" is the CLI's rejected-token exit; "garbled" isn't JSON; "flaky" fails twice, then answers.
+  // does; "auth" is the CLI's rejected-token exit; "garbled" isn't JSON; "flaky" fails twice, then answers;
+  // "hang" never answers.
   const fake = () => {
     const dir = mkdtempSync(join(tmpdir(), "fake-claude-"));
     const bin = join(dir, "claude");
@@ -215,6 +222,7 @@ for (const k of ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_API"
 const count = ${JSON.stringify(join(dir, "count"))};
 const n = fs.existsSync(count) ? Number(fs.readFileSync(count, "utf8")) : 0;
 fs.writeFileSync(count, String(n + 1));
+if (mode === "hang") { setInterval(() => {}, 1000); return; }
 if (mode === "auth") { process.stdout.write(JSON.stringify({ is_error: true, result: "Failed to authenticate. API Error: 401 OAuth access token is invalid." })); process.exit(1); }
 if (mode === "fail" || (mode === "flaky" && n < 2)) { process.stderr.write("API Error: 529 Overloaded"); process.exit(1); }
 if (mode === "is_error") { process.stdout.write(JSON.stringify({ is_error: true, result: "API Error: 500 Internal server error" })); process.exit(0); }
@@ -225,7 +233,9 @@ process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ 
     chmodSync(bin, 0o755);
     return bin;
   };
-  const withEnv = async (vars, fn) => {
+  const withEnv = async (own, fn) => {
+    // The call's folder goes inside the stand-in's, which is removed even when this run is stopped.
+    const vars = { TMPDIR: dirname(own.CLAUDE_BIN), ...own };
     const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
     Object.assign(process.env, vars);
     try {
@@ -249,6 +259,62 @@ process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ 
     expect(after("--setting-sources")).toBe("");
     expect(after("--mcp-config")).toBe('{"mcpServers":{}}');
     expect(args).toContain("--strict-mcp-config");
+  });
+  // A stand-in and a temporary folder of its own, so another run's folders don't count.
+  const alone = () => {
+    const bin = fake();
+    const temp = join(dirname(bin), "temp");
+    mkdirSync(temp);
+    return { bin, temp };
+  };
+  it("removes the folder it runs in, after an answer and after a failure", async () => {
+    for (const mode of ["ok", "fail", "missing"]) {
+      const { bin, temp } = alone();
+      const vars = { FAKE_MODE: mode, CLAUDE_BIN: mode === "missing" ? join(temp, "none") : bin, TMPDIR: temp };
+      const call = withEnv(vars, () => callCli([c()], { wait: noWait }));
+      if (mode === "ok") await call;
+      else await expect(call).rejects.toThrow(mode === "fail" ? "claude: exit 1" : "ENOENT");
+      expect(readdirSync(temp), mode).toEqual([]);
+    }
+  });
+  it("says a call got no answer in time, also when the command then exits as if all were well", async () => {
+    const stays = 'process.on("SIGTERM", () => process.exit(0)); setInterval(() => {}, 1000);';
+    const { status, error } = await withEnv({ CLAUDE_BIN: fake() }, () => runInEmptyFolder(process.execPath, ["-e", stays], { input: "", env: process.env, timeout: 1500 }));
+    expect({ status, said: error.message }).toEqual({ status: null, said: "no answer after 1.5 s" });
+  });
+  it("doesn't wait for a late command's own child, which still holds its output open", async () => {
+    const start = Date.now();
+    const { error } = await withEnv({ CLAUDE_BIN: fake() }, () => runInEmptyFolder("sh", ["-c", "sleep 25 & wait"], { input: "", env: process.env, timeout: 500 }));
+    expect(error.message).toBe("no answer after 0.5 s");
+    expect(Date.now() - start).toBeLessThan(15_000);
+  });
+  it("still gives the answer when the folder can't be removed", async () => {
+    const { bin, temp } = alone();
+    const { stdout } = await withEnv({ CLAUDE_BIN: bin, TMPDIR: temp }, () => runInEmptyFolder("sh", ["-c", "mkdir d; touch d/f; chmod 555 d; echo answer"], { input: "", env: process.env }));
+    for (const dir of readdirSync(temp)) chmodSync(join(temp, dir, "d"), 0o755);
+    expect(stdout).toBe("answer\n");
+  });
+  it("removes it when the run is stopped during a call", async () => {
+    const { bin, temp } = alone();
+    const repo = join(dirname(bin), "repo");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    writeFileSync(join(repo, "src/board.ts"), "");
+    const gitEnv = gitFixtureEnv({ GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" });
+    for (const args of [["init", "-q"], ["add", "."], ["commit", "-qm", "Board: drag cards"]]) execFileSync("git", args, { cwd: repo, env: gitEnv });
+    const site = createServer((_req, res) => res.end('{"shas":[]}'));
+    await new Promise((resolve) => site.listen(0, "127.0.0.1", resolve));
+    try {
+      const env = { ...gitEnv, FAKE_MODE: "hang", CLAUDE_BIN: bin, TMPDIR: temp, CHANGELOG_TOKEN: "site", CHANGELOG_URL: `http://127.0.0.1:${site.address().port}` };
+      const sync = spawn(process.execPath, [script], { cwd: repo, env, stdio: "ignore" });
+      const ended = new Promise((resolve) => sync.on("close", resolve));
+      await expect.poll(() => existsSync(join(dirname(bin), "count")), { timeout: 20_000 }).toBe(true);
+      expect(readdirSync(temp)).toHaveLength(1);
+      sync.kill("SIGTERM");
+      expect(await ended).toBe(143);
+      expect(readdirSync(temp)).toEqual([]);
+    } finally {
+      site.close();
+    }
   });
   it("tries a failed call 3 times, waiting longer each time", async () => {
     const waits = [];

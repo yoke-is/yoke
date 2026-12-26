@@ -3,6 +3,7 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import shutil
 import socket
 import signal
 import subprocess
@@ -280,7 +281,7 @@ server.serve_forever()
         self.assertEqual(self.run_check('import os,urllib.request; urllib.request.urlopen(os.environ["YOKE_MOCK_URL"].replace("/dev/mock.html","/"),timeout=2).read()'), 0)
         self.assert_server_gone()
 
-    def start_wrapper(self, code):
+    def start_wrapper(self, code, *flags):
         """Run check-ui.py itself, with a `node` that starts the stand-in server in place of Vite."""
         vite = self.repo / "node_modules/vite/bin/vite.js"
         vite.parent.mkdir(parents=True)
@@ -291,9 +292,12 @@ server.serve_forever()
         node = binary / "node"
         node.write_text(f"#!/usr/bin/env python3\nimport os,sys\nos.execv(sys.executable, [sys.executable, '-u', {str(self.server_script)!r}, sys.argv[sys.argv.index('--port')+1]])\n")
         node.chmod(0o755)
-        return subprocess.Popen([sys.executable, "-B", str(Path(ui.__file__)), "--repo", str(self.repo), "--timeout", "5", "--",
+        # Its own temporary root, so other runs' folders can't hide a leftover.
+        (self.repo / "temp").mkdir()
+        return subprocess.Popen([sys.executable, "-B", str(Path(ui.__file__)), "--repo", str(self.repo), "--timeout", "5", *flags, "--",
                                  sys.executable, "-c", code],
-                                env={**os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"]},
+                                env={**os.environ, "TMPDIR": str(self.repo / "temp"),
+                                     "PATH": str(binary) + os.pathsep + os.environ["PATH"]},
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def test_waits_for_a_heavy_work_slot_holds_it_for_the_run_and_gives_it_back(self):
@@ -316,6 +320,9 @@ server.serve_forever()
                 # Ctrl-C reaches a terminal's whole process group, and the cleanup it starts needs the slot.
                 self.assertNotEqual(int((self.repo / "group").read_text()), os.getpgid(0))
                 self.assertEqual(list((self.repo / "slots").iterdir()), [])
+                # A passed check's logs go with it, and the output says so.
+                self.assertEqual(list((self.repo / "temp").iterdir()), [])
+                self.assertIn(b"Removed this run's logs, as the check passed; --log-dir DIR keeps them.\n", _out)
             finally:
                 if wrapper.poll() is None:
                     wrapper.kill()
@@ -331,6 +338,7 @@ server.serve_forever()
                 wrapper.send_signal(signal.SIGTERM)
                 wrapper.communicate(timeout=10)
                 self.assertEqual(wrapper.returncode, 128 + signal.SIGTERM)
+                self.assertEqual(list((self.repo / "temp").iterdir()), [])
             finally:
                 if wrapper.poll() is None:
                     wrapper.kill()
@@ -346,12 +354,57 @@ server.serve_forever()
             wrapper.send_signal(signal.SIGHUP)
             wrapper.communicate(timeout=3)
             self.assertEqual(wrapper.returncode, 128 + signal.SIGHUP)
+            self.assertEqual(list((self.repo / "temp").iterdir()), [])
             with self.assertRaises(ProcessLookupError):
                 os.kill(int((self.repo / "server.pid").read_text()), 0)
         finally:
             if wrapper.poll() is None:
                 wrapper.kill()
             wrapper.communicate(timeout=3)
+
+    def test_a_failed_check_keeps_its_logs_where_the_output_says(self):
+        wrapper = self.start_wrapper('print("what went wrong"); raise SystemExit(7)')
+        out, error = wrapper.communicate(timeout=20)
+        self.assertEqual(wrapper.returncode, 7, error)
+        [logs] = (self.repo / "temp").iterdir()
+        self.assertEqual((logs / "check.log").read_text(), "what went wrong\n")
+        self.assertIn(f"Full output of this run: {logs / 'check.log'} ", out.decode())
+        self.assertNotIn("Removed", out.decode())
+
+    def test_base_keeps_the_logs_when_only_the_base_failed(self):
+        self.base_repo()
+        for before, kept in ((3, ["after-vite.log", "after.log", "before-vite.log", "before.log"]), (0, [])):
+            with self.subTest(before=before):
+                shutil.rmtree(self.repo / "node_modules", ignore_errors=True)
+                shutil.rmtree(self.repo / "bin", ignore_errors=True)
+                shutil.rmtree(self.repo / "temp", ignore_errors=True)
+                wrapper = self.start_wrapper(f'import os; raise SystemExit({before} if os.environ["SHOT_TAG"] == "before" else 0)', "--base", "HEAD")
+                out, error = wrapper.communicate(timeout=30)
+                self.assertEqual(wrapper.returncode, 0, error)
+                self.assertEqual(sorted(p.name for p in (self.repo / "temp").glob("check-ui-logs-*/*")), kept, out)
+
+    def test_a_stopped_run_whose_reader_is_gone_still_removes_its_logs(self):
+        wrapper = self.start_wrapper('from pathlib import Path; import time; Path("ready").touch(); time.sleep(10)')
+        try:
+            deadline = time.monotonic() + 5
+            while not (self.repo / "ready").exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue((self.repo / "ready").exists())
+            wrapper.stdout.close()
+            wrapper.stderr.close()
+            wrapper.send_signal(signal.SIGHUP)
+            wrapper.wait(timeout=10)
+            self.assertEqual(list((self.repo / "temp").iterdir()), [])
+        finally:
+            if wrapper.poll() is None:
+                wrapper.kill()
+                wrapper.wait(timeout=3)
+
+    def test_a_run_that_wrote_no_logs_leaves_no_empty_folder(self):
+        with patch.object(ui.tempfile, "tempdir", str(self.repo)), patch.object(ui, "node_too_old", return_value=None), \
+                patch.object(sys, "argv", ["check-ui.py", "--repo", str(self.repo), "--", "true"]), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ui.main(), 1, "no node_modules here")
+        self.assertEqual(list(self.repo.glob("check-ui-logs-*")), [])
 
     def test_second_stop_signal_cannot_interrupt_cleanup_and_nohup_is_preserved(self):
         original = {item: signal.getsignal(item) for item in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
@@ -366,7 +419,7 @@ server.serve_forever()
             signal.signal(signal.SIGHUP, signal.SIG_IGN)
             # The Node this Mac puts first on PATH isn't what this test is about.
             with patch.object(sys, "argv", ["check-ui.py", "--", "true"]), patch.object(ui, "check", side_effect=interrupted_check), \
-                    patch.object(ui, "node_too_old", return_value=None):
+                    patch.object(ui, "node_too_old", return_value=None), patch.object(ui.tempfile, "tempdir", str(self.repo)):
                 self.assertEqual(ui.main(), 143)
             self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
         finally:
