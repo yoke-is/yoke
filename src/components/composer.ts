@@ -19,7 +19,7 @@ import type { Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { DRAFT_REPLACED } from "../voice/draftReplaced";
-import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
+import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, isUnplaced, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
@@ -319,22 +319,23 @@ function toChannel(p: Project) {
 /** The one on its way from each project. */
 const going = new Map<string, Going>();
 
-/** Files, pastes and task mentions not already going out can be sent without words. */
-function canSendEmpty(id: string | undefined): boolean {
+/** Files, pastes and task mentions not already going out can be sent without words. `placed` leaves
+ *  out a sketch whose channel nobody knows. */
+function canSendEmpty(id: string | undefined, placed = false): boolean {
   if (!id) return false;
   const g = going.get(id);
   return !!pastes.get(id)?.some((x) => !g?.pasted.includes(x))
     || !!taskMentions.get(id)?.some((x) => !g?.mentions.includes(x))
-    || messageFor(id, "").sent.some((x) => !g?.sent.includes(x));
+    || messageFor(id, "").sent.some((x) => !g?.sent.includes(x) && !(placed && isUnplaced(x)));
 }
 
 /** Whether project `id`'s next message carries something besides its words; what a message on its
- *  way carries isn't the next one's. */
-function carries(id: string | undefined): boolean {
+ *  way carries isn't the next one's. `placed` is canSendEmpty's. */
+function carries(id: string | undefined, placed = false): boolean {
   if (!id) return false;
   const g = going.get(id);
   const reply = replyFor(id);
-  return canSendEmpty(id)
+  return canSendEmpty(id, placed)
     || (refs.has(id) && refs.get(id) !== g?.about)
     || (!!reply && reply !== g?.reply);
 }
@@ -360,12 +361,13 @@ onLeaving((id) => {
 });
 
 /** Keep the note of where the box's content was written true to what it holds: none once it is
- *  empty, and the channel on screen for anything that came without saying. */
+ *  empty, and the channel on screen for anything that came without saying. A sketch whose channel
+ *  nobody knows, alone in the box, is noted nowhere: Send asks about it wherever the chat is. */
 function noteBox() {
   const p = current;
   if (!built || !p || switching || restoring || going.get(p.id)?.returning) return;
   if (!built.text.value.trim() && !carries(p.id)) boxEmptied(p.id);
-  else if (!isWritten(p.id)) wroteIn(p.id);
+  else if (!isWritten(p.id) && (built.text.value.trim() || carries(p.id, true))) wroteIn(p.id);
 }
 
 /** What the box's place asks when the channel on screen, or the one written for, is gone. */

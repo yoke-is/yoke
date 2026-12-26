@@ -51,6 +51,16 @@ pub(crate) fn directory(root: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Refuse a sketch's channel that can't be one. None is a sketch whose channel nobody knows.
+pub(crate) fn channel_id(channel: Option<&str>) -> Result<()> {
+    if channel.is_some_and(|c| c.is_empty() || c.len() > 200) {
+        return Err(BridgeError::Invalid(
+            "That sketch's channel couldn't be read.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Each project has a private draft. Reopening reads the file, including after an app restart.
 pub fn draft(
     root: &Path,
@@ -74,15 +84,7 @@ pub fn draft(
                 "Keep the sketch note under 4,000 bytes.".into(),
             ));
         }
-        if value
-            .channel
-            .as_ref()
-            .is_some_and(|c| c.is_empty() || c.len() > 200)
-        {
-            return Err(BridgeError::Invalid(
-                "That sketch's channel couldn't be read.".into(),
-            ));
-        }
+        channel_id(value.channel.as_deref())?;
         crate::store::write_json(&path, &value)?;
         return Ok(Some(value));
     }

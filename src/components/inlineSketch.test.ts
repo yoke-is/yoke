@@ -247,6 +247,15 @@ it("removes a past sketch, offers Undo for the last one removed, and Undo puts i
  press(root,"Undo");await flush();press(root,"Undo");await flush();
  expect(strip(root)).toEqual(["HeaderDraft","Red buttonAttached","Untitled sketchDraft"]);expect(removedLine(root).hidden).toBe(true);
 });
+it("a removed sketch still has its channel once Undo brings it back, even when the list can't be read again",async()=>{
+ const r=rig();const reopened=vi.fn();r.io.reopened=reopened;
+ const history=withHistory(r,[{id:"d1",name:"Header",kind:"draft",at:1,thumb:null,channel:"c1"}]);
+ const root=await r.open();root.querySelector<HTMLButtonElement>(".sketch-history-remove")!.click();await flush();expect(strip(root)).toEqual([]);
+ vi.mocked(history.list).mockRejectedValue(Error("The disk is full."));
+ press(root,"Undo");await flush();
+ root.querySelector<HTMLButtonElement>('[aria-label="Open draft sketch Header"]')!.click();await flush();
+ expect(reopened).toHaveBeenCalledTimes(1);expect(reopened.mock.calls[0][0].channel).toBe("c1");
+});
 it("still offers Undo when the sketch is closed and opened again",async()=>{
  const r=rig();withHistory(r,[...three]);const root=await r.open();bin(root,"Header").click();await flush();
  dropSketches(new Set());const again=await r.open();

@@ -200,6 +200,7 @@ pub(crate) mod tests {
             name: "Bigger logo".into(),
             kind: crate::sketch_history::Kind::Draft,
             scene: r#"{"type":"excalidraw","elements":[{"id":"a"}],"files":{}}"#.into(),
+            channel: None,
         };
         let thumb = b"\x89PNG\r\n\x1a\nthumb";
         crate::sketch_history::put(b.store().dir(), id, keep, thumb, 1).unwrap();
