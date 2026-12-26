@@ -2381,6 +2381,14 @@ fn a_halted_or_locked_room_seals_nothing_and_hands_out_no_key() {
         relay.members.borrow_mut().push(dee);
         let (_, spent) = h.on_key_ask("user_dee", crate::keywrap::parse_ask(&ask).unwrap());
         assert_eq!(spent.as_deref(), Some("inv-dee"), "{case}");
+        // Ann's Send to agents waits for the window.
+        h.room.asking.push(
+            serde_json::from_value(serde_json::json!({
+                "member": ANN, "id": "a1", "text": "",
+                "canvas": {"bead": "yoke-1", "canvas": "c1"},
+            }))
+            .unwrap(),
+        );
         h.persist();
 
         let good = lock(&kc);
@@ -2399,6 +2407,17 @@ fn a_halted_or_locked_room_seals_nothing_and_hands_out_no_key() {
         assert!(h.apply(found).is_empty(), "{case}");
         let made = h.link(RoomRole::Collaborator, &relay.links);
         assert_eq!(made.err().as_deref(), Some(UNLOCK), "{case}");
+        let id = h.room.links[0].id.clone();
+        let longer = h.set_link_lasts(&id, None, &relay.links, 1);
+        assert_eq!(longer.err().as_deref(), Some(UNLOCK), "{case}");
+        let shown = h.sharing(&relay.links, 1).unwrap();
+        assert!(shown.links.is_empty(), "{case}");
+        assert!(shown.history.iter().any(|i| i.id == id), "{case}");
+        // The Send to agents isn't offered or answered, and waits.
+        assert!(h.take_canvas().asks.is_empty(), "{case}");
+        let (frames, done) = h.canvas_answered(ANN, "a1", Ok(("sends/S-1".into(), true)), &sous);
+        assert!(frames.is_empty(), "{case}");
+        assert_eq!(done, Err(UNLOCK.to_string()), "{case}");
         // Nor does anything else the host presses, and each says why.
         (h.me, h.dm_relay) = (Some(HOST_ID.into()), true);
         let why = Err(UNLOCK.to_string());
@@ -2420,6 +2439,8 @@ fn a_halted_or_locked_room_seals_nothing_and_hands_out_no_key() {
         let (frames, done) = h.admit("user_dee", &sous, &relay);
         done.unwrap();
         assert!(!frames.is_empty(), "{case}: the key goes to Dee now");
+        assert_eq!(h.take_canvas().asks.len(), 1, "{case}");
+        assert!(!h.sharing(&relay.links, 1).unwrap().links.is_empty());
     }
 }
 

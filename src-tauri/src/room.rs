@@ -4312,10 +4312,13 @@ impl HostRoom {
         let due = |at: Option<&std::time::Instant>| {
             at.is_none_or(|t| now.duration_since(*t) >= OFFER_AGAIN)
         };
+        // Their answer tickets an agent and is sealed for the guest: they wait while it is halted.
+        let can_answer = self.not_halted().is_ok();
         let asks: Vec<CanvasAsk> = self
             .room
             .asking
             .iter()
+            .filter(|_| can_answer)
             .filter(|h| due(self.offered.get(&(h.member.clone(), h.id.clone()))))
             .filter_map(|h| self.asked(&h.member, &h.id).ok())
             .collect();
@@ -4357,6 +4360,9 @@ impl HostRoom {
         answer: Result<(String, bool), String>,
         sous: &dyn Sous,
     ) -> (Vec<Frame>, Result<(), String>) {
+        if let Err(e) = self.not_halted() {
+            return (Vec::new(), Err(e));
+        }
         let Some(at) = self
             .room
             .asking
@@ -4979,13 +4985,16 @@ impl HostRoom {
             self.persist();
         }
         let joined = |id: &str| list.invites.iter().find(|i| i.id == id).map(|i| i.joined);
+        // While the room is halted no link is given out, as each carries the room key. The history
+        // carries none, and one can still be revoked there.
+        let can_give = self.not_halted().is_ok();
         // A link that ran out shows in the history only, where it can be renewed.
         Ok(SharingView {
             links: self
                 .room
                 .links
                 .iter()
-                .filter(|l| l.live(now))
+                .filter(|l| can_give && l.live(now))
                 .map(|l| self.link_view(l, joined(&l.id)))
                 .collect(),
             history: self.history_of(&list, now),
@@ -5011,6 +5020,7 @@ impl HostRoom {
         if !was.live(now) && self.live_link(was.role, now).is_some() {
             return Err("This role has a newer link. Change that one instead.".into());
         }
+        self.not_halted()?;
         let expires = links.set_lasts(id, lasts)?;
         if let Some(l) = self.room.links.iter_mut().find(|l| l.id == id) {
             l.expires = expires;
