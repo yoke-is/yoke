@@ -185,6 +185,14 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const search = settingsSearch(nav, () => sections, highlight);
   focusSearch = search.focus;
   el.append(h("div", { class: "settings-layout" }, search.element, content));
+  // The sections above the one just opened can still be loading, and WebKit doesn't make up for what they
+  // add: it would push the opened one off the screen. It is held in place until the person does something.
+  let held: HTMLElement | null = null;
+  const letGo = () => { held = null; };
+  const LETS_GO = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+  for (const type of LETS_GO) document.addEventListener(type, letGo, { capture: true, passive: true });
+  const grown = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => held?.scrollIntoView({ block: "start" }));
+  grown?.observe(content);
   revealSection = () => {
     if (!settingsLoaded) return;
     const target = sections.find((part) => part.querySelector("h2")?.textContent === requestedSection);
@@ -194,6 +202,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       if (!target.isConnected || requestedSection !== label) return;
       requestedSection = null;
       target.scrollIntoView({ block: "start" });
+      held = target;
       highlight(label);
       const focus = target.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button:not([disabled], .help-ask), select:not([disabled])") ?? target;
       if (focus === target) target.setAttribute("tabindex", "-1");
@@ -225,6 +234,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   });
   removeScrollListener = () => {
     document.removeEventListener("scroll", onScroll, true);
+    for (const type of LETS_GO) document.removeEventListener(type, letGo, true);
+    grown?.disconnect();
     observer.disconnect();
     search.dispose();
     if (focusSearch === search.focus) focusSearch = null;
