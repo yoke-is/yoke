@@ -647,7 +647,7 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .facts dd { margin: 0; overflow-wrap: anywhere; }
 .facts dd.room { display: grid; gap: 4px; }
 .room-email { width: 220px; padding: 3px 6px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
-.room-role, .domain-role { padding: 1px 4px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
+.room-role, .domain-role, .share-link-role { padding: 1px 4px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
 .room-held { color: var(--ink, inherit); }
 .room-held-since { color: var(--muted); }
 .room-note { color: var(--faint); }
@@ -745,18 +745,18 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .msg.spoken > .who { position: relative; box-sizing: border-box; height: var(--face); align-items: center; padding-bottom: 16px; }
 .msg.spoken > .who > b, .msg.spoken > .who > .person-pill b { font-weight: 700; }
 .msg.spoken > .who > :is(b, .person-pill) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.msg .who-tools { flex: none; display: flex; align-items: center; gap: 8px; }
-/* After a long name More is near the right edge, so its menu opens leftwards. The reactions, wider
-   and nearer the name, open from the start of the row: they fit there whatever the name's length. */
-.msg.spoken .who-tools .items { left: auto; right: 0; }
-.msg.spoken .who-tools > .reaction-add { position: static; }
+/* A message's actions: one group at its top right. Its room is kept while it is hidden, so showing it
+   moves nothing. Its menus open leftwards from its right edge. */
+.msg .who-tools { position: relative; flex: none; display: flex; align-items: center; gap: 2px; margin-left: auto; padding: 2px; border-radius: var(--radius-control); }
+.msg .who-tools > details { position: static; }
+.msg .who-tools > details > :is(.items, .reaction-picker) { left: auto; right: 0; }
+.msg:hover > .who > .who-tools, .msg .who-tools:is(:has(:focus-visible), :has(> details[open])) { background: var(--white); box-shadow: 0 0 0 1px var(--rule); }
+.msg .who-tools:is(:has(:focus-visible), :has(> details[open])) > button, .msg .who-tools:is(:has(:focus-visible), :has(> details[open])) > details > summary { opacity: 1; }
 /* A narrow chat has no room for a name and its actions in one row: there they sit in the gap above
    it, clear of the name. */
-main.chat.narrow .msg.spoken .who-tools { position: absolute; top: -20px; right: 0; padding: 0 0 0 4px; border-radius: var(--radius-control); }
-main.chat.narrow .msg.spoken:hover > .who > .who-tools, main.chat.narrow .msg.spoken .who-tools:focus-within { background: var(--white); }
-main.chat.narrow .msg.spoken .who-tools > .msg-menu { position: static; }
+main.chat.narrow .msg.spoken .who-tools { position: absolute; top: -23px; right: 0; padding: 1px 2px; }
 /* As wide as the narrowest chat, so it takes some of the margin. */
-main.chat.narrow .msg.spoken .who-tools .reaction-picker { left: auto; right: -8px; }
+main.chat.narrow .msg.spoken .who-tools .reaction-picker { right: -8px; }
 /* Why a message can't be read aloud is a sentence beside its button: the row grows to hold it. */
 .msg.spoken > .who:has(.listen-notice) { height: auto; min-height: var(--face); flex-wrap: wrap; }
 .msg.spoken > .who > .who-tools:has(.listen-notice) { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; }
@@ -876,6 +876,16 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 .msg .msg-menu .item[hidden] { display: none; }
 .msg .msg-menu .item .product-icon { display: inline-grid; place-items: center; width: 14px; height: 14px; }
 .msg .msg-menu .item .product-icon > svg { width: 14px; height: 14px; }
+/* A touch screen can't point at a message, so its actions always show, large enough to tap. */
+@media (hover: none) {
+  .msg .who-tools > button, .msg .who-tools > details > summary { padding: 5px; opacity: 1; }
+  .msg:hover > .who > .who-tools { background: none; box-shadow: none; }
+  /* Beside the time, which is short, so a long name keeps its row. A thread's panel has its own
+     width, so it does this at any. */
+  :is(main.chat.narrow, .thread-panel) .msg.spoken .who-tools { position: absolute; top: 15px; right: 0; padding: 0; }
+  .thread-panel .msg.spoken > .who > .who-tools:has(.listen-notice) { position: static; }
+  :is(main.chat.narrow, .thread-panel) .msg.spoken > .who > .who-at { max-width: calc(100% - 156px); }
+}
 /* Just under the 52px toolbar; text only, so clicks pass through to what it covers. Above the
    expanded sketch (60) and the drag popovers (61), so what those do still shows; below the
    scrims of modal views (80 and up). */
@@ -1583,51 +1593,38 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .dialog .room.share > div { margin: 0; }
 .share-card { border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }
 .share-card h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 14px; font-weight: 600; }
-.share-card h3 + .share-roles { margin-top: 10px; }
-.share-roles { position: relative; display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
-.share-role { position: relative; display: grid; gap: 4px; align-content: start; justify-items: center; text-align: center; padding: 12px 10px; border: 1px dashed var(--line); border-radius: 6px; background: var(--white); }
-/* Two by two, most access first; an open card spans its row over its neighbour. */
-.share-role[data-at="0"] { grid-area: 1 / 1; }
-.share-role[data-at="1"] { grid-area: 1 / 2; }
-.share-role[data-at="2"] { grid-area: 2 / 1; }
-.share-role[data-at="3"] { grid-area: 2 / 2; }
-.share-role.has-link { border-style: solid; }
-/* The dialog clips the dimming shadow. Controls outside the card still take clicks. */
-.share-role.open { grid-column: 1 / -1; z-index: 2; gap: 8px; padding: 14px 16px; border-style: solid; justify-items: stretch; box-shadow: 0 8px 24px rgb(var(--shade) / 0.14), 0 0 0 100vmax rgb(var(--shade) / 0.2); }
-.share-role.open[data-at="0"], .share-role.open[data-at="2"] { margin-right: 25%; }
-.share-role.open[data-at="1"], .share-role.open[data-at="3"] { margin-left: 25%; }
-.share-roles.has-open .share-role:not(.open) { align-self: start; }
-.share-role button { white-space: nowrap; }
-.share-role-name { display: inline-flex; align-items: center; justify-self: center; gap: 4px; padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); font: inherit; font-weight: 600; color: inherit; cursor: pointer; }
-.share-role-name:hover { background: var(--paper); }
-.share-role-name[aria-expanded="true"] .icon { transform: rotate(180deg); }
-/* The whole closed card opens it; its own controls stay on top. */
-.share-role:not(.open) .share-role-name::after { content: ""; position: absolute; inset: 0; }
-.share-role .btn { position: relative; z-index: 1; justify-self: center; }
-.share-role-can { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
-.share-link { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; }
-.share-url { width: 100%; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--white); font-size: 12px; color: var(--muted); }
+.share-link-form { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.share-create { display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; height: 30px; padding: 0 14px; white-space: nowrap; }
+.share-role-can { color: var(--muted); font-size: 12px; margin-top: 6px; }
+.share-url { box-sizing: border-box; width: 100%; margin-top: 6px; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--white); font-size: 12px; color: var(--muted); }
 .share-copy { display: inline-flex; padding: 5px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); color: var(--muted); cursor: pointer; }
 .share-copy:hover { color: var(--ink); }
 .share-copied { display: inline-flex; align-items: center; gap: 4px; color: var(--ok-text); font-size: 12px; font-weight: 600; }
-.share-link-acts { display: flex; align-items: center; justify-content: space-between; gap: 4px 10px; }
 .share-joined { color: var(--muted); font-size: 12px; }
-.share-expiry { color: var(--muted); font-size: 12px; }
 .share-lasts-row { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--muted); font-size: 12px; }
-.share-lasts { font-size: 12px; }
-.share-invite-lasts { margin-top: 4px; }
+.share-lasts { padding: 1px 4px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); font-size: 12px; }
+.share-link-form .share-lasts-row { margin: 0; }
+.share-link-form .share-lasts { box-sizing: border-box; height: 30px; padding: 0 8px; }
+.share-invite-acts .share-lasts { box-sizing: border-box; height: 28px; }
+.share-invite-row { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; }
+.share-invite-made { color: var(--muted); font-size: 12px; }
+.share-invite-acts { display: flex; align-items: center; gap: 6px; }
+.share-revoke { display: inline-flex; padding: 5px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); color: var(--danger); cursor: pointer; }
+.share-revoke:hover { background: var(--paper); }
+/* What an action did stays in view however long the history is. */
+.dialog .room.share > .share-note { position: sticky; bottom: -16px; margin-bottom: -16px; padding: 8px 0 16px; border-top: 1px solid var(--line); background: var(--white); color: var(--ink-2); }
 .share-email { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .share-email .room-email-form { display: flex; gap: 6px; align-items: center; }
 .share-sent { flex-basis: 100%; display: inline-flex; align-items: center; gap: 4px; color: var(--ok-text); font-size: 12px; font-weight: 600; }
 .share-withdraw { display: inline-flex; padding: 2px; border: 0; border-radius: 4px; background: none; color: var(--faint); cursor: pointer; }
 .share-withdraw:hover { color: var(--ink); }
-.share-email .room-role, .share-email .room-email { box-sizing: border-box; height: 30px; padding: 0 8px; }
+.share-email .room-role, .share-email .room-email, .share-link-role { box-sizing: border-box; height: 30px; padding: 0 8px; }
 .domain-form { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .domain-form .domain-input { flex: 1; min-width: 140px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
 .domain-form .domain-role, .domain-form .domain-input { box-sizing: border-box; height: 30px; padding: 0 8px; }
 .domain-help { color: var(--muted); font-size: 12px; margin: 6px 0 4px; }
 .share-send { display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; height: 30px; padding: 0 14px; white-space: nowrap; }
-.share-send[aria-disabled="true"] { opacity: 0.55; cursor: default; }
+.share-send[aria-disabled="true"], .share-create[aria-disabled="true"] { opacity: 0.55; cursor: default; }
 .btn.primary.share-send.sent, .btn.primary.share-send.sent:hover { background: var(--ok-text); color: var(--white); }
 .share-person { display: flex; align-items: center; gap: 10px; padding: 3px 0; }
 .share-person-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
