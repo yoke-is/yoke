@@ -72,6 +72,7 @@
 .settings .meter.signed-out { color: var(--danger); font-weight: 600; }
 .settings .meters.stale .bar span { opacity: 0.4; }
 .settings .account .muted { color: var(--ink-2); }
+.settings .account .trust { display: grid; justify-items: start; gap: 4px; }
 .settings .agent-limits { margin-top: 16px; }
 .settings .agent-limits h3 { margin: 0 0 4px; font-size: 13px; }
 .settings .agent-limits .muted { color: var(--ink-2); }
