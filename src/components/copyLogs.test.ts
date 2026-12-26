@@ -266,6 +266,24 @@ describe("copy logs", () => {
     expect(document.activeElement?.tagName).toBe("H2");
   });
 
+  it("Help's Copy Logs opens the dialog, and copies nothing by itself", async () => {
+    vi.resetModules();
+    document.body.replaceChildren();
+    const mod = await import("./copyLogs");
+    const help = await import("../help");
+    render.mockImplementation(() => draw(mod));
+    expect(help.readyHelpOffers().map((o) => o.key)).not.toContain("logs");
+    mod.offerCopyLogs();
+    const offer = help.readyHelpOffers().find((o) => o.key === "logs")!;
+    expect(mod.copyLogsModal()).toBeNull();
+    offer.open({ id: "p" } as never, offer.prefill);
+    await ready(mod);
+    expect(text(mod)).toContain(LOG);
+    expect(written).toBeNull();
+    press(mod);
+    await vi.waitFor(() => expect(written).toBe(LOG));
+  });
+
   it("signed out, asks to sign in and uploads nothing until then, once", async () => {
     person = false;
     const mod = await copied();
