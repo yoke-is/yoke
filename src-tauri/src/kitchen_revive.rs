@@ -283,6 +283,11 @@ pub fn seen_running(b: &KitchenBridge, k: &KitchenRef, id: &str) {
     save(dir, &seen);
 }
 
+/// The id `k` had when Yoke last saw it running.
+pub fn seen_id(dir: &Path, k: &KitchenRef) -> Option<String> {
+    load(dir).into_iter().find(|s| s.is(k))?.id
+}
+
 /// Yoke is suspending kitchen `id` on `host` (Stop does): it goes down on purpose, so it stays
 /// down even when its Mac restarts, until whoever stopped it brings it back.
 pub fn forget(dir: &Path, host: &str, id: &str) {
