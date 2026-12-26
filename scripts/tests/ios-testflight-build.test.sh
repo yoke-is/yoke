@@ -35,7 +35,8 @@ case "$*" in
 esac
 X
 # The Tauri CLI: archives an app, signs it with $ENT (not at all when that is missing) and exports
-# it, unless $NO_EXPORT. It notes the key it was given, and whether that is a private key.
+# it, unless $NO_EXPORT. With $ALTERED it changes the app after signing. It notes the key it
+# was given, and whether that is a private key.
 cat > "$bin/npx" <<'X'
 #!/bin/bash
 echo "npx $*" >> "$LOG"
@@ -49,6 +50,7 @@ number=$(sed -n 's/.*"bundleVersion":"\([0-9]*\)".*/\1/p' <<<"$*")
   -c "Add :CFBundleExecutable string Yoke" -c "Add :CFBundleIdentifier string is.yoke.test" "$app/Info.plist" >/dev/null
 cp /usr/bin/true "$app/Yoke" && codesign --remove-signature "$app/Yoke"
 [ ! -e "$ENT" ] || codesign --force -s - --entitlements "$ENT" "$app" 2>/dev/null
+[ -z "${ALTERED:-}" ] || /usr/libexec/PlistBuddy -c "Add :AddedAfterSigning bool true" "$app/Info.plist"
 xcodebuild archive
 [ -n "${NO_EXPORT:-}" ] || xcodebuild -exportArchive -authenticationKeyID "$APPLE_API_KEY"
 X
@@ -83,6 +85,9 @@ out=$(run 57 --rehearse)
 check "a rehearsal fails when signing leaves no entitlements" "signature holds no entitlements" "$out"
 check "and exits 1" "exit 1" "$out"
 entitle production
+out=$(ALTERED=1 run 57 --rehearse)
+check "a rehearsal fails when the signature is not valid, though its entitlements still read" "signature is not valid" "$out"
+check "and exits 1" "exit 1" "$out"
 out=$(NO_EXPORT=1 run 57 --rehearse)
 check "a rehearsal fails when the CLI no longer goes on to the export" "never asked Xcode for the export" "$out"
 check "a wrong build number fails" "CFBundleVersion is '1.0.57', expected '57'" "$(WRONG_BUILD=1.0.57 run 57 --rehearse)"

@@ -55,6 +55,8 @@ if [ -n "$rehearse" ]; then
   test -n "$app" || fail "the build left no archived app"
   # ios-check-signing.sh takes an app without entitlements for an unsigned one.
   [ -n "$(entitlements "$app")" ] || fail "the archived app's signature holds no entitlements, so the export would drop them"
+  # Entitlements can be read from a broken signature too.
+  codesign --verify --deep --strict --verbose=2 "$app" || fail "the archived app's signature is not valid (codesign's reason is above)"
 else
   ipa=$(find "$out" -name '*.ipa' | head -1)
   test -n "$ipa" || fail "the build left no .ipa"
