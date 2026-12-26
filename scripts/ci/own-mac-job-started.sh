@@ -1,8 +1,8 @@
 #!/bin/bash
 # Runs on our own build Mac before each job, from the runner's ACTIONS_RUNNER_HOOK_JOB_STARTED. Lets
-# a job start only if it is yoke-is/yoke's own: a pull request from a branch of that repository, or a
-# push, a schedule or a run started by hand there. Everything else is refused, a fork's pull request
-# above all. So is a merge queue group: it can hold a fork's commits, and its event doesn't say.
+# a job start only for a pull request from a branch of yoke-is/yoke itself. Everything else is refused,
+# a fork's pull request above all. So is every other event: a merge queue group can hold a fork's
+# commits, and it also sends a push for its gh-readonly-queue/ branch.
 #
 # A refusal ends the runner's process for this job. Exiting non-zero isn't enough: the runner then
 # still runs an action's setup step and any step marked `if: always()` (actions/runner#2811). The
@@ -18,7 +18,7 @@ PATH=/usr/bin:/bin
 allowed=
 finish() {
   [ -z "$allowed" ] || exit 0
-  echo "Refused: this Mac runs only yoke-is/yoke's own jobs, never a fork's."
+  echo "Refused: this Mac runs only pull requests from yoke-is/yoke's own branches."
   sleep 2 # For the runner to send that line to GitHub.
   kill -KILL "$PPID"
   exit 1
@@ -33,12 +33,9 @@ why=$(env -i /usr/bin/perl -MJSON::PP -e '
   local $/;
   my $e = decode_json(<$in>);
   die "another repository\n" unless $repo eq $ours && $e->{repository}{full_name} eq $ours;
-  if ($event eq "pull_request") {
-    my $head = $e->{pull_request}{head}{repo} or die "the fork is gone\n";
-    die "a fork\n" unless $head->{full_name} eq $ours && $head->{id} == $e->{repository}{id};
-  } elsif ($event !~ /\A(?:push|schedule|workflow_dispatch)\z/) {
-    die "an event that is not allowed\n";
-  }
+  die "not a pull request\n" unless $event eq "pull_request";
+  my $head = $e->{pull_request}{head}{repo} or die "the fork is gone\n";
+  die "a fork\n" unless $head->{full_name} eq $ours && $head->{id} == $e->{repository}{id};
   print "ok";
 ' "$GITHUB_REPOSITORY" "$GITHUB_EVENT_NAME" "$GITHUB_EVENT_PATH" 2>&1) || true
 if [ "$why" = ok ]; then allowed=1; else echo "Why: $why"; fi

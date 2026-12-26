@@ -48,9 +48,8 @@ async function refused(run, why) {
 }
 
 describe.concurrent("the own Mac's guard", { timeout: 20_000 }, () => {
-  it("lets yoke-is/yoke's own jobs start", async () => {
+  it("lets a pull request from yoke-is/yoke's own branch start", async () => {
     expect(await job("pull_request", pull(ours))).toEqual(allowed);
-    for (const event of ["push", "schedule", "workflow_dispatch"]) expect(await job(event, { repository: ours })).toEqual(allowed);
   });
 
   it("ends the job, later steps included, for a pull request from a fork", async () => {
@@ -61,19 +60,20 @@ describe.concurrent("the own Mac's guard", { timeout: 20_000 }, () => {
   });
 
   it("ends a job of any other repository", async () => {
-    await refused(job("push", { repository: fork }, { repo: "someone/yoke" }), "another repository");
-    await refused(job("push", { repository: fork }), "another repository");
-    await refused(job("push", { repository: ours }, { repo: "someone/yoke" }), "another repository");
+    await refused(job("pull_request", { ...pull(ours), repository: fork }), "another repository");
+    await refused(job("pull_request", pull(ours), { repo: "someone/yoke" }), "another repository");
   });
 
-  it("ends a job whose event can carry a fork's code without saying so", async () => {
-    const events = ["merge_group", "pull_request_target", "issue_comment", "workflow_run", "push\n"];
-    await Promise.all(events.map((event) => refused(job(event, pull(ours)), "an event that is not allowed")));
+  it("ends a job of any other event, a merge queue group's own push among them", async () => {
+    const queued = { repository: ours, ref: "refs/heads/gh-readonly-queue/main/pr-1-abc" };
+    await refused(job("push", queued), "not a pull request");
+    const events = ["merge_group", "workflow_dispatch", "schedule", "pull_request_target", "issue_comment", "pull_request\n"];
+    await Promise.all(events.map((event) => refused(job(event, pull(ours)), "not a pull request")));
   });
 
   it("ends a job when the event can't be read", async () => {
-    await refused(job("push", null), "no event file");
-    await Promise.all(["", "{", "[]", "{}"].map((body) => refused(job("push", body))));
+    await refused(job("pull_request", null), "no event file");
+    await Promise.all(["", "{", "[]", "{}"].map((body) => refused(job("pull_request", body))));
     await refused(job("pull_request", { repository: ours }));
   });
 
