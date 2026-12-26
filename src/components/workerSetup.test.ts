@@ -256,6 +256,13 @@ describe('Claude sign-in code draft',()=>{
   input.focus();fail(new Error('exchange failed'));await flush();
   expect(codeInput(view)).toBe(input);expect(input.value).toBe('half-ty');expect(document.activeElement).toBe(input);
  });
+ it('keeps a selection made backwards through a redraw, with the end that moves',async()=>{
+  const view=await signin();const input=codeInput(view);input.value='half-typed';
+  let fail!:(e:unknown)=>void;app.call.mockReturnValueOnce(new Promise((_,r)=>fail=r));click(view,'Complete Claude sign-in');await flush();
+  input.focus();input.setSelectionRange(2,6,'backward');fail(new Error('exchange failed'));await flush();
+  expect(document.activeElement).toBe(input);
+  expect([input.selectionStart,input.selectionEnd,input.selectionDirection]).toEqual([2,6,'backward']);
+ });
  it('keeps the code after a failed submission so it can be retried',async()=>{
   const view=await signin();codeInput(view).value='fake-once#state';
   let fail!:(e:unknown)=>void;app.call.mockReturnValueOnce(new Promise((_,r)=>fail=r));click(view,'Complete Claude sign-in');await flush();
@@ -546,7 +553,7 @@ describe('a Mac Yoke has never reached', () => {
   expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length,'the password step isn\'t asked again').toBe(1);
   expect(view.querySelector('.worker-password')).toBeNull();
  });
- it.each([['proxied','through another machine'],['not_own_key','shared list']] as const)('never asks for a password a Mac would refuse (%s)', async (no_password, says) => {
+ it.each([['proxied','through another machine'],['not_own_key','shared list'],['lists_apart','check together'],['known_hosts_command','KnownHostsCommand'],[{cant_check:'/etc/ssh/ssh_known_hosts'},'read /etc/ssh/ssh_known_hosts,']] as const)('never asks for a password a Mac would refuse (%s)', async (no_password, says) => {
   const view=await form();
   app.contact.mockResolvedValueOnce({...ready,step:'own_key',no_password});
   click(view,'Check this Mac');await flush();

@@ -25,7 +25,7 @@ use crate::accountable::{self, MemberNames, PersonKey};
 use crate::arci_lists::Entry;
 use crate::beads::Bead;
 use crate::bridge::{BridgeError, KitchenBridge, Result};
-use crate::channels::{message_of, private_of, View};
+use crate::channels::{message_of, private_at, View, Written};
 use crate::chat::{Author, Event, Role};
 use crate::presence::{has_marker, NEEDS_ANSWER_MARKER, ROOM_MARKER};
 use crate::room::{Member, RoomRole};
@@ -44,6 +44,8 @@ pub struct Look<'a> {
     pub members: &'a [Member],
     pub member_names: &'a MemberNames,
     pub view: &'a View,
+    /// What was written in private, `through` all of `events`.
+    pub written: &'a Written,
     /// The agents a person can write to now (`writableAgents` in src/chat.ts).
     pub reachable: &'a HashSet<String>,
 }
@@ -182,7 +184,7 @@ pub fn count(look: &Look, now: u64, days: u32) -> Counts {
                 barred: false,
             }
         } else {
-            look.route(e, q.text, &by_id)
+            look.route(q.at, q.text, &by_id)
         };
         let split = match route.rule {
             Rule::NeedsOwner => &mut c.needs_owner,
@@ -490,7 +492,9 @@ fn answers(e: &Event, later: &Event, reachable: &HashSet<String>) -> bool {
 }
 
 impl<'a> Look<'a> {
-    fn route(&self, e: &Event, text: &str, by_id: &HashMap<&str, &Bead>) -> Route<'a> {
+    /// Where the question at line `at` of the thread, worded `text`, would go.
+    fn route(&self, at: usize, text: &str, by_id: &HashMap<&str, &Bead>) -> Route<'a> {
+        let e = &self.events[at];
         let author = |id: &str| crate::task_changes::message_author(self.events, id);
         if let Some(bead) = accountable::first_named(text, self.beads) {
             if bead.labels.iter().any(|l| l == "needs-you") {
@@ -502,7 +506,7 @@ impl<'a> Look<'a> {
             }
             if let Some(pick) = self.pick_above(bead, by_id) {
                 let who = self.key(pick.name(), pick.id());
-                return self.checked(e, Rule::Picked, &who);
+                return self.checked(at, Rule::Picked, &who);
             }
             let (found, _) = accountable::default_for(
                 bead,
@@ -518,7 +522,7 @@ impl<'a> Look<'a> {
                 (accountable::Source::Project, Some(pick)) => self.key(pick.name(), pick.id()),
                 _ => found.key,
             };
-            return self.checked(e, Rule::Default, &who);
+            return self.checked(at, Rule::Default, &who);
         }
         let asked = match e {
             _ if accountable::names_a_bead(text) => None,
@@ -535,10 +539,10 @@ impl<'a> Look<'a> {
             _ => None,
         };
         match asked {
-            Some(by) if by.role == Role::Host => self.checked(e, Rule::Asked, &PersonKey::Host),
+            Some(by) if by.role == Role::Host => self.checked(at, Rule::Asked, &PersonKey::Host),
             Some(by) if by.role == Role::Guest => {
                 let who = self.key(&by.name, Some(&by.id));
-                self.checked(e, Rule::Asked, &who)
+                self.checked(at, Rule::Asked, &who)
             }
             _ => Route {
                 rule: Rule::Else,
@@ -569,12 +573,16 @@ impl<'a> Look<'a> {
         None
     }
 
-    /// `who`, when they can be asked `e`; else the Owner.
-    fn checked(&self, e: &Event, rule: Rule, who: &PersonKey) -> Route<'a> {
+    /// `who`, when they can be asked the question at line `at` of the thread; else the Owner.
+    fn checked(&self, at: usize, rule: Rule, who: &PersonKey) -> Route<'a> {
+        let e = &self.events[at];
         let to = match who {
             PersonKey::Member(id) => (self.members.iter())
                 .find(|m| m.id == *id && m.admitted && m.role != RoomRole::Viewer)
-                .filter(|m| private_of(self.view, e).is_none_or(|c| c.open_to(&m.id)))
+                .filter(|m| {
+                    private_at(self.view, self.written, at, e)
+                        .is_none_or(|s| s.people.contains(&m.id))
+                })
                 .map(|m| m.id.as_str()),
             PersonKey::Host | PersonKey::Name(_) => None,
         };
@@ -679,6 +687,7 @@ mod tests {
         chosen: BTreeMap<String, Entry>,
         members: Vec<Member>,
         view: View,
+        written: Written,
         reachable: HashSet<String>,
     }
 
@@ -714,6 +723,7 @@ mod tests {
                     member("m9", "Vic", RoomRole::Viewer),
                 ],
                 view: crate::channels::view_from(&[], BTreeMap::new()),
+                written: Written::default(),
                 reachable: HashSet::from(["finch".into()]),
             }
         }
@@ -732,6 +742,7 @@ mod tests {
                 members: &self.members,
                 member_names: &NONE,
                 view: &self.view,
+                written: &self.written,
                 reachable: &self.reachable,
             }
         }
@@ -741,7 +752,7 @@ mod tests {
             let look = self.look();
             let by_id = self.beads.iter().map(|b| (b.id.as_str(), b)).collect();
             let q = questions(&self.events).pop().expect("a question");
-            let r = look.route(&self.events[q.at], q.text, &by_id);
+            let r = look.route(q.at, q.text, &by_id);
             (r.rule, r.to.unwrap_or("owner"), r.barred)
         }
     }
@@ -872,6 +883,43 @@ mod tests {
         assert_eq!(case.last(), (Rule::Picked, "owner", true));
         channel.people = Some(vec!["m7".into()]);
         case.view = crate::channels::view_from(&[channel], placed);
+        assert_eq!(case.last(), (Rule::Picked, "m7", false));
+    }
+
+    #[test]
+    fn a_question_asked_in_private_stays_with_its_people_once_the_channel_is_opened() {
+        use crate::channels;
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        // Priya's pick decides who is asked, and Plans is Lee's alone at first.
+        let ask = |id: &str| posted(id, NOW - DAY, &format!("{ASK}task-t1: which?"));
+        let mut case = Case::new(vec![sent("m", NOW - DAY, "m8", "Lee"), ask("q")]);
+        let lee = Some(vec!["m8".to_string()]);
+        let (plans, _) = channels::add(d, "p1", "Plans", None, lee, "Dana").unwrap();
+        for id in ["m", "q"] {
+            channels::place(d, "p1", id, &plans.id).unwrap();
+        }
+        let threads = crate::chat::Threads::new(d);
+        threads.add_from_server("p1", &case.events).unwrap();
+        channels::set_people(d, "p1", &plans.id, None, "Dana").unwrap();
+        channels::place(d, "p1", "q2", &plans.id).unwrap();
+        let read = |case: &mut Case| {
+            case.view = channels::view(d, "p1").unwrap();
+            let written = channels::written_unsaved(d, "p1").unwrap();
+            case.written = written.through(&case.view, &case.events);
+        };
+        read(&mut case);
+        assert_eq!(case.last(), (Rule::Picked, "owner", true));
+
+        // So does one in an answer that comes after, to a message written in private.
+        let late = reply("m", "1.md", NOW - DAY, &format!("{ASK}task-t1: which?"));
+        case.events.push(serde_json::from_value(late).unwrap());
+        read(&mut case);
+        assert_eq!(case.last(), (Rule::Picked, "owner", true));
+
+        // One asked there since it was opened is everyone's.
+        case.events.push(serde_json::from_value(ask("q2")).unwrap());
+        read(&mut case);
         assert_eq!(case.last(), (Rule::Picked, "m7", false));
     }
 
