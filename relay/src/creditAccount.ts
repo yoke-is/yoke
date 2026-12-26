@@ -75,7 +75,9 @@ export async function creditAccount(env: CreditEnv, person: { user: string; issu
   if (state !== "undecided") {
     // Its grant came before mailboxes were marked. The account works whatever comes of this.
     if (state === "unmarked" && env.SIGNUP_MAILBOX_KEY && grantsSignup(env, person.issuer) && secretFor(env, person.issuer)) {
-      await account.markSignupMailboxes(person).catch(() => {});
+      await account.markSignupMailboxes(person).catch(() => {
+        console.warn("an older account's mailboxes weren't marked, trying again later: account unavailable");
+      });
     }
     return account;
   }
