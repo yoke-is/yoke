@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, it } from "vitest";
 import { remoteProblem } from "./remoteStatus";
-const p = { id: "p", name: "Pool House iMac", remote_agent: true, folder: "/p", kitchen: { host: "imac", name: "pool" } };
+const p = { id: "p", name: "Sunroom iMac", remote_agent: true, folder: "/p", kitchen: { host: "imac", name: "sunroom" } };
 it.each([
   "Permission denied (os error 13)",
   "couldn't execute ssh: Permission denied (os error 13)",

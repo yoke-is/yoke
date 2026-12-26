@@ -63,7 +63,7 @@ export function speaksToAgent(text: string, names: AgentNames): boolean {
     const handle = BY_HANDLE.exec(said)?.[1];
     const name = BY_NAME.exec(said)?.[1];
     if (!(handle && agent(handle)) && !name?.split(AND).every((n) => listed(bare(n)))) return false;
-    // Everyone it opens by naming: "For Dragon, AP and DROdio: …".
+    // Everyone it opens by naming: "For Dragon, AP and Marlow: …".
     return !said.split(/[:：—–\n]/)[0].split(AND).flatMap((n) => [n, ...n.split(STOP)]).some(reachesViewer);
   });
 }

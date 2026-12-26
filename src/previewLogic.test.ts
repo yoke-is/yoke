@@ -86,7 +86,7 @@ describe("redacting a preview line", () => {
     for (const line of [
       "⎿ Read src/components/agentsPanel.ts (240 lines)",
       "8815bfd Release checks: test that a DMG is refused (#94)",
-      "yoke-131.2 in progress · author: DROdio",
+      "yoke-131.2 in progress · author: Marlow",
       "Supercalifragilisticexpialidociousness_is_a_long_word",
       "internationalization localization2026 ConfigurationManager",
       "/Users/me/Plow/agents/yoke/yoke-131/src/previewLogic.test.ts",

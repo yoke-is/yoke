@@ -94,19 +94,19 @@ describe("hostHears", () => {
   const members = [{ name: "Ana", admitted: true, role: "owner" }];
 
   it("the host hears when they're Accountable", () => {
-    expect(hostHears(task, byId, { t: "DROdio" }, {}, "DROdio", members)).toBe("accountable");
+    expect(hostHears(task, byId, { t: "Marlow" }, {}, "Marlow", members)).toBe("accountable");
   });
 
   it("a task an agent filed, with the project's Accountable person named, is theirs to hear about, not the host's", () => {
     const filed = bead({ id: "f", created_by: "fern" });
     const all = new Map([["f", filed]]);
-    expect(hostHears(filed, all, {}, {}, "DROdio", members)).toBe("accountable");
-    expect(hostHears(filed, all, { [PROJECT]: "Ana" }, {}, "DROdio", members)).toBeNull();
+    expect(hostHears(filed, all, {}, {}, "Marlow", members)).toBe("accountable");
+    expect(hostHears(filed, all, { [PROJECT]: "Ana" }, {}, "Marlow", members)).toBeNull();
   });
 
   it("or on the Informed list, but not when someone else is Accountable and they aren't listed", () => {
-    expect(hostHears(task, byId, {}, { t: { informed: ["drodio"] } }, "DROdio", members)).toBe("informed");
-    expect(hostHears(task, byId, {}, { t: { consulted: ["DROdio"] } }, "DROdio", members)).toBeNull();
+    expect(hostHears(task, byId, {}, { t: { informed: ["marlow"] } }, "Marlow", members)).toBe("informed");
+    expect(hostHears(task, byId, {}, { t: { consulted: ["Marlow"] } }, "Marlow", members)).toBeNull();
   });
 
   it("agrees with the task page on a task filed from someone's chat message", () => {
@@ -114,8 +114,8 @@ describe("hostHears", () => {
     const ana = (id: string) => (id === "01ANA" ? { name: "Ana", host: false } : null);
     const host = (id: string) => (id === "01ANA" ? { name: "", host: true } : null);
     // Ana asked for it, so she is Accountable and the host isn't told as such.
-    expect(hostHears(filed, new Map([["f", filed]]), {}, {}, "DROdio", members, ana)).toBeNull();
-    expect(hostHears(filed, new Map([["f", filed]]), {}, {}, "DROdio", members, host)).toBe("accountable");
+    expect(hostHears(filed, new Map([["f", filed]]), {}, {}, "Marlow", members, ana)).toBeNull();
+    expect(hostHears(filed, new Map([["f", filed]]), {}, {}, "Marlow", members, host)).toBe("accountable");
   });
 
   it("with no host name, no one hears", () => {
@@ -143,30 +143,30 @@ it("a task changing doesn't tell its Accountable person again that they are", ()
 
 describe("informedNote", () => {
   it("says nothing of the host being told, even when they are Accountable or Informed", () => {
-    expect(informedNote("DROdio", [], "DROdio", [])).toBeNull();
-    expect(informedNote("DROdio", ["Ana"], "Ana", ["drodio", "fern"], undefined, ["fern"])).toBe("Yoke tells fern in chat when it's blocked or done.");
+    expect(informedNote("Marlow", [], "Marlow", [])).toBeNull();
+    expect(informedNote("Marlow", ["Ana"], "Ana", ["marlow", "fern"], undefined, ["fern"])).toBe("Yoke tells fern in chat when it's blocked or done.");
   });
 
   it("says Yoke tells the project's agents, once each, under the name the list has", () => {
-    expect(informedNote("DROdio", ["Ana"], "Ana", ["cl-106", "ana", "Wren", "CL-106"], undefined, ["CL-106", "Wren"])).toBe("Yoke tells cl-106 and Wren in chat when it's blocked or done.");
+    expect(informedNote("Marlow", ["Ana"], "Ana", ["cl-106", "ana", "Wren", "CL-106"], undefined, ["CL-106", "Wren"])).toBe("Yoke tells cl-106 and Wren in chat when it's blocked or done.");
   });
 
   it("names once each the agents no longer in the project, and people who left, as not told", () => {
-    expect(informedNote("DROdio", ["Ana"], "Ana", ["cl-106", "ana", "Ben", "CL-106"], undefined, ["fern"])).toBe("cl-106 and Ben aren't told.");
-    expect(informedNote("DROdio", ["Ana"], "Ana", ["cl-106", "fern"], undefined, ["fern"])).toBe("Yoke tells fern in chat when it's blocked or done. cl-106 isn't told.");
+    expect(informedNote("Marlow", ["Ana"], "Ana", ["cl-106", "ana", "Ben", "CL-106"], undefined, ["fern"])).toBe("cl-106 and Ben aren't told.");
+    expect(informedNote("Marlow", ["Ana"], "Ana", ["cl-106", "fern"], undefined, ["fern"])).toBe("Yoke tells fern in chat when it's blocked or done. cl-106 isn't told.");
   });
 
   it("knows an agent by its handle as well as its display name, and claims nothing of agents not yet read", () => {
-    expect(informedNote("DROdio", [], "DROdio", ["cl-106"], undefined, ["cl-106", "Wren"])).toBe("Yoke tells cl-106 in chat when it's blocked or done.");
-    expect(informedNote("DROdio", [], "DROdio", ["cl-106", "Ben"], undefined, null)).toBeNull();
+    expect(informedNote("Marlow", [], "Marlow", ["cl-106"], undefined, ["cl-106", "Wren"])).toBe("Yoke tells cl-106 in chat when it's blocked or done.");
+    expect(informedNote("Marlow", [], "Marlow", ["cl-106", "Ben"], undefined, null)).toBeNull();
   });
 
   it("never counts a member picked by id, or an Accountable name, as an agent who is told", () => {
-    expect(informedNote("DROdio", [], "fern", [{ id: "m9", name: "fern" }], undefined, ["fern"])).toBe("fern isn't told.");
+    expect(informedNote("Marlow", [], "fern", [{ id: "m9", name: "fern" }], undefined, ["fern"])).toBe("fern isn't told.");
   });
 
   it("says nothing when the guests it concerns are told, or there is no one", () => {
-    expect(informedNote("DROdio", ["Ana", "Ben"], "Ana", [" ben"])).toBeNull();
+    expect(informedNote("Marlow", ["Ana", "Ben"], "Ana", [" ben"])).toBeNull();
     expect(informedNote("", [], "", [])).toBeNull();
   });
 });
@@ -174,7 +174,7 @@ describe("informedNote", () => {
 describe("being put on a list", () => {
   it("says who is consulting them, or keeping them informed, about which task or epic", async () => {
     const { addedLine } = await import("./arciNotice");
-    expect(addedLine({ by: "DROdio", list: "consulted", id: "yoke-ab1", title: "Ship it" })).toBe("DROdio is consulting you about task-ab1 Ship it");
-    expect(addedLine({ by: "DROdio", list: "informed", id: "yoke-ep2", title: "Launch", epic: true })).toBe("DROdio is keeping you informed about epic-ep2 Launch");
+    expect(addedLine({ by: "Marlow", list: "consulted", id: "yoke-ab1", title: "Ship it" })).toBe("Marlow is consulting you about task-ab1 Ship it");
+    expect(addedLine({ by: "Marlow", list: "informed", id: "yoke-ep2", title: "Launch", epic: true })).toBe("Marlow is keeping you informed about epic-ep2 Launch");
   });
 });

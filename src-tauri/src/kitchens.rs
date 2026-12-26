@@ -275,7 +275,7 @@ mod tests {
     fn cards_join_projects_to_kitchens_and_count_honestly() {
         let projects = [
             proj("y", "Yoke", LOCAL, "yoke"),
-            proj("d", "DROdio", LOCAL, "yoke"),
+            proj("d", "Orchard", LOCAL, "yoke"),
             proj("a", "Alpha", LOCAL, "alpha"),
             proj("z", "Zed", LOCAL, "gone"),
             proj("s", "Site", "imac", "site"),
@@ -322,7 +322,7 @@ mod tests {
                 .iter()
                 .map(|p| p.name.as_str())
                 .collect::<Vec<_>>(),
-            ["Yoke", "DROdio"]
+            ["Yoke", "Orchard"]
         );
         assert_eq!(yoke.reach, Reach::Ok);
         assert_eq!(yoke.sous.as_deref(), Some("busy"));

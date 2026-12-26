@@ -1,7 +1,7 @@
 {
   "host": "Ana Lee",
   "leads": ["Dragon", "AP", "Concierge"],
-  "agents": ["dune", "researcher-1", "ana", "pool-house-imac"],
+  "agents": ["dune", "researcher-1", "ana", "sunroom-imac"],
   "cases": [
     {"name": "a Chinese host's @mention after an agent's", "host": "李 雷", "text": "For Dragon: 问过@dune 能否发布请@李雷确认？", "notifies": true},
     {"name": "the person's @mention right after an agent's", "text": "For Dragon: @dune is paused. _@Ana_ drop it?", "notifies": true},
@@ -60,7 +60,7 @@
     {"name": "@agent with a colon", "text": "@dune: is #12 yours?", "notifies": false},
     {"name": "@agent after a letter", "text": "[C] @Dragon, is #12 yours?", "notifies": false},
     {"name": "@agent spoken to", "text": "@dune can you rebase #12?", "notifies": false},
-    {"name": "@project's lead", "text": "@pool-house-imac should we hold #12?", "notifies": false},
+    {"name": "@project's lead", "text": "@sunroom-imac should we hold #12?", "notifies": false},
     {"name": "two agents", "text": "@Dragon @dune what goes first?", "notifies": false},
     {"name": "for an agent, with a letter before the person's @mention", "text": "For Dragon: I've held it. [C] @Ana, do you want it dropped?", "notifies": true},
     {"name": "for the person, whose name a project has too", "text": "@Ana, should I ship it?", "notifies": true},

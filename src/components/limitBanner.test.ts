@@ -45,11 +45,11 @@ const details = (bar: ParentNode) => bar.querySelector<HTMLElement>("#limit-deta
 
 describe("limitBar", () => {
   it("names a signed-out account at the top and opens Settings → Accounts", () => {
-    const out = { ...work, logged_in: false, sign_in: "out" as const, label: "DROdio AmForge" };
+    const out = { ...work, logged_in: false, sign_in: "out" as const, label: "Marlow Studio" };
     setLimitAccounts([reading(5), out]);
     const bar = limitBar(NOW * 1000)!;
     expect(bar.classList.contains("limit-danger")).toBe(true);
-    expect(bar.querySelector(".limit-signed-out")?.textContent).toContain("Claude account “DROdio AmForge” is signed out and needs to sign in again.");
+    expect(bar.querySelector(".limit-signed-out")?.textContent).toContain("Claude account “Marlow Studio” is signed out and needs to sign in again.");
     expect(live().textContent).toContain("is signed out");
     bar.querySelector<HTMLButtonElement>(".signed-out-open")!.click();
     expect(setMode).toHaveBeenCalledWith({ kind: "settings" });

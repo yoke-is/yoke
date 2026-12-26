@@ -7,7 +7,7 @@ vi.mock("./components/team", () => ({ noteLatest: vi.fn() }));
 const stored = new Map<string, string>();
 const storage = { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); } };
 vi.stubGlobal("localStorage", storage);
-const p = { id: "p", name: "Pool House iMac", folder: "/p", kitchen: { host: "imac", name: "pool" } };
+const p = { id: "p", name: "Sunroom iMac", folder: "/p", kitchen: { host: "imac", name: "sunroom" } };
 const healthy = { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "busy", active: null }] };
 beforeEach(() => { vi.resetModules(); invoke.mockReset(); stored.clear(); });
 

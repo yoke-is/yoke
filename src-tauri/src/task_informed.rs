@@ -441,14 +441,14 @@ mod tests {
                 serde_json::from_value(json!({"id": "m1", "name": "Fern", "admitted": true}))
                     .unwrap(),
             ];
-        let find = |name| agent_named(name, &agents, Some(&aliases), "DROdio", &members);
+        let find = |name| agent_named(name, &agents, Some(&aliases), "Marlow", &members);
         assert_eq!(find("wren"), Some("cl-106"));
         assert_eq!(find("CL-106"), Some("cl-106"));
         assert_eq!(find("sous"), None);
         assert_eq!(find("fern"), None, "a person goes by that name");
-        assert_eq!(find("DROdio"), None);
+        assert_eq!(find("Marlow"), None);
         assert_eq!(
-            agent_named("fern", &agents, None, "DROdio", &[]),
+            agent_named("fern", &agents, None, "Marlow", &[]),
             Some("fern")
         );
     }

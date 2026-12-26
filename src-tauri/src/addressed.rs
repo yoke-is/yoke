@@ -168,7 +168,7 @@ impl Names {
                 || by_name
                     .captures(said)
                     .is_some_and(|m| and.split(&m[1]).all(|name| self.listed(&bare(name))));
-            // Everyone it opens by naming: "For Dragon, AP and DROdio: …".
+            // Everyone it opens by naming: "For Dragon, AP and Marlow: …".
             let named = said
                 .split([':', '：', '—', '–', '\n'])
                 .next()

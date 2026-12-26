@@ -28,7 +28,7 @@ describe("not filed yet", () => {
     const { chatView } = await import("./threadTestHelpers");
     app.state.projects = [p];
     const bead = (id: string, description: string) => ({ id, title: id, description, status: "in_progress", issue_type: "task", priority: 1, assignee: "eng1", labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
-    noteBeads("p", [bead("yoke-7k2", "DROdio (Yoke msg 01M9MAJBPEPKKS6V7RJBGMYF46): faster board"), bead("yoke-8aa", "Split from yoke-7k2 (Yoke msg 01M9MAJBPEPKKS6V7RJBGMYF46)")]);
+    noteBeads("p", [bead("yoke-7k2", "Marlow (Yoke msg 01M9MAJBPEPKKS6V7RJBGMYF46): faster board"), bead("yoke-8aa", "Split from yoke-7k2 (Yoke msg 01M9MAJBPEPKKS6V7RJBGMYF46)")]);
     chat.threads.set("p", [
       { type: "sent", id: "01M9MAJBPEPKKS6V7RJBGMYF46", at: 1, text: "Make the board load faster please", to: "p", label: "Concierge" },
       { type: "reply", id: "01M9MAJBPEPKKS6V7RJBGMYF46", at: 2, file: "m1.md", seq: null, is_final: true, text: "On it: yoke-8aa first, then the rest." },

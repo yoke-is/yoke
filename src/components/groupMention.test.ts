@@ -4,7 +4,7 @@ import type { TextBox } from "../voice/textBox";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const members = [
-  { id: "m1", name: "Mark Smith", admitted: true, role: "owner" },
+  { id: "m1", name: "Noor Aziz", admitted: true, role: "owner" },
   { id: "m2", name: "Mary", admitted: true, role: "viewer" },
   { id: "m3", name: "Wren Ito", admitted: false, role: "collaborator" },
 ];
@@ -13,7 +13,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unk
   if (cmd === "chat_send") return { type: "sent", id: `m${++sent}`, at: Date.now(), text: a!.text, to: "p", label: "AD", ...(a!.cook ? { cook: a!.cook } : {}) };
   if (cmd === "room_view") return { online: true, members, held: [] };
   if (cmd === "host_name") return "Ana Lee";
-  if (cmd === "room_accountable") return { host: "Ana Lee", people: ["Ana Lee", "Mark Smith", "Sam"] };
+  if (cmd === "room_accountable") return { host: "Ana Lee", people: ["Ana Lee", "Noor Aziz", "Sam"] };
   return null;
 });
 const app = {
@@ -142,7 +142,7 @@ describe("@all, @all-people and @all-agents", () => {
     const { chat } = await import("../chat");
     const view = await import("./chatView");
     const { noteThread } = await import("../attention");
-    const sam = { id: "m1", name: "Mark Smith", role: "guest" };
+    const sam = { id: "m1", name: "Noor Aziz", role: "guest" };
     const said = (id: string, text: string, at: number) => ({ type: "sent", id, at, text, to: "p", label: "AD", author: sam });
     chat.threads.set("p", [said("s1", "@all and @all-people and @all-agents", 1)] as never);
     for (let i = 0; i < 3; i++) {
@@ -164,7 +164,7 @@ describe("@all, @all-people and @all-agents", () => {
     for (const [i, text] of ["@all-agents pull main", "@all lunch", "@all-people lunch"].entries()) {
       call.mockClear();
       noteThread("p", [said(`n${i}`, text, now + i)] as never, { name: "", role: "host" });
-      expect(banners(), text).toEqual(text.startsWith("@all-agents") ? ["Mark Smith · Yoke"] : ["Mark Smith mentioned you · Yoke"]);
+      expect(banners(), text).toEqual(text.startsWith("@all-agents") ? ["Noor Aziz · Yoke"] : ["Noor Aziz mentioned you · Yoke"]);
     }
     app.state.mode = { kind: "view" };
   });

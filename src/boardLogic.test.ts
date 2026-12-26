@@ -273,8 +273,8 @@ describe("citedMessages", () => {
     const a = "01M9MAJBPEPKKS6V7RJBGMYF46";
     const b = "01M9KKYA542DYAGQNWESGE13D7";
     const cited = citedMessages([
-      bead("yoke-715", { description: `DROdio (Yoke msg ${a}): show how. Yoke msg ${a} again.` }),
-      bead("yoke-tqi", { description: `Source: DROdio's Yoke message ${a} and ${b}.` }),
+      bead("yoke-715", { description: `Marlow (Yoke msg ${a}): show how. Yoke msg ${a} again.` }),
+      bead("yoke-tqi", { description: `Source: Marlow's Yoke message ${a} and ${b}.` }),
       bead("yoke-plain", { description: "Chief capture capture-dcesa882qma2bohfsin0, no message" }),
       bead("yoke-none", { description: null as unknown as string }),
     ]);
@@ -477,7 +477,7 @@ describe("unblockPlan", () => {
     for (const text of ["Unblock: wait for Pat's PR to be approved", "Unblock: don't approve until CI is green"]) {
       expect(unblockPlan(t, byId, [c(text)])!.approve).toBe(false);
     }
-    expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c(APPROVED, "DROdio")])!.approve).toBe(false);
+    expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c(APPROVED, "Marlow")])!.approve).toBe(false);
     expect(unblockPlan(t, byId, [c("Unblock: Approve? No, wait for CI")])!.approve).toBe(false);
     // Someone else's approval isn't the person's.
     expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c("Approved by legal last week, but this still needs you.")])!.approve).toBe(true);

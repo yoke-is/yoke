@@ -191,7 +191,7 @@ mod tests {
         ];
         assert_eq!(author(&comments, &agents), Some("birch"));
         // A person, or an agent no longer in the project, is no one to ticket.
-        let comments = [comment("DROdio", "Unblock: do it.")];
+        let comments = [comment("Marlow", "Unblock: do it.")];
         assert_eq!(author(&comments, &agents), None);
         assert_eq!(author(&[comment("atlas", "Log: x")], &agents), None);
     }
@@ -211,7 +211,7 @@ mod tests {
         let rig = crate::bridge::tests::Rig::new();
         let project = rig.project("box", "chef", "/");
         let threads = Threads::new(rig.bridge.store().dir());
-        let comments = [comment("DROdio", "Unblock: do it.")];
+        let comments = [comment("Marlow", "Unblock: do it.")];
         let pass = |stopped: bool| {
             pass_on(
                 &rig.bridge,
