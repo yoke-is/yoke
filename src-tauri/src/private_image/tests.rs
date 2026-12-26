@@ -53,6 +53,8 @@ struct FakeDisk {
     stays: Cell<bool>,
     /// How many more times an image left unlocked is busy when it is ejected.
     held: Cell<u32>,
+    /// Set: whether a key opens an image can't be told.
+    untried: Cell<bool>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -149,6 +151,12 @@ impl Disk for FakeDisk {
     }
     fn mounted(&self, at: &Path) -> bool {
         self.open.borrow().contains_key(at)
+    }
+    fn unlocks(&self, bundle: &Path, key: &[u8]) -> Result<bool, String> {
+        match self.untried.get() {
+            true => Err("timed out".into()),
+            false => Ok(std::fs::read(bundle.join("key")).map_err(|e| e.to_string())? == key),
+        }
     }
 }
 
@@ -306,6 +314,32 @@ fn a_key_the_keychain_gives_back_wrong_is_never_used() {
         Err("the Keychain didn't give the key back as saved".into())
     );
     assert!(!p.making().exists() && !p.bundle.exists());
+}
+
+#[test]
+fn a_key_is_only_said_to_open_an_image_when_a_wrong_one_is_refused() {
+    let no = |said: &str| Err(said.to_string());
+    let wrong = "hdiutil: imageinfo failed - Authentication error";
+    let right_only = |k: &[u8]| if k == b"right" { Ok(()) } else { no(wrong) };
+    assert_eq!(accepts(&right_only, b"right"), Ok(true));
+    assert_eq!(accepts(&right_only, b"other"), Ok(false));
+    assert_eq!(
+        accepts(&|_| Ok(()), b"right"),
+        Err("macOS took a wrong key too".into())
+    );
+    // Neither answer can be told from a failure to answer.
+    assert_eq!(
+        accepts(&|_| no("timed out"), b"right"),
+        Err("timed out".into())
+    );
+    let then_fails = |k: &[u8]| {
+        if k == b"right" {
+            Ok(())
+        } else {
+            no("timed out")
+        }
+    };
+    assert_eq!(accepts(&then_fails, b"right"), Err("timed out".into()));
 }
 
 #[test]
@@ -1145,10 +1179,19 @@ mod real {
         open(&p, &keys, &Hdiutil).unwrap();
         assert_eq!(std::fs::read(p.at.join("thread.jsonl")).unwrap(), marker);
         assert!(Hdiutil::attached(&p.bundle).unwrap().is_some());
+        // Which key opens it is told while it is open, and leaves it open.
+        let key = keys.items.borrow()[&p.id().unwrap()].clone();
+        assert_eq!(Hdiutil.unlocks(&p.bundle, &key), Ok(true));
+        assert_eq!(Hdiutil.unlocks(&p.bundle, b"not-the-key"), Ok(false));
+        assert_eq!(std::fs::read(p.at.join("thread.jsonl")).unwrap(), marker);
+        // An open image also hides that what its key unlocks is gone from the disk.
+        let (token, aside) = (p.bundle.join("token"), d.path().join("token"));
+        std::fs::rename(&token, &aside).unwrap();
+        assert_ne!(Hdiutil.unlocks(&p.bundle, &key), Ok(true));
+        std::fs::rename(&aside, &token).unwrap();
         close(&p, &Hdiutil, true).unwrap();
         // Unlocked, but open in no folder: closing ejects it. Attached that way from the start, since
         // macOS can let go of an image by itself once its folder is unmounted.
-        let key = keys.items.borrow()[&p.id().unwrap()].clone();
         let unlock = ["attach", "-quiet", "-stdinpass", "-nomount"];
         Hdiutil::run(&unlock, &[&p.bundle], &[], Some(&key)).unwrap();
         assert!(!Hdiutil.mounted(&p.at));
