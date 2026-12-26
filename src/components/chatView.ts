@@ -195,6 +195,8 @@ export function showInChat(project: string, key: string, onMissing?: () => void,
     jump = null;
     if (state.selected === project && state.mode.kind === "view" && state.view === "chat") onMissing();
   }, 10_000);
+  // Pressed on a page of its own, such as People: the chat is drawn only once that is left.
+  if (state.mode.kind !== "view") state.mode = { kind: "view" };
   setView("chat");
 }
 
