@@ -11,10 +11,10 @@ use super::{
 };
 use crate::accounts::{self, Account, AccountView, SignIn};
 use crate::agents::{self, Profile};
-use crate::bridge::{BridgeError, KitchenBridge, Result};
+use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Result};
 use crate::owners::Who;
 use crate::spend::Listed;
-use crate::store::Project;
+use crate::store::{KitchenRef, Project};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -137,8 +137,8 @@ pub struct Remote<'a> {
     launchers: RefCell<BTreeMap<String, Vec<String>>>,
     /// The projects whose kitchen there can't start an agent on another account, as last read.
     stuck: RefCell<BTreeSet<String>>,
-    /// The projects the last read got an answer about; the others' agents are left out of it.
-    answered: RefCell<BTreeSet<String>>,
+    /// The projects whose swarm the last read couldn't check, and why. Their agents are left out.
+    unread: RefCell<BTreeMap<String, String>>,
 }
 
 impl<'a> Remote<'a> {
@@ -156,7 +156,7 @@ impl<'a> Remote<'a> {
             threads: None,
             launchers: RefCell::default(),
             stuck: RefCell::default(),
-            answered: RefCell::default(),
+            unread: RefCell::default(),
         }
     }
 
@@ -168,9 +168,17 @@ impl<'a> Remote<'a> {
         }
     }
 
-    /// Whether the last read got an answer from `project`'s swarm.
-    pub(super) fn answered(&self, project: &str) -> bool {
-        self.answered.borrow().contains(project)
+    /// Why the last read couldn't check `project`'s swarm, if it couldn't.
+    pub(super) fn unread(&self, project: &str) -> Option<String> {
+        self.unread.borrow().get(project).cloned()
+    }
+
+    /// `p`'s agents and the raw status they came in.
+    fn status_of(&self, p: &Project) -> Result<(KitchenRef, String, KitchenStatus)> {
+        let k = self.b.kitchen_of(p)?;
+        let raw = self.b.kitchen_call(&k.host, &k.name, &["status"])?;
+        let st = crate::bridge::parse_status(&raw)?;
+        Ok((k, raw, st))
     }
 
     fn live(&self) -> Live<'a> {
@@ -182,8 +190,8 @@ impl<'a> Remote<'a> {
     }
 
     /// Whether `kitchen` on that Mac can start an agent on an account its `kitchen.json` names
-    /// (`kitchen hire --account`); `None` when it didn't answer.
-    fn can_switch(&self, kitchen: &str) -> Option<bool> {
+    /// (`kitchen hire --account`); an error when it couldn't be asked.
+    fn can_switch(&self, kitchen: &str) -> Result<bool> {
         let key = (
             self.b.store().dir().to_path_buf(),
             self.host.clone(),
@@ -195,19 +203,18 @@ impl<'a> Remote<'a> {
                 .map(|(can, _)| *can)
         };
         if let Some(can) = fresh(&CAN_SWITCH.lock().unwrap_or_else(|e| e.into_inner())) {
-            return Some(can);
+            return Ok(can);
         }
         // Only an answer counts: a call that failed is asked again on the next pass.
         let help = self
             .b
-            .kitchen_call(&self.host, kitchen, &["hire", "--help"])
-            .ok()?;
+            .kitchen_call(&self.host, kitchen, &["hire", "--help"])?;
         let can = help.contains("--account");
         CAN_SWITCH
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(key, (can, Instant::now()));
-        Some(can)
+        Ok(can)
     }
 
     fn sh(&self, script: String, timeout: Duration) -> Result<crate::exec::Output> {
@@ -327,33 +334,35 @@ impl Mover for Remote<'_> {
         let config = self.sh(KITCHEN_JSON.into(), crate::bridge::CALL_TIMEOUT)?;
         let mut cooks = Vec::new();
         let mut stuck = BTreeSet::new();
-        let mut answered = BTreeSet::new();
-        self.answered.borrow_mut().clear();
+        self.unread.borrow_mut().clear();
         let mut statuses = Vec::new();
         let projects = store.load_projects()?.unwrap_or_default();
         for p in projects.iter().filter(|p| p.kitchen.host == self.host) {
-            let Ok(k) = self.b.kitchen_of(p) else {
-                continue;
+            let skip = |e: BridgeError| {
+                self.unread.borrow_mut().insert(p.id.clone(), e.to_string());
             };
-            let Ok(raw) = self.b.kitchen_call(&k.host, &k.name, &["status"]) else {
-                continue;
-            };
-            let Ok(mut st) = crate::bridge::parse_status(&raw) else {
-                continue;
+            let (k, raw, mut st) = match self.status_of(p) {
+                Ok(read) => read,
+                Err(e) => {
+                    skip(e);
+                    continue;
+                }
             };
             crate::owners::stamp_mine(store, &p.id, &mut st)?;
             named_by_kitchen(&mut st);
             statuses.push(raw);
             match self.can_switch(&k.name) {
-                Some(true) => {}
-                Some(false) => {
+                Ok(true) => {}
+                Ok(false) => {
                     stuck.insert(p.id.clone());
                 }
                 // Not known this pass: its agents are left out, so none moves or is said to wait
                 // for its runtime; their readings still count.
-                None => continue,
+                Err(e) => {
+                    skip(e);
+                    continue;
+                }
             }
-            answered.insert(p.id.clone());
             for a in st.agents {
                 let lead = a.role == "sous";
                 let paused = a.paused.as_deref().is_some_and(is_limit_pause);
@@ -370,7 +379,6 @@ impl Mover for Remote<'_> {
             remote_accounts(&self.host, &config.stdout, &statuses, super::now_secs());
         *self.launchers.borrow_mut() = launchers;
         *self.stuck.borrow_mut() = stuck;
-        *self.answered.borrow_mut() = answered;
         Ok((cooks, accts, self.me.clone()))
     }
 
@@ -430,9 +438,9 @@ impl Mover for Remote<'_> {
         {
             return Err(failed("the agent's state changed"));
         }
-        let Ok(help) = b.kitchen_call(&k.host, &k.name, &["hire", "--help"]) else {
-            return Err(failed(&format!("Kitchen on {} didn't answer", self.host)));
-        };
+        let help = b
+            .kitchen_call(&k.host, &k.name, &["hire", "--help"])
+            .map_err(|e| super::unchecked(&self.host, &e.to_string()))?;
         if !help.contains("--account") {
             return Err(failed(&format!(
                 "Kitchen on {} can't start an agent on another account; update Kitchen there",
@@ -851,7 +859,7 @@ mod tests {
         let stop = stop(&rig);
         let e = super::super::undo_last(&rig.bridge, &stop, &p.id, "eng1").unwrap_err();
         assert!(
-            e.to_string().contains("the swarm on box didn't answer"),
+            e.to_string().contains("couldn't check the swarm on box"),
             "{e}"
         );
         // Nor when it stops answering between the read and the move.
@@ -865,7 +873,7 @@ mod tests {
             panic!("moved without an answer");
         };
         assert!(
-            e.to_string().contains("Kitchen on box didn't answer"),
+            e.to_string().contains("couldn't check the swarm on box"),
             "{e}"
         );
     }

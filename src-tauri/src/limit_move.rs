@@ -1548,13 +1548,16 @@ pub fn undo_last(
     let there = Remote::new(b, stop, &p.kitchen.host, crate::owners::current(b));
     let out = move_back(&there, &last.moved);
     // An agent it couldn't read about isn't one that left its account.
-    if out.is_err() && !there.answered(project) {
-        return Err(failed(&format!(
-            "the swarm on {} didn't answer",
-            p.kitchen.host
-        )));
+    match there.unread(project) {
+        Some(why) if out.is_err() => Err(unchecked(&p.kitchen.host, &why)),
+        _ => out,
     }
-    out
+}
+
+/// The error for a swarm on another Mac that couldn't be read; why goes to the app's log.
+fn unchecked(host: &str, why: &str) -> BridgeError {
+    eprintln!("yoke: couldn't check the swarm on {host} to move an agent: {why}");
+    failed(&format!("it couldn't check the swarm on {host}"))
 }
 
 /// Where a move that didn't happen leaves its agent.
