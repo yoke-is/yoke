@@ -246,7 +246,7 @@ def run_check(repo, command, timeout=120, startup_timeout=30, port=None, server_
             log.close()
         if kept:
             kept.close()
-            # The reader may be gone, as when a terminal closes; that mustn't replace why the run ended.
+            # The reader may be gone, as when a terminal closes; that mustn't make a stopped run a failed one.
             with contextlib.suppress(OSError, ValueError):
                 print(f"Full output of this run: {kept.name} (dev server: {log.name})", flush=True)
 

@@ -161,7 +161,11 @@ export function runInEmptyFolder(bin, args, { input, env, timeout = 300_000 }) {
   const cwd = mkdtempSync(join(tmpdir(), "changelog-curator-"));
   return new Promise((resolve) => {
     let child, late = false;
-    const clear = () => { child?.kill(); rmSync(cwd, { recursive: true, force: true }); };
+    const clear = () => {
+      child?.kill();
+      // A folder that can't be removed is no reason to lose the entries.
+      try { rmSync(cwd, { recursive: true, force: true }); } catch (err) { console.warn(`Left ${cwd} behind: ${err.message}`); }
+    };
     process.once("exit", clear);
     child = execFile(bin, args, { cwd, env, encoding: "utf8", maxBuffer: 16 << 20 }, (err, stdout, stderr) => {
       clearTimeout(timer);

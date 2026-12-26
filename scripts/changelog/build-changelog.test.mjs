@@ -233,7 +233,9 @@ process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ 
     chmodSync(bin, 0o755);
     return bin;
   };
-  const withEnv = async (vars, fn) => {
+  const withEnv = async (own, fn) => {
+    // The call's folder goes inside the stand-in's, which is removed even when this run is stopped.
+    const vars = { TMPDIR: dirname(own.CLAUDE_BIN), ...own };
     const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
     Object.assign(process.env, vars);
     try {
@@ -277,14 +279,20 @@ process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ 
   });
   it("says a call got no answer in time, also when the command then exits as if all were well", async () => {
     const stays = 'process.on("SIGTERM", () => process.exit(0)); setInterval(() => {}, 1000);';
-    const { status, error } = await runInEmptyFolder(process.execPath, ["-e", stays], { input: "", env: process.env, timeout: 1500 });
+    const { status, error } = await withEnv({ CLAUDE_BIN: fake() }, () => runInEmptyFolder(process.execPath, ["-e", stays], { input: "", env: process.env, timeout: 1500 }));
     expect({ status, said: error.message }).toEqual({ status: null, said: "no answer after 1.5 s" });
   });
   it("doesn't wait for a late command's own child, which still holds its output open", async () => {
     const start = Date.now();
-    const { error } = await runInEmptyFolder("sh", ["-c", "sleep 25 & wait"], { input: "", env: process.env, timeout: 500 });
+    const { error } = await withEnv({ CLAUDE_BIN: fake() }, () => runInEmptyFolder("sh", ["-c", "sleep 25 & wait"], { input: "", env: process.env, timeout: 500 }));
     expect(error.message).toBe("no answer after 0.5 s");
     expect(Date.now() - start).toBeLessThan(15_000);
+  });
+  it("still gives the answer when the folder can't be removed", async () => {
+    const { bin, temp } = alone();
+    const { stdout } = await withEnv({ CLAUDE_BIN: bin, TMPDIR: temp }, () => runInEmptyFolder("sh", ["-c", "mkdir d; touch d/f; chmod 555 d; echo answer"], { input: "", env: process.env }));
+    for (const dir of readdirSync(temp)) chmodSync(join(temp, dir, "d"), 0o755);
+    expect(stdout).toBe("answer\n");
   });
   it("removes it when the run is stopped during a call", async () => {
     const { bin, temp } = alone();
