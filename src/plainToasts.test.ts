@@ -153,7 +153,7 @@ describe("every toast in src/", () => {
 /** Screens that show a failed action outside a toast. */
 const SCREENS = [
   "accounts.ts", "canvas/panel.ts", "components/addForm.ts", "components/attachments.ts", "components/deployView.ts",
-  "components/libraryView.ts", "components/sessionMembers.ts", "components/terminalDrawer.ts", "dm.ts", "settings.ts", "stop.ts",
+  "components/libraryView.ts", "components/sessionMembers.ts", "components/terminalDrawer.ts", "components/yourMacsSection.ts", "dm.ts", "settings.ts", "stop.ts",
 ];
 
 /** Lines of `source` that use a caught error's raw text (`e.message`, `String(e)`) other than to log it,

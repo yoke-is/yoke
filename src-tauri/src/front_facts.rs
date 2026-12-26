@@ -367,8 +367,8 @@ struct Chat {
     open: HashSet<String>,
     /// Who each message kept here went to.
     to: HashMap<String, String>,
-    /// The ids of the host's iMessages, whose answers stay with the host too
-    /// (`crate::chat::host_only`): one can be read long after its message was.
+    /// The ids of the host's iMessages, whose answers and Yoke's notes about them stay with
+    /// the host too (`crate::chat::host_only`): one can be read long after its message was.
     private: HashSet<String>,
 }
 
@@ -388,7 +388,7 @@ impl Chat {
                 self.private.insert(id.clone());
             }
         }
-        if matches!(e, Event::Reply { id, .. } if self.private.contains(id)) {
+        if crate::chat::about_message(e).is_some_and(|id| self.private.contains(id)) {
             return;
         }
         let Some(key) = key_of(e) else { return };
@@ -1601,18 +1601,26 @@ mod tests {
             &[recent("i1", &theirs), recent("s1", "Ship the login page")],
         );
         facts.look_at_chat(&project(&facts)).unwrap();
+        let unsure = |id: &str, agent: &str| -> Event {
+            serde_json::from_value(json!({"type": "posted", "id": format!("u-{id}"),
+                "at": crate::chat::now_ms(), "file": format!("send-unconfirmed-{id}.md"),
+                "text": format!("Yoke couldn't confirm that {agent} got this message.")}))
+            .unwrap()
+        };
         // The answers come at a later look than their messages.
         let answers = [
             reply("i1", "Booked for Tuesday"),
             reply("s1", "Login shipped"),
+            unsure("i1", "Ada"),
+            unsure("s1", "Bo"),
         ];
         record(d.path(), "P", &answers);
         facts.look_at_chat(&project(&facts)).unwrap();
         let text = whole(&facts.snapshot(&asked(GENERAL, &host, "hi")).unwrap());
-        for shown in ["Ship the login page", "Login shipped"] {
+        for shown in ["Ship the login page", "Login shipped", "confirm that Bo"] {
             assert!(text.contains(shown), "{text}");
         }
-        for kept_back in ["dentist", "Tuesday"] {
+        for kept_back in ["dentist", "Tuesday", "confirm that Ada"] {
             assert!(!text.contains(kept_back), "{text}");
         }
     }

@@ -19,12 +19,15 @@ struct Request {
 }
 
 /// The reply source (`replySources.ts`) by which a reaction names `e`: a person's message
-/// (`message|id`), a reply file (`reply|id|file`) or a post (`posted|id`).
+/// (`message|id`), a reply file (`reply|id|file`) or a post (`posted|id`). None for Yoke's note that
+/// a message may not have arrived: it says neither who may see that message nor where it is.
 fn source(e: &Event) -> Option<String> {
     match e {
         Event::Sent { id, .. } | Event::Steered { id, .. } => Some(format!("message|{id}")),
         Event::Reply { id, file, .. } => Some(format!("reply|{id}|{file}")),
-        Event::Posted { id, .. } => Some(format!("posted|{id}")),
+        Event::Posted { id, file, .. } if !is_unconfirmed_file(file) => {
+            Some(format!("posted|{id}"))
+        }
         _ => None,
     }
 }
@@ -196,6 +199,7 @@ mod tests {
                     file: "news.md".into(),
                     text: "Review done.".into(),
                     by_concierge: false,
+                    answers: None,
                 },
             ],
         )
@@ -263,6 +267,30 @@ mod tests {
             .react("P", "message|nope", "👍", true, Author::default())
             .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        assert!(reactions(&t).is_empty());
+    }
+
+    #[test]
+    fn nobody_reacts_to_the_note_that_a_message_may_not_have_arrived() {
+        let (_d, t) = thread();
+        let note = Event::Posted {
+            id: "n1".into(),
+            at: 4,
+            file: "send-unconfirmed-m1.md".into(),
+            text: "It may have arrived.".into(),
+            by_concierge: false,
+            answers: None,
+        };
+        t.append("P", &[note]).unwrap();
+        let e = t
+            .react("P", "posted|n1", "👍", true, Author::default())
+            .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        let file = format!("{MARKER}\n{{\"from\":\"atlas\",\"to\":\"msg-n1\",\"emoji\":\"👍\"}}\n");
+        assert!(t
+            .agent_reaction("P", &file, &|_| Ok(true))
+            .unwrap()
+            .is_none());
         assert!(reactions(&t).is_empty());
     }
 
@@ -342,6 +370,7 @@ mod tests {
                 file: "news.md".into(),
                 text: "Review done.".into(),
                 by_concierge: false,
+                answers: None,
             }],
         )
         .unwrap();
