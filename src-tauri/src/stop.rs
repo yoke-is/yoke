@@ -1430,6 +1430,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "audit_download",
     "audit_log",
     "audit_message",
+    "audit_page",
     "bead_activity",
     "bead_blocked_comments",
     "bead_comments",

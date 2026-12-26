@@ -360,6 +360,7 @@ const HOST_ONLY: &[&str] = &[
     "audit_download",
     "audit_log",
     "audit_message",
+    "audit_page",
     "bd_init",
     "bead_activity",
     "bead_blocked_comments",
@@ -4667,6 +4668,12 @@ async fn accountable_history(
 #[tauri::command]
 async fn audit_log(b: State<'_, Bridge>, id: String) -> R<audit::Log> {
     blocking(&b, move |b| Ok(audit::read(b.store().dir(), &id)?)).await
+}
+
+/// The newest entries of project `id`'s audit log, or the newest before the position `before`.
+#[tauri::command]
+async fn audit_page(b: State<'_, Bridge>, id: String, before: Option<usize>) -> R<audit::Page> {
+    blocking(&b, move |b| Ok(audit::page(b.store().dir(), &id, before)?)).await
 }
 
 /// The words of the message `entry` of project `id`'s audit log is about.
@@ -10801,6 +10808,7 @@ pub fn run() {
             audit_download,
             audit_log,
             audit_message,
+            audit_page,
             bead_field_changes,
             host_name,
             canvas_load,

@@ -38,6 +38,15 @@ export interface AuditLog {
   broken_at: number | null;
 }
 
+/** Part of a log, oldest first. `from`: how many older entries there are. `context`: the older ones
+ *  about the same things as those in `entries`, which say what those mean. */
+export interface AuditPage extends AuditLog { from: number; total: number; context: AuditEntry[] }
+
+/** A page's rows, newest first. */
+export function pageRows(page: AuditPage, projectName: (id: string) => string | undefined): AuditRow[] {
+  return auditRows({ ...page, entries: [...page.context, ...page.entries] }, projectName).slice(0, page.entries.length);
+}
+
 /** A stretch of an entry's words. `agents`: it may name agents; otherwise it is a person's name or
  *  plain words, even when an agent is called the same. */
 export interface Run { text: string; agents: boolean }
@@ -206,10 +215,10 @@ export function auditMarkdown(project: string, log: AuditLog, rows: AuditRow[], 
 }
 
 /** What to say when the log doesn't check out, or null when it does. */
-export function brokenText(log: AuditLog): string | null {
+export function brokenText(log: AuditLog, total = log.entries.length): string | null {
   if (log.broken_at === null) return null;
   const why = "a line was changed or removed after it was written, or cut short when Yoke stopped.";
   // A break past the last entry is a line that isn't one: cut short, or written over.
-  if (log.broken_at >= log.entries.length) return `This log doesn't check out after its last entry: ${why}`;
-  return `This log doesn't check out from entry ${log.broken_at + 1} of ${log.entries.length}: ${why}`;
+  if (log.broken_at >= total) return `This log doesn't check out after its last entry: ${why}`;
+  return `This log doesn't check out from entry ${log.broken_at + 1} of ${total}: ${why}`;
 }

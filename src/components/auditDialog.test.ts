@@ -38,7 +38,8 @@ beforeEach(() => {
     ["p", { agents: [agent("sous", "idle", "sous"), agent("dragon", "busy"), agent("vale", "idle")] }],
     [swarm.id, { agents: [agent("sous", "idle", "sous"), agent("vale", "idle")] }],
   ]);
-  call.mockImplementation(async (cmd: string) => cmd === "audit_log" ? { entries, broken_at: null }
+  call.mockImplementation(async (cmd: string) => cmd === "audit_page" ? { entries, from: 0, total: entries.length, broken_at: null, context: [] }
+    : cmd === "audit_log" ? { entries, broken_at: null }
     : cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }], placed: {} }
     : cmd === "audit_message" ? words : null);
 });
@@ -211,4 +212,62 @@ it("opens an agent's panel from its pill, and leaves one already open as it is",
   agentPanelFor.mockReturnValue({ project: "p", cook: "dragon" });
   await press();
   expect(openAgentPanel).not.toHaveBeenCalled();
+});
+
+it("reads older entries a page at a time, and the whole log only to download it", async () => {
+  const at = (i: number) => entry({ id: `e${i}`, kind: "steer", action: `DROdio steered agent${i} in p`, link: `message:m${i}` });
+  const pages: Record<string, unknown> = {
+    newest: { entries: [at(3), at(4)], from: 3, total: 5, broken_at: 1, context: [] },
+    3: { entries: [at(1), at(2)], from: 1, total: 5, broken_at: 1, context: [] },
+    1: { entries: [at(0)], from: 0, total: 5, broken_at: 1, context: [] },
+  };
+  let fail = false;
+  const saved: string[] = [];
+  call.mockImplementation(async (cmd: string, args: { before?: number | null; text?: string }) => {
+    if (cmd === "audit_page") {
+      if (fail) throw { kind: "failed", message: "disk gone" };
+      return pages[args.before ?? "newest"];
+    }
+    if (cmd === "audit_log") return { entries: [0, 1, 2, 3, 4].map(at), broken_at: 1 };
+    if (cmd === "audit_download") { saved.push(args.text!); return "log.md"; }
+    return { channels: [], placed: {} };
+  });
+  const { el } = await open();
+  const shown = () => [...el.querySelectorAll(".audit-action")].map((x) => x.textContent);
+  const older = el.querySelector<HTMLButtonElement>(".audit-older")!;
+  expect(shown()).toEqual(["DROdio steered agent4", "DROdio steered agent3"]);
+  expect(older.textContent).toBe("Show older entries (3 more)");
+  expect(el.querySelector(".error")?.textContent).toContain("from entry 2 of 5");
+  expect(call.mock.calls.some(([cmd]) => cmd === "audit_log")).toBe(false);
+
+  fail = true;
+  older.click();
+  await settle();
+  expect(el.textContent).toContain("Couldn't read older entries: disk gone");
+  fail = false;
+  // Pressed twice, it reads the page once.
+  older.click();
+  older.click();
+  await settle();
+  expect(el.textContent).not.toContain("disk gone");
+  expect(shown()).toEqual(["DROdio steered agent4", "DROdio steered agent3", "DROdio steered agent2", "DROdio steered agent1"]);
+  older.click();
+  await settle();
+  expect(shown()).toHaveLength(5);
+  expect(older.hidden).toBe(true);
+
+  el.querySelector<HTMLElement>(".audit-download")!.click();
+  await settle();
+  expect(saved[0]).toContain("5 entries, newest first.");
+});
+
+it("knows a reply went to another project's agent when its message is on an older page", async () => {
+  call.mockImplementation(async (cmd: string) => cmd === "audit_page" ? {
+    entries: [entry({ id: "e2", kind: "reply", action: "dragon answered a message", actor: { name: "dragon", kind: "agent" }, link: "message:m1" })],
+    from: 1, total: 2, broken_at: null,
+    context: [entry({ action: `DROdio asked dragon in ${swarm.id}`, link: "message:m1" })],
+  } : { channels: [], placed: {} });
+  const { el, pills } = await open();
+  expect(el.querySelectorAll(".audit-row")).toHaveLength(1);
+  expect(pills()).toEqual([]);
 });
