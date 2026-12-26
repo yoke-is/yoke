@@ -3,6 +3,8 @@
 //   node scripts/required-secrets.mjs staging|production
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const where = process.argv[2];
 const wranglerEnv = { staging: "", production: "production" }[where];
@@ -15,10 +17,13 @@ if (wranglerEnv === undefined) {
   process.exit(2);
 }
 
-const list = JSON.parse(readFileSync(new URL("../secrets.json", import.meta.url), "utf8"));
+const relay = fileURLToPath(new URL("..", import.meta.url));
+const list = JSON.parse(readFileSync(join(relay, "secrets.json"), "utf8"));
+// This relay's own config and wrangler, wherever the script is run from.
+const PATH = [process.env.PATH, join(relay, "node_modules", ".bin")].join(delimiter);
 // CI=1: signed out, wrangler fails instead of waiting at a login prompt.
 const run = spawnSync("wrangler", ["secret", "list", "--env", wranglerEnv, "--format", "json"], {
-  encoding: "utf8", env: { ...process.env, CI: "1" }, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000,
+  cwd: relay, encoding: "utf8", env: { ...process.env, PATH, CI: "1" }, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000,
 });
 let names;
 try {

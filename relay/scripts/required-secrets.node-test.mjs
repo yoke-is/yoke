@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -57,6 +57,20 @@ test("nothing is deployed when the names can't be read", () => {
     assert.equal(run.deployed, null, listed);
     assert.match(run.err, /couldn't read its Worker secrets' names/);
   }
+});
+
+test("run by itself from another folder, it asks about this relay and can find this relay's wrangler", () => {
+  const asked = join(dir, "asked");
+  mkdirSync(asked);
+  writeFileSync(join(asked, "wrangler"), `#!/bin/sh\n{ pwd -P; echo "$PATH"; } > "${dir}/wrangler-asked"\nprintf '%s' "$LISTED"\n`);
+  chmodSync(join(asked, "wrangler"), 0o755);
+  const run = spawnSync(process.execPath, [join(relay, "scripts", "required-secrets.mjs"), "production"], {
+    cwd: tmpdir(), encoding: "utf8", env: { PATH: [asked, "/bin", "/usr/bin"].join(delimiter), LISTED: listing(required("production")) },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const [cwd, path] = readFileSync(join(dir, "wrangler-asked"), "utf8").split("\n");
+  assert.equal(cwd, realpathSync(relay));
+  assert.ok(path.split(delimiter).includes(join(relay, "node_modules", ".bin")));
 });
 
 test("secrets.json lists every key and token the relay's code reads", () => {
