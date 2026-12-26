@@ -11,6 +11,15 @@ describe("restartOf", () => {
       .toEqual({ state: "failed", details: "command failed: kitchen open on local: Claude is not logged in" });
   });
 
+  it("reads agents that aren't running", () => {
+    expect(restartOf({ kind: "not_running", message: "kitchen chef is not open" })).toEqual({ state: "off", saved: true, details: "kitchen chef is not open" });
+  });
+
+  it("tells a closed kitchen, which has no agents saved, from one that can come back", () => {
+    expect(restartOf({ kind: "kitchen_closed", message: "This project's agents aren't running.", details: "ERR_KITCHEN run kitchen open" }))
+      .toEqual({ state: "off", saved: false, details: "ERR_KITCHEN run kitchen open" });
+  });
+
   it("leaves every other status alone", () => {
     expect(restartOf(undefined)).toBeNull();
     expect(restartOf("loading")).toBeNull();
