@@ -371,6 +371,8 @@ enum Step {
 pub(super) struct Link {
     side: Side,
     pub names: Names,
+    /// What the code was for: one account ([`super::context`]).
+    made_for: String,
     step: Step,
 }
 
@@ -385,6 +387,7 @@ impl Link {
         Link {
             side,
             names,
+            made_for: c.context.clone(),
             step: Step::Showing(shown, now),
         }
     }
@@ -407,12 +410,7 @@ impl Link {
     /// Whether the account the code was made for is still the one signed in. Once it isn't, each
     /// side stops with nothing to tell: the End would go under the other account.
     pub fn same_account(&self, c: &Ctx) -> bool {
-        let made_for = match &self.step {
-            Step::Showing(shown, _) => &shown.unconfirmed().context,
-            Step::Confirmed(compared, _) => &compared.context,
-            Step::Over(..) => return true,
-        };
-        *made_for == super::context(c.rooms.user())
+        self.made_for == super::context(c.rooms.user())
     }
 
     pub fn confirm(&mut self, c: &mut Ctx) -> bool {
@@ -451,7 +449,9 @@ impl Link {
 
     /// Ends the link with nothing to tell.
     pub fn stop(&mut self, c: &mut Ctx, over: Over) {
-        self.finish(c, over, None);
+        if self.over().is_none() {
+            self.finish(c, over, None);
+        }
     }
 
     /// A code nobody confirmed counts as a mismatch however its link ended, the other side's End
@@ -473,9 +473,13 @@ impl Link {
                 self.end(c, Over::NotConfirmed, None);
             }
         }
+        let same_account = self.same_account(c);
         let Step::Over(_, send) = &mut self.step else {
             return true;
         };
+        if !same_account {
+            *send = None;
+        }
         if let Some((record, until)) = send {
             let side = match self.side {
                 Side::New => "new",

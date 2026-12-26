@@ -148,7 +148,7 @@ impl OldMac {
             return false;
         }
         if !self.link.same_account(c) {
-            return self.stop(c, Over::Cancelled);
+            self.stop(c, Over::Cancelled);
         }
         if !self.link.runs(c) {
             return false;

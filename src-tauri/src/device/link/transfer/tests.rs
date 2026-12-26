@@ -1212,6 +1212,22 @@ fn a_code_for_one_person_is_not_confirmed_or_kept_for_another() {
 }
 
 #[test]
+fn an_end_still_to_send_goes_only_under_its_own_account() {
+    let relay = Relay::default();
+    let mut m = Macs::started(&relay, 1);
+    m.new_line.offline.set(true);
+    m.on_new(|n, c| n.mismatch(c));
+    m.on_new(|n, c| n.tick(c));
+    assert!(!m.new.done());
+    m.new_line.offline.set(false);
+    m.new_rooms = LinkedRooms::new(&m.dir.path().join("new"), "user_bob").unwrap();
+    m.on_new(|n, c| n.tick(c));
+    assert!(m.new.done());
+    assert_eq!(m.sent("end"), 0);
+    assert_eq!(m.overs().0, Some(Over::Mismatch));
+}
+
+#[test]
 fn another_persons_hand_over_is_not_kept() {
     let relay = Relay::default();
     let m = Macs::started(&relay, 1);
