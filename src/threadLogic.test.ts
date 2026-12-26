@@ -39,6 +39,15 @@ describe("threads", () => {
     expect(under(t)).toEqual({ a: ["c"] });
   });
 
+  it("puts what people answered Yoke's note that a message may not have arrived in that message's thread", () => {
+    const note = (id: string, about: string) => ({ type: "posted", id, at: 2, file: `send-unconfirmed-${about}.md`, text: "Yoke couldn't confirm that AD got this message." });
+    const t = threads(sent("a", 1), note("n", "a"), sent("b", 3, of("n")), sent("c", 4, of("b")));
+    expect(under(t)).toEqual({ a: ["b", "c"] });
+    // Sent to several agents, the message is drawn once, as its first send.
+    const both = threads(sent("x", 1, { group_id: "g", cook: "x" }), sent("y", 1, { group_id: "g", cook: "y" }), note("n", "y"), sent("z", 3, of("n")));
+    expect(under(both)).toEqual({ x: ["z"] });
+  });
+
   it("puts what an agent posts in the thread of the message it answers", () => {
     const t = threads(sent("a", 1), sent("b", 2, of("a")), posted("p", 3, "b"), posted("q", 4, "p"), posted("r", 5), posted("s", 6, "gone"));
     expect(under(t)).toEqual({ a: ["b", "p", "q"] });
@@ -86,5 +95,16 @@ describe("a thread's line", () => {
     expect(line(sent("a", 1))).toBeNull();
     expect(line({ type: "posted", id: "a", at: 1, file: "a.md", text: "Backup done" })).toBeNull();
     expect([0, 1, 2].map(repliesLabel)).toEqual(["See progress", "1 reply", "2 replies"]);
+  });
+});
+
+describe("what no secret link holds", () => {
+  it("takes in Yoke's note about a private message, and what quotes the note", () => {
+    const note = (id: string, about: string) => ({ type: "posted", id, at: 4, file: `send-unconfirmed-${about}.md`, text: "Yoke couldn't confirm that AD got this message." });
+    const events = [
+      sent("i", 1, { text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook the clinic' }), sent("q", 2, of("i")), sent("m", 3),
+      note("ni", "i"), note("nq", "q"), note("nm", "m"), sent("about", 5, of("nq")), sent("other", 6, of("nm")),
+    ] as ChatEvent[];
+    expect([...privateIds(events)].sort()).toEqual(["about", "i", "ni", "nq", "q"]);
   });
 });

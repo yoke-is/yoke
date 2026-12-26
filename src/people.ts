@@ -3,10 +3,10 @@
 // Collaborators the host's app sends with the tasks (Viewers aren't sent). A project on the server
 // lists everyone in it.
 
-import { call, render, state } from "./app";
+import { call, render } from "./app";
 import type { Project } from "./logic";
 import { NO_NAME, personMentions, type Person, type PersonMention } from "./peopleMentionLogic";
-import { isGuestIn } from "./role";
+import { isGuestIn, joinedIn } from "./role";
 import { admittedMembers } from "./room";
 import { signedInPerson } from "./signin";
 
@@ -60,8 +60,8 @@ function roomNames(p: Project): string[] {
 /** The project's people, the person at this Mac marked `self`. */
 export function projectPeople(p: Project): Person[] {
   if (isGuestIn(p.id)) {
-    const room = state.joined;
-    if (!room || room.room !== p.id) return [];
+    const room = joinedIn(p.id);
+    if (!room) return [];
     const self = { name: room.name, self: true };
     if (room.server) {
       const others = room.server.people.filter((m) => m.admitted && m.id !== room.member && m.name !== NO_NAME);

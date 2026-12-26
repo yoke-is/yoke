@@ -206,7 +206,7 @@ describe("agents panel", () => {
       // Mark joined DROdio's project as an admitted Owner and has no agents in it yet.
       who.mockReturnValue({ user_id: "user_mark", name: "Mark", email: "mark@example.com", org: null, org_name: null });
       for (const a of app.state.status.get("p").agents) a.owner = dro;
-      Object.assign(app.state, { role: "guest", joined: { room: "p", access: "owner", admitted: true } });
+      Object.assign(app.state, { role: "guest", joined: [{ room: "p", access: "owner", admitted: true }] });
       expect(heads(await panel())).toEqual(["Add agents to Yoke", "Mark", "DROdio"]);
       // In a project with no agents at all, the Owner can still add from the header.
       st.agents = [];
@@ -221,7 +221,7 @@ describe("agents panel", () => {
         channel.mockRestore();
       }
       // A Collaborator can't add agents: the header has no button.
-      Object.assign(app.state, { joined: { room: "p", access: "collaborator", admitted: true } });
+      Object.assign(app.state, { joined: [{ room: "p", access: "collaborator", admitted: true }] });
       expect(heads(await panel())).toEqual(["-", "Mark", "DROdio"]);
       roster.find((a: { name: string }) => a.name === "rev").owner = { name: "Mark", user_id: "user_mark", this_mac: false };
       expect(heads(await panel())).toEqual(["-", "Mark", "DROdio"]);
@@ -737,11 +737,11 @@ describe("agents panel", () => {
       const owner = row(await panel(), "app").querySelector(".owner")!;
       expect(owner.textContent).toBe("Dan Rodio's agent · the owner's Mac");
       expect(owner.getAttribute("title")).toContain("the owner's Mac account");
-      Object.assign(app.state, { joined: { room: "p", host: { name: "Lena Ortiz" } } });
+      Object.assign(app.state, { joined: [{ room: "p", host: { name: "Lena Ortiz" } }] });
       const named = row(await panel(), "app").querySelector(".owner")!;
       expect(named.textContent).toBe("Dan Rodio's agent · Lena Ortiz's Mac");
       expect(named.getAttribute("title")).toContain("Lena Ortiz's Mac account");
-    } finally { Object.assign(app.state, { role: "host", joined: null }); }
+    } finally { Object.assign(app.state, { role: "host", joined: [] }); }
   });
 
   it("shows a guest the task each agent works on, by the room's bead and the Board's title, never the ticket id", async () => {
@@ -1226,6 +1226,22 @@ describe("remote agents", () => {
       await draw();
     });
 
+    it("is announced once while the panel is folded away, and not again when it is opened", async () => {
+      const { foldedRestarts } = await import("./agentsPanel");
+      const { announceRestarts } = await import("./kitchenRestart");
+      const root = document.querySelector("#root")!;
+      const folded = () => { root.replaceChildren(...foldedRestarts(p as never)); announceRestarts(root); };
+      folded();
+      const said = heard();
+      failed();
+      folded();
+      folded();
+      expect(said()).toEqual([says]);
+      expect([...root.children].every((x) => x.hasAttribute("hidden")), "nothing of it shows").toBe(true);
+      await draw();
+      expect(said(), "the panel opened again").toEqual([says]);
+    });
+
     it("is announced once, and again when it is new", async () => {
       const said = heard();
       failed();
@@ -1351,9 +1367,9 @@ describe("remote agents", () => {
     const lv = await import("./liveView");
     expect([lv.liveCook(), app.select.mock.calls.length, lv.liveOverlay()?.getAttribute("aria-label")]).toEqual([{ project: "ph", cook: "sous" }, 0, "Live view of AP"]);
     // Not over a project this Mac only joined, whose panel doesn't list the Mac.
-    Object.assign(app.state, { joined: { room: "p" } });
+    Object.assign(app.state, { joined: [{ room: "p" }] });
     expect([lv.liveOverlay(), lv.liveCook()]).toEqual([null, null]);
-    Object.assign(app.state, { joined: null });
+    Object.assign(app.state, { joined: [] });
     // Nor once the Mac is forgotten.
     lv.openLive(ph as never, "sous");
     app.state.projects = [p, repo];
@@ -1366,9 +1382,9 @@ describe("remote agents", () => {
     expect(app.select).toHaveBeenCalledWith("ph");
     // Its own panel doesn't list it again, nor does that of a project this Mac only joined.
     expect(agentsPanel(ph as never).querySelector(".remote-mac")).toBeNull();
-    Object.assign(app.state, { joined: { room: "p" } });
+    Object.assign(app.state, { joined: [{ room: "p" }] });
     expect(agentsPanel(p as never).querySelector(".remote-mac")).toBeNull();
-    Object.assign(app.state, { joined: null });
+    Object.assign(app.state, { joined: [] });
   });
 
   it("counts working and idle agents on each Mac's row, and all of them in the panel's header, as their rows are drawn", async () => {
@@ -1406,7 +1422,7 @@ describe("remote agents", () => {
 
   it("folds a project on the server's agents panel away from its header too", async () => {
     const { joined } = app.state as { joined?: unknown };
-    Object.assign(app.state, { joined: { room: "p", server: "https://yoke.is" } });
+    Object.assign(app.state, { joined: [{ room: "p", server: "https://yoke.is" }] });
     try {
       const { agentsPanel } = await import("./agentsPanel");
       const panel = agentsPanel(p as never);
@@ -1501,7 +1517,7 @@ describe("remote agents", () => {
       reread.mockClear();
       now.mockReturnValue(1_000_000 + 60_000);
       const { joined } = app.state as { joined?: unknown };
-      Object.assign(app.state, { joined: { room: "p" } });
+      Object.assign(app.state, { joined: [{ room: "p" }] });
       try {
         agentsPanelOpener(p as never);
         agentsPanelOpener(p as never);
