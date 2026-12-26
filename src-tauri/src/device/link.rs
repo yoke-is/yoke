@@ -150,11 +150,11 @@ impl HandOver {
         if view.room != keys.room || view.member != keys.member || view.host != keys.host {
             return Err(LinkRefusal::BadChain);
         }
-        if view.accepted(&me.id()).is_none() {
-            return Err(LinkRefusal::NotTrusted);
-        }
         if view.refuses(&to.new.id()) {
             return Err(LinkRefusal::Revoked);
+        }
+        if view.accepted(&me.id()).is_none() {
+            return Err(LinkRefusal::NotTrusted);
         }
         let held = keys.announced_keys();
         if held.is_empty() {

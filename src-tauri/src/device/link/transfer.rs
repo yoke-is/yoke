@@ -404,17 +404,25 @@ impl Link {
         }
     }
 
+    /// Ends the link, as signing out does, once another account than the code's is signed in.
+    fn same_account(&mut self, c: &mut Ctx) {
+        let made_for = match &self.step {
+            Step::Showing(shown, _) => &shown.unconfirmed().context,
+            Step::Confirmed(compared, _) => &compared.context,
+            Step::Over(..) => return,
+        };
+        if *made_for != super::context(c.rooms.user()) {
+            self.end(c, Over::Cancelled, None);
+        }
+    }
+
     pub fn confirm(&mut self, c: &mut Ctx) -> bool {
+        self.same_account(c);
         let Step::Showing(shown, at) = &self.step else {
             return false;
         };
         if c.now >= at.saturating_add(CONFIRM_MS) {
             self.end(c, Over::NotConfirmed, None);
-            return false;
-        }
-        // Another account signed in since the code was made: ends as signing out does.
-        if shown.unconfirmed().context != super::context(c.rooms.user()) {
-            self.end(c, Over::Cancelled, None);
             return false;
         }
         match shown.clone().confirmed(c.count, c.now) {
@@ -462,6 +470,7 @@ impl Link {
 
     /// Whether the link still runs. Sends an End that is still to send.
     pub fn runs(&mut self, c: &mut Ctx) -> bool {
+        self.same_account(c);
         if let Step::Showing(_, at) = &self.step {
             if c.now >= at.saturating_add(CONFIRM_MS) {
                 self.end(c, Over::NotConfirmed, None);

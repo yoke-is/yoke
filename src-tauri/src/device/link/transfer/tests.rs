@@ -1,4 +1,10 @@
-use super::super::{context, new::NewMac, old::OldMac, rooms::LinkedRoom};
+use super::super::{
+    context,
+    new::NewMac,
+    old::OldMac,
+    rooms::{LinkedRoom, NotKept},
+    Opened,
+};
 use super::*;
 use crate::device::code::{Answerer, Mismatches, Newcomer};
 use crate::device::epochs::DeviceKeys;
@@ -1129,6 +1135,8 @@ fn a_removal_of_the_new_mac_counts_whatever_removal_of_its_signer_waits_too() {
             let each = [
                 wired(&revoke(&m.new_key, held, &third.id())),
                 wired(&revoke(&third, held, new)),
+                wired(&revoke(&m.new_key, held, &m.old_key.id())),
+                wired(&revoke(&m.old_key, held, new)),
             ];
             let with = |picks: &[usize]| {
                 let mut rows = rows.clone();
@@ -1147,6 +1155,8 @@ fn a_removal_of_the_new_mac_counts_whatever_removal_of_its_signer_waits_too() {
     assert_eq!(waiting(&[], &[1, 0]), removed);
     // The old Mac learned of the signer's removal at an earlier read.
     assert_eq!(waiting(&[0], &[0, 1]), removed);
+    // The two Macs of the link remove each other.
+    assert_eq!(waiting(&[], &[2, 3]), removed);
     // Only the other Mac is being removed.
     assert_eq!(waiting(&[], &[0]), (State::Copied, true));
 }
@@ -1165,13 +1175,41 @@ fn a_code_for_one_person_is_not_confirmed_or_kept_for_another() {
     m.run(MIN);
     assert_eq!((m.sent("open"), m.sent("ask"), m.sent("end")), (0, 0, 2));
 
-    // The account changed once both had confirmed.
+    // The account changed once both had confirmed, on either Mac.
+    for (side, ends) in [
+        ("new", (Some(Over::Cancelled), Some(Over::ByOther))),
+        ("old", (Some(Over::ByOther), Some(Over::Cancelled))),
+    ] {
+        let relay = Relay::default();
+        let mut m = Macs::started(&relay, 1);
+        match side {
+            "new" => m.new_rooms = bob(&m, side),
+            _ => m.old_rooms = bob(&m, side),
+        }
+        m.run(MIN);
+        assert_eq!(m.overs(), ends);
+        assert!(m.new_rooms.ids().unwrap().is_empty());
+        assert_eq!(m.sent("answer"), 0);
+    }
+}
+
+#[test]
+fn another_persons_hand_over_is_not_kept() {
     let relay = Relay::default();
-    let mut m = Macs::started(&relay, 1);
-    m.new_rooms = bob(&m, "new");
-    m.run(MIN);
-    assert_eq!(m.state(0), State::AskHost);
-    assert!(m.new_rooms.ids().unwrap().is_empty());
+    let m = Macs::started(&relay, 1);
+    let held = m.old_held(0);
+    let opened = Opened {
+        statement: added_by(&m, &held),
+        view: held.view,
+        keys: held.keys,
+        chain: held.chain,
+        waiting: held.waiting,
+    };
+    let bob = LinkedRooms::new(&m.dir.path().join("new"), "user_bob").unwrap();
+    let (old, me) = (m.old_key.id(), m.new_key.id());
+    let kept = bob.keep("https://yoke.is", opened, &old, &me);
+    assert_eq!(kept, Err(NotKept::Differs));
+    assert!(bob.ids().unwrap().is_empty());
 }
 
 #[test]
