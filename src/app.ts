@@ -43,6 +43,10 @@ export interface Pending {
   channel?: string;
   at: number;
   ack: { status: "sent" | "waiting" | "held" | "refused" | "failed"; message?: string; error?: string } | null;
+  /** Cancelled here while the host was away: the withdrawal the host's app hasn't answered yet. */
+  withdraw?: string;
+  /** Why the host's app couldn't cancel it, the last time it was asked that way. */
+  not_withdrawn?: string;
 }
 export interface GuestView {
   registry?: import("./registryLogic").Registry | null;

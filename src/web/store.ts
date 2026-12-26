@@ -16,6 +16,8 @@ export interface RoomRecord {
   /** The channels the host's app says this person can read, the keys of their private ones (oldest
    * first), private messages no key has opened yet, and when this browser last said it reads them. */
   shared?: import('./channels').SharedChannels; channel_keys?: Record<string, string[]>; sealed?: string[]; reads_said?: number;
+  /** Whether the host's latest heartbeat said their app takes withdrawals; none until one is heard. */
+  host_withdraws?: boolean;
 }
 export type Invite = Pick<RoomRecord, 'secret' | 'key' | 'key_token' | 'key_ask'>;
 /** Swap a pending join over to its newer invite, keeping its history and outbox. */
@@ -28,7 +30,10 @@ export function takeFallback(room: RoomRecord) {
   delete room.key_token; delete room.key_ask; delete room.key_asked;
   if (next.key_token && next.key_ask) { room.key_token = next.key_token; room.key_ask = next.key_ask; }
 }
-export interface Pending { id: string; text: string; at: number; context?: unknown; cook?: string; agent?: { member: string; name: string }; channel?: string; ack?: { status: string; error?: string; message?: string } }
+export interface Pending { id: string; text: string; at: number; context?: unknown; cook?: string; agent?: { member: string; name: string }; channel?: string; ack?: { status: string; error?: string; message?: string };
+  /** Cancelled here: the id of the withdrawal that goes in its place until the host's app answers, and
+   * why it couldn't cancel it the last time (`Pending` in guest.rs). */
+  withdraw?: string; not_withdrawn?: string }
 export const sameJoin = (a: RoomRecord, b: RoomRecord) => a.room === b.room && a.relay === b.relay && a.join_id === b.join_id;
 export class RoomChangedError extends Error {
   constructor() { super('This browser no longer has this project open. Open it again or ask the owner for a new link.'); }

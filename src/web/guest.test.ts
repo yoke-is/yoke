@@ -1,6 +1,6 @@
 import calls from '../../test-fixtures/calls.json';
 import links from '../../test-fixtures/guest-links.json';
-import { it, expect, vi } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { BrowserStore } from './store';
 import { GuestRoom, parseLink, takeFragment } from './guest';
@@ -107,6 +107,74 @@ it.each([{ status: 'sent' }, { status: 'failed', error: "app isn't an agent in t
   expect(wire.filter(f => f.type === 'send')).toHaveLength(2);
   g.stop();
 });
+describe('cancelling a message that waits', () => {
+  const said = (id: string, ack: object) => seal(key, 'host', 'ack', room, id, new TextEncoder().encode(JSON.stringify({ id, ack })));
+  async function waiting(beat: object | null = { withdrawals: true }) {
+    const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+    const wire: { id: string; body: unknown }[] = [];
+    const open_ = async (record: any) => {
+      const socket = { send: (text: string) => { const f = JSON.parse(text); if (f.type === 'send') { const o = open(key, 'guest', 'send', room, f.body); wire.push({ id: o.id, body: JSON.parse(new TextDecoder().decode(o.plain)) }); } }, close: () => {}, onopen: null, onmessage: null, onclose: null, readyState: 1 } as unknown as WebSocket;
+      const g = new GuestRoom(store, 'A', record, { fetch, token: async () => 'test-access', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 });
+      await g.connect(); socket.onopen!({} as Event);
+      await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'collaborator' });
+      return g;
+    };
+    const record = { room, relay, key: encode(key), name: 'A', member: 'm' };
+    await store.write('A', record);
+    const g = await open_(record);
+    if (beat) await g.onFrame({ type: 'presence', from: 'h', body: seal(key, 'host', 'presence', room, 'host', new TextEncoder().encode(JSON.stringify(beat))) });
+    const id = await g.send('take it down');
+    return { store, wire, g, id, reload: async () => { g.stop(); wire.length = 0; return open_((await store.rooms('A'))[0]); } };
+  }
+
+  it('sends a withdrawal in its place, also after a reload, until the host answers', async () => {
+    const t = await waiting();
+    await t.g.cancel(t.id); await t.g.cancel(t.id);
+    const w = t.g.view().outbox[0].withdraw!;
+    expect(t.wire).toEqual([{ id: t.id, body: { text: 'take it down' } }, { id: w, body: { withdraw: t.id } }]);
+    const g = await t.reload();
+    expect(t.wire).toEqual([{ id: w, body: { withdraw: t.id } }]);
+    await g.onFrame({ type: 'ack', from: 'h', seq: 1, body: said(t.id, { status: 'refused', error: 'you cancelled it' }) });
+    await g.onFrame({ type: 'ack', from: 'h', seq: 2, body: said(w, { status: 'refused', error: 'you cancelled it' }) });
+    expect((await t.store.rooms('A'))[0].outbox).toEqual([]);
+    g.stop();
+  });
+
+  it('keeps one the host could not cancel, with why, until it is dismissed', async () => {
+    const t = await waiting();
+    await t.g.cancel(t.id);
+    const w = t.g.view().outbox[0].withdraw!;
+    await t.g.onFrame({ type: 'ack', from: 'h', seq: 1, body: said(t.id, { status: 'sent', message: 'T1' }) });
+    await t.g.onFrame({ type: 'event', from: 'h', seq: 2, body: seal(key, 'host', 'event', room, 'e1', new TextEncoder().encode(JSON.stringify({ type: 'sent', id: 'T1' }))) });
+    expect(t.g.view().outbox).toHaveLength(1);
+    await t.g.onFrame({ type: 'ack', from: 'h', seq: 3, body: said(w, { status: 'refused', error: 'an agent answered it' }) });
+    expect(t.g.view().outbox[0]).toMatchObject({ not_withdrawn: 'an agent answered it', ack: { status: 'sent' } });
+    expect(t.g.view().outbox[0].withdraw).toBeUndefined();
+    await t.g.dismiss(t.id);
+    expect(t.g.view().outbox).toEqual([]);
+    t.g.stop();
+  });
+
+  it('queues a cancel before the host was ever heard, and says so if they turn out too old', async () => {
+    const t = await waiting(null);
+    await t.g.cancel(t.id);
+    const w = t.g.view().outbox[0].withdraw!;
+    expect(t.wire).toEqual([{ id: t.id, body: { text: 'take it down' } }, { id: w, body: { withdraw: t.id } }]);
+    await t.g.onFrame({ type: 'ack', from: 'h', seq: 1, body: said(t.id, { status: 'sent', message: 'T1' }) });
+    await t.g.onFrame({ type: 'ack', from: 'h', seq: 2, body: said(w, { status: 'refused', error: 'not a message: unknown field `withdraw`' }) });
+    expect(t.g.view().outbox[0]).toMatchObject({ not_withdrawn: "The project owner's Yoke is too old to cancel a message sent from a browser. Ask them to update it.", ack: { status: 'sent' } });
+    t.g.stop();
+  });
+
+  it('refuses when the host is too old for it, and the message still goes', async () => {
+    const t = await waiting({ host: 'online' });
+    await expect(t.g.cancel(t.id)).rejects.toThrow("The project owner's Yoke is too old to cancel a message sent from a browser. Ask them to update it.");
+    const g = await t.reload();
+    expect(t.wire).toEqual([{ id: t.id, body: { text: 'take it down' } }]);
+    g.stop();
+  });
+});
+
 it('tells the host it came on each connection once let in, sealed with the room key for the host alone', async () => {
   const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
   const wire: any[] = [];

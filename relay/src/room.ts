@@ -2740,6 +2740,8 @@ export class Room extends DurableObject<RoomEnv> {
     }
 
     const type = msg.type as FrameType;
+    // The host's app also sends one it knows is refused, right after hello: this answer comes after
+    // everything `replay` queued, which tells it the replay is all there (`REPLAY_END` in relay.rs).
     if (!FRAME_TYPES.includes(type)) return this.reject(ws, "bad_type");
     if (typeof msg.body !== "string" || msg.body.length > MAX_BODY) return this.reject(ws, "bad_body");
     if (type === SHARE_REPLY) return this.reject(ws, "relay_only");

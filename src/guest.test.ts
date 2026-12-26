@@ -1350,6 +1350,32 @@ describe("pending turns", () => {
   });
 });
 
+describe("cancelling a message that waits while the host is away", () => {
+  const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+  const row = (message: object, of: object = {}) => {
+    Object.assign(app.state, { mode: { kind: "view" } });
+    app.state.joined = [view({ room: "p", access: "collaborator", admitted: true, host_online: false, outbox: [{ id: "o1", at: 1, text: "Hi", ack: null, ...message }] as never, ...of })];
+    const el = pendingTurns(project as never)[0];
+    return { note: el.querySelector(".note")!.textContent, buttons: [...el.querySelectorAll("button")].map((b) => b.textContent) };
+  };
+
+  it("offers Cancel until it is on its way, and not for a project on Yoke's server", () => {
+    expect(row({}).buttons).toEqual(["Cancel this message"]);
+    expect(row({}, { connected: false }).buttons).toEqual(["Cancel this message"]);
+    expect(row({}, { host_online: true }).buttons).toEqual([]);
+    expect(row({}, { server: { requests: {}, mine: false, people: [] } }).buttons).toEqual([]);
+    expect(row({}, { access: "viewer" }).buttons).toEqual([]);
+  });
+
+  it("says what a cancel waits for, and why one failed", () => {
+    expect(row({ withdraw: "w1" })).toEqual({ note: "Cancellation queued until the owner is back", buttons: [] });
+    expect(row({ withdraw: "w1", ack: { status: "sent", message: "T1" } }, { host_online: true })).toEqual({ note: "Cancelling…", buttons: [] });
+    expect(row({ withdraw: "w1" }, { connected: false })).toEqual({ note: "Cancellation queued: the owner hears of it once the project is reachable", buttons: [] });
+    expect(row({ not_withdrawn: "an agent answered it", ack: { status: "sent", message: "T1" } })).toEqual({ note: "Couldn't cancel: an agent answered it · Dismiss", buttons: ["Dismiss"] });
+    expect(row({ not_withdrawn: "try again", ack: { status: "held" } }).buttons).toEqual(["Cancel this message"]);
+  });
+});
+
 describe("an invited person's facts", () => {
   it("name them by their role, never as a guest", async () => {
     const { guestFacts } = await import("./guest");

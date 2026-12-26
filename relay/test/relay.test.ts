@@ -2598,6 +2598,20 @@ describe("sockets", () => {
     await host.quiet();
   });
 
+  it("answers a frame of a type it doesn't know only after the whole replay, which tells the host's app it has it all", async () => {
+    const r = await createRoom();
+    const a = await guest(r, { name: "Ada" });
+    const ac = await authed(r.room, a.token);
+    for (let i = 0; i < 15; i++) ac.send({ type: "send", body: `m${i}` });
+    await stored(r.room, 16);
+    const host = await connect(r.room);
+    host.send({ type: "auth", token: r.hostToken });
+    host.send({ v: 1, type: "replay_end" });
+    const got: string[] = [];
+    while (got.at(-1) !== "error") got.push((await host.next()).type as string);
+    expect(got).toEqual(["hello", "member", ...Array(15).fill("send"), "error"]);
+  });
+
   it("a guest can't forge a member announcement", async () => {
     const r = await createRoom();
     const { room } = r;

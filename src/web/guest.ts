@@ -30,6 +30,21 @@ function encodeSend({ text, context, cook, agent, channel }: Pending) {
   return new TextEncoder().encode(JSON.stringify({ text, context: context || undefined, cook, agent, channel }));
 }
 
+/** What the host's app answers once a message is withdrawn, and how it refuses what it can't read as
+ * one (`WITHDRAWN` and `NOT_A_MESSAGE` in room.rs). */
+const WITHDRAWN = 'you cancelled it';
+const NOT_A_MESSAGE = 'not a message';
+const HOST_CANT_WITHDRAW = "The project owner's Yoke is too old to cancel a message sent from a browser. Ask them to update it.";
+
+/** The host's answer to the withdrawal of `p`: gone, or kept with why not (`withdrawal_answered` in guest.rs). */
+function withdrawalAnswered(record: RoomRecord, p: Pending, ack: Pending['ack']) {
+  if (ack?.status !== 'refused' && ack?.status !== 'failed') return;
+  const old = !!ack.error?.startsWith(NOT_A_MESSAGE);
+  if (ack.error === WITHDRAWN || (old && !p.ack)) { record.outbox = record.outbox!.filter(x => x !== p); return; }
+  delete p.withdraw;
+  p.not_withdrawn = old ? HOST_CANT_WITHDRAW : ack.error ?? 'it failed';
+}
+
 export function parseLink(link: string, defaultRelay: string, trusted: string[], strictRelay = false) {
   const bad = () => new Error("That isn't a Yoke invite link. Paste the whole link the owner sent.");
   const [head, fragment] = link.trim().split('#');
@@ -220,6 +235,7 @@ export class GuestRoom {
         if (admitted && !record.admitted) delete record.reads_said;
         record.admitted = admitted; record.access = f.access; record.member = f.member;
         if (f.access === 'viewer') for (const pending of record.outbox ?? []) {
+          delete pending.withdraw;
           if (!pending.ack) pending.ack = { status: 'refused', error: 'Viewers can read this project but cannot send messages.' };
         }
         finishedJoin = !!record.secret;
@@ -252,7 +268,12 @@ export class GuestRoom {
         if (isLibrary(String(f.body))) { this.library.take(key, this.record.room, this.record.member ?? '', f.body); this.hearHost(); return; }
         const opened = open(key, 'host', f.type, this.record.room, f.body);
         if (opened.id === 'cursor') { this.onCanvasCursor(opened.plain); return; }
-        if (opened.id === 'host') this.library.heartbeat((decode(opened.plain) as { libraryUnicast?: unknown } | null)?.libraryUnicast === true);
+        if (opened.id === 'host') {
+          const beat = decode(opened.plain) as { libraryUnicast?: unknown; withdrawals?: unknown } | null;
+          this.library.heartbeat(beat?.libraryUnicast === true);
+          const withdraws = beat?.withdrawals === true;
+          if (withdraws !== this.record.host_withdraws) await this.save(record => { record.host_withdraws = withdraws; });
+        }
       }
       this.hearHost(); this.env.changed(); return;
     }
@@ -286,7 +307,8 @@ export class GuestRoom {
       }
       if (!kept || !record.outbox) return;
       const shown = new Set(Object.values(record.events ?? {}).map(e => (e as { id?: string }).id));
-      record.outbox = record.outbox.filter(p => p.ack?.status !== 'sent' || !shown.has(p.ack.message));
+      // One with a cancel on its way, or that failed, stays until its person has the outcome.
+      record.outbox = record.outbox.filter(p => p.withdraw || p.not_withdrawn || p.ack?.status !== 'sent' || !shown.has(p.ack.message));
     });
     if (!saved) return;
     // Another tab may have stored this ack already.
@@ -318,8 +340,10 @@ export class GuestRoom {
       if (f.type === 'beads') record.beads = body;
       if (f.type === 'agents') record.agents = body;
       if (f.type === 'ack' && body.id === opened.id) {
+        const withdrawn = record.outbox?.find(p => p.withdraw === body.id);
         const pending = record.outbox?.find(p => p.id === body.id);
-        if (pending) pending.ack = body.ack;
+        if (withdrawn) withdrawalAnswered(record, withdrawn, body.ack);
+        else if (pending) pending.ack = body.ack;
       }
     }
     if (typeof f.seq === 'number') record.last_seq = f.seq;
@@ -343,7 +367,7 @@ export class GuestRoom {
   /** Tells the bridge a join this connection finished needs it no longer: the key came and every
    * queued message reached the relay. The bridge stops this room, so a later call does nothing. */
   private settle() {
-    if (this.recovered && !this.stopped && !this.waiting() && !(this.record.outbox ?? []).some(p => !p.ack)) this.env.joined?.(this);
+    if (this.recovered && !this.stopped && !this.waiting() && !(this.record.outbox ?? []).some(p => !p.ack || p.withdraw)) this.env.joined?.(this);
   }
   private hearHost() {
     const now = this.env.now();
@@ -573,15 +597,33 @@ export class GuestRoom {
   }
   async dismiss(id: string) {
     if (await this.save(record => {
-      if (record.outbox) record.outbox = record.outbox.filter(p => p.id !== id || !['refused', 'failed'].includes(p.ack?.status ?? ''));
+      if (record.outbox) record.outbox = record.outbox.filter(p => p.id !== id || p.withdraw || !['sent', 'refused', 'failed'].includes(p.ack?.status ?? ''));
     })) this.env.changed();
+  }
+  /** Cancels a message still waiting here: a withdrawal is kept with it and goes in its place, through a
+   * reload, until the host's app answers (`queue_withdrawal` in guest.rs). */
+  async cancel(id: string) {
+    if (this.removed) throw new Error('The owner removed you from this project.');
+    let refusal: string | undefined;
+    if (!await this.save(record => {
+      const p = record.outbox?.find(x => x.id === id);
+      if (!p || !['waiting', 'held'].includes(p.ack?.status ?? 'waiting')) refusal = 'That message has already gone to the owner. Cancel it in Yoke for Mac.';
+      else if (!['owner', 'lead', 'collaborator'].includes(record.access ?? '')) refusal = 'Only an Admin or Collaborator can cancel a message.';
+      else if (record.key_ask || !record.admitted) refusal = 'Wait for the owner to let you in first.';
+      // Not heard yet, it may well take one: the cancel waits for its answer either way.
+      else if (record.host_withdraws === false) refusal = HOST_CANT_WITHDRAW;
+      else if (!p.withdraw) { p.withdraw = crypto.randomUUID().replace(/-/g, ''); delete p.not_withdrawn; }
+    })) throw new RoomChangedError();
+    if (refusal) throw new Error(refusal);
+    await this.flush(); this.env.changed();
   }
   async flush() {
     if (!this.connected || !await this.save() || this.waiting() || this.record.access === 'viewer') return;
     for (const p of this.record.outbox ?? []) {
-      if (p.ack || this.sent.has(p.id)) continue;
-      const body = seal(parseKey(this.record.key)!, 'guest', 'send', this.record.room, p.id, encodeSend(p));
-      this.socket?.send(JSON.stringify({ v: 1, type: 'send', body })); this.sent.add(p.id);
+      const id = p.withdraw ?? p.id;
+      if ((p.ack && !p.withdraw) || this.sent.has(id)) continue;
+      const body = seal(parseKey(this.record.key)!, 'guest', 'send', this.record.room, id, p.withdraw ? encode({ withdraw: p.id }) : encodeSend(p));
+      this.socket?.send(JSON.stringify({ v: 1, type: 'send', body })); this.sent.add(id);
     }
   }
   stop() {
@@ -613,5 +655,5 @@ export class GuestRoom {
     const now = Array.isArray(choices) ? choices.find((c: any) => c?.id && c.id === this.record.member)?.name : null;
     return typeof now === 'string' && now.trim() && now !== NO_NAME ? now : this.record.name;
   }
-  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
+  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, host_withdraws: _withdraws, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
 }

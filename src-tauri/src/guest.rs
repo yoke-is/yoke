@@ -414,6 +414,13 @@ pub struct Pending {
     /// The host's last word on it; none yet means not acked.
     #[serde(default)]
     pub ack: Option<Ack>,
+    /// Its sender cancelled it while the host was away: the id of the withdrawal that goes in its
+    /// place until the host's app answers. The message itself isn't sent again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdraw: Option<String>,
+    /// Why the host's app couldn't cancel it, the last time it was asked that way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_withdrawn: Option<String>,
 }
 
 /// A joined room as kept in app support (`guest.json`, or `guest-rooms/<room>.json` for each
@@ -491,6 +498,10 @@ pub struct Joined {
     /// When this app last told the host's that it can read private channels.
     #[serde(default)]
     reads_said: u64,
+    /// Whether the host's latest heartbeat said their app takes withdrawals
+    /// (`crate::room::Withdrawal`); none until one is heard.
+    #[serde(default)]
+    host_withdraws: Option<bool>,
     /// When this Mac joined, which orders the rooms after the first.
     #[serde(default)]
     joined_at: u64,
@@ -937,6 +948,9 @@ const ACCOUNTABLE_UNDO_OLD_HOST: &str =
     "The owner's Yoke needs an update before this can be undone. Pick the person again instead.";
 /// Why a guest's change of who is Accountable isn't sent while everything is stopped.
 const ACCOUNTABLE_STOPPED: &str = "Everything is stopped. Resume to change who is Accountable.";
+/// Why a message can't be cancelled while the host is away.
+const HOST_CANT_WITHDRAW: &str =
+    "The project owner's Yoke is too old to cancel this while they're away. Try again when they're back.";
 const CANCEL_STOPPED: &str = "Everything is stopped. Resume to cancel it.";
 const JOBS_STOPPED: &str = "Everything is stopped. Resume to change the project's jobs.";
 
@@ -1024,6 +1038,7 @@ impl GuestRoom {
             shared: None,
             sealed: Vec::new(),
             reads_said: 0,
+            host_withdraws: None,
             joined_at: now_ms(),
             offers: Vec::new(),
             asks: Vec::new(),
@@ -1212,6 +1227,8 @@ impl GuestRoom {
             channel,
             at: now_ms(),
             ack: None,
+            withdraw: None,
+            not_withdrawn: None,
         });
         if self
             .frame(self.j.outbox.last().unwrap())
@@ -1800,7 +1817,9 @@ impl GuestRoom {
     /// Forget a message the host refused or that failed.
     pub fn dismiss(&mut self, id: &str) {
         self.j.outbox.retain(|p| {
-            p.id != id || matches!(p.ack, None | Some(Ack::Waiting) | Some(Ack::Held { .. }))
+            p.id != id
+                || p.withdraw.is_some()
+                || matches!(p.ack, None | Some(Ack::Waiting) | Some(Ack::Held { .. }))
         });
         // A held new agent the host has answered, once its outcome has been seen.
         self.asks
@@ -1820,13 +1839,79 @@ impl GuestRoom {
         dropped
     }
 
-    /// The `send` frames of messages the host hasn't taken yet.
+    /// The person's Cancel of `message`, which waits here while the host is away: a withdrawal
+    /// is kept with it and goes in its place, through a restart, until the host's app answers.
+    /// Pressed again it is the same withdrawal. False when `message` isn't waiting here.
+    fn queue_withdrawal(&mut self, message: &str) -> Result<bool, String> {
+        use crate::room::RoomRole::{Collaborator, Lead, Owner};
+        let waits = |p: &Pending| {
+            p.id == message && matches!(p.ack, None | Some(Ack::Waiting) | Some(Ack::Held { .. }))
+        };
+        let Some(at) = self.j.outbox.iter().position(waits) else {
+            return Ok(false);
+        };
+        if self.j.removed {
+            return Err(self.ended().into());
+        }
+        if !matches!(self.j.access, Owner | Lead | Collaborator) {
+            return Err("Only an Admin or Collaborator can cancel a message.".into());
+        }
+        self.let_in()?;
+        // Not heard yet, it may well take one: the cancel waits for its answer either way.
+        if self.j.host_withdraws == Some(false) {
+            return Err(HOST_CANT_WITHDRAW.into());
+        }
+        if self.j.outbox[at].withdraw.is_some() {
+            return Ok(true);
+        }
+        let before = self.j.outbox[at].clone();
+        self.j.outbox[at].withdraw = Some(new_id());
+        self.j.outbox[at].not_withdrawn = None;
+        // Not kept, not promised: a restart would send the message again.
+        self.save().map_err(|e| {
+            self.j.outbox[at] = before;
+            format!("couldn't keep the cancel: {e}")
+        })?;
+        Ok(true)
+    }
+
+    /// The host's answer `ack` to the withdrawal of the message at `at` in the outbox.
+    fn withdrawal_answered(&mut self, at: usize, ack: Ack) {
+        let p = &mut self.j.outbox[at];
+        let error = match ack {
+            Ack::Refused { error } | Ack::Failed { error } => error,
+            _ => return,
+        };
+        // An older host than its heartbeat last said. With no word on the message by now it never
+        // came there, and it isn't sent any more.
+        let old = error.starts_with(NOT_A_MESSAGE);
+        if error == crate::room::WITHDRAWN || (old && p.ack.is_none()) {
+            self.j.outbox.remove(at);
+            return;
+        }
+        p.withdraw = None;
+        p.not_withdrawn = Some(if old {
+            HOST_CANT_WITHDRAW.into()
+        } else {
+            error
+        });
+    }
+
+    /// The `send` frames of messages the host hasn't taken yet, and of withdrawals it hasn't
+    /// answered.
     pub fn unacked(&self) -> Vec<(String, Frame)> {
-        self.j
-            .outbox
-            .iter()
-            .filter(|p| p.ack.is_none())
-            .map(|p| (p.id.clone(), self.frame(p)))
+        (self.j.outbox.iter())
+            .filter_map(|p| match &p.withdraw {
+                Some(id) => {
+                    let body = crate::room::Withdrawal {
+                        withdraw: p.id.clone(),
+                    };
+                    let body = serde_json::to_vec(&body).expect("serializable");
+                    Some((id.clone(), self.send_frame(id, &body)))
+                }
+                None if p.ack.is_none() => Some((p.id.clone(), self.frame(p))),
+                None => None,
+            })
             .collect()
     }
 
@@ -1847,13 +1932,11 @@ impl GuestRoom {
         if let Some(c) = &p.channel {
             body["channel"] = c.clone().into();
         }
-        let sealed = self.key.seal(
-            Sender::Guest,
-            "send",
-            &self.j.room,
-            &p.id,
-            body.to_string().as_bytes(),
-        );
+        self.send_frame(&p.id, body.to_string().as_bytes())
+    }
+
+    fn send_frame(&self, id: &str, body: &[u8]) -> Frame {
+        let sealed = self.key.seal(Sender::Guest, "send", &self.j.room, id, body);
         Frame {
             v: 1,
             kind: "send".into(),
@@ -1877,8 +1960,9 @@ impl GuestRoom {
             self.j.access = a;
             // What a Viewer had waiting goes nowhere: say so rather than retry it.
             if a == crate::room::RoomRole::Viewer {
-                for p in self.j.outbox.iter_mut().filter(|p| p.ack.is_none()) {
-                    p.ack = Some(Ack::Refused {
+                for p in self.j.outbox.iter_mut() {
+                    p.withdraw = None;
+                    p.ack.get_or_insert_with(|| Ack::Refused {
                         error: crate::room::VIEWER_ONLY.into(),
                     });
                 }
@@ -2328,6 +2412,11 @@ impl GuestRoom {
                         self.on_cursor(v);
                     } else if id == HOST {
                         self.library_unicast = Some(v["libraryUnicast"].as_bool() == Some(true));
+                        let withdraws = Some(v["withdrawals"].as_bool() == Some(true));
+                        if self.j.host_withdraws != withdraws {
+                            self.j.host_withdraws = withdraws;
+                            self.persist();
+                        }
                     }
                 }
                 return;
@@ -2376,6 +2465,10 @@ impl GuestRoom {
                 if let Some((sealed_id, a)) = self.open_body::<Acked>("ack", &body, f.seq) {
                     if a.id == sealed_id && self.asks.iter().any(|x| x.id == a.id) {
                         self.on_answer(&a.id, a.ack);
+                    } else if let Some(at) = (self.j.outbox.iter())
+                        .position(|p| p.withdraw.as_ref() == Some(&sealed_id) && a.id == sealed_id)
+                    {
+                        self.withdrawal_answered(at, a.ack);
                     } else if let Some(p) = self
                         .j
                         .outbox
@@ -2849,9 +2942,12 @@ impl GuestRoom {
                 _ => None,
             })
             .collect();
-        self.j.outbox.retain(
-            |p| !matches!(&p.ack, Some(Ack::Sent { message }) if shown.contains(message.as_str())),
-        );
+        // One with a cancel on its way, or that failed, stays until its person has the outcome.
+        self.j.outbox.retain(|p| {
+            p.withdraw.is_some()
+                || p.not_withdrawn.is_some()
+                || !matches!(&p.ack, Some(Ack::Sent { message }) if shown.contains(message.as_str()))
+        });
     }
 
     pub fn host_online(&self, now: Instant) -> bool {
@@ -4232,6 +4328,17 @@ impl Guest {
     pub fn cancel(&self, room: &str, message: &str) -> Result<(), String> {
         if self.halted.load(Ordering::SeqCst) {
             return Err(CANCEL_STOPPED.into());
+        }
+        // With the host here one they hold is cancelled at once, by any host; else it waits.
+        let waits = self.with(room, |r| {
+            let held = |p: &Pending| p.id == message && matches!(p.ack, Some(Ack::Held { .. }));
+            if r.host_online(Instant::now()) && r.j.outbox.iter().any(held) {
+                return Ok(false);
+            }
+            r.queue_withdrawal(message)
+        })??;
+        if waits {
+            return Ok(());
         }
         let ask = OwnerAsk::Cancel {
             message: message.into(),
@@ -11215,6 +11322,245 @@ pub(crate) mod tests {
         };
         g.j.events.insert(99, line);
         assert_eq!(cancels(&g), 1);
+    }
+
+    /// The guest's Yoke and the host's app quit and start again from their files.
+    fn restarted(d: &Path, h: HostRoom, g: GuestRoom) -> (HostRoom, GuestRoom) {
+        let project = h.room.project.clone();
+        drop((h, g));
+        let mut h = HostRoom::load(&d.join("host"), &project).unwrap().unwrap();
+        let mut g = load_first(&d.join("guest")).unwrap().unwrap();
+        h.refresh(&sam_in()).unwrap();
+        g.hello(true, None, Some(crate::room::RoomRole::Collaborator));
+        (h, g)
+    }
+
+    fn sam_in() -> crate::room::tests::FakeMembers {
+        let collaborator = crate::room::RoomRole::Collaborator;
+        people(collaborator, collaborator)
+    }
+
+    /// `pair`, with Sam let in as a Collaborator and what they send going to the agents at once,
+    /// and the host's heartbeat heard.
+    fn let_in_pair(d: &Path, sous: &FakeSous) -> (HostRoom, GuestRoom) {
+        let (mut h, mut g) = pair(d);
+        h.refresh(&sam_in()).unwrap();
+        h.admit("m1", sous, &sam_in()).1.unwrap();
+        g.hello(true, None, Some(crate::room::RoomRole::Collaborator));
+        for f in relayed(vec![h.presence()], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        (h, g)
+    }
+
+    fn sends(g: &GuestRoom) -> Vec<Frame> {
+        g.unacked().into_iter().map(|(_, f)| f).collect()
+    }
+
+    /// The host's app comes back: hello, then everything the relay kept.
+    fn host_back(h: &mut HostRoom, kept: &[Frame], sous: &FakeSous) -> Vec<Frame> {
+        h.on_frame(host_hello(kept.last().unwrap().seq), sous, &sam_in());
+        assert!(h.replaying());
+        h.on_replay(kept.to_vec(), sous, &sam_in())
+    }
+
+    #[test]
+    fn a_message_cancelled_while_the_host_is_away_never_reaches_an_agent() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let (h, mut g) = let_in_pair(d.path(), &sous);
+        g.queue("take the site down", None).unwrap();
+        g.queue("keep this one", None).unwrap();
+        let (gone, kept_id) = (g.j.outbox[0].id.clone(), g.j.outbox[1].id.clone());
+        // The relay keeps the message, twice, as the guest reconnected; then the withdrawal.
+        let mut seq = 0;
+        let mut kept = relayed(sends(&g), "m1", &mut seq);
+        kept.extend(relayed(sends(&g), "m1", &mut seq));
+        assert_eq!(g.queue_withdrawal(&gone), Ok(true));
+        let (mut h, mut g) = restarted(d.path(), h, g);
+        let ids: Vec<String> = g.unacked().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, [g.j.outbox[0].withdraw.clone().unwrap(), kept_id]);
+        assert_eq!(g.queue_withdrawal(&gone), Ok(true), "pressed again");
+        assert_eq!(g.unacked()[0].0, ids[0], "the same withdrawal");
+        kept.extend(relayed(sends(&g), "m1", &mut seq));
+
+        let replies = host_back(&mut h, &kept, &sous);
+        let texts = |s: &FakeSous| -> Vec<String> {
+            (s.sent.borrow().iter()).map(|m| m.0.clone()).collect()
+        };
+        assert_eq!(texts(&sous), ["keep this one"]);
+        assert!(h.room.held.is_empty());
+        for f in relayed(replies, HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(g.j.outbox.len(), 1);
+        assert_eq!(g.j.outbox[0].text, "keep this one");
+
+        // A copy that comes after both apps started again is still refused.
+        let (mut h, _) = restarted(d.path(), h, g);
+        let mut late = kept[0].clone();
+        late.seq = Some(seq + 1);
+        host_back(&mut h, &[late], &sous);
+        assert_eq!(texts(&sous), ["keep this one"]);
+        assert!(h.room.held.is_empty());
+        let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
+        assert_eq!(log.matches(r#""do":"cancel""#).count(), 1, "{log}");
+    }
+
+    #[test]
+    fn a_withdrawal_drops_a_held_message_and_only_its_own_senders() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let (mut h, mut g) = let_in_pair(d.path(), &sous);
+        h.room.auto_approve = false;
+        g.queue("held one", None).unwrap();
+        let id = g.j.outbox[0].id.clone();
+        let mut seq = 0;
+        for f in relayed(sends(&g), "m1", &mut seq) {
+            for back in relayed(h.on_frame(f, &sous, &sam_in()), HOST, &mut seq) {
+                g.on_frame(back, Instant::now());
+            }
+        }
+        assert_eq!(g.j.outbox[0].ack, Some(Ack::Held { error: None }));
+        g.hello(true, None, Some(crate::room::RoomRole::Viewer));
+        assert_eq!(
+            g.queue_withdrawal(&id),
+            Err("Only an Admin or Collaborator can cancel a message.".into())
+        );
+        g.hello(true, None, Some(crate::room::RoomRole::Collaborator));
+        assert_eq!(g.queue_withdrawal(&id), Ok(true));
+        let withdrawal = sends(&g);
+        // Kim sends the same words: Sam's message stays.
+        let kims = relayed(withdrawal.clone(), "m2", &mut seq);
+        host_back(&mut h, &kims, &sous);
+        assert_eq!(h.room.held.len(), 1);
+        let sams = relayed(withdrawal, "m1", &mut seq);
+        let replies = host_back(&mut h, &sams, &sous);
+        assert!(h.room.held.is_empty() && sous.sent.borrow().is_empty());
+        for f in relayed(replies, HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.j.outbox.is_empty());
+    }
+
+    #[test]
+    fn a_withdrawal_of_a_message_an_agent_has_cancels_it_there_or_says_why_not() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let (mut h, mut g) = let_in_pair(d.path(), &sous);
+        g.queue("already gone", None).unwrap();
+        let id = g.j.outbox[0].id.clone();
+        let mut seq = 0;
+        let kept = relayed(sends(&g), "m1", &mut seq);
+        let replies = host_back(&mut h, &kept, &sous);
+        assert_eq!(sous.sent.borrow().len(), 1);
+        // Cancelled before the host's word on it came, which then says an agent has it.
+        g.queue_withdrawal(&id).unwrap();
+        for f in relayed(replies, HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let Some(Ack::Sent { message }) = g.j.outbox[0].ack.clone() else {
+            panic!("{:?}", g.j.outbox[0].ack);
+        };
+        g.j.events.insert(0, said(&message, "already gone"));
+        g.prune();
+        assert_eq!(g.unacked().len(), 1, "the cancel still goes");
+        let withdrawal = relayed(sends(&g), "m1", &mut seq);
+        host_back(&mut h, &withdrawal, &sous);
+        let asked = sous.cancelled.borrow().clone();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].1, "m1");
+
+        // Someone made a Viewer since can't, and the reason stays with the message until dismissed.
+        let viewer = crate::room::RoomRole::Viewer;
+        h.refresh(&people(viewer, viewer)).unwrap();
+        let again = GuestRoom::send_frame(&g, "w2", format!(r#"{{"withdraw":"{id}"}}"#).as_bytes());
+        g.j.outbox[0].withdraw = Some("w2".into());
+        let mut replies = Vec::new();
+        for f in relayed(vec![again], "m1", &mut seq) {
+            replies.extend(h.on_frame(f, &sous, &people(viewer, viewer)));
+        }
+        assert_eq!(sous.cancelled.borrow().len(), 1);
+        for f in relayed(replies, HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(
+            g.j.outbox[0].not_withdrawn.as_deref(),
+            Some("Only an Admin or Collaborator who has been let in can cancel a message")
+        );
+        assert_eq!(g.j.outbox[0].withdraw, None);
+        g.dismiss(&id);
+        assert!(g.j.outbox.is_empty());
+    }
+
+    #[test]
+    fn a_message_is_cancelled_before_the_host_was_ever_heard() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        // Let in, but the host went away before any heartbeat came.
+        let (mut h, mut g) = pair(d.path());
+        h.refresh(&sam_in()).unwrap();
+        h.admit("m1", &sous, &sam_in()).1.unwrap();
+        g.hello(true, None, Some(crate::room::RoomRole::Collaborator));
+        g.queue("take the site down", None).unwrap();
+        let id = g.j.outbox[0].id.clone();
+        let mut seq = 0;
+        let mut kept = relayed(sends(&g), "m1", &mut seq);
+        assert_eq!(g.queue_withdrawal(&id), Ok(true));
+        assert!(g.j.outbox[0].withdraw.is_some(), "pending, not gone");
+        kept.extend(relayed(sends(&g), "m1", &mut seq));
+        for f in relayed(host_back(&mut h, &kept, &sous), HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(sous.sent.borrow().is_empty() && g.j.outbox.is_empty());
+    }
+
+    #[test]
+    fn a_host_too_old_for_withdrawals_is_said_so_before_and_after() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let (h, mut g) = let_in_pair(d.path(), &sous);
+        g.queue("hi", None).unwrap();
+        let id = g.j.outbox[0].id.clone();
+        let too_old = "The project owner's Yoke is too old to cancel this while they're away. Try again when they're back.";
+        // Its heartbeat doesn't say it takes them.
+        let beat = (g.key).seal(
+            Sender::Host,
+            "presence",
+            ROOM,
+            HOST,
+            br#"{"host":"online"}"#,
+        );
+        let beat = Frame {
+            v: 1,
+            from: Some(HOST.into()),
+            kind: "presence".into(),
+            body: Some(beat),
+            ..Frame::default()
+        };
+        g.on_frame(beat, Instant::now());
+        assert_eq!(g.queue_withdrawal(&id), Err(too_old.into()));
+        assert_eq!(g.unacked()[0].0, id, "the message still goes");
+
+        // The host went back to an older version, which reads the withdrawal as no message.
+        let mut seq = 0;
+        let mut refused = |g: &mut GuestRoom| {
+            g.j.host_withdraws = None;
+            g.queue_withdrawal(&id).unwrap();
+            let w = g.j.outbox[0].withdraw.clone().unwrap();
+            let error = "not a message: unknown field `withdraw`".to_string();
+            for f in relayed(vec![h.ack(&w, &Ack::Refused { error })], HOST, &mut seq) {
+                g.on_frame(f, Instant::now());
+            }
+        };
+        g.j.outbox[0].ack = Some(Ack::Held { error: None });
+        refused(&mut g);
+        assert_eq!(g.j.outbox[0].not_withdrawn.as_deref(), Some(too_old));
+        assert_eq!(g.j.outbox[0].ack, Some(Ack::Held { error: None }));
+        // One that never came there isn't sent after all.
+        g.j.outbox[0].ack = None;
+        refused(&mut g);
+        assert!(g.unacked().is_empty() && g.j.outbox.is_empty());
     }
 
     /// A host whose room has Sam (a Collaborator) and Kim (a Viewer), and Sam's Yoke. Sam is

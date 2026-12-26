@@ -415,6 +415,13 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         if (destination) await destination.dismiss(args.msg);
         break;
       }
+      case 'chat_cancel': {
+        const destination = commandRoom(args.id);
+        if (!destination || args.delete) throw { kind: 'not_in_browser', message: 'This is not available in the browser. Use Yoke for Mac.' };
+        await destination.cancel(args.message);
+        result = thread(destination.record);
+        break;
+      }
       case 'relay_up': {
         try { const response = await env.fetch(`${relay}/api/health`); result = response.ok && (await response.json()).protocol === 2; } catch { result = false; } break;
       }
