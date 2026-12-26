@@ -1,12 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 
+const mic = vi.hoisted(() => ({ said: "", tell: (_: unknown) => {} }));
 vi.mock("./voice/backend", async (real) => ({
   ...(await real<typeof import("./voice/backend")>()),
   tauriVoiceBackend: () => ({
     status: async () => ({ available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false }),
-    prepare: async () => {}, start: async () => "Mic", stop: async () => "", openSettings: async () => {},
-    onEvent: async () => () => {},
+    prepare: async () => {}, start: async () => "Mic", stop: async () => { if (mic.said) { mic.tell({ type: "partial", text: mic.said }); mic.tell({ type: "final", text: "" }); } return ""; }, openSettings: async () => {},
+    onEvent: async (cb: (e: unknown) => void) => { mic.tell = cb; return () => {}; },
   }),
 }));
 
@@ -17,16 +18,16 @@ import type { TextBox } from "./voice/textBox";
 import { ROOM_NOTICE } from "./voice/controller";
 
 let card: CardComposer | null = null;
-afterEach(() => { card?.destroy(); card?.el.remove(); card = null; chat.onRoomConversation = null; localStorage.clear(); vi.restoreAllMocks(); });
+afterEach(() => { card?.destroy(); card?.el.remove(); card = null; mic.said = ""; chat.onRoomConversation = null; localStorage.clear(); vi.restoreAllMocks(); });
 
-const open = async (mode: string, draft = "", send = vi.fn(async () => {}), voiceNote?: HTMLElement & { said: HTMLElement }) => {
+const open = async (mode: string, draft = "", send = vi.fn(async () => {}), voiceNote?: HTMLElement & { said: HTMLElement }, keep = vi.fn()) => {
   localStorage.setItem("yoke.voice.mode", mode);
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  card = cardComposer({ project: "p", card: "demo-1", epic: false, draft, send, voiceNote });
+  card = cardComposer({ project: "p", card: "demo-1", epic: false, draft, keep, send, voiceNote });
   document.body.append(card.el);
   await new Promise((r) => setTimeout(r, 0));
   card.shown();
-  return { el: card.el, send, box: card.el.querySelector<TextBox>(".vc-text")! };
+  return { el: card.el, send, keep, box: card.el.querySelector<TextBox>(".vc-text")! };
 };
 
 it("counts its own project's room conversation, and leaves another's to the chat", async () => {
@@ -46,8 +47,24 @@ it("puts words handed back ahead of the card's draft, and sends them all with Se
   expect(box.value).toBe("Then tell Ana.");
   card!.handBack("Ship the memo.");
   expect(box.value).toBe("Ship the memo. Then tell Ana.");
+  card!.handBack("And Bo.", true);
+  expect(box.value).toBe("Ship the memo. Then tell Ana. And Bo.");
   el.querySelector<HTMLButtonElement>(".vc-send")!.click();
-  await vi.waitFor(() => expect(send).toHaveBeenCalledWith("Ship the memo. Then tell Ana."));
+  await vi.waitFor(() => expect(send).toHaveBeenCalledWith("Ship the memo. Then tell Ana. And Bo."));
+});
+
+it("gives back only the words still being heard when it closes: the typed ones are kept already", async () => {
+  const { el, box, keep } = await open("speak");
+  box.value = "Ship the memo.";
+  box.dispatchEvent(new Event("input"));
+  expect(keep).toHaveBeenLastCalledWith("Ship the memo.");
+  box.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  card!.shown();
+  el.dispatchEvent(new Event("focusin", { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 0));
+  mic.said = "Then tell Ana.";
+  expect(await card!.release()).toBe("Then tell Ana.");
+  expect(keep).toHaveBeenLastCalledWith("Ship the memo.");
 });
 
 it("has the voice note control among its tools, and adds a note's words after the draft", async () => {
