@@ -1,9 +1,5 @@
 /* In the window's corner, so they hold still while the picture and the viewer change size. */
-.viewer-zoom { position: fixed; right: 14px; bottom: 24px; z-index: 1; display: grid; gap: 4px; padding: 4px; border-radius: 6px; background: var(--white); }
-.viewer-zoom-step { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 4px; color: var(--ink); cursor: pointer; }
-.viewer-zoom-step:hover:not([aria-disabled="true"]) { background: var(--side-hover); }
-.viewer-zoom-step:focus-visible { outline-offset: -2px; }
-.viewer-zoom-step[aria-disabled="true"] { opacity: .5; cursor: default; }
+.viewer-zoom { position: fixed; right: 14px; bottom: 24px; z-index: 1; display: grid; }
 .image-dialog:has(> .viewer-annotation) > .viewer-zoom { display: none; }
 
 /* The picture lies under the viewer's controls, and a click beside it still reaches the backdrop. */

@@ -138,6 +138,14 @@ async function check(name, engine, [width, height]) {
     await page.locator('.viewer-share-options').waitFor({ state: 'hidden' });
     near((await box()).width, fit.width * Math.exp(0.3), 'a zoom with Share open');
     await reset();
+    await plus.click();
+    const plain = await box();
+    await reset();
+    await share.click();
+    await page.locator('.viewer-share-options').waitFor();
+    await plus.click();
+    same(await box(), plain, '+ with Share open');
+    await reset();
 
     // A pinch.
     const pinch = (type, init) => img.evaluate((el, [type, init, chromium]) => {

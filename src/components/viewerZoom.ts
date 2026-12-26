@@ -90,6 +90,7 @@ export function zoomable(img: HTMLImageElement, dialog: HTMLElement, scrim: HTML
   }
 
   function step(by: number) {
+    before();
     const s = scale > 1 ? stage() : img.getBoundingClientRect();
     zoom(scale * by, (s.left + s.right) / 2, (s.top + s.bottom) / 2);
   }
