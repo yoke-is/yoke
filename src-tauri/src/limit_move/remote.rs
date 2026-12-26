@@ -330,14 +330,20 @@ impl Mover for Remote<'_> {
     /// lead paused on a limit counts its account as paused, and stays.
     fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
         let store = self.b.store();
+        let mut projects = store.load_projects()?.unwrap_or_default();
+        projects.retain(|p| p.kitchen.host == self.host);
+        self.unread.borrow_mut().clear();
         // Read first: a Mac that doesn't answer costs one timeout, not one per project.
-        let config = self.sh(KITCHEN_JSON.into(), crate::bridge::CALL_TIMEOUT)?;
+        let config = self
+            .sh(KITCHEN_JSON.into(), crate::bridge::CALL_TIMEOUT)
+            .inspect_err(|e| {
+                let each = projects.iter().map(|p| (p.id.clone(), e.to_string()));
+                self.unread.borrow_mut().extend(each);
+            })?;
         let mut cooks = Vec::new();
         let mut stuck = BTreeSet::new();
-        self.unread.borrow_mut().clear();
         let mut statuses = Vec::new();
-        let projects = store.load_projects()?.unwrap_or_default();
-        for p in projects.iter().filter(|p| p.kitchen.host == self.host) {
+        for p in &projects {
             let skip = |e: BridgeError| {
                 self.unread.borrow_mut().insert(p.id.clone(), e.to_string());
             };
@@ -875,6 +881,29 @@ mod tests {
         assert!(
             e.to_string().contains("couldn't check the swarm on box"),
             "{e}"
+        );
+    }
+
+    #[test]
+    fn move_back_on_a_mac_that_cant_be_reached_says_it_couldnt_check() {
+        let (rig, _) = remote_rig(true);
+        let p = rig.project("down", "chef", "/work/away");
+        let m = Move {
+            project: p.id.clone(),
+            cook: "eng1".into(),
+            from: "work".into(),
+            from_label: "down: work".into(),
+            to: "spare".into(),
+            to_label: "down: spare".into(),
+            active: None,
+            renamed: Some("eng1-moved".into()),
+            at_percent: None,
+        };
+        super::super::log_move(rig.bridge.store(), &m, "auto", NOW).unwrap();
+        let e = super::super::undo_last(&rig.bridge, &stop(&rig), &p.id, "eng1").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "command failed: Yoke couldn't move the agent: it couldn't check the swarm on down."
         );
     }
 
