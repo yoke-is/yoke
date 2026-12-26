@@ -852,16 +852,25 @@ fn latest_reminder(
     Some((route.map_or(ticket, |route| route.ticket), at))
 }
 
-/// When `message`'s words last went, first sent at `sent`.
+/// When `message`'s words went with the ticket they have now, written at `sent`: one saved while its
+/// swarm was down goes long after that.
 fn words_went(events: &[Event], message: &str, sent: u64) -> u64 {
-    (events.iter().rev())
+    let now_with = ticket_of(events, message);
+    // The first line that names it: a later try that failed names it again.
+    (events.iter())
         .find_map(|e| match e {
             Event::AskedAgain {
                 id,
                 at,
                 resent: true,
+                ticket,
                 ..
-            } if id == message => Some(*at),
+            }
+            | Event::Delivery { id, at, ticket, .. }
+                if id == message && ticket.is_some() && ticket.as_deref() == now_with =>
+            {
+                Some(*at)
+            }
             _ => None,
         })
         .unwrap_or(sent)
@@ -1865,6 +1874,50 @@ mod tests {
         assert_eq!(at_work(&s, 11_000), ["m1"]);
         // An hour after it took the reminder up, with no word, it no longer counts.
         assert_eq!(retries(&s, 11_010, 11_400).len(), 1);
+    }
+
+    #[test]
+    fn a_lead_given_a_message_long_after_it_was_written_is_at_work_on_it() {
+        let s = Swarm::on(LOCAL);
+        let sent = |id: &str, second: u64, ticket: Option<&str>| Event::Sent {
+            id: id.into(),
+            at: s.sent + second * 1000,
+            text: "Fix the login page".into(),
+            to: s.project.id.clone(),
+            label: "AP".into(),
+            cook: None,
+            context: None,
+            author: Author::default(),
+            ticket: ticket.map(str::to_owned),
+            group_id: None,
+            unwatched: false,
+        };
+        let came = |second: u64, attempt, state, ticket: Option<&str>| Event::Delivery {
+            id: "m1".into(),
+            at: s.sent + second * 1000,
+            attempt,
+            state,
+            ticket: ticket.map(str::to_owned),
+            lead: None,
+        };
+        // Saved as Yoke quit. A later message went first, and was answered before this one did.
+        s.add(sent("m1", 0, None));
+        s.add(came(0, 1, Delivered::Saved, None));
+        s.add(sent("m2", 10, Some("t9")));
+        reply(&s, "m2", 40, true);
+        s.add(came(60, 1, Delivered::Sending, None));
+        s.add(came(60, 1, Delivered::Queued, Some("t0")));
+        s.says(&[("sous", busy())], &[("t0", "sous", "completed")]);
+        assert_eq!(retries(&s, 70, 600), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 600), ["m1"]);
+        // Answering one sent since still says it is done with this one, also when sending this one
+        // again has failed meanwhile.
+        s.add(sent("m3", 610, Some("t8")));
+        reply(&s, "m3", 640, true);
+        s.add(came(645, 2, Delivered::Sending, None));
+        s.add(came(650, 2, Delivered::Queued, Some("t0")));
+        assert_eq!(went(&s, [660, 690]).len(), 1);
+        assert!(at_work(&s, 690).is_empty());
     }
 
     #[test]
